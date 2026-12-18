@@ -352,8 +352,8 @@ lesson came from only for a person who can open that conversation. Everyone who
 can open the agent reads its accepted lessons, as the agent's calls do.
 
 Only the owner and an admin see the proposals and change the lessons. Each change
-records who made it. **Declined and retired** lists the lessons that left the agent,
-with who declined or retired each one:
+records who made it. **Declined, retired and moved** lists the lessons that left the
+agent, with who declined, retired or moved each one:
 
 - **Accept** a proposal: the agent reads it from its next call. **Edit** a proposal
   to accept your text instead. A proposal shows the lessons that it replaces, and
@@ -366,6 +366,13 @@ with who declined or retired each one:
 - **Roll back** a lesson that replaced others, or an edited lesson: Druks retires
   it and restores the lessons that it replaced. A chain of edits rolls back one
   step at a time, from the newest.
+- **Move to instructions** on an accepted lesson: the agent editor opens with the
+  lesson's text at the end of the instructions, after any change you have not saved
+  yet. Saving the agent moves the lesson: its text is part of the instructions, and
+  the agent stops reading it as a lesson. Leave the editor without saving, and the
+  lesson stays accepted. If the lesson changes before you save, the editor stops
+  moving it and says so. A lesson that the scan withholds from the agent cannot move:
+  retire it instead. A moved lesson keeps its source and who accepted it.
 
 Nobody writes a new lesson on the page. Every lesson comes from a correction. Put a
 rule of your own in the instructions.
@@ -437,7 +444,14 @@ can report into the preview and remain in Activity and the Dashboard.
 ### Save or delete an agent
 
 Create opens the agent page with **Chat now**. Its owner or an admin edits and
-deletes it. The delete dialog counts everyone's conversations, schedules, and live runs.
+deletes it. When someone saved the agent after you opened the editor, **Save changes**
+saves nothing. The form then holds the agent as they saved it, with your other changes
+on top. A field that you both changed keeps their value. For the instructions, the editor
+shows your version against theirs, and you accept yours only if nothing of theirs should
+go. The browser draft keeps your version until you accept or discard it. The editor names any other field that you both changed. Check the form, then save
+again. Through the API, `PUT /api/agents/{id}` takes the
+agent's `version` that the form started from and answers 409 when it is no longer the
+agent's. The delete dialog counts everyone's conversations, schedules, and live runs.
 A delete stops running, waiting, and queued runs, live chat turns, and schedules.
 The agent, its conversations, and its schedules keep their rows and links with a
 `deleted_at` timestamp. They leave all lists and lookups. Reminders send nothing

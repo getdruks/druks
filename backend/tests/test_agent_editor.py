@@ -79,6 +79,8 @@ async def test_private_save_stops_other_accounts_schedules_and_clears_the_channe
             "channelId": "C1",
             "numberId": None,
             "picture": None,
+            "version": 1,
+            "movedLessonIds": [],
         }
         assert (
             client.put(url, json=update, headers={IDENTITY_HEADER: admin.username}).status_code
@@ -105,7 +107,7 @@ async def test_private_save_stops_other_accounts_schedules_and_clears_the_channe
         headers = {IDENTITY_HEADER: owner.username if editor == "owner" else admin.username}
         usage = client.get(f"{url}/usage", headers=headers)
         forbidden = client.get(f"{url}/usage", headers={IDENTITY_HEADER: other.username})
-        result = client.put(url, json={**update, "isPrivate": True}, headers=headers)
+        result = client.put(url, json={**update, "isPrivate": True, "version": 2}, headers=headers)
         remaining = client.get(f"{url}/usage", headers=headers)
 
     assert usage.status_code == 200

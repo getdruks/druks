@@ -384,7 +384,9 @@ export const api = {
     getJSON<AgentUsage>(`/api/agents/${encodeURIComponent(agentId)}/usage`),
   createAgent: (body: Omit<AgentInput, 'ownerId'>) =>
     postJSON<Agent>('/api/agents', body),
-  updateAgent: (agentId: string, body: AgentInput) =>
+  // ``version`` is the agent's version that the form started from. ``movedLessonIds`` names
+  // the accepted lessons whose text the form added to the instructions.
+  updateAgent: (agentId: string, body: AgentInput & { version: number; movedLessonIds: string[] }) =>
     postJSON<Agent>(`/api/agents/${encodeURIComponent(agentId)}`, body, 'PUT'),
   deleteAgent: (agentId: string) =>
     deleteRequest(`/api/agents/${encodeURIComponent(agentId)}`),

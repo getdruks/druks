@@ -14,6 +14,7 @@ from druks.accounts.models import Account
 from druks.agents import schemas
 from druks.agents.constants import PRIVATE_AGENT_MESSAGE
 from druks.agents.enums import LessonState
+from druks.agents.exceptions import StaleAgentError
 from druks.agents.models import Agent, Lesson
 from druks.api.dependencies import SessionDep
 from druks.chat import service as chat_service
@@ -425,11 +426,17 @@ async def list_agent_lessons(
 ) -> list[dict]:
     """The agent's accepted lessons, for everyone who can open the agent. Delivery leaves
     out an accepted lesson that fails the scan, and this list still holds it. The owner
-    and an admin also get the proposals, and the lessons that they declined or retired."""
+    and an admin also get the proposals, and the lessons that they declined, retired or
+    moved to the instructions."""
     agent = await Agent.get_for_account(session, agent_id, account)
     states = [LessonState.ACCEPTED]
     if account.can_edit(agent):
-        states += [LessonState.PROPOSED, LessonState.DECLINED, LessonState.RETIRED]
+        states += [
+            LessonState.PROPOSED,
+            LessonState.DECLINED,
+            LessonState.RETIRED,
+            LessonState.MOVED,
+        ]
     lessons = await agent.list_lessons(session, states=states)
     people = {
         person.id: person
@@ -665,7 +672,10 @@ async def update_agent(
     number_id = body.number_id
     if account.is_admin and not body.is_private and number_id and number_id != agent.number_id:
         await check_number(session, number_id)
-    await agent.replace(session, editor=account, **body.model_dump())
+    try:
+        await agent.replace(session, editor=account, **body.model_dump())
+    except StaleAgentError as error:
+        raise HTTPException(409, str(error)) from error
     return agent
 
 

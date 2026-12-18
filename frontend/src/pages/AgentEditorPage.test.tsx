@@ -5,8 +5,8 @@ import { afterEach, beforeEach, expect, it, vi } from 'vitest'
 import { Router } from 'wouter'
 import { memoryLocation } from 'wouter/memory-location'
 
-import { api } from '../api/client'
-import type { Account, AgentListEntry } from '../api/types'
+import { ApiError, api } from '../api/client'
+import type { Account, AgentLesson, AgentListEntry } from '../api/types'
 import { chatApi } from '../chat/api'
 import type { Conversation } from '../chat/state'
 import { agentExamples } from '../lib/agents'
@@ -15,12 +15,12 @@ import { AgentEditorPage } from './AgentEditorPage'
 const admin: Account = { id: 'admin', username: 'admin@example.com', isDefault: true, role: 'admin' }
 const member: Account = { id: 'member', username: 'member@example.com', isDefault: false, role: 'member' }
 const other: Account = { id: 'other', username: 'ana@example.com', isDefault: false, role: 'member' }
-const agent: AgentListEntry = { id: 'agent-1', name: 'Reviewer', slug: 'reviewer', description: 'Reviews code', instructions: 'Be brief.', skills: ['review'], services: [], harness: 'claude', model: 'anthropic/opus', isPrivate: false, ownerId: member.id, channelId: 'C1', numberId: null, picture: null, owner: member, modelLabel: 'Claude Opus', activity: { runs: 0, costUsd: 0, people: 0, lastAskAt: null }, billing: null, channelName: 'security', number: null, workflows: [] }
+const agent: AgentListEntry = { id: 'agent-1', version: 1, name: 'Reviewer', slug: 'reviewer', description: 'Reviews code', instructions: 'Be brief.', skills: ['review'], services: [], harness: 'claude', model: 'anthropic/opus', isPrivate: false, ownerId: member.id, channelId: 'C1', numberId: null, picture: null, owner: member, modelLabel: 'Claude Opus', activity: { runs: 0, costUsd: 0, people: 0, lastAskAt: null }, billing: null, channelName: 'security', number: null, workflows: [] }
 const picture = { id: 'picture', name: 'face.png', contentType: 'image/png', size: 3, url: '/api/files/picture' }
 const settings = { updatedAt: '', defaultHarness: 'claude', defaultModel: 'anthropic/opus', defaultBilling: 'subscription' as const, defaultEffort: 'high', fastMode: false, includeApps: false, defaultTimeout: 3600 }
 
 function renderEditor(account = member, id?: string, search = '') {
-  const location = memoryLocation({ path: id ? `/agents/${id}/edit` : `/agents/new${search}`, record: true })
+  const location = memoryLocation({ path: id ? `/agents/${id}/edit${search}` : `/agents/new${search}`, record: true })
   const client = new QueryClient({ defaultOptions: { queries: { retry: false } } })
   const rendered = render(<QueryClientProvider client={client}><Router hook={location.hook}><AgentEditorPage account={account} id={id} /></Router></QueryClientProvider>)
   return { ...rendered, location, client }
@@ -579,4 +579,68 @@ it('keeps a saved agent preview on Discard', async () => {
   await waitFor(() => expect(screen.getByLabelText('Name')).toHaveProperty('value', agent.name))
   expect(chatApi.getPreview).toHaveBeenCalledWith(agent.id)
   expect(chatApi.deletePreview).not.toHaveBeenCalled()
+})
+
+const tagLesson: AgentLesson = {
+  id: 'tag', text: 'Tag the release.', state: 'accepted', replaces: [], conversationId: null, correctedBy: other,
+  decidedBy: member, decidedAt: '2026-12-01T10:00:00Z', retiredBy: null, retiredAt: null, isEdited: false, isFlagged: false,
+}
+
+it('adds a moved lesson to the editor that was open before, once, and the save moves it', async () => {
+  vi.spyOn(api, 'agentLessons').mockResolvedValue([tagLesson])
+  const update = vi.spyOn(api, 'updateAgent').mockResolvedValue(agent)
+  const before = renderEditor(member, agent.id)
+  fireEvent.change(await screen.findByLabelText('Description'), { target: { value: 'Reviews code and tags releases' } })
+  before.unmount()
+  const moved = renderEditor(member, agent.id, '?move=tag')
+  await screen.findByText(/A lesson moves into the instructions when you save/)
+  fireEvent.change(screen.getByLabelText('Name'), { target: { value: 'Release reviewer' } })
+  moved.unmount()
+  renderEditor(member, agent.id, '?move=tag')
+  expect(await screen.findByLabelText('Description')).toHaveProperty('value', 'Reviews code and tags releases')
+  fireEvent.click(screen.getByRole('button', { name: 'Save changes' }))
+  await waitFor(() => expect(update).toHaveBeenCalledWith(agent.id, expect.objectContaining({
+    name: 'Release reviewer', description: 'Reviews code and tags releases', instructions: 'Be brief.\n\nTag the release.', version: 1, movedLessonIds: ['tag'],
+  })))
+})
+
+it('stops moving a lesson that changed since, and says so', async () => {
+  vi.spyOn(api, 'agentLessons').mockResolvedValue([tagLesson])
+  const update = vi.spyOn(api, 'updateAgent').mockResolvedValue(agent)
+  const moved = renderEditor(member, agent.id, '?move=tag')
+  fireEvent.change(await screen.findByLabelText('Name'), { target: { value: 'Release reviewer' } })
+  moved.unmount()
+  vi.mocked(api.agentLessons).mockResolvedValue([])
+  renderEditor(member, agent.id)
+  expect(await screen.findByText(/A lesson that you moved changed since/)).toBeTruthy()
+  fireEvent.click(screen.getByRole('button', { name: 'Save changes' }))
+  await waitFor(() => expect(update).toHaveBeenCalledWith(agent.id, expect.objectContaining({ name: 'Release reviewer', movedLessonIds: [] })))
+})
+
+it('keeps the instructions of a save that came first and shows what of theirs would go, also after a reload', async () => {
+  vi.spyOn(api, 'agentLessons').mockResolvedValue([tagLesson])
+  const update = vi.spyOn(api, 'updateAgent').mockRejectedValueOnce(new ApiError('Someone saved this agent.', 409, null))
+  const before = renderEditor(member, agent.id, '?move=tag')
+  fireEvent.change(await screen.findByLabelText('Name'), { target: { value: 'Release reviewer' } })
+  fireEvent.click(screen.getByRole('button', { name: 'Markdown' }))
+  fireEvent.change(screen.getByRole('textbox', { name: 'Instructions in Markdown' }), { target: { value: 'Be brief and kind.\n\nTag the release.' } })
+  // Another tab moved the same lesson and saved first.
+  const latest = { ...agent, version: 2, instructions: 'Be brief.\n\nTag the release.' }
+  vi.mocked(api.agent).mockResolvedValue(latest)
+  vi.mocked(api.agentLessons).mockResolvedValue([])
+  update.mockResolvedValue(latest)
+  fireEvent.click(screen.getByRole('button', { name: 'Save changes' }))
+  expect(await screen.findByText(/They changed the instructions too/)).toBeTruthy()
+  expect(screen.getByLabelText('Name')).toHaveProperty('value', 'Release reviewer')
+  const changes = screen.getByRole('region', { name: 'Review the changes' })
+  expect(changes.querySelector('pre')!.textContent).toContain('−Be brief.')
+  expect(changes.querySelector('pre')!.textContent).toContain('+Be brief and kind.')
+  before.unmount()
+  renderEditor(member, agent.id)
+  expect(await screen.findByText(/They changed the instructions too/)).toBeTruthy()
+  fireEvent.click(screen.getByRole('button', { name: 'Accept changes' }))
+  fireEvent.click(screen.getByRole('button', { name: 'Save changes' }))
+  await waitFor(() => expect(update).toHaveBeenLastCalledWith(agent.id, expect.objectContaining({
+    name: 'Release reviewer', instructions: 'Be brief and kind.\n\nTag the release.', version: 2, movedLessonIds: [],
+  })))
 })

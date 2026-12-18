@@ -13,7 +13,7 @@ import { Button } from './Control'
 
 export function AgentPreview({ agent, draft, account, previewAgentId, previewStored, billing, billingError, disabled, onPendingChange, onPreviewAgentId }: {
   agent?: Agent
-  draft: Omit<Agent, 'id' | 'slug'>
+  draft: Omit<Agent, 'id' | 'slug' | 'version'>
   account: Account
   previewAgentId: string | null
   previewStored: boolean

@@ -162,7 +162,15 @@ New agent at
 Its browser draft is keyed by account and agent. A copy has a separate draft keyed
 by its source agent. A draft expires when its source changes. A later read of the
 source that changes only its activity, or that fails, keeps the open editor. Only an
-admin changes an agent's owner.
+admin changes an agent's owner. Move to instructions opens `/agents/:id/edit?move=:lesson`.
+The editor adds the lesson's text to its draft, keeps the lesson's id in the draft, and
+sends the ids as `movedLessonIds` on save. It reads the lessons whenever the draft holds
+such an id, and drops an id whose lesson is no longer accepted. A save sends the agent's
+`version` that the form started from. On a 409 the editor reads the agent again and
+starts again from it, with the changed fields on top. A field that the other save changed
+too keeps the saved value. The form's own instructions, with the lessons that it moved
+and that are still accepted, are offered in the instruction diff. The browser draft keeps
+the offer until the person accepts or discards it.
 
 The model picker groups choices by harness and keeps both the harness and
 model. Settings keeps its provider groups. `/api/agents/billing` resolves the
