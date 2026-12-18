@@ -1,17 +1,10 @@
 from collections.abc import Callable
 
-from dbos import DBOS
 from sqlalchemy.ext.asyncio import AsyncSession
 
-from druks.accounts.models import Account
-from druks.api.client import call_route
-from druks.api.exceptions import get_refusal
 from druks.chat.forms import get_answer
-from druks.durable.engine import step_session
-from druks.exceptions import LockHeldError, ObjectNotFound
-from druks.locks import lock
 from druks.notifications import constants, services
-from druks.notifications.exceptions import ActionRefusedError, InvalidChoiceError, NotificationError
+from druks.notifications.exceptions import InvalidChoiceError
 from druks.notifications.models import Notification
 
 
@@ -81,40 +74,3 @@ async def check_action(
         session, token, position, user_id=user, values=answers
     )
     return request["notification"], answers
-
-
-@DBOS.step(name="notifications.call_action")
-async def call_action(
-    notification_id: str, position: list[int], *, values: dict, account_id: str, user: str
-) -> None:
-    """Call the route of the action at ``position`` in the notification's blocks as the
-    account, with ``values``. Then store the line that replaces the action. The call holds
-    the notification's lock, and checks the action again under it. Raises ActionRefusedError
-    with what the person who clicked reads."""
-    async with step_session() as session:
-        notification = await session.get(Notification, notification_id)
-    try:
-        async with lock(
-            constants.NOTIFICATION_LOCK.format(
-                run=notification.run_id, notification=notification.id
-            ),
-            blocking=False,
-        ):
-            async with step_session() as session:
-                request = await services.get_action_request(
-                    session, notification.correlation_token, position, user_id=user, values=values
-                )
-            response = await call_route(
-                request["method"], request["path"], json=request["body"], account_id=account_id
-            )
-            if response.is_success:
-                async with step_session() as session:
-                    account = await session.get(Account, account_id)
-                    notification = await session.get(Notification, notification_id)
-                    await notification.mark_action_run(position, username=account.username)
-                return
-    except LockHeldError as error:
-        raise ActionRefusedError(constants.ACTION_RUNNING_MESSAGE) from error
-    except (NotificationError, ObjectNotFound) as error:
-        raise ActionRefusedError(str(error)) from error
-    raise ActionRefusedError(get_refusal(response)["message"])

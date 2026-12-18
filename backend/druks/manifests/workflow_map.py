@@ -1,7 +1,6 @@
 """The parts of an installation and the parts that each one uses, for the map of the
 Workflows page. ``<kind>:<name>`` is the key of a part, such as ``Step:send-email``."""
 
-import asyncio
 from collections.abc import Sequence
 
 from blinker import signal
@@ -122,7 +121,7 @@ def list_file_parts(
 async def get_workflow_map(session: AsyncSession, account: Account) -> dict[str, WorkflowMapPart]:
     """Each part by its key. ``uses`` holds the keys of the parts that it uses. ``live``
     counts the live runs that ``account`` may see."""
-    manifests, problems = await asyncio.to_thread(folder.read_folder)
+    manifests, problems = folder.read_folder()
     counts = await session.execute(
         select(Run.kind, func.count())
         .where(Run.state.in_(ACTIVE_STATES), Run.is_visible_to(account.id))

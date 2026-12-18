@@ -1,7 +1,7 @@
 import json
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
-from unittest.mock import AsyncMock, Mock
+from unittest.mock import AsyncMock
 
 import pytest
 from conftest import IDENTITY_HEADER, header_client, seed_note_run
@@ -283,8 +283,8 @@ async def test_schedule_switch_admits_its_owner_and_admin_but_not_the_agent_owne
         tool_names=["list_schedules"],
     )
     monkeypatch.setattr(DBOS, "get_schedule_async", AsyncMock(return_value={"status": "ACTIVE"}))
-    monkeypatch.setattr(DBOS, "pause_schedule", Mock())
-    monkeypatch.setattr(DBOS, "resume_schedule", Mock())
+    monkeypatch.setattr(DBOS, "pause_schedule_async", AsyncMock())
+    monkeypatch.setattr(DBOS, "resume_schedule_async", AsyncMock())
     await druks_db.flush()
     with header_client(tmp_path) as client:
         denied = client.patch(

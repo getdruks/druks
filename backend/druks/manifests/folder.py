@@ -2,7 +2,6 @@
 page. Druks loads a file only when it starts, so the folder can differ from what this
 process runs."""
 
-import asyncio
 import os
 import re
 import tempfile
@@ -147,7 +146,7 @@ def get_changed_at(file_name: str) -> datetime:
     return datetime.fromtimestamp(get_file(file_name).stat().st_mtime, UTC)
 
 
-async def check_workflow(text: str, file_name: str | None = None) -> spec.Workflow | spec.Step:
+def check_workflow(text: str, file_name: str | None = None) -> spec.Workflow | spec.Step:
     """The manifest that ``text`` declares, when ``text`` passes the check as the file
     ``file_name`` of the folder, or as a new file with no ``file_name``. The check is
     ``druks check manifest`` with no lint, on ``text`` together with the other files.
@@ -167,7 +166,7 @@ async def check_workflow(text: str, file_name: str | None = None) -> spec.Workfl
         try:
             # A new installation has no folder until its first workflow is saved.
             installed = folder if folder.is_dir() else None
-            checked = await asyncio.to_thread(check_manifests, [given], installed)
+            checked = check_manifests([given], installed)
         except ManifestError as error:
             raise ManifestError(str(error).replace(f"{given}: ", "")) from error
     manifest = checked[given]
@@ -259,7 +258,7 @@ async def create_file(text: str) -> str:
     the folder has a file of that name."""
     folder = get_settings().manifests_dir
     async with lock(FOLDER_LOCK):
-        manifest = await check_workflow(text)
+        manifest = check_workflow(text)
         target = folder / f"{manifest.name}.yaml"
         if target.exists():
             raise ManifestError(
@@ -268,7 +267,7 @@ async def create_file(text: str) -> str:
                 f"the {manifest.kind.lower()} another name, or remove {target.name} from the "
                 "folder."
             )
-        await asyncio.to_thread(write_file, target, text)
+        write_file(target, text)
     return target.name
 
 
@@ -282,8 +281,8 @@ async def update_file(file_name: str, text: str, changed_at: datetime) -> None:
                 "The file changed after you opened it. Copy your text, open the file "
                 "again, and put your change in the new text."
             )
-        await check_workflow(text, file_name)
-        await asyncio.to_thread(write_file, get_file(file_name), text)
+        check_workflow(text, file_name)
+        write_file(get_file(file_name), text)
 
 
 async def remove_file(file_name: str) -> None:
@@ -296,12 +295,12 @@ async def remove_file(file_name: str) -> None:
         kind, _ = get_identity(path.read_text())
         if kind and kind != "Workflow":
             raise ManifestError("kind: Delete only a Workflow file here.")
-        _, invalid = await asyncio.to_thread(read_folder)
+        _, invalid = read_folder()
         if file_name not in invalid:
             others = [
                 other
                 for other in sorted(folder.glob("*.yaml"))
                 if other != path and not other.is_symlink()
             ]
-            await asyncio.to_thread(check_manifests, others)
+            check_manifests(others)
         path.unlink()

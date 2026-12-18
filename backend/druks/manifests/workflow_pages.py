@@ -1,4 +1,3 @@
-import asyncio
 import contextlib
 from datetime import UTC, datetime, timedelta
 from zoneinfo import ZoneInfo
@@ -23,11 +22,11 @@ from druks.settings import get_settings
 from . import actions, folder, pages, schemas, spec
 
 
-async def list_files(account: Account) -> list[dict]:
+def list_files(account: Account) -> list[dict]:
     """Each file of ``folder.list_files`` for an admin, and for another account each workflow
     that it can start."""
     if account.is_admin:
-        return await asyncio.to_thread(folder.list_files)
+        return folder.list_files()
     return [
         {"file": None, "workflow": manifest, "state": "loaded"}
         for _, manifest in actions.list_workflow_files()
@@ -117,9 +116,7 @@ async def get_workflow(
 ) -> schemas.WorkflowDetail:
     """The workflow ``name`` of ``list_files``."""
     files = [
-        file
-        for file in await list_files(account)
-        if file["workflow"] and file["workflow"].name == name
+        file for file in list_files(account) if file["workflow"] and file["workflow"].name == name
     ]
     if not files:
         raise ObjectNotFound("workflow", {"name": name})
@@ -172,7 +169,7 @@ async def get_workflow(
         ),
         results=await list_results(manifest, row.runs),
         current_steps=await list_current_steps(manifest, row.runs),
-        step_files=await asyncio.to_thread(folder.list_step_files, manifest),
+        step_files=folder.list_step_files(manifest),
         costs=await AgentCall.list_costs(session, run_ids),
         changed_at=changed_at,
         next_runs=next_runs,

@@ -1,4 +1,3 @@
-import asyncio
 from typing import Annotated
 
 from dbos import DBOS
@@ -274,6 +273,6 @@ async def set_schedule_enabled(
         raise HTTPException(
             409, "The schedule is missing from DBOS. Delete it and create it again in Chat."
         )
-    action = DBOS.resume_schedule if is_enabled else DBOS.pause_schedule
-    await asyncio.to_thread(action, schedule.schedule_name)
+    action = DBOS.resume_schedule_async if is_enabled else DBOS.pause_schedule_async
+    await action(schedule.schedule_name)
     return {"isEnabled": is_enabled}

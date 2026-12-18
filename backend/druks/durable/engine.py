@@ -151,7 +151,7 @@ async def apply_schedules(session: AsyncSession) -> None:
             continue
         is_enabled = await workflow.has_enabled_schedule(session)
         if current and not is_enabled:
-            await asyncio.to_thread(DBOS.pause_schedule, workflow.kind)
+            await DBOS.pause_schedule_async(workflow.kind)
         if not current or current["schedule"] != cron or current["cron_timezone"] != timezone:
             await DBOS.apply_schedules_async(
                 [
@@ -164,9 +164,9 @@ async def apply_schedules(session: AsyncSession) -> None:
                 ]
             )
         if is_enabled:
-            await asyncio.to_thread(DBOS.resume_schedule, workflow.kind)
+            await DBOS.resume_schedule_async(workflow.kind)
         elif not current:
-            await asyncio.to_thread(DBOS.pause_schedule, workflow.kind)
+            await DBOS.pause_schedule_async(workflow.kind)
     # A task's every= is a fixed UTC cadence the code owns, not an operator's.
     for name, cron, entry in _task_schedules:
         current = existing.get(name)

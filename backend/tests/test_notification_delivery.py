@@ -58,7 +58,7 @@ from druks.notifications.services import (
     respond_to_notification,
 )
 from druks.services.slack.client import SlackClient
-from druks.services.slack.webhooks import replace_buttons
+from druks.services.slack.workflows import replace_buttons
 from druks.teams.models import Team
 from druks.testing import seed_call, seed_run
 from druks_field_notes.models import Note

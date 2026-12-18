@@ -17,7 +17,6 @@ from zoneinfo import ZoneInfo
 import asyncssh
 from dbos import DBOS, StepOptions
 from pydantic_core import to_json
-from sqlalchemy import select, update
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from druks import ui
@@ -82,7 +81,6 @@ from .constants import (
     BRIDGE_SETTLED_STATUSES,
     BROWSER_ALLOWED_MESSAGE,
     BROWSER_CARD_PAGE,
-    CANCEL_TURNS_WORKFLOW,
     CANCELLED_MESSAGE,
     CHAT_KEY_NAME,
     CONFIRMATIONS,
@@ -100,7 +98,6 @@ from .constants import (
     ONBOARDING_PROMPT,
     PERSON_BEGIN,
     PERSON_END,
-    POST_CANCEL_WORKFLOW,
     QUOTA_RESUMED_MESSAGE,
     QUOTA_WAIT_MESSAGE,
     REFUSED_RUN_MESSAGE,
@@ -1373,19 +1370,6 @@ async def report_failure(session: AsyncSession, run: Run, *, failure: str) -> st
     )
 
 
-@DBOS.workflow(name=POST_CANCEL_WORKFLOW)
-async def post_cancel(run_id: str) -> None:
-    """Post a cancelled run's report to the chat that started it. `Run.cancel` queues it
-    by name."""
-    conversation_id = await DBOS.run_step_async(
-        StepOptions(name="chat.post_cancel.report", retries_allowed=True, max_attempts=5),
-        report_cancel,
-        run_id,
-    )
-    if conversation_id:
-        await DBOS.start_workflow_async(deliver, conversation_id)
-
-
 async def report_cancel(run_id: str) -> str | None:
     """Report a run's cancel and its reason to the chat that started it. Returns the
     conversation to deliver."""
@@ -1560,41 +1544,6 @@ async def name_conversation(
             conversation.title = result.stdout.strip()[:80]
             await session.commit()
             await publish(conversation.id, {"type": "messages"})
-
-
-@DBOS.workflow(name=CANCEL_TURNS_WORKFLOW)
-async def cancel_turns(conversation_id: str) -> None:
-    async def cancel() -> None:
-        await publish(conversation_id, {"type": "messages"})
-        async with step_session() as session:
-            conversation = await session.get(Conversation, conversation_id)
-            message = await session.scalar(
-                select(Message)
-                .where(
-                    Message.conversation_id == conversation_id,
-                    Message.state == MessageState.DELIVERED,
-                )
-                .order_by(Message.created_at.desc(), Message.id.desc())
-                .limit(1)
-            )
-            if message:
-                with suppress(ChatSandboxGone):
-                    await cancel_turn(session, conversation, message)
-            await session.execute(
-                update(Message)
-                .where(
-                    Message.conversation_id == conversation_id,
-                    Message.state.in_(
-                        (MessageState.PENDING, MessageState.DEFERRED, MessageState.DELIVERED)
-                    ),
-                )
-                .values(state=MessageState.CANCELLED)
-            )
-
-    await DBOS.run_step_async(
-        StepOptions(name="chat.cancel_turns.cancel", retries_allowed=True, max_attempts=5),
-        cancel,
-    )
 
 
 async def cancel_turn(session: AsyncSession, conversation: Conversation, message: Message) -> None:

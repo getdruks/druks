@@ -136,8 +136,9 @@ from druks.mcp.server import current_tool_call, get_command_name, list_argument_
 from druks.models import StoredSubject, snake_name
 from druks.notifications.constants import RUN_FAILED_MESSAGE, RUN_QUOTA_WAIT_MESSAGE, STATUS_REASON
 from druks.notifications.models import Notification
-from druks.notifications.outbox import queue_status_send, send_notification
+from druks.notifications.outbox import queue_status_send
 from druks.notifications.services import create_park_notification, get_run_card
+from druks.notifications.workflows import send_notification
 from druks.prompts.resolver import get_template, get_template_from_text, render_prompt
 from druks.registry import (
     Registry,

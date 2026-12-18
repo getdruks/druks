@@ -46,7 +46,8 @@ and in scope for review even on lines the diff leaves alone.
 18. a module is named for what it holds: tables and column types in `models.py`,
     request and response shapes in `schemas.py`, what a step or an instruction
     answers in `contracts.py`, other dataclasses in `datastructures.py`, constants
-    that more than one module reads in `constants.py`, errors in `exceptions.py`;
+    that more than one module reads in `constants.py`, errors in `exceptions.py`,
+    each `@DBOS.workflow` and `@DBOS.step` of a package in its `workflows.py`;
     none of them lives in a module of behaviour
 19. a service's docs go on the page of its provider in `docs/services/`, plus one
     row in `docs/services.md`: `configuration.md`, `manifest-files.md` and
@@ -158,7 +159,8 @@ and API calls go in that channel's files: `backend/druks/chat/channels/<channel>
 Slack's delivery of a notice is `backend/druks/chat/channels/slack/delivery.py`. These
 files hold no channel code: `backend/druks/durable/models.py`,
 `backend/druks/workflows.py`, `backend/druks/notifications/models.py`,
-`backend/druks/notifications/outbox.py`, `backend/druks/chat/service.py` and
+`backend/druks/notifications/outbox.py`, `backend/druks/notifications/workflows.py`,
+`backend/druks/chat/service.py` and
 `backend/druks/chat/channels/base.py`. The outbox posts through the `Channel` class.
 Examples:
 
