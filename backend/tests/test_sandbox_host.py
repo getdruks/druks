@@ -9,7 +9,9 @@ from unittest.mock import AsyncMock
 import asyncssh
 import pytest
 from drukbox_sdk import SandboxHost as SandboxHostRecord
-from druks.sandbox.exceptions import SandboxError, SandboxUploadError
+from druks.sandbox import host as host_module
+from druks.sandbox import layout
+from druks.sandbox.exceptions import SandboxDownloadError, SandboxError, SandboxUploadError
 from druks.sandbox.host import Host, _stream_local_tar_into, _tee_stream
 
 
@@ -554,3 +556,120 @@ async def test_tee_stream_trims_the_buffer_to_whole_lines(tmp_path: Path, buffer
 
     assert buffer == b"third line\n"
     assert (tmp_path / "stdout.jsonl").read_bytes() == b"".join(chunks)
+
+
+class _LocalProcess:
+    """A command that runs here, in the shape of a process of asyncssh."""
+
+    def __init__(self, process: asyncio.subprocess.Process) -> None:
+        self._process = process
+        self.stdout = process.stdout
+
+    def terminate(self) -> None:
+        self._process.terminate()
+
+    async def wait(self) -> _FakeCompletedProcess:
+        # As in asyncssh, the process ends with its stderr.
+        stderr = await self._process.stderr.read()
+        return _FakeCompletedProcess(exit_status=await self._process.wait(), stderr=stderr)
+
+
+class _LocalConnection:
+    async def create_process(self, command: str, *, encoding: None) -> _LocalProcess:
+        return _LocalProcess(
+            await asyncio.create_subprocess_shell(
+                command, stdout=asyncio.subprocess.PIPE, stderr=asyncio.subprocess.PIPE
+            )
+        )
+
+    async def run(self, command: str, *, stdin: Path, encoding: None) -> _FakeCompletedProcess:
+        with stdin.open("rb") as source:
+            completed = subprocess.run(command, shell=True, stdin=source, capture_output=True)
+        return _FakeCompletedProcess(exit_status=completed.returncode, stderr=completed.stderr)
+
+
+class _LocalBox(Host):
+    """A box whose commands run here."""
+
+    async def _ensure_conn(self) -> _LocalConnection:
+        return _LocalConnection()
+
+    async def exec(self, cmd, *, cwd="", timeout=30.0, stdin=""):
+        return subprocess.run(cmd, cwd=cwd or None, input=stdin, capture_output=True, text=True)
+
+
+@pytest.fixture
+def local_boxes(tmp_path, monkeypatch, fake_record):
+    """Two boxes in turn: the one that a usage limit stopped, then a new one. Each has a
+    home of its own. Only the old box has a work root."""
+    homes = {"old": tmp_path / "old", "new": tmp_path / "new"}
+    (homes["old"] / "work").mkdir(parents=True)
+    current = {"home": homes["old"]}
+    monkeypatch.setattr(layout, "get_remote_home", lambda _user: str(current["home"]))
+
+    def use(name: str) -> Path:
+        """Use the box ``name``. Return its work root."""
+        current["home"] = homes[name]
+        return homes[name] / "work"
+
+    return _LocalBox(record=fake_record), use
+
+
+async def test_the_files_of_the_agent_come_back_on_a_new_box(tmp_path, local_boxes):
+    box, use = local_boxes
+    old = use("old")
+    for path, text in [
+        ("table.csv", "a,b"),
+        ("notes/plan.md", "plan"),
+        (".scratch", "x"),
+        ("repo/src.py", "pushed"),
+        ("related/other/src.py", "pushed"),
+        ("runs/call-1/stdout.jsonl", "{}"),
+        (".druks-files/call-1/file-1/input.pdf", "pdf"),
+    ]:
+        (old / path).parent.mkdir(parents=True, exist_ok=True)
+        (old / path).write_text(text)
+    archive = tmp_path / "artifacts" / "call-1" / "work.tar"
+
+    await box.download_work_files(local=archive)
+    new = use("new")
+    await box.upload_work_files(local=archive)
+
+    kept = sorted(str(path.relative_to(new)) for path in new.rglob("*") if path.is_file())
+    assert kept == [".scratch", "notes/plan.md", "table.csv"]
+    assert (new / "table.csv").read_text() == "a,b"
+
+
+async def test_a_box_with_no_file_of_the_agent_leaves_no_archive(tmp_path, local_boxes):
+    box, use = local_boxes
+    old = use("old")
+    (old / "repo").mkdir()
+    (old / "repo" / "src.py").write_text("pushed")
+    archive = tmp_path / "artifacts" / "call-1" / "work.tar"
+
+    await box.download_work_files(local=archive)
+
+    assert not archive.exists()
+
+
+async def test_files_over_the_limit_are_not_saved(tmp_path, local_boxes, monkeypatch):
+    box, use = local_boxes
+    (use("old") / "table.csv").write_text("a,b")
+    monkeypatch.setattr(host_module, "MAX_WORK_ARCHIVE_BYTES", 100)
+    archive = tmp_path / "artifacts" / "call-1" / "work.tar"
+
+    with pytest.raises(SandboxDownloadError, match="take more than 100 bytes"):
+        await box.download_work_files(local=archive)
+
+    assert not archive.exists()
+
+
+async def test_a_tar_that_fails_leaves_no_archive(tmp_path, local_boxes):
+    box, use = local_boxes
+    use("new")
+    archive = tmp_path / "artifacts" / "call-1" / "work.tar"
+
+    with pytest.raises(SandboxDownloadError, match="exited 2: .*Cannot open"):
+        await box.download_work_files(local=archive)
+
+    assert not archive.exists()

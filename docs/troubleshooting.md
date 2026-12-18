@@ -289,6 +289,22 @@ opens a new run.
 The run waits at "Waiting for the review" because a local install's GitHub App
 has no webhook. Cancel the run, or see [Webhook caveat](full-local.md#webhook-caveat).
 
+### Files are missing after a usage-limit wait
+
+After a [usage-limit wait](configuration.md#harnesses), the agent's files are
+back only when the call continues the session of the call that the limit
+stopped. The checkouts of Druks, `~/work/repo` and `~/work/related`, never come
+back: the agent must push what it keeps there. Search the Druks log for the id
+of the stopped call:
+
+- "Druks kept no files of agent call `<id>` for the call after its usage limit:
+  the files in the work root take more than 104857600 bytes" means that the
+  agent wrote more than 100 MiB outside `~/work/repo` and `~/work/related`.
+- Another reason after "Druks kept no files of agent call `<id>`" means that
+  Druks could not read the box before it went.
+- "Druks could not put back the files of agent call `<id>`" means that the new
+  box refused them. The reason follows.
+
 ## A run is `failed`, `cancelled`, or `orphaned`
 
 Use the state to select the next action:

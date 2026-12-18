@@ -3,6 +3,7 @@ import contextlib
 import hashlib
 import inspect
 import json
+import logging
 import random
 import subprocess
 from collections.abc import AsyncIterator, Awaitable, Callable, Mapping
@@ -121,6 +122,7 @@ from druks.harnesses.config import AgentConfig, check_billing, get_config
 from druks.harnesses.constants import (
     INVALID_OUTPUT_RETRY_PROMPT,
     RETRY_PROMPT,
+    USAGE_LIMIT_FILES_BACK_RETRY_PROMPT,
     USAGE_LIMIT_RETRY_PROMPT,
 )
 from druks.harnesses.exceptions import (
@@ -209,6 +211,8 @@ if TYPE_CHECKING:
     from druks.sandbox.host import Host
     from druks.services.base import ServiceField
 
+logger = logging.getLogger(__name__)
+
 # A human gate can park for days. A long recv TTL still caps a park that nobody answers.
 GATE_TTL_SECONDS = 14 * 24 * 60 * 60
 
@@ -239,6 +243,9 @@ _CONTINUED_RETRY_PROMPTS = {
     HarnessUsageLimitError.code: USAGE_LIMIT_RETRY_PROMPT,
     HarnessInvalidOutputError.code: INVALID_OUTPUT_RETRY_PROMPT,
 }
+# The archive, in the artifacts of a call that a usage limit stopped, of the files that its
+# agent wrote outside the checkouts of Druks.
+_WORK_ARCHIVE_FILENAME = "work.tar"
 # The length of a value of an answer that does not fit, in the failure that names it.
 _ANSWER_LENGTH = 80
 # The topic that a run listens on while it waits for the end of a quota window. A changed
@@ -2655,9 +2662,14 @@ class Instruction:
             # call from an after-agent hook run on a box of their own. They start a session
             # there.
             continued_session = None
+            # The call that a usage limit stopped, when this call continues its session.
+            stopped_call = None
             retry_prompt = RETRY_PROMPT
             session_filename = config.harness_class.session_filename
-            if session_filename and not self.browser and not _in_after_agent.get():
+            can_continue_session = (
+                bool(session_filename) and not self.browser and not _in_after_agent.get()
+            )
+            if can_continue_session:
                 # Count the calls that succeeded or failed: a call that a stopped process left
                 # running did neither, so the attempt after it picks the same session.
                 calls = [
@@ -2687,6 +2699,7 @@ class Instruction:
                     ):
                         continued_session = failed_session
                         retry_prompt = _CONTINUED_RETRY_PROMPTS[calls[-1].failure_code]
+                        stopped_call = calls[-1]
         model = config.model
         span.set_attributes({"druks.harness": config.harness, "druks.model": model})
         subscription_id = config.subscription.id if config.subscription else None
@@ -2873,6 +2886,20 @@ class Instruction:
                     resume_from = running_call
                 else:
                     resume_from = None
+                    # The files of the stopped call come back before prepare(). It then finds
+                    # them as it finds the files on a box that the run keeps.
+                    if stopped_call:
+                        work_archive = artifact_dir / stopped_call.id / _WORK_ARCHIVE_FILENAME
+                        if work_archive.is_file():
+                            try:
+                                await runner.host.upload_work_files(local=work_archive)
+                                retry_prompt = USAGE_LIMIT_FILES_BACK_RETRY_PROMPT
+                            except Exception as error:  # noqa: BLE001 — the call runs without them
+                                logger.warning(
+                                    "Druks could not put back the files of agent call %s: %s",
+                                    stopped_call.id,
+                                    error,
+                                )
                 if lent_rig and self.allow_rig:
                     # The rig tool binds this box to the rig.
                     await rig.save(runner.host_id)
@@ -2960,6 +2987,25 @@ class Instruction:
                     span.set_attribute("druks.cost_usd", result.cost_usd)
                 if result.error:
                     await AgentCall.finish(engine, call_id=call_id, result=result)
+                    # The wait for the limit releases this box. The call after the wait
+                    # continues this session, and gets back the files of the agent. A call
+                    # inside a step does not wait, so it saves nothing.
+                    if (
+                        can_continue_session
+                        and not _in_step.get()
+                        and result.error.retry is Retry.QUOTA
+                    ):
+                        try:
+                            await runner.host.download_work_files(
+                                local=artifact_dir / call_id / _WORK_ARCHIVE_FILENAME
+                            )
+                        except Exception as error:  # noqa: BLE001 — the limit error stands
+                            logger.warning(
+                                "Druks kept no files of agent call %s for the call after its "
+                                "usage limit: %s",
+                                call_id,
+                                error,
+                            )
                     raise result.error
                 try:
                     output, workspace_files = self._parse_output(

@@ -1208,7 +1208,9 @@ Keep durable state outside the VM. A workflow can set
 `steps_reuse_sandbox = True` to retain one host across a segment. Druks releases
 the host at a gate, during a `sleep`, and when the workflow ends. An agent call
 that needs other secrets
-[gets a fresh host](#give-an-instruction-a-service-secret).
+[gets a fresh host](#give-an-instruction-a-service-secret). After a
+[usage-limit wait](configuration.md#harnesses), Druks tries to put back the files
+that the agent wrote outside the checkouts of Druks. Do not rely on it.
 
 ### Borrow a browser session
 

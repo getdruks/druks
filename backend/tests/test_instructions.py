@@ -28,6 +28,7 @@ from druks.harnesses.config import get_config
 from druks.harnesses.constants import (
     INVALID_OUTPUT_RETRY_PROMPT,
     RETRY_PROMPT,
+    USAGE_LIMIT_FILES_BACK_RETRY_PROMPT,
     USAGE_LIMIT_RETRY_PROMPT,
 )
 from druks.harnesses.exceptions import (
@@ -47,7 +48,7 @@ from druks.registry import service_registry
 from druks.sandbox import Sandbox
 from druks.sandbox.client import sandbox_client
 from druks.sandbox.datastructures import McpServer, SandboxSecret
-from druks.sandbox.exceptions import SandboxDownloadError
+from druks.sandbox.exceptions import SandboxDownloadError, SandboxUploadError
 from druks.sandbox.host import Host
 from druks.sandbox.models import SandboxIdentity, SecretRef
 from druks.schemas import InstructionOutput
@@ -143,6 +144,9 @@ def _patch_runtime(monkeypatch, tmp_path, payload):
     sandbox.run_agent = AsyncMock(
         return_value=make_agent_result(payload, agent=DUMMY_INSTRUCTION.id)
     )
+    # The agent leaves no file of its own on the box.
+    sandbox.download_work_files = AsyncMock()
+    sandbox.upload_work_files = AsyncMock()
     return sandbox
 
 
@@ -1577,6 +1581,125 @@ async def test_the_retry_after_a_usage_limit_continues_the_session_of_the_refuse
     assert retry.kwargs["prompt"] == (
         f"PROMPT:dummy/agent.md:repo=None\n\n{USAGE_LIMIT_RETRY_PROMPT}"
     )
+
+
+def _patch_stopped_call(monkeypatch, tmp_path, current_run, *, saves_session=True):
+    """A call that a usage limit stops, then a call after the wait that succeeds. Each call
+    leaves a session file when ``saves_session``. Return the sandbox and the order of what
+    happens on the boxes."""
+    now = datetime(2026, 8, 1, 10, tzinfo=UTC)
+    sandbox, _clock = _patch_quota(
+        monkeypatch,
+        tmp_path,
+        current_run,
+        [HarnessUsageLimitError("limit"), None],
+        now=now,
+        scrapes=[_exhausted(now + timedelta(minutes=30))],
+    )
+    outcomes = sandbox.run_agent.side_effect
+    order = []
+
+    async def run_agent(*_args, artifact_dir, call_id, **_kwargs):
+        if saves_session:
+            session = artifact_dir / call_id / ClaudeHarness.session_filename
+            session.parent.mkdir(parents=True)
+            session.write_text("")
+        order.append("agent")
+        return next(outcomes)
+
+    def save(*, local):
+        local.parent.mkdir(parents=True, exist_ok=True)
+        local.write_bytes(b"")
+        order.append("save")
+
+    sandbox.run_agent.side_effect = run_agent
+    sandbox.download_work_files.side_effect = save
+    sandbox.upload_work_files.side_effect = lambda *, local: order.append("put back")
+    monkeypatch.setattr(
+        Workspace, "prepare", AsyncMock(side_effect=lambda: order.append("prepare"))
+    )
+    return sandbox, order
+
+
+async def test_the_call_after_a_usage_limit_gets_back_the_files_of_the_stopped_call(
+    druks_db, tmp_path, monkeypatch, current_run, _inline_agent_steps
+):
+    sandbox, order = _patch_stopped_call(monkeypatch, tmp_path, current_run)
+
+    assert await DUMMY_INSTRUCTION() == DummyOutput(ok=True)
+
+    refused, retry = sandbox.run_agent.await_args_list
+    archive = refused.kwargs["artifact_dir"] / refused.kwargs["call_id"] / "work.tar"
+    sandbox.download_work_files.assert_awaited_once_with(local=archive)
+    sandbox.upload_work_files.assert_awaited_once_with(local=archive)
+    # The files are back before prepare() readies the new box.
+    assert order == ["prepare", "agent", "save", "put back", "prepare", "agent"]
+    assert retry.kwargs["prompt"] == (
+        f"PROMPT:dummy/agent.md:repo=None\n\n{USAGE_LIMIT_FILES_BACK_RETRY_PROMPT}"
+    )
+
+
+async def test_the_call_after_a_usage_limit_runs_when_the_files_do_not_come_back(
+    druks_db, tmp_path, monkeypatch, current_run, _inline_agent_steps, caplog
+):
+    sandbox, _order = _patch_stopped_call(monkeypatch, tmp_path, current_run)
+    sandbox.upload_work_files.side_effect = SandboxUploadError("tar into the work root exited 2")
+
+    assert await DUMMY_INSTRUCTION() == DummyOutput(ok=True)
+
+    refused, retry = sandbox.run_agent.await_args_list
+    assert retry.kwargs["prompt"] == (
+        f"PROMPT:dummy/agent.md:repo=None\n\n{USAGE_LIMIT_RETRY_PROMPT}"
+    )
+    assert (
+        f"Druks could not put back the files of agent call {refused.kwargs['call_id']}: "
+        "tar into the work root exited 2"
+    ) in caplog.text
+
+
+async def test_a_save_of_the_files_that_fails_keeps_the_usage_limit_of_the_call(
+    druks_db, tmp_path, monkeypatch, current_run, _inline_agent_steps, caplog
+):
+    sandbox, _order = _patch_stopped_call(monkeypatch, tmp_path, current_run)
+    sandbox.download_work_files.side_effect = SandboxDownloadError("over the limit")
+
+    # The call waits for the limit and runs again, as for any usage limit.
+    assert await DUMMY_INSTRUCTION() == DummyOutput(ok=True)
+
+    refused, _retry = sandbox.run_agent.await_args_list
+    assert (
+        f"Druks kept no files of agent call {refused.kwargs['call_id']} for the call after its "
+        "usage limit: over the limit"
+    ) in caplog.text
+
+
+async def test_a_call_after_a_usage_limit_that_starts_a_session_gets_no_files(
+    druks_db, tmp_path, monkeypatch, current_run, _inline_agent_steps
+):
+    sandbox, order = _patch_stopped_call(monkeypatch, tmp_path, current_run, saves_session=False)
+
+    assert await DUMMY_INSTRUCTION() == DummyOutput(ok=True)
+
+    sandbox.upload_work_files.assert_not_awaited()
+    assert order == ["prepare", "agent", "save", "prepare", "agent"]
+
+
+@pytest.mark.usefixtures("in_step")
+async def test_a_call_inside_a_step_that_a_usage_limit_stops_saves_no_files(
+    druks_db, tmp_path, monkeypatch, current_run
+):
+    sandbox = _patch_runtime(monkeypatch, tmp_path, {"ok": True})
+    sandbox.run_agent = AsyncMock(
+        return_value=make_agent_result(
+            None, agent=DUMMY_INSTRUCTION.id, error=HarnessUsageLimitError("limit")
+        )
+    )
+    _patch_ephemeral(monkeypatch, sandbox)
+
+    with pytest.raises(HarnessUsageLimitError):
+        await DUMMY_INSTRUCTION()
+
+    sandbox.download_work_files.assert_not_awaited()
 
 
 async def test_a_wait_reads_the_usage_each_hour_and_tells_its_time_once(

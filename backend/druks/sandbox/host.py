@@ -6,6 +6,7 @@ import logging
 import mimetypes
 import shlex
 import subprocess
+import tarfile
 from collections.abc import Awaitable, Sequence
 from datetime import UTC, datetime
 from pathlib import Path, PurePosixPath
@@ -42,7 +43,14 @@ from .datastructures import (
     McpServer,
 )
 from .exceptions import SandboxDownloadError, SandboxError, SandboxUploadError
-from .layout import get_helper_script_path, get_work_root
+from .layout import (
+    get_files_root,
+    get_helper_script_path,
+    get_related_root,
+    get_repo_root,
+    get_runs_root,
+    get_work_root,
+)
 
 if TYPE_CHECKING:
     from druks.harnesses.base import Harness
@@ -56,6 +64,9 @@ logger = logging.getLogger(__name__)
 # not fatal — a killed-early run may not have an exit_code. Callers can
 # supply extras for CLI-specific files (e.g. codex's output.json).
 _ARTIFACT_FILENAMES = ("stdout.jsonl", "stderr.log", "exit_code", "pid")
+
+# Nothing deletes the artifacts of a call, so the limit bounds the disk of the Druks server.
+MAX_WORK_ARCHIVE_BYTES = 100 * 1024 * 1024
 
 STDOUT_BUFFER_LIMIT = 50 * 1024 * 1024
 STDERR_BUFFER_LIMIT = 10 * 1024 * 1024
@@ -274,6 +285,68 @@ class Host:
         if completed.exit_status:
             raise RuntimeError(
                 f"remote tar exited {completed.exit_status} while extracting into {remote}",
+            )
+
+    async def download_work_files(self, *, local: Path) -> None:
+        """Save the files that the agent wrote in the work root of the box as a tar archive at
+        ``local``: every file there but the checkouts and the folders of Druks. A box with no
+        such file leaves no archive. More than ``MAX_WORK_ARCHIVE_BYTES`` of them raise
+        ``SandboxDownloadError``."""
+        conn = await self._ensure_conn()
+        work_root = get_work_root(self.ssh_username)
+        # Git holds the state of a checkout. Druks writes the other folders for each call.
+        skipped = (get_repo_root, get_related_root, get_runs_root, get_files_root)
+        excludes = " ".join(
+            f"--exclude=./{PurePosixPath(get_root(self.ssh_username)).relative_to(work_root)}"
+            for get_root in skipped
+        )
+        local.parent.mkdir(parents=True, exist_ok=True)
+        process = await conn.create_process(
+            f"tar -cf - {excludes} -C {shlex.quote(work_root)} .", encoding=None
+        )
+        transferred = 0
+        try:
+            with local.open("wb") as destination:
+                while chunk := await process.stdout.read(64 * 1024):
+                    transferred += len(chunk)
+                    if transferred > MAX_WORK_ARCHIVE_BYTES:
+                        process.terminate()
+                        await process.wait()
+                        raise SandboxDownloadError(
+                            "the files in the work root take more than "
+                            f"{MAX_WORK_ARCHIVE_BYTES} bytes"
+                        )
+                    destination.write(chunk)
+            completed = await process.wait()
+            # Exit 1 is a file that changed while tar read it. The rest is in the archive.
+            if completed.exit_status not in (0, 1):
+                raise SandboxDownloadError(
+                    f"tar of the work root exited {completed.exit_status}: "
+                    f"{completed.stderr.decode().strip()}"
+                )
+            with tarfile.open(local) as archive:
+                names = archive.getnames()
+        except BaseException:
+            # Half an archive would put back half the files.
+            local.unlink(missing_ok=True)
+            raise
+        # An archive that holds only the work root itself holds no file.
+        if names == ["."]:
+            local.unlink()
+
+    async def upload_work_files(self, *, local: Path) -> None:
+        """Put the files of the archive at ``local``, which ``download_work_files`` saved,
+        back in the work root of the box."""
+        conn = await self._ensure_conn()
+        work_root = get_work_root(self.ssh_username)
+        await self.exec(["mkdir", "-p", work_root], timeout=10.0)
+        completed = await conn.run(
+            f"tar -xmf - -C {shlex.quote(work_root)}", stdin=local, encoding=None
+        )
+        if completed.exit_status:
+            raise SandboxUploadError(
+                f"tar into the work root exited {completed.exit_status}: "
+                f"{completed.stderr.decode().strip()}"
             )
 
     async def run_agent(
