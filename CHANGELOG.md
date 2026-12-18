@@ -3,6 +3,129 @@
 All notable changes to Druks. Versions follow [semantic versioning](https://semver.org);
 while Druks is pre-1.0, a minor bump may break compatibility.
 
+## [0.15.0] — 2026-12-18
+
+### Breaking changes
+
+- **Each service is one package under `druks.services`.** Import a service from
+  its package, such as `from druks.services.github import Github`.
+  `druks.core.services` is gone. A service that needs a library that Druks does
+  not install has an extra with its slug, such as `druks[cloudflare]`.
+- **A webhook event is a `WebhookEvent` class.** It has a `name`, typed fields,
+  and an `event_label`, and a handler publishes it with `publish()`. Every field
+  is at the top of the event, and `payload` is gone, so a subscriber filters on a
+  field directly, such as `author_can_write=True`.
+- **GitHub events start with `github.`** `pr.opened` is `github.pr_opened`, and
+  the same holds for `pr.synchronized`, `pr.edited`, `pr.ready_for_review`,
+  `pr.review_submitted`, `pr.commented`, `pr.closed`, `issue.labeled`, and
+  `commit.check_suite_completed`, which is `github.check_suite_completed`.
+- **`InstructionOutput` comes from `druks.schemas`.**
+- **A sign-in is a `Subject`.** `connection.identity` is the subject's
+  `{"type", "id"}`, and the provider's facts are in `connection.row.identity`.
+- **A box runs on a machine that `druks.toml` declares.**
+  `[sandbox.machines.<name>]` names a provider and a size, and `[sandbox] machine`
+  names the default. `Sandbox(machine=)` replaces `cpu=` and `memory_gb=`, and a
+  repository's `rig.machine` replaces `rig.size`.
+- **`druks check app <name>` replaces `druks check-app <name>`.**
+- **`step(retries=)` does not retry a `FatalError`.**
+- **`PinchTab.snapshot()` returns text**, one line for each element, in place of a
+  dict.
+
+### Added
+
+- **Manifest files.** An installation can declare an app, a workflow, a shared
+  step, a service, or a watcher in a YAML file in `<DRUKS_DATA_DIR>/manifests/`,
+  with no Python. Druks loads the files at start. An App file's records become
+  tables, and `druks init-db` makes and changes them. A workflow runs `run`
+  steps in boxes, `instruction` steps as agent calls, `ask` steps that wait for
+  a person, and `uses` steps that call a shared step or another workflow. It
+  starts on demand, on a new or changed row, on a cron or a time field, after
+  another workflow, or on an event. Each record and workflow gets routes and
+  agent tools to list, add, edit, remove, and start, and each App file gets a
+  home page and a page for each row. `druks check manifest` checks the files,
+  and `--step` tries one step on a sample. The guide is `docs/manifest-files.md`.
+- **Edit workflows in Druks.** The Workflows page lists each workflow with what
+  starts it, its agent, and its runs. An admin creates and edits a Workflow file
+  as steps, with the YAML one tab away. The map shows how agents, apps,
+  workflows, shared steps, services, and watchers link.
+- **A watcher polls a service for new items**, once for each sign-in that allows
+  its workflows, and publishes an event for each new item. A person chooses in
+  Settings which apps and workflows run on each of their sign-ins.
+- **68 new services**, such as Google Calendar, Sheets, Docs, Drive, and Slides,
+  Outlook, Teams, OneDrive, and SharePoint on one Microsoft Entra sign-in,
+  Notion, HubSpot, Salesforce, Shopify, Zoom, and GitLab. Stripe and GitHub check
+  runs publish events too. `docs/services.md` lists each service, and each
+  provider has its own page.
+- **A step names what its box gets.** `access: [gmail.read]` gives the box a
+  sign-in with that access, `secrets` gives it a card's key, and `actor` acts as
+  one user of Druks with that user's sign-in.
+- **People can use an app's Bot from their own assistant.** An admin opens an
+  app at `/mcp`, and people sign in through the sign-in service that `druks.toml`
+  names. They call the Bot's tools and read results with `get_run`. An admin
+  reads what each person's runs cost.
+- **Microsoft Teams is a Chat channel**, in a personal chat and in channel
+  threads. Questions, approvals, and blocks show as Adaptive Cards.
+- **Browser profiles for people.** A person keeps their own login for a site, and
+  an admin keeps one shared login. An agent in Chat opens a site as the person
+  after they allow it. The Browsers page shows each profile and a recording of
+  what each agent did, with a live view while it works.
+- **More for saved agents.** An agent lists the services it reaches, has a fixed
+  `slug` that a workflow names with `agent:`, can answer a public Bot's WhatsApp
+  number, and can run one schedule for a list of items.
+- **A later call continues the session of the call before it**, on Claude Code,
+  Codex, and OpenCode. A retry after a usage limit or a refused result continues
+  the stopped session, and gets back the files in `~/work`.
+- **Software Factory builds linked tickets in a chain.** A ticket whose blocker
+  waits for review builds on the blocker's branch and follows its pushes and its
+  merge. With `on_approval: merge`, a build updates a pull request that is behind
+  its base.
+- **More author tools.** `Instruction(skills=)` gives a call exactly its skills.
+  `Workflow.exec()` takes `stdin` and `secrets`. `auth.ApiKey(header=)` names the
+  header of a key. `Service.title` names a card. `Service.host` can name card
+  fields. `StoredSubject.owner_id` keeps rows to their owner. `ui.DateTimeField`,
+  `ui.RowsField`, and `TextAreaField(is_list=True)` are new fields.
+- **OpenCode runs on 22 more model providers** with one API key each.
+- **The Skills page uploads a folder of skills.**
+- **The Usage page counts chat turns.**
+- **`druks doctor` checks that the database is at the build's migration heads**,
+  for Druks and for each app.
+
+### Changed
+
+- **A chat's agent asks before it starts a workflow** or makes a schedule, with
+  **Start** and **Not now**. `!<workflow> <values>` starts one at once.
+- **A usage-limit wait reads a fresh usage reading** and waits until the limit
+  ends, however far away. A wait of more than six hours sends a notification.
+- **A cancel stops the agent call that is running**, and the call keeps its
+  cost.
+- **A Disconnect revokes the grant at the provider** when the provider names a
+  revocation endpoint. A change to a plain field of a card ends the service's
+  sign-ins.
+- **A new public WhatsApp number answers only its admin and test phones** until
+  an admin opens it.
+- **A scheduled task with nothing to report posts nothing.**
+- **OpenCode runs on OpenCode 2**, at the effort that the model lists, with the
+  operator's `AGENTS.md`, and never waits for an answer. Codex chats run on
+  codex-acp 2.16.1.
+- **`druks sandboxes build` builds the templates at the same time** and prints
+  each step. A box no longer builds a missing template.
+- **The Dashboard and the Schedules page are redesigned.** Usage moves into
+  Settings.
+- **Chat fences what a person writes** from the notes that Druks writes for the
+  agent.
+- **Druks refuses to start when two agent tools get one name.**
+- **A run whose replay no longer fits its workflow fails with a reason.**
+
+### Fixed
+
+- **A local box reaches `/mcp`** through the secrets proxy.
+- **Every repository in a build or review box gets the bot's git identity.**
+- **A chat restores a saved session whose files left the sandbox.**
+- **A warm sandbox rotates when a call names other secrets.**
+- **A run with a rig no longer ends as failed**, and its rig key is revoked.
+- **An agent's click on a link opens that link**, and `browser_snapshot` reads a
+  long page in under a second.
+
 ## [0.14.0] — 2026-12-07
 
 ### Breaking changes
