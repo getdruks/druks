@@ -316,6 +316,21 @@ async def test_a_finished_check_wakes_the_build_of_its_branch(druks_db, monkeypa
     assert answers == [(item.id, "check.completed", {})]
 
 
+async def test_a_push_to_its_pr_wakes_the_build(druks_db, monkeypatch):
+    item = await _item_with_pr("ACME-33", 45)
+    answers = await _answers_to_the_build(monkeypatch)
+
+    await publish(
+        "github.pr_synchronized",
+        repo="acme/widget",
+        pr_number=45,
+        branch="agent/acme-33",
+        head_sha="9c1d",
+    )
+
+    assert answers == [(item.id, "pr.synchronized", {})]
+
+
 async def test_a_settled_status_wakes_the_build_of_its_branch(druks_db, monkeypatch):
     item = await _item_with_pr("ACME-34", 46)
     answers = await _answers_to_the_build(monkeypatch)

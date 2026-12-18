@@ -765,6 +765,19 @@ reviewer approves the pull request:
 | `none` | Default. Druks marks the pull request ready for review and ends the build. The repository's own process merges it. Druks records the merge when GitHub announces it. |
 | `merge` | Druks squash-merges the pull request, or arms auto-merge when checks still run. |
 
+When GitHub refuses both the merge and auto-merge of a pull request that is
+behind its base, Druks updates the branch each time it asks GitHub to merge.
+When the head moves within a minute, Druks waits for CI on it and asks GitHub
+to merge again. If GitHub refuses and that CI is red, the work goes back to the
+implementer. A merge that GitHub still refuses parks the build with the
+reason, such as a branch behind its base, a conflict, or a draft. It parks
+even when `gates.implementation_approval` is `none`. That park asks the
+assignee for a review, unless a person approved this head and no new commits
+came after that approval. Fix the cause on GitHub, then approve the pull
+request or merge it by hand. After an approval, the build ends when GitHub
+accepts the merge. After a merge by hand, it ends when GitHub announces the
+merge.
+
 After each round of the implementer, the build waits for CI on the head before
 the review. Red CI on a new head returns the work to the implementer, which can
 rerun a failed job that its change did not cause. When the implementer pushes

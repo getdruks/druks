@@ -4,7 +4,11 @@ from unittest.mock import AsyncMock, call
 import pytest
 from druks import ui
 from druks.contrib.software_factory.app import SoftwareFactory
-from druks.contrib.software_factory.constants import BLOCKER_POLL_SECONDS, BLOCKER_TTL_SECONDS
+from druks.contrib.software_factory.constants import (
+    BLOCKER_POLL_SECONDS,
+    BLOCKER_TTL_SECONDS,
+    BRANCH_UPDATE_TTL_SECONDS,
+)
 from druks.contrib.software_factory.contracts import (
     AcceptanceCriterionOutput,
     CiReport,
@@ -879,15 +883,25 @@ async def test_a_round_without_green_ci_parks_saying_so(monkeypatch, conclusion,
 
 
 @pytest.mark.parametrize(
-    ("gate", "calls"), [("human", ["clear_draft", "merge"]), ("none", ["merge"])]
+    ("gate", "conclusion", "calls"),
+    [
+        # A person's approval stands over red CI.
+        ("human", "red", ["clear_draft", "merge"]),
+        ("none", "red", ["merge"]),
+        # With no gate, the review of a head with green CI requested no changes.
+        ("none", "green", ["clear_draft", "merge"]),
+    ],
 )
-async def test_only_a_person_s_approval_clears_the_draft_before_a_merge(monkeypatch, gate, calls):
+async def test_an_approved_or_ready_pr_leaves_draft_before_a_merge(
+    monkeypatch, gate, conclusion, calls
+):
     flow = Build()
     flow._policy = RepoPolicy(on_approval="merge", gates={"implementation_approval": gate})
     flow.input = Build._run_input_model()
     flow.subject = SimpleNamespace(repo="org/repo")
     flow.journal = BuildJournal()
-    flow.journal.add(CiReport(head_sha="0f3a2c1d", conclusion="red"))
+    flow.journal.add(CiReport(head_sha="0f3a2c1d", conclusion=conclusion))
+    flow.journal.add(ReviewReport(decision="approve", summary="", findings=[], context_repos=[]))
     monkeypatch.setattr(Build, "pr_number", property(lambda self: 42))
     recorded: list[str] = []
 
@@ -945,28 +959,124 @@ async def test_approval_ends_the_build_without_merging_by_default(monkeypatch):
     assert cleared == [True]
 
 
-async def test_a_rejected_merge_intent_reparks_the_work_gate(monkeypatch):
-    """GitHub declining the merge sends the operator back to the work gate,
-    rather than finishing a run whose PR never merged."""
+def _refused_build(monkeypatch, *, merges, merge_states, head_moved=True, conclusion="green"):
+    """An approved build whose merges GitHub answers with the next of ``merges``. Each read
+    of the PR's merge state gives the next of ``merge_states``."""
     flow = Build()
     flow._policy = RepoPolicy(on_approval="merge")
     flow.input = Build._run_input_model()
     flow.subject = SimpleNamespace(repo="clawhaven/example")
-    flow.journal = SimpleNamespace(implementations=[])
-    reparked = []
+    flow.journal = BuildJournal()
+    monkeypatch.setattr(Build, "pr_number", property(lambda self: 42))
+    monkeypatch.setattr(flow, "declare_merge_intent", AsyncMock(side_effect=list(merges)))
+    monkeypatch.setattr(flow, "_read_merge_state", AsyncMock(side_effect=list(merge_states)))
+    monkeypatch.setattr(flow, "_update_branch", AsyncMock(return_value=head_moved))
+    monkeypatch.setattr(
+        flow,
+        "_wait_for_ci",
+        AsyncMock(return_value=CiReport(head_sha="9c1d", conclusion=conclusion)),
+    )
+    monkeypatch.setattr(flow, "_work_gate", AsyncMock(return_value=True))
+    return flow
 
-    async def declined():
-        return False
 
-    async def fake_work_gate():
-        reparked.append(True)
-        return True
-
-    monkeypatch.setattr(flow, "declare_merge_intent", declined)
-    monkeypatch.setattr(flow, "_work_gate", fake_work_gate)
+async def test_a_refused_merge_parks_naming_github_s_merge_state(monkeypatch):
+    """A PR that is not behind gets no update. The park says why the merge failed."""
+    flow = _refused_build(monkeypatch, merges=[False], merge_states=["blocked"])
 
     assert await flow._approved_work() is True
-    assert reparked == [True]
+
+    flow._update_branch.assert_not_awaited()
+    flow._work_gate.assert_awaited_once_with(refused_merge_state="blocked")
+
+
+@pytest.mark.parametrize(
+    ("merges", "head_moved", "conclusion", "is_done", "reparked_as"),
+    [
+        ([False, True], True, "green", True, None),
+        ([False, False], True, "green", True, "blocked"),
+        # The update moved the base's change in, and CI is red on it.
+        ([False, False], True, "red", False, None),
+        # GitHub refused the update. The head never moved.
+        ([False], False, "green", True, "behind"),
+    ],
+)
+async def test_a_pr_behind_its_base_is_updated_and_merged_again(
+    monkeypatch, merges, head_moved, conclusion, is_done, reparked_as
+):
+    """A base that requires an up-to-date branch refuses a PR behind it. With auto-merge
+    off, Druks updates the branch, waits for CI on the new head and asks once more."""
+    flow = _refused_build(
+        monkeypatch,
+        merges=merges,
+        merge_states=["behind", "blocked"],
+        head_moved=head_moved,
+        conclusion=conclusion,
+    )
+
+    assert await flow._approved_work() is is_done
+
+    flow._update_branch.assert_awaited_once_with()
+    assert flow._wait_for_ci.await_count == (1 if head_moved else 0)
+    if reparked_as:
+        flow._work_gate.assert_awaited_once_with(refused_merge_state=reparked_as)
+    else:
+        flow._work_gate.assert_not_awaited()
+
+
+@pytest.mark.parametrize(
+    ("accepted", "heads", "moved"),
+    [
+        (True, ["old", "new"], True),
+        (True, ["old", "old"], False),
+        # GitHub refused the update, so nothing waits for the head to move.
+        (False, ["old"], False),
+    ],
+)
+async def test_a_branch_update_waits_until_github_moves_the_head(
+    monkeypatch, accepted, heads, moved
+):
+    """GitHub answers the update before it moves the head. CI read on the old head would
+    be the CI that finished there."""
+    flow = Build()
+    monkeypatch.setattr(flow, "_read_head_sha", AsyncMock(side_effect=heads))
+    monkeypatch.setattr(flow, "_request_branch_update", AsyncMock(return_value=accepted))
+    flow.sleep = AsyncMock(return_value=True)
+
+    assert await flow._update_branch() is moved
+
+    if accepted:
+        flow.sleep.assert_awaited_once_with(
+            BRANCH_UPDATE_TTL_SECONDS,
+            label="Waiting for GitHub to update the branch",
+            until="pr.synchronized",
+        )
+    else:
+        flow.sleep.assert_not_awaited()
+
+
+@pytest.mark.parametrize(
+    ("merge_state", "reason"),
+    [("behind", "it is behind its base branch"), ("draft", "it is still a draft")],
+)
+async def test_a_refused_merge_parks_even_with_no_approval_gate(monkeypatch, merge_state, reason):
+    """With no gate, a refused merge that went straight back to the merge would call
+    GitHub again and again. A person must act on GitHub first."""
+    flow = Build()
+    flow._policy = RepoPolicy(on_approval="merge", gates={"implementation_approval": "none"})
+    flow.subject = SimpleNamespace(repo="org/repo")
+    flow.journal = BuildJournal()
+    flow.journal.add(CiReport(head_sha="0f3a2c1d", conclusion="green"))
+    monkeypatch.setattr(Build, "pr_number", property(lambda self: 42))
+    wait = AsyncMock(return_value=ReviewWork(action="merged"))
+    monkeypatch.setattr(ReviewWork, "wait", wait)
+
+    assert await flow._work_gate(refused_merge_state=merge_state) is True
+
+    assert wait.await_args.kwargs["input_request"]["label"] == (
+        f"GitHub refused the merge of PR #42: {reason}. Fix that on "
+        "GitHub, then approve the pull request or merge it by hand"
+    )
 
 
 def _approved_build_on_a_blocker(
@@ -996,6 +1106,7 @@ def _approved_build_on_a_blocker(
         AsyncMock(return_value=CiReport(head_sha="9c1d", conclusion=conclusion)),
     )
     monkeypatch.setattr(flow, "declare_merge_intent", AsyncMock(return_value=merged))
+    monkeypatch.setattr(flow, "_read_merge_state", AsyncMock(return_value="blocked"))
     monkeypatch.setattr(flow, "_triage", AsyncMock(return_value=False))
     monkeypatch.setattr(flow, "_work_gate", AsyncMock(return_value=True))
     return flow
@@ -1339,6 +1450,31 @@ async def test_the_work_park_takes_the_pr_out_of_draft_only_when_ready(
     await ReviewWork.on_wait(flow)
 
     assert drafts == ([False] if leaves_draft else [])
+
+
+@pytest.mark.parametrize(
+    ("entries", "review_asks"),
+    [
+        # No person approved: a first park, or no approval gate.
+        ([], 1),
+        # The park after a refused merge of the head that the person approved.
+        ([ReviewWork(action="approve")], 0),
+        # Druks updated the branch, and CI ran on the new head.
+        ([ReviewWork(action="approve"), CiReport(head_sha="9c1d", conclusion="green")], 1),
+        ([ReviewWork(action="request_changes")], 1),
+    ],
+)
+async def test_a_park_asks_no_review_of_a_person_who_approved_its_head(
+    monkeypatch, entries, review_asks
+):
+    flow = Build()
+    for entry in entries:
+        flow.journal.add(entry)
+    monkeypatch.setattr(flow, "request_assignee_review", AsyncMock())
+
+    await ReviewWork.on_wait(flow)
+
+    assert flow.request_assignee_review.await_count == review_asks
 
 
 async def test_the_plan_phase_reports_its_start_its_wait_and_the_requested_changes(monkeypatch):

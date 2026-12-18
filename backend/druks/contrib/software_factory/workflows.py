@@ -32,12 +32,14 @@ from .app import SoftwareFactory
 from .constants import (
     BLOCKER_POLL_SECONDS,
     BLOCKER_TTL_SECONDS,
+    BRANCH_UPDATE_TTL_SECONDS,
     BUILD_STEPS,
     CI_POLL_SECONDS,
     CI_REGISTER_SECONDS,
     CI_TTL_SECONDS,
     GITHUB_MCP_NAME,
     GITHUB_MCP_URL,
+    MERGE_STATE_REASONS,
     TICKET_TOOLS,
 )
 from .datastructures import PullRequest
@@ -549,12 +551,24 @@ class Build(Workflow):
         self.journal.add(review)
         return review
 
-    async def _work_gate(self) -> bool:
+    async def _work_gate(self, refused_merge_state: str | None = None) -> bool:
         """Park for work approval. Return True when the work is done, or False when it
-        goes back to implementation."""
-        if self._policy.implementation_approval_gate() == "none":
+        goes back to implementation. A merge that GitHub refused parks even with no
+        approval gate: a person must act on GitHub first."""
+        if self._policy.implementation_approval_gate() == "none" and not refused_merge_state:
+            # GitHub merges no draft. Only a ready PR leaves draft, as a park does.
+            if self._policy.on_approval == "merge" and self.journal.is_ready_for_review:
+                await self._clear_draft()
             return await self._approved_work()
         label = f"Review implementation on GitHub: PR #{self.pr_number}"
+        if refused_merge_state:
+            reason = MERGE_STATE_REASONS.get(
+                refused_merge_state, f"its merge state is {refused_merge_state}"
+            )
+            label = (
+                f"GitHub refused the merge of PR #{self.pr_number}: {reason}. Fix that on "
+                "GitHub, then approve the pull request or merge it by hand"
+            )
         ci_report = self.journal.latest(CiReport)
         if ci_report.conclusion == "red":
             label = f"{label}. CI on {ci_report.head_sha[:7]} is red"
@@ -598,14 +612,52 @@ class Build(Workflow):
                 return True
             if ci_report and ci_report.conclusion == "red":
                 return False
+            merge_state = await self._read_merge_state()
+            # A base that requires an up-to-date branch refuses a PR behind it. Without
+            # auto-merge, nothing else updates the branch, so Druks does and asks once more.
+            if merge_state == "behind" and await self._update_branch():
+                ci_report = await self._wait_for_ci()
+                if await self.declare_merge_intent():
+                    return True
+                if ci_report.conclusion == "red":
+                    return False
+                merge_state = await self._read_merge_state()
             logger.warning(
-                "GitHub did not accept the merge of %s#%s. The work parks for review again.",
+                "GitHub did not accept the merge of %s#%s, whose merge state is %s. The work "
+                "parks for review again.",
                 (await self.subject).repo,
                 self.pr_number,
+                merge_state,
             )
-            return await self._work_gate()
+            return await self._work_gate(refused_merge_state=merge_state)
         await self._clear_draft()
         return True
+
+    @step(retries=3)
+    async def _read_merge_state(self) -> str:
+        repo = (await self.subject).repo
+        github = await Github.get_client(repo)
+        return (await github.get_pull_request(repo, self.pr_number))["mergeable_state"]
+
+    async def _update_branch(self) -> bool:
+        """Update the PR's branch from its base. Return whether its head moved in time.
+        GitHub moves the head after it answers, so a read right away finds the old head and
+        the CI that finished on it."""
+        head_sha = await self._read_head_sha()
+        if not await self._request_branch_update():
+            return False
+        await self.sleep(
+            BRANCH_UPDATE_TTL_SECONDS,
+            label="Waiting for GitHub to update the branch",
+            until="pr.synchronized",
+        )
+        return await self._read_head_sha() != head_sha
+
+    @step
+    async def _request_branch_update(self) -> bool:
+        repo = (await self.subject).repo
+        github = await Github.get_client(repo)
+        return await github.update_pull_request_branch(repo, self.pr_number)
 
     async def _wait_for_blocker_merge(self) -> bool:
         """Wait until the branch sits on the default branch. Druks moves it there when the
