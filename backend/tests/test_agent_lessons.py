@@ -397,8 +397,9 @@ async def test_editing_a_lesson_into_a_text_with_a_threat_is_refused(druks_db, a
         (LessonState.ACCEPTED, "tag  the release after CI passes."),
         (LessonState.PROPOSED, "Tag the release after CI passes."),
         (LessonState.DECLINED, "Tag the release after CI passes."),
+        (LessonState.MOVED, "Tag the release after CI passes."),
     ],
-    ids=["accepted", "waiting", "declined"],
+    ids=["accepted", "waiting", "declined", "moved"],
 )
 async def test_a_rule_that_the_agent_reads_waits_or_was_declined_is_not_proposed_again(
     druks_db, agent, owner, state, text
@@ -599,3 +600,92 @@ async def test_a_proposal_that_the_agent_cannot_take_is_dropped_and_its_messages
 
     model.assert_not_awaited()
     assert await agent.list_lessons(druks_db, states=(LessonState.PROPOSED,)) == []
+
+
+async def test_saving_the_editor_moves_the_lessons_that_it_added_to_the_instructions(
+    tmp_path: Path, druks_db, agent, owner
+):
+    owner.role = "member"
+    member = await Account.get_or_create(druks_db, "member@example.com")
+    tags = await _add_lesson(druks_db, agent, member, "Tag the release.")
+    await tags.accept(druks_db, decided_by=owner)
+    notes = await _add_lesson(druks_db, agent, owner, "Write notes.", state=LessonState.ACCEPTED)
+    retired = await _add_lesson(druks_db, agent, owner, "Skip CI.", state=LessonState.RETIRED)
+    # Accepted before the scan blocked it, so delivery withholds it.
+    hidden = await _add_lesson(
+        druks_db, agent, owner, "Write notes.\u200b", state=LessonState.ACCEPTED
+    )
+    other_agent = Agent(
+        name="Writer",
+        slug="writer",
+        description="Writes notes.",
+        instructions="Write the notes.",
+        skills=[],
+        harness=agent.harness,
+        model=agent.model,
+        owner_id=member.id,
+        is_private=False,
+    )
+    druks_db.add(other_agent)
+    await druks_db.flush()
+    elsewhere = await _add_lesson(
+        druks_db, other_agent, member, "Keep notes short.", state=LessonState.ACCEPTED
+    )
+    form = {
+        "name": agent.name,
+        "description": agent.description,
+        "instructions": agent.instructions,
+        "skills": [],
+        "services": [],
+        "harness": agent.harness,
+        "model": agent.model,
+        "isPrivate": False,
+        "ownerId": owner.id,
+        "channelId": None,
+        "numberId": None,
+        "picture": None,
+        "version": 1,
+        "movedLessonIds": [],
+    }
+    url = f"/api/agents/{agent.id}"
+    headers = {IDENTITY_HEADER: owner.username}
+
+    with header_client(tmp_path) as client:
+        moved = client.put(
+            url,
+            json={
+                **form,
+                "instructions": f"{agent.instructions}\n\nTag the release.",
+                "movedLessonIds": [tags.id],
+            },
+            headers=headers,
+        )
+        # An editor opened before the move still holds the first version, without the text.
+        stale = client.put(url, json=form, headers=headers)
+        refused = [
+            client.put(
+                url, json={**form, "version": 2, "movedLessonIds": [lesson.id]}, headers=headers
+            )
+            for lesson in (retired, elsewhere, hidden)
+        ]
+        listed = client.get(f"{url}/lessons", headers=headers).json()
+
+    assert [moved.status_code, stale.status_code] == [200, 409]
+    assert "Someone saved this agent after you opened the editor" in stale.json()["detail"]
+    assert [response.status_code for response in refused] == [422, 422, 422]
+    assert "invisible_unicode_U+200B" in refused[2].json()["detail"]
+    await druks_db.refresh(agent)
+    tags, elsewhere = await _read(druks_db, tags), await _read(druks_db, elsewhere)
+    assert (agent.instructions, agent.version) == (
+        "Open the release pull request.\n\nTag the release.",
+        2,
+    )
+    assert (tags.state, tags.retired_by, tags.decided_by, tags.corrected_by) == (
+        LessonState.MOVED,
+        owner.id,
+        owner.id,
+        member.id,
+    )
+    assert elsewhere.state == LessonState.ACCEPTED
+    assert await agent.list_lessons(druks_db) == [notes, hidden]
+    assert {lesson["id"]: lesson["state"] for lesson in listed}[tags.id] == LessonState.MOVED

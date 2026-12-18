@@ -287,13 +287,14 @@ export interface AgentChat {
 export interface AgentLesson {
   id: string
   text: string
-  state: 'proposed' | 'accepted' | 'declined' | 'retired'
+  state: 'proposed' | 'accepted' | 'declined' | 'retired' | 'moved'
   replaces: string[]
   conversationId: string | null
   correctedBy: Account
   decidedBy: Account | null
   decidedAt: string | null
-  // Who retired the lesson or rolled it back. Null for a lesson that a newer one replaced.
+  // Who retired the lesson, rolled it back, or moved it to the instructions. Null for a lesson
+  // that a newer one replaced.
   retiredBy: Account | null
   retiredAt: string | null
   isEdited: boolean
@@ -991,6 +992,8 @@ export interface AgentUsage {
 
 export interface Agent extends Omit<AgentInput, 'picture'> {
   id: string
+  // Each save of the editor adds one. A save names the version that its form started from.
+  version: number
   // The name of the agent in the file of a workflow. A rename keeps it.
   slug: string
   picture: FileSummary | null

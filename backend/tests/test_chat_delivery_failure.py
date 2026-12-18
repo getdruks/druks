@@ -219,6 +219,8 @@ async def test_a_turn_fails_without_a_retry_once_a_public_agent_turns_private(
         channel_id=None,
         number_id=None,
         picture=None,
+        version=agent.version,
+        moved_lesson_ids=[],
         **{**AGENT, "is_private": True},
     )
     message = await conversation.get_unanswered_message(druks_db)

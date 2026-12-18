@@ -46,6 +46,10 @@ class AgentUpdateRequest(AgentRequest):
     channel_id: NonBlank | None = Field(alias="channelId")
     number_id: NonBlank | None = Field(alias="numberId")
     picture: NonBlank | None
+    # The version of the agent that the form started from.
+    version: int
+    # The accepted lessons whose text the editor added to the instructions.
+    moved_lesson_ids: list[str] = Field(alias="movedLessonIds")
 
 
 class AgentPreviewRequest(AgentDraft):
@@ -70,6 +74,7 @@ class AgentResponse(Schema):
     channel_id: str | None
     number_id: str | None
     picture: FileSummary | None
+    version: int
 
 
 class AgentBillingResponse(Schema):
