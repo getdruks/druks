@@ -1177,7 +1177,8 @@ that a feed can load more. The player shows a ring where the agent clicked, and 
 shortens the time when nothing moves.
 
 Between two steps, Druks records the first 10 seconds. The screen recording of one
-step is 60 seconds at most. Druks records nothing after the last step. A browser without a
+step is 60 seconds at most. Druks records nothing after the last step. The first page that
+a browser opens gets only a screenshot. A browser without a
 screen gets only a screenshot after each step. Druks does not record sign-in windows
 or browsers that app code drives directly.
 

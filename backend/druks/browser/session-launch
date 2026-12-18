@@ -385,7 +385,9 @@ async function startRecorder() {
   };
 
   async function startNextScreenRecording(seconds) {
-    if (area) {
+    // The screen shows only Chrome's blank tab until the first page opens. PinchTab loads
+    // that page in a tab behind it.
+    if (area && tabId) {
       const last = current;
       // The next one runs before the last one stops, so no moment is lost.
       current = await startScreenRecording(area, seconds);
