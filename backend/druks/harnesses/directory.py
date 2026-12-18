@@ -242,13 +242,41 @@ async def add_provider(session: AsyncSession, provider_id: str) -> dict:
     raise KeyError(provider_id)
 
 
+def get_api_url(provider_id: str, settings: dict[str, str]) -> str:
+    """The API URL of a directory provider, with the values of its settings."""
+    api_url = _PROVIDERS[provider_id]["api_url"]
+    for name, value in settings.items():
+        api_url = api_url.replace(f"${{{name}}}", value)
+    return api_url
+
+
+async def check_key(provider_id: str, key: str, settings: dict[str, str]) -> None:
+    """Ask the provider for its model list with ``key``. Raises :class:`KeyCheckError` when
+    the provider answers 401. Any other answer passes: a provider with no model list at its
+    API URL, or a key that can only call a model, can answer 403."""
+    provider = _PROVIDERS[provider_id]
+    auth_header, auth_prefix = provider.get("auth", _BEARER)
+    try:
+        async with httpx.AsyncClient(timeout=_TIMEOUT_SECONDS) as client:
+            response = await client.get(
+                f"{get_api_url(provider_id, settings)}/models",
+                headers={auth_header: f"{auth_prefix}{key}"},
+            )
+    except httpx.HTTPError:
+        logger.warning("Could not check the key of %s", provider_id, exc_info=True)
+        return
+    if response.status_code == 401:
+        raise exceptions.KeyCheckError(
+            f"{provider['label']} refused the key (unauthorized). Check the key, and paste it "
+            "again."
+        )
+
+
 def get_secret(key: VaultSecret) -> Secret:
     """The Drukbox entry for the key of a directory provider. The proxy writes the key on the
     host of the URL that the key's settings make, in the header of the provider's SDK."""
     provider = _PROVIDERS[key.audience_name]
-    api_url = provider["api_url"]
-    for name, value in key.identity["settings"].items():
-        api_url = api_url.replace(f"${{{name}}}", value)
+    api_url = get_api_url(key.audience_name, key.identity["settings"])
     auth_header, auth_prefix = provider.get("auth", _BEARER)
     return Secret(
         key.secrets["value"],

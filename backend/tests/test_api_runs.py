@@ -4,6 +4,7 @@ import pytest
 from conftest import connect_provider, connect_service
 from druks.accounts.models import Account
 from druks.durable.exceptions import AgentCallNotFound
+from druks.durable.models import Artifact
 from druks.durable.reads import get_agent_call_files
 from druks.harnesses.providers import AnthropicProvider
 from druks.sandbox.models import IssuedSandboxSecret, SandboxIdentity, SecretRef
@@ -309,6 +310,31 @@ async def test_a_run_reads_with_its_app_and_work_item(druks_client, druks_db):
     assert body["run"]["id"] == run.id
     assert body["run"]["state"] == "failed"
     assert body["run"]["failure"] == "the disk is full"
+
+
+async def test_a_run_reads_with_the_documents_of_its_calls(druks_client, druks_db):
+    run = await seed_run(druks_db, kind=Summarize.kind, state="finished")
+    draft = await seed_call(druks_db, run, "draft", status="succeeded")
+    await seed_call(druks_db, run, "check", status="succeeded")
+    report = await seed_call(druks_db, run, "report", status="succeeded")
+    druks_db.add_all(
+        [
+            Artifact(
+                agent_call_id=draft.id, kind="markdown", title="Draft plan", path="artifact.md"
+            ),
+            Artifact(
+                agent_call_id=report.id, kind="markdown", title="Final plan", path="artifact.md"
+            ),
+        ]
+    )
+    await druks_db.flush()
+
+    response = await druks_client.get(f"/api/runs/{run.id}")
+
+    assert [(document["kind"], document["title"]) for document in response.json()["documents"]] == [
+        ("markdown", "Draft plan"),
+        ("markdown", "Final plan"),
+    ]
 
 
 async def test_a_person_reads_the_run_of_another_account(druks_client, druks_db):

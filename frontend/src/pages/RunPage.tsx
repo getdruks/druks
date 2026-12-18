@@ -3,10 +3,13 @@ import { useEffect } from 'react'
 import { useLocation } from 'wouter'
 
 import { api, ApiError } from '../api/client'
+import type { ArtifactDescriptor } from '../api/types'
 import { getAppUI } from '../apps/registry'
+import { Markdown } from '../components/Markdown'
 import { Page } from '../components/Page'
 import { queryGate } from '../components/QueryGate'
 import { isActiveRun } from '../lib/states'
+import { workflowLabel } from '../lib/workflows'
 import { RunBlock } from '../components/RunBlock'
 
 // A run opens on its work item's page when its app has one; any other run renders here.
@@ -43,6 +46,24 @@ export function RunPage({ id }: { id: string }) {
         selected={false}
         onRetried={(runId) => navigate(`/runs/${runId}`)}
       />
+      {Object.entries(data!.texts).map(([name, text]) => (
+        <section className="review-artifact" aria-label={workflowLabel(name)} key={name}>
+          <div className="review-artifact-title">{workflowLabel(name)}</div>
+          <Markdown source={text} />
+        </section>
+      ))}
+      {data!.documents.map((document) => <Document key={document.id} document={document} />)}
     </Page>
+  )
+}
+
+function Document({ document }: { document: ArtifactDescriptor }) {
+  const query = useQuery({ queryKey: ['artifact', document.id], queryFn: () => api.artifact(document.id) })
+  return (
+    <section className="review-artifact" aria-label={document.title}>
+      <div className="review-artifact-title">{document.title}</div>
+      {queryGate(query, { loadingMsg: 'loading document', errorMsg: `could not load ${document.title}` }) ??
+        (document.kind === 'markdown' ? <Markdown source={query.data!.content} /> : <pre>{query.data!.content}</pre>)}
+    </section>
   )
 }

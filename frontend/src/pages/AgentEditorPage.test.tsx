@@ -58,7 +58,7 @@ beforeEach(() => {
     { provider: 'openai', label: 'OpenAI', models: [{ id: 'openai/gpt', label: 'GPT' }], fetchedAt: '' },
   ])
   vi.spyOn(api, 'agentBilling').mockImplementation(async (input) => {
-    if (input.isPrivate && input.harness === 'opencode') throw new Error('OpenCode runs on an API key only. Choose Everyone or another harness.')
+    if (input.isPrivate && input.harness === 'opencode') throw new Error('add the Anthropic API key in Settings → Providers.')
     if (input.model === 'openai/gpt') throw new Error('No OpenAI credential can pay for this model.')
     return { method: input.isPrivate ? 'subscription' : 'api_key', providerLabel: 'Anthropic', account: input.isPrivate ? member : null }
   })
@@ -302,10 +302,29 @@ it('lists only the models that can run the agent, and its current pick', async (
   await waitFor(() => expect(within(screen.getByRole('group', { name: 'OpenCode' })).getAllByRole('button')).toHaveLength(1))
   const pick = within(screen.getByRole('group', { name: 'OpenCode' })).getByRole('button', { name: /Claude Opus/ }) as HTMLButtonElement
   expect(pick.disabled).toBe(true)
-  expect(pick.textContent).toContain('OpenCode runs on an API key only')
+  expect(pick.textContent).toContain('add the Anthropic API key')
   expect((within(screen.getByRole('group', { name: 'Claude Code' })).getByRole('button') as HTMLButtonElement).disabled).toBe(false)
   expect(screen.queryByRole('group', { name: 'Codex' })).toBeNull()
   expect(screen.queryByRole('group', { name: 'pi' })).toBeNull()
+})
+
+it('says that a private agent on a tool that takes no plan runs on the shared key', async () => {
+  vi.mocked(api.agent).mockResolvedValue({ ...agent, isPrivate: true, channelId: null, harness: 'opencode', model: 'infomaniak/kimi' })
+  vi.mocked(api.agentBilling).mockResolvedValue({ method: 'api_key', providerLabel: 'Infomaniak', account: null })
+  renderEditor(member, agent.id)
+  expect(await screen.findByText('It runs on the shared Infomaniak API key.')).toBeTruthy()
+})
+
+it('says why each model that the list leaves out cannot run the agent', async () => {
+  vi.mocked(api.agent).mockResolvedValue({ ...agent, isPrivate: true, channelId: null })
+  renderEditor(member, agent.id)
+  fireEvent.click(await screen.findByRole('button', { name: /^Model:/ }))
+  const reasons = await screen.findAllByText(/add the Anthropic API key|No OpenAI credential/, { selector: '.agents-note span' })
+  expect(reasons.map((reason) => reason.textContent)).toEqual([
+    'OpenAI models on Codex: No OpenAI credential can pay for this model.',
+    'Anthropic models on OpenCode: add the Anthropic API key in Settings → Providers.',
+    'OpenAI models on OpenCode: add the Anthropic API key in Settings → Providers.',
+  ])
 })
 
 it('lists every model with its reason when none can run the agent', async () => {

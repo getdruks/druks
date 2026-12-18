@@ -583,6 +583,30 @@ describe('Chat page', () => {
     expect((screen.getByRole('textbox') as HTMLTextAreaElement).value).toBe('Keep this draft')
   })
 
+  it('says why an interrupted turn stopped when Druks knows the cause', async () => {
+    const reason = "This turn stopped: the agent's provider refused its key or sign-in. Check it in Settings → Providers. Open https://druks.example/settings/providers"
+    vi.mocked(chatApi.get).mockResolvedValue({ ...conversation, activeMessageId: null, messages: [
+      { ...message, state: 'interrupted', deliveredAt: null },
+      { ...message, id: '11', role: 'assistant', body: reason, state: null, replyTo: message.id },
+    ] })
+    mount()
+    await connected()
+    expect(screen.getByRole('link', { name: 'https://druks.example/settings/providers' })).toBeTruthy()
+    expect(screen.queryByText('This turn stopped before it finished.')).toBeNull()
+  })
+
+  it("keeps its own line for an interrupted turn of a channel's chat", async () => {
+    const reply = 'This turn stopped before it finished. Send the message again to retry.'
+    vi.mocked(chatApi.get).mockResolvedValue({ ...conversation, source: 'slack', activeMessageId: null, messages: [
+      { ...message, state: 'interrupted', deliveredAt: null },
+      { ...message, id: '11', role: 'assistant', body: reply, state: null, replyTo: message.id },
+    ] })
+    mount()
+    await connected()
+    expect(screen.getByText('This turn stopped before it finished.')).toBeTruthy()
+    expect(screen.queryByText(reply)).toBeNull()
+  })
+
   it('reconnects the stream without resending a saved message or duplicating text', async () => {
     mount()
     const first = await connected()

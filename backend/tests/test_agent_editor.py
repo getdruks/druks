@@ -167,7 +167,7 @@ async def test_billing_read_matches_execution_for_owner_shared_key_and_unattende
     assert shared.json() == {"method": "api_key", "providerLabel": "Anthropic", "account": None}
 
 
-async def test_billing_read_explains_missing_credentials_and_private_key_only_harness(
+async def test_billing_read_explains_missing_credentials_and_the_key_a_private_agent_needs(
     tmp_path: Path, druks_db
 ):
     admin = await Account.get_or_create(druks_db, "admin@example.com")
@@ -188,7 +188,7 @@ async def test_billing_read_explains_missing_credentials_and_private_key_only_ha
     assert missing.status_code == 422
     assert "subscription" in missing.json()["detail"]
     assert key_only.status_code == 422
-    assert "API key only" in key_only.json()["detail"]
+    assert "add the Anthropic API key" in key_only.json()["detail"]
     assert forbidden.status_code == 403
 
 

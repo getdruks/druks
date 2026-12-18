@@ -807,7 +807,9 @@ workflows:
 ```
 
 Druks keeps the `markdown` output of an instruction as the document of the
-call, under the `label` of the output, or else under its name. When two steps
+call, under the `label` of the output, or else under its name. The page of a run
+with no record shows the document of each call of the run, and the `text` answer of
+each of its steps. It also shows the `markdown` answer of a step that runs a script. When two steps
 of a run call one instruction, the second call goes on in the agent session of
 the first, so `enrich` knows what `scout` found. A step that must start fresh
 names another instruction. The call waits for quota as each instruction call

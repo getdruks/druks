@@ -73,9 +73,7 @@ class DraftAgent(Workflow):
                         owner_id=self.account_id,
                     )
                     try:
-                        await Agent.check_harness(
-                            session, candidate.harness, candidate.model, private_access
-                        )
+                        await Agent.check_harness(session, candidate.harness, candidate.model)
                         await candidate.get_config(session)
                     except (HarnessError, ValidationError):
                         continue
@@ -111,7 +109,7 @@ class DraftAgent(Workflow):
         choice = next(
             (preference for preference in preferences if preference in choices), choices[0]
         )
-        await Agent.check_harness(session, **choice)
+        await Agent.check_harness(session, choice["harness"], choice["model"])
         enabled_names = {skill.name for skill in skills}
         return {
             "name": draft.name,

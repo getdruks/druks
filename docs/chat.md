@@ -282,9 +282,10 @@ says. A rename keeps the slug. Druks refuses a name whose slug another agent has
 **Services** lists the services and MCP servers that the agent reaches. The agent
 reaches no other. A new agent lists none. Each row shows your own sign-in at that
 service.
-The model picker groups models by the harness that runs them and shows why a model
-cannot run.
-Choose **Only you** for a private agent or **Everyone** for a public agent.
+Choose **Only you** for a private agent or **Everyone** for a public agent, above the
+model.
+The model picker groups models by the harness that runs them. When some model can run,
+the picker leaves out the models that cannot, and the editor says why under the picker.
 The editor names who pays, including when an admin edits another owner's agent.
 The browser keeps an unsaved draft through a reload. **Discard draft** on New agent
 and **Discard** on Edit clear it. A change to the saved agent also clears an older draft.
@@ -373,7 +374,9 @@ Each row opens the agent page. Its menu offers Duplicate to everyone who can see
 It also offers Edit and Delete when you can change it.
 The list shows the model, access or owner, and the Slack channel when it has one.
 **Last 7 days** shows runs and the cost of runs plus chat turns in the 7 days
-before now. The run count and run cost include only workflows that you can use.
+before now. The runs are those that a chat with the agent starts, and those of a workflow
+whose file names the agent. The run count and run cost include only workflows that you
+can use.
 Two people can thus see different numbers for the same agent. Chat-turn cost includes
 all of the agent's turns except Try it. **Used** is the last ask in that period: a person's message,
 including a Slack message, or a run of a workflow that you can use.
@@ -402,7 +405,8 @@ reaches the next turn.
 
 A private agent runs on its owner's subscription. With
 [Include apps](configuration.md#personal-and-installation-settings) on, it
-loads the apps of that subscription.
+loads the apps of that subscription. On a harness that takes no subscription, such as
+OpenCode, a private agent runs on the installation's API key for the model's provider.
 
 A public agent runs on the installation's API key for the model's provider or, without
 one, on the default account's subscription. It never runs on the subscription of the
@@ -493,8 +497,9 @@ Otherwise, the sandbox expires with its lease.
 A cancelled turn shows **Cancelled**. Druks keeps the text that the agent
 already sent. **Send again** saves a new message with the same text and file.
 
-If a turn dies, Druks shows **Interrupted**. Druks never sends that turn again
-by itself. **Send again** saves a new message with the same text and file. Such a
+If a turn dies, Druks shows **Interrupted**. When the provider refused its key or
+sign-in, or hit its usage or rate limit, an operator also reads that cause and a link to
+**Settings → Providers**. Druks never sends that turn again by itself. **Send again** saves a new message with the same text and file. Such a
 message can cause the agent to do an external action again.
 
 Druks tries a delivery up to five times. It stops at the first attempt when a

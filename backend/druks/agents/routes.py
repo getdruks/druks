@@ -120,12 +120,7 @@ async def list_agent_details(
 ) -> list[dict]:
     since = datetime.now(UTC) - timedelta(days=7)
     usable_workflows = await account.list_usable_workflows()
-    activity = await Agent.list_activity(
-        session,
-        [agent.id for agent in agents],
-        workflows=[workflow.kind for workflow in usable_workflows],
-        since=since,
-    )
+    activity = await Agent.list_activity(session, agents, workflows=usable_workflows, since=since)
     owners = {
         owner.id: owner
         for owner in await session.scalars(

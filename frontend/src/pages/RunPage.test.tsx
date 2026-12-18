@@ -11,7 +11,7 @@ import { RunPage } from './RunPage'
 
 vi.mock('../api/client', async (importOriginal) => ({
   ...(await importOriginal<typeof import('../api/client')>()),
-  api: { getRun: vi.fn(), retryRun: vi.fn() },
+  api: { getRun: vi.fn(), retryRun: vi.fn(), artifact: vi.fn() },
 }))
 
 registerAppUI({
@@ -28,6 +28,8 @@ const failed: RunDetail = {
     failure: 'the disk is full', gate: null, createdAt: '2026-11-17T10:00:00Z',
     updatedAt: '2026-11-17T10:01:00Z', accountUsername: 'op@example.com', agentCalls: [],
   },
+  documents: [],
+  texts: {},
 }
 
 function mount() {
@@ -55,6 +57,22 @@ it('shows a run about no work item with why it failed', async () => {
   mount()
   expect(await screen.findByText('the disk is full')).toBeTruthy()
   expect(screen.getByRole('button', { name: /retry/i })).toBeTruthy()
+})
+
+it('shows the documents that the calls of the run wrote', async () => {
+  getRun.mockResolvedValue({ ...failed, documents: [{ id: 'artifact-1', kind: 'markdown', title: 'Solution report', name: 'artifact.md' }] })
+  vi.mocked(api.artifact).mockResolvedValue({ kind: 'markdown', title: 'Solution report', content: '# Two Sum\n\nA one-pass hash map.' })
+  mount()
+  const document = await screen.findByRole('region', { name: 'Solution report' })
+  await waitFor(() => expect(document.querySelector('h1')?.textContent).toBe('Two Sum'))
+  expect(document.textContent).toContain('A one-pass hash map.')
+})
+
+it('shows the text answers of the steps of the run', async () => {
+  getRun.mockResolvedValue({ ...failed, texts: { daily_tip: 'Use `collections.Counter` to count.' } })
+  mount()
+  const answer = await screen.findByRole('region', { name: 'Daily tip' })
+  expect(answer.querySelector('code')?.textContent).toBe('collections.Counter')
 })
 
 it('opens the new run after a retry', async () => {

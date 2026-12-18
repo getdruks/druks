@@ -14,7 +14,7 @@ from . import directory
 from .connections import connect_key, connect_subscription, connect_token
 from .constants import CONNECTED_SIGNAL
 from .datastructures import CompletedConnect
-from .exceptions import ConnectError
+from .exceptions import ConnectError, KeyCheckError
 from .models import ProviderCatalog
 from .providers import Provider, get_provider, get_providers, is_registered
 from .schemas import (
@@ -219,6 +219,10 @@ async def create_key(
         raise HTTPException(status_code=404, detail=f"Unknown provider: {provider_id!r}") from error
     settings = {name: settings.get(name, "").strip() for name in entry["settings"]}
     if all(directory.SETTING_VALUE.fullmatch(value) for value in settings.values()):
+        try:
+            await directory.check_key(provider_id, key, settings)
+        except KeyCheckError as error:
+            raise HTTPException(status_code=422, detail=str(error)) from error
         return await VaultSecret.paste(
             session,
             Audience.provider(provider_id),

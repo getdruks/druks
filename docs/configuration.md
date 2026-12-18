@@ -1373,8 +1373,10 @@ its `bedrock-mantle` host. Amazon Bedrock takes a Bedrock API key, not AWS acces
 The key form has a field for the key and a field for each setting of the provider.
 A setting is a variable that the API URL names, for example `INFOMANIAK_PRODUCT_ID`
 or `AZURE_RESOURCE_NAME`. A setting is not a secret. A setting value is a name,
-not a URL: letters, digits, `.`, `-`, and `_` only. **Save** stores the key and the
-settings, and adds the provider and its model list. When you remove the key, Druks
+not a URL: letters, digits, `.`, `-`, and `_` only. **Save** asks the provider for its
+model list with the key first, and refuses the key when the provider answers 401. Any other
+answer lets the key through, because some providers have no model list at their API URL.
+Then **Save** stores the key and the settings, and adds the provider and its model list. When you remove the key, Druks
 removes the provider.
 
 Provider details show the documentation URL and the API URL that Druks keeps. When

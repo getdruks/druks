@@ -186,6 +186,12 @@ INTERRUPTED_MESSAGE = "This turn stopped before it finished. Send the message ag
 USAGE_LIMIT_INTERRUPTED_MESSAGE = (
     "This turn stopped: the agent's provider hit its usage or rate limit."
 )
+# Shown to an operator, as the usage-limit reply is, when the provider refused the key or the
+# sign-in.
+AUTH_INTERRUPTED_MESSAGE = (
+    "This turn stopped: the agent's provider refused its key or sign-in. Check it in "
+    "Settings → Providers."
+)
 # Druks sends this line itself: the chat's agent shares the run's login, so its turn
 # would fail on the same limit.
 QUOTA_WAIT_MESSAGE = (

@@ -611,6 +611,25 @@ class AppWorkflow(WorkflowPart):
         )
 
 
+def list_text_answers(workflow, instructions, step_files) -> list[str]:
+    """The name of each answer of a step of ``workflow`` that is one text: a text output,
+    or a markdown output of a step with no agent. The markdown answer of an agent is the
+    document of its call. ``instructions`` and ``step_files`` hold those parts by name."""
+    names = []
+    for step in workflow.steps:
+        instruction = instructions.get(step.instruction)
+        step_file = step_files.get(step.uses)
+        outputs = [
+            *step.outputs,
+            *(instruction.outputs if instruction else []),
+            *(step_file.outputs if step_file else []),
+        ]
+        has_agent = instruction or (step_file and step_file.prompt)
+        forms = ("text",) if has_agent else ("text", "markdown")
+        names += [output.name for output in outputs if output.type in forms and not output.many]
+    return names
+
+
 def list_typed_values(workflow, records, instructions, step_files, workflow_files) -> list[Entry]:
     """What gives a type to an output with only a name in ``workflow``: each field of its
     record, and each typed output of the workflow, of its steps, of their instructions,

@@ -19,6 +19,7 @@ from druks.durable.models import AgentCall
 from druks.exceptions import ObjectNotFound
 from druks.secrets.models import VaultSecret
 from druks.settings import get_settings
+from druks.workflows import Workflow
 
 from . import actions, folder, pages, schemas, spec
 
@@ -326,6 +327,19 @@ async def list_results(manifest: spec.Workflow, runs: list[schemas.WorkflowRun])
             if texts and (line := first_line(texts[0])):
                 results[run_id] = line
     return results
+
+
+async def list_texts(workflow: type[Workflow], run_id: str) -> dict[str, str]:
+    """The text answers of the steps of a run of ``workflow``, a workflow of a manifest file,
+    by name, as ``spec.list_text_answers`` names them."""
+    names = workflow.text_answers
+    answers = {}
+    if names:
+        for checkpoint in await DBOS.list_workflow_steps_async(run_id):
+            # The ``write`` checkpoint of a step holds what the step answered.
+            if checkpoint["function_name"].endswith(".write") and checkpoint["output"]:
+                answers |= checkpoint["output"]["answer"]
+    return {name: answers[name] for name in names if answers.get(name)}
 
 
 async def list_current_steps(
