@@ -1,4 +1,3 @@
-import re
 from collections.abc import Sequence
 from datetime import datetime, timedelta
 from typing import TYPE_CHECKING
@@ -31,11 +30,6 @@ from druks.models import Base
 
 if TYPE_CHECKING:
     from druks.browser.agent_browsers import AgentBrowser
-
-# A bare host: labels of letters, digits and hyphens, with at least one dot. The last
-# label starts with a letter, so an address of numbers is no site: a site also serves
-# its subdomains, and an address has none.
-SITE_RE = re.compile(r"^(?:[a-z0-9](?:[a-z0-9-]*[a-z0-9])?\.)+[a-z](?:[a-z0-9-]*[a-z0-9])?$")
 
 
 class BrowserProfile(Base, Uuid7Pk, SoftDelete):
@@ -113,7 +107,7 @@ class BrowserProfile(Base, Uuid7Pk, SoftDelete):
         """Make a profile of ``account`` for the site. With no account, make the shared
         profile of the installation."""
         site = site.strip().lower()
-        if len(site) > constants.SITE_MAX_LENGTH or not SITE_RE.match(site):
+        if len(site) > constants.SITE_MAX_LENGTH or not constants.SITE_RE.match(site):
             raise BrowserSiteInvalidError(site)
         profile = cls(account_id=account and account.id, site=site, is_read_only=is_read_only)
         try:
