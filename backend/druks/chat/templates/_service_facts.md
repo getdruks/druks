@@ -7,5 +7,8 @@ have changed since.
 {% for label, value in service.facts.items() %}
   - {% filter truncate(400, leeway=0) %}{{ label }}: {{ value | join(", ") if value is sequence and value is not string else value }}{% endfilter +%}
 {% endfor %}
+{% if service.left_out %}
+  - {{ service.left_out }} more not shown
+{% endif %}
 {% endfor %}
 {% endfilter %}

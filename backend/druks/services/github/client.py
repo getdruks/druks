@@ -185,25 +185,104 @@ class GitHubClient:
             auto_retry=RETRY_SERVER_ERROR,
         )
 
-    async def list_repos(self) -> list[dict[str, Any]]:
-        """The repositories the installation can see, as
-        ``[{"full_name": "<owner>/<name>", "description": ...}, ...]``."""
+    async def list_repos(self, installation_id: int = 0) -> list[dict[str, Any]]:
+        """The repositories that the token reaches, in GitHub's order, as
+        ``[{"full_name": "<owner>/<name>", "description": ..., "node_id": ...,
+        "pushed_at": ...}, ...]``. With ``installation_id``, the token is a person's, and
+        reaches the repositories of that installation that the person also reaches.
+        Without it, the token is the installation's own. ``pushed_at`` is empty for a
+        repository with no commits."""
+        apps = self._github.rest.apps
         repos: list[dict[str, Any]] = []
         page = 1
         while True:
-            response = await self._github.rest.apps.async_list_repos_accessible_to_installation(
-                per_page=100,
-                page=page,
-            )
+            if installation_id:
+                response = await apps.async_list_installation_repos_for_authenticated_user(
+                    installation_id, per_page=100, page=page
+                )
+            else:
+                response = await apps.async_list_repos_accessible_to_installation(
+                    per_page=100, page=page
+                )
             items = response.parsed_data.repositories
             repos.extend(
-                {"full_name": repository.full_name, "description": repository.description}
+                {
+                    "full_name": repository.full_name,
+                    "description": repository.description,
+                    "node_id": repository.node_id,
+                    "pushed_at": str(repository.pushed_at or ""),
+                }
                 for repository in items
             )
             if len(items) < 100:
-                break
+                return repos
             page += 1
-        return repos
+
+    async def list_user_installation_ids(self) -> list[int]:
+        """The ids of the App's installations that a person's token reaches and that are
+        not suspended."""
+        installation_ids = []
+        page = 1
+        while True:
+            response = await self._github.rest.apps.async_list_installations_for_authenticated_user(
+                per_page=100, page=page
+            )
+            batch = response.parsed_data.installations
+            installation_ids.extend(item.id for item in batch if not item.suspended_at)
+            if len(batch) < 100:
+                return installation_ids
+            page += 1
+
+    async def list_required_checks(
+        self, node_ids: Sequence[str]
+    ) -> dict[str, tuple[str, list[str]] | None]:
+        """The default branch of each repository of ``node_ids``, by its full name, with the
+        checks required to merge into it: those of its branch protection, as a person
+        without admin rights sees them, and those of the active rulesets. None for a
+        repository with no commits, which has no default branch."""
+        required = {}
+        # GitHub answers at most 100 nodes at a time.
+        for start in range(0, len(node_ids), 100):
+            data = await self._github.async_graphql(
+                """
+                query RequiredChecks($ids: [ID!]!) {
+                  nodes(ids: $ids) {
+                    ... on Repository {
+                      nameWithOwner
+                      defaultBranchRef {
+                        name
+                        refUpdateRule { requiredStatusCheckContexts }
+                        rules(first: 100) {
+                          nodes {
+                            parameters {
+                              ... on RequiredStatusChecksParameters {
+                                requiredStatusChecks { context }
+                              }
+                            }
+                          }
+                        }
+                      }
+                    }
+                  }
+                }
+                """,
+                {"ids": list(node_ids[start : start + 100])},
+            )
+            for node in data["nodes"]:
+                branch = node["defaultBranchRef"]
+                if not branch:
+                    required[node["nameWithOwner"]] = None
+                    continue
+                protection = branch["refUpdateRule"] or {}
+                contexts = list(protection.get("requiredStatusCheckContexts") or [])
+                for rule in branch["rules"]["nodes"]:
+                    parameters = rule["parameters"] or {}
+                    contexts.extend(
+                        check["context"] for check in parameters.get("requiredStatusChecks", [])
+                    )
+                # A check that both the protection and a ruleset require is told once.
+                required[node["nameWithOwner"]] = (branch["name"], list(dict.fromkeys(contexts)))
+        return required
 
     async def create_repo_from_template(self, owner: str, template_repo: str, name: str) -> str:
         """A new private repo ``name`` under ``owner``, generated from the

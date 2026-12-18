@@ -52,16 +52,24 @@ class Connection(Subject):
     A sign-in is also what a run can be about, as ``subject = Connection`` says. Its id
     is the id of its vault row, and it shows itself by its login. It belongs to the
     account that signed in, so only that account sees a run on it. ``row.apps`` names
-    the apps and the Workflow files that this person lets run on it."""
+    the apps and the Workflow files that this person lets run on it.
+
+    ``resources`` names what the token of a box covers, when a workspace narrows the row
+    to them, such as the repositories of a GitHub App key. Empty means all that the row
+    reaches."""
 
     service: "type[Service]"
     row: VaultSecret
+    resources: tuple[str, ...]
 
-    def __init__(self, service: "type[Service]", row: VaultSecret) -> None:
+    def __init__(
+        self, service: "type[Service]", row: VaultSecret, *, resources: tuple[str, ...] = ()
+    ) -> None:
         # The class is frozen, as each subject is.
         object.__setattr__(self, "id", row.id)
         object.__setattr__(self, "service", service)
         object.__setattr__(self, "row", row)
+        object.__setattr__(self, "resources", resources)
 
     def __str__(self) -> str:
         return self.login or self.id
@@ -358,6 +366,16 @@ class Service:
         each agent call whose box reaches the service through ``connection``. The default
         reads nothing."""
         return {}
+
+    @classmethod
+    def get_reached_facts(
+        cls, facts: dict[str, str | list[str]], resources: tuple[str, ...]
+    ) -> dict[str, str | list[str]]:
+        """The part of the kept ``facts`` that a box reaches, when a workspace narrows the
+        box's token to ``resources``. Druks keeps the facts for the whole vault row, so a
+        service whose facts name resources keeps only those of ``resources`` here. The
+        default keeps them all."""
+        return facts
 
     @classmethod
     def connect_fields(cls) -> list[dict[str, Any]]:

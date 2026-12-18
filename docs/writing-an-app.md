@@ -2521,6 +2521,13 @@ Druks keeps the facts of each connection with the time that it read them. It rea
 them again when they are a day old, after someone saves the card or signs in again,
 and after an install. When a read fails, Druks logs it and keeps the old facts.
 
+A workspace can narrow the row of a sandbox to some `resources`, such as the
+repositories of a GitHub App key. Druks keeps the facts for the whole row. Override
+`get_reached_facts` to keep only the facts of the resources that the sandbox's token
+covers. It takes the kept facts and the `resources` of the sandbox, and returns the
+facts that the call is told. Empty `resources` means that the token covers all that
+the row reaches. The default keeps all the facts.
+
 If the service has OAuth endpoints, each account
 uses its own sign-in at the service, with no second consent. If not, the
 default account sends the service's pasted login. Every other account connects

@@ -11,12 +11,14 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from druks.accounts.models import Account
 from druks.mcp import models as mcp_models
 from druks.mcp.enums import Credential
+from druks.prompts.resolver import render_prompt
 from druks.registry import service_registry
 from druks.sandbox.datastructures import McpServer
 from druks.secrets.datastructures import Audience
 from druks.secrets.models import VaultSecret
 
 from .base import Connection
+from .constants import SERVICE_FACT_LINE_CHARS, SERVICE_FACTS_CHARS
 from .models import ServiceFacts
 
 
@@ -91,10 +93,12 @@ async def list_service_facts(
     ``connections`` or one of the ``mcp_servers`` that it reaches as ``account_id``. An
     entry holds the ``agent_facts`` of the service's card, ``at`` the time that Druks last
     stored the card, or, with ``is_read``, the ``ServiceFacts`` that the service reads with
-    the box's credential, ``at`` the time that it read them. When the box reaches two or
-    more services that are ``is_in_people_map``, the last entry names each account that has
-    signed in to two or more of them, with its login at each, ``at`` the time that Druks
-    last stored any of these sign-ins."""
+    the box's credential, as ``Service.get_reached_facts`` narrows them to the
+    connection's ``resources``, ``at`` the time that it read them. When the box reaches two
+    or more services that are ``is_in_people_map``, the last entry names each account that
+    has signed in to two or more of them, with its login at each, ``at`` the time that
+    Druks last stored any of these sign-ins. The facts of each entry fit in its share of
+    the block, and ``left_out`` counts those that do not."""
     reached = {connection.service: connection for connection in connections}
     mcp_hosts = {urlsplit(server.url).hostname for server in mcp_servers}
     if mcp_hosts:
@@ -137,12 +141,13 @@ async def list_service_facts(
                     }
                 )
         if service in reached:
-            row = await ServiceFacts.get_for_connection(session, reached[service])
+            connection = reached[service]
+            row = await ServiceFacts.get_for_connection(session, connection)
             if row:
                 service_facts.append(
                     {
                         "title": service.title,
-                        "facts": row.facts,
+                        "facts": service.get_reached_facts(row.facts, connection.resources),
                         "at": row.fetched_at,
                         "is_read": True,
                     }
@@ -177,4 +182,50 @@ async def list_service_facts(
                     "is_read": False,
                 }
             )
+    if service_facts:
+        return await _fit_in_block(service_facts)
     return service_facts
+
+
+async def _fit_in_block(service_facts: list[dict]) -> list[dict]:
+    """Each entry of ``service_facts`` with as many of its facts as fit in its share of
+    ``SERVICE_FACTS_CHARS``. Druks splits the room that the template leaves evenly among
+    the entries. An entry that needs less than its share gives the rest to the others. An
+    entry keeps its first facts, and ``left_out`` counts the facts that it cuts."""
+    # The template's header and the title of each entry, without a fact.
+    frame = await render_prompt(
+        "chat/_service_facts.md",
+        service_facts=[{**entry, "facts": {}, "left_out": 0} for entry in service_facts],
+    )
+    room = SERVICE_FACTS_CHARS - len(frame)
+    sizes = [
+        {label: _get_line_size(label, value) for label, value in entry["facts"].items()}
+        for entry in service_facts
+    ]
+    fitted = list(service_facts)
+    smallest_first = sorted(range(len(service_facts)), key=lambda index: sum(sizes[index].values()))
+    for position, index in enumerate(smallest_first):
+        share = room // (len(smallest_first) - position)
+        facts = service_facts[index]["facts"]
+        kept = facts
+        used = sum(sizes[index].values())
+        if used > share:
+            # The line that counts the cut facts takes room in the share too.
+            used = _get_line_size("", f"{len(facts)} more not shown")
+            kept = {}
+            for label, value in facts.items():
+                if used + sizes[index][label] > share:
+                    break
+                kept[label] = value
+                used += sizes[index][label]
+        room -= used
+        fitted[index] = {**service_facts[index], "facts": kept, "left_out": len(facts) - len(kept)}
+    return fitted
+
+
+def _get_line_size(label: str, value: str | list[str]) -> int:
+    """The characters of the template's line of a fact: "  - ", the fact cut at its limit,
+    and a line break."""
+    # ast-grep-ignore: rule-3 -- A fact is a text or a list of texts, as get_facts gives it.
+    text = ", ".join(value) if isinstance(value, list) else value
+    return len("  - ") + min(len(f"{label}: {text}"), SERVICE_FACT_LINE_CHARS) + 1

@@ -8,7 +8,7 @@ from urllib.parse import quote
 
 import httpx
 from githubkit import GitHub
-from githubkit.exception import RequestError, RequestFailed
+from githubkit.exception import GraphQLFailed, RequestError, RequestFailed
 from githubkit.retry import RETRY_SERVER_ERROR
 from pydantic import BaseModel, Field, SecretStr
 
@@ -30,6 +30,13 @@ logger = logging.getLogger(__name__)
 # The lookup makes three calls, each with its own timeout and retries, and a chat turn
 # can wait on it.
 _BOT_LOOKUP_TIMEOUT = 10.0
+# Each agent call waits for the read of the facts, so a slow GitHub must not hold it. The
+# read is a page for each hundred repositories and a query for each hundred that it reads.
+_FACTS_TIMEOUT = 30.0
+# The repositories whose branches and checks Druks reads, the most recently pushed. Far
+# more than a call is told, so that a box narrowed to a few of them still finds its own.
+_REPOSITORIES_READ = 500
+_NOT_READ = "Repositories that Druks did not read"
 
 
 class GithubApp(Service):
@@ -192,6 +199,97 @@ class GithubApp(Service):
         ``<id>+<login>@users.noreply.github.com`` address to that user."""
         login = connection.row.identity["login"]
         return login, f"{connection.row.identity['subject']}+{login}@users.noreply.github.com"
+
+    @classmethod
+    async def get_facts(cls, connection: Connection) -> dict[str, str | list[str]]:
+        """Each repository that ``connection`` reaches, by its full name, the most recently
+        pushed first, with its default branch and the checks required to merge into it. A
+        person's sign-in reads with the person's token, through each installation of the App
+        that they reach. The App's own row reads with the token of each installation. An
+        installation that GitHub refuses is left out."""
+        card = await cls.get()
+        if connection.account_id:
+            client = github.GitHubClient(
+                await connection.get_access_token(),
+                app_id=card.identity["app_id"],
+                slug=card.identity["slug"],
+            )
+            async with asyncio.timeout(_FACTS_TIMEOUT):
+                installation_ids = await client.list_user_installation_ids()
+                return await cls._read_repositories(
+                    [(client, installation_id) for installation_id in installation_ids]
+                )
+        # The tokens are minted before the read's time limit, so that a read cut short never
+        # loses a token that the vault was storing.
+        clients = []
+        for account in await cls._app_client(card).list_installation_accounts():
+            try:
+                clients.append((await cls.get_client(account), 0))
+            except (exceptions.GitHubAppNotInstalledError, RequestFailed, RequestError) as error:
+                # A suspended installation gets no token.
+                logger.warning("Druks reads no facts of %s: %s", account, type(error).__name__)
+        async with asyncio.timeout(_FACTS_TIMEOUT):
+            return await cls._read_repositories(clients)
+
+    @staticmethod
+    async def _read_repositories(
+        reads: list[tuple[github.GitHubClient, int]],
+    ) -> dict[str, str | list[str]]:
+        """The facts of the repositories that each client of ``reads`` lists for its
+        installation. ``_NOT_READ`` comes first and counts the repositories past
+        ``_REPOSITORIES_READ`` and those whose checks GitHub refused."""
+        listed = []
+        for client, installation_id in reads:
+            try:
+                repos = await client.list_repos(installation_id)
+            except (RequestFailed, RequestError) as error:
+                logger.warning("Druks lists no repositories of GitHub: %s", type(error).__name__)
+                continue
+            listed.extend((client, repo) for repo in repos)
+        listed.sort(key=lambda item: item[1]["pushed_at"], reverse=True)
+        chosen = listed[:_REPOSITORIES_READ]
+        not_read = len(listed) - len(chosen)
+        required = {}
+        # The token of an installation reads the checks of only that installation's repositories.
+        for client in dict.fromkeys(client for client, _ in chosen):
+            node_ids = [repo["node_id"] for reader, repo in chosen if reader is client]
+            try:
+                required |= await client.list_required_checks(node_ids)
+            except (GraphQLFailed, RequestFailed, RequestError) as error:
+                logger.warning("Druks reads no checks of GitHub: %s", type(error).__name__)
+                not_read += len(node_ids)
+        facts = {_NOT_READ: str(not_read)} if not_read else {}
+        for _, repo in chosen:
+            name = repo["full_name"]
+            if name not in required:
+                continue
+            if not required[name]:
+                facts[name] = "empty, with no default branch"
+                continue
+            branch, checks = required[name]
+            if checks:
+                facts[name] = f"default branch {branch}; required checks: {', '.join(checks)}"
+            else:
+                facts[name] = f"default branch {branch}; no required checks"
+        return facts
+
+    @classmethod
+    def get_reached_facts(
+        cls, facts: dict[str, str | list[str]], resources: tuple[str, ...]
+    ) -> dict[str, str | list[str]]:
+        """The facts of the repositories of ``resources`` that the box's token reaches. As
+        ``issue_token`` mints it, the token reaches only the repositories of the owner of
+        the first one. ``_NOT_READ`` counts those that Druks did not read."""
+        if not resources:
+            return facts
+        owner = resources[0].split("/", 1)[0].lower()
+        reached = {
+            resource.lower() for resource in resources if resource.split("/", 1)[0].lower() == owner
+        }
+        told = {name: value for name, value in facts.items() if name.lower() in reached}
+        if not_read := len(reached) - len(told):
+            return {_NOT_READ: str(not_read), **told}
+        return told
 
     @classmethod
     async def get_client(cls, owner_or_repo: str) -> github.GitHubClient:

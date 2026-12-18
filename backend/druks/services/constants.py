@@ -13,3 +13,7 @@ OAUTH_MINT_WAIT_ATTEMPTS = 150
 
 # How long Druks keeps what a service read from its provider before it reads it again.
 SERVICE_FACTS_TTL = timedelta(days=1)
+# What an agent call is told of the facts: the whole block, and each fact's line within it.
+# chat/_service_facts.md cuts at the same numbers.
+SERVICE_FACTS_CHARS = 2000
+SERVICE_FACT_LINE_CHARS = 400
