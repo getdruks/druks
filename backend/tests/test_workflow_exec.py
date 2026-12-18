@@ -5,6 +5,8 @@ from unittest.mock import AsyncMock
 
 import pytest
 from conftest import connect_service
+from druks import workflows
+from druks.harnesses.exceptions import HarnessSandboxProvisioningError
 from druks.sandbox.layout import get_repo_root
 from druks.services import Service
 from druks.services.exceptions import ServiceNotConnectedError
@@ -75,6 +77,23 @@ async def test_exec_runs_the_command_in_a_box_with_the_repo_cloned(survey):
         timeout=60,
         stdin='{"strict": 1}',
     )
+
+
+async def test_exec_starts_a_new_box_when_the_first_does_not_start(survey, monkeypatch):
+    failures = [HarnessSandboxProvisioningError("exe.dev API request failed with status 502")]
+
+    @asynccontextmanager
+    async def ephemeral(self, **given):
+        if failures:
+            raise failures.pop()
+        yield survey.box
+
+    monkeypatch.setattr("druks.sandbox.client.Client.ephemeral", ephemeral)
+    sleep = AsyncMock()
+    monkeypatch.setattr(workflows.asyncio, "sleep", sleep)
+
+    assert (await survey.workflow.exec(["true"])).stdout == "out"
+    sleep.assert_awaited_once()
 
 
 async def test_exec_gives_the_box_the_secrets_of_the_call_and_the_facts_of_their_cards(

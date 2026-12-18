@@ -1645,16 +1645,27 @@ class Workflow:
             refs = [*service_refs, *(await self.workspace_class.get_secret_refs(subject))]
             workspace = self.workspace_class(subject)
         digest = hashlib.sha256(json.dumps([ref.secret_id for ref in refs]).encode()).hexdigest()
-        async with self._workspace(
-            host_id=None,
-            step="exec",
-            refs=refs,
-            workspace=workspace,
-            secrets={},
-            secrets_hash=digest,
-            env=env,
-        ) as workspace:
-            return await workspace.exec(command, timeout=timeout, stdin=stdin)
+        attempt = 0
+        while True:
+            try:
+                async with self._workspace(
+                    host_id=None,
+                    step="exec",
+                    refs=refs,
+                    workspace=workspace,
+                    secrets={},
+                    secrets_hash=digest,
+                    env=env,
+                ) as workspace:
+                    return await workspace.exec(command, timeout=timeout, stdin=stdin)
+            except HarnessSandboxProvisioningError as error:
+                if attempt >= len(error.retry_delays):
+                    raise
+                # A box that does not start or goes away gets a new one, on the schedule of an
+                # agent call. The step around the call is the checkpoint, so the sleep is a
+                # plain one.
+                await asyncio.sleep(error.retry_delays[attempt] * random.uniform(0.9, 1.1))
+                attempt += 1
 
     async def _lease_host(
         self, config: AgentConfig, refs: list[SecretRef], env: dict[str, str]
