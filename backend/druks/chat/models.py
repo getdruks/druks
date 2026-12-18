@@ -63,6 +63,9 @@ class Message(Base, Uuid7Pk):
     __table_args__ = (
         Index("chat_messages_conversation_idx", "conversation_id", "created_at"),
         Index("chat_messages_file_idx", "file", postgresql_where=text("file IS NOT NULL")),
+        Index(
+            "chat_messages_lesson_idx", "lesson_id", postgresql_where=text("lesson_id IS NOT NULL")
+        ),
     )
 
     conversation_id: Mapped[str] = mapped_column(
@@ -80,6 +83,12 @@ class Message(Base, Uuid7Pk):
     question: Mapped[dict | None] = mapped_column(JSONB, default=None)
     # What the reply asks the person to start: each tool, with its arguments.
     unconfirmed_starts: Mapped[list[dict] | None] = mapped_column(JSONB(none_as_null=True))
+    # The saved agent's lesson that the reply asks the person about, or tells the agent's
+    # owner of. The person's answer to the reply decides the lesson. A notice shows each
+    # lesson to the owner once.
+    lesson_id: Mapped[str | None] = mapped_column(
+        ForeignKey("agent_lessons.id", ondelete="SET NULL"), default=None
+    )
     # The druks.ui blocks that a reply shows after its text, as JSON.
     blocks: Mapped[list[dict] | None] = mapped_column(JSONB, default=None)
     # The address of the app page that the message shows after its text, such as
@@ -741,6 +750,7 @@ class Conversation(Base, Uuid7Pk, SoftDelete):
         question: dict | None = None,
         blocks: list[dict] | None = None,
         shown_page: str | None = None,
+        lesson_id: str | None = None,
         is_internal: bool = False,
         source_id: str | None = None,
         file: File | None = None,
@@ -769,6 +779,7 @@ class Conversation(Base, Uuid7Pk, SoftDelete):
             question=question,
             blocks=blocks,
             shown_page=shown_page,
+            lesson_id=lesson_id,
             is_internal=is_internal,
             source_id=source_id,
             file=file,

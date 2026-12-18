@@ -330,7 +330,7 @@ of the conversation, up to the message that its run names. It reads at most the 
 newest of them, with up to 20 earlier messages as context, and at most the first
 2,000 characters of each message. Older new messages beyond the 50 count as
 reviewed, and no review reads them. The review also reads the agent's accepted
-lessons, the proposals that wait for the owner, and the declined ones. It proposes
+lessons, the proposals that wait, unsent or for the owner, and the declined ones. It proposes
 at most one change, and most reviews propose none. Its prompt tells the model to
 take a rule only from what the person wrote, never from the agent's replies or the
 content that they quote. The model skips a request for one task unless the person
@@ -341,10 +341,31 @@ A proposal belongs to the account of the conversation, the person who wrote the
 correction. Druks reviews only the conversations of operators. A person who writes
 to a public number writes under the number's bot account, which many people share,
 so their conversations get no review. Druks drops a proposal that repeats a lesson
-that the agent reads, that waits, or that the owner declined, in any case and
+that the agent reads, that waits, or that was declined, in any case and
 spacing. It also drops one that replaces a lesson that is not accepted, names a
 lesson twice, or would take the accepted lessons past the cap: there, a proposal
 must replace lessons and merge them.
+
+The conversation then asks its person about the proposal, in a reply of the agent.
+The reply shows the exact rule and the rules that it replaces. The question goes as
+the agent's own questions go: Slack and Teams show a button for each choice, the web
+chat shows the choices, and another channel lists them by number. The person
+answers with a choice's label or its number. Druks records the answer and replies
+itself, and no turn of the agent runs. Any other answer goes to the agent, and the
+proposal keeps waiting.
+
+- **The owner's own correction:** one **OK** accepts the rule. **Decline** declines
+  it. The proposal also waits on the agent page until the owner decides.
+- **Another person's correction:** Druks first asks that person whether to send the
+  rule to the owner. Only the rule goes, not the conversation. **Yes** sends it to
+  the agent page, where the owner accepts, edits or declines it. **No** declines it,
+  and the owner never sees it. Until the person answers, the proposal is unsent: it
+  stays off the agent page, and a review does not propose it again.
+
+When the owner next writes to the agent, Druks shows them a notice of each proposal
+that another person sent, before the agent answers. The notice shows the exact rule
+and links to the agent page, where the owner decides. Druks shows each notice once,
+in one of the owner's conversations with the agent.
 
 **Lessons** on [the agent page](#the-agent-page) shows each accepted lesson with
 who made the correction and who accepted it. It links the conversation that the

@@ -31,7 +31,7 @@ from druks.browser.models import BrowserPermission, BrowserProfile
 from druks.durable.engine import step_session
 from druks.durable.models import Run
 from druks.durable.schemas import get_display_label
-from druks.exceptions import ObjectNotFound
+from druks.exceptions import ObjectNotFound, ValidationError
 from druks.files.constants import MAX_UPLOAD_BYTES
 from druks.files.datastructures import File
 from druks.files.storage import get_file_storage
@@ -92,6 +92,14 @@ from .constants import (
     FAILURE_MESSAGE,
     INTERNAL_MESSAGES_PROMPT,
     INTERRUPTED_MESSAGE,
+    LESSON_ACCEPT_QUESTION,
+    LESSON_ACCEPTED_MESSAGE,
+    LESSON_DECLINED_MESSAGE,
+    LESSON_NOTICE_MESSAGE,
+    LESSON_PROPOSAL_MESSAGE,
+    LESSON_REPLACES_MESSAGE,
+    LESSON_SEND_QUESTION,
+    LESSON_SENT_MESSAGE,
     MAX_UNCONFIRMED_STARTS,
     MODEL_MESSAGE,
     NAMING_PROMPT,
@@ -626,6 +634,64 @@ async def deliver_confirmation(
     await session.commit()
 
 
+async def deliver_lesson_answer(
+    session: AsyncSession, conversation: Conversation, message: Message
+) -> None:
+    """Decide the lesson that the reply before the message asks about, when the message
+    picks a choice of the question by its label or its number. Druks answers the person,
+    and no turn of the agent runs. A notice to the agent's owner asks nothing, so an answer
+    to it stays for the agent."""
+    lesson = await Lesson.lookup_asked(session, message)
+    if not lesson or lesson.corrected_by != conversation.account_id:
+        return
+    is_owner = lesson.corrected_by == conversation.agent.owner_id
+    ask = LESSON_ACCEPT_QUESTION if is_owner else LESSON_SEND_QUESTION
+    answer = message.body.strip().casefold().removesuffix(".")
+    is_yes, is_no = (
+        answer in (choice["label"].casefold(), str(number))
+        for number, choice in enumerate(ask["choices"], 1)
+    )
+    if not (is_yes or is_no):
+        return
+    await close_questions(session, conversation.id)
+    try:
+        if is_no:
+            await lesson.decline(session, decided_by=conversation.account)
+            body = LESSON_DECLINED_MESSAGE
+        elif is_owner:
+            await lesson.accept(session, decided_by=conversation.account)
+            body = LESSON_ACCEPTED_MESSAGE
+        else:
+            await lesson.send(session)
+            body = LESSON_SENT_MESSAGE
+    except ValidationError as error:
+        body = str(error)
+    message.state = MessageState.REPLIED
+    reply = await conversation.create_message(
+        session, body, role=MessageRole.ASSISTANT, reply_to=message
+    )
+    await session.commit()
+    await send_assistant_message(session, conversation, reply)
+
+
+async def show_lesson_notices(session: AsyncSession, conversation: Conversation) -> None:
+    """Show the agent's owner, in their conversation with the agent, each proposal from
+    another person that waits for them and that no conversation of the owner showed yet.
+    The notice shows the exact rule and links to the agent's page, where the owner
+    decides."""
+    agent = conversation.agent
+    if agent and agent.owner_id == conversation.account_id:
+        for lesson in await agent.list_unnoticed_proposals(session):
+            body = LESSON_NOTICE_MESSAGE.format(rule=quote_rule(lesson.text))
+            if endpoint := get_settings().urls.endpoint.rstrip("/"):
+                body += f" Open {endpoint}/agents/{agent.id}"
+            notice = await conversation.create_message(
+                session, body, role=MessageRole.ASSISTANT, lesson_id=lesson.id
+            )
+            await session.commit()
+            await send_assistant_message(session, conversation, notice)
+
+
 async def claim_start(message: Message) -> bool:
     """Whether this delivery is the first one to start something for the message. A delivery
     can stop after a start and before it saves the result. It then runs again."""
@@ -679,9 +745,12 @@ async def deliver_pending(session: AsyncSession, conversation: Conversation) -> 
                 lessons, withheld_lessons = await conversation.agent.list_delivered_lessons(session)
             if conversation.account.kind == AccountKind.OPERATOR:
                 if not message.is_internal:
-                    await deliver_start(session, conversation, message)
+                    await deliver_lesson_answer(session, conversation, message)
+                    if message.state == MessageState.PENDING:
+                        await deliver_start(session, conversation, message)
                     if message.state == MessageState.REPLIED:
                         continue
+                    await show_lesson_notices(session, conversation)
                 # A server the operator has not connected must not stop the chat.
                 mcp_servers, secret_refs = await Workspace.get_all_mcp_servers(
                     session,
@@ -1280,26 +1349,11 @@ async def finish_turn(
         reply.body += ui.Stack(blocks).to_markdown()
     text = ui.Stack(reply.answer_blocks).to_markdown()
     separator = "\n\n" if text else ""
-    is_shown = False
-    if ask and channel:
-        is_shown = channel.has_inputs if ask["fields"] else channel.has_buttons
+    is_shown = bool(ask and channel and channel.shows_question(ask))
     if unconfirmed and channel and not is_shown:
         reply.body += separator + ask["question"] + "\n\nReply yes to start."
     elif ask and channel and not is_shown:
-        # The person answers in their own words, with a choice's number or field by field.
-        questions = [
-            " — ".join(part for part in (choice["label"], choice["description"]) if part)
-            for choice in ask["choices"]
-        ] or [
-            field["label"]
-            + "".join(f"\n    - {option['label']}" for option in field.get("options", []))
-            for field in ask["fields"]
-        ]
-        reply.body += (
-            separator
-            + ask["question"]
-            + "".join(f"\n{number}. {question}" for number, question in enumerate(questions, 1))
-        )
+        reply.body += separator + get_question_text(ask)
     if status["archivePath"]:
         session_file = File(path=status["archivePath"])
         await bridge.host.save_files(session, [session_file], app="chat")
@@ -1318,22 +1372,13 @@ async def finish_turn(
         and not await conversation.is_held(session)
     ):
         if is_shown:
-            choices = [
-                {"id": str(number), "label": choice["label"]}
-                for number, choice in enumerate(ask["choices"], 1)
-            ]
-            # The question starts where the reply ends, so a cut to fit takes only the reply.
-            notification = await Notification.create(
+            await queue_question(
                 session,
-                conversation_id=conversation.id,
-                reason="question.asked",
-                body=text + separator + ask["question"],
+                conversation,
+                ask,
+                text=text,
                 blocks=reply.answer_blocks if reply.blocks else None,
-                question_offset=len(text),
-                actions=choices or None,
-                fields=ask["fields"] or None,
             )
-            await queue_send(session, notification)
             await session.commit()
         elif reply.answer or reply.blocks:
             await conversation.channel.send_reply(session, conversation, reply)
@@ -1346,6 +1391,95 @@ async def finish_turn(
         else:
             await conversation.create_message(session, NO_ANSWER_MESSAGE, is_internal=True)
             await session.commit()
+
+
+def get_question_text(ask: dict) -> str:
+    """The question with its numbered choices and their descriptions, or its numbered
+    fields, for a channel that shows neither as buttons or inputs. The person answers in
+    their own words, with a choice's number or field by field."""
+    questions = [
+        " — ".join(part for part in (choice["label"], choice["description"]) if part)
+        for choice in ask["choices"]
+    ] or [
+        field["label"]
+        + "".join(f"\n    - {option['label']}" for option in field.get("options", []))
+        for field in ask["fields"]
+    ]
+    return ask["question"] + "".join(
+        f"\n{number}. {question}" for number, question in enumerate(questions, 1)
+    )
+
+
+async def queue_question(
+    session: AsyncSession,
+    conversation: Conversation,
+    ask: dict,
+    *,
+    text: str,
+    blocks: list[dict] | None = None,
+) -> None:
+    """Queue the post of a reply's ``text`` and ``blocks`` with the question after them, in
+    the session's transaction. The channel shows a button for each choice's label, or an
+    input for each field. A click answers as the person's message."""
+    separator = "\n\n" if text else ""
+    # The question starts where the reply ends, so a cut to fit takes only the reply.
+    notification = await Notification.create(
+        session,
+        conversation_id=conversation.id,
+        reason="question.asked",
+        body=text + separator + ask["question"],
+        blocks=blocks,
+        question_offset=len(text),
+        actions=[
+            {"id": str(number), "label": choice["label"]}
+            for number, choice in enumerate(ask["choices"], 1)
+        ]
+        or None,
+        fields=ask["fields"] or None,
+    )
+    await queue_send(session, notification)
+
+
+async def ask_about_lesson(
+    session: AsyncSession, conversation: Conversation, lesson: Lesson
+) -> None:
+    """Show the proposed lesson in the conversation whose correction proposed it, with the
+    rules that it replaces, and ask its person about it in a reply of the agent. The agent's
+    owner accepts or declines their own proposal. Another person sends their proposal to the
+    owner or declines it. The question goes as the agent's questions go, so each channel
+    draws it as a card or as numbered choices."""
+    ask = LESSON_SEND_QUESTION
+    if lesson.corrected_by == conversation.agent.owner_id:
+        ask = LESSON_ACCEPT_QUESTION
+    text = LESSON_PROPOSAL_MESSAGE.format(rule=quote_rule(lesson.text))
+    if lesson.replaces:
+        replaced = await session.scalars(
+            select(Lesson.text).where(Lesson.id.in_(lesson.replaces)).order_by(Lesson.created_at)
+        )
+        text += LESSON_REPLACES_MESSAGE.format(rules="\n\n".join(map(quote_rule, replaced)))
+    channel = conversation.channel
+    is_shown = channel and channel.shows_question(ask)
+    body = text
+    if channel and not is_shown:
+        body += "\n\n" + get_question_text(ask)
+    reply = await conversation.create_message(
+        session,
+        body,
+        role=MessageRole.ASSISTANT,
+        question=None if channel else ask,
+        lesson_id=lesson.id,
+    )
+    if is_shown:
+        await queue_question(session, conversation, ask, text=text)
+        await session.commit()
+        await publish(conversation.id, {"type": "messages"})
+    else:
+        await session.commit()
+        await send_assistant_message(session, conversation, reply)
+
+
+def quote_rule(rule: str) -> str:
+    return "\n".join(f"> {line}" for line in rule.splitlines())
 
 
 async def report_result(session: AsyncSession, run: Run, *, result) -> str | None:

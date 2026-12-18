@@ -144,8 +144,9 @@ class ProposeLesson(Workflow):
     ``until_message_id``, and proposes at most one change to the agent's lessons. Most
     reviews propose nothing. The proposal belongs to the conversation's account, the
     person who wrote the correction. Only the conversation of an operator is reviewed: on
-    a public number, every outside person writes under the number's bot account. Returns
-    the id of the proposal, or None.
+    a public number, every outside person writes under the number's bot account. The
+    conversation then asks its person about the proposal. Returns the id of the proposal,
+    or None.
 
     The starter passes the newest message that it waited on. Then a run that Druks
     recovers reads the same messages as the agent call that it resumes."""
@@ -175,7 +176,9 @@ class ProposeLesson(Workflow):
             lessons=[{"id": lesson.id, "text": lesson.text} for lesson in lessons],
             waiting_rules=[
                 lesson.text
-                for lesson in await agent.list_lessons(session, states=(LessonState.PROPOSED,))
+                for lesson in await agent.list_lessons(
+                    session, states=(LessonState.UNSENT, LessonState.PROPOSED)
+                )
             ],
             declined_rules=[
                 lesson.text
@@ -188,36 +191,39 @@ class ProposeLesson(Workflow):
         )
         async with atomic():
             conversation.reviewed_message_id = until.id
-            if text := proposal.text.strip():
-                try:
-                    lesson = await Lesson.propose(
-                        session,
-                        agent_id=agent.id,
-                        text=text,
-                        corrected_by=conversation.account_id,
-                        conversation_id=conversation.id,
-                        replaces=proposal.replaces,
-                    )
-                except ValidationError as error:
-                    # The review read the messages. A later review reads only newer ones.
-                    logger.info(
-                        "Druks drops the lesson that the review of conversation %s proposed: %s",
-                        conversation.id,
-                        error,
-                    )
-                    return
-                replaced_size = sum(
-                    len(replaced.text) for replaced in lessons if replaced.id in lesson.replaces
+            if not (text := proposal.text.strip()):
+                return
+            try:
+                lesson = await Lesson.propose(
+                    session,
+                    agent_id=agent.id,
+                    text=text,
+                    corrected_by=conversation.account_id,
+                    conversation_id=conversation.id,
+                    replaces=proposal.replaces,
                 )
+            except ValidationError as error:
+                # The review read the messages. A later review reads only newer ones.
                 logger.info(
-                    "Lesson %s of agent %s replaces %d lessons of %d characters with %d.",
-                    lesson.id,
-                    agent.id,
-                    len(lesson.replaces),
-                    replaced_size,
-                    len(lesson.text),
+                    "Druks drops the lesson that the review of conversation %s proposed: %s",
+                    conversation.id,
+                    error,
                 )
-                return lesson.id
+                return
+        replaced_size = sum(
+            len(replaced.text) for replaced in lessons if replaced.id in lesson.replaces
+        )
+        logger.info(
+            "Lesson %s of agent %s replaces %d lessons of %d characters with %d.",
+            lesson.id,
+            agent.id,
+            len(lesson.replaces),
+            replaced_size,
+            len(lesson.text),
+        )
+        if lesson.state != LessonState.BLOCKED:
+            await service.ask_about_lesson(session, conversation, lesson)
+        return lesson.id
 
 
 @DBOS.workflow(name="chat.wait_for_sign_in")

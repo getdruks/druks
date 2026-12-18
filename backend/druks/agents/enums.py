@@ -8,6 +8,9 @@ class AgentKind(StrEnum):
 
 
 class LessonState(StrEnum):
+    # Another person's correction proposed it, and that person has not sent it to the owner
+    # yet. Only that person sees it.
+    UNSENT = "unsent"
     # The owner has not decided yet.
     PROPOSED = "proposed"
     # The scan found a threat in the proposed text. No one sees it.
