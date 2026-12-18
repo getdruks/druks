@@ -8,6 +8,10 @@ from .exceptions import JiraAPIError
 
 _DEFAULT_TIMEOUT = httpx.Timeout(30.0, connect=5.0, write=10.0, pool=5.0)
 _DEFAULT_LIMITS = httpx.Limits(max_connections=20, max_keepalive_connections=10)
+# Projects that a read of the facts reads at most. Each costs a request for its statuses,
+# and all of them go at once, so the read stays one wave within the 20 connections, and
+# the stored facts stay a sane size.
+_MAX_PROJECTS = 20
 # The site URL refuses a scoped token, such as a service account's.
 _GATEWAY = "https://api.atlassian.com/ex/jira"
 # The authority of a Jira person: the issuer of Atlassian's MCP server, where each person
@@ -23,11 +27,12 @@ class JiraClient:
         email: str,
         api_key: str,
         client: httpx.AsyncClient | None = None,
+        timeout: httpx.Timeout | float = _DEFAULT_TIMEOUT,
     ) -> None:
         self.base_url = base_url.rstrip("/")
         self._api_url: str | None = None
         self._client = client or httpx.AsyncClient(
-            timeout=_DEFAULT_TIMEOUT,
+            timeout=timeout,
             limits=_DEFAULT_LIMITS,
             auth=httpx.BasicAuth(email, api_key),
             headers={"Accept": "application/json", "Content-Type": "application/json"},
@@ -116,3 +121,19 @@ class JiraClient:
     async def list_statuses(self):
         """The statuses of every active workflow. Browse projects is enough to read them."""
         return await self._request("GET", "/rest/api/3/status")
+
+    async def list_projects(self) -> list[dict]:
+        """The live projects that the credential can browse, each with its key and its name,
+        in the order of their keys. A site with more than ``_MAX_PROJECTS`` raises
+        ``JiraAPIError`` rather than give a part of them."""
+        page = await self._request(
+            "GET", f"/rest/api/3/project/search?action=browse&maxResults={_MAX_PROJECTS}"
+        )
+        if not page["isLast"]:
+            raise JiraAPIError(f"Jira has more than {_MAX_PROJECTS} projects.")
+        return page["values"]
+
+    async def list_project_statuses(self, key: str) -> list[dict]:
+        """The issue types of the project ``key``, each with its statuses."""
+        # Jira has no read of the statuses of many projects that Browse projects permits.
+        return await self._request("GET", f"/rest/api/3/project/{key}/statuses")

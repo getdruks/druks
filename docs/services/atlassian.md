@@ -1,9 +1,10 @@
 ---
 title: "Atlassian"
-description: "Connect a scoped Atlassian API token to Confluence, and see what it permits."
+description: "Connect a scoped Atlassian API token to Confluence, see what it permits, and see what Jira tells agents."
 ---
 
-Druks has one Atlassian service: `confluence`. It acts as one Atlassian
+This page describes the Atlassian service `confluence`, and
+[what `jira` tells agents](#what-jira-tells-agents). `confluence` acts as one Atlassian
 account, with an API token with scopes of the account, on one Confluence Cloud
 site, through Atlassian's API gateway at `api.atlassian.com`. It is
 in an installation when an enabled app uses it or `[services.confluence]` in
@@ -97,3 +98,27 @@ When Confluence refuses a request, the client raises `ConfluenceError`, from
 `druks.services.confluence`. Its message names the request, Confluence's
 status, and the code and title of each error that Confluence gives, such as
 `NOT_FOUND` with HTTP 404. The client sends each request once.
+
+## What Jira tells agents
+
+[Ticketing integrations](/configuration#ticketing-integrations) describes how
+to connect `jira`. When the sandbox of an agent call reaches Jira with the
+card's login, Druks reads the projects that the card's account can browse, with
+[`GET /rest/api/3/project/search`](https://developer.atlassian.com/cloud/jira/platform/rest/v3/api-group-projects/#api-rest-api-3-project-search-get).
+Then it reads the statuses of the issue types of each project, with
+[`GET /rest/api/3/project/{projectIdOrKey}/statuses`](https://developer.atlassian.com/cloud/jira/platform/rest/v3/api-group-projects/#api-rest-api-3-project-projectidorkey-statuses-get).
+Both need the *Browse projects* permission of the project. A token with
+[scopes](https://developer.atlassian.com/cloud/jira/platform/scopes-for-oauth-2-3LO-and-forge-apps/)
+needs `read:jira-work`, or the granular scopes that each of the two pages names.
+Jira has no read of the statuses of many projects that this permission allows,
+so Druks sends one request for each project, all at once. Each connect, read,
+write, or wait for a connection takes at most 10 seconds.
+
+Druks reads at most 20 projects. When the account can browse more, the read
+fails. When the read fails, or one of its requests fails, the call gets the
+facts that Druks read before, with the time that it read them. When Druks has
+no facts from before, the call gets none about Jira's projects.
+
+A person who connects their own Atlassian grant uses it at Atlassian's MCP
+server. Druks cannot read Jira's REST API with that grant, so the calls of that
+person get no facts about Jira's projects.

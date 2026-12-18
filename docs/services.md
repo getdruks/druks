@@ -50,7 +50,7 @@ Services**. A service is in an installation when an enabled app uses it or
 | [HubSpot](/services/hubspot) | `hubspot` | A service key | `api.hubapi.com` |
 | [Hunter](/services/hunter) | `hunter` | An API key | `api.hunter.io` |
 | [Intercom](/services/intercom) | `intercom` | An access token | `api.intercom.io` |
-| [Jira](/configuration#ticketing-integrations) | `jira` | An API key | |
+| [Jira](/services/atlassian#what-jira-tells-agents) | `jira` | An API key | |
 | [Linear](/configuration#ticketing-integrations) | `linear` | An API key or an OAuth app | |
 | [Mailchimp](/services/mailchimp) | `mailchimp` | An API key | `api.mailchimp.com` |
 | [Microsoft Excel](/services/microsoft) | `microsoft_excel` | People sign in | `graph.microsoft.com` |

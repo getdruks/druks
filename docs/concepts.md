@@ -240,7 +240,8 @@ Druks writes two kinds of facts. The first kind is the facts that the service's 
 holds for agents, such as the accounts that the GitHub App is installed on, with the
 time that Druks last stored the card. The second kind is the facts that the service
 reads from the provider with the credential of the sandbox, such as the Linear
-workspace, its teams with their keys, and the workflow states of each team. Druks
+workspace, its teams with their keys, and the workflow states of each team. A service's page says what it reads, as
+[Jira's](services/atlassian.md#what-jira-tells-agents) does. Druks
 writes them with the time that it read them. It keeps them for each connection, and
 reads them again when they are a day old. It also reads them again after someone
 saves the card or signs in again, after an install, and after `druks.toml` gives the
