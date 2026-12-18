@@ -68,7 +68,7 @@ def declare_body(manifest: spec.Watcher, service: type[Service]) -> dict[str, Ca
             )
         }
         for listener in registry.iter_workflows():
-            workflow = vars(listener).get("manifest")
+            workflow = listener.manifest
             is_taker = workflow and manifest.emits.name in workflow.runs.on_event
             if is_taker and listener.subject is Connection:
                 takers.add(listener.app or listener.kind)
