@@ -22,8 +22,9 @@ logger = logging.getLogger(__name__)
 async def connect_subscription(
     session: AsyncSession, provider: Provider, account: Account, completed: CompletedConnect
 ) -> None:
-    """Store the person's subscription from a finished connect flow, and set the shared
-    defaults. Commits, and a failed catalog refresh rolls the session back."""
+    """Store the person's subscription from a finished connect flow, refresh the provider's
+    model list, and set the shared defaults from it. Commits. A failed refresh rolls the
+    session back and leaves the shared defaults."""
     subscription = await VaultSecret.store(
         session,
         SecretKind.SUBSCRIPTION,
@@ -42,14 +43,16 @@ async def connect_subscription(
         await provider.poll_usage(session, subscription)
     await Instruction.wake_runs_waiting_for_quota(session)
     await session.commit()
-    await set_shared_defaults(session, account, subscription)
     try:
-        # The flow is already spent, so a failed refresh only logs.
+        # The flow is already spent, so a failed refresh only logs. The rollback expires
+        # the rows that the shared defaults read.
         await provider.refresh_catalog(session)
     except Exception:
         logger.exception("Catalog refresh after connect failed")
         with suppress(Exception):
             await session.rollback()
+    else:
+        await set_shared_defaults(session, account, subscription)
 
 
 async def connect_token(
@@ -103,7 +106,7 @@ async def set_shared_defaults(
             async with session.begin_nested():
                 await settings.update(
                     default_harness=harness.name,
-                    default_model=harness.default_model,
+                    default_model=await harness.get_default_model(session),
                     default_billing=billing,
                 )
                 await check_agent_configs(session, settings)

@@ -9,6 +9,7 @@ import time
 import urllib.parse
 from contextlib import AsyncExitStack
 from datetime import UTC, datetime, timedelta
+from importlib.resources import files
 from typing import ClassVar
 from urllib.parse import urlencode
 
@@ -1380,12 +1381,12 @@ class OpenAiProvider(Provider):
     def _catalog_request(cls, subscription: VaultSecret | None, key: str | None) -> ProviderRequest:
         if not subscription:
             return ProviderRequest(_OPENAI_MODELS_URL, {"Authorization": f"Bearer {key}"})
-        # ``client_version`` is required and lower-bounds the list (the server
-        # returns models with ``minimal_client_version <= client_version``); the
-        # high constant asks for the full catalog, and the empty-list guard
-        # catches it if the server ever starts rejecting unknown versions.
+        # ChatGPT gives each Codex version its own list, and refuses a model that is not in
+        # the list of the Codex that asks. So the catalog asks for the toolchain's Codex.
+        toolchain = files("druks.sandbox") / "toolchain" / "package.json"
+        version = json.loads(toolchain.read_text())["dependencies"]["@openai/codex"]
         return ProviderRequest(
-            "https://chatgpt.com/backend-api/codex/models?client_version=99.99.99",
+            f"https://chatgpt.com/backend-api/codex/models?client_version={version}",
             cls.chatgpt_headers(cls.load_token(subscription)),
         )
 

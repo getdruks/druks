@@ -24,6 +24,7 @@ from druks.chat.workflows import wait_for_sign_in
 from druks.harnesses import providers as pbase
 from druks.harnesses.connections import set_shared_defaults
 from druks.harnesses.exceptions import ConnectError
+from druks.harnesses.models import ProviderCatalog
 from druks.harnesses.providers import AnthropicProvider, OpenAiProvider
 from druks.secrets.datastructures import Audience
 from druks.secrets.enums import SecretKind
@@ -559,6 +560,17 @@ async def test_an_admins_first_model_runs_the_shared_defaults(
     await set_shared_defaults(druks_db, admin, credential)
 
     assert await _get_defaults(druks_db) == defaults
+
+
+async def test_an_admins_first_model_runs_a_model_that_the_catalog_lists(druks_db):
+    catalog = [{"id": "openai/gpt-6.1-sol", "label": "GPT-6.1-Sol"}]
+    await ProviderCatalog.create(druks_db, "openai", catalog, label="OpenAI")
+    credential = await _connect(druks_db, "admin@example.com", "openai")
+    admin = await Account.get_or_create(druks_db, "admin@example.com")
+
+    await set_shared_defaults(druks_db, admin, credential)
+
+    assert await _get_defaults(druks_db) == ("codex", "openai/gpt-6.1-sol", "subscription")
 
 
 async def test_a_members_model_leaves_the_shared_defaults(druks_db):
