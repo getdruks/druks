@@ -238,11 +238,14 @@ class Installation:
             for manifest in manifests.values()
             if manifest.kind == "Service"
         } | self.python_services
-        # The type of each field of each event that Druks publishes, and of the event of
-        # each Watcher file, whose fields take any value.
+        # The type of each field of each event that a webhook publishes, and of the event of
+        # each Watcher file, whose fields take any value. A loaded Watcher file has its event
+        # in the registry too. The check counts that event only from the file, as the next
+        # start does.
         self.events = {
             name: {field: info.annotation for field, info in model.model_fields.items()}
             for name, model in registry.event_registry.items()
+            if issubclass(model, WebhookEvent)
         } | {
             manifest.emits.name: dict.fromkeys(manifest.emits.fields, object)
             for manifest in manifests.values()

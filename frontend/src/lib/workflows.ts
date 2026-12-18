@@ -26,6 +26,7 @@ export const workflowMapQuery = { queryKey: ['page', '', 'workflow-map'], queryF
 export const workflowEventsQuery = { queryKey: ['workflowEvents'], queryFn: () => api.listWorkflowEvents() }
 
 export const editPath = (file: string) => `/workflows/edit?file=${encodeURIComponent(file)}`
+export const watcherPath = (name: string) => `/workflows/edit?watcher=${encodeURIComponent(name)}`
 
 export function partPath(part: WorkflowMapPart) {
   switch (part.kind) {
@@ -34,7 +35,7 @@ export function partPath(part: WorkflowMapPart) {
     case 'App': return part.problems ? editPath(part.file!) : part.file ? `/apps/${part.name}/settings/details` : appHome(part.name)
     case 'Step': return `/workflows/steps/${encodeURIComponent(part.name)}`
     case 'Service': return '/settings/connections?tab=services'
-    case 'Watcher': return part.file ? editPath(part.file) : '/settings/connections?tab=services'
+    case 'Watcher': return part.file ? editPath(part.file) : watcherPath(part.name)
   }
 }
 

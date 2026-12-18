@@ -43,6 +43,7 @@ function row(name: string, changes: Partial<WorkflowRow> = {}): WorkflowRow {
 
 function renderPage(listed: WorkflowList, isAdmin = true) {
   vi.spyOn(api, 'readWorkflowMap').mockResolvedValue({})
+  if (!vi.isMockFunction(api.listWorkflowEvents)) vi.spyOn(api, 'listWorkflowEvents').mockResolvedValue({})
   vi.spyOn(api, 'listWorkflows').mockResolvedValue(listed)
   const queryClient = new QueryClient({ defaultOptions: { queries: { retry: false } } })
   render(
@@ -79,12 +80,51 @@ describe('WorkflowsPage', () => {
     expect(await screen.findByRole('heading', { name: /Start a workflow/ })).toBeTruthy()
     expect(screen.getByText('Draft')).toBeTruthy()
     expect(screen.queryByRole('link', { name: 'New workflow' })).toBeNull()
+    // Only an admin reads the events, so a member gets no shipped watchers.
+    expect(api.listWorkflowEvents).not.toHaveBeenCalled()
+  })
+
+  it('lists each shipped watcher by the label of its event, also when nothing takes the event', async () => {
+    vi.spyOn(api, 'listWorkflowEvents').mockResolvedValue({
+      'gmail.email_received': { label: 'A new email arrives in Gmail', service: 'Gmail', inputs: [], signIn: { slug: 'gmail', access: ['read'] }, schedule: '*/5 * * * *', packagedWatcher: 'gmail-inbox-arrivals' },
+      'mail.bounced': { label: 'An email bounces in Mail', service: 'Mail', inputs: [], signIn: null, schedule: '0 * * * *', packagedWatcher: null },
+    })
+    renderPage({ workflows: [], invalid: [] })
+
+    const shippedWatchers = within(await screen.findByRole('region', { name: /Shipped watchers/ }))
+    expect(shippedWatchers.getAllByRole('listitem').map((item) => item.querySelector('strong')!.textContent)).toEqual(['A new email arrives in Gmail'])
+    expect(shippedWatchers.getByRole('link', { name: 'Open' }).getAttribute('href')).toBe('/workflows/edit?watcher=gmail-inbox-arrivals')
+  })
+
+  it('opens the file of a watcher from the map, and a shipped watcher where the list opens it', async () => {
+    const part: WorkflowMapPart = {
+      kind: 'Watcher', name: 'gmail-inbox-arrivals', title: 'Gmail inbox arrivals', file: null, description: null,
+      uses: [], workflows: [], records: {}, problems: 0, agentId: null, inputs: [], outputs: [],
+      event: 'gmail.email_received', live: 0, isIdle: false, hasSignIn: false, isConnected: false,
+    }
+    vi.spyOn(api, 'listWorkflowEvents').mockResolvedValue({})
+    vi.spyOn(api, 'listWorkflows').mockResolvedValue({ workflows: [], invalid: [] })
+    vi.spyOn(api, 'readWorkflowMap').mockResolvedValue({
+      'Watcher:gmail-inbox-arrivals': part,
+      'Watcher:acme-billing-mail': { ...part, name: 'acme-billing-mail', title: 'Acme billing mail', file: 'acme-billing-mail.yaml', event: 'acme.billing_mail' },
+    })
+    const location = memoryLocation({ path: '/workflows?tab=map' })
+    render(<QueryClientProvider client={new QueryClient()}>
+      <Router hook={location.hook}><WorkflowsPage isAdmin /></Router>
+    </QueryClientProvider>)
+
+    fireEvent.click(await screen.findByRole('button', { name: /Gmail inbox arrivals/ }))
+    const shippedPart = within(screen.getByRole('region', { name: 'Gmail inbox arrivals' }))
+    expect(shippedPart.getByRole('link', { name: 'Open' }).getAttribute('href')).toBe('/workflows/edit?watcher=gmail-inbox-arrivals')
+    fireEvent.click(screen.getByRole('button', { name: /Acme billing mail/ }))
+    const localPart = within(screen.getByRole('region', { name: 'Acme billing mail' }))
+    expect(localPart.getByRole('link', { name: 'Open' }).getAttribute('href')).toBe('/workflows/edit?file=acme-billing-mail.yaml')
   })
 
   it('says what starts a workflow in words, and names an event with no label', async () => {
     vi.spyOn(api, 'listWorkflowEvents').mockResolvedValue({
-      'github.pr_opened': { label: 'A pull request opens in GitHub', service: 'GitHub', inputs: [{ name: 'repo', type: 'text', many: false, optional: false }], signIn: null, schedule: null },
-      'report.approved': { label: null, service: 'Report', inputs: [], signIn: null, schedule: null },
+      'github.pr_opened': { label: 'A pull request opens in GitHub', service: 'GitHub', inputs: [{ name: 'repo', type: 'text', many: false, optional: false }], signIn: null, schedule: null, packagedWatcher: null },
+      'report.approved': { label: null, service: 'Report', inputs: [], signIn: null, schedule: null, packagedWatcher: null },
     })
     const onEvent = { 'github.pr_opened': {}, 'report.approved': {} }
     renderPage({ workflows: [row('explain-change', { manifest: { name: 'explain-change', runs: { onEvent }, steps: [] } })], invalid: [] })

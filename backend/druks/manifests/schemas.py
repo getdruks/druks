@@ -127,18 +127,21 @@ class WorkflowProblem(Schema):
 
 class WorkflowCheck(Schema):
     """``step_files`` names the Step files that the steps of ``manifest`` use. ``timezone``
-    is the installation timezone, in which a schedule of the file runs. A file that is not
-    valid has none."""
+    is the installation timezone, in which a schedule of the file runs.
+    ``replaced_watchers`` names each watcher that a service ships and that the file
+    replaces, because the file has its name or its event. A file that is not valid has
+    none of them."""
 
     problems: list[WorkflowProblem]
     manifest: dict | None
     step_files: list[str]
     timezone: str | None = None
+    replaced_watchers: list[str] = []
 
 
 class WorkflowFile(Schema):
-    """A file of the manifests folder. ``kind`` and ``name`` are ``None`` when the text does
-    not give them."""
+    """A file of the manifests folder, or the file of a watcher that a service ships.
+    ``kind`` and ``name`` are ``None`` when the text does not give them."""
 
     text: str
     kind: str | None
@@ -170,13 +173,15 @@ class WorkflowEventChoice(Schema):
     """An event that can start a workflow. ``service`` is the title of the service that it
     happens in. ``inputs`` are the values that it gives. ``sign_in`` is ``None`` when the
     event is not about one sign-in. ``schedule`` is the cron of its watcher, or ``None``
-    when a webhook publishes it."""
+    when a webhook publishes it. ``packaged_watcher`` is the name of the watcher that a
+    service ships and that emits the event, or ``None`` for another event."""
 
     service: str
     label: str | None
     inputs: list[WorkflowValue]
     sign_in: WorkflowSignIn | None
     schedule: str | None
+    packaged_watcher: str | None
 
 
 class MappedWorkflow(Schema):
