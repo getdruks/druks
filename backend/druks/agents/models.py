@@ -4,7 +4,7 @@ from datetime import datetime
 from typing import Self
 
 import sqlalchemy
-from sqlalchemy import ForeignKey, func, select, text
+from sqlalchemy import ForeignKey, func, select, text, tuple_
 from sqlalchemy.dialects.postgresql import JSONB
 from sqlalchemy.ext.asyncio import AsyncSession
 from sqlalchemy.orm import Mapped, mapped_column
@@ -676,6 +676,25 @@ class Agent(Model, Uuid7Pk, SoftDelete):
                 lessons.append(lesson)
         return lessons, withheld_lessons
 
+    async def list_unnoticed_proposals(self, session: AsyncSession) -> list["Lesson"]:
+        """The proposals from other people's corrections that wait for the owner, and that no
+        conversation of the owner with the agent showed yet, oldest first."""
+        return list(
+            await session.scalars(
+                select(Lesson)
+                .where(
+                    Lesson.agent_id == self.id,
+                    Lesson.state == LessonState.PROPOSED,
+                    Lesson.corrected_by != self.owner_id,
+                    ~select(Message.id)
+                    .join(Conversation, Conversation.id == Message.conversation_id)
+                    .where(Message.lesson_id == Lesson.id, Conversation.account_id == self.owner_id)
+                    .exists(),
+                )
+                .order_by(Lesson.created_at, Lesson.id)
+            )
+        )
+
     async def list_enabled_skills(self, session: AsyncSession) -> list[str]:
         """The picked skills that are still enabled in Settings → Skills."""
         enabled = {skill.name for skill in await Skill.list_enabled(session)}
@@ -802,17 +821,23 @@ class Lesson(Model, Uuid7Pk):
         conversation_id: str | None = None,
         replaces: Sequence[str] = (),
     ) -> Self:
-        """Propose a lesson to the agent's owner. The text must differ from each lesson
-        that the agent reads, that waits for the owner, or that the owner declined. A
-        proposal replaces only accepted lessons, each one time, and with it the accepted
-        lessons must stay within the cap. A text in which the scan finds a threat is
-        blocked: Druks keeps it with the threats, and no one sees it."""
+        """Propose a lesson to the agent's owner. A proposal from another person's
+        correction stays unsent until that person sends it. The text must differ from each
+        lesson that the agent reads, that waits, or that was declined. A proposal replaces
+        only accepted lessons, each one time, and with it the accepted lessons must stay
+        within the cap. A text in which the scan finds a threat is blocked: Druks keeps it
+        with the threats, and no one sees it."""
         lessons = list(
             await session.scalars(
                 select(Lesson).where(
                     Lesson.agent_id == agent_id,
                     Lesson.state.in_(
-                        (LessonState.PROPOSED, LessonState.ACCEPTED, LessonState.DECLINED)
+                        (
+                            LessonState.UNSENT,
+                            LessonState.PROPOSED,
+                            LessonState.ACCEPTED,
+                            LessonState.DECLINED,
+                        )
                     ),
                 )
             )
@@ -833,11 +858,14 @@ class Lesson(Model, Uuid7Pk):
                 "The proposal names a lesson that it replaces more than once. Name each "
                 "lesson once."
             )
+        state = LessonState.PROPOSED
+        if corrected_by != await session.scalar(select(Agent.owner_id).where(Agent.id == agent_id)):
+            state = LessonState.UNSENT
         threats = scan_for_threats(text)
         lesson = cls(
             agent_id=agent_id,
             text=text,
-            state=LessonState.BLOCKED if threats else LessonState.PROPOSED,
+            state=LessonState.BLOCKED if threats else state,
             threats=threats,
             replaces=list(replaces),
             conversation_id=conversation_id,
@@ -883,13 +911,42 @@ class Lesson(Model, Uuid7Pk):
         await session.flush()
 
     async def decline(self, session: AsyncSession, *, decided_by: Account) -> None:
-        """Keep the proposal out of the agent's lessons, and record who declined it."""
+        """Keep the proposal out of the agent's lessons, and record who declined it: the
+        owner, or the person who did not send it to the owner."""
         await self._lock_accepted(session)
-        self._check_proposed()
+        if self.state != LessonState.UNSENT:
+            self._check_proposed()
         self.state = LessonState.DECLINED
         self.decided_by = decided_by.id
         self.decided_at = self.utc_now()
         await session.flush()
+
+    async def send(self, session: AsyncSession) -> None:
+        """Send the unsent proposal to the agent's owner, who decides it on the agent's
+        page. Only the rule goes to the owner, not the conversation."""
+        if self.state != LessonState.UNSENT:
+            raise ValidationError(
+                f"The lesson is {self.state} already. Only an unsent lesson goes to the owner."
+            )
+        self.state = LessonState.PROPOSED
+        await session.flush()
+
+    @classmethod
+    async def lookup_asked(cls, session: AsyncSession, message: Message) -> Self | None:
+        """The lesson that the reply right before ``message`` asks about, or tells the
+        agent's owner of. A note that Druks wrote for the agent does not come between
+        them."""
+        lesson_id = await session.scalar(
+            select(Message.lesson_id)
+            .where(
+                Message.conversation_id == message.conversation_id,
+                Message.is_internal.is_(False),
+                tuple_(Message.created_at, Message.id) < (message.created_at, message.id),
+            )
+            .order_by(Message.created_at.desc(), Message.id.desc())
+            .limit(1)
+        )
+        return lesson_id and await session.get(cls, lesson_id)
 
     async def edit(self, session: AsyncSession, text: str, *, decided_by: Account) -> None:
         """Replace this accepted lesson with an accepted copy that holds ``text``. The copy
