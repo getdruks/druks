@@ -986,6 +986,23 @@ function ServiceDetail({
               </div>
             ))}
           </details>
+          {service.fetchedFacts.map((entry) => {
+            // Facts that no sign-in of yours matches were read through the service's own login.
+            const connection = service.connections.find((candidate) => candidate.id === entry.secretId)
+            const through = connection ? (connectionIdentity(connection) ?? 'your sign-in') : "the service's own login"
+            return (
+              <details className="druks-panel svc-facts" key={entry.secretId}>
+                <summary>Facts for agents, read through {through}</summary>
+                {Object.entries(entry.facts).map(([label, value]) => (
+                  <div className="svc-fact" key={label}>
+                    <span className="svc-fact-key">{label}</span>
+                    <span className="svc-fact-val">{Array.isArray(value) ? value.join(', ') : value}</span>
+                  </div>
+                ))}
+                <p className="svc-meta">Read {new Date(entry.fetchedAt).toLocaleString()}</p>
+              </details>
+            )
+          })}
           {service.connectedAt && (
             <p className="svc-meta">Connected {new Date(service.connectedAt).toLocaleString()}</p>
           )}

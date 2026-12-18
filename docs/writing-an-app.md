@@ -2496,6 +2496,25 @@ for a fact that `verify` returns or that `Authentication.complete_install` recor
 Druks tells them to each agent call whose sandbox reaches the service. Leave out a
 fact that only matches or reaches the provider, such as a client ID.
 
+Override `get_facts` to read the structure of the provider that an agent needs,
+such as its teams or its projects. It takes the `Connection` that the sandbox
+signs in with: a person's sign-in, or the service's own card. Read the provider
+with your service's own client, made for that row, so that an agent is never told
+about something that it cannot reach. Return a dict of facts, each under the words
+that the agent reads, with a string or a list of strings as its value:
+
+```python
+@classmethod
+async def get_facts(cls, connection: Connection) -> dict[str, str | list[str]]:
+    client = await cls.get_client(connection)
+    projects = await client.list_projects()
+    return {"projects": [project["key"] for project in projects]}
+```
+
+Druks keeps the facts of each connection with the time that it read them. It reads
+them again when they are a day old, after someone saves the card or signs in again,
+and after an install. When a read fails, Druks logs it and keeps the old facts.
+
 If the service has OAuth endpoints, each account
 uses its own sign-in at the service, with no second consent. If not, the
 default account sends the service's pasted login. Every other account connects

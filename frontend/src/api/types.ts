@@ -1113,6 +1113,14 @@ export interface UnlinkedNumber {
   number: string
 }
 
+/** What a service read from its provider through one row, and what agents are told. The row is
+ * the service's own card, or one of the caller's sign-ins in ``connections``. */
+export interface ServiceFacts {
+  secretId: string
+  facts: Record<string, string | string[]>
+  fetchedAt: string
+}
+
 /** One declared service. It is the registered app of this installation at an
  * outside provider. ``facts`` hold identity only. Stored secrets never leave the
  * backend. */
@@ -1137,6 +1145,7 @@ export interface Service {
   /** The apps of signInApps that show the items of a sign-in to each person who can use the app. */
   sharedApps: string[]
   connections: Connection[]
+  fetchedFacts: ServiceFacts[]
 }
 
 

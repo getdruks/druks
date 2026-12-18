@@ -12,6 +12,7 @@ import pytest
 from conftest import connect_service
 from druks.accounts.models import Account
 from druks.db import db_session
+from druks.models import Base
 from druks.redis import close_client
 from druks.registry import service_registry
 from druks.schemas import InstructionOutput
@@ -24,6 +25,7 @@ from druks.services.exceptions import ServiceNotConnectedError
 from druks.services.github import Github
 from druks.services.github.client import GitHubAppClient
 from druks.services.github.webhooks import GitHubEvents
+from druks.services.models import ServiceFacts
 from druks.services.oauth import OauthClient, forget_revocation, post_revocation
 from druks.settings import configure_settings
 from druks.testing import configure_app_for_test, make_settings
@@ -922,8 +924,11 @@ async def test_oauth_callback_creates_and_reconnects_a_connection(
         assert connection.identity == {"email": "op@acme.test"}
         assert connection.scopes == ["profile.read", "posts.write"]
 
-        # Reconsent through the same connection replaces its tokens and
-        # revokes the stale kept access token.
+        # Reconsent through the same connection replaces its tokens, revokes the stale
+        # kept access token, and forgets what the service read through it.
+        db_session().add(
+            ServiceFacts(secret_id=connection.id, facts={"team": "A"}, fetched_at=Base.utc_now())
+        )
         kept = Audience.oauth(connection.id)
         await VaultSecret.store(
             db_session(),
@@ -951,6 +956,7 @@ async def test_oauth_callback_creates_and_reconnects_a_connection(
     assert reconsent["reconsent"] is True
     assert reconsent["connection_id"] == connection.id
     assert not await VaultSecret.get_token(db_session(), kept)
+    assert not await db_session().get(ServiceFacts, connection.id)
 
 
 async def test_oauth_connect_rejects_an_unknown_or_another_accounts_reconnect_target(
@@ -1493,6 +1499,34 @@ async def test_a_person_sets_the_apps_that_run_on_a_sign_in_of_theirs(
                 "apps": ["night_watch"],
             },
         )
+    ]
+
+
+async def test_the_card_shows_what_agents_are_told_through_its_row_and_the_callers_sign_ins(
+    tmp_path, acme, druks_db
+):
+    card = await connect_service(
+        "acme", identity={"client_id": "id-1"}, secrets={"client_secret": "sec-1"}
+    )
+    me = await Account.get_or_create(druks_db, "op@example.com")
+    other = await Account.get_or_create(druks_db, "other@example.com")
+    mine, theirs = [
+        await VaultSecret.connect(
+            druks_db, Audience.service("acme"), account_id=account.id, refresh_token="rt", scopes=[]
+        )
+        for account in (me, other)
+    ]
+    fetched_at = datetime(2026, 12, 18, 9, 30, tzinfo=UTC)
+    for row, team in ((card, "All"), (mine, "Mine"), (theirs, "Theirs")):
+        druks_db.add(ServiceFacts(secret_id=row.id, facts={"team": team}, fetched_at=fetched_at))
+    await druks_db.commit()
+
+    with TestClient(configure_app_for_test(settings=make_settings(tmp_path))) as client:
+        [service] = [e for e in client.get("/api/services").json() if e["slug"] == "acme"]
+
+    assert sorted(service["fetchedFacts"], key=lambda entry: entry["facts"]["team"]) == [
+        {"secretId": card.id, "facts": {"team": "All"}, "fetchedAt": "2026-12-18T09:30:00Z"},
+        {"secretId": mine.id, "facts": {"team": "Mine"}, "fetchedAt": "2026-12-18T09:30:00Z"},
     ]
 
 

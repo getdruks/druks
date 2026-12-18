@@ -7,7 +7,13 @@ from types import SimpleNamespace
 from unittest.mock import AsyncMock, MagicMock
 
 import pytest
-from conftest import connect_provider, connect_service, installation_key, make_agent_result
+from conftest import (
+    connect_provider,
+    connect_service,
+    fake_linear,
+    installation_key,
+    make_agent_result,
+)
 from drukbox_sdk import Secret
 from drukbox_sdk.exceptions import SandboxConflictError, SandboxValidationError
 from druks import workflows
@@ -39,6 +45,7 @@ from druks.harnesses.exceptions import (
     Retry,
 )
 from druks.harnesses.providers import AnthropicProvider
+from druks.mcp import models as mcp_models
 from druks.prompts import render_prompt
 from druks.registry import service_registry
 from druks.sandbox import Sandbox
@@ -52,6 +59,7 @@ from druks.secrets.datastructures import Audience
 from druks.secrets.enums import SecretKind
 from druks.secrets.models import VaultSecret
 from druks.services import Resource, Service
+from druks.services.models import ServiceFacts
 from druks.skills.datastructures import InstalledSkill
 from druks.skills.models import Skill, SkillCollection
 from druks.testing import make_settings, seed_run
@@ -547,42 +555,55 @@ async def test_a_call_is_told_what_druks_knows_about_the_services_that_its_box_r
         identity={"app_id": "7", "slug": "druks", "installations": ["acme", "globex"]},
         secrets={"private_key": "pem"},
     )
-    linear = await connect_service(
-        "linear", identity={"actor": "Druks", "workspace": "Acme"}, secrets={"api_key": "lin"}
-    )
+    linear = await connect_service("linear", identity={}, secrets={"api_key": "lin"})
     secrets = [SandboxSecret(name="github", secret_id=github.id, host="github.com")]
     monkeypatch.setattr(Workspace, "get_secrets", AsyncMock(return_value=secrets))
+    await mcp_models.McpServer.create(
+        druks_db, name="linear", url="https://mcp.linear.app/mcp", is_oauth=True
+    )
     tracker = McpServer(name="linear", url="https://mcp.linear.app/mcp")
     monkeypatch.setattr(Workspace, "get_all_mcp_servers", AsyncMock(return_value=((tracker,), [])))
+    linear_api = fake_linear(monkeypatch)
 
     await DUMMY_INSTRUCTION._run(workflow_id="wf-9")
 
     prompt = sandbox.run_agent.await_args.kwargs["prompt"]
-    github_stored_at = github.updated_at.strftime("%Y-%m-%d %H:%M UTC")
-    linear_stored_at = linear.updated_at.strftime("%Y-%m-%d %H:%M UTC")
+    stored_at = github.updated_at.strftime("%Y-%m-%d %H:%M UTC")
+    fetched_at = (await druks_db.get(ServiceFacts, linear.id)).fetched_at
     assert (
-        f"- GitHub, stored {github_stored_at}: GitHub App: druks; installed on: acme, globex\n"
-        f"- Linear, stored {linear_stored_at}: workspace: Acme\n"
+        f"- GitHub, stored {stored_at}:\n"
+        "  - GitHub App: druks\n"
+        "  - installed on: acme, globex\n"
+        f"- Linear, read {fetched_at.strftime('%Y-%m-%d %H:%M UTC')}:\n"
+        "  - workspace: Acme\n"
+        "  - DRU (Druks) states: Todo, In Progress, Done\n"
+        "  - OPS (Ops) states: Triage\n"
     ) in prompt
+    # The box signs in to Linear's server with the card's key, so Druks reads with it.
+    assert set(linear_api.calls) == {"lin"}
 
 
-async def test_a_long_service_line_stays_under_its_cap_and_keeps_the_next_service():
-    stored_at = datetime(2026, 12, 16, tzinfo=UTC)
+async def test_a_long_fact_stays_under_its_cap_and_keeps_the_next_fact():
+    fetched_at = datetime(2026, 12, 16, tzinfo=UTC)
     service_facts = [
         {
-            "title": "GitHub",
-            "facts": {"installed on": [f"organization-{index}" for index in range(500)]},
-            "stored_at": stored_at,
+            "title": "Linear",
+            "facts": {
+                "DRU (Druks) states": [f"State {index}" for index in range(500)],
+                "workspace": "Acme",
+            },
+            "at": fetched_at,
+            "is_read": True,
         },
-        {"title": "Linear", "facts": {"workspace": "Acme"}, "stored_at": stored_at},
     ]
 
     facts = await render_prompt("chat/_service_facts.md", service_facts=service_facts)
 
-    *_, github, linear = facts.splitlines()
-    assert github.startswith("- GitHub, stored 2026-12-16 00:00 UTC: installed on: organization-0")
-    assert len(github) <= 402
-    assert linear == "- Linear, stored 2026-12-16 00:00 UTC: workspace: Acme"
+    *_, title, states, workspace = facts.splitlines()
+    assert title == "- Linear, read 2026-12-16 00:00 UTC:"
+    assert states.startswith("  - DRU (Druks) states: State 0, State 1")
+    assert len(states) <= 404
+    assert workspace == "  - workspace: Acme"
 
 
 async def test_a_call_as_an_agent_with_no_skills_gets_none(

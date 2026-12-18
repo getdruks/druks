@@ -7,6 +7,7 @@ from urllib.parse import urlsplit
 
 from sqlalchemy.ext.asyncio import AsyncSession
 
+from druks.accounts.models import Account
 from druks.mcp import models as mcp_models
 from druks.mcp.enums import Credential
 from druks.registry import service_registry
@@ -15,6 +16,7 @@ from druks.secrets.datastructures import Audience
 from druks.secrets.models import VaultSecret
 
 from .base import Connection
+from .models import ServiceFacts
 
 
 async def list_sign_ins(
@@ -79,13 +81,32 @@ async def list_connections(
 
 
 async def list_service_facts(
-    session: AsyncSession, connections: Sequence[Connection], mcp_servers: Sequence[McpServer]
+    session: AsyncSession,
+    account_id: str | None,
+    connections: Sequence[Connection],
+    mcp_servers: Sequence[McpServer],
 ) -> list[dict]:
-    """The ``agent_facts`` of the card of each service that a box reaches, through one of
-    its ``connections`` or one of its ``mcp_servers``, each under its label, with the time
-    that Druks last stored the card."""
-    reached = {connection.service for connection in connections}
+    """What Druks knows about each service that a box reaches, through one of its
+    ``connections`` or one of the ``mcp_servers`` that it reaches as ``account_id``. An
+    entry holds the ``agent_facts`` of the service's card, ``at`` the time that Druks last
+    stored the card, or, with ``is_read``, the ``ServiceFacts`` that the service reads with
+    the box's credential, ``at`` the time that it read them."""
+    reached = {connection.service: connection for connection in connections}
     mcp_hosts = {urlsplit(server.url).hostname for server in mcp_servers}
+    if mcp_hosts:
+        # The box signs in to the MCP server of a service with the row of the access: the
+        # person's sign-in, or the card for the default account. The account is the one that
+        # ``Workspace.get_all_mcp_servers`` reads the accesses of.
+        owner = await Account.get_secrets_owner(session, account_id)
+        for access in await mcp_models.McpServer.list_access(session, owner.id if owner else None):
+            if (
+                access.service
+                and access.secret
+                and access.secret.audience == Audience.service(access.service)
+                and urlsplit(access.url).hostname in mcp_hosts
+            ):
+                service = service_registry.get(access.service)
+                reached.setdefault(service, Connection(service, access.secret))
     service_facts = []
     for service in service_registry.all():
         if service.agent_facts and (service in reached or service.mcp_host in mcp_hosts):
@@ -100,6 +121,22 @@ async def list_service_facts(
             }
             if facts:
                 service_facts.append(
-                    {"title": service.title, "facts": facts, "stored_at": card.updated_at}
+                    {
+                        "title": service.title,
+                        "facts": facts,
+                        "at": card.updated_at,
+                        "is_read": False,
+                    }
+                )
+        if service in reached:
+            row = await ServiceFacts.get_for_connection(session, reached[service])
+            if row:
+                service_facts.append(
+                    {
+                        "title": service.title,
+                        "facts": row.facts,
+                        "at": row.fetched_at,
+                        "is_read": True,
+                    }
                 )
     return service_facts

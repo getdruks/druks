@@ -169,6 +169,53 @@ async def install_service(
     return row
 
 
+LINEAR_TEAMS = [{"key": "OPS", "name": "Ops"}, {"key": "DRU", "name": "Druks"}]
+LINEAR_STATES = [
+    {"name": "Done", "position": 3, "team": {"key": "DRU"}},
+    {"name": "Triage", "position": 0, "team": {"key": "OPS"}},
+    {"name": "Todo", "position": 1, "team": {"key": "DRU"}},
+    {"name": "In Progress", "position": 2, "team": {"key": "DRU"}},
+]
+
+
+def fake_linear(monkeypatch) -> SimpleNamespace:
+    """Answer each request to Linear's API with the workspace Acme, its teams, and their
+    workflow states in ``state_pages``, one page for each cursor. ``calls`` holds the
+    Authorization of each request. With ``is_down``, Linear does not answer. Like Linear, it
+    refuses a query that asks for the states of each team, whose cost passes Linear's
+    complexity limit."""
+    linear = SimpleNamespace(calls=[], is_down=False, state_pages=[LINEAR_STATES])
+
+    async def handle(transport, request):
+        if linear.is_down:
+            raise httpx.ReadTimeout("no answer", request=request)
+        linear.calls.append(request.headers["Authorization"])
+        body = json.loads(request.content)
+        if "states" in body["query"]:
+            errors = [{"message": "Query too complex"}]
+            return httpx.Response(400, request=request, json={"errors": errors})
+        page = int((body.get("variables") or {}).get("after") or 0)
+        data = {
+            "viewer": {"name": "Druks"},
+            "organization": {"name": "Acme"},
+            "teams": {
+                "nodes": LINEAR_TEAMS,
+                "pageInfo": {"hasNextPage": False, "endCursor": None},
+            },
+            "workflowStates": {
+                "nodes": linear.state_pages[page],
+                "pageInfo": {
+                    "hasNextPage": page + 1 < len(linear.state_pages),
+                    "endCursor": str(page + 1),
+                },
+            },
+        }
+        return httpx.Response(200, request=request, json={"data": data})
+
+    monkeypatch.setattr(httpx.AsyncHTTPTransport, "handle_async_request", handle)
+    return linear
+
+
 async def installation_key() -> VaultSecret:
     account = await Account.get_or_create(db_session(), "op@example.com")
     return await VaultSecret.paste(

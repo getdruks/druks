@@ -177,6 +177,7 @@ describe('Account grant groups', () => {
         signInApps: [],
         sharedApps: [],
         connections: [account],
+        fetchedFacts: [],
       },
     ])
     const queryClient = new QueryClient({ defaultOptions: { queries: { retry: false } } })

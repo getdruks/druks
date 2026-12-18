@@ -5,6 +5,7 @@ import httpx
 from pydantic import BaseModel, Field, SecretStr
 
 from druks.services import Service, ServiceConnectError, auth
+from druks.services.base import Connection
 from druks.services.exceptions import OauthExchangeError
 
 from .client import LINEAR_AUTHORITY, LINEAR_GRAPHQL_URL, LinearClient
@@ -13,6 +14,8 @@ from .exceptions import LinearAPIError
 logger = logging.getLogger(__name__)
 
 _VERIFY_TIMEOUT = 10.0
+# Each agent call waits for the read of the facts, so a slow Linear must not hold it.
+_FACTS_TIMEOUT = 10.0
 
 
 class Linear(Service):
@@ -22,7 +25,6 @@ class Linear(Service):
     )
     required = False
     mcp_host = "mcp.linear.app"
-    agent_facts = {"workspace": "workspace"}
 
     class Settings(BaseModel):
         webhook_secret: SecretStr = Field(title="Webhook secret")
@@ -92,11 +94,41 @@ class Linear(Service):
             )
 
     @classmethod
-    async def get_client(cls) -> LinearClient:
-        row = await cls.get()
-        if "api_key" in row.secrets:
-            return LinearClient(authorization=row.secrets["api_key"])
-        return LinearClient(authorization=f"Bearer {await cls.get_access_token()}")
+    async def get_client(
+        cls, connection: Connection | None = None, *, timeout: float | None = None
+    ) -> LinearClient:
+        """A client that acts as ``connection``: a person's sign-in, or by default the
+        service's own card, with its pasted key or its installed app. ``timeout`` replaces
+        the client's own timeouts."""
+        row = connection.row if connection else await cls.get()
+        if row.account_id:
+            authorization = f"Bearer {await connection.get_access_token()}"
+        elif "api_key" in row.secrets:
+            authorization = row.secrets["api_key"]
+        else:
+            authorization = f"Bearer {await cls.get_access_token()}"
+        client = httpx.AsyncClient(timeout=timeout) if timeout else None
+        return LinearClient(authorization=authorization, client=client)
+
+    @classmethod
+    async def get_facts(cls, connection: Connection) -> dict[str, str | list[str]]:
+        """The workspace, and each team by its key with its workflow states in Linear's
+        order."""
+        client = await cls.get_client(connection, timeout=_FACTS_TIMEOUT)
+        try:
+            workspace = await client.get_workspace_name()
+            teams = await client.list_teams()
+            workflow_states = await client.list_team_states()
+        finally:
+            await client.aclose()
+        states = {}
+        for state in sorted(workflow_states, key=lambda state: state["position"]):
+            states.setdefault(state["team"]["key"], []).append(state["name"])
+        facts = {"workspace": workspace}
+        for team in sorted(teams, key=lambda team: team["key"]):
+            # The key comes first, so that the cap of a line never cuts it.
+            facts[f"{team['key']} ({team['name']}) states"] = states.get(team["key"], [])
+        return facts
 
     @classmethod
     async def verify(cls, settings: BaseModel) -> dict[str, Any]:

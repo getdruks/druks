@@ -47,6 +47,7 @@ const disconnected: Service = {
   signInApps: [],
   sharedApps: [],
   connections: [],
+  fetchedFacts: [],
 }
 
 const connected: Service = {
@@ -92,6 +93,7 @@ const pasteOnly: Service = {
   signInApps: [],
   sharedApps: [],
   connections: [],
+  fetchedFacts: [],
 }
 
 function stubFetch(states: Service[][]) {
@@ -153,6 +155,43 @@ describe('ServicesPane', () => {
     expect(screen.queryByRole('button', { name: 'Replace connection' })).toBeNull()
     expect(screen.queryByRole('button', { name: 'Disconnect service' })).toBeNull()
     expect(screen.queryByRole('button', { name: 'Create App' })).toBeNull()
+  })
+
+  it('shows what agents are told, through which row, and when the service read it', async () => {
+    const signIn = {
+      id: 'sign-in-1',
+      provider: 'github',
+      scopes: [],
+      apps: [],
+      identity: { login: 'octocat' },
+      identityStatus: null,
+      identityError: null,
+      connectedAt: '2026-09-05T08:00:00Z',
+      revokedAt: null,
+      revokedReason: '',
+    }
+    const fetchedAt = '2026-12-18T09:30:00Z'
+    stubFetch([
+      [
+        {
+          ...connected,
+          connections: [signIn],
+          fetchedFacts: [
+            { secretId: 'card-1', facts: { workspace: 'Acme' }, fetchedAt },
+            { secretId: 'sign-in-1', facts: { 'DRU (Druks) states': ['Todo', 'Done'] }, fetchedAt },
+          ],
+        },
+      ],
+    ])
+    renderPane()
+
+    fireEvent.click(await screen.findByRole('button', { name: 'Configure GitHub' }))
+
+    expect(screen.getByText("Facts for agents, read through the service's own login")).toBeTruthy()
+    expect(screen.getByText('Facts for agents, read through octocat')).toBeTruthy()
+    expect(screen.getByText('Acme')).toBeTruthy()
+    expect(screen.getByText('Todo, Done')).toBeTruthy()
+    expect(screen.getAllByText(`Read ${new Date(fetchedAt).toLocaleString()}`)).toHaveLength(2)
   })
 
   it('lets a person choose the apps that run on a sign-in', async () => {

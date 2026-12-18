@@ -30,6 +30,7 @@ from .exceptions import (
     ServiceManagedError,
     ServiceNotConnectedError,
 )
+from .models import ServiceFacts
 from .oauth import OauthClient
 from .resources import Resource
 
@@ -346,6 +347,15 @@ class Service:
         return {}
 
     @classmethod
+    async def get_facts(cls, connection: Connection) -> dict[str, str | list[str]]:
+        """The structure of the provider that an agent needs, read from its API through
+        ``connection``: a person's sign-in, or the service's own card. Each fact is under the
+        words that the agent reads. Druks keeps them as ``ServiceFacts`` and tells them to
+        each agent call whose box reaches the service through ``connection``. The default
+        reads nothing."""
+        return {}
+
+    @classmethod
     def connect_fields(cls) -> list[dict[str, Any]]:
         """The connect form's fields, read off ``Settings`` — what the card
         renders and the wire serves, in the settings-form field vocabulary."""
@@ -473,12 +483,20 @@ class Service:
                 ) from None
             row = await VaultSecret.lookup(session, service.secret_kind, Audience.service(slug))
             facts = row.identity if row else {}
-            await service._store(
+            is_same_login = bool(row) and all(
+                row.secrets.get(name) == entry.get(name)
+                for name in service.Authentication.list_pasted_login_fields()
+            )
+            stored = await service._store(
                 session,
                 settings,
                 proven_facts={name: value for name, value in facts.items() if name not in entry},
                 kept_secrets={},
             )
+            if not is_same_login:
+                # Another key can reach other teams or repositories, so the next call reads
+                # the facts again. A restart that stores the same key keeps them.
+                await ServiceFacts.delete_for_secret(session, stored.id)
 
     @classmethod
     async def _store(
@@ -634,6 +652,9 @@ class Service:
         service's own in place of the previous one, and drop a pasted key: a service holds
         one way at a time."""
         await cls.Authentication.complete_install(tokens)
+        row = await cls.get()
+        # What the service's own login reaches changes with the install.
+        await ServiceFacts.delete_for_secret(session, row.id)
         if cls.Authentication.oauth:
             audience = Audience.service(cls.slug)
             if previous := await VaultSecret.get_service_grant(session, audience):
@@ -647,13 +668,7 @@ class Service:
                 scopes=tokens.get("scope", "").replace(",", " ").split(),
                 secrets={} if refresh_token else {"access_token": tokens["access_token"]},
             )
-            row = await cls.get()
-            keys = {
-                field_name
-                for name, way in cls.Authentication.get_acting_ways()
-                if name != "oauth"
-                for field_name in way.fields
-            }
+            keys = cls.Authentication.list_pasted_login_fields()
             row.secrets = {name: value for name, value in row.secrets.items() if name not in keys}
 
     @classmethod
@@ -743,11 +758,10 @@ class Service:
         # The store ends the grants of another client first, so a key with a new client keeps
         # the reason client_replaced. A grant that is still live was made with this client.
         row = await cls._store(session, settings, proven_facts=proven_facts, kept_secrets={})
+        # A person who connects the card again asks for its facts again, even with the same key.
+        await ServiceFacts.delete_for_secret(session, row.id)
         pasted_key = any(
-            payload.get(field_name)
-            for name, way in cls.Authentication.get_acting_ways()
-            if name != "oauth"
-            for field_name in way.fields
+            payload.get(field_name) for field_name in cls.Authentication.list_pasted_login_fields()
         )
         if pasted_key and (
             grant := await VaultSecret.get_service_grant(session, Audience.service(cls.slug))

@@ -694,7 +694,9 @@ async def deliver_pending(session: AsyncSession, conversation: Conversation) -> 
                     ]
                 )
                 sign_ins = await list_sign_ins(session, conversation.account_id, services)
-                service_facts = await list_service_facts(session, connections, mcp_servers)
+                service_facts = await list_service_facts(
+                    session, conversation.account_id, connections, mcp_servers
+                )
             bot_id, prompt, tools = await get_agent(
                 session, conversation, sign_ins=sign_ins, service_facts=service_facts
             )

@@ -1,0 +1,190 @@
+from datetime import timedelta
+from unittest.mock import AsyncMock
+
+import pytest
+from conftest import LINEAR_STATES, connect_service, fake_linear, install_service
+from druks.accounts.models import Account
+from druks.mcp import models as mcp_models
+from druks.models import Base
+from druks.sandbox.datastructures import McpServer
+from druks.secrets.datastructures import Audience
+from druks.secrets.models import VaultSecret
+from druks.services import Connection, Service
+from druks.services.constants import SERVICE_FACTS_TTL
+from druks.services.linear import Linear
+from druks.services.models import ServiceFacts
+from druks.services.sign_ins import list_service_facts
+from druks.settings import configure_settings
+from druks.testing import make_settings
+
+TRACKER = McpServer(name="linear", url="https://mcp.linear.app/mcp")
+FACTS = {
+    "workspace": "Acme",
+    "DRU (Druks) states": ["Todo", "In Progress", "Done"],
+    "OPS (Ops) states": ["Triage"],
+}
+
+
+@pytest.fixture
+async def linear_card(druks_db):
+    # The first account is the default one, which signs in with the card's key.
+    await Account.get_or_create(druks_db, "op@example.com")
+    await mcp_models.McpServer.create(druks_db, name="linear", url=TRACKER.url, is_oauth=True)
+    return await connect_service(
+        "linear", identity={}, secrets={"api_key": "lin", "webhook_secret": "hook"}
+    )
+
+
+async def _keep(session, row: VaultSecret, facts: dict, age: timedelta) -> ServiceFacts:
+    kept = ServiceFacts(secret_id=row.id, facts=facts, fetched_at=Base.utc_now() - age)
+    session.add(kept)
+    await session.flush()
+    return kept
+
+
+async def _list_as_the_default_account(session) -> list[dict]:
+    default_account = await Account.get_default(session)
+    return await list_service_facts(session, default_account.id, [], [TRACKER])
+
+
+async def test_facts_older_than_a_day_are_read_again_before_a_call(
+    druks_db, linear_card, monkeypatch
+):
+    linear = fake_linear(monkeypatch)
+    await _keep(druks_db, linear_card, {"workspace": "Old"}, SERVICE_FACTS_TTL + timedelta(1))
+
+    [entry] = await _list_as_the_default_account(druks_db)
+
+    assert entry["facts"] == FACTS
+    assert entry["at"] >= Base.utc_now() - timedelta(minutes=1)
+    assert linear.calls
+
+
+async def test_facts_younger_than_a_day_reach_the_call_without_a_read(
+    druks_db, linear_card, monkeypatch
+):
+    linear = fake_linear(monkeypatch)
+    kept = await _keep(druks_db, linear_card, {"workspace": "Acme"}, timedelta(hours=23))
+
+    [entry] = await _list_as_the_default_account(druks_db)
+
+    assert (entry["facts"], entry["at"]) == ({"workspace": "Acme"}, kept.fetched_at)
+    assert not linear.calls
+
+
+async def test_a_failed_read_keeps_the_old_facts_and_their_time(druks_db, linear_card, monkeypatch):
+    fake_linear(monkeypatch).is_down = True
+    kept = await _keep(druks_db, linear_card, {"workspace": "Old"}, timedelta(days=3))
+
+    [entry] = await _list_as_the_default_account(druks_db)
+
+    assert (entry["facts"], entry["at"]) == ({"workspace": "Old"}, kept.fetched_at)
+
+
+async def test_a_box_that_signs_in_as_a_person_is_told_what_that_person_sees(
+    druks_db, linear_card, monkeypatch
+):
+    linear = fake_linear(monkeypatch)
+    person = await Account.get_or_create(druks_db, "person@example.com")
+    sign_in = await VaultSecret.connect(
+        druks_db,
+        Audience.service("linear"),
+        account_id=person.id,
+        refresh_token="rt",
+        scopes=[],
+    )
+    monkeypatch.setattr(Connection, "get_access_token", AsyncMock(return_value="at-person"))
+
+    [entry] = await list_service_facts(druks_db, person.id, [], [TRACKER])
+
+    assert entry["facts"] == FACTS
+    assert set(linear.calls) == {"Bearer at-person"}
+    assert await druks_db.get(ServiceFacts, sign_in.id)
+    assert not await druks_db.get(ServiceFacts, linear_card.id)
+
+
+async def test_a_card_connected_again_is_read_again_at_the_next_call(
+    druks_db, linear_card, monkeypatch
+):
+    linear = fake_linear(monkeypatch)
+    await _keep(druks_db, linear_card, {"workspace": "Old"}, timedelta(hours=1))
+
+    await Linear.connect({"api_key": "lin-2"})
+    [entry] = await _list_as_the_default_account(druks_db)
+
+    assert entry["facts"] == FACTS
+    assert linear.calls[-1] == "lin-2"
+
+
+async def test_a_card_with_an_installed_app_is_read_as_the_app(druks_db, monkeypatch):
+    await Account.get_or_create(druks_db, "op@example.com")
+    await mcp_models.McpServer.create(druks_db, name="linear", url=TRACKER.url, is_oauth=True)
+    await install_service(
+        "linear",
+        access_token="at-app",
+        identity={"client_id": "lin-client"},
+        secrets={"client_secret": "lin-secret", "webhook_secret": "hook"},
+    )
+    linear = fake_linear(monkeypatch)
+
+    [entry] = await _list_as_the_default_account(druks_db)
+
+    assert entry["facts"] == FACTS
+    assert set(linear.calls) == {"Bearer at-app"}
+
+
+async def test_a_restart_that_stores_the_same_card_keeps_its_facts(druks_db, linear_card, tmp_path):
+    await _keep(druks_db, linear_card, {"workspace": "Old"}, timedelta(hours=1))
+    card = {"api_key": "lin", "webhook_secret": "hook"}
+    configure_settings(make_settings(tmp_path, services={"linear": card}))
+
+    await Service.sync_configuration(druks_db)
+
+    assert await druks_db.get(ServiceFacts, linear_card.id)
+
+
+async def test_another_key_from_druks_toml_drops_the_facts_of_the_card(
+    druks_db, linear_card, tmp_path
+):
+    await _keep(druks_db, linear_card, {"workspace": "Old"}, timedelta(hours=1))
+    card = {"api_key": "lin-2", "webhook_secret": "hook"}
+    configure_settings(make_settings(tmp_path, services={"linear": card}))
+
+    await Service.sync_configuration(druks_db)
+
+    assert not await druks_db.get(ServiceFacts, linear_card.id)
+
+
+async def test_saving_the_card_again_with_the_same_key_reads_its_facts_again(
+    druks_db, linear_card, monkeypatch
+):
+    fake_linear(monkeypatch)
+    await _keep(druks_db, linear_card, {"workspace": "Old"}, timedelta(hours=1))
+
+    await Linear.connect({"api_key": "lin"})
+    [entry] = await _list_as_the_default_account(druks_db)
+
+    assert entry["facts"] == FACTS
+
+
+async def test_a_team_whose_states_are_on_a_later_page_is_told_all_of_them(
+    druks_db, linear_card, monkeypatch
+):
+    linear = fake_linear(monkeypatch)
+    linear.state_pages = [LINEAR_STATES[:2], LINEAR_STATES[2:]]
+
+    [entry] = await _list_as_the_default_account(druks_db)
+
+    assert entry["facts"] == FACTS
+
+
+async def test_another_webhook_secret_from_druks_toml_keeps_the_facts_of_the_card(
+    druks_db, linear_card, tmp_path
+):
+    await _keep(druks_db, linear_card, {"workspace": "Old"}, timedelta(hours=1))
+    card = {"api_key": "lin", "webhook_secret": "another-hook"}
+    configure_settings(make_settings(tmp_path, services={"linear": card}))
+
+    await Service.sync_configuration(druks_db)
+
+    assert await druks_db.get(ServiceFacts, linear_card.id)

@@ -8,6 +8,7 @@ from druks.schemas import Schema
 if TYPE_CHECKING:
     from druks.secrets.models import VaultSecret
     from druks.services.base import Service
+    from druks.services.models import ServiceFacts
 
 
 # The settings-form field vocabulary (label/help/type), minus everything a
@@ -37,6 +38,15 @@ class ConnectionResponse(Schema):
     revoked_reason: str
 
 
+class ServiceFactsResponse(Schema):
+    model_config = ConfigDict(from_attributes=True)
+
+    # The row that the service read through: its card, or a sign-in of ``connections``.
+    secret_id: str
+    facts: dict[str, str | list[str]]
+    fetched_at: datetime
+
+
 class ServiceResponse(Schema):
     # Connection state and identity facts only — never a stored secret.
     slug: str
@@ -59,6 +69,8 @@ class ServiceResponse(Schema):
     # The apps of sign_in_apps that show the items of a sign-in to the people of the app.
     shared_apps: list[str]
     connections: list[ConnectionResponse]
+    # What agents are told about the provider, as the service read it.
+    fetched_facts: list[ServiceFactsResponse]
 
     @classmethod
     def from_row(
@@ -67,6 +79,7 @@ class ServiceResponse(Schema):
         row: "VaultSecret | None",
         connections: "list[VaultSecret] | None" = None,
         *,
+        fetched_facts: "list[ServiceFacts] | None" = None,
         connected: bool,
         managed: bool = False,
         managed_by: str = "",
@@ -91,4 +104,5 @@ class ServiceResponse(Schema):
             sign_in_apps=service.list_sign_in_apps(),
             shared_apps=service.list_shared_apps(),
             connections=connections or [],
+            fetched_facts=fetched_facts or [],
         )

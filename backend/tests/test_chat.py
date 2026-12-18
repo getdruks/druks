@@ -4420,7 +4420,7 @@ async def test_an_agent_turn_is_told_what_druks_knows_about_its_services_by_its_
     [prompt] = prompts
     stored_at = card.updated_at.strftime("%Y-%m-%d %H:%M UTC")
     sign_in = "- GitHub is connected as the person's own account (login: octocat)."
-    facts = f"- GitHub, stored {stored_at}: GitHub App: druks; installed on: acme\n"
+    facts = f"- GitHub, stored {stored_at}:\n  - GitHub App: druks\n  - installed on: acme\n"
     assert prompt.index(sign_in) < prompt.index(facts)
 
 

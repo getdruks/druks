@@ -20,6 +20,7 @@ from druks.secrets.models import VaultSecret
 from druks.services import Service
 from druks.services.linear import Linear
 from druks.services.linear.client import LINEAR_GRAPHQL_URL
+from druks.services.models import ServiceFacts
 from druks.settings import configure_settings
 from druks.testing import asgi_client, configure_app_for_test, make_settings
 from druks.workspaces import Workspace
@@ -213,6 +214,8 @@ async def test_linear_waits_for_its_install_and_keeps_its_grant_across_a_restart
     assert (row.identity, row.secrets) == (MANAGED_FACTS, {})
     assert not await Linear.is_connected()
     assert not await SoftwareFactory.get_tracker("linear")
+    # What the card read before the install is not what the installed app reaches.
+    db_session().add(ServiceFacts(secret_id=row.id, facts={"team": "A"}, fetched_at=row.updated_at))
 
     async with asgi_client(configure_app_for_test(settings=managed_linear)) as client:
         entry = await _get_entry(client)
@@ -249,6 +252,7 @@ async def test_linear_waits_for_its_install_and_keeps_its_grant_across_a_restart
     assert token_request.headers["Authorization"] == f"Bearer {MANAGER_TOKEN}"
     assert servers.calls == [("at-1", "DruksWorkspace")]
     db_session().expunge_all()
+    assert not await db_session().get(ServiceFacts, row.id)
     grant = await Linear.get_grant()
     assert (grant.account_id, grant.secrets) == (None, {"refresh_token": "rt-1"})
 

@@ -1,4 +1,5 @@
 import hashlib
+from itertools import count
 from typing import Any
 
 import httpx
@@ -32,6 +33,8 @@ def compute_delivery_key(
 # A long read timeout for slow Linear answers. A short pool wait fails fast on a full pool.
 _DEFAULT_TIMEOUT = httpx.Timeout(30.0, connect=5.0, write=10.0, pool=5.0)
 _DEFAULT_LIMITS = httpx.Limits(max_connections=20, max_keepalive_connections=10)
+# Pages of 250 that a read of the facts reads at most, so that it stays bounded.
+_MAX_PAGES = 8
 
 
 class LinearClient:
@@ -94,6 +97,22 @@ class LinearClient:
     async def get_workspace_name(self) -> str:
         data = await self._execute("query DruksWorkspace { organization { name } }", {})
         return data["organization"]["name"]
+
+    async def list_teams(self) -> list[dict]:
+        """The teams that the credential reaches, each with its key and its name, up to
+        ``_MAX_PAGES`` pages."""
+        return await self._list_nodes(
+            """
+            query DruksTeams($after: String) {
+              teams(first: 250, after: $after) {
+                nodes { key name }
+                pageInfo { hasNextPage endCursor }
+              }
+            }
+            """,
+            "teams",
+            max_pages=_MAX_PAGES,
+        )
 
     async def list_issue_labels(self, name: str) -> list[dict[str, Any]]:
         data = await self._execute(
@@ -223,24 +242,50 @@ class LinearClient:
         }
 
     async def list_workflow_states(self) -> list[dict]:
-        states: list[dict] = []
+        return await self._list_nodes(
+            """
+            query DruksWorkflowStates($after: String) {
+              workflowStates(first: 250, after: $after) {
+                nodes { name type }
+                pageInfo { hasNextPage endCursor }
+              }
+            }
+            """,
+            "workflowStates",
+        )
+
+    async def list_team_states(self) -> list[dict]:
+        """The workflow states of the teams that the credential reaches, each with the key
+        of its team, up to ``_MAX_PAGES`` pages."""
+        # States nested under each team would multiply their cost by the page of teams
+        # and pass Linear's complexity limit. A flat page costs about 600 points.
+        return await self._list_nodes(
+            """
+            query DruksTeamStates($after: String) {
+              workflowStates(first: 250, after: $after) {
+                nodes { name position team { key } }
+                pageInfo { hasNextPage endCursor }
+              }
+            }
+            """,
+            "workflowStates",
+            max_pages=_MAX_PAGES,
+        )
+
+    async def _list_nodes(
+        self, query: str, field: str, *, max_pages: int | None = None
+    ) -> list[dict]:
+        """Each node of the list ``field``, page by page. A list with more than
+        ``max_pages`` pages raises ``LinearAPIError`` rather than give a part of it."""
+        nodes = []
         cursor = None
-        while True:
-            data = await self._execute(
-                """
-                query DruksWorkflowStates($after: String) {
-                  workflowStates(first: 250, after: $after) {
-                    nodes { name type }
-                    pageInfo { hasNextPage endCursor }
-                  }
-                }
-                """,
-                {"after": cursor},
-            )
-            page = data["workflowStates"]
-            states += page["nodes"]
+        for page_number in count(1):
+            page = (await self._execute(query, {"after": cursor}))[field]
+            nodes += page["nodes"]
             if not page["pageInfo"]["hasNextPage"]:
-                return states
+                return nodes
+            if page_number == max_pages:
+                raise LinearAPIError(f"Linear has more than {max_pages} pages of {field}.")
             cursor = page["pageInfo"]["endCursor"]
 
     async def _execute(self, query: str, variables: dict[str, Any]) -> dict[str, Any]:

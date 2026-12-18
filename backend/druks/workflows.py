@@ -2788,7 +2788,9 @@ class Instruction:
                         if sign_ins:
                             facts = await render_prompt("chat/_sign_ins.md", sign_ins=sign_ins)
                             preamble.append(facts.rstrip())
-                service_facts = await list_service_facts(session, connections, mcp_servers)
+                service_facts = await list_service_facts(
+                    session, workflow.account_id, connections, mcp_servers
+                )
                 if service_facts:
                     block = await render_prompt(
                         "chat/_service_facts.md", service_facts=service_facts

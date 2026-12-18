@@ -143,6 +143,17 @@ class Authentication:
         return [(name, way) for name, way in ways if way]
 
     @classmethod
+    def list_pasted_login_fields(cls) -> list[str]:
+        """The fields of the card that hold a login that a person pastes, such as an API key:
+        those of each acting way but the installed app."""
+        return [
+            field_name
+            for name, way in cls.get_acting_ways()
+            if name != "oauth"
+            for field_name in way.fields
+        ]
+
+    @classmethod
     def get_ways(cls) -> list[tuple[str, Way]]:
         """Every way, the acting ones first, then the sign-in client."""
         return cls.get_acting_ways() + ([("sign_in", cls.sign_in)] if cls.sign_in else [])

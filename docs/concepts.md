@@ -236,10 +236,19 @@ authors do not write provider-specific execution code.
 Druks puts what it knows about each service that the sandbox reaches before the
 prompt of every agent call. The sandbox reaches a service through a vault row that
 the workspace gives, through a person's sign-in, or through the service's MCP server.
-Druks writes the facts that the service's card holds for agents, such as the Linear
-workspace and the accounts that the GitHub App is installed on, each with the time
-that Druks last stored the card. A fact can have changed at the provider since then.
-Druks cuts each service's line at 400 characters and the block at 2,000.
+Druks writes two kinds of facts. The first kind is the facts that the service's card
+holds for agents, such as the accounts that the GitHub App is installed on, with the
+time that Druks last stored the card. The second kind is the facts that the service
+reads from the provider with the credential of the sandbox, such as the Linear
+workspace, its teams with their keys, and the workflow states of each team. Druks
+writes them with the time that it read them. It keeps them for each connection, and
+reads them again when they are a day old. It also reads them again after someone
+saves the card or signs in again, after an install, and after `druks.toml` gives the
+card another key at startup. When a read fails, the call gets the old facts with their
+old time. A fact can have changed at the provider since then. Druks cuts each fact's
+line at 400 characters and the block at 2,000, in the middle of a line, so a call can
+miss the last teams of a large workspace, and the services after it. The card of the service shows the facts that it read through its own login
+and through your sign-ins, and when it read them.
 
 By default, each agent call uses an ephemeral sandbox. A workflow can retain one
 warm sandbox across a segment. Druks releases it before a gate, during a

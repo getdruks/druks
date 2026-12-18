@@ -1,3 +1,5 @@
+from datetime import timedelta
+
 # OAuth connect + mint plumbing shared by every OauthClient consumer. Pending
 # connect state (the PKCE verifier plus the begun flow's client identity)
 # lives in Redis for its short TTL, single-use.
@@ -8,3 +10,6 @@ OAUTH_CONNECT_STATE_TTL_SECONDS = 600
 # trip, then fail loudly.
 OAUTH_MINT_WAIT_INTERVAL_SECONDS = 0.2
 OAUTH_MINT_WAIT_ATTEMPTS = 150
+
+# How long Druks keeps what a service read from its provider before it reads it again.
+SERVICE_FACTS_TTL = timedelta(days=1)

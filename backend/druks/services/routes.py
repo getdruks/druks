@@ -19,6 +19,7 @@ from druks.services.exceptions import (
     ServiceManagedError,
     ServiceNotConnectedError,
 )
+from druks.services.models import ServiceFacts
 from druks.services.oauth import OauthClient, complete_connect
 from druks.services.schemas import ConnectionResponse, ServiceResponse
 from druks.settings import get_settings
@@ -39,11 +40,18 @@ async def list_services(session: SessionDep) -> list[ServiceResponse]:
         connections = [
             connection for connection in account_connections if connection.audience == audience
         ]
+        # The card shows what the service read through its own row and through the
+        # caller's live sign-ins, never through another person's.
+        secret_ids = [
+            *([row.id] if row else []),
+            *(connection.id for connection in connections if connection.is_live),
+        ]
         entries.append(
             ServiceResponse.from_row(
                 service,
                 row,
                 connections,
+                fetched_facts=await ServiceFacts.list_for_secrets(session, secret_ids),
                 connected=await service.is_connected(),
                 managed=service.is_configured(),
                 managed_by=managed_by,
@@ -212,6 +220,7 @@ async def oauth_callback(
         )
         # A token kept before this consent must not serve the new one.
         await OauthClient(provider=provider).evict_access_token(session, row.id)
+        await ServiceFacts.delete_for_secret(session, row.id)
     else:
         row = await VaultSecret.connect(
             session,
