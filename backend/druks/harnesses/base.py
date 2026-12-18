@@ -117,8 +117,9 @@ class Harness(ABC):
             raise (cls.classify_failure(detail) or exceptions.HarnessError)(message)
 
     @classmethod
-    def get_token_cost(cls, usage: dict, *, before: dict) -> float:
-        """The price in dollars of the tokens that the session files gained over a turn."""
+    def get_token_usage(cls, usage: dict, *, before: dict) -> tuple[float, int]:
+        """The price in dollars and the count of the tokens that the session files gained
+        over a turn."""
         raise exceptions.HarnessError(f"{cls.name} prices no session files.")
 
     @classmethod

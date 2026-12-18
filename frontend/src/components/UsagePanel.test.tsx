@@ -60,13 +60,14 @@ const today: UsageTodayResponse = {
 function stubFetch(
   summary: UsageResponse = usage,
   usageHistory: UsageHistoryResponse = history,
+  usageToday: UsageTodayResponse = today,
 ) {
   vi.stubGlobal(
     'fetch',
     vi.fn<(url: string) => Promise<Response>>(async (url) => {
       if (url === '/api/usage') return Response.json(summary)
       if (url === '/api/usage/history') return Response.json(usageHistory)
-      if (url === '/api/usage/today') return Response.json(today)
+      if (url === '/api/usage/today') return Response.json(usageToday)
       if (url === '/api/usage/refresh') return Response.json(null)
       return new Response('{}', { status: 404 })
     }),
@@ -88,6 +89,45 @@ afterEach(() => {
 })
 
 describe('UsagePanel', () => {
+  it('shows each provider\'s workflow runs and chat apart, with their total', async () => {
+    const hours = (hour: number, amount: number) =>
+      Array.from({ length: 24 }, (_, i) => (i === hour ? amount : 0))
+    stubFetch(usage, history, {
+      ...today,
+      providers: [
+        {
+          id: 'anthropic',
+          spendUsd: 2.42,
+          keySpendUsd: 0,
+          tokens: 3_700_000,
+          runs: 6,
+          hours: hours(7, 2.42),
+          chatSpendUsd: 1,
+          chatTokens: 500_000,
+          chatTurns: 1,
+          chatHours: hours(10, 1),
+        },
+      ],
+    })
+    const { container } = renderPanel()
+
+    const row = (await screen.findByRole('rowheader', { name: /^anthropic/ })).closest('tr')!
+    expect(Array.from(row.querySelectorAll('td'), (cell) => cell.textContent)).toEqual([
+      '$2.426 runs',
+      '$1.001 turn',
+      '4.2M',
+      '$3.42',
+    ])
+    const totals = screen.getByRole('rowheader', { name: /^total/ }).closest('tr')!
+    expect(Array.from(totals.querySelectorAll('td'), (cell) => cell.textContent)).toEqual([
+      '$2.426 runs',
+      '$1.001 turn',
+      '4.2M',
+      '$3.42',
+    ])
+    expect(container.querySelectorAll('.us-hour-seg.is-chat')).toHaveLength(1)
+  })
+
   it('invites provider setup when no provider is connected', async () => {
     stubFetch({ providers: [{ ...usage.providers[0]!, connected: false, available: false }] })
     renderPanel()

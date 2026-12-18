@@ -59,6 +59,12 @@ class Message(Base, Uuid7Pk):
     __table_args__ = (
         Index("chat_messages_conversation_idx", "conversation_id", "created_at"),
         Index("chat_messages_file_idx", "file", postgresql_where=text("file IS NOT NULL")),
+        Index(
+            "chat_messages_subscription_delivered_idx",
+            "subscription_id",
+            "delivered_at",
+            postgresql_where=text("model IS NOT NULL"),
+        ),
     )
 
     conversation_id: Mapped[str] = mapped_column(
@@ -91,6 +97,13 @@ class Message(Base, Uuid7Pk):
     transcript: Mapped[str] = mapped_column(default="", server_default=text("''"))
     # The cost in dollars of the turn that answered the message.
     cost_usd: Mapped[float] = mapped_column(default=0.0, server_default=text("0"))
+    # The number of tokens of the turn that answered the message.
+    token_count: Mapped[int] = mapped_column(default=0, server_default=text("0"))
+    # The model and the subscription that ran the turn that answered the message. The usage
+    # page puts the turn's cost under the model's provider and the subscription's account.
+    # A turn with a model and no subscription ran on an API key. A pending message has none.
+    model: Mapped[str | None]
+    subscription_id: Mapped[str | None] = mapped_column(ForeignKey("vault.id", ondelete="RESTRICT"))
     created_at: Mapped[datetime] = mapped_column(default=Base.utc_now)
     delivered_at: Mapped[datetime | None]
 

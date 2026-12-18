@@ -2,7 +2,7 @@ from datetime import timedelta
 from unittest.mock import AsyncMock
 
 import pytest
-from conftest import seed_note_run
+from conftest import connect_anthropic_subscription, seed_note_run
 from druks.accounts.models import Account
 from druks.agents.models import Agent
 from druks.chat import service
@@ -16,7 +16,7 @@ from druks_field_notes.workflows import Summarize
 from sqlalchemy import select
 
 
-def test_codex_prices_each_sessions_growth_at_its_model():
+def test_codex_prices_and_counts_each_sessions_growth():
     previous = {
         "main.jsonl": {
             "model": "gpt-5.5",
@@ -34,8 +34,10 @@ def test_codex_prices_each_sessions_growth_at_its_model():
             },
         },
     }
-    assert CodexHarness.get_token_cost(usage, before=previous) == pytest.approx(0.455)
-    assert CodexHarness.get_token_cost(usage, before=usage) == 0.0
+    cost, tokens = CodexHarness.get_token_usage(usage, before=previous)
+    assert cost == pytest.approx(0.455)
+    assert tokens == 1_300_000
+    assert CodexHarness.get_token_usage(usage, before=usage) == (0.0, 0)
 
 
 @pytest.mark.parametrize("state", ["replied", "interrupted"])
@@ -152,3 +154,19 @@ async def test_turns_without_cost_updates_finish(druks_db, harness, expected):
 
     assert message.cost_usd == pytest.approx(expected)
     assert message.state == status["status"]
+
+
+async def test_a_turn_that_the_bridge_never_got_loses_its_model_and_sign_in(druks_db):
+    subscription = await connect_anthropic_subscription("person@example.com")
+    person = await Account.get_or_create(druks_db, "person@example.com")
+    conversation = await Conversation.create(druks_db, account_id=person.id, body="Find the facts")
+    message = await conversation.get_unanswered_message(druks_db)
+    assert await message.mark_delivered(druks_db)
+    message.model = "anthropic/claude-opus-4-7"
+    message.subscription_id = subscription.id
+    bridge = Bridge(None)
+    bridge.request = AsyncMock(side_effect=[{"status": "idle", "messageId": ""}])
+
+    await service.follow_turn(druks_db, conversation, message, bridge)
+
+    assert (message.state, message.model, message.subscription_id) == ("pending", None, None)

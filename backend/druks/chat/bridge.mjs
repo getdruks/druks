@@ -21,7 +21,7 @@ function conversationRoot(id) {
 }
 
 function readState(directory) {
-  const state = { status: "missing", sequence: 0, messageId: "", sessionId: "", harness: "", sessionFiles: [], tokenFiles: [], epoch: randomUUID(), archivePath: "", error: "", cost: 0, costBefore: 0, usage: {}, usageBefore: {} };
+  const state = { status: "missing", sequence: 0, messageId: "", sessionId: "", harness: "", sessionFiles: [], tokenFiles: [], epoch: randomUUID(), archivePath: "", error: "", cost: 0, costBefore: 0, tokenCount: 0, usage: {}, usageBefore: {} };
   const filename = path.join(directory, "state.json");
   // The bridge of an older Druks saved a state without the newer fields.
   if (fs.existsSync(filename)) Object.assign(state, JSON.parse(fs.readFileSync(filename, "utf8")));
@@ -102,7 +102,7 @@ class Conversation {
 
   beginTurn(messageId, status, stopReason) {
     const usageBefore = Object.keys(this.state.usage).length ? this.state.usage : this.readUsage();
-    Object.assign(this.state, { messageId, status, stopReason, archivePath: "", error: "", costBefore: this.state.cost, usage: {}, usageBefore });
+    Object.assign(this.state, { messageId, status, stopReason, archivePath: "", error: "", costBefore: this.state.cost, tokenCount: 0, usage: {}, usageBefore });
     this.events = [];
     fs.writeFileSync(this.eventsFile, "", { mode: 0o600 });
     this.save();
@@ -319,6 +319,10 @@ class Conversation {
         const result = await connection.prompt({ sessionId: this.state.sessionId, prompt: request.content });
         await this.archive();
         this.state.stopReason = result.stopReason;
+        // Codex's adapter counts only the last request, so Codex's tokens come from its
+        // session files. The other harnesses have no such files: their count is the adapter's.
+        // A turn that ends in an error returns no count, so it keeps its cost with no tokens.
+        this.state.tokenCount = result.usage?.totalTokens ?? 0;
         if (timedOut) this.state.status = "interrupted";
         else this.state.status = this.state.stopReason === "cancelled" ? "cancelled" : "replied";
       } catch (error) {

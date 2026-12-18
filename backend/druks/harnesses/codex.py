@@ -402,17 +402,20 @@ class CodexHarness(Harness):
         return meta.get("creator_account_id") == identity.get("account_id")
 
     @classmethod
-    def get_token_cost(cls, usage: dict, *, before: dict) -> float:
-        """Price the growth of each session file's totals. Input includes cached tokens."""
+    def get_token_usage(cls, usage: dict, *, before: dict) -> tuple[float, int]:
+        """Price and count the growth of each session file's totals. Input includes cached
+        tokens."""
         cost = 0.0
+        tokens = 0
         for filename, session in usage.items():
             previous = before.get(filename, {}).get("tokens", {})
-            counts = {
-                name: count - previous.get(name, 0) for name, count in session["tokens"].items()
-            }
-            session_cost, _ = _price(_normalize_usage(counts), model=session["model"])
+            counts = _normalize_usage(
+                {name: count - previous.get(name, 0) for name, count in session["tokens"].items()}
+            )
+            session_cost, _ = _price(counts, model=session["model"])
             cost += session_cost
-        return cost
+            tokens += counts.total_tokens
+        return cost, tokens
 
     @classmethod
     def list_mcp_arguments(cls, tool_calls: list[dict], server: str, tool: str) -> list[dict]:

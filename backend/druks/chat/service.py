@@ -918,6 +918,9 @@ async def send_turn(
             if pending.state == MessageState.DEFERRED and await pending.mark_delivered(session)
         ]
         delivered_messages.sort(key=attrgetter("created_at", "id"))
+        turn = delivered_messages[-1]
+        turn.model = config.model
+        turn.subscription_id = config.subscription.id if config.subscription else None
     # What the person writes answers the agent's open questions, so their buttons go.
     if any(not delivered.is_internal for delivered in delivered_messages):
         await close_questions(session, conversation.id)
@@ -926,14 +929,14 @@ async def send_turn(
         await bridge.request(
             "prompt",
             conversationId=conversation.id,
-            messageId=delivered_messages[-1].id,
+            messageId=turn.id,
             content=await get_turn_content(
                 host, conversation, conversation_root, delivered_messages
             ),
             timeout=timeout,
         )
         await publish(conversation.id, {"type": "messages"})
-        return delivered_messages[-1]
+        return turn
     return
 
 
@@ -1059,16 +1062,19 @@ async def _interrupt_turn(
         await conversation.channel.send_reply(session, conversation, reply)
 
 
-def get_turn_cost(status: dict) -> float:
-    """The growth of the session's reported cost in dollars over the turn, or else the
-    price of the tokens that its session files gained."""
-    if cost := status["cost"] - status["costBefore"]:
-        return cost
+def get_turn_usage(status: dict) -> tuple[float, int]:
+    """The turn's cost in dollars and its tokens. The cost is the growth of the session's
+    reported cost, or else the price of the tokens that its session files gained. The
+    tokens are those that the session files gained, or else those that the adapter
+    reported for the prompt."""
+    cost = status["cost"] - status["costBefore"]
     if status["usage"]:
-        return get_harness(status["harness"]).get_token_cost(
+        file_cost, tokens = get_harness(status["harness"]).get_token_usage(
             status["usage"], before=status["usageBefore"]
         )
-    return 0.0
+        return cost or file_cost, tokens
+    # A bridge of an older Druks that serves its last turn reports no tokens.
+    return cost, status.get("tokenCount", 0)
 
 
 async def follow_turn(
@@ -1090,13 +1096,15 @@ async def follow_turn(
             # delivery loop sends them again. The results of a start begin no turn of their
             # own, so they wait for the person's message.
             for pending in await conversation.end_turn(session, MessageState.PENDING):
+                # The next send can end on another message, which then runs the turn.
+                pending.model = pending.subscription_id = None
                 if pending.is_internal and pending.reply_to:
                     pending.state = MessageState.DEFERRED
             await session.commit()
             return
         if status["status"] in ("missing", "interrupted"):
             if status["status"] == "interrupted" and status["messageId"] == message.id:
-                message.cost_usd = get_turn_cost(status)
+                message.cost_usd, message.token_count = get_turn_usage(status)
             # The bridge keeps the error of its last turn until the next one begins, so the
             # error counts only when it belongs to this turn's message.
             error = status.get("error", "") if status["messageId"] == message.id else ""
@@ -1113,7 +1121,7 @@ async def follow_turn(
         after = position["sequence"] if position.get("epoch") == status["epoch"] else 0
         events = await bridge.events(conversation.id, after)
         if conversation.kind == ConversationKind.PREVIEW:
-            cost = get_turn_cost(status)
+            cost, _ = get_turn_usage(status)
             if cost != last_cost:
                 await publish(
                     conversation.id,
@@ -1162,7 +1170,7 @@ async def finish_turn(
     of the blocks, then the question and its numbered choices with their descriptions, or
     its numbered fields."""
     body, tool_calls = await bridge.reply(conversation.id, message.id)
-    message.cost_usd = get_turn_cost(status)
+    message.cost_usd, message.token_count = get_turn_usage(status)
     starts_key = unconfirmed_starts_key(conversation.id, message.id)
     conversation = await Conversation.get_locked(session, conversation.id)
     if not conversation.is_active:

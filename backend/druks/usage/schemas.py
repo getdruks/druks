@@ -84,14 +84,19 @@ class UsageHistoryResponse(Schema):
 
 class UsageProviderToday(Schema):
     id: str
-    # The viewer's own runs, billed to their subscription.
+    # The viewer's own workflow runs, billed to their subscription.
     spend_usd: float
-    # Runs anyone billed to the installation's API key.
+    # Runs and chat turns that anyone billed to the installation's API key.
     key_spend_usd: float = 0.0
     tokens: int
     runs: int
     # Spend per local hour (24 buckets) for the histogram.
     hours: list[float]
+    # The viewer's own chat turns, billed to their subscription.
+    chat_spend_usd: float
+    chat_tokens: int
+    chat_turns: int
+    chat_hours: list[float]
 
 
 class UsageTodayResponse(Schema):

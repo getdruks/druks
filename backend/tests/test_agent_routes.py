@@ -6,6 +6,8 @@ import pytest
 from conftest import connect_anthropic_subscription, connect_service
 from druks.accounts.models import Account
 from druks.api.server import app
+from druks.chat.enums import MessageState
+from druks.chat.models import Conversation
 from druks.contrib.software_factory.app import SoftwareFactory
 from druks.contrib.software_factory.models import Project, ProjectRepo
 from druks.contrib.software_factory.ticketing.base import Tracker
@@ -886,11 +888,12 @@ async def test_usage_agent_route_matches_the_service(client: TestClient, druks_d
         subject=note,
         run_id="run-usage-route",
     )
+    subscription = await connect_anthropic_subscription(account.username)
     druks_db.add(
         AgentCall(
             run_id=run.id,
             agent="summarize",
-            subscription_id=(await connect_anthropic_subscription(account.username)).id,
+            subscription_id=subscription.id,
             sandbox_host_id="host",
             model="gpt-5.5",
             status="succeeded",
@@ -899,6 +902,14 @@ async def test_usage_agent_route_matches_the_service(client: TestClient, druks_d
             cost_metadata={"total_tokens": 500},
         )
     )
+    conversation = await Conversation.create(druks_db, account_id=account.id, body="Hi")
+    turn = await conversation.get_unanswered_message(druks_db)
+    assert await turn.mark_delivered(druks_db)
+    turn.state = MessageState.REPLIED
+    turn.model = "anthropic/claude-opus-4-7"
+    turn.subscription_id = subscription.id
+    turn.cost_usd = 0.5
+    turn.token_count = 300
     await druks_db.flush()
 
     response = client.get("/api/usage/summary")
@@ -911,9 +922,13 @@ async def test_usage_agent_route_matches_the_service(client: TestClient, druks_d
 
     today = client.get("/api/usage/today").json()
     providers = today["providers"]
-    assert sum(provider["spendUsd"] for provider in providers) == pytest.approx(
-        body["spendTodayUsd"]
-    )
+    assert body["spendTodayUsd"] == pytest.approx(1.75)
+    assert sum(
+        provider["spendUsd"] + provider["chatSpendUsd"] for provider in providers
+    ) == pytest.approx(body["spendTodayUsd"])
     assert sum(provider["runs"] for provider in providers) == body["runsToday"]
-    assert sum(provider["tokens"] for provider in providers) == body["tokensToday"]
+    assert (
+        sum(provider["tokens"] + provider["chatTokens"] for provider in providers)
+        == body["tokensToday"]
+    )
     assert today["day"] == body["day"]

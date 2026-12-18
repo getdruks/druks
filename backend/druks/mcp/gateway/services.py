@@ -10,7 +10,6 @@ from druks.durable.exceptions import AgentCallNotFound
 from druks.durable.models import AgentCall, Artifact, Run
 from druks.durable.reads import read_ask, read_slice
 from druks.durable.schemas import AgentCallResponse
-from druks.harnesses.artifacts import normalize_token_usage
 from druks.harnesses.providers import get_providers
 from druks.mcp.gateway import exceptions, schemas
 from druks.notifications.exceptions import AnswerNotAllowedError, InvalidChoiceError
@@ -20,7 +19,7 @@ from druks.secrets.enums import SecretKind
 from druks.secrets.models import VaultSecret
 from druks.settings import get_settings
 from druks.usage.models import UsageScrape
-from druks.usage.reads import list_finished_calls
+from druks.usage.reads import list_finished_calls, list_finished_turns
 from druks.usage.schemas import UsageHistoryPoint
 from druks.usage.trends import FIVE_HOUR_RANGE, WEEK_RANGE, downsample
 
@@ -128,23 +127,21 @@ async def _artifact_content(
 async def get_usage(session: AsyncSession, account: Account) -> schemas.AgentUsageResponse:
     now = datetime.now(UTC)
     timezone, local_start = operator_local_day(get_settings().timezone, now)
-    rows = await list_finished_calls(
-        session, account.id, since=local_start, until=local_start + timedelta(days=1)
-    )
+    until = local_start + timedelta(days=1)
+    calls = await list_finished_calls(session, account.id, since=local_start, until=until)
+    turns = await list_finished_turns(session, account.id, since=local_start, until=until)
     spend = 0.0
     tokens = 0
-    for _, cost_usd, cost_metadata, _ in rows:
+    for _, cost_usd, row_tokens, _ in [*calls, *turns]:
         if cost_usd is not None:
             spend += float(cost_usd)
-        usage = normalize_token_usage(cost_metadata)
-        if usage:
-            tokens += usage["total_tokens"]
+        tokens += row_tokens
     return schemas.AgentUsageResponse(
         day=local_start.date().isoformat(),
         timezone=str(timezone),
         spend_today_usd=round(spend, 4),
         tokens_today=tokens,
-        runs_today=len(rows),
+        runs_today=len(calls),
         providers=[
             await _provider_usage(session, p.id, account.id, now=now) for p in get_providers()
         ],
