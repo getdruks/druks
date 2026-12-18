@@ -514,7 +514,11 @@ workflows, agents, shared steps, watchers and services connect. Select a part
 to see who uses it, also through other parts. **Open** goes to the part.
 **Close** or Escape clears the selection. **Needs attention** also lists
 local watchers whose events nothing takes. The map omits unused packaged
-watchers. For a packaged watcher, **Open** goes to **Services**.
+watchers. **Shipped watchers**, below the list, shows each packaged watcher by
+the label of its event, also when nothing takes the event. For a packaged
+watcher, **Open** in the list or on the map shows its file for reading only.
+**Copy** on that file starts a new Watcher file, as
+[A Watcher file](#a-watcher-file) says.
 
 A shared step at `/workflows/steps/<name>` shows its inputs, outputs, services,
 file and the workflows that use it. After you edit a Step file, the next start
@@ -535,8 +539,9 @@ Druks checks the text with the installed files as you write, as
 off until the check passes. Druks checks again before it writes the file. It
 refuses the save when the file changed after you opened it.
 
-The page saves only Workflow and Step files. Local App, Service and Watcher
-files open for reading only. Druks gives a new file the name `<name>.yaml`. Druks
+The page saves Workflow and Step files, and a new Watcher file with `call` and
+no `run` script. Local App, Service and Watcher files open for reading only: the
+page does not change or delete them. Druks gives a new file the name `<name>.yaml`. Druks
 makes the folder when it starts. An edit keeps the `kind` and the `name`, because each
 run has the name as its kind. A workflow with another name is a new workflow.
 Druks replaces the file in one step, so the folder never holds a part of a file.
@@ -2289,6 +2294,21 @@ run: |
   ...
   print(json.dumps({"position": newest_id, "events": [{"sender": ..., "subject": ..., "snippet": ...}]}))
 ```
+
+On the page Workflows, an admin can start a local Watcher file from a packaged
+watcher. **Open** shows the packaged file for reading only, and **Copy** opens
+a new Watcher file with the same text. A copy that keeps the `name` or the
+`emits.name` replaces the packaged watcher. A copy with a name and an event of
+its own is a second watcher, and it runs only when something takes its event.
+Before you save, the page says if the copy replaces the packaged watcher or
+runs next to it. The script of a watcher runs on the app server as the user of
+Druks, so the page saves a copy only when it polls with `call`, as
+[A watcher that calls a client](#a-watcher-that-calls-a-client) says. An
+operator installs a Watcher file with a `run` script on the server. Druks uses
+a saved copy at its next start. The page does not change or delete a local
+Watcher file. To correct a copy, or to remove a copy that replaces the packaged
+watcher by mistake, change or delete its file in `<DRUKS_DATA_DIR>/manifests/`
+on the server and restart Druks.
 
 Each tick of the cron starts one run of the watcher for each vault row that it
 polls:

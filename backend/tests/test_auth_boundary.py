@@ -112,6 +112,7 @@ ADMIN_API_ROUTES = {
     ("POST", "/api/workflows/files/check"),
     ("PUT", "/api/workflows/files/{file_name}"),
     ("DELETE", "/api/workflows/files/{file_name}"),
+    ("GET", "/api/workflows/watchers/{name}"),
     ("PATCH", "/api/auth/accounts/{account_id}"),
     ("POST", "/api/chat/services/twilio/numbers"),
     ("DELETE", "/api/chat/services/twilio/numbers/{number_id}"),
