@@ -1,21 +1,23 @@
 """How a Watcher file polls its service. Each tick of its cron starts one run for each
 vault row that it polls: each sign-in of the service that something listens to, or the
 card of a service that people do not sign in to. A run reads the position of its vault
-row in ``<kind>.watcher.read``, runs the script of the file as a process on the app
-server in ``<kind>.watcher.run``, and saves the new position in
-``<kind>.watcher.save``. Its body then publishes the event of each new item."""
+row in ``<kind>.watcher.read``, polls in ``<kind>.watcher.run``, and saves the new
+position in ``<kind>.watcher.save``. To poll, it runs the script of the file as a process
+on the app server, or it calls the client of the service. Its body then publishes the
+event of each new item."""
 
 import asyncio
 import contextlib
+import copy
 import logging
 import os
 import signal
 import tempfile
 from collections.abc import Callable
-from typing import Any
 
 from blinker import signal as event_signal
-from pydantic import ConfigDict, ValidationError, create_model
+from dbos import error as dbos_error
+from pydantic import ConfigDict, JsonValue, ValidationError, create_model
 from pydantic_core import to_json
 from sqlalchemy import update
 from sqlalchemy.dialects.postgresql import insert
@@ -129,7 +131,7 @@ def declare_body(manifest: spec.Watcher, service: type[Service]) -> dict[str, Ca
             "run_id": saved.run_id if saved else None,
         }
 
-    async def run(self: Workflow, position: Any) -> dict:
+    async def run(self: Workflow, position: JsonValue) -> dict:
         """Run the script with ``position`` and the secrets of the subject of the run,
         and return its answer. A sign-in is the variable of the slug of its service in
         upper case, with a token for the ``access`` of the file that lasts the time limit.
@@ -155,6 +157,36 @@ def declare_body(manifest: spec.Watcher, service: type[Service]) -> dict[str, Ca
             failure=failure,
         )
         return read_answer(stdout, manifest, failure=failure)
+
+    async def poll(self: Workflow, position: JsonValue) -> dict:
+        """Call the client of the subject of the run with ``position`` and the ``with`` of
+        the file, and return its answer. A sign-in makes its client with
+        ``get_client(connection)``, and a card with ``get_client()``. The client and its
+        credentials stay in this step."""
+        try:
+            async with step_session():
+                subject = await get_subject(self)
+                if is_sign_in:
+                    client = await service.get_client(subject)
+                else:
+                    client = await service.get_client()
+        except (ServiceNotConnectedError, OauthRefreshError) as error:
+            raise FatalError(f"{failure} did not run: {error}") from error
+        call = getattr(client, manifest.call.partition(".")[2])
+        try:
+            async with asyncio.timeout(constants.TIME_LIMIT) as limit:
+                # A client can change the values that it gets. Each attempt gets copies, so
+                # a retry gets the saved position and each sign-in the 'with' of the file.
+                answer = await call(copy.deepcopy(position), **copy.deepcopy(manifest.arguments))
+        except TimeoutError as error:
+            # A client can raise a TimeoutError of its own, which DBOS tries again.
+            if limit.expired():
+                raise FatalError(
+                    f"{failure} ran longer than {constants.TIME_LIMIT} seconds, so Druks "
+                    "stopped it."
+                ) from error
+            raise
+        return read_answer(answer, manifest, failure=failure)
 
     async def save(self: Workflow, read: dict, answer: dict) -> bool:
         """Save the position of ``answer`` over the position that ``read`` read. A run
@@ -190,7 +222,10 @@ def declare_body(manifest: spec.Watcher, service: type[Service]) -> dict[str, Ca
         run, and a replay starts none again. A subscriber that fails then fails the run
         with the position moved, and a retry of the run publishes the events again."""
         read = await getattr(self, "watcher.read")()
-        answer = await getattr(self, "watcher.run")(read["position"])
+        try:
+            answer = await getattr(self, "watcher.run")(read["position"])
+        except dbos_error.DBOSMaxStepRetriesExceeded as error:
+            raise error.errors[-1] from error
         if not await getattr(self, "watcher.save")(read, answer):
             logger.info(
                 "%s: another run wrote the position of %s since this run read it, so "
@@ -210,7 +245,7 @@ def declare_body(manifest: spec.Watcher, service: type[Service]) -> dict[str, Ca
     return {
         "watcher.tick": step(tick),
         "watcher.read": step(read),
-        "watcher.run": step(run),
+        "watcher.run": step(poll, retries=2) if manifest.call else step(run),
         "watcher.save": step(save),
         "dispatch": classmethod(dispatch),
         "run_multistep": run_multistep,
@@ -278,26 +313,46 @@ async def run_script(
     return stdout
 
 
-def read_answer(stdout: bytes, manifest: spec.Watcher, *, failure: str) -> dict:
-    """The answer of the script of ``manifest``: one JSON object with the keys
-    ``position`` and ``events``, where each event is an object of fields that ``emits``
-    names. Raise ``FatalError`` that starts with ``failure`` and gives the reasons."""
+def read_answer(answer: bytes | tuple, manifest: spec.Watcher, *, failure: str) -> dict:
+    """The answer of the watcher ``manifest``: an object with the keys ``position`` and
+    ``events``, where each event is an object of fields that ``emits`` names. A script
+    prints it as JSON on stdout, and another key fails the run. A call returns a pair: its
+    position and its items. The position stays as the call gave it, an item drops another
+    key, and a time or an amount in an item becomes text. Raise ``FatalError`` that starts
+    with ``failure`` and gives the reasons."""
     fields = manifest.emits.fields
-    forbid = ConfigDict(extra="forbid")
     event = create_model(
-        manifest.emits.name, __config__=forbid, **{name: (Any, None) for name in fields}
+        manifest.emits.name,
+        __config__=ConfigDict(extra="ignore" if manifest.call else "forbid"),
+        **dict.fromkeys(fields, (object, None)),
     )
-    answer = create_model(
+    shape = create_model(
         manifest.name,
-        __config__=forbid,
-        position=(Any, ...),
+        __config__=ConfigDict(extra="forbid"),
+        position=(JsonValue, ...),
         events=(list[event], ...),
     )
     try:
-        return answer.model_validate_json(stdout).model_dump(exclude_unset=True)
+        if manifest.call:
+            position, events = answer
+            checked = shape.model_validate({"position": position, "events": events})
+        else:
+            checked = shape.model_validate_json(answer)
+        return checked.model_dump(mode="json", exclude_unset=True)
     except ValidationError as error:
+        reasons = steps.get_reasons(error)
+    # A call can return no pair, and pydantic finds a value with no JSON form only when it
+    # writes the answer.
+    except (TypeError, ValueError) as error:
+        reasons = str(error)
+    if manifest.call:
         raise FatalError(
-            f"{failure} printed an answer that does not fit: {steps.get_reasons(error)}. Print one "
-            'JSON object such as {"position": "42", "events": [{...}]}, and write each other '
-            f"line to stderr. The fields of 'emits' are: {', '.join(fields) or 'none'}."
-        ) from error
+            f"{failure} got an answer from {manifest.call} that does not fit: {reasons}. Make "
+            "the call return a pair: a position that is JSON, and a list of objects whose "
+            "values become JSON."
+        )
+    raise FatalError(
+        f"{failure} printed an answer that does not fit: {reasons}. Print one JSON object such "
+        'as {"position": "42", "events": [{...}]}, and write each other line to stderr. The '
+        f"fields of 'emits' are: {', '.join(fields) or 'none'}."
+    )
