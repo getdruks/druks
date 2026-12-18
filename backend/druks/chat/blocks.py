@@ -3,6 +3,8 @@ from typing import get_args
 
 from druks import ui
 from druks.exceptions import ValidationError
+from druks.files.constants import FILE_URL_PREFIX
+from druks.ui.blocks import iter_parts
 from druks.ui.expressions import Expression
 
 from . import constants
@@ -66,6 +68,15 @@ def parse_blocks(text: str) -> list[dict]:
         reply.check_placement(followed=False, regions=set())
     except ValueError as error:
         raise ValidationError(str(error)) from error
+    # The person's browser or channel loads the image, so a path in the agent's box shows
+    # only its alternative text.
+    for image in iter_parts(blocks, ui.Image):
+        if not image.url.startswith(("https://", "http://", FILE_URL_PREFIX)):
+            raise ValidationError(
+                f"The person cannot open the image {image.url}. Give the image an http or "
+                f"https address, or the address of a Druks file, such as {FILE_URL_PREFIX}<id>. "
+                "For a chart, use a Chart block."
+            )
     # A reply of blocks that show nothing would reach its person empty.
     if not reply.to_markdown():
         raise ValidationError(

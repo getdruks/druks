@@ -17,13 +17,15 @@ describe('the parts of a cron', () => {
     expect(readCron('30 8 * * 1-5')).toEqual({ time: '08:30', days: [false, true, true, true, true, true, false] })
     expect(readCron('*/15 * * * *')).toEqual({ minutes: 15 })
     expect(readCron('0 9 1 * *')).toBeNull()
-    expect(['30 8 * * 1-5', '0 9 * * *', '0 18 * * 0,5', '*/15 * * * *', '0 9 1 * *'].map(cronWords)).toEqual([
+    expect(['30 8 * * 1-5', '0 9 * * *', '0 18 * * 0,5', '*/15 * * * *', '0 9 1 * *'].map((cron) => cronWords(cron))).toEqual([
       'Weekdays at 08:30',
       'Every day at 09:00',
       'Every Friday, Sunday at 18:00',
       'Every 15 minutes',
       scheduleCadence('0 9 1 * *').description,
     ])
+    expect(cronWords('0 9 * * *', 'UTC')).toBe('Every day at 09:00 (UTC)')
+    expect(cronWords('*/15 * * * *', 'UTC')).toBe('Every 15 minutes')
   })
 
   it('writes the parts back as a cron', () => {

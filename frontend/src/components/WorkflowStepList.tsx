@@ -27,14 +27,14 @@ function startDetail({ file, event, previousNames, startKind }: WorkflowSteps) {
   return `The person fills in ${file.inputs.map((input) => workflowLabel(input.name)).join(', ') || 'nothing'}`
 }
 
-export function WorkflowStepList({ workflow, agents, events, panel, problems, onOpen }: {
-  workflow: WorkflowSteps, agents: AgentListEntry[], events: WorkflowEvents, panel: Panel, problems: Problem[], onOpen: (panel: Panel) => void
+export function WorkflowStepList({ workflow, agents, events, panel, problems, timezone, onOpen }: {
+  workflow: WorkflowSteps, agents: AgentListEntry[], events: WorkflowEvents, panel: Panel, problems: Problem[], timezone?: string, onOpen: (panel: Panel) => void
 }) {
   const { file, steps, eventNames, previousNames, startKind } = workflow
   const { runs } = file
   const starts = [
     ...(eventNames.length ? [eventWords(eventNames, events)] : []),
-    ...(runs.onSchedule !== undefined ? [cronWords(runs.onSchedule)] : []),
+    ...(runs.onSchedule !== undefined ? [cronWords(runs.onSchedule, timezone)] : []),
     ...previousNames.map((name) => `After ${workflowLabel(name)}`),
     ...(runs.onDemand ? ['When somebody starts it'] : []),
   ]

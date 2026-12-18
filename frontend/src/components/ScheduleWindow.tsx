@@ -18,6 +18,8 @@ const WEEK = [[1, 'Monday'], [2, 'Tuesday'], [3, 'Wednesday'], [4, 'Thursday'], 
 const TIME = /^([01]\d|2[0-3]):[0-5]\d$/
 // A date input can hold a year of more than four digits, which no Date reads.
 const DATE = /^\d{4}-\d{2}-\d{2}$/
+// Run now stays off for a moment after it starts a run, so a second click does not start another.
+const RUN_NOW_PAUSE_MS = 5000
 
 export function ScheduleWindow({ entry: saved, agentId, onClose }: {
   entry?: Entry
@@ -55,6 +57,8 @@ export function ScheduleWindow({ entry: saved, agentId, onClose }: {
   const [isEdited, setIsEdited] = useState(false)
   const [busy, setBusy] = useState(false)
   const [error, setError] = useState('')
+  const [triggered, setTriggered] = useState<{ run: string | null }>()
+  const [isRunNowPaused, setIsRunNowPaused] = useState(false)
   const [before, who, href, after] = entry.link ?? ['', '', '', '']
   const isOnce = !entry.cron
   const isDays = parts && 'days' in parts
@@ -69,6 +73,12 @@ export function ScheduleWindow({ entry: saved, agentId, onClose }: {
   const last = entry.runs[0]
 
   useEffect(() => { dialog.current!.showModal() }, [])
+
+  useEffect(() => {
+    if (!isRunNowPaused) return
+    const timer = setTimeout(() => setIsRunNowPaused(false), RUN_NOW_PAUSE_MS)
+    return () => clearTimeout(timer)
+  }, [isRunNowPaused])
 
   function addItems(text: string) {
     setItems([...items, ...text.split(/[,\r\n]/).map((part) => part.trim()).filter(Boolean)])
@@ -106,7 +116,7 @@ export function ScheduleWindow({ entry: saved, agentId, onClose }: {
     return { arguments: shared, for_each: list.map((item) => ({ item })) }
   }
 
-  async function act(action: () => Promise<unknown>) {
+  async function act(action: () => Promise<unknown>, close = true) {
     setBusy(true)
     setError('')
     try {
@@ -119,12 +129,17 @@ export function ScheduleWindow({ entry: saved, agentId, onClose }: {
         ])
       }
       if (entry.save) await queryClient.invalidateQueries({ queryKey: ['appSettings'] })
-      onClose()
+      if (close) onClose()
     } catch (caught) {
       setError(caught instanceof Error ? caught.message : String(caught))
     } finally {
       setBusy(false)
     }
+  }
+
+  async function runNow() {
+    setTriggered(await entry.runNow!())
+    setIsRunNowPaused(true)
   }
 
   const now = zonedInput(new Date().toISOString(), timezone)
@@ -240,11 +255,14 @@ export function ScheduleWindow({ entry: saved, agentId, onClose }: {
             </dd></div>
           )}
         </dl>}
+        {triggered && <p role="status">{triggered.run
+          ? <>A run started. <Link className="druks-action-link" href={`/runs/${triggered.run}`}>Open the run</Link></>
+          : 'The schedule was triggered.'}</p>}
         {error && <p className="mcp-error" role="alert"><CircleX size={16} aria-hidden="true" /> {error}</p>}
       </div>
       <footer className="agents-dialog-foot">
         {!saved ? <span>{problem || `First run ${weekday} at ${time}`}</span> : <div>
-          {entry.runNow && <Button variant="quiet" size="compact" disabled={busy} onClick={() => void act(entry.runNow!)}>Run now</Button>}
+          {entry.runNow && <Button variant="quiet" size="compact" disabled={busy || isRunNowPaused} onClick={() => void act(runNow, false)}>Run now</Button>}
           {entry.pause && <Button variant="quiet" size="compact" disabled={busy} onClick={() => void act(() => entry.pause!(!entry.isPaused))}>{entry.isPaused ? 'Resume' : 'Pause'}</Button>}
           {entry.remove && <Button variant="quiet" size="compact" disabled={busy} onClick={() => void act(entry.remove!)}>Delete</Button>}
         </div>}

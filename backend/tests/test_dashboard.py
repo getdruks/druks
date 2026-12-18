@@ -214,6 +214,8 @@ async def test_run_now_triggers_a_paused_schedule_without_changing_overrides(
     client, druks_db, monkeypatch
 ):
     monkeypatch.setattr(Summarize, "every", "0 9 * * *")
+    # The tick of a workflow with no dispatch() is the run itself.
+    monkeypatch.setattr(Summarize, "dispatch", None)
     await SettingsOverride.set_workflow_setting(druks_db, Summarize.kind, "schedule_enabled", False)
     monkeypatch.setattr(DBOS, "get_schedule_async", AsyncMock(return_value={"status": "PAUSED"}))
     trigger = Mock(return_value=Mock(get_workflow_id=Mock(return_value="scheduled-invocation")))
@@ -225,6 +227,20 @@ async def test_run_now_triggers_a_paused_schedule_without_changing_overrides(
     assert response.json() == {"run": "scheduled-invocation"}
     trigger.assert_called_once_with(Summarize.kind)
     assert not await Summarize.has_enabled_schedule(druks_db)
+
+
+async def test_run_now_names_no_run_for_a_workflow_with_dispatch(client, monkeypatch):
+    monkeypatch.setattr(Summarize, "every", "0 9 * * *")
+    monkeypatch.setattr(DBOS, "get_schedule_async", AsyncMock(return_value={"status": "ACTIVE"}))
+    trigger = Mock(return_value=Mock(get_workflow_id=Mock(return_value="tick")))
+    monkeypatch.setattr(DBOS, "trigger_schedule", trigger)
+
+    response = client.post(f"/api/dashboard/schedules/{Summarize.kind}/run")
+
+    assert response.status_code == 202
+    # The tick only calls dispatch(), so it has no Run row for a link to open.
+    assert response.json() == {"run": None}
+    trigger.assert_called_once_with(Summarize.kind)
 
 
 async def test_run_now_rejects_unknown_unscheduled_and_unavailable_workflows(client, monkeypatch):

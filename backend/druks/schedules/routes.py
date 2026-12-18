@@ -65,7 +65,13 @@ async def create_schedule(
         dict,
         Body(description="The arguments common to all calls. Give {} for none."),
     ],
-    cron: Annotated[str, Body(description="A cron for when to call, local time.")],
+    cron: Annotated[
+        str,
+        Body(
+            description="A cron for when to call, in local time. Convert a time that the "
+            "person gives in another timezone to local time."
+        ),
+    ],
     for_each: list[dict] = Body(
         [],
         description="One item for each call: the arguments that differ from call to call. "
@@ -92,8 +98,10 @@ async def create_schedule(
     report at the top of that room, where everyone in it reads them. The bot and the person
     must both be members of the room. A chat_run_task run with nothing to report posts
     nothing. Local time is the timezone that each turn opens
-    with. The answer's nextRunAt is local. Tell the person that time as it is. When Druks
-    refuses the time, ask the person rather than guess."""
+    with. When the person gives the time in another timezone, convert it to local time
+    for the cron. The answer's nextRunAt is local. Tell the person that time as it is,
+    with the name of the local timezone. When Druks refuses the time, ask the person
+    rather than guess."""
     if not conversation:
         raise HTTPException(422, "This call comes from no chat. Make a schedule from a chat.")
     destination = conversation
@@ -205,7 +213,13 @@ async def change_schedule(
             "of the task and give it an item."
         ),
     ],
-    cron: Annotated[str, Body(description="A cron for when to call, local time.")],
+    cron: Annotated[
+        str,
+        Body(
+            description="A cron for when to call, in local time. Convert a time that the "
+            "person gives in another timezone to local time."
+        ),
+    ],
     account: Account = Depends(current_account),
     conversation: Conversation | None = Depends(current_conversation),
 ) -> dict:

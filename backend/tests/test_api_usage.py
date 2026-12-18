@@ -150,6 +150,29 @@ async def test_usage_today_counts_ended_chat_turns_apart_from_runs(client, druks
     assert anthropic["keySpendUsd"] == 4.0
 
 
+async def test_usage_today_gives_a_provider_added_by_key_its_own_row(client, druks_db) -> None:
+    keyed = await _seed_agent_call(druks_db, model="infomaniak/moonshotai/Kimi-K2.6")
+    keyed.finished_at = datetime.now(UTC)
+    keyed.cost_usd = 0.19
+    turn = await _seed_chat_turn(druks_db, state=MessageState.REPLIED)
+    turn.model = "infomaniak/moonshotai/Kimi-K2.6"
+    turn.cost_usd = 0.05
+    turn.token_count = 1200
+    await druks_db.flush()
+
+    body = client.get("/api/usage/today").json()
+
+    assert [entry["id"] for entry in body["providers"]] == ["anthropic", "openai", "infomaniak"]
+    infomaniak = _provider(body, "infomaniak")
+    assert (infomaniak["spendUsd"], infomaniak["runs"], sum(infomaniak["hours"])) == (0.19, 1, 0.19)
+    assert (infomaniak["chatSpendUsd"], infomaniak["chatTurns"], infomaniak["chatTokens"]) == (
+        0.05,
+        1,
+        1200,
+    )
+    assert infomaniak["keySpendUsd"] == 0.24
+
+
 def test_get_usage_empty_returns_available_false(client) -> None:
     response = client.get("/api/usage")
     assert response.status_code == 200

@@ -81,7 +81,8 @@ class WorkflowDetail(WorkflowRow):
     """The page of one workflow. ``start`` holds the form that starts it, and is empty when
     it does not run on demand. ``inputs`` holds the value of the first input of each run
     that has one, and ``costs`` the cost of each run. ``step_files`` names the Step files
-    that its steps use. The ``week_`` fields count the runs of the last 7 days."""
+    that its steps use. ``timezone`` is the installation timezone, in which ``schedule``
+    runs. The ``week_`` fields count the runs of the last 7 days."""
 
     start: Page | None
     operations: list[Operation]
@@ -92,11 +93,27 @@ class WorkflowDetail(WorkflowRow):
     step_files: list[str]
     changed_at: datetime | None
     next_runs: list[datetime]
+    timezone: str
     inputs: dict[str, pydantic.JsonValue]
     costs: dict[str, float]
+    # The cursor of the runs older than ``runs``. None when there are none.
+    next_cursor: str | None
     week_runs: int
     week_cost: float
     week_people: int
+
+
+class WorkflowRunPage(Schema):
+    """Runs of a workflow older than its page shows, with what the page shows beside each
+    one, as in ``WorkflowDetail``. ``next_cursor`` names the run before which the next page
+    starts, and is None at the oldest run."""
+
+    runs: list[WorkflowRun]
+    inputs: dict[str, pydantic.JsonValue]
+    results: dict[str, str]
+    current_steps: dict[str, str]
+    costs: dict[str, float]
+    next_cursor: str | None
 
 
 class WorkflowProblem(Schema):
@@ -109,11 +126,14 @@ class WorkflowProblem(Schema):
 
 
 class WorkflowCheck(Schema):
-    """``step_files`` names the Step files that the steps of ``manifest`` use."""
+    """``step_files`` names the Step files that the steps of ``manifest`` use. ``timezone``
+    is the installation timezone, in which a schedule of the file runs. A file that is not
+    valid has none."""
 
     problems: list[WorkflowProblem]
     manifest: dict | None
     step_files: list[str]
+    timezone: str | None = None
 
 
 class WorkflowFile(Schema):

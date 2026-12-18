@@ -736,13 +736,20 @@ export interface WorkflowDetail extends WorkflowRow {
   results: Record<string, string>
   changedAt: string | null
   nextRuns: string[]
+  // The installation timezone, in which ``schedule`` runs.
+  timezone: string
   // The value of the first input of each run that has one.
   inputs: Record<string, unknown>
   costs: Record<string, number>
+  // The cursor of the runs older than ``runs``. Null when there are none.
+  nextCursor: string | null
   weekRuns: number
   weekCost: number
   weekPeople: number
 }
+
+// Runs of a workflow older than its page shows, with what the page shows beside each one.
+export type WorkflowRunPage = Pick<WorkflowDetail, 'runs' | 'inputs' | 'results' | 'currentSteps' | 'costs' | 'nextCursor'>
 
 export interface WorkflowValue {
   name: string
@@ -807,6 +814,8 @@ export interface WorkflowCheck {
   problems: { path: string | null, line: number | null, message: string }[]
   manifest: (WorkflowManifest & { kind: 'Workflow' }) | { kind: 'Step', name: string, description?: string } | null
   stepFiles: string[]
+  // The installation timezone, in which a schedule of the file runs. Only a valid file has it.
+  timezone?: string
 }
 
 // The open gate of a parked run. ``parkedAt`` names the exact question. The answer

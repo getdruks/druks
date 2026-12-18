@@ -64,8 +64,11 @@ export function repeatWords(cron: string): string {
   return `Every ${[1, 2, 3, 4, 5, 6, 0].filter((index) => parts.days[index]).map((index) => DAYS[index]).join(', ')}`
 }
 
-/** A cron in words with its time, such as "Weekdays at 08:00". */
-export function cronWords(cron: string): string {
+/** A cron in words with its time, such as "Weekdays at 08:00", and with the timezone when
+ * one is given, such as "Weekdays at 08:00 (UTC)". */
+export function cronWords(cron: string, timezone?: string): string {
   const parts = readCron(cron)
-  return parts && 'time' in parts ? `${repeatWords(cron)} at ${parts.time}` : repeatWords(cron)
+  const words = parts && 'time' in parts ? `${repeatWords(cron)} at ${parts.time}` : repeatWords(cron)
+  // Every few minutes is the same in each timezone.
+  return timezone && !(parts && 'minutes' in parts) ? `${words} (${timezone})` : words
 }

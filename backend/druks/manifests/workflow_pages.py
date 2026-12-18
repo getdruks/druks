@@ -6,7 +6,7 @@ from zoneinfo import ZoneInfo
 import pydantic
 from croniter import CroniterBadDateError, croniter
 from dbos import DBOS
-from sqlalchemy import distinct, func, select
+from sqlalchemy import distinct, func, select, tuple_
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from druks import registry, ui
@@ -34,15 +34,19 @@ async def list_files(account: Account) -> list[dict]:
     ]
 
 
+# The runs that a workflow's page lists at once.
+RUNS_PAGE = 10
+
+
 async def list_rows(
     session: AsyncSession, account: Account, files: list[dict]
 ) -> list[schemas.WorkflowRow]:
-    """The row of each of ``files`` that names a workflow, with the 10 newest runs that
-    ``account`` may see. A workflow that Druks does not run yet has the schedule of its
+    """The row of each of ``files`` that names a workflow, with the ``RUNS_PAGE`` newest runs
+    that ``account`` may see. A workflow that Druks does not run yet has the schedule of its
     file."""
     manifests = [file["workflow"] for file in files]
     names = [manifest.name for manifest in manifests]
-    runs = await Run.list_latest_for_workflows(session, names, account.id, limit=10)
+    runs = await Run.list_latest_for_workflows(session, names, account.id, limit=RUNS_PAGE)
     own_runs = await Run.list_latest_started_by(session, names, account.id)
     reconnects = await list_reconnects(session, account, manifests, runs)
     waiting = await session.execute(
@@ -112,18 +116,73 @@ async def list_reconnects(
     return reconnects
 
 
+async def get_file(account: Account, name: str) -> dict:
+    """The file of ``list_files`` that names the workflow ``name``."""
+    for file in await list_files(account):
+        if file["workflow"] and file["workflow"].name == name:
+            return file
+    raise ObjectNotFound("workflow", {"name": name})
+
+
+async def list_runs_before(
+    session: AsyncSession, account: Account, name: str, before: str, limit: int
+) -> list[Run]:
+    """Up to ``limit`` runs of the workflow ``name`` that ``account`` may see and that came
+    before the run ``before``, newest first, in the order of ``list_rows``."""
+    cursor = await session.get(Run, before)
+    if not cursor or cursor.kind != name:
+        raise ObjectNotFound("run", {"id": before})
+    runs = await session.scalars(
+        select(Run)
+        .where(
+            Run.kind == name,
+            Run.is_visible_to(account.id),
+            tuple_(Run.created_at, Run.id) < (cursor.created_at, cursor.id),
+        )
+        .order_by(Run.created_at.desc(), Run.id.desc())
+        .limit(limit)
+    )
+    return list(runs)
+
+
+async def describe_runs(
+    session: AsyncSession, manifest: spec.Workflow, runs: list[schemas.WorkflowRun]
+) -> dict:
+    """What the page shows of each of ``runs`` beside its state, by the id of the run: its
+    first input, its result, its current step, and its cost."""
+    run_ids = [run.id for run in runs]
+    given = {}
+    if manifest.inputs:
+        started = await Run.list_inputs(run_ids)
+        # The run of a schedule starts with no input.
+        given = {run_id: values for run_id, values in started.items() if values}
+    return {
+        "inputs": list_first_inputs(manifest, given),
+        "results": await list_results(manifest, runs),
+        "current_steps": await list_current_steps(manifest, runs),
+        "costs": await AgentCall.list_costs(session, run_ids),
+    }
+
+
+async def get_runs(
+    session: AsyncSession, account: Account, name: str, before: str
+) -> schemas.WorkflowRunPage:
+    """The page of the runs of the workflow ``name`` that came before the run ``before``."""
+    manifest = (await get_file(account, name))["workflow"]
+    found = await list_runs_before(session, account, name, before, RUNS_PAGE + 1)
+    runs = [schemas.WorkflowRun.model_validate(run) for run in found[:RUNS_PAGE]]
+    return schemas.WorkflowRunPage(
+        runs=runs,
+        **await describe_runs(session, manifest, runs),
+        next_cursor=runs[-1].id if len(found) > RUNS_PAGE else None,
+    )
+
+
 async def get_workflow(
     session: AsyncSession, account: Account, name: str
 ) -> schemas.WorkflowDetail:
     """The workflow ``name`` of ``list_files``."""
-    files = [
-        file
-        for file in await list_files(account)
-        if file["workflow"] and file["workflow"].name == name
-    ]
-    if not files:
-        raise ObjectNotFound("workflow", {"name": name})
-    file = files[0]
+    file = await get_file(account, name)
     manifest = file["workflow"]
     is_loaded = bool(registry.get_workflow(name))
     [row] = await list_rows(session, account, [file])
@@ -141,16 +200,17 @@ async def get_workflow(
             )
         ]
     titles = {service.slug: service.title for service in registry.service_registry.declared()}
-    run_ids = [run.id for run in row.runs]
     last_run = row.your_last_run
-    given = {}
-    if manifest.inputs:
-        started = await Run.list_inputs([*run_ids, last_run.id] if last_run else run_ids)
-        # The run of a schedule starts with no input.
-        given = {run_id: values for run_id, values in started.items() if values}
     last_inputs = None
-    if last_run and last_run.id in given:
-        last_inputs = await get_form_values(manifest, given[last_run.id], account)
+    if last_run and manifest.inputs:
+        started = await Run.list_inputs([last_run.id])
+        # The run of a schedule starts with no input.
+        if values := started.get(last_run.id):
+            last_inputs = await get_form_values(manifest, values, account)
+    next_cursor = None
+    if len(row.runs) == RUNS_PAGE:
+        older = await list_runs_before(session, account, name, row.runs[-1].id, 1)
+        next_cursor = row.runs[-1].id if older else None
     changed_at = None
     if file["file"]:
         changed_at = folder.get_changed_at(file["file"])
@@ -167,15 +227,12 @@ async def get_workflow(
             entry.type: titles[entry.type] for entry in manifest.inputs if entry.type in titles
         },
         last_inputs=last_inputs,
-        inputs=list_first_inputs(
-            manifest, {run_id: given[run_id] for run_id in run_ids if run_id in given}
-        ),
-        results=await list_results(manifest, row.runs),
-        current_steps=await list_current_steps(manifest, row.runs),
+        **await describe_runs(session, manifest, row.runs),
+        next_cursor=next_cursor,
         step_files=await asyncio.to_thread(folder.list_step_files, manifest),
-        costs=await AgentCall.list_costs(session, run_ids),
         changed_at=changed_at,
         next_runs=next_runs,
+        timezone=get_settings().timezone,
     )
 
 

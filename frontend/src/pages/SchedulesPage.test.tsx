@@ -167,6 +167,33 @@ describe('SchedulesPage', () => {
     await waitFor(() => expect(api.changeReminder).toHaveBeenCalledWith('m1', { sendAt: '2026-12-20T10:00:00.000Z' }))
   })
 
+  it('says that Run now started a run, links to it, and keeps the button off for a moment', async () => {
+    vi.mocked(api.runSchedule).mockResolvedValue({ run: 'r1' })
+    mount()
+    const dialog = await open('Daily Digest')
+
+    fireEvent.click(within(dialog).getByRole('button', { name: 'Run now' }))
+
+    expect((await within(dialog).findByRole('link', { name: 'Open the run' })).getAttribute('href')).toBe('/runs/r1')
+    expect(within(dialog).getByRole('status').textContent).toContain('A run started.')
+    const runNow = within(dialog).getByRole<HTMLButtonElement>('button', { name: 'Run now' })
+    expect(runNow.disabled).toBe(true)
+    fireEvent.click(runNow)
+    expect(api.runSchedule).toHaveBeenCalledTimes(1)
+    await waitFor(() => expect(runNow.disabled).toBe(false), { timeout: 6000 })
+  }, 10_000)
+
+  it('says that Run now triggered the schedule, with no link, when it names no run', async () => {
+    vi.mocked(api.runSchedule).mockResolvedValue({ run: null })
+    mount()
+    const dialog = await open('Daily Digest')
+
+    fireEvent.click(within(dialog).getByRole('button', { name: 'Run now' }))
+
+    expect((await within(dialog).findByRole('status')).textContent).toBe('The schedule was triggered.')
+    expect(within(dialog).queryByRole('link', { name: 'Open the run' })).toBeNull()
+  })
+
   it('gives a member no change of the schedule of an app', async () => {
     mount(false)
     await open('Daily Digest')

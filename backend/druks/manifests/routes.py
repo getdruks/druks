@@ -2,12 +2,14 @@
 
 import asyncio
 from datetime import datetime
+from typing import Annotated
 
-from fastapi import APIRouter, Body, Depends
+from fastapi import APIRouter, Body, Depends, Query
 
 from druks.accounts.dependencies import current_account, current_admin_account
 from druks.accounts.models import Account
 from druks.api.dependencies import SessionDep
+from druks.settings import get_settings
 
 from . import events, folder, schemas, workflow_map, workflow_pages
 from .exceptions import ManifestError
@@ -63,6 +65,7 @@ async def check_workflow_file(
             "problems": [],
             "manifest": manifest.model_dump(by_alias=True, exclude_defaults=True),
             "step_files": step_files,
+            "timezone": get_settings().timezone,
         }
     )
 
@@ -99,6 +102,16 @@ async def update_workflow_file(
 @router.delete("/files/{file_name}", status_code=204, dependencies=[Depends(current_admin_account)])
 async def delete_workflow_file(file_name: str) -> None:
     await folder.remove_file(file_name)
+
+
+@router.get("/{name}/runs")
+async def read_workflow_runs(
+    name: str,
+    session: SessionDep,
+    before: Annotated[str, Query(description="Only the runs before this run.")],
+    account: Account = Depends(current_account),
+) -> schemas.WorkflowRunPage:
+    return await workflow_pages.get_runs(session, account, name, before)
 
 
 # The last route, because its path also matches ``/map`` and ``/events``.

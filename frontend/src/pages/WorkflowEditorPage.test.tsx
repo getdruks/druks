@@ -169,6 +169,16 @@ describe('WorkflowEditorPage', () => {
     await waitFor(() => expect(location.history.at(-1)).toBe('/workflows/osv-scan-deps'))
   })
 
+  it('names the timezone in which the schedule of the workflow runs', async () => {
+    vi.spyOn(api, 'readWorkflowFile').mockResolvedValue({ ...SAVED, text: `${SAMPLE}runs:\n  onSchedule: '45 11 * * *'\n` })
+    vi.spyOn(api, 'checkWorkflowFile').mockResolvedValue({ ...VALID, timezone: 'UTC' })
+    renderEditor(<WorkflowEditPage />, '/workflows/edit?file=scan.yaml')
+
+    expect(await screen.findByText('Every day at 11:45 (UTC)')).toBeTruthy()
+    fireEvent.click(screen.getByText('Every day at 11:45 (UTC)'))
+    expect(await screen.findByText('It runs in UTC, the installation timezone.')).toBeTruthy()
+  })
+
   it('removes the second of two steps with one name, and saves over the text that it opened', async () => {
     const text = SAMPLE.replace('name: print', 'name: count')
     vi.spyOn(api, 'readWorkflowFile').mockResolvedValueOnce({ ...SAVED, text })

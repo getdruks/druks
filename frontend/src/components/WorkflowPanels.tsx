@@ -154,8 +154,8 @@ function Setup({ text, workflow, agents, saved, problems, onEdit, onYaml }: Pane
   </>
 }
 
-function Start(props: PanelProps & { events: WorkflowEvents }) {
-  const { text, workflow, events, problems, onEdit, onYaml } = props
+function Start(props: PanelProps & { events: WorkflowEvents, timezone?: string }) {
+  const { text, workflow, events, problems, timezone, onEdit, onYaml } = props
   const { file, event, eventNames, previousNames, startKind, hasManyStarts, supplied, files } = workflow
   const { runs } = file
   // The file changes only with the event, so that a look at another service loses no filter.
@@ -183,7 +183,7 @@ function Start(props: PanelProps & { events: WorkflowEvents }) {
 
   if (hasManyStarts) return <>
     {eventNames.length > 0 && <span>{eventWords(eventNames, events)}</span>}
-    {runs.onSchedule && <span>{cronWords(runs.onSchedule)}</span>}
+    {runs.onSchedule && <span>{cronWords(runs.onSchedule, timezone)}</span>}
     {previousNames.length > 0 && <span>After {previousNames.map(workflowLabel).join(' or ')}</span>}
     {runs.onDemand && <span>When somebody starts it</span>}
     <Kept keys={['more than one start', ...kept]} onYaml={onYaml} />
@@ -231,6 +231,7 @@ function Start(props: PanelProps & { events: WorkflowEvents }) {
       <span className="druks-control-label">Schedule</span>
       <CronField label="Schedule" value={runs.onSchedule!} disabled={false} {...invalid(problems, 'onSchedule')}
         onChange={(value) => onEdit(writeValue(text, ['runs', 'onSchedule'], value), { undo: 'The start has changed.' })} />
+      {timezone && <p className="wf-note">It runs in {timezone}, the installation timezone.</p>}
       <Errors problems={problems} field="onSchedule" />
     </div>}
     {startKind === 'onWorkflowFinished' && <label className="druks-field-group"><span className="druks-control-label">Workflow</span>
@@ -383,7 +384,7 @@ function AddStep({ text, workflow, index, onEdit }: PanelProps & { index: number
 }
 
 export function WorkflowPanels({ panel, onBack, ...props }: PanelProps & {
-  panel: Panel, saved: boolean, agents: AgentListEntry[], events: WorkflowEvents, onBack: () => void
+  panel: Panel, saved: boolean, agents: AgentListEntry[], events: WorkflowEvents, timezone?: string, onBack: () => void
 }) {
   const { workflow, text, onEdit, problems } = props
   const { steps, file } = workflow

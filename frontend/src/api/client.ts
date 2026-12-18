@@ -26,6 +26,7 @@ import type {
   App,
   WorkflowCheck,
   WorkflowDetail,
+  WorkflowRunPage,
   WorkflowEvents,
   WorkflowFile,
   WorkflowMap,
@@ -302,10 +303,12 @@ export const api = {
     `/api/dashboard/overview${app ? `?app=${encodeURIComponent(app)}` : ''}`,
   ),
   dashboardSchedules: () => getJSON<DashboardSchedules>('/api/dashboard/schedules'),
-  runSchedule: (kind: string) => postJSON<{ run: string }>(`/api/dashboard/schedules/${encodeURIComponent(kind)}/run`, undefined),
+  runSchedule: (kind: string) => postJSON<{ run: string | null }>(`/api/dashboard/schedules/${encodeURIComponent(kind)}/run`, undefined),
   listApps: () => getJSON<App[]>('/api/apps'),
   listWorkflows: () => getJSON<WorkflowList>('/api/workflows'),
   readWorkflow: (name: string) => getJSON<WorkflowDetail>(`/api/workflows/${encodeURIComponent(name)}`),
+  readWorkflowRuns: (name: string, before: string) =>
+    getJSON<WorkflowRunPage>(`/api/workflows/${encodeURIComponent(name)}/runs?before=${encodeURIComponent(before)}`),
   readWorkflowMap: () => getJSON<WorkflowMap>('/api/workflows/map'),
   listWorkflowEvents: () => getJSON<WorkflowEvents>('/api/workflows/events'),
   checkWorkflowFile: (text: string, file: string | null) =>

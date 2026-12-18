@@ -17,7 +17,8 @@ export type Entry = {
   link?: [string, string, string, string]
   save?: (value: string) => Promise<unknown>
   pause?: (isPaused: boolean) => Promise<unknown>
-  runNow?: () => Promise<unknown>
+  // ``run`` is null when the schedule starts its runs itself, so Run now names none.
+  runNow?: () => Promise<{ run: string | null }>
   remove?: () => Promise<unknown>
 }
 
