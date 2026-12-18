@@ -2496,6 +2496,12 @@ for a fact that `verify` returns or that `Authentication.complete_install` recor
 Druks tells them to each agent call whose sandbox reaches the service. Leave out a
 fact that only matches or reaches the provider, such as a client ID.
 
+Set `is_in_people_map = True` when an agent names a person by their login at the
+service, as it does to assign a Linear issue or to ask for a GitHub review. A call
+whose sandbox reaches two or more such services is told the logins of each person
+who signed in to two or more of them. Leave it unset for any other service, so that
+no call learns the email address of a colleague there.
+
 Override `get_facts` to read the structure of the provider that an agent needs,
 such as its teams or its projects. It takes the `Connection` that the sandbox
 signs in with: a person's sign-in, or the service's own card. Read the provider

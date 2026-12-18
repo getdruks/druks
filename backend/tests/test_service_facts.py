@@ -6,6 +6,7 @@ from conftest import LINEAR_STATES, connect_service, fake_linear, install_servic
 from druks.accounts.models import Account
 from druks.mcp import models as mcp_models
 from druks.models import Base
+from druks.registry import service_registry
 from druks.sandbox.datastructures import McpServer
 from druks.secrets.datastructures import Audience
 from druks.secrets.models import VaultSecret
@@ -18,6 +19,7 @@ from druks.settings import configure_settings
 from druks.testing import make_settings
 
 TRACKER = McpServer(name="linear", url="https://mcp.linear.app/mcp")
+GITHUB_MCP = McpServer(name="github", url="https://api.githubcopilot.com/mcp/")
 FACTS = {
     "workspace": "Acme",
     "DRU (Druks) states": ["Todo", "In Progress", "Done"],
@@ -42,9 +44,9 @@ async def _keep(session, row: VaultSecret, facts: dict, age: timedelta) -> Servi
     return kept
 
 
-async def _list_as_the_default_account(session) -> list[dict]:
+async def _list_as_the_default_account(session, mcp_servers=(TRACKER,)) -> list[dict]:
     default_account = await Account.get_default(session)
-    return await list_service_facts(session, default_account.id, [], [TRACKER])
+    return await list_service_facts(session, default_account.id, [], mcp_servers)
 
 
 async def test_facts_older_than_a_day_are_read_again_before_a_call(
@@ -188,3 +190,101 @@ async def test_another_webhook_secret_from_druks_toml_keeps_the_facts_of_the_car
     await Service.sync_configuration(druks_db)
 
     assert await druks_db.get(ServiceFacts, linear_card.id)
+
+
+async def _sign_in(session, username: str, slug: str, identity: dict) -> VaultSecret:
+    account = await Account.get_or_create(session, username)
+    return await VaultSecret.connect(
+        session,
+        Audience.service(slug),
+        account_id=account.id,
+        refresh_token="rt",
+        scopes=[],
+        identity={"authority": slug, **identity},
+    )
+
+
+PEOPLE = "Each Druks account and its own logins at these services"
+ANA_LINE = ["GitHub analopez", "Linear Ana Lopez (ana@acme.com)"]
+
+
+@pytest.fixture
+async def ana(druks_db, linear_card, monkeypatch) -> tuple[VaultSecret, VaultSecret]:
+    """A person's sign-ins at Linear and at GitHub, in a box that reads Linear's facts."""
+    fake_linear(monkeypatch)
+    linear = await _sign_in(
+        druks_db,
+        "ana@example.com",
+        "linear",
+        {"subject": "lin-1", "name": "Ana Lopez", "email": "ana@acme.com"},
+    )
+    github = await _sign_in(
+        druks_db, "ana@example.com", "github", {"subject": "1", "login": "analopez"}
+    )
+    return linear, github
+
+
+async def test_only_an_account_signed_in_to_both_services_is_mapped(druks_db, ana):
+    linear, github = ana
+    await _sign_in(
+        druks_db,
+        "bob@example.com",
+        "linear",
+        {"subject": "lin-2", "name": "Bob Stone", "email": "bob@acme.com"},
+    )
+    # GitHub's own grant is the App's, not a sign-in row: this one stands for the own grant
+    # of any service that maps people, which is no person's.
+    for slug in ("linear", "github"):
+        await VaultSecret.connect(
+            druks_db,
+            Audience.service(slug),
+            account_id=None,
+            refresh_token="",
+            scopes=[],
+            identity={"login": "druks"},
+        )
+    linear.updated_at = github.updated_at - timedelta(hours=1)
+    await druks_db.flush()
+
+    *_, people = await _list_as_the_default_account(druks_db, [TRACKER, GITHUB_MCP])
+
+    assert people["title"] == PEOPLE
+    assert people["facts"] == {"ana@example.com": ANA_LINE}
+    assert people["at"] == github.updated_at
+
+
+async def test_only_a_box_that_reaches_both_services_is_told_the_people(druks_db, ana):
+    *_, people = await _list_as_the_default_account(druks_db, [TRACKER, GITHUB_MCP])
+    entries = await _list_as_the_default_account(druks_db)
+
+    assert people["title"] == PEOPLE
+    assert PEOPLE not in [entry["title"] for entry in entries]
+
+
+async def test_a_sign_in_at_a_service_that_maps_nobody_is_left_out_of_the_line(druks_db, ana):
+    slack = await _sign_in(druks_db, "ana@example.com", "slack", {"subject": "U1", "login": "ana"})
+    default_account = await Account.get_default(druks_db)
+
+    *_, people = await list_service_facts(
+        druks_db,
+        default_account.id,
+        [Connection(service_registry.get("slack"), slack)],
+        [TRACKER, GITHUB_MCP],
+    )
+
+    assert people["facts"] == {"ana@example.com": ANA_LINE}
+
+
+async def test_an_account_without_a_sign_in_at_a_third_service_that_maps_people_stays_mapped(
+    druks_db, ana, monkeypatch
+):
+    slack = service_registry.get("slack")
+    monkeypatch.setattr(slack, "is_in_people_map", True)
+    card = await connect_service("slack", identity={}, secrets={"bot_token": "xoxb"})
+    default_account = await Account.get_default(druks_db)
+
+    *_, people = await list_service_facts(
+        druks_db, default_account.id, [Connection(slack, card)], [TRACKER, GITHUB_MCP]
+    )
+
+    assert people["facts"] == {"ana@example.com": ANA_LINE}

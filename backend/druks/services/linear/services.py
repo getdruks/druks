@@ -25,6 +25,7 @@ class Linear(Service):
     )
     required = False
     mcp_host = "mcp.linear.app"
+    is_in_people_map = True
 
     class Settings(BaseModel):
         webhook_secret: SecretStr = Field(title="Webhook secret")

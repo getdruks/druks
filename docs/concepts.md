@@ -251,6 +251,15 @@ line at 400 characters and the block at 2,000, in the middle of a line, so a cal
 miss the last teams of a large workspace, and the services after it. The card of the service shows the facts that it read through its own login
 and through your sign-ins, and when it read them.
 
+When the sandbox reaches two or more of the services that map people, Linear and
+GitHub, the block ends with the people of the installation. Druks lists each Druks
+account that has signed in to two or more of these services, one line for each
+account, with its login at each of them. The list has one time: when Druks last stored
+any of these sign-ins. The logins come from the person's own sign-ins. Druks matches
+nobody by name or email, so an account with a sign-in at only one of these services is
+not listed. A call sees the sign-ins of every account of the installation, not only of
+the person that it runs for. The list comes last, so the cap of the block cuts it first.
+
 By default, each agent call uses an ephemeral sandbox. A workflow can retain one
 warm sandbox across a segment. Druks releases it before a gate, during a
 `sleep`, at workflow exit, and when an agent call needs other secrets than the

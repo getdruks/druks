@@ -294,6 +294,7 @@ class Github(GithubApp):
         "App's credentials from the GitHub developer settings page."
     )
     mcp_host = "api.githubcopilot.com"
+    is_in_people_map = True
 
     class Settings(GithubApp.Settings):
         webhook_secret: SecretStr = Field(

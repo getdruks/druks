@@ -1,6 +1,7 @@
 """What an agent's prompt says about the services that its sandbox reaches: the sign-ins
-of a person that a sandbox of their agent holds, and the facts that Druks keeps about each
-service. App code reads none of them."""
+of a person that a sandbox of their agent holds, the facts that Druks keeps about each
+service, and the logins of each person at the services that map people. App code reads
+none of them."""
 
 from collections.abc import Sequence
 from urllib.parse import urlsplit
@@ -90,7 +91,10 @@ async def list_service_facts(
     ``connections`` or one of the ``mcp_servers`` that it reaches as ``account_id``. An
     entry holds the ``agent_facts`` of the service's card, ``at`` the time that Druks last
     stored the card, or, with ``is_read``, the ``ServiceFacts`` that the service reads with
-    the box's credential, ``at`` the time that it read them."""
+    the box's credential, ``at`` the time that it read them. When the box reaches two or
+    more services that are ``is_in_people_map``, the last entry names each account that has
+    signed in to two or more of them, with its login at each, ``at`` the time that Druks
+    last stored any of these sign-ins."""
     reached = {connection.service: connection for connection in connections}
     mcp_hosts = {urlsplit(server.url).hostname for server in mcp_servers}
     if mcp_hosts:
@@ -108,8 +112,12 @@ async def list_service_facts(
                 service = service_registry.get(access.service)
                 reached.setdefault(service, Connection(service, access.secret))
     service_facts = []
+    mapped = []
     for service in service_registry.all():
-        if service.agent_facts and (service in reached or service.mcp_host in mcp_hosts):
+        is_reached = service in reached or service.mcp_host in mcp_hosts
+        if service.is_in_people_map and is_reached:
+            mapped.append(service)
+        if service.agent_facts and is_reached:
             card = await VaultSecret.lookup(
                 session, service.secret_kind, Audience.service(service.slug)
             )
@@ -139,4 +147,34 @@ async def list_service_facts(
                         "is_read": True,
                     }
                 )
+    # Only a person's own sign-ins link their accounts. A match by name or email can be
+    # wrong, and then a review or an assignment goes to another person.
+    if len(mapped) > 1:
+        sign_ins = {}
+        for service in mapped:
+            for row in await VaultSecret.list_connections(session, Audience.service(service.slug)):
+                # The service's own grant is no person's.
+                if row.account:
+                    sign_ins.setdefault(row.account, {}).setdefault(service, row)
+        people = {account: rows for account, rows in sign_ins.items() if len(rows) > 1}
+        if people:
+            facts = {}
+            for account in sorted(people, key=lambda account: account.username):
+                facts[account.username] = []
+                for service, row in people[account].items():
+                    login = Connection(service, row).login
+                    name = service.get_profile(row.identity).get("name")
+                    facts[account.username].append(
+                        f"{service.title} {name} ({login})"
+                        if name and login
+                        else f"{service.title} {name or login}"
+                    )
+            service_facts.append(
+                {
+                    "title": "Each Druks account and its own logins at these services",
+                    "facts": facts,
+                    "at": max(row.updated_at for rows in people.values() for row in rows.values()),
+                    "is_read": False,
+                }
+            )
     return service_facts

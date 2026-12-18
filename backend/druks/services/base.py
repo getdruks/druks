@@ -238,6 +238,10 @@ class Service:
     # service, each by the words that the agent reads. The other facts only match or reach
     # the provider, such as a client ID.
     agent_facts: ClassVar[dict[str, str]] = {}
+    # A box that reaches two or more services that set this is told the logins of each
+    # person who signed in to two or more of them. Only a service whose login an agent uses
+    # to name a person sets it, so a box of other services learns no colleague's email.
+    is_in_people_map: ClassVar[bool] = False
     # The app that the create page registers at the provider. A service with one
     # offers that page on its card; without one, the person pastes credentials.
     manifest: ClassVar[dict[str, Any]] = {}
