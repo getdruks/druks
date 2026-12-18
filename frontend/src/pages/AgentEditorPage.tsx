@@ -3,9 +3,9 @@ import { useQueries, useQuery, useQueryClient, type UseQueryResult } from '@tans
 import { ArrowLeft, BookOpen, Image, Info, Lock, Plug, Plus, Search, Sparkles, TriangleAlert, Upload, Users, X } from 'lucide-react'
 import { Link, useLocation, useSearch } from 'wouter'
 
-import { api } from '../api/client'
+import { ApiError, api } from '../api/client'
 import { chatApi } from '../chat/api'
-import type { Account, Agent, AgentBilling, AgentListEntry, AgentService, AgentUsage, SkillCollection } from '../api/types'
+import type { Account, Agent, AgentBilling, AgentLesson, AgentListEntry, AgentService, AgentUsage, SkillCollection } from '../api/types'
 import { AgentDeleteDialog } from '../components/AgentDeleteDialog'
 import { AgentPreview } from '../components/AgentPreview'
 import { Button, Select } from '../components/Control'
@@ -19,7 +19,7 @@ import { initials } from '../lib/format'
 import { harnessLabel, payerLabel, subscriptionPlan } from '../lib/harnessDisplay'
 import '../agents.css'
 
-type AgentDraft = Omit<Agent, 'id' | 'slug'>
+type AgentDraft = Omit<Agent, 'id' | 'slug' | 'version'>
 
 const PICTURE_TYPES = ['image/png', 'image/jpeg', 'image/gif']
 const SKILL_NOT_ENABLED = 'Not enabled in Settings → Skills. Remove it to save.'
@@ -29,6 +29,18 @@ const FIELD_LABELS: Record<keyof AgentDraft, string> = {
   ownerId: 'owner', channelId: 'Slack channel', numberId: 'WhatsApp number',
 }
 const DRAFT_FIELDS = Object.keys(FIELD_LABELS) as (keyof AgentDraft)[]
+
+function savedFields(agent: Agent): AgentDraft {
+  return {
+    name: agent.name, description: agent.description, instructions: agent.instructions,
+    skills: agent.skills, services: agent.services, harness: agent.harness, model: agent.model, isPrivate: agent.isPrivate,
+    ownerId: agent.ownerId, channelId: agent.channelId, numberId: agent.numberId, picture: agent.picture,
+  }
+}
+
+// This form's instructions, with the lessons that it moved into them, after a save that came
+// first changed the instructions too. The browser draft keeps them until the person decides.
+type Conflict = { instructions: string; moved: string[] }
 
 function billingText(billing: AgentBilling, isPrivate: boolean, viewerId: string, becomesPrivate: boolean) {
   if (billing.method === 'api_key') return `Everyone can use it, so it runs on ${payerLabel(billing, viewerId)}.`
@@ -52,7 +64,23 @@ export function AgentEditorPage({ id, account }: { id?: string; account: Account
   const providersQuery = useQuery({ queryKey: ['providers'], queryFn: api.providers })
   const catalogsQuery = useQuery({ queryKey: ['providerCatalogs'], queryFn: api.providerCatalogs })
   const settingsQuery = useQuery({ queryKey: ['settings'], queryFn: api.getSettings })
-  const queries = [accountsQuery, skillsQuery, servicesQuery, harnessesQuery, providersQuery, catalogsQuery, settingsQuery, ...(sourceId ? [agentQuery] : [])]
+  // Move to instructions on the agent's page opens the editor with the lesson's id. The
+  // editor reads the lessons for it, and for the moves that the browser draft holds already.
+  const moveId = id ? new URLSearchParams(search).get('move') : null
+  const [hasStoredMoves] = useState(() => {
+    try {
+      const stored = JSON.parse(localStorage.getItem(agentDraftKey(account.id, id)) ?? '{}')
+      return Boolean(id && (stored.moved?.length || stored.conflict?.moved.length))
+    } catch {
+      return false
+    }
+  })
+  // The other fields that a save that came first changed too. It outlives the editor that the
+  // refused save starts again, and only that one shows it.
+  const [staleFields, setStaleFields] = useState<string[] | null>(null)
+  const readsLessons = Boolean(moveId) || hasStoredMoves
+  const lessonsQuery = useQuery({ queryKey: ['agentLessons', id], queryFn: () => api.agentLessons(id!), enabled: readsLessons })
+  const queries = [accountsQuery, skillsQuery, servicesQuery, harnessesQuery, providersQuery, catalogsQuery, settingsQuery, ...(sourceId ? [agentQuery] : []), ...(readsLessons ? [lessonsQuery] : [])]
   if (queries.some((query) => query.isError && !query.data)) return <Page inset><p role="alert">Could not load the agent editor. <Button onClick={() => queries.forEach((query) => void query.refetch())}>Try again</Button></p></Page>
   if (queries.some((query) => query.isPending)) return <Page inset><p role="status">Loading the agent editor…</p></Page>
   if (id && agentQuery.data && !canEditAgent(account, agentQuery.data)) return <Page inset><p role="alert">Only the owner or an admin can edit this agent.</p></Page>
@@ -65,10 +93,10 @@ export function AgentEditorPage({ id, account }: { id?: string; account: Account
     && catalog.modelsOf(defaultHarness, 'subscription').some((model) => model.id === defaultModel)
   const saved = agentQuery.data
   // Only a change to a field of the form starts the editor again. The agent read also has its activity.
-  const savedFields = saved && DRAFT_FIELDS.map((field) => saved[field])
+  const fields = saved && DRAFT_FIELDS.map((field) => saved[field])
   return (
     <AgentEditor
-      key={sourceId ? `${id ? 'edit' : 'copy'}:${JSON.stringify(savedFields)}` : 'new'}
+      key={sourceId ? `${id ? 'edit' : 'copy'}:${JSON.stringify(fields)}` : 'new'}
       agent={id ? saved : undefined}
       duplicate={!id ? saved : undefined}
       account={account}
@@ -79,11 +107,15 @@ export function AgentEditorPage({ id, account }: { id?: string; account: Account
       catalog={catalog}
       initialModel={isDefaultRunnable ? { harness: defaultHarness, model: defaultModel } : undefined}
       jobFromLink={!id && !sourceId ? new URLSearchParams(search).get('description') ?? '' : ''}
+      moveId={moveId}
+      accepted={readsLessons ? lessonsQuery.data!.filter((lesson) => lesson.state === 'accepted') : undefined}
+      staleFields={staleFields}
+      onStale={setStaleFields}
     />
   )
 }
 
-function AgentEditor({ agent, duplicate, account, accounts, collections, services, harnesses, catalog, initialModel, jobFromLink }: {
+function AgentEditor({ agent, duplicate, account, accounts, collections, services, harnesses, catalog, initialModel, jobFromLink, moveId, accepted, staleFields, onStale }: {
   agent?: AgentListEntry
   duplicate?: Agent
   account: Account
@@ -94,6 +126,12 @@ function AgentEditor({ agent, duplicate, account, accounts, collections, service
   catalog: Catalog
   initialModel?: { harness: string; model: string }
   jobFromLink: string
+  // The lesson to add to the end of the instructions, and the agent's accepted lessons, read
+  // when there is a lesson to move.
+  moveId: string | null
+  accepted?: AgentLesson[]
+  staleFields: string[] | null
+  onStale: (fields: string[]) => void
 }) {
   const [, navigate] = useLocation()
   const queryClient = useQueryClient()
@@ -107,17 +145,13 @@ function AgentEditor({ agent, duplicate, account, accounts, collections, service
     }
   })
   const [previewPending, setPreviewPending] = useState(false)
-  const [original] = useState<AgentDraft>(() => agent ? {
-    name: agent.name, description: agent.description, instructions: agent.instructions,
-    skills: agent.skills, services: agent.services, harness: agent.harness, model: agent.model, isPrivate: agent.isPrivate,
-    ownerId: agent.ownerId, channelId: agent.channelId, numberId: agent.numberId, picture: agent.picture,
-  } : duplicate ? {
+  const [original] = useState<AgentDraft>(() => agent ? savedFields(agent) : duplicate ? {
     ...copyAgent(duplicate), ownerId: account.id, picture: null,
   } : {
     name: '', description: '', instructions: '', skills: [], services: [], harness: initialModel?.harness ?? '', model: initialModel?.model ?? '',
     isPrivate: true, ownerId: account.id, channelId: null, numberId: null, picture: null,
   })
-  const [savedDraft] = useState<{ draft: AgentDraft; savedAt: string; job?: string; isDrafted?: boolean; lastFilled?: AgentDraft } | null>(() => {
+  const [savedDraft] = useState<{ draft: AgentDraft; savedAt: string; job?: string; isDrafted?: boolean; lastFilled?: AgentDraft; moved?: string[]; conflict?: Conflict } | null>(() => {
     try {
       const saved = localStorage.getItem(storageKey)
       if (saved) {
@@ -130,7 +164,26 @@ function AgentEditor({ agent, duplicate, account, accounts, collections, service
     }
     return null
   })
-  const [draft, setDraft] = useState<AgentDraft>({ ...original, ...savedDraft?.draft })
+  // The move adds the lesson to the form as the editor holds it, so an edit that is not saved
+  // yet stays. Saving the agent marks the lesson moved; a draft that moved it already does not
+  // add it twice. The draft stops moving a lesson that is no longer accepted.
+  const [moves] = useState(() => {
+    const stored = savedDraft?.moved ?? []
+    const isAccepted = (lessonId: string) => !accepted || accepted.some((lesson) => lesson.id === lessonId)
+    const kept = stored.filter(isAccepted)
+    const offered = savedDraft?.conflict?.moved ?? []
+    const keptOffered = offered.filter(isAccepted)
+    const lesson = moveId && !kept.includes(moveId) && !offered.includes(moveId) ? accepted?.find((entry) => entry.id === moveId) : undefined
+    return {
+      kept, keptOffered, dropped: stored.length - kept.length + offered.length - keptOffered.length, lesson,
+      isRefused: Boolean(moveId && !stored.includes(moveId) && !offered.includes(moveId) && !isAccepted(moveId)),
+    }
+  })
+  const [draft, setDraft] = useState<AgentDraft>(() => {
+    const restored = { ...original, ...savedDraft?.draft }
+    return moves.lesson ? { ...restored, instructions: [restored.instructions.trimEnd(), moves.lesson.text].filter(Boolean).join('\n\n') } : restored
+  })
+  const [moved, setMoved] = useState(() => [...moves.kept, ...(moves.lesson ? [moves.lesson.id] : [])])
   const [lastFilled, setLastFilled] = useState(savedDraft?.lastFilled ?? original)
   const [savedAt, setSavedAt] = useState<string | null>(savedDraft?.savedAt ?? null)
   const [saving, setSaving] = useState(false)
@@ -138,9 +191,20 @@ function AgentEditor({ agent, duplicate, account, accounts, collections, service
   const [isDrafted, setIsDrafted] = useState(savedDraft?.isDrafted ?? false)
   const [describeOpen, setDescribeOpen] = useState(!savedDraft?.isDrafted || Boolean(jobFromLink))
   const [assistance, setAssistance] = useState<'draft' | 'instructions' | null>(null)
-  const [improvement, setImprovement] = useState<{ instructions: string } | null>(null)
+  const [conflict, setConflict] = useState<Conflict | null>(() => savedDraft?.conflict ? { ...savedDraft.conflict, moved: moves.keptOffered } : null)
+  // A suggestion for the instructions: from Improve with AI, or the form's own text of a conflict.
+  const [improvement, setImprovement] = useState<{ instructions: string } | null>(() => conflict && { instructions: conflict.instructions })
   const busy = saving || previewPending || Boolean(assistance)
-  const [error, setError] = useState<string | null>(null)
+  const [error, setError] = useState<string | null>(() => [
+    (staleFields || conflict) && [
+      'Someone saved this agent after you opened the editor. The form now holds their save, with your other changes on top.',
+      conflict && 'They changed the instructions too: review your version below, and accept it only if nothing of theirs should go.',
+      staleFields?.length && `They also changed the ${staleFields.join(', ')}: set ${staleFields.length === 1 ? 'it' : 'them'} again if you need to.`,
+      'Then save again.',
+    ].filter(Boolean).join(' '),
+    moves.dropped > 0 && `${moves.dropped === 1 ? 'A lesson that you moved' : `${moves.dropped} lessons that you moved`} changed since, so saving no longer moves ${moves.dropped === 1 ? 'it' : 'them'}. Check the instructions: the text stays there.`,
+    moves.isRefused && 'The lesson is no longer accepted, so there is nothing to move.',
+  ].filter(Boolean).join(' ') || null)
   const [storageError, setStorageError] = useState(false)
   const [deleting, setDeleting] = useState(false)
   const [skillsOpen, setSkillsOpen] = useState(false)
@@ -198,14 +262,14 @@ function AgentEditor({ agent, duplicate, account, accounts, collections, service
   const skills = collections.flatMap((collection) => collection.skills).filter((skill) => skill.enabled)
   const changedFields = DRAFT_FIELDS.filter((field) => JSON.stringify(draft[field]) !== JSON.stringify(original[field]))
 
-  function storeDraft(next: AgentDraft, nextJob = job, drafted = isDrafted, filled = lastFilled) {
+  function storeDraft(next: AgentDraft, nextJob = job, drafted = isDrafted, filled = lastFilled, nextMoved = moved, nextConflict = conflict) {
     try {
-      if (JSON.stringify(next) === JSON.stringify(original) && !nextJob && !drafted) {
+      if (JSON.stringify(next) === JSON.stringify(original) && !nextJob && !drafted && !nextConflict) {
         localStorage.removeItem(storageKey)
         setSavedAt(null)
       } else {
         const savedAt = new Date().toISOString()
-        localStorage.setItem(storageKey, JSON.stringify({ original, draft: next, savedAt, job: nextJob, isDrafted: drafted, lastFilled: filled }))
+        localStorage.setItem(storageKey, JSON.stringify({ original, draft: next, savedAt, job: nextJob, isDrafted: drafted, lastFilled: filled, moved: nextMoved, conflict: nextConflict ?? undefined }))
         setSavedAt(savedAt)
       }
       setStorageError(false)
@@ -239,6 +303,7 @@ function AgentEditor({ agent, duplicate, account, accounts, collections, service
       setIsDrafted(false)
       setLastFilled(original)
       setImprovement(null)
+      setMoved([])
       storeDraft(original, '', false)
       if (!agent) {
         try { localStorage.removeItem(`${storageKey}:preview`) } catch { setStorageError(true) }
@@ -316,7 +381,7 @@ function AgentEditor({ agent, duplicate, account, accounts, collections, service
     setError(null)
     try {
       const { ownerId, ...input } = { ...draft, picture: draft.picture?.id ?? null, channelId: draft.isPrivate ? null : draft.channelId, numberId: draft.isPrivate ? null : draft.numberId }
-      const saved = agent ? await api.updateAgent(agent.id, { ...input, ownerId }) : await api.createAgent(input)
+      const saved = agent ? await api.updateAgent(agent.id, { ...input, ownerId, version: agent.version, movedLessonIds: moved }) : await api.createAgent(input)
       if (!agent && preview.agentId) void chatApi.deletePreview(preview.agentId).catch(() => {})
       storeDraft(original, '', false)
       if (!agent) {
@@ -328,10 +393,36 @@ function AgentEditor({ agent, duplicate, account, accounts, collections, service
         queryClient.invalidateQueries({ queryKey: ['agentSchedules', saved.id] }),
         queryClient.invalidateQueries({ queryKey: ['agentUsage', saved.id] }),
         queryClient.invalidateQueries({ queryKey: ['agentChannels'] }),
+        queryClient.invalidateQueries({ queryKey: ['agentLessons', saved.id] }),
       ])
       navigate(`/agents/${saved.id}${agent ? '' : '?created=1'}`)
     } catch (caught) {
-      setError(caught instanceof Error ? caught.message : String(caught))
+      const message = caught instanceof Error ? caught.message : String(caught)
+      if (agent && caught instanceof ApiError && caught.status === 409) {
+        // Another save came first. Start the editor again from that save, with this form's
+        // changes on top. A field that both saves changed keeps their value, and the person
+        // sees what of theirs would go before taking this form's value.
+        try {
+          const latest = await api.agent(agent.id)
+          const fields = savedFields(latest)
+          const differs = (one: AgentDraft, other: AgentDraft, field: keyof AgentDraft) => JSON.stringify(one[field]) !== JSON.stringify(other[field])
+          const changed = DRAFT_FIELDS.filter((field) => differs(draft, original, field))
+          const conflicts = changed.filter((field) => differs(fields, original, field) && differs(draft, fields, field))
+          const kept = Object.fromEntries(changed.filter((field) => !conflicts.includes(field)).map((field) => [field, draft[field]]))
+          // The lessons that this form moved go with its instructions, and move only if the
+          // person takes them. The new editor keeps only the ones that are still accepted.
+          const offer = conflicts.includes('instructions') ? { instructions: draft.instructions, moved } : undefined
+          localStorage.setItem(storageKey, JSON.stringify({ original: fields, draft: { ...fields, ...kept }, savedAt: new Date().toISOString(), job, isDrafted, lastFilled, moved: offer ? [] : moved, conflict: offer }))
+          onStale(conflicts.filter((field) => field !== 'instructions').map((field) => FIELD_LABELS[field]))
+          await queryClient.invalidateQueries({ queryKey: ['agentLessons', agent.id] })
+          queryClient.setQueryData(['agents', agent.id], latest)
+          return
+        } catch {
+          setError(`${message} Copy your changes before you reload: the editor could not keep them.`)
+          return
+        }
+      }
+      setError(message)
     } finally {
       setSaving(false)
     }
@@ -417,7 +508,22 @@ function AgentEditor({ agent, duplicate, account, accounts, collections, service
             toolbar
           />
           <div className="agents-md-foot" id="agent-instructions-help"><span>Type # for a heading or - for a list. Druks keeps it as Markdown.</span><span>{draft.instructions.length} characters</span></div>
-          {improvement && <InstructionDiff instructions={draft.instructions} improved={improvement.instructions} disabled={busy} onDiscard={() => setImprovement(null)} onAccept={() => { change({ instructions: improvement.instructions }); setImprovement(null) }} />}
+          {moved.length > 0 && <p className="agents-note"><Info size={16} aria-hidden="true" /><span>{moved.length === 1 ? 'A lesson moves' : `${moved.length} lessons move`} into the instructions when you save. The agent stops reading {moved.length === 1 ? 'it as a lesson' : 'them as lessons'}.</span></p>}
+          {improvement && <InstructionDiff instructions={draft.instructions} improved={improvement.instructions} disabled={busy} onDiscard={() => {
+            setImprovement(null)
+            if (conflict) {
+              setConflict(null)
+              storeDraft(draft, job, isDrafted, lastFilled, moved, null)
+            }
+          }} onAccept={() => {
+            const next = { ...draft, instructions: improvement.instructions }
+            const nextMoved = [...new Set([...moved, ...(conflict?.moved ?? [])])]
+            setDraft(next)
+            setMoved(nextMoved)
+            setConflict(null)
+            storeDraft(next, job, isDrafted, lastFilled, nextMoved, null)
+            setImprovement(null)
+          }} />}
         </section>
         <section className="druks-panel agents-section" aria-labelledby="s-skills">
           <div className="druks-section-header agents-section-head"><div><h2 id="s-skills">Skills <span className="agents-count">· {draft.skills.length} of {skills.length}</span></h2><p>Know-how the agent loads when a task needs it.</p></div><Button size="compact" onClick={() => setSkillsOpen(true)} disabled={busy}><Plus size={16} aria-hidden="true" />Add skills</Button></div>

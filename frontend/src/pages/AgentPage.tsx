@@ -174,6 +174,7 @@ function LessonItem({ agentId, lesson, accepted, canEdit, account }: { agentId: 
         <Button size="compact" disabled={busy} onClick={() => setText(lesson.text)}>Edit</Button>
         <Button size="compact" disabled={busy} onClick={() => change.mutate({ action: 'retire' })}>Retire</Button>
         {lesson.replaces.length > 0 && <Button size="compact" disabled={busy} onClick={() => change.mutate({ action: 'roll-back' })}>Roll back</Button>}
+        <Link className="druks-button druks-button--compact" href={`/agents/${agentId}/edit?move=${encodeURIComponent(lesson.id)}`}>Move to instructions</Link>
       </>}
     </div>}
     {change.isError && <p role="alert">{change.error.message}</p>}
@@ -184,9 +185,11 @@ function PastLesson({ lesson, account }: { lesson: AgentLesson; account: Account
   const person = (who: Account) => who.id === account.id ? 'you' : who.username
   const outcome = lesson.state === 'declined' && lesson.decidedBy && lesson.decidedAt
     ? <>Declined by {person(lesson.decidedBy)} <RelTime iso={lesson.decidedAt} /></>
-    : lesson.retiredBy && lesson.retiredAt
-      ? <>Retired by {person(lesson.retiredBy)} <RelTime iso={lesson.retiredAt} /></>
-      : 'Replaced by a newer lesson'
+    : lesson.state === 'moved' && lesson.retiredBy && lesson.retiredAt
+      ? <>Corrected by {person(lesson.correctedBy)}{lesson.decidedBy && ` · accepted by ${person(lesson.decidedBy)}`} · moved to the instructions by {person(lesson.retiredBy)} <RelTime iso={lesson.retiredAt} /></>
+      : lesson.retiredBy && lesson.retiredAt
+        ? <>Retired by {person(lesson.retiredBy)} <RelTime iso={lesson.retiredAt} /></>
+        : 'Replaced by a newer lesson'
   return <li className="agents-lesson">
     <p>{lesson.text}</p>
     <span className="agents-lesson-meta">{outcome}</span>
@@ -234,7 +237,7 @@ export function AgentPage({ id, account }: { id: string; account: Account }) {
   const lessons = lessonsQuery.data ?? []
   const proposals = lessons.filter((lesson) => lesson.state === 'proposed')
   const accepted = lessons.filter((lesson) => lesson.state === 'accepted')
-  const past = lessons.filter((lesson) => lesson.state === 'declined' || lesson.state === 'retired')
+  const past = lessons.filter((lesson) => lesson.state === 'declined' || lesson.state === 'retired' || lesson.state === 'moved')
   const opened = schedules.find((schedule) => schedule.id === open)
   const canEdit = agent && canEditAgent(account, agent)
   const canChat = agent && canTalkToAgent(account, agent)
@@ -392,7 +395,7 @@ export function AgentPage({ id, account }: { id: string; account: Account }) {
         {lessonsQuery.isSuccess && !accepted.length && <p className="agents-card-empty">No lessons yet. The agent reads each accepted lesson after its instructions.</p>}
         <ul className="agents-lessons">{accepted.map((lesson) => <LessonItem key={lesson.id} agentId={id} lesson={lesson} accepted={accepted} canEdit={Boolean(canEdit)} account={account} />)}</ul>
         {past.length > 0 && <>
-          <p className="agents-more"><button type="button" className={showPast ? 'agents-older' : 'druks-action-link'} aria-expanded={showPast} onClick={() => setShowPast(!showPast)}>Declined and retired</button></p>
+          <p className="agents-more"><button type="button" className={showPast ? 'agents-older' : 'druks-action-link'} aria-expanded={showPast} onClick={() => setShowPast(!showPast)}>Declined, retired and moved</button></p>
           {showPast && <ul className="agents-lessons">{past.map((lesson) => <PastLesson key={lesson.id} lesson={lesson} account={account} />)}</ul>}
         </>}
       </section>

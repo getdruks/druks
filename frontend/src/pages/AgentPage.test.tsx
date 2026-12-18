@@ -11,7 +11,7 @@ import { AgentPage } from './AgentPage'
 const admin: Account = { id: 'admin', username: 'Sam Lee', role: 'admin', isDefault: true }
 const member: Account = { id: 'member', username: 'Mei Chen', role: 'member', isDefault: false }
 const agent: AgentListEntry = {
-  id: 'agent-1', name: 'Security engineer', slug: 'security-engineer', description: 'Reviews pull requests and dependencies for vulnerabilities',
+  id: 'agent-1', version: 1, name: 'Security engineer', slug: 'security-engineer', description: 'Reviews pull requests and dependencies for vulnerabilities',
   instructions: 'Read the diff.\nName each risk.', skills: ['code-quality'], services: ['github', 'linear'], harness: 'claude', model: 'anthropic/opus',
   isPrivate: false, ownerId: admin.id, channelId: 'C1', numberId: null, picture: null, owner: admin, modelLabel: 'Claude Opus 4.5',
   activity: { runs: 14, costUsd: 6.1, people: 5, lastAskAt: '2026-11-20T10:00:00Z' }, channelName: 'security', number: null,
@@ -105,11 +105,13 @@ describe('AgentPage', () => {
 
   it('lets the owner decide a proposal and act on an accepted lesson', async () => {
     const retired = { ...tagLesson, id: 'old', text: 'Tag it.', state: 'retired' as const, retiredBy: member, retiredAt: '2026-11-21T10:00:00Z' }
-    vi.mocked(api.agentLessons).mockResolvedValue([retired, tagLesson, notesProposal])
+    const moved = { ...tagLesson, id: 'moved', text: 'Write notes.', state: 'moved' as const, retiredBy: admin, retiredAt: '2026-11-22T10:00:00Z' }
+    vi.mocked(api.agentLessons).mockResolvedValue([retired, moved, tagLesson, notesProposal])
     const change = vi.spyOn(api, 'changeLesson').mockResolvedValue()
     mount()
-    fireEvent.click(await screen.findByRole('button', { name: 'Declined and retired' }))
+    fireEvent.click(await screen.findByRole('button', { name: 'Declined, retired and moved' }))
     expect(screen.getByText('Tag it.').closest('li')!.textContent).toMatch(/^Tag it\.Retired by Mei Chen/)
+    expect(screen.getByText('Write notes.').closest('li')!.textContent).toMatch(/^Write notes\.Corrected by Mei Chen · accepted by you · moved to the instructions by you/)
     const proposal = within((await screen.findByText(notesProposal.text)).closest('li')!)
     expect(proposal.getByText('The conversation read outside content')).toBeTruthy()
     expect(proposal.getByText(tagLesson.text)).toBeTruthy()
@@ -123,6 +125,7 @@ describe('AgentPage', () => {
     const lesson = within(screen.getAllByText(tagLesson.text).at(-1)!.closest('li')!)
     expect(lesson.getByText(/Corrected by Mei Chen · accepted by you/)).toBeTruthy()
     expect(lesson.getByRole('link', { name: 'Open the conversation' }).getAttribute('href')).toBe('/chat/c9')
+    expect(lesson.getByRole('link', { name: 'Move to instructions' }).getAttribute('href')).toBe(`/agents/${agent.id}/edit?move=tag`)
     fireEvent.click(lesson.getByRole('button', { name: 'Roll back' }))
     await waitFor(() => expect(change).toHaveBeenLastCalledWith(agent.id, 'tag', 'roll-back', undefined))
     fireEvent.click(lesson.getByRole('button', { name: 'Retire' }))

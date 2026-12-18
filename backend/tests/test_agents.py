@@ -61,6 +61,8 @@ async def test_agent_names_are_unique_in_any_case(tmp_path: Path, druks_db):
                 "channelId": None,
                 "numberId": None,
                 "picture": None,
+                "version": 1,
+                "movedLessonIds": [],
             },
             headers=headers,
         )
@@ -88,6 +90,8 @@ async def test_an_agent_gets_its_slug_from_its_name_and_a_rename_keeps_it(tmp_pa
                 "channelId": None,
                 "numberId": None,
                 "picture": None,
+                "version": 1,
+                "movedLessonIds": [],
             },
             headers=headers,
         )
@@ -139,6 +143,8 @@ async def test_another_member_cannot_see_or_change_a_private_agent(tmp_path: Pat
             "channelId": None,
             "numberId": None,
             "picture": None,
+            "version": 1,
+            "movedLessonIds": [],
         }
         private_url = f"/api/agents/{private['id']}"
         public_url = f"/api/agents/{public['id']}"
@@ -189,6 +195,8 @@ async def test_only_an_admin_changes_the_owner(tmp_path: Path, druks_db):
                 "channelId": None,
                 "numberId": None,
                 "picture": None,
+                "version": 1,
+                "movedLessonIds": [],
             },
             headers={IDENTITY_HEADER: owner.username},
         )
@@ -200,6 +208,8 @@ async def test_only_an_admin_changes_the_owner(tmp_path: Path, druks_db):
                 "channelId": None,
                 "numberId": None,
                 "picture": None,
+                "version": 1,
+                "movedLessonIds": [],
             },
             headers={IDENTITY_HEADER: admin.username},
         )
@@ -212,6 +222,8 @@ async def test_only_an_admin_changes_the_owner(tmp_path: Path, druks_db):
                     "channelId": None,
                     "numberId": None,
                     "picture": None,
+                    "version": 2,
+                    "movedLessonIds": [],
                 },
                 headers={IDENTITY_HEADER: admin.username},
             )
@@ -243,6 +255,8 @@ async def test_only_an_admin_gives_an_agent_a_channel_the_bot_is_in(
             "channelId": "C1",
             "numberId": None,
             "picture": None,
+            "version": 1,
+            "movedLessonIds": [],
         }
         by_owner = client.put(url, json=update, headers={IDENTITY_HEADER: owner.username})
         outside = client.put(
@@ -254,7 +268,9 @@ async def test_only_an_admin_gives_an_agent_a_channel_the_bot_is_in(
         # The bot has left the channel since: an edit that keeps the channel still saves.
         channels.return_value = []
         kept_by_owner = client.put(
-            url, json={**update, "name": "Security"}, headers={IDENTITY_HEADER: owner.username}
+            url,
+            json={**update, "name": "Security", "version": 2},
+            headers={IDENTITY_HEADER: owner.username},
         )
 
     assert by_owner.status_code == 403
@@ -284,6 +300,8 @@ async def test_a_channel_has_one_agent_and_only_a_public_one(tmp_path: Path, dru
             "channelId": "C1",
             "numberId": None,
             "picture": None,
+            "version": 1,
+            "movedLessonIds": [],
         }
         client.put(f"/api/agents/{first['id']}", json=bound, headers=headers)
         taken = client.put(
@@ -427,7 +445,14 @@ async def test_a_file_answers_publicly_only_while_it_is_an_agents_picture(tmp_pa
     await Account.get_or_create(druks_db, "admin@example.com")
     member = await Account.get_or_create(druks_db, "member@example.com")
     headers = {IDENTITY_HEADER: member.username}
-    update = {**AGENT, "ownerId": member.id, "channelId": None, "numberId": None}
+    update = {
+        **AGENT,
+        "ownerId": member.id,
+        "channelId": None,
+        "numberId": None,
+        "version": 1,
+        "movedLessonIds": [],
+    }
 
     with header_client(tmp_path) as client:
         agent = client.post("/api/agents", json=AGENT, headers=headers).json()
@@ -442,7 +467,11 @@ async def test_a_file_answers_publicly_only_while_it_is_an_agents_picture(tmp_pa
             headers=headers,
         )
         served = client.get(url)
-        client.put(f"/api/agents/{agent['id']}", json={**update, "picture": None}, headers=headers)
+        client.put(
+            f"/api/agents/{agent['id']}",
+            json={**update, "picture": None, "version": 2},
+            headers=headers,
+        )
         removed = client.get(url)
 
     assert [before.status_code, served.status_code, removed.status_code] == [404, 200, 404]
@@ -467,6 +496,8 @@ async def test_a_picture_must_be_a_png_jpg_or_gif(tmp_path: Path, druks_db):
                 "channelId": None,
                 "numberId": None,
                 "picture": uploaded["id"],
+                "version": 1,
+                "movedLessonIds": [],
             },
             headers=headers,
         )
@@ -494,6 +525,8 @@ async def test_a_picture_must_be_a_file_the_editor_uploaded(tmp_path: Path, druk
                 "channelId": None,
                 "numberId": None,
                 "picture": uploaded["id"],
+                "version": 1,
+                "movedLessonIds": [],
             },
             headers=headers,
         )
@@ -517,11 +550,13 @@ async def test_an_admin_saves_a_members_agent_and_keeps_its_picture(tmp_path: Pa
             "channelId": None,
             "numberId": None,
             "picture": uploaded["id"],
+            "version": 1,
+            "movedLessonIds": [],
         }
         client.put(f"/api/agents/{agent['id']}", json=update, headers=headers)
         saved = client.put(
             f"/api/agents/{agent['id']}",
-            json={**update, "description": "Reviews every change."},
+            json={**update, "description": "Reviews every change.", "version": 2},
             headers={IDENTITY_HEADER: admin.username},
         )
 

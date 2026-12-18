@@ -13,6 +13,7 @@ from druks.accounts.enums import AccountKind
 from druks.accounts.models import Account
 from druks.agents.constants import LESSONS_CAP, PICTURE_CONTENT_TYPES, PRIVATE_AGENT_MESSAGE
 from druks.agents.enums import AgentKind, LessonState
+from druks.agents.exceptions import StaleAgentError
 from druks.agents.threat_patterns import scan_for_threats
 from druks.chat.enums import ConversationKind, MessageRole
 from druks.chat.models import Conversation, Message
@@ -76,6 +77,9 @@ class Agent(Model, Uuid7Pk, SoftDelete):
     )
     # A channel shows the picture on the agent's replies.
     picture: Mapped[File | None] = FileField()
+    # Each save of the editor adds one. A save names the version that its form started from,
+    # so a form opened before another save cannot overwrite that save.
+    version: Mapped[int] = mapped_column(default=1, server_default=text("1"))
 
     @property
     def prompt(self) -> str:
@@ -229,14 +233,48 @@ class Agent(Model, Uuid7Pk, SoftDelete):
         channel_id: str | None,
         number_id: str | None,
         picture: str | None,
+        version: int,
+        moved_lesson_ids: Sequence[str],
     ) -> None:
-        """Set every field. Making an agent private removes its channel and its number, and
+        """Set every field. ``version`` is the version that the form started from, and must
+        still be the agent's. Making an agent private removes its channel and its number, and
         stops other accounts' schedules. Only an admin assigns an owner, a channel or a
-        number."""
-        if not await session.scalar(
-            select(Agent.id).where(Agent.id == self.id, Agent.is_active).with_for_update()
-        ):
+        number. ``moved_lesson_ids`` names the accepted lessons whose text the editor added
+        to the instructions: the save marks them moved."""
+        current = await session.scalar(
+            select(Agent.version).where(Agent.id == self.id, Agent.is_active).with_for_update()
+        )
+        if not current:
             raise ObjectNotFound("agent", {"id": self.id})
+        if version != current:
+            raise StaleAgentError(
+                "Someone saved this agent after you opened the editor. Read the agent again, "
+                "make your changes on top of it, and save."
+            )
+        moved = list(
+            await session.scalars(
+                select(Lesson)
+                .where(
+                    Lesson.agent_id == self.id,
+                    Lesson.id.in_(moved_lesson_ids),
+                    Lesson.state == LessonState.ACCEPTED,
+                )
+                .execution_options(populate_existing=True)
+            )
+        )
+        if len(moved) < len(set(moved_lesson_ids)):
+            raise ValidationError(
+                "A lesson that you moved to the instructions is no longer accepted: someone "
+                "changed it after you moved it. Reload the page: the editor stops moving it and "
+                "keeps your other changes."
+            )
+        for lesson in moved:
+            if threats := scan_for_threats(lesson.text):
+                raise ValidationError(
+                    f"The lesson holds what the scan blocks: {', '.join(threats)}, so no call "
+                    "of the agent reads it. Retire it on the agent's page, then reload the editor "
+                    "and take its text out of the instructions."
+                )
         await self.check_owner(
             session, editor=editor, owner_id=owner_id, current_owner_id=self.owner_id
         )
@@ -264,6 +302,9 @@ class Agent(Model, Uuid7Pk, SoftDelete):
         self.is_private = is_private
         self.channel_id = channel_id
         self.number_id = number_id
+        self.version = current + 1
+        for lesson in moved:
+            lesson.move(moved_by=editor)
         if becomes_private:
             for schedule in await Schedule.list_for_agent(session, self.id):
                 if schedule.account_id != owner_id:
@@ -773,8 +814,10 @@ class Lesson(Model, Uuid7Pk):
         ForeignKey("accounts.id", ondelete="RESTRICT"), default=None
     )
     decided_at: Mapped[datetime | None] = mapped_column(default=None)
-    # Who retired the accepted lesson or rolled it back. A lesson that a newer one replaced
-    # has none: the newer lesson's ``decided_by`` records that.
+    # Who took the accepted lesson out: retired it, rolled it back, or saved the instructions
+    # that it moved into. A moved lesson has its own state; a retired and a rolled-back one
+    # are both retired. A lesson that a newer one replaced has none: the newer lesson's
+    # ``decided_by`` records that.
     retired_by: Mapped[str | None] = mapped_column(
         ForeignKey("accounts.id", ondelete="RESTRICT"), default=None
     )
@@ -812,7 +855,12 @@ class Lesson(Model, Uuid7Pk):
                 select(Lesson).where(
                     Lesson.agent_id == agent_id,
                     Lesson.state.in_(
-                        (LessonState.PROPOSED, LessonState.ACCEPTED, LessonState.DECLINED)
+                        (
+                            LessonState.PROPOSED,
+                            LessonState.ACCEPTED,
+                            LessonState.DECLINED,
+                            LessonState.MOVED,
+                        )
                     ),
                 )
             )
@@ -949,6 +997,14 @@ class Lesson(Model, Uuid7Pk):
             lesson.state = LessonState.ACCEPTED
         self._retire(retired_by)
         await session.flush()
+
+    def move(self, *, moved_by: Account) -> None:
+        """Take the accepted lesson out of the agent's lessons, because its text is part of
+        the instructions now. The agent's row must be locked. The lesson keeps its source and
+        ``decided_by``."""
+        self.state = LessonState.MOVED
+        self.retired_by = moved_by.id
+        self.retired_at = self.utc_now()
 
     def _check_proposed(self) -> None:
         if self.state != LessonState.PROPOSED:
