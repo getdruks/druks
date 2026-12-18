@@ -192,8 +192,8 @@ See [Try the draft](../docs/chat.md#try-the-draft) for access and tool limits.
 
 An agent's name opens its page at `/agents/:id`. One agent read supplies its header,
 activity, and Setup. A failed refresh of that read keeps the page and shows a message.
-A 404 removes the page. Waiting runs (`/waiting`), chats (`/conversations`), and schedules
-(`/schedules`) have independent reads. Each schedule includes the latest visible
+A 404 removes the page. Waiting runs (`/waiting`), chats (`/conversations`), schedules
+(`/schedules`), and lessons (`/lessons`) have independent reads. Each schedule includes the latest visible
 result per row. Opening a row reads `GET /api/schedules/{id}/runs` with its row
 number and a `before` cursor for older results. Each page holds up to five results.
 The waiting read has no page limit. Both it and the Dashboard use

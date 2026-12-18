@@ -322,6 +322,31 @@ at most 2,000 characters. Druks records which lessons each chat turn and each ag
 call read. The API returns them as `lessons` on each message of a conversation and
 on each agent call of a run.
 
+**Lessons** on [the agent page](#the-agent-page) shows each accepted lesson with
+who made the correction and who accepted it. It links the conversation that the
+lesson came from only for a person who can open that conversation. Everyone who
+can open the agent reads its accepted lessons, because every call of the agent
+reads them.
+
+Only the owner and an admin see the proposals and change the lessons. Each change
+records who made it. **Declined and retired** lists the lessons that left the agent,
+with who declined or retired each one:
+
+- **Accept** a proposal: the agent reads it from its next call. **Edit** a proposal
+  to accept your text instead. A proposal shows the lessons that it replaces, and
+  accepting it retires them. A proposal from a conversation that read outside
+  content, such as a mail, a ticket, or a web page, says so.
+- **Decline** a proposal: the agent never reads it.
+- **Edit** an accepted lesson: Druks accepts a new lesson with your text in its
+  place. The new lesson keeps the source of the old one.
+- **Retire** an accepted lesson: the agent stops reading it.
+- **Roll back** a lesson that replaced others, or an edited lesson: Druks retires
+  it and restores the lessons that it replaced. A chain of edits rolls back one
+  step at a time, from the newest.
+
+Nobody writes a new lesson on the page. Every lesson comes from a correction. Put a
+rule of your own in the instructions.
+
 ### Try the draft
 
 **Try it** beside New agent and Edit runs a real chat with the form's current
@@ -446,7 +471,7 @@ other chats with this agent, including chats in Slack and WhatsApp. Only you see
 It does not include deleted chats, previews, or internal chats for schedule
 reports in a channel. **New chat** opens an empty chat with the agent selected.
 
-The page also shows folded agent instructions, a Slack
+The page also shows folded agent instructions, the agent's [lessons](#lessons), a Slack
 handle to copy, and Setup with the model, who pays, the skills, the services, the slug,
 the workflows, and the owner. Each service shows your own sign-in there, or where you
 connect it. **Workflows** lists each workflow that you can use whose file names the

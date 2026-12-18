@@ -159,3 +159,20 @@ class AgentChannelResponse(Schema):
     name: str
     agent_id: str | None
     agent_name: str | None
+
+
+class LessonResponse(Schema):
+    id: str
+    text: str
+    state: str
+    # The accepted lessons that the lesson replaces.
+    replaces: list[str]
+    # Null when the reader cannot open the conversation.
+    conversation_id: str | None
+    corrected_by: AccountResponse
+    decided_by: AccountResponse | None
+    decided_at: datetime | None
+    retired_by: AccountResponse | None
+    retired_at: datetime | None
+    is_edited: bool
+    is_flagged: bool

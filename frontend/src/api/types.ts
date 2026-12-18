@@ -282,6 +282,24 @@ export interface AgentChat {
   reply: string | null
 }
 
+// A lesson of a saved agent. ``conversationId`` is null when the reader cannot open the
+// conversation that the lesson came from.
+export interface AgentLesson {
+  id: string
+  text: string
+  state: 'proposed' | 'accepted' | 'declined' | 'retired'
+  replaces: string[]
+  conversationId: string | null
+  correctedBy: Account
+  decidedBy: Account | null
+  decidedAt: string | null
+  // Who retired the lesson or rolled it back. Null for a lesson that a newer one replaced.
+  retiredBy: Account | null
+  retiredAt: string | null
+  isEdited: boolean
+  isFlagged: boolean
+}
+
 // One run with its app and its subject. ``subject`` is null for a run about no subject.
 export interface RunDetail {
   subject: { type: string; id: string } | null

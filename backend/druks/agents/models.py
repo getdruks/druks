@@ -645,15 +645,18 @@ class Agent(Model, Uuid7Pk, SoftDelete):
                 "subscription, in Settings → Providers."
             ) from error
 
-    async def list_lessons(self, session: AsyncSession) -> list["Lesson"]:
-        """The accepted lessons that the agent reads after its instructions, oldest first. A
-        draft reads the lessons of the agent that it edits."""
+    async def list_lessons(
+        self, session: AsyncSession, *, states: Sequence[LessonState] = (LessonState.ACCEPTED,)
+    ) -> list["Lesson"]:
+        """The agent's lessons in ``states``, oldest first. The accepted ones are those that
+        the agent reads after its instructions. A draft reads the lessons of the agent that
+        it edits."""
         return list(
             await session.scalars(
                 select(Lesson)
                 .where(
                     Lesson.agent_id == (self.published_id or self.id),
-                    Lesson.state == LessonState.ACCEPTED,
+                    Lesson.state.in_(states),
                 )
                 .order_by(Lesson.created_at, Lesson.id)
             )
@@ -751,29 +754,40 @@ class Lesson(Model, Uuid7Pk):
         ForeignKey("chat_conversations.id", ondelete="SET NULL")
     )
     corrected_by: Mapped[str] = mapped_column(ForeignKey("accounts.id", ondelete="RESTRICT"))
+    # Who accepted or declined the proposal.
     decided_by: Mapped[str | None] = mapped_column(
         ForeignKey("accounts.id", ondelete="RESTRICT"), default=None
     )
     decided_at: Mapped[datetime | None] = mapped_column(default=None)
-    # The owner changed the proposed text before accepting it.
+    # Who retired the accepted lesson or rolled it back. A lesson that a newer one replaced
+    # has none: the newer lesson's ``decided_by`` records that.
+    retired_by: Mapped[str | None] = mapped_column(
+        ForeignKey("accounts.id", ondelete="RESTRICT"), default=None
+    )
+    retired_at: Mapped[datetime | None] = mapped_column(default=None)
+    # The owner changed the text: of the proposal before accepting it, or of the accepted
+    # lesson that this one replaces.
     is_edited: Mapped[bool] = mapped_column(default=False)
     # The conversation read outside content, such as a mail, a ticket or a web page. A typed
     # "OK" never accepts a flagged lesson.
     is_flagged: Mapped[bool] = mapped_column(default=False)
     created_at: Mapped[datetime] = mapped_column(default=Model.utc_now)
 
-    async def accept(self, session: AsyncSession, *, decided_by: Account) -> None:
+    async def accept(
+        self, session: AsyncSession, *, decided_by: Account, text: str | None = None
+    ) -> None:
         """Make the agent read the lesson, and retire the lessons that it replaces. Each of
-        them must still be accepted. The accepted lessons must stay within the cap."""
+        them must still be accepted. The accepted lessons must stay within the cap. A
+        ``text`` that differs from the proposed one replaces it, and marks the lesson
+        edited."""
         accepted = await self._lock_accepted(session)
-        if self.state != LessonState.PROPOSED:
+        self._check_proposed()
+        if text and text != self.text:
+            self.text = text
+            self.is_edited = True
+        if any(lesson_id not in accepted for lesson_id in self.replaces):
             raise ValidationError(
-                f"The lesson is {self.state} already. Propose a new lesson to change it."
-            )
-        if missing := [lesson_id for lesson_id in self.replaces if lesson_id not in accepted]:
-            raise ValidationError(
-                f"The lesson replaces lessons that are no longer accepted: {', '.join(missing)}. "
-                "Propose it again against the current lessons."
+                "The lessons that this proposal replaces changed after it was proposed. Decline it."
             )
         replaced = [accepted.pop(lesson_id) for lesson_id in self.replaces]
         self.check_cap([*accepted.values(), self])
@@ -784,10 +798,52 @@ class Lesson(Model, Uuid7Pk):
         self.decided_at = self.utc_now()
         await session.flush()
 
-    async def roll_back(self, session: AsyncSession) -> None:
+    async def decline(self, session: AsyncSession, *, decided_by: Account) -> None:
+        """Keep the proposal out of the agent's lessons, and record who declined it."""
+        await self._lock_accepted(session)
+        self._check_proposed()
+        self.state = LessonState.DECLINED
+        self.decided_by = decided_by.id
+        self.decided_at = self.utc_now()
+        await session.flush()
+
+    async def edit(self, session: AsyncSession, text: str, *, decided_by: Account) -> None:
+        """Replace this accepted lesson with an accepted copy that holds ``text``. The copy
+        keeps the source of this lesson. A rollback of the copy restores this lesson."""
+        await self._lock_accepted(session)
+        if self.state != LessonState.ACCEPTED:
+            raise ValidationError(
+                f"The lesson is {self.state}. Edit an accepted lesson, or accept a proposal "
+                "with your text."
+            )
+        if text == self.text:
+            raise ValidationError("The text is the lesson's text already. Change the text first.")
+        lesson = Lesson(
+            agent_id=self.agent_id,
+            text=text,
+            replaces=[self.id],
+            conversation_id=self.conversation_id,
+            corrected_by=self.corrected_by,
+            is_edited=True,
+            is_flagged=self.is_flagged,
+        )
+        session.add(lesson)
+        await session.flush()
+        await lesson.accept(session, decided_by=decided_by)
+
+    async def retire(self, session: AsyncSession, *, retired_by: Account) -> None:
+        """Take the accepted lesson out of the agent's lessons, and record who did it."""
+        await self._lock_accepted(session)
+        if self.state != LessonState.ACCEPTED:
+            raise ValidationError(f"The lesson is {self.state}. Only an accepted lesson retires.")
+        self._retire(retired_by)
+        await session.flush()
+
+    async def roll_back(self, session: AsyncSession, *, retired_by: Account) -> None:
         """Undo the acceptance of this lesson: retire it, and restore the lessons that it
         replaced. A chain of replacements unwinds one step at a time from its newest
-        lesson. ``decided_by`` and ``decided_at`` keep the acceptance."""
+        lesson. ``decided_by`` and ``decided_at`` keep the acceptance, and ``retired_by``
+        records the rollback."""
         accepted = await self._lock_accepted(session)
         if self.state != LessonState.ACCEPTED:
             raise ValidationError(
@@ -807,8 +863,19 @@ class Lesson(Model, Uuid7Pk):
         self.check_cap([*accepted.values(), *replaced])
         for lesson in replaced:
             lesson.state = LessonState.ACCEPTED
-        self.state = LessonState.RETIRED
+        self._retire(retired_by)
         await session.flush()
+
+    def _check_proposed(self) -> None:
+        if self.state != LessonState.PROPOSED:
+            raise ValidationError(
+                f"The lesson is {self.state} already. Propose a new lesson to change it."
+            )
+
+    def _retire(self, retired_by: Account) -> None:
+        self.state = LessonState.RETIRED
+        self.retired_by = retired_by.id
+        self.retired_at = self.utc_now()
 
     @staticmethod
     def check_cap(lessons: Sequence["Lesson"]) -> None:
