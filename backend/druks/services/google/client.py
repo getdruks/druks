@@ -18,3 +18,6 @@ class GoogleClient(ServiceClient):
 
     def get_error_message(self, response: httpx.Response) -> str:
         return response.json()["error"]["message"]
+
+    def get_error(self, response: httpx.Response, message: str) -> GoogleError:
+        return GoogleError(message, status_code=response.status_code)

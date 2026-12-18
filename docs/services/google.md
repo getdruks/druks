@@ -166,7 +166,13 @@ with [Google Drive](#google-drive-in-a-python-app).
 
 When Google refuses a request, the client of each service raises
 `GoogleError`, from `druks.services.google`. Its message names the request, and
-Google's status and message.
+Google's status and message. Its `status_code` holds the HTTP status of
+Google's answer, such as 404.
+
+A client also raises `GoogleError` when it refuses an input before it sends a
+request, such as a `rowLimit` of 0 in
+[Google Search Console](#google-search-console-in-a-python-app). That error has
+no status, and its `status_code` is `None`.
 
 ## Google Analytics in a Python app
 
