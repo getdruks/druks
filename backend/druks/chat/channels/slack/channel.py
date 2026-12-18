@@ -3,6 +3,7 @@ import logging
 import secrets
 from functools import partial
 
+import aiohttp
 from dbos import DBOS
 from slack_sdk.errors import SlackApiError
 from sqlalchemy.ext.asyncio import AsyncSession
@@ -26,6 +27,7 @@ from druks.redis import get_client
 from druks.registry import iter_apps
 from druks.secrets.datastructures import Audience
 from druks.secrets.models import VaultSecret
+from druks.services.exceptions import ServiceNotConnectedError
 from druks.services.slack import Slack
 from druks.services.slack.client import SLACK_CUSTOMIZE_SCOPE, SlackClient
 from druks.settings import get_settings
@@ -42,6 +44,7 @@ from .constants import (
     WELCOME_KEY,
     WELCOME_TEMPLATE,
     WELCOME_TTL_SECONDS,
+    WORKING_STATUS,
 )
 from .delivery import check_input, get_blocks
 from .delivery import deliver as deliver_notification
@@ -589,6 +592,38 @@ class SlackChannel(Channel):
                 logger.info("Slack message %s already has the reaction", message.source_id)
                 return
             raise
+
+    @classmethod
+    async def show_working(
+        cls, session: AsyncSession, conversation: Conversation, message: Message, is_working: bool
+    ) -> None:
+        """Set Slack's status line while the agent works, or clear it. The line goes under the
+        conversation's thread. A DM has no thread, so the line goes under the person's message
+        that the turn answers. A turn that a click starts answers the person's last message
+        before it. A reply clears the line in a thread but not in a DM, so the end of each
+        turn clears it. A failed call or a disconnected Slack only logs: the line never stops
+        a turn."""
+        room, _, thread_ts = conversation.thread_id.partition(":")
+        if not thread_ts:
+            source_id = await conversation.get_answered_source_id(session, message)
+            if not source_id:
+                return
+            room, thread_ts = source_id.split(":")[:2]
+        try:
+            client = SlackClient(token=await Slack.get_bot_token())
+            await client.assistant_threads_setStatus(
+                channel_id=room,
+                thread_ts=thread_ts,
+                status=WORKING_STATUS if is_working else "",
+                **await cls.get_sender(conversation),
+            )
+        except (
+            ServiceNotConnectedError,
+            SlackApiError,
+            aiohttp.ClientError,
+            TimeoutError,
+        ) as error:
+            logger.warning("Slack could not show the status of message %s: %s", message.id, error)
 
     @classmethod
     def get_block_text(cls, block: dict) -> str:
