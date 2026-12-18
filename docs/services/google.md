@@ -174,6 +174,71 @@ request, such as a `rowLimit` of 0 in
 [Google Search Console](#google-search-console-in-a-python-app). That error has
 no status, and its `status_code` is `None`.
 
+## Gmail in a Python app
+
+`Gmail.get_client(connection)`, from `druks.services.gmail`, gives the client
+of a sign-in. It follows the mailbox of the sign-in with these calls of the
+[Gmail API](https://developers.google.com/workspace/gmail/api/reference/rest):
+
+- `list_changes(position, kind=..., label=None, limit=50)`, which returns
+  `(position, changes)`: the changes of one
+  [history type](https://developers.google.com/workspace/gmail/api/reference/rest/v1/users.history/list)
+  after `position`, and the position after them. `kind` is `messageAdded`,
+  `messageDeleted`, `labelAdded`, or `labelRemoved`. Each change is Gmail's
+  JSON as it is, in the order of Gmail's history. With `label`, only the
+  changes of mail under that label count.
+- `list_new_messages(position, label="INBOX")`, which returns
+  `(position, mails)`: the mail that arrived under `label` after `position`,
+  each as `get_message` gives it, and the position after it
+- `get_message(message_id)`, one mail, or `None` when a person deleted it
+- `get_label_id(label)`, Gmail's ID of the label that the mailbox shows under
+  the name `label`, or `None` when the mailbox has no such label
+
+A position is a history ID of Gmail, as a string. Keep the position that a
+call returns, and give it to the next call. Without a position, a call returns
+the position of now and nothing older. Gmail keeps its history for about a
+week. When Gmail no longer has the position, a call goes on from now, with the
+changes that it read before.
+
+`list_changes` reads Gmail's history in pages. It stops at the first history
+record after it holds `limit` changes, and returns the position of the last
+record that it read. The next call returns the rest. A call reads each record
+whole, so it can return more than `limit` changes. `list_new_messages` uses a
+`limit` of 50.
+
+A label is a name, such as `Receipts`, or an ID, such as `INBOX`. Each mailbox
+gives a label that a person made an ID of its own, so a call looks up the ID in
+the mailbox of the sign-in. In a mailbox with no such label, a call returns
+the position of now and no change.
+
+`list_new_messages` returns each mail once, in the order of Gmail's history,
+and leaves out the mail that a person deleted since. Gmail can list a mail
+again later, so a later call can return the same mail again.
+
+`get_message` reads the headers and the snippet of a mail, not its body or
+its attachments. It returns a dict with these keys:
+
+| Key | Value |
+| --- | --- |
+| `message_id` | Gmail message ID |
+| `thread_id` | Gmail thread ID |
+| `sender` | Lowercase address from the first From header, without the display name, or `None` |
+| `recipients` | Lowercase addresses from the first To and Cc headers, without the display names |
+| `subject` | First 2,000 characters of the first Subject header, or `None` |
+| `snippet` | Plain text after Druks decodes HTML entities once, or `None` |
+
+An address without `@` counts as no address. `sender`, `subject`, and
+`snippet` hold the same values as the fields of `gmail.email_received`.
+Druks reads the To and Cc headers with Python's `email.utils.getaddresses`,
+one header at a time. When it cannot parse a header, such as a Cc with a comma
+in a comment, `recipients` has no address of that header.
+
+The client sends each request once, and does not try it again. When Google
+refuses a request, a call raises `GoogleError`. See
+[When Google refuses a request](#when-google-refuses-a-request). An answer of
+HTTP 404 is an error too, with two exceptions: Gmail no longer has the history
+after the position, or a person deleted the mail.
+
 ## Google Analytics in a Python app
 
 `GoogleAnalytics.get_client(connection)`, from
