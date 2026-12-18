@@ -622,6 +622,11 @@ agent still has what it read and did in the earlier calls. Druks keeps the
 session of each call that finished. Thus, the later call works on any sandbox.
 The later call records only its own cost.
 
+When Druks refuses the result of a call, it runs the call one more time. That
+call continues the session of the refused call when it can. Druks tells the agent
+to return a result that fits the outputs and not to repeat work that is still in
+place.
+
 Druks prepares the workspace before every call. Keep work that must stay in a
 place that the preparation does not reset, such as a pushed branch. Write the
 prompt so that it holds for every round and for a call that cannot continue.

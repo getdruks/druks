@@ -62,3 +62,13 @@ USAGE_LIMIT_RETRY_PROMPT = (
     "This session holds your work up to the limit. The workspace is new: a change that you "
     "did not push is gone. Do the rest of the task, and do not repeat work that you pushed."
 )
+
+# Appended in place of RETRY_PROMPT when the retry continues the session of a call whose
+# result Druks refused. An agent that reads RETRY_PROMPT in the session of its attempt can do
+# the whole task again.
+INVALID_OUTPUT_RETRY_PROMPT = (
+    "This is a retry. Your last attempt at this task failed: {failure}\n\n"
+    "This session holds the work of that attempt. Druks prepared the workspace again, so a "
+    "change that you did not push can be gone. Do not repeat work that is still in place. "
+    "Return a result that fits the outputs."
+)

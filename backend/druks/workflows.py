@@ -118,7 +118,11 @@ from druks.files.exceptions import FileUnavailableError
 from druks.files.models import FileRecord
 from druks.harnesses.artifacts import normalize_token_usage, read_cost
 from druks.harnesses.config import AgentConfig, check_billing, get_config
-from druks.harnesses.constants import RETRY_PROMPT, USAGE_LIMIT_RETRY_PROMPT
+from druks.harnesses.constants import (
+    INVALID_OUTPUT_RETRY_PROMPT,
+    RETRY_PROMPT,
+    USAGE_LIMIT_RETRY_PROMPT,
+)
 from druks.harnesses.exceptions import (
     HarnessError,
     HarnessInvalidOutputError,
@@ -228,7 +232,13 @@ _QUOTA_LONG_WAIT_SECONDS = 6 * 60 * 60
 # Runs that one usage limit refuses at the same time must not hammer the provider.
 _USAGE_FRESH_SECONDS = 60
 _REAP_BEFORE_WAIT_SECONDS = 120
-_QUOTA_FAILURE_CODES = frozenset({HarnessRateLimitError.code, HarnessUsageLimitError.code})
+# The failures whose retry continues the session of the failed call, each with the prompt
+# of that retry.
+_CONTINUED_RETRY_PROMPTS = {
+    HarnessRateLimitError.code: USAGE_LIMIT_RETRY_PROMPT,
+    HarnessUsageLimitError.code: USAGE_LIMIT_RETRY_PROMPT,
+    HarnessInvalidOutputError.code: INVALID_OUTPUT_RETRY_PROMPT,
+}
 # The length of a value of an answer that does not fit, in the failure that names it.
 _ANSWER_LENGTH = 80
 # The topic that a run listens on while it waits for the end of a quota window. A changed
@@ -2667,15 +2677,16 @@ class Instruction:
                     and config.harness_class.can_continue(sessions[-1], config.identity)
                 ):
                     continued_session = sessions[-1]
-                # The retry after a usage limit continues the session of the call that the
-                # limit stopped, so the agent does not do its work before the limit again.
-                if last_failure and calls and calls[-1].failure_code in _QUOTA_FAILURE_CODES:
-                    stopped_session = artifact_dir / calls[-1].id / session_filename
-                    if stopped_session.is_file() and config.harness_class.can_continue(
-                        stopped_session, config.identity
+                # The retry after a usage limit, or after a result that Druks refused,
+                # continues the session of the call that failed, so the agent does not do
+                # the work of that call again.
+                if last_failure and calls and calls[-1].failure_code in _CONTINUED_RETRY_PROMPTS:
+                    failed_session = artifact_dir / calls[-1].id / session_filename
+                    if failed_session.is_file() and config.harness_class.can_continue(
+                        failed_session, config.identity
                     ):
-                        continued_session = stopped_session
-                        retry_prompt = USAGE_LIMIT_RETRY_PROMPT
+                        continued_session = failed_session
+                        retry_prompt = _CONTINUED_RETRY_PROMPTS[calls[-1].failure_code]
         model = config.model
         span.set_attributes({"druks.harness": config.harness, "druks.model": model})
         subscription_id = config.subscription.id if config.subscription else None
@@ -2934,6 +2945,7 @@ class Instruction:
                         engine,
                         call_id=call_id,
                         error=error,
+                        failure_code=None,
                         cost_usd=cost_usd,
                         cost_metadata=cost_metadata,
                     )
@@ -2964,11 +2976,23 @@ class Instruction:
                             )
                     event, artifact = self._get_event_and_artifact(contract, output)
                     await AgentCall.finish(engine, call_id=call_id, result=result)
+                except HarnessInvalidOutputError as error:
+                    # The retry finds the refused call by its code and continues its session.
+                    await AgentCall.fail(
+                        engine,
+                        call_id=call_id,
+                        error=error,
+                        failure_code=error.code,
+                        cost_usd=result.cost_usd,
+                        cost_metadata=result.cost_metadata,
+                    )
+                    raise
                 except BaseException as error:
                     await AgentCall.fail(
                         engine,
                         call_id=call_id,
                         error=error,
+                        failure_code=None,
                         cost_usd=result.cost_usd,
                         cost_metadata=result.cost_metadata,
                     )
