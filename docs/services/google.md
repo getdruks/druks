@@ -27,17 +27,101 @@ serve each card:
 
 Google restricts the Gmail scopes, the `drive` scope of `google_sheets.write`
 and `google_docs.write`, and the `drive.readonly` scope of `google_drive.read`.
-On the OAuth consent screen of the client, leave Publishing status as Testing,
-and add each person who signs in to Gmail, Google Sheets, Google Docs, or Google
-Drive as a Test user. Google refuses the sign-in of anyone else.
-
-To let anyone else sign in with a restricted scope, publish the client and let
-Google verify it. Druks receives the data of the person on its server, so the
-verification includes a security assessment each year. A client with the user
-type Internal needs no verification, but only the people of your Google
-Workspace organization can sign in to it. See
-[Restricted scope verification](https://developers.google.com/identity/protocols/oauth2/production-readiness/restricted-scope-verification).
 Google does not restrict `drive.file`, the scope of `google_drive.files`.
+
+Choose the [OAuth audience](https://support.google.com/cloud/answer/15549945?hl=en)
+for the project.
+
+- Use **Internal** if the project and all users belong to one Google Workspace
+  organization. It needs no verification. Your administrator can restrict access
+  to Gmail.
+- With **External** and **Testing**, add each person who signs in as a test user.
+  Google refuses the sign-in of anyone else. A sign-in ends seven days after
+  consent, and then that person must sign in again.
+- With **External** and **In production**, Google shows a warning at sign-in
+  for a restricted scope that it did not verify. Google limits such a project to
+  100 new users over its lifetime, and can require
+  [verification](https://developers.google.com/identity/protocols/oauth2/production-readiness/restricted-scope-verification)
+  before it permits access. Druks receives the data of the person on its server,
+  so the verification includes a security assessment each year.
+
+## Start a workflow when an email arrives
+
+Druks ships the watcher `gmail-inbox-arrivals`. A new `druks.toml` from
+`druks setup` enables Gmail. On an existing installation, add this table if
+no app loads Gmail, then restart Druks.
+
+```toml
+[services.gmail]
+enabled = true
+```
+
+An admin can select the event before anyone connects the Gmail card or
+signs in. To start runs, enable the [Gmail API](https://developers.google.com/workspace/gmail/api/reference/rest)
+and [connect the OAuth client](#connect-a-google-cloud-oauth-client) on the
+Gmail card.
+
+1. As an admin, open **Workflows → New workflow**. Give the workflow a name
+   in **Setup**.
+2. In **Start → How it starts**, select **When something happens in a service**.
+3. Select **Gmail**, then **A new email arrives**.
+4. Add a step. For example, ask an agent to classify an invoice from the
+   subject and snippet.
+5. Save the workflow and restart Druks.
+6. As the mailbox owner, sign in to Gmail under **Settings → Connections →
+   Services**. If your sign-in lacks `gmail.readonly`, reconnect it. Druks
+   checks for this exact scope even if you granted `gmail.modify`.
+7. Allow the workflow on that sign-in.
+
+The editor adds the `account` input of type `gmail` for the sign-in. For each
+field of `gmail.email_received` that a step reads, it adds an optional input.
+
+| Field | Value |
+| --- | --- |
+| `message_id` | Gmail message ID |
+| `thread_id` | Gmail thread ID |
+| `sender` | Lowercase address from the first From header, without the display name, or null |
+| `subject` | First 2,000 characters of the first Subject header, or null |
+| `snippet` | Plain text after Druks decodes HTML entities once, or null |
+
+Any new message in the Inbox can start a run, including a newsletter.
+A label change alone, such as a move from Spam to Inbox, starts no run.
+To select one exact sender before a run starts, use the **YAML** tab.
+
+```yaml
+runs:
+  onEvent:
+    gmail.email_received:
+      sender: billing@example.com
+```
+
+### When the watcher delivers mail
+
+Druks polls a live sign-in every five minutes while its owner allows at
+least one workflow or app that takes the event. An active run prevents
+another run on that sign-in. Each sign-in gets at most 288 scheduled
+watcher runs in 24 hours.
+
+All workflows on the sign-in share one position. With no saved position,
+the first successful poll records the current point in Gmail history.
+Mail that arrives between approval and that poll starts no run. Each
+later poll reads up to 50 messages. Druks keeps the remaining IDs in order.
+
+If all workflows and apps stop taking the event, the next poll can recover
+mail from the break while Gmail keeps the history. If Gmail drops that
+history, the watcher starts from now and still reads the IDs it kept.
+If another workflow or app keeps the watcher active, a workflow that you
+turned off misses the events that Druks publishes while it is off. When Google
+ends a sign-in, the watcher stops until the mailbox owner signs in again.
+
+A break with tens of thousands of new emails can exceed the limits of one
+tick, so the watcher can fail until Gmail drops that history and the watcher
+continues from now.
+
+If the script fails, the next poll tries again from the saved position.
+Druks saves the new position before it publishes events. If a subscriber
+fails, the next poll skips those events. A manual retry can repeat them.
+See [A Watcher file](/manifest-files#a-watcher-file).
 
 ## What each sign-in permits
 

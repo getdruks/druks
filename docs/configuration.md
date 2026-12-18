@@ -204,9 +204,14 @@ A change to this secret requires a new MCP sign-in. See
 
 ## Services of Druks
 
-[Services](services.md) lists each service that Druks ships. A service is in
-an installation when an enabled app uses it. GitHub, Slack, Microsoft Teams, and
-Twilio are in every installation. Linear and Jira come with `software_factory`.
+[Services](services.md) lists each service that Druks ships. Druks loads a service
+when an enabled app uses it or when you enable it in `druks.toml`. GitHub, Slack,
+Microsoft Teams, and Twilio are in every installation. Linear and Jira come with
+`software_factory`.
+
+When `druks setup` creates `druks.toml`, it enables each service that ships a
+[watcher](manifest-files.md#a-watcher-file). Setup leaves the service tables of
+an existing file as they are.
 
 To add a service that no enabled app uses, turn it on:
 

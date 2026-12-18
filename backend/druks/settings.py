@@ -572,6 +572,15 @@ def list_enabled_services() -> set[str]:
     return {slug for slug, table in tables.items() if table.get("enabled", True)}
 
 
+def list_disabled_services() -> set[str]:
+    """The services that the installation turns off, even when an app imports them."""
+    if _settings:
+        tables = _settings.services
+    else:
+        tables = _TomlSource(Settings, toml_file=find_config())().get("services", {})
+    return {slug for slug, table in tables.items() if not table.get("enabled", True)}
+
+
 _settings: Settings | None = None
 
 

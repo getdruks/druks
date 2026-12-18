@@ -122,6 +122,8 @@ For app-surface changes, inspect the proof app at
   shares and one package for each service of Druks, such as
   `backend/druks/services/github/`. A package holds the card of the service in
   `services.py`, its client in `client.py`, and its webhooks in `webhooks.py`.
+  A service can ship Watcher files in `watchers/*.yaml`. Setup enables each
+  service with a `watchers/` directory in a new `druks.toml`.
   When a provider has more than one service, the package of the provider holds
   what they share: the sign-in, the request, and the errors, as
   `backend/druks/services/google/` does. A service package then holds only what

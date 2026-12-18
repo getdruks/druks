@@ -20,6 +20,8 @@ druks check manifest site-builder.yaml wrangler-deploy-repo.yaml
 The check reads the files as one installation. `--installation <dir>` adds
 every `*.yaml` file of that folder, which holds the files that are installed.
 A file that you give replaces the file of the folder with the same file name.
+The check also reads the [watchers that services ship](#a-watcher-file),
+even when you omit `--installation`.
 
 ```bash
 druks check manifest site-builder.yaml --installation manifests/
@@ -111,8 +113,8 @@ First the check decides what one file can decide by itself:
   `compare_peer`. A run keeps its checkpoints by the name of each step.
 
 When each file has the right shape, the check resolves the names. A name that
-points to nothing is a refusal. The services that a name can point to are the
-services of the apps that the installation enables and the Service files.
+points to nothing is a refusal. A name can refer to a service of an enabled
+app, a service that `druks.toml` enables or a Service file.
 
 - A name is taken once in an installation, by one App, Workflow, Step, Service
   or Watcher. A Service file cannot take the slug of a service of Druks.
@@ -507,7 +509,8 @@ An admin can switch between **List** and **Map**. The map shows how apps,
 workflows, agents, shared steps, watchers and services connect. Select a part
 to see who uses it, also through other parts. **Open** goes to the part.
 **Close** or Escape clears the selection. **Needs attention** also lists
-watchers whose events nothing takes.
+local watchers whose events nothing takes. The map omits unused packaged
+watchers. For a packaged watcher, **Open** goes to **Services**.
 
 A shared step at `/workflows/steps/<name>` shows its inputs, outputs, services,
 file and the workflows that use it. After you edit a Step file, the next start
@@ -528,8 +531,8 @@ Druks checks the text with the installed files as you write, as
 off until the check passes. Druks checks again before it writes the file. It
 refuses the save when the file changed after you opened it.
 
-The page saves only Workflow and Step files. App, Service and Watcher files
-open for reading only. Druks gives a new file the name `<name>.yaml`. Druks
+The page saves only Workflow and Step files. Local App, Service and Watcher
+files open for reading only. Druks gives a new file the name `<name>.yaml`. Druks
 makes the folder when it starts. An edit keeps the `kind` and the `name`, because each
 run has the name as its kind. A workflow with another name is a new workflow.
 Druks replaces the file in one step, so the folder never holds a part of a file.
@@ -2243,9 +2246,22 @@ Know these things when you write `onEvent`:
 
 A Watcher file polls a service on a cron and publishes one event for each new
 item. Druks runs it only when something takes its event: the `saves` of a
-record, the `onEvent` of a workflow, or a Python subscriber. A watcher whose
-event nothing takes gives one log line when Druks starts. The map marks it
-**Starts nothing**.
+record, the `onEvent` of a workflow, or a Python subscriber. Druks logs each
+unused watcher when it starts.
+
+A service can ship a watcher. When Druks loads the service, an admin can
+select its event in **New workflow** before anyone signs in. You need no
+local file for that watcher. If you disable the service, Druks omits its
+packaged watchers.
+
+To change the script or schedule, put a local Watcher file in
+`<DRUKS_DATA_DIR>/manifests/` and restart Druks. A local file with the same
+YAML `name` or the same `emits.name` replaces the packaged watcher. The file
+name alone has no effect. Two local files cannot share a name or emit the
+same event. A watcher cannot emit the event of a webhook.
+
+This local example replaces the [packaged watcher](/services/google#start-a-workflow-when-an-email-arrives)
+because both emit `gmail.email_received`.
 
 ```yaml
 apiVersion: druks/v1
@@ -2272,12 +2288,10 @@ Each tick of the cron starts one run of the watcher for each vault row that it
 polls:
 
 - When people sign in to the service, the tick polls each live sign-in that
-  lists an app with a workflow that names the event in `onEvent`, or with a
-  record that names it in `saves`. A person
-  chooses the apps of a sign-in in Settings, as
-  [A workflow on a sign-in](#a-workflow-on-a-sign-in) says. Each run belongs to
-  the person who signed in, and only that person sees it. A sign-in that lists
-  no such app is not polled, also when a Python subscriber takes the event.
+  allows a Workflow file or an app that takes the event. The owner selects
+  the workflows and apps in Settings. Only the owner sees the runs. A Python
+  subscriber alone cannot start a poll on a sign-in. See
+  [A workflow on a sign-in](#a-workflow-on-a-sign-in).
 - When people do not sign in to the service, the tick starts one run on its
   card, as the default account.
 
@@ -2328,8 +2342,8 @@ The watcher fails, keeps the old position and publishes nothing when the script
 exits with a code that is not 0 (the failure shows the end of its stderr), runs
 longer than 60 seconds, prints more than 1 MiB, or prints an answer of another
 shape. It also fails when the sign-in is revoked or its refresh fails, when the
-card holds no key, and when druks.toml turns the service off. The person of the
-run gets one notification for the first failure. A run that fails after a
+card holds no key, and when druks.toml turns off the service of a local file. The
+person of the run gets one notification for the first failure. A run that fails after a
 failed run of the same watcher and vault row sends none, until a run passes. A
 watcher that does not work shows by its runs: the newest one failed.
 
@@ -2389,9 +2403,9 @@ lists, and saves only the rows of those apps. The watcher polls a sign-in only
 while it lists one that takes the event. A new sign-in lists nothing. Nothing but
 such an event starts the workflow, because only that event gives a sign-in.
 
-A watcher belongs to the installation, as a Workflow file does: its kind is
-the name of the file. The Schedules page omits all watchers. To change the
-poll interval, change the cron in the Watcher file and restart Druks.
+A watcher belongs to the installation. Its YAML `name` gives the run kind.
+The Schedules page omits all watchers. To change the poll interval, change
+the cron in a local Watcher file and restart Druks.
 
 Know these things when you write a Watcher file:
 
@@ -2401,8 +2415,10 @@ Know these things when you write a Watcher file:
   the provider revoked fails one tick with one notification, and Druks revokes
   it at that refresh, so no later tick polls it. When the person connects it
   again, the watcher goes on from the old position.
-- To start a watcher from the position null again, give its file another name.
-  Druks keeps the position of a removed Watcher file.
+- Druks keeps one position for each YAML name and vault row. A replacement
+  with the same name must read that position. To start from null, give the
+  watcher a new YAML name. When you remove the local file and restart Druks,
+  the packaged watcher resumes from its own saved position.
 - The time limit is 60 seconds, and no key of the file changes it.
 - Druks has no limit for the number of items of one tick.
 

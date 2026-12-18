@@ -28,13 +28,13 @@ _GROUP = "druks.apps"
 def load_installed_apps(checked: "dict[Path, Manifest] | None" = None) -> None:
     """Fill the apps registry with every installed app and every App file of
     ``<data_dir>/manifests/`` that druks.toml leaves enabled. Check the manifest files
-    of that folder as one installation, file the workflow and the instructions of each
-    Workflow file and the workflow of each Watcher file in the registries of the
-    installation, and register the service of each Service file. ``checked`` holds the
-    files as ``check_manifests`` read them, for a caller that ran the check itself.
-    Check that each secret file of an app names a Secret setting of it. Register each
-    service of ``druks.services`` that druks.toml names. A process calls this once
-    where it starts."""
+    of that folder and the watchers of the services as one installation. File the
+    workflow and the instructions of each Workflow file and the workflow of each watcher
+    in the registries of the installation, and register the service of each Service file.
+    ``checked`` holds the files as ``check_manifests`` read them, for a caller that ran
+    the check itself. Check that each secret file of an app names a Secret setting of
+    it. Register each service of ``druks.services`` that druks.toml names. A process
+    calls this once where it starts."""
     # A model can name a model of another package: Account.teams names Team. The
     # name resolves only when that package is loaded, so a process loads it here.
     import druks.teams.models  # noqa: F401
@@ -52,10 +52,11 @@ def load_installed_apps(checked: "dict[Path, Manifest] | None" = None) -> None:
     register_enabled_services(
         {slug for slug, table in settings.services.items() if table.get("enabled", True)}
     )
-    manifests = checked or {}
-    if not checked and any(settings.manifests_dir.glob("*.yaml")):
+    manifests = checked
+    if manifests is None:
         discover_apps()
-        manifests = check_manifests([], installation=settings.manifests_dir)
+        folder = settings.manifests_dir
+        manifests = check_manifests([], installation=folder if folder.is_dir() else None)
     installed = {entry.name for entry in entry_points(group=_GROUP)}
     files = {manifest.name: path for path, manifest in manifests.items() if manifest.kind == "App"}
     for name in tables:
@@ -82,7 +83,7 @@ def load_installed_apps(checked: "dict[Path, Manifest] | None" = None) -> None:
             manifest_loader.declare_service(manifest)
         elif manifest.kind == "Step" and manifest.prompt:
             manifest_loader.declare_step_file(manifest)
-    if watchers:
+    if watchers and files:
         # A watcher runs only when something takes its event. A Python subscriber, also
         # one in the package of an App file, connects when Python imports its module.
         discover_apps()

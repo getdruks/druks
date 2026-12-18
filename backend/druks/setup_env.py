@@ -160,6 +160,9 @@ def run_setup(
         document = tomlkit.parse(_TOML_TEMPLATE)
         for value_path, value in _fresh_values(provider=provider, home=home):
             _set_value(document, value_path, value)
+        services = Path(__file__).with_name("services")
+        for folder in sorted(services.glob("*/watchers/")):
+            document.setdefault("services", {})[folder.parent.name] = {"enabled": True}
     else:
         document = tomlkit.parse(toml_path.read_text())
 

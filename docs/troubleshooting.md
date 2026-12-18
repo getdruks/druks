@@ -407,19 +407,18 @@ See [The sign-in in a box](manifest-files.md#the-sign-in-in-a-box) and
 
 ### A watcher is not on the Schedules page
 
-Druks runs a Watcher file only when something takes its event: the `saves` of a
-record, the `onEvent` of a workflow, or a Python subscriber. Else the log of
-the start has the line "Nothing takes the event … of the watcher …, so Druks
-does not run it." Name the event in a file or subscribe to it, then restart
-Druks. See [A Watcher file](manifest-files.md#a-watcher-file).
+The Schedules page omits all watchers. Open **Workflows → Map** as an admin.
+The map shows a packaged watcher only when something takes its event. It marks
+an unused local watcher **Starts nothing**. Name the event in the `saves` of a
+record or the `onEvent` of a workflow, or subscribe in Python. Restart Druks.
+See [A Watcher file](manifest-files.md#a-watcher-file).
 
 ### A watcher polls nobody
 
-A watcher on a service that people sign in to polls a sign-in only while a row
-holds it as the key of a record whose workflow takes the event. Its ticks show
-on the Schedules page with no run. Add a row with your sign-in to that record;
-the next tick polls it. A revoked sign-in is not polled: connect it again in
-Settings. See [A Watcher file](manifest-files.md#a-watcher-file).
+In **Settings → Connections → Services**, open your sign-in. Allow a workflow
+or an app that takes the event. A Python subscriber alone cannot start a poll
+on your sign-in. If the service revoked your sign-in, connect it again.
+See [A workflow on a sign-in](manifest-files.md#a-workflow-on-a-sign-in).
 
 ## A run repeats or does not reflect new settings
 

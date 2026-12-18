@@ -1,5 +1,6 @@
 import graphlib
 import importlib.util
+import inspect
 import json
 import os
 import pkgutil
@@ -19,6 +20,7 @@ from druks import registry
 from druks.apps.base import RESERVED_NAMES, RESERVED_SEGMENTS
 from druks.models import Base, snake_name
 from druks.secrets.enums import SecretKind
+from druks.settings import list_disabled_services
 from druks.webhooks import WebhookEvent
 
 # The check refuses a record that makes a table of Druks, and the table of this package
@@ -1965,6 +1967,24 @@ class Installation:
         yield from self.check_script(watcher.run, watcher.shell, "run")
 
 
+def read_packaged_watchers(manifests: dict[Path, spec.Manifest]) -> dict[Path, spec.Watcher]:
+    """Read each service's watchers unless a local file takes the name or event."""
+    names = {part.name for part in manifests.values()}
+    events = {part.emits.name for part in manifests.values() if part.kind == "Watcher"}
+    disabled_slugs = list_disabled_services()
+    watchers = {}
+    for service in registry.service_registry.declared():
+        if service.slug in disabled_slugs or not service.__module__.startswith("druks.services."):
+            continue
+        folder = Path(inspect.getfile(service)).parent / "watchers"
+        for path in sorted(folder.glob("*.yaml")):
+            content = yaml.load(path.read_text(), Loader=UniqueKeyLoader)
+            watcher = spec.Watcher.model_validate(content)
+            if watcher.name not in names and watcher.emits.name not in events:
+                watchers[path] = watcher
+    return watchers
+
+
 def check_manifests(
     paths: list[Path], installation: Path | None = None, lint: bool = False
 ) -> dict[Path, spec.Manifest]:
@@ -2012,6 +2032,7 @@ def check_manifests(
                     )
                 refusals.append(": ".join(filter(None, [str(path), key, reason])))
     if not refusals:
+        manifests.update(read_packaged_watchers(manifests))
         refusals = Installation(manifests, lint=lint).list_refusals()
     if refusals:
         raise ManifestError("\n".join(refusals))

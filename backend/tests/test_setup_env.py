@@ -552,8 +552,10 @@ def test_app_and_service_tables_pass_through_setup(tmp_path):
     env_path = tmp_path / ".env"
     _run(env_path, provider="docker")
     toml_path = tmp_path / "druks.toml"
+    assert _read_toml(toml_path)["services"]["gmail"]["enabled"]
+
     toml_path.write_text(
-        toml_path.read_text()
+        toml_path.read_text().replace("[services.gmail]\nenabled = true\n", "")
         + "\n[apps.software_factory]\nenabled = false\n\n[services.jira]\nenabled = false\n"
     )
 
