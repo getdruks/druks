@@ -248,3 +248,13 @@ REFUSED_BLOCKS = {
         "follows= out."
     ),
 }
+
+# A review of an agent's lessons reads at most this many messages before the last review,
+# as context, and this many new ones, the newest. A longer message gives its head and its
+# tail, with REVIEW_CUT_MARKER between them, in at most REVIEW_MESSAGE_CHARS characters. So
+# a review reads at most 140,000 characters of a conversation, also of a direct chat that
+# is one conversation for good.
+REVIEW_EARLIER_MESSAGES = 20
+REVIEW_NEW_MESSAGES = 50
+REVIEW_MESSAGE_CHARS = 2000
+REVIEW_CUT_MARKER = "\n[…]\n"

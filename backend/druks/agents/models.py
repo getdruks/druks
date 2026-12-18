@@ -802,8 +802,37 @@ class Lesson(Model, Uuid7Pk):
         conversation_id: str | None = None,
         replaces: Sequence[str] = (),
     ) -> Self:
-        """Propose a lesson to the agent's owner. A text in which the scan finds a threat is
+        """Propose a lesson to the agent's owner. The text must differ from each lesson
+        that the agent reads, that waits for the owner, or that the owner declined. A
+        proposal replaces only accepted lessons, each one time, and with it the accepted
+        lessons must stay within the cap. A text in which the scan finds a threat is
         blocked: Druks keeps it with the threats, and no one sees it."""
+        lessons = list(
+            await session.scalars(
+                select(Lesson).where(
+                    Lesson.agent_id == agent_id,
+                    Lesson.state.in_(
+                        (LessonState.PROPOSED, LessonState.ACCEPTED, LessonState.DECLINED)
+                    ),
+                )
+            )
+        )
+        # A change of case or spacing does not make a rule new.
+        if any(lesson.text.casefold().split() == text.casefold().split() for lesson in lessons):
+            raise ValidationError(
+                "The agent reads this rule already, the rule waits for the owner, or the "
+                "owner declined it. Propose another rule."
+            )
+        accepted = {lesson.id: lesson for lesson in lessons if lesson.state == LessonState.ACCEPTED}
+        if any(lesson_id not in accepted for lesson_id in replaces):
+            raise ValidationError(
+                "A proposal replaces only accepted lessons of its agent. Name them by id."
+            )
+        if len(set(replaces)) < len(replaces):
+            raise ValidationError(
+                "The proposal names a lesson that it replaces more than once. Name each "
+                "lesson once."
+            )
         threats = scan_for_threats(text)
         lesson = cls(
             agent_id=agent_id,
@@ -814,6 +843,11 @@ class Lesson(Model, Uuid7Pk):
             conversation_id=conversation_id,
             corrected_by=corrected_by,
         )
+        # A blocked lesson never reaches the agent, so it takes no room under the cap.
+        if not threats:
+            cls.check_cap(
+                [lesson, *(kept for kept_id, kept in accepted.items() if kept_id not in replaces)]
+            )
         session.add(lesson)
         await session.flush()
         return lesson

@@ -1,11 +1,14 @@
+import logging
 from datetime import UTC, datetime
 
 from dbos import DBOS, StepOptions
 
+from druks.accounts.enums import AccountKind
 from druks.accounts.models import Account
-from druks.agents.constants import PRIVATE_AGENT_MESSAGE
-from druks.agents.models import Agent
-from druks.db import db_session
+from druks.agents.constants import LESSONS_CAP, PRIVATE_AGENT_MESSAGE
+from druks.agents.enums import LessonState
+from druks.agents.models import Agent, Lesson
+from druks.db import atomic, db_session
 from druks.durable.engine import step_session
 from druks.exceptions import PermissionDenied, ValidationError
 from druks.harnesses.connections import connect_subscription
@@ -19,7 +22,10 @@ from druks.workflows import FatalError, Workflow
 
 from . import service
 from .app import Chat
-from .models import Conversation
+from .enums import MessageRole
+from .models import Conversation, Message
+
+logger = logging.getLogger(__name__)
 
 
 class RunTask(Workflow):
@@ -131,6 +137,87 @@ class ImproveInstructions(Workflow):
 
     async def run(self, instructions: str) -> str:
         return await Chat.improve_instructions(instructions=instructions)
+
+
+class ProposeLesson(Workflow):
+    """Reviews the messages of a conversation with a saved agent from the last review up to
+    ``until_message_id``, and proposes at most one change to the agent's lessons. Most
+    reviews propose nothing. The proposal belongs to the conversation's account, the
+    person who wrote the correction. Only the conversation of an operator is reviewed: on
+    a public number, every outside person writes under the number's bot account. Returns
+    the id of the proposal, or None.
+
+    The starter passes the newest message that it waited on. Then a run that Druks
+    recovers reads the same messages as the agent call that it resumes."""
+
+    async def run(self, conversation_id: str, until_message_id: str) -> str | None:
+        session = db_session()
+        conversation = await session.get(Conversation, conversation_id)
+        if not conversation.is_active or conversation.account.kind != AccountKind.OPERATOR:
+            return
+        until = await session.get(Message, until_message_id)
+        reviewed_messages, new_messages = await conversation.list_messages_for_review(
+            session, until
+        )
+        if not any(message.role == MessageRole.USER for message in new_messages):
+            return
+        agent = conversation.agent
+        lessons = await agent.list_lessons(session)
+        messages = [
+            {
+                "role": "person" if message.role == MessageRole.USER else "agent",
+                "text": message.review_text,
+            }
+            for message in [*reviewed_messages, *new_messages]
+        ]
+        proposal = await Chat.propose_lesson(
+            agent=agent.prompt,
+            lessons=[{"id": lesson.id, "text": lesson.text} for lesson in lessons],
+            waiting_rules=[
+                lesson.text
+                for lesson in await agent.list_lessons(session, states=(LessonState.PROPOSED,))
+            ],
+            declined_rules=[
+                lesson.text
+                for lesson in await agent.list_lessons(session, states=(LessonState.DECLINED,))
+            ],
+            size=sum(len(lesson.text) for lesson in lessons),
+            cap=LESSONS_CAP,
+            reviewed_messages=messages[: len(reviewed_messages)],
+            new_messages=messages[len(reviewed_messages) :],
+        )
+        async with atomic():
+            conversation.reviewed_message_id = until.id
+            if text := proposal.text.strip():
+                try:
+                    lesson = await Lesson.propose(
+                        session,
+                        agent_id=agent.id,
+                        text=text,
+                        corrected_by=conversation.account_id,
+                        conversation_id=conversation.id,
+                        replaces=proposal.replaces,
+                    )
+                except ValidationError as error:
+                    # The review read the messages. A later review reads only newer ones.
+                    logger.info(
+                        "Druks drops the lesson that the review of conversation %s proposed: %s",
+                        conversation.id,
+                        error,
+                    )
+                    return
+                replaced_size = sum(
+                    len(replaced.text) for replaced in lessons if replaced.id in lesson.replaces
+                )
+                logger.info(
+                    "Lesson %s of agent %s replaces %d lessons of %d characters with %d.",
+                    lesson.id,
+                    agent.id,
+                    len(lesson.replaces),
+                    replaced_size,
+                    len(lesson.text),
+                )
+                return lesson.id
 
 
 @DBOS.workflow(name="chat.wait_for_sign_in")

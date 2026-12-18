@@ -38,6 +38,10 @@ from .constants import (
     MODEL_CARD_PAGE,
     ONBOARDING_STEPS,
     ONBOARDING_TITLE,
+    REVIEW_CUT_MARKER,
+    REVIEW_EARLIER_MESSAGES,
+    REVIEW_MESSAGE_CHARS,
+    REVIEW_NEW_MESSAGES,
     SHOWN_PAGE_ADDRESS,
     TEAMMATE_ONBOARDING_STEPS,
     TEAMMATE_WELCOME_MESSAGE,
@@ -156,6 +160,20 @@ class Message(Base, Uuid7Pk):
         notes."""
         start = max((call["textOffset"] for call in self.tool_calls), default=0)
         return self.body[start:]
+
+    @property
+    def review_text(self) -> str:
+        """What a review of the agent's lessons reads of the message: the person's text with
+        the words of its voice note, or the agent's answer. A longer text gives its head and
+        its tail around a marker, so that a correction after a pasted log stays, and the
+        model sees the cut."""
+        text = self.answer
+        if self.role == MessageRole.USER:
+            text = "\n\n".join(filter(None, (self.body, self.transcript)))
+        if len(text) > REVIEW_MESSAGE_CHARS:
+            kept = (REVIEW_MESSAGE_CHARS - len(REVIEW_CUT_MARKER)) // 2
+            return f"{text[:kept]}{REVIEW_CUT_MARKER}{text[-kept:]}"
+        return text
 
     def get_tool_arguments(self, tool: str) -> dict:
         """The arguments of the reply's last call to the Druks tool ``tool``, also of a call
@@ -303,9 +321,23 @@ class Conversation(Base, Uuid7Pk, SoftDelete):
     # The saved agent that answers instead of the Bot.
     agent_id: Mapped[str | None] = mapped_column(ForeignKey("agents.id", ondelete="CASCADE"))
     agent: Mapped["Agent | None"] = relationship(lazy="joined")
+    # The newest message that the last review of the agent's lessons read. The next review
+    # proposes a lesson only from the messages after it. This key closes a cycle with the
+    # messages. create_all adds it after the tables.
+    reviewed_message_id: Mapped[str | None] = mapped_column(
+        ForeignKey(
+            "chat_messages.id",
+            ondelete="SET NULL",
+            use_alter=True,
+            name="chat_conversations_reviewed_message_id_fkey",
+        ),
+        default=None,
+    )
     created_at: Mapped[datetime] = mapped_column(default=Base.utc_now)
     messages: Mapped[list[Message]] = relationship(
-        order_by=(Message.created_at, Message.id), viewonly=True
+        order_by=(Message.created_at, Message.id),
+        viewonly=True,
+        foreign_keys=[Message.conversation_id],
     )
 
     @property
@@ -925,6 +957,34 @@ class Conversation(Base, Uuid7Pk, SoftDelete):
             .order_by(Message.created_at.desc(), Message.id.desc())
             .limit(1)
         )
+
+    async def list_messages_for_review(
+        self, session: AsyncSession, until: Message
+    ) -> tuple[list[Message], list[Message]]:
+        """What the person and the agent wrote up to ``until``, oldest first, in two parts:
+        the last messages that the last review of the agent's lessons read, and the newest
+        messages after them. Older new messages beyond the bound stay unread. The messages
+        that Druks wrote for the agent stay out."""
+        written = select(Message).where(
+            Message.conversation_id == self.id,
+            ~Message.is_internal,
+            tuple_(Message.created_at, Message.id) <= (until.created_at, until.id),
+        )
+        newest_first = (Message.created_at.desc(), Message.id.desc())
+        earlier_messages = []
+        if self.reviewed_message_id:
+            reviewed = await session.get(Message, self.reviewed_message_id)
+            position = (reviewed.created_at, reviewed.id)
+            earlier_messages = await session.scalars(
+                written.where(tuple_(Message.created_at, Message.id) <= position)
+                .order_by(*newest_first)
+                .limit(REVIEW_EARLIER_MESSAGES)
+            )
+            written = written.where(tuple_(Message.created_at, Message.id) > position)
+        new_messages = await session.scalars(
+            written.order_by(*newest_first).limit(REVIEW_NEW_MESSAGES)
+        )
+        return list(earlier_messages)[::-1], list(new_messages)[::-1]
 
     async def get_first_internal_message(self, session: AsyncSession) -> Message | None:
         """The first message that Druks wrote for the agent."""

@@ -323,6 +323,29 @@ at most 2,000 characters. Druks records which lessons each chat turn and each ag
 call read. The API returns them as `lessons` on each message of a conversation and
 on each agent call of a run.
 
+A review of a conversation with the agent proposes lessons. It is a run of the
+Chat instruction `chat.propose_lesson`, which Settings configures as it does the
+other instructions. Each review reads the messages that came after the last review
+of the conversation, up to the message that its run names. It reads at most the 50
+newest of them, with up to 20 earlier messages as context, and at most the first
+2,000 characters of each message. Older new messages beyond the 50 count as
+reviewed, and no review reads them. The review also reads the agent's accepted
+lessons, the proposals that wait for the owner, and the declined ones. It proposes
+at most one change, and most reviews propose none. Its prompt tells the model to
+take a rule only from what the person wrote, never from the agent's replies or the
+content that they quote. The model skips a request for one task unless the person
+marks it as general, with words such as "always" or "from now on", and it skips
+one person's preferences. It puts no name, email address or quote in a rule.
+
+A proposal belongs to the account of the conversation, the person who wrote the
+correction. Druks reviews only the conversations of operators. A person who writes
+to a public number writes under the number's bot account, which many people share,
+so their conversations get no review. Druks drops a proposal that repeats a lesson
+that the agent reads, that waits, or that the owner declined, in any case and
+spacing. It also drops one that replaces a lesson that is not accepted, names a
+lesson twice, or would take the accepted lessons past the cap: there, a proposal
+must replace lessons and merge them.
+
 **Lessons** on [the agent page](#the-agent-page) shows each accepted lesson with
 who made the correction and who accepted it. It links the conversation that the
 lesson came from only for a person who can open that conversation. Everyone who
