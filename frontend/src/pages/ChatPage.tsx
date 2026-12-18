@@ -493,6 +493,7 @@ export function ConversationThread({ id, summary, onPin, pinPending = false, dra
                   <div className="druks-chat-message__content">
                     <Reply rows={savedReplyRows(message)} />
                     {message.shownPage && <ShownPage address={message.shownPage} />}
+                    {message.question && <ReplyQuestion key={message.id} question={message.question} answer={questionAnswer(messages, message)} sending={sending || message !== lastQuestion || Boolean(preview?.disabledReason) || Boolean(preview && unansweredMessage)} onAnswer={(body) => void send(body)} />}
                     {message.id === watchTurn && browser}
                   </div>
                 </div>

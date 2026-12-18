@@ -8,6 +8,13 @@ class AgentKind(StrEnum):
 
 
 class LessonState(StrEnum):
+    # Another person's correction proposed it, and that person has not sent it to the owner
+    # yet. The agent's page does not show it, and only that person's chat asks about it.
+    UNSENT = "unsent"
+    # The person who made the correction kept it back from the owner, or Druks withdrew it
+    # at the send because the owner had the same rule already. It never reaches the owner,
+    # and it ends there.
+    WITHDRAWN = "withdrawn"
     # The owner has not decided yet.
     PROPOSED = "proposed"
     # The scan found a threat in the proposed text. No one sees it.

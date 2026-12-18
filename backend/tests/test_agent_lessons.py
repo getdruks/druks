@@ -1,20 +1,37 @@
 import inspect
 from pathlib import Path
+from types import SimpleNamespace
 from unittest.mock import AsyncMock
 
 import pytest
-from conftest import IDENTITY_HEADER, header_client
+from conftest import IDENTITY_HEADER, connect_anthropic_subscription, header_client, set_endpoint
 from druks.accounts.enums import AccountKind
 from druks.accounts.models import Account
 from druks.agents.constants import LESSONS_CAP
 from druks.agents.enums import LessonState
 from druks.agents.models import Agent, Lesson
+from druks.agents.routes import list_agent_lessons
+from druks.chat import service
 from druks.chat.app import Chat
+from druks.chat.constants import (
+    LESSON_ACCEPT_QUESTION,
+    LESSON_ACCEPTED_MESSAGE,
+    LESSON_DECLINED_MESSAGE,
+    LESSON_NOTICE_CLAIM_KEY,
+    LESSON_OWNER_DECIDES_MESSAGE,
+    LESSON_OWNER_HAS_IT_MESSAGE,
+    LESSON_SEND_QUESTION,
+    LESSON_SENT_MESSAGE,
+    LESSON_WITHDRAWN_MESSAGE,
+)
 from druks.chat.contracts import LessonProposalOutput
-from druks.chat.enums import MessageRole
-from druks.chat.models import Conversation
+from druks.chat.enums import ConversationSource, MessageRole, MessageState
+from druks.chat.models import Conversation, Message
 from druks.chat.workflows import ProposeLesson
+from druks.database import session_scope
 from druks.exceptions import ValidationError
+from druks.notifications.models import Notification
+from druks.redis import get_client
 from sqlalchemy import select, update
 
 # Texts of each family of the scan, and the threat that the scan finds in each one. The
@@ -392,22 +409,53 @@ async def test_editing_a_lesson_into_a_text_with_a_threat_is_refused(druks_db, a
 
 
 @pytest.mark.parametrize(
-    ("state", "text"),
+    ("state", "is_own"),
     [
-        (LessonState.ACCEPTED, "tag  the release after CI passes."),
-        (LessonState.PROPOSED, "Tag the release after CI passes."),
-        (LessonState.DECLINED, "Tag the release after CI passes."),
-        (LessonState.MOVED, "Tag the release after CI passes."),
+        (LessonState.ACCEPTED, False),
+        (LessonState.PROPOSED, False),
+        (LessonState.DECLINED, False),
+        (LessonState.MOVED, False),
+        (LessonState.UNSENT, True),
+        (LessonState.WITHDRAWN, True),
     ],
-    ids=["accepted", "waiting", "declined", "moved"],
+    ids=["accepted", "waiting", "declined", "moved", "own-unsent", "own-withdrawn"],
 )
-async def test_a_rule_that_the_agent_reads_waits_or_was_declined_is_not_proposed_again(
-    druks_db, agent, owner, state, text
+async def test_a_rule_that_the_agent_has_is_not_proposed_again(
+    druks_db, agent, owner, state, is_own
 ):
-    await _add_lesson(druks_db, agent, owner, "Tag the release after CI passes.", state=state)
+    member = await Account.get_or_create(druks_db, "member@example.com")
+    await _add_lesson(druks_db, agent, member, "Tag the release after CI passes.", state=state)
 
-    with pytest.raises(ValidationError, match="Propose another rule"):
-        await Lesson.propose(druks_db, agent_id=agent.id, text=text, corrected_by=owner.id)
+    with pytest.raises(ValidationError, match=f"is {state} already"):
+        await Lesson.propose(
+            druks_db,
+            agent_id=agent.id,
+            text="tag  the release after CI passes.",
+            corrected_by=(member if is_own else owner).id,
+        )
+
+
+@pytest.mark.parametrize("state", [LessonState.UNSENT, LessonState.WITHDRAWN])
+async def test_a_rule_that_another_person_did_not_send_does_not_stop_the_owners(
+    druks_db, agent, owner, state
+):
+    member = await Account.get_or_create(druks_db, "member@example.com")
+    await _add_lesson(druks_db, agent, member, "Tag the release after CI passes.", state=state)
+
+    lesson = await Lesson.propose(
+        druks_db, agent_id=agent.id, text="Tag the release after CI passes.", corrected_by=owner.id
+    )
+
+    assert lesson.state == LessonState.PROPOSED
+
+
+@pytest.mark.parametrize("decision", ["accept", "decline"])
+async def test_the_owner_cannot_decide_an_unsent_proposal(druks_db, agent, owner, decision):
+    member = await Account.get_or_create(druks_db, "member@example.com")
+    lesson = await _add_lesson(druks_db, agent, member, "Tag it.", state=LessonState.UNSENT)
+
+    with pytest.raises(ValidationError, match="is unsent already"):
+        await getattr(lesson, decision)(druks_db, decided_by=owner)
 
 
 async def test_a_proposal_replaces_only_accepted_lessons(druks_db, agent, owner):
@@ -495,6 +543,15 @@ async def test_a_correction_becomes_a_proposal_of_the_person_who_wrote_it(
     await _add_lesson(druks_db, agent, owner, "Use emoji.", state=LessonState.DECLINED)
     await conversation.create_message(druks_db, "Run on the release box.", is_internal=True)
     await conversation.create_message(druks_db, "From now on, tag the release after CI.")
+    await _add_lesson(
+        druks_db, agent, conversation.account, "Skip drafts.", state=LessonState.UNSENT
+    )
+    other = await Account.get_or_create(druks_db, "other@example.com")
+    await _add_lesson(druks_db, agent, other, "Keep drafts.", state=LessonState.UNSENT)
+    await _add_lesson(
+        druks_db, agent, conversation.account, "Use bold.", state=LessonState.WITHDRAWN
+    )
+    await _add_lesson(druks_db, agent, other, "Use italics.", state=LessonState.WITHDRAWN)
     model.return_value = LessonProposalOutput(
         text="Tag the release after CI passes, because a failed build must not ship.",
         replaces=[accepted.id],
@@ -504,16 +561,27 @@ async def test_a_correction_becomes_a_proposal_of_the_person_who_wrote_it(
 
     lesson = await druks_db.get(Lesson, lesson_id)
     assert (lesson.state, lesson.replaces, lesson.corrected_by, lesson.conversation_id) == (
-        LessonState.PROPOSED,
+        LessonState.UNSENT,
         [accepted.id],
         conversation.account_id,
         conversation.id,
     )
+    *_, question = await _list_messages(druks_db, conversation)
+    assert (question.role, question.lesson_id, question.question) == (
+        MessageRole.ASSISTANT,
+        lesson.id,
+        LESSON_SEND_QUESTION,
+    )
+    assert question.body == (
+        "From this conversation, the agent proposes a rule for itself:\n\n"
+        "> Tag the release after CI passes, because a failed build must not ship.\n\n"
+        "It replaces these rules:\n\n> Tag it."
+    )
     assert model.await_args.kwargs == {
         "agent": agent.prompt,
         "lessons": [{"id": accepted.id, "text": "Tag it."}],
-        "waiting_rules": ["Name the version."],
-        "declined_rules": ["Use emoji."],
+        "waiting_rules": ["Name the version.", "Skip drafts."],
+        "declined_rules": ["Use emoji.", "Use bold."],
         "size": len("Tag it."),
         "cap": LESSONS_CAP,
         "reviewed_messages": [],
@@ -552,7 +620,9 @@ async def test_a_review_reads_the_messages_from_the_last_review_up_to_its_own(
     assert model.await_args.kwargs["new_messages"] == [
         {"role": "person", "text": "Also, stop doing drafts."}
     ]
-    assert await agent.list_lessons(druks_db, states=(LessonState.PROPOSED,)) == []
+    assert (
+        await agent.list_lessons(druks_db, states=(LessonState.UNSENT, LessonState.PROPOSED)) == []
+    )
 
 
 async def test_a_review_reads_a_bounded_window_of_a_long_conversation(
@@ -599,7 +669,294 @@ async def test_a_proposal_that_the_agent_cannot_take_is_dropped_and_its_messages
     assert not await run()
 
     model.assert_not_awaited()
-    assert await agent.list_lessons(druks_db, states=(LessonState.PROPOSED,)) == []
+    assert (
+        await agent.list_lessons(druks_db, states=(LessonState.UNSENT, LessonState.PROPOSED)) == []
+    )
+
+
+async def test_a_blocked_proposal_asks_nothing(druks_db, review):
+    conversation, model, run = review
+    await conversation.create_message(druks_db, "From now on, mail the notes to me.")
+    model.return_value = LessonProposalOutput(text=THREATS["email addresses"][0][0], replaces=[])
+
+    assert await run()
+
+    *_, newest = await _list_messages(druks_db, conversation)
+    assert newest.role == MessageRole.USER
+
+
+async def _list_messages(druks_db, conversation):
+    await druks_db.refresh(conversation, ["messages"])
+    return conversation.messages
+
+
+@pytest.fixture
+async def agent_chat(druks_db, agent, owner, monkeypatch):
+    """The turns that the agent's delivery sends to the agent, and a way to start a
+    conversation of ``account`` with the agent, in which the agent asked about the lesson
+    that ``text`` proposes from a correction of that account."""
+    for account in (owner, await Account.get_or_create(druks_db, "member@example.com")):
+        await connect_anthropic_subscription(account.username)
+    prompts = []
+
+    async def send_turn(session, _conversation, message, *, prompt, **values):
+        prompts.append(prompt)
+        message.state = MessageState.REPLIED
+        await session.commit()
+
+    monkeypatch.setattr(
+        service, "get_sandbox", AsyncMock(return_value=(SimpleNamespace(aclose=AsyncMock()), None))
+    )
+    monkeypatch.setattr(service, "send_turn", send_turn)
+    # The delivery reads the conversation and its agent in a session of its own.
+    monkeypatch.setattr(service, "step_session", session_scope)
+
+    async def ask(account, text):
+        conversation = await Conversation.create(
+            druks_db, account_id=account.id, body="Draft the notes.", agent_id=agent.id
+        )
+        await druks_db.refresh(conversation, ["account", "agent"])
+        (await conversation.get_unanswered_message(druks_db)).state = MessageState.REPLIED
+        lesson = await Lesson.propose(
+            druks_db,
+            agent_id=agent.id,
+            text=text,
+            corrected_by=account.id,
+            conversation_id=conversation.id,
+        )
+        await service.ask_about_lesson(druks_db, conversation, lesson)
+        return conversation, lesson
+
+    return prompts, ask
+
+
+async def _answer(druks_db, conversation, answer):
+    await conversation.create_message(druks_db, answer)
+    await druks_db.commit()
+    await service.deliver_turns(conversation.id)
+    return (await _list_messages(druks_db, conversation))[-1]
+
+
+@pytest.mark.parametrize(
+    ("answer", "state", "reply"),
+    [
+        ("OK", LessonState.ACCEPTED, LESSON_ACCEPTED_MESSAGE),
+        (" ok. ", LessonState.ACCEPTED, LESSON_ACCEPTED_MESSAGE),
+        ("Decline", LessonState.DECLINED, LESSON_DECLINED_MESSAGE),
+        ("2", LessonState.DECLINED, LESSON_DECLINED_MESSAGE),
+    ],
+)
+async def test_the_owner_decides_their_own_proposal_with_one_answer_and_no_turn_runs(
+    druks_db, owner, agent_chat, answer, state, reply
+):
+    prompts, ask = agent_chat
+    conversation, lesson = await ask(owner, "Tag the release after CI passes.")
+    *_, question = await _list_messages(druks_db, conversation)
+
+    answered = await _answer(druks_db, conversation, answer)
+
+    assert (question.lesson_id, question.question) == (lesson.id, LESSON_ACCEPT_QUESTION)
+    assert not prompts
+    assert answered.body == reply
+    await druks_db.refresh(lesson)
+    assert (lesson.state, lesson.decided_by) == (state, owner.id)
+
+
+async def test_an_answer_that_picks_no_choice_goes_to_the_agent(druks_db, owner, agent_chat):
+    prompts, ask = agent_chat
+    conversation, lesson = await ask(owner, "Tag the release after CI passes.")
+
+    await _answer(druks_db, conversation, "OK, and what about the notes?")
+
+    assert len(prompts) == 1
+    await druks_db.refresh(lesson)
+    assert lesson.state == LessonState.PROPOSED
+
+
+@pytest.mark.parametrize(
+    ("answer", "state", "reply", "is_listed"),
+    [
+        ("Yes", LessonState.PROPOSED, LESSON_SENT_MESSAGE, True),
+        ("no", LessonState.WITHDRAWN, LESSON_WITHDRAWN_MESSAGE, False),
+    ],
+)
+async def test_another_persons_proposal_reaches_the_owners_page_only_when_they_send_it(
+    druks_db, owner, agent_chat, answer, state, reply, is_listed
+):
+    prompts, ask = agent_chat
+    member = await Account.get_or_create(druks_db, "member@example.com")
+    conversation, lesson = await ask(member, "Tag the release after CI passes.")
+    *_, question = await _list_messages(druks_db, conversation)
+
+    answered = await _answer(druks_db, conversation, answer)
+
+    assert (question.lesson_id, question.question) == (lesson.id, LESSON_SEND_QUESTION)
+    assert not prompts
+    assert answered.body == reply
+    await druks_db.refresh(lesson)
+    assert lesson.state == state
+    listed = await list_agent_lessons(lesson.agent_id, druks_db, account=owner)
+    assert [entry["id"] for entry in listed] == ([lesson.id] if is_listed else [])
+
+
+async def test_a_former_owners_answer_leaves_the_proposal_to_the_new_owner(
+    druks_db, owner, agent, agent_chat
+):
+    prompts, ask = agent_chat
+    member = await Account.get_or_create(druks_db, "member@example.com")
+    conversation, lesson = await ask(owner, "Tag the release after CI passes.")
+    agent.owner_id = member.id
+
+    answered = await _answer(druks_db, conversation, "OK")
+
+    assert not prompts
+    assert answered.body == LESSON_OWNER_DECIDES_MESSAGE
+    await druks_db.refresh(lesson)
+    assert lesson.state == LessonState.PROPOSED
+
+
+async def test_sending_a_rule_that_the_owner_has_already_withdraws_it(
+    druks_db, owner, agent, agent_chat
+):
+    _, ask = agent_chat
+    member = await Account.get_or_create(druks_db, "member@example.com")
+    conversation, lesson = await ask(member, "Tag the release after CI passes.")
+    owners = await Lesson.propose(
+        druks_db, agent_id=agent.id, text="Tag the release after CI passes.", corrected_by=owner.id
+    )
+
+    answered = await _answer(druks_db, conversation, "Yes")
+
+    assert answered.body == LESSON_OWNER_HAS_IT_MESSAGE
+    await druks_db.refresh(lesson)
+    assert (lesson.state, lesson.decided_by) == (LessonState.WITHDRAWN, member.id)
+    listed = await list_agent_lessons(agent.id, druks_db, account=owner)
+    assert [entry["id"] for entry in listed] == [owners.id]
+
+
+async def test_the_owners_answer_to_a_notice_goes_to_the_agent(druks_db, owner, agent, agent_chat):
+    prompts, _ = agent_chat
+    member = await Account.get_or_create(druks_db, "member@example.com")
+    lesson = await _add_lesson(druks_db, agent, member, "Name the version in the title.")
+    conversation = await Conversation.create(
+        druks_db, account_id=owner.id, body="Draft the notes.", agent_id=agent.id
+    )
+    await druks_db.commit()
+    await service.deliver_turns(conversation.id)
+
+    await _answer(druks_db, conversation, "OK")
+
+    assert len(prompts) == 2
+    await druks_db.refresh(lesson)
+    assert lesson.state == LessonState.PROPOSED
+
+
+@pytest.mark.parametrize("source", [ConversationSource.SLACK, ConversationSource.WHATSAPP])
+async def test_a_channel_draws_the_question_about_a_lesson_as_it_draws_the_agents_questions(
+    druks_db, review, monkeypatch, source
+):
+    conversation, model, run = review
+    conversation.source = source
+    conversation.user_id = "U1"
+    conversation.thread_id = "C9:1700000000.000100"
+    send_reply = AsyncMock()
+    monkeypatch.setattr(conversation.channel, "send_reply", send_reply)
+    older = await Notification.create(
+        druks_db,
+        conversation_id=conversation.id,
+        reason="question.asked",
+        body="Which database?",
+        actions=[{"id": "1", "label": "Postgres"}],
+    )
+    await conversation.create_message(druks_db, "From now on, tag the release.")
+    model.return_value = LessonProposalOutput(text="Tag the release.", replaces=[])
+
+    await run()
+
+    *_, question = await _list_messages(druks_db, conversation)
+    asked = list(await druks_db.scalars(select(Notification).where(Notification.id != older.id)))
+    await druks_db.refresh(older)
+    rule = "From this conversation, the agent proposes a rule for itself:\n\n> Tag the release."
+    send = (
+        "Send this rule to the owner of the agent? Only the rule goes to the owner, not the "
+        "conversation."
+    )
+    assert older.is_acknowledged
+    assert not question.question
+    if source == ConversationSource.WHATSAPP:
+        assert not asked
+        assert question.body == (
+            f"{rule}\n\n{send}\n"
+            "1. Yes — The owner accepts, edits or declines it.\n"
+            "2. No — The agent does not learn it."
+        )
+        send_reply.assert_awaited_once()
+        return
+    [notification] = asked
+    assert question.body == rule
+    assert notification.body == f"{rule}\n\n{send}"
+    assert [action["label"] for action in notification.actions] == ["Yes", "No"]
+    send_reply.assert_not_awaited()
+
+
+async def test_the_owner_sees_each_proposal_of_another_person_once_in_a_direct_conversation(
+    druks_db, owner, agent, agent_chat
+):
+    prompts, _ = agent_chat
+    member = await Account.get_or_create(druks_db, "member@example.com")
+    sent = await _add_lesson(druks_db, agent, member, "Name the version in the title.")
+    await _add_lesson(druks_db, agent, member, "Skip drafts.", state=LessonState.UNSENT)
+    await _add_lesson(druks_db, agent, owner, "Tag the release.")
+    room = await Conversation.create(
+        druks_db, account_id=owner.id, body="Draft the notes.", agent_id=agent.id
+    )
+    room.thread_id = "C9:1700000000.000100"
+    conversation = await Conversation.create(
+        druks_db, account_id=owner.id, body="Draft the notes.", agent_id=agent.id
+    )
+    await druks_db.commit()
+    set_endpoint("https://druks.example/")
+    try:
+        await druks_db.refresh(room, ["account", "agent"])
+        await service.show_lesson_notices(druks_db, room)
+        await service.deliver_turns(conversation.id)
+        await _answer(druks_db, conversation, "And the changelog?")
+        later = await Conversation.create(
+            druks_db, account_id=owner.id, body="Release it.", agent_id=agent.id
+        )
+        await druks_db.commit()
+        await service.deliver_turns(later.id)
+    finally:
+        set_endpoint("")
+
+    assert len(prompts) == 3
+    [notice] = await druks_db.scalars(select(Message).where(Message.lesson_id.is_not(None)))
+    assert (notice.conversation_id, notice.lesson_id, notice.role) == (
+        conversation.id,
+        sent.id,
+        MessageRole.ASSISTANT,
+    )
+    assert notice.body == (
+        "Someone who talks to this agent proposes a rule for it:\n\n"
+        "> Name the version in the title.\n\n"
+        f"Accept, edit or decline it on the agent's page. Open https://druks.example/agents/{agent.id}"
+    )
+
+
+async def test_a_notice_that_another_delivery_claimed_is_not_shown_twice(
+    druks_db, owner, agent, agent_chat
+):
+    member = await Account.get_or_create(druks_db, "member@example.com")
+    lesson = await _add_lesson(druks_db, agent, member, "Name the version in the title.")
+    conversation = await Conversation.create(
+        druks_db, account_id=owner.id, body="Draft the notes.", agent_id=agent.id
+    )
+    await druks_db.commit()
+    await get_client().set(LESSON_NOTICE_CLAIM_KEY.format(lesson=lesson.id), "1")
+
+    await service.deliver_turns(conversation.id)
+
+    assert not await druks_db.scalar(select(Message).where(Message.lesson_id == lesson.id))
 
 
 async def test_saving_the_editor_moves_the_lessons_that_it_added_to_the_instructions(

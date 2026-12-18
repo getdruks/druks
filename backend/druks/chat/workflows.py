@@ -144,8 +144,9 @@ class ProposeLesson(Workflow):
     ``until_message_id``, and proposes at most one change to the agent's lessons. Most
     reviews propose nothing. The proposal belongs to the conversation's account, the
     person who wrote the correction. Only the conversation of an operator is reviewed: on
-    a public number, every outside person writes under the number's bot account. Returns
-    the id of the proposal, or None.
+    a public number, every outside person writes under the number's bot account. The
+    conversation then asks its person about the proposal. Returns the id of the proposal,
+    or None.
 
     The starter passes the newest message that it waited on. Then a run that Druks
     recovers reads the same messages as the agent call that it resumes."""
@@ -175,17 +176,27 @@ class ProposeLesson(Workflow):
             lessons=[{"id": lesson.id, "text": lesson.text} for lesson in lessons],
             waiting_rules=[
                 lesson.text
-                for lesson in await agent.list_lessons(session, states=(LessonState.PROPOSED,))
+                for lesson in await agent.list_lessons(
+                    session, states=(LessonState.UNSENT, LessonState.PROPOSED)
+                )
+                if lesson.state == LessonState.PROPOSED
+                or lesson.corrected_by == conversation.account_id
             ],
             declined_rules=[
                 lesson.text
-                for lesson in await agent.list_lessons(session, states=(LessonState.DECLINED,))
+                for lesson in await agent.list_lessons(
+                    session, states=(LessonState.WITHDRAWN, LessonState.DECLINED)
+                )
+                if lesson.state == LessonState.DECLINED
+                or lesson.corrected_by == conversation.account_id
             ],
             size=sum(len(lesson.text) for lesson in lessons),
             cap=LESSONS_CAP,
             reviewed_messages=messages[: len(reviewed_messages)],
             new_messages=messages[len(reviewed_messages) :],
         )
+        lesson = reply = None
+        is_shown = False
         async with atomic():
             conversation.reviewed_message_id = until.id
             if text := proposal.text.strip():
@@ -217,7 +228,13 @@ class ProposeLesson(Workflow):
                     replaced_size,
                     len(lesson.text),
                 )
-                return lesson.id
+                if lesson.state != LessonState.BLOCKED:
+                    reply, is_shown = await service.ask_about_lesson(session, conversation, lesson)
+        # The reply goes out only after the proposal and the question commit.
+        if reply:
+            await service.send_lesson_question(session, conversation, reply, is_shown=is_shown)
+        if lesson:
+            return lesson.id
 
 
 @DBOS.workflow(name="chat.wait_for_sign_in")

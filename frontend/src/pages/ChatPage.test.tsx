@@ -777,6 +777,18 @@ describe('Chat questions', () => {
     expect((screen.getByRole('button', { name: 'Build 7' }) as HTMLButtonElement).disabled).toBe(false)
   })
 
+  it('asks the question of an agent message that answers no message, and shows the answer after it', async () => {
+    const standalone = asked({ replyTo: null, body: 'The agent proposes a rule for itself.' })
+    vi.mocked(chatApi.get).mockResolvedValue(standalone)
+    vi.mocked(chatApi.send).mockResolvedValue(answer('Postgres'))
+    mount()
+    await connected()
+    const turn = within(screen.getAllByRole('article', { name: 'Agent message' })[0]!)
+    fireEvent.click(turn.getByRole('button', { name: 'Postgres', description: 'The database the team runs.' }))
+    await waitFor(() => expect(chatApi.send).toHaveBeenCalledExactlyOnceWith(conversation.id, 'Postgres'))
+    await waitFor(() => expect(turn.getByText('Your answer').nextElementSibling!.textContent).toBe('Postgres'))
+  })
+
   it('submits a form of three fields as a message with a line for each field', async () => {
     const notify: Field = { field: 'checkbox', name: 'notify', label: 'Notify the owner', helpText: '', isRequired: false, value: false }
     const body = 'Title: Fix the gate\nWhere: Production\nNotify the owner: No'

@@ -4,7 +4,7 @@ from datetime import datetime
 from typing import Self
 
 import sqlalchemy
-from sqlalchemy import ForeignKey, func, select, text
+from sqlalchemy import ForeignKey, and_, func, or_, select, text
 from sqlalchemy.dialects.postgresql import JSONB
 from sqlalchemy.ext.asyncio import AsyncSession
 from sqlalchemy.orm import Mapped, mapped_column
@@ -717,6 +717,25 @@ class Agent(Model, Uuid7Pk, SoftDelete):
                 lessons.append(lesson)
         return lessons, withheld_lessons
 
+    async def list_unnoticed_proposals(self, session: AsyncSession) -> list["Lesson"]:
+        """The proposals from other people's corrections that wait for the owner, and that no
+        conversation of the owner with the agent showed yet, oldest first."""
+        return list(
+            await session.scalars(
+                select(Lesson)
+                .where(
+                    Lesson.agent_id == self.id,
+                    Lesson.state == LessonState.PROPOSED,
+                    Lesson.corrected_by != self.owner_id,
+                    ~select(Message.id)
+                    .join(Conversation, Conversation.id == Message.conversation_id)
+                    .where(Message.lesson_id == Lesson.id, Conversation.account_id == self.owner_id)
+                    .exists(),
+                )
+                .order_by(Lesson.created_at, Lesson.id)
+            )
+        )
+
     async def list_enabled_skills(self, session: AsyncSession) -> list[str]:
         """The picked skills that are still enabled in Settings → Skills."""
         enabled = {skill.name for skill in await Skill.list_enabled(session)}
@@ -809,7 +828,7 @@ class Lesson(Model, Uuid7Pk):
         ForeignKey("chat_conversations.id", ondelete="SET NULL")
     )
     corrected_by: Mapped[str] = mapped_column(ForeignKey("accounts.id", ondelete="RESTRICT"))
-    # Who accepted or declined the proposal.
+    # Who accepted or declined the proposal, or the person who withdrew it.
     decided_by: Mapped[str | None] = mapped_column(
         ForeignKey("accounts.id", ondelete="RESTRICT"), default=None
     )
@@ -845,31 +864,17 @@ class Lesson(Model, Uuid7Pk):
         conversation_id: str | None = None,
         replaces: Sequence[str] = (),
     ) -> Self:
-        """Propose a lesson to the agent's owner. The text must differ from each lesson
-        that the agent reads, that waits for the owner, or that the owner declined. A
-        proposal replaces only accepted lessons, each one time, and with it the accepted
-        lessons must stay within the cap. A text in which the scan finds a threat is
-        blocked: Druks keeps it with the threats, and no one sees it."""
-        lessons = list(
-            await session.scalars(
-                select(Lesson).where(
-                    Lesson.agent_id == agent_id,
-                    Lesson.state.in_(
-                        (
-                            LessonState.PROPOSED,
-                            LessonState.ACCEPTED,
-                            LessonState.DECLINED,
-                            LessonState.MOVED,
-                        )
-                    ),
-                )
-            )
-        )
-        # A change of case or spacing does not make a rule new.
-        if any(lesson.text.casefold().split() == text.casefold().split() for lesson in lessons):
+        """Propose a lesson to the agent's owner. A proposal from another person's
+        correction stays unsent until that person sends it. The text must differ from each
+        lesson that the agent reads, that waits for the owner, or that the owner declined,
+        and from each rule that the same person has not sent, or has kept back. A proposal
+        replaces only accepted lessons, each one time, and with it the accepted lessons
+        must stay within the cap. A text in which the scan finds a threat is blocked: Druks
+        keeps it with the threats, and no one sees it."""
+        lessons = await cls._list_known(session, agent_id=agent_id, corrected_by=corrected_by)
+        if repeated := cls._get_same_rule(lessons, text):
             raise ValidationError(
-                "The agent reads this rule already, the rule waits for the owner, or the "
-                "owner declined it. Propose another rule."
+                f"A lesson with this rule is {repeated.state} already. Propose another rule."
             )
         accepted = {lesson.id: lesson for lesson in lessons if lesson.state == LessonState.ACCEPTED}
         if any(lesson_id not in accepted for lesson_id in replaces):
@@ -881,11 +886,14 @@ class Lesson(Model, Uuid7Pk):
                 "The proposal names a lesson that it replaces more than once. Name each "
                 "lesson once."
             )
+        state = LessonState.PROPOSED
+        if corrected_by != await session.scalar(select(Agent.owner_id).where(Agent.id == agent_id)):
+            state = LessonState.UNSENT
         threats = scan_for_threats(text)
         lesson = cls(
             agent_id=agent_id,
             text=text,
-            state=LessonState.BLOCKED if threats else LessonState.PROPOSED,
+            state=LessonState.BLOCKED if threats else state,
             threats=threats,
             replaces=list(replaces),
             conversation_id=conversation_id,
@@ -938,6 +946,81 @@ class Lesson(Model, Uuid7Pk):
         self.decided_by = decided_by.id
         self.decided_at = self.utc_now()
         await session.flush()
+
+    async def send(self, session: AsyncSession) -> None:
+        """Send the unsent proposal to the agent's owner, who decides it on the agent's
+        page. Only the rule goes to the owner, not the conversation. When the owner has the
+        same rule already, which can come after the proposal, Druks withdraws the proposal
+        instead. The lesson's state then says which one happened."""
+        await self._lock_accepted(session)
+        self._check_unsent()
+        lessons = await self._list_known(
+            session, agent_id=self.agent_id, corrected_by=self.corrected_by
+        )
+        if self._get_same_rule([lesson for lesson in lessons if lesson.id != self.id], self.text):
+            await self.withdraw(session)
+        else:
+            self.state = LessonState.PROPOSED
+            await session.flush()
+
+    async def withdraw(self, session: AsyncSession) -> None:
+        """Keep the unsent proposal back from the owner, as the person who made the
+        correction decided."""
+        self._check_unsent()
+        self.state = LessonState.WITHDRAWN
+        self.decided_by = self.corrected_by
+        self.decided_at = self.utc_now()
+        await session.flush()
+
+    @staticmethod
+    async def _list_known(
+        session: AsyncSession, *, agent_id: str, corrected_by: str
+    ) -> list["Lesson"]:
+        """The lessons of the agent whose rule a proposal of ``corrected_by`` must not
+        repeat: each one that the owner has, and each one that the same person has not sent
+        or has kept back."""
+        return list(
+            await session.scalars(
+                select(Lesson).where(
+                    Lesson.agent_id == agent_id,
+                    or_(
+                        Lesson.state.in_(
+                            (
+                                LessonState.PROPOSED,
+                                LessonState.ACCEPTED,
+                                LessonState.DECLINED,
+                                LessonState.MOVED,
+                            )
+                        ),
+                        # A rule that a person has not sent to the owner stays theirs. It does
+                        # not stop the same rule from another person.
+                        and_(
+                            Lesson.state.in_((LessonState.UNSENT, LessonState.WITHDRAWN)),
+                            Lesson.corrected_by == corrected_by,
+                        ),
+                    ),
+                )
+            )
+        )
+
+    @staticmethod
+    def _get_same_rule(lessons: Sequence["Lesson"], text: str) -> "Lesson | None":
+        # A change of case or spacing does not make a rule new.
+        return next(
+            (
+                lesson
+                for lesson in lessons
+                if lesson.text.casefold().split() == text.casefold().split()
+            ),
+            None,
+        )
+
+    def _check_unsent(self) -> None:
+        if self.state != LessonState.UNSENT:
+            raise ValidationError(
+                f"The lesson is {self.state} already. Only the person who made the correction "
+                "sends an unsent lesson to the owner, or keeps it back."
+            )
 
     async def edit(self, session: AsyncSession, text: str, *, decided_by: Account) -> None:
         """Replace this accepted lesson with an accepted copy that holds ``text``. The copy

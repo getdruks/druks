@@ -207,8 +207,9 @@ export function threadRows(messages: Message[], statuses: RunStatus[]): ThreadRo
   return rows
 }
 
+// A reply that answers no message, such as Druks' question about a lesson, is answered after itself.
 export function questionAnswer(messages: Message[], reply: Message): Message | undefined {
-  const index = messages.findIndex((message) => message.id === reply.replyTo)
+  const index = messages.findIndex((message) => message.id === (reply.replyTo ?? reply.id))
   return messages.slice(index + 1).find((message) => message.role === 'user' && !message.isInternal)
 }
 

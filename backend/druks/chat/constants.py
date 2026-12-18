@@ -2,6 +2,7 @@ import hashlib
 import re
 from pathlib import Path
 
+from druks.agents.enums import LessonState
 from druks.mcp.constants import DRUKS_SERVER_NAME
 
 # The dot keeps the name outside NAME_PATTERN, so no registry server can share its vault row.
@@ -258,3 +259,53 @@ REVIEW_EARLIER_MESSAGES = 20
 REVIEW_NEW_MESSAGES = 50
 REVIEW_MESSAGE_CHARS = 2000
 REVIEW_CUT_MARKER = "\n[…]\n"
+
+# Druks asks the person whose correction proposed a lesson in a reply of the agent. The
+# agent's owner accepts their own proposal with one "OK". Another person first sends the
+# proposal to the owner. The person answers with a choice's label or its number.
+LESSON_PROPOSAL_MESSAGE = "From this conversation, the agent proposes a rule for itself:\n\n{rule}"
+LESSON_REPLACES_MESSAGE = "\n\nIt replaces these rules:\n\n{rules}"
+LESSON_ACCEPT_QUESTION = {
+    "question": "Should the agent follow this rule from now on?",
+    "choices": [
+        {"label": "OK", "description": "Every later call of the agent reads it."},
+        {"label": "Decline", "description": "The agent does not learn it."},
+    ],
+    "fields": [],
+}
+LESSON_SEND_QUESTION = {
+    "question": (
+        "Send this rule to the owner of the agent? Only the rule goes to the owner, not the "
+        "conversation."
+    ),
+    "choices": [
+        {"label": "Yes", "description": "The owner accepts, edits or declines it."},
+        {"label": "No", "description": "The agent does not learn it."},
+    ],
+    "fields": [],
+}
+# The question that a lesson's state chose when Druks asked. The answer reads the labels of
+# the same question. A proposed lesson's answer also needs the agent's owner at the answer.
+LESSON_QUESTIONS = {
+    LessonState.PROPOSED: LESSON_ACCEPT_QUESTION,
+    LessonState.UNSENT: LESSON_SEND_QUESTION,
+}
+LESSON_ACCEPTED_MESSAGE = "The agent follows this rule from now on."
+LESSON_DECLINED_MESSAGE = "The agent does not learn this rule."
+LESSON_WITHDRAWN_MESSAGE = "The rule stays with you. The agent does not learn it."
+LESSON_OWNER_HAS_IT_MESSAGE = (
+    "The owner of the agent has this rule already, so Druks does not send it again."
+)
+LESSON_OWNER_DECIDES_MESSAGE = (
+    "You no longer own this agent. Its owner decides on this rule on the agent's page."
+)
+LESSON_SENT_MESSAGE = "The owner of the agent gets the rule and decides on it."
+# Two deliveries of the owner's messages can list the same proposal. The first that claims
+# it shows the notice, and the notice's message stops each later list.
+LESSON_NOTICE_CLAIM_KEY = "chat:lesson-notice:{lesson}"
+LESSON_NOTICE_CLAIM_SECONDS = 5 * 60
+# The agent's owner reads this once for each proposal from another person.
+LESSON_NOTICE_MESSAGE = (
+    "Someone who talks to this agent proposes a rule for it:\n\n{rule}\n\nAccept, edit or "
+    "decline it on the agent's page."
+)

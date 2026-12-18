@@ -426,8 +426,8 @@ async def list_agent_lessons(
 ) -> list[dict]:
     """The agent's accepted lessons, for everyone who can open the agent. Delivery leaves
     out an accepted lesson that fails the scan, and this list still holds it. The owner
-    and an admin also get the proposals, and the lessons that they declined, retired or
-    moved to the instructions."""
+    and an admin also get the proposals that were sent to the owner, and the lessons that
+    they declined, retired or moved to the instructions."""
     agent = await Agent.get_for_account(session, agent_id, account)
     states = [LessonState.ACCEPTED]
     if account.can_edit(agent):
