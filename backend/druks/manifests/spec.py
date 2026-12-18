@@ -7,6 +7,7 @@ import math
 import re
 from typing import Annotated, Literal
 
+import pydantic
 from pydantic import (
     AfterValidator,
     BaseModel,
@@ -949,6 +950,9 @@ class Emits(Part):
 
 
 class Watcher(Manifest):
+    """A Watcher file polls with a script in ``run``, or with a call of the client of the
+    watched service in ``call``, whose other arguments ``with`` gives by name."""
+
     kind: Literal["Watcher"]
     name: PoolName
     description: str | None = None
@@ -957,8 +961,46 @@ class Watcher(Manifest):
     access: list[str] = []
     runs: WatcherRuns
     emits: Emits
-    run: str
+    run: str | None = None
     shell: Shell | None = None
+    call: str | None = None
+    arguments: dict[str, JsonValue] = pydantic.Field({}, alias="with")
+
+    @model_validator(mode="after")
+    def refuse_a_wrong_mix(self) -> "Watcher":
+        if bool(self.run) == bool(self.call):
+            raise PydanticCustomError(
+                "watcher_ways",
+                "A Watcher file has one of 'run' and 'call'. Keep exactly one of them.",
+            )
+        if self.shell and not self.run:
+            raise PydanticCustomError(
+                "shell_without_run",
+                "The watcher has 'shell' and no 'run'. Add 'run', or remove 'shell'.",
+            )
+        if self.arguments and not self.call:
+            raise PydanticCustomError(
+                "with_without_call",
+                "The watcher has 'with' and no 'call'. 'with' gives the arguments of a call. "
+                "Add 'call', or remove 'with'.",
+            )
+        if self.call:
+            service, _, name = self.call.partition(".")
+            if not name:
+                raise PydanticCustomError(
+                    "call_name",
+                    "'{call}' is not a call. Write the slug of the service, a dot and the name "
+                    "of a call of its client.",
+                    {"call": self.call},
+                )
+            if service != self.watches:
+                raise PydanticCustomError(
+                    "call_of_another_service",
+                    "'call' names a call of '{service}', and the file watches '{watches}'. "
+                    "Druks calls the client of the watched service. Name a call of '{watches}'.",
+                    {"service": service, "watches": self.watches},
+                )
+        return self
 
 
 MANIFEST = TypeAdapter(Annotated[App | Workflow | Step | Service | Watcher, Discriminator("kind")])
