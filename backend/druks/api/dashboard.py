@@ -279,12 +279,15 @@ async def list_current_schedules(
     status_code=202,
     dependencies=[Depends(require_schedule_access)],
 )
-async def run_schedule(kind: str) -> dict[str, str]:
+async def run_schedule(kind: str) -> dict[str, str | None]:
     workflow = get_workflow(kind)
     if not workflow or not workflow.every:
         raise HTTPException(404, "The schedule does not exist. Select a declared schedule.")
     try:
-        run = await trigger_schedule(kind)
+        tick = await trigger_schedule(kind)
     except ScheduleUnavailable as error:
         raise HTTPException(503, str(error)) from error
-    return {"run": run}
+    if workflow.dispatch:
+        # dispatch() starts the runs. The tick is none of them.
+        return {"run": None}
+    return {"run": tick}

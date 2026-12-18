@@ -524,6 +524,20 @@ ask again in the chat.
 A browser tool works only while a turn runs in a chat. A schedule gets "A
 schedule gets no browser". An agent outside Chat gets no browser.
 
+### The sign-in window closes and says why
+
+The sign-in window shows why Druks closed it, and a **Reload** button. Druks also
+logs the reason with "Refused the sign-in window socket of browser profile":
+
+- "No sign-in window is open for this profile." The window was saved, cancelled,
+  or closed after it waited too long. **Reload** opens a new one.
+- "You opened Druks at an address that it does not expect." The host of the page
+  is not the host of `urls.endpoint`. Open Druks at that address. When
+  `urls.endpoint` is empty, an edge that rewrites the `Host` header causes it. See
+  [Configuration](configuration.md).
+- "Your account cannot open this browser profile." Sign in to Druks as the owner
+  of the profile, or as an admin for a shared one.
+
 ### The profile is signed out again after some days of use in a chat
 
 A browser in a chat does not save its state back to the profile. On a site that

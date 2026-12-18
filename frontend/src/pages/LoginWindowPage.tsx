@@ -33,6 +33,7 @@ export function LoginWindowPage({ id }: Props) {
   const [windowOpen, setWindowOpen] = useState(false)
   const [action, setAction] = useState<'save' | 'cancel' | null>(null)
   const [error, setError] = useState<string | null>(null)
+  const [closeReason, setCloseReason] = useState('')
   const messageId = new URLSearchParams(useSearch()).get('message')
   const profiles = useQuery({ queryKey: ['browserProfiles'], queryFn: () => api.browserProfiles() })
   const site = profiles.data?.find((profile) => profile.id === id)?.site
@@ -54,7 +55,12 @@ export function LoginWindowPage({ id }: Props) {
         const scheme = window.location.protocol === 'https:' ? 'wss' : 'ws'
         const path = `/api/browsers/profiles/${encodeURIComponent(id)}/login-window/ws`
         const socketUrl = `${scheme}://${window.location.host}${path}`
-        const client = new RFB(canvas.current, socketUrl)
+        const socket = new WebSocket(socketUrl)
+        // noVNC does not pass on the reason with which Druks closes the socket.
+        socket.addEventListener('close', (event) => {
+          if (active) setCloseReason(event.reason)
+        })
+        const client = new RFB(canvas.current, socket)
         client.scaleViewport = true
         client.resizeSession = false
         client.addEventListener('connect', () => setConnection('connected'))
@@ -110,8 +116,13 @@ export function LoginWindowPage({ id }: Props) {
           <span className="login-window-kicker mono">browser profile</span>
           <h1>{site}</h1>
           <p className={`login-window-connection is-${connection}`}>
-            {connectionCopy(connection, site)}
+            {connection === 'disconnected' && closeReason ? closeReason : connectionCopy(connection, site)}
           </p>
+          {connection === 'disconnected' && (
+            <button type="button" className="druks-button" onClick={() => window.location.reload()}>
+              Reload
+            </button>
+          )}
         </div>
         <div className="login-window-actions">
           <button

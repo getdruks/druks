@@ -145,6 +145,13 @@ def test_the_blocks_run_none_of_their_text(tmp_path, call, reason):
             "a Link that stands on its own has no label. Give it the words that it shows.",
         ),
         ('[Facts(title="Owners"), Text("")]', "The blocks show nothing."),
+        (
+            '[ImageGallery([Image(url="file:///home/druks/work/chart.png", '
+            'alternative_text="Revenue by region")])]',
+            "The person cannot open the image file:///home/druks/work/chart.png. Give the image "
+            "an http or https address, or the address of a Druks file, such as /api/files/<id>. "
+            "For a chart, use a Chart block.",
+        ),
     ],
     ids=[
         "empty-list",
@@ -153,8 +160,22 @@ def test_the_blocks_run_none_of_their_text(tmp_path, call, reason):
         "check-of-the-whole-block",
         "check-of-the-page",
         "nothing-to-show",
+        "image-in-the-box",
     ],
 )
 def test_a_block_of_a_wrong_shape_gets_the_reason(text, reason):
     with pytest.raises(ValidationError, match=re.escape(reason)):
         parse_blocks(text)
+
+
+def test_a_reply_takes_an_image_at_a_web_address_or_of_a_druks_file():
+    images = [
+        ui.Image(url="https://example.com/chart.png", alternative_text="Revenue by region"),
+        ui.Image(url="/api/files/f1", alternative_text="Revenue by month"),
+    ]
+
+    assert parse_blocks(
+        '[ImageGallery([Image(url="https://example.com/chart.png", '
+        'alternative_text="Revenue by region"), Image(url="/api/files/f1", '
+        'alternative_text="Revenue by month")])]'
+    ) == stored(ui.ImageGallery(images))

@@ -1,4 +1,4 @@
-import { useQuery, useQueryClient } from '@tanstack/react-query'
+import { useInfiniteQuery, useQuery, useQueryClient } from '@tanstack/react-query'
 import { ArrowLeft, CircleHelp, CircleX, Ellipsis, Pencil } from 'lucide-react'
 import { useRef, useState } from 'react'
 import { Link, useLocation } from 'wouter'
@@ -49,12 +49,31 @@ function WorkflowBody({ workflow, account }: { workflow: WorkflowDetail; account
   const [error, setError] = useState('')
   const labels = useQuery({ ...workflowEventsQuery, enabled: isAdmin && Boolean(workflow.manifest.runs?.onEvent) })
   const { manifest, runs } = workflow
+  const [isOlderShown, setIsOlderShown] = useState(false)
+  // The key holds the cursor, so a new run, which moves it, starts the older runs again.
+  const older = useInfiniteQuery({
+    queryKey: ['page', '', 'workflow', manifest.name, 'runs', workflow.nextCursor],
+    queryFn: ({ pageParam }) => api.readWorkflowRuns(manifest.name, pageParam),
+    initialPageParam: workflow.nextCursor ?? '',
+    getNextPageParam: (page) => page.nextCursor ?? undefined,
+    enabled: isOlderShown && Boolean(workflow.nextCursor),
+  })
+  const pages = older.data?.pages ?? []
+  const described = pages.reduce<WorkflowDetail>((all, page) => ({
+    ...all,
+    inputs: { ...all.inputs, ...page.inputs },
+    results: { ...all.results, ...page.results },
+    currentSteps: { ...all.currentSteps, ...page.currentSteps },
+    costs: { ...all.costs, ...page.costs },
+  }), workflow)
+  const listed = shown < runs.length ? runs.slice(0, shown) : [...runs, ...pages.flatMap((page) => page.runs)]
+  const hasMore = shown < runs.length || (isOlderShown ? older.hasNextPage : Boolean(workflow.nextCursor))
   const form = workflow.start?.blocks.find((block) => block.block === 'form')
   const label = workflowLabel(manifest.name)
   const latest = runs[0]
   const isLoaded = workflow.state !== 'new'
   const when = [
-    workflow.schedule && `${cronWords(workflow.schedule)}${workflow.isPaused ? ' (paused)' : ''}`,
+    workflow.schedule && `${cronWords(workflow.schedule, workflow.timezone)}${workflow.isPaused ? ' (paused)' : ''}`,
     ...Object.keys(manifest.runs?.onEvent ?? {}).map((event) => eventWords([event], labels.data)),
     ...(manifest.runs?.onWorkflowFinished ?? []).map((other) => `After ${workflowLabel(other)}`),
   ].filter(Boolean)
@@ -179,9 +198,15 @@ function WorkflowBody({ workflow, account }: { workflow: WorkflowDetail; account
             <div className="wf-card-head"><h2 id="runs">Recent runs</h2></div>
             {runs.length === 0 && <p className="wf-note">No runs yet.</p>}
             <ul className="wf-runs">
-              {runs.slice(0, shown).map((run) => <RunLine key={run.id} run={run} workflow={workflow} named={absTimeCompact(run.createdAt)} username={account.username} />)}
+              {listed.map((run) => <RunLine key={run.id} run={run} workflow={described} named={absTimeCompact(run.createdAt)} username={account.username} />)}
             </ul>
-            {runs.length > shown && <div className="wf-more"><button type="button" className="wf-quiet" onClick={() => setShown(runs.length)}>Show more</button></div>}
+            {(older.isLoading || older.isFetchingNextPage) && <p role="status">Loading runs…</p>}
+            {older.isError && <p role="alert">Could not load the runs. <Button onClick={() => void (older.isFetchNextPageError ? older.fetchNextPage() : older.refetch())}>Try again</Button></p>}
+            {hasMore && !older.isLoading && !older.isFetchingNextPage && !older.isError && <div className="wf-more"><button type="button" className="wf-quiet" onClick={() => {
+              if (shown < runs.length) setShown(runs.length)
+              else if (!isOlderShown) setIsOlderShown(true)
+              else void older.fetchNextPage()
+            }}>Show more</button></div>}
           </section>
           <section className="druks-panel wf-card" aria-labelledby="steps">
             <h2 id="steps">What it does</h2>

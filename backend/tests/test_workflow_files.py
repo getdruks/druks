@@ -288,6 +288,8 @@ async def test_the_page_of_a_workflow_has_its_start_form_or_its_next_runs(manife
         [],
     )
     assert (sweep["start"], len(sweep["nextRuns"])) == (None, 3)
+    # The schedule of a workflow runs in the installation timezone.
+    assert sweep["timezone"] == get_settings().timezone
     # A member sees only the workflows that it can start.
     assert [row["manifest"]["name"] for row in listed["workflows"]] == ["osv-scan-deps"]
 
@@ -324,6 +326,32 @@ async def test_the_page_of_a_workflow_gives_the_first_input_of_each_run_that_has
     assert page["inputs"] == {started.id: 3, other.id: 6}
     assert page["yourLastRun"]["id"] == started.id
     assert page["lastInputs"] == {"depth": 3}
+
+
+async def test_the_page_of_a_workflow_pages_back_to_its_oldest_run(manifests, druks_db):
+    admin = await Account.get_or_create(druks_db, "admin@example.com")
+    (manifests / "osv-scan-deps.yaml").write_text(SCAN)
+    loader.load_installed_apps()
+    runs = [
+        await seed_run(druks_db, kind="osv-scan-deps", account_id=admin.id, state="finished")
+        for _ in range(23)
+    ]
+    newest_first = [run.id for run in reversed(runs)]
+
+    async with read_page_as(admin) as client:
+        page = (await client.get("/api/workflows/osv-scan-deps")).json()
+        listed = [run["id"] for run in page["runs"]]
+        cursor = page["nextCursor"]
+        while cursor:
+            older = (
+                await client.get("/api/workflows/osv-scan-deps/runs", params={"before": cursor})
+            ).json()
+            listed += [run["id"] for run in older["runs"]]
+            assert set(older["costs"]) <= {run["id"] for run in older["runs"]}
+            cursor = older["nextCursor"]
+
+    assert listed == newest_first
+    assert (len(page["runs"]), page["nextCursor"]) == (10, newest_first[9])
 
 
 async def test_the_page_gives_the_first_line_of_the_first_text_of_a_finished_run(
@@ -459,7 +487,10 @@ async def test_the_check_gives_each_problem_at_its_line_or_the_workflow(manifest
         ).json()
 
     assert (valid["problems"], valid["manifest"]["name"]) == ([], "osv-scan-deps")
+    # A schedule of the file runs in the installation timezone.
+    assert valid["timezone"] == get_settings().timezone
     assert refused["manifest"] is None
+    assert refused["timezone"] is None
     assert [problem["line"] for problem in refused["problems"]] == [None, 7]
     [problem] = broken["problems"]
     assert problem["line"] == 2

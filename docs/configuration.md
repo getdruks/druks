@@ -339,7 +339,9 @@ and App settings show the same fields. A failed save keeps your edits.
 
 The schedule of a workflow uses the installation timezone. Account timezone
 preferences do not change its timing. Your schedules and reminders use your
-timezone. The window of each one names its timezone.
+timezone. The window of each one names its timezone. The workflow editor and the
+page of a workflow name the installation timezone with the time of a schedule, such
+as `Every day at 11:45 (UTC)`.
 
 **Next run** estimates the next invocation from the saved cadence. It does not
 confirm scheduler health. **Last run** shows the newest recorded schedule
@@ -347,8 +349,11 @@ invocation from DBOS, including a dispatch tick. It does not show the downstream
 work that dispatch starts.
 
 **Run now** queues one invocation through DBOS without a change to the cadence or
-pause state. A paused schedule stays paused. The invocation uses the same entry
-and default account as its scheduled ticks.
+pause state. The window then links to the run. A workflow with `dispatch()` starts
+its runs itself, so the window links to none. **Run now** stays off for five
+seconds, so that a second click does not queue a second invocation. A paused
+schedule stays paused. The invocation uses the same entry and default account as
+its scheduled ticks.
 
 The API exposes installation settings at `GET/PATCH /api/settings` and your
 preferences at `GET/PATCH /api/settings/personal`. The personal route uses the
@@ -1371,6 +1376,12 @@ Provider rows show the access state, and the weekly quota when Druks has it. Ope
 model catalog. The weekly quota stays in the provider row.
 Anthropic and OpenAI fetch separate model lists.
 Added providers read their model list from Models.dev.
+
+**Usage** ends with Druks spend for today, in the installation timezone: a table
+and a chart of spend per hour. The `anthropic` and `openai` rows count your own
+workflow runs and chat turns on your subscriptions. A provider added by key gets a
+row when someone ran on its key today. That row counts every run and chat turn on
+the key, whoever ran it, because the key belongs to the installation.
 
 Druks polls subscription usage every five minutes, with intervals up to one hour
 while values stay unchanged. An exhausted window waits for its reset unless an

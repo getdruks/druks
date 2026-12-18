@@ -95,6 +95,22 @@ def test_openapi_names_every_app_operation_for_its_app(client: TestClient):
     assert operation["operationId"] == "field_notes_write_note"
 
 
+def test_the_schedule_tools_tell_the_agent_to_convert_a_time_of_another_timezone(
+    client: TestClient,
+):
+    schema = app.openapi()
+    for operation in (
+        schema["paths"]["/api/schedules"]["post"],
+        schema["paths"]["/api/schedules/{schedule_id}"]["put"],
+    ):
+        body = operation["requestBody"]["content"]["application/json"]["schema"]["$ref"]
+        fields = schema["components"]["schemas"][body.split("/")[-1]]["properties"]
+        assert fields["cron"]["description"] == (
+            "A cron for when to call, in local time. Convert a time that the person gives "
+            "in another timezone to local time."
+        )
+
+
 def test_openapi_pins_platform_and_app_agent_routes(client: TestClient):
     schema = app.openapi()
     found = {

@@ -192,12 +192,45 @@ async def test_another_persons_profile_is_hidden_and_a_shared_one_is_refused_to_
         ]
         assert [answer.status_code for answer in answers] == [status] * 6
         with (
+            people.websocket_connect(f"{base}/login-window/ws", headers=as_person(member)) as ws,
             pytest.raises(WebSocketDisconnect) as refused,
-            people.websocket_connect(f"{base}/login-window/ws", headers=as_person(member)),
         ):
-            pass
-        assert refused.value.code == 1008
+            ws.receive_text()
+        assert (refused.value.code, refused.value.reason) == (
+            1008,
+            "Your account cannot open this browser profile.",
+        )
     assert login_window.opened == []
+
+
+async def test_the_sign_in_window_socket_says_why_it_closes(people, member, caplog):
+    profile = await make_profile(member, "pad.example")
+    elsewhere = {**as_person(member), "origin": "http://attacker.test"}
+
+    reasons = []
+    for headers in (elsewhere, as_person(member)):
+        with (
+            people.websocket_connect(
+                f"/api/browsers/profiles/{profile.id}/login-window/ws", headers=headers
+            ) as ws,
+            pytest.raises(WebSocketDisconnect) as refused,
+        ):
+            ws.receive_text()
+        reasons.append((refused.value.code, refused.value.reason))
+
+    assert reasons == [
+        (
+            1008,
+            "You opened Druks at an address that it does not expect. Open Druks at its own "
+            "address, then reload.",
+        ),
+        (1008, "No sign-in window is open for this profile. Reload the page to open a new one."),
+    ]
+    assert (
+        f"Refused the sign-in window socket of browser profile {profile.id} from origin "
+        "http://attacker.test: You opened Druks at an address that it does not expect."
+        in caplog.text
+    )
 
 
 async def test_an_admin_keeps_the_shared_profile_and_no_profile_of_another(

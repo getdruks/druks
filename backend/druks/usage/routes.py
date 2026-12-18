@@ -7,6 +7,7 @@ from druks.accounts.dependencies import current_account
 from druks.accounts.models import Account
 from druks.api.dependencies import SessionDep
 from druks.core.utils.time import operator_local_day
+from druks.harnesses.directory import list_providers
 from druks.harnesses.providers import Provider, get_providers
 from druks.secrets.datastructures import Audience
 from druks.secrets.enums import SecretKind
@@ -124,32 +125,50 @@ async def get_usage_today(
     # whole list.
     ids = [provider.id for provider in get_providers()]
     names = [*ids, UNATTRIBUTED]
-    runs = {name: {"spend": 0.0, "tokens": 0, "count": 0, "hours": [0.0] * 24} for name in names}
-    chat = {name: {"spend": 0.0, "tokens": 0, "count": 0, "hours": [0.0] * 24} for name in names}
+
+    def empty() -> dict:
+        return {"spend": 0.0, "tokens": 0, "count": 0, "hours": [0.0] * 24}
+
+    runs = {name: empty() for name in names}
+    chat = {name: empty() for name in names}
+
+    def add(bucket: dict, cost_usd: float | None, tokens: int, at: datetime) -> None:
+        bucket["count"] += 1
+        bucket["tokens"] += tokens
+        if cost_usd is not None:
+            bucket["spend"] += cost_usd
+            bucket["hours"][at.astimezone(timezone).hour] += cost_usd
+
     for totals, rows in (
         (runs, await list_finished_calls(session, account.id, since=local_start, until=until)),
         (chat, await list_finished_turns(session, account.id, since=local_start, until=until)),
     ):
         for model, cost_usd, tokens, at in rows:
             provider = model.partition("/")[0]
-            bucket = totals[provider if provider in totals else UNATTRIBUTED]
-            bucket["count"] += 1
-            bucket["tokens"] += tokens
-            if cost_usd is not None:
-                bucket["spend"] += cost_usd
-                bucket["hours"][at.astimezone(timezone).hour] += cost_usd
+            add(totals[provider if provider in totals else UNATTRIBUTED], cost_usd, tokens, at)
 
-    # A call or a turn billed to the API key is charged to the installation.
+    # A call or a turn billed to the API key is charged to the installation. A provider that
+    # an admin added by key runs on that key only, so its row holds what anyone billed to it.
     key_spend = dict.fromkeys(ids, 0.0)
-    for rows in (
-        await list_finished_calls(session, None, since=local_start, until=until),
-        await list_finished_turns(session, None, since=local_start, until=until),
+    directory = {provider["provider"] for provider in list_providers()}
+    added = []
+    for totals, rows in (
+        (runs, await list_finished_calls(session, None, since=local_start, until=until)),
+        (chat, await list_finished_turns(session, None, since=local_start, until=until)),
     ):
-        for model, cost_usd, _tokens, _at in rows:
+        for model, cost_usd, tokens, at in rows:
             provider = model.partition("/")[0]
+            if provider in directory:
+                if provider not in key_spend:
+                    added.append(provider)
+                    key_spend[provider] = 0.0
+                    runs[provider], chat[provider] = empty(), empty()
+                add(totals[provider], cost_usd, tokens, at)
             if provider in key_spend and cost_usd is not None:
                 key_spend[provider] += cost_usd
 
+    ids += sorted(added)
+    names = [*ids, UNATTRIBUTED]
     has_unattributed = runs[UNATTRIBUTED]["count"] or chat[UNATTRIBUTED]["count"]
     return UsageTodayResponse(
         day=local_start.date().isoformat(),

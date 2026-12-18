@@ -1227,6 +1227,9 @@ class Workflow:
     # run with a subject. If the class declares no dispatch(), the schedule fires run()
     # with no subject: a framework cron.
     every: ClassVar[str | None] = None
+    # The launch policy of the workflow: a classmethod that calls start(). None for a
+    # workflow that declares none.
+    dispatch: ClassVar[Callable | None] = None
     # True holds one warm VM across the agent calls of the run. Druks releases it at gate
     # parks and sleeps. False gives each call a new VM.
     steps_reuse_sandbox: ClassVar[bool] = False
@@ -1346,7 +1349,7 @@ class Workflow:
                     f"{cls.__name__}.{cls._body_method}() declares {sorted(reserved_names)}. "
                     "start() takes those names itself. Give each parameter another name."
                 )
-        if cls.every and getattr(cls, "dispatch", None):
+        if cls.every and cls.dispatch:
             required_parameters = [
                 name
                 for name, parameter in inspect.signature(cls.dispatch).parameters.items()
@@ -2265,7 +2268,7 @@ def _register_entry(cls: type[Workflow]) -> None:
     cls._entry = staticmethod(_entry)  # type: ignore[assignment]
 
     if cls.every:
-        fire = _dispatch_instance if getattr(cls, "dispatch", None) else _run_scheduled_instance
+        fire = _dispatch_instance if cls.dispatch else _run_scheduled_instance
         register_schedule(cls, partial(fire, cls))
 
 

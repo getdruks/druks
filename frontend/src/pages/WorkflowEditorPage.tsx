@@ -261,8 +261,8 @@ function Editor({ file }: { file?: string }) {
       {isReady && !yaml && [events, map, agents].map((query, index) => query.isError && <p key={index} role="alert">{query.error.message}
         {' '}<Button onClick={() => void query.refetch()}>Try again</Button></p>)}
       {isReady && !yaml && (workflow ? <div inert={busy} className={`wf-step-editor ${open ? 'wf-open' : 'wf-shut'}`}>
-          <WorkflowStepList workflow={workflow} agents={agents.data ?? []} events={events.data ?? {}} panel={panel} problems={issues} onOpen={show} />
-          <WorkflowPanels workflow={workflow} events={events.data ?? {}} panel={panel} agents={agents.data ?? []}
+          <WorkflowStepList workflow={workflow} agents={agents.data ?? []} events={events.data ?? {}} panel={panel} problems={issues} timezone={valid?.timezone} onOpen={show} />
+          <WorkflowPanels workflow={workflow} events={events.data ?? {}} panel={panel} agents={agents.data ?? []} timezone={valid?.timezone}
             saved={Boolean(file && kept)} text={text} problems={issues.filter((issue) => issue.panel === panel)}
             onEdit={editForm} onYaml={() => navigate(tab('yaml'))} onBack={() => {
               focus.current = 'row'

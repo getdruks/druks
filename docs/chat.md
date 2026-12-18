@@ -698,7 +698,10 @@ app page. A reply runs no operation and does not change after Druks sends it.
 Druks refuses a `Form`, an `Action`, and `GateControls` at every depth, such as an
 action in a `ControlsValue`.
 Druks also refuses `SubjectStatus`, because a chat has no status to show. It refuses
-the `subject=`, `page=`, and `follows=` arguments too. The agent gets the reason in the
+the `subject=`, `page=`, and `follows=` arguments too. It refuses an `Image` whose
+`url` is not an `http` or `https` address or the address of a Druks file, such as
+`/api/files/<id>`. The person's browser or channel loads the image, so it cannot
+open a path in the agent's sandbox, such as `file:///home/druks/work/chart.png`. The agent gets the reason in the
 same turn and can call `chat_show` again. A second call that Druks accepts replaces the
 blocks of the first. Like `chat_ask`, `chat_show` is a tool of the Druks toolkit.
 
@@ -1004,7 +1007,9 @@ When you save, Druks checks the tool, the five fields of the cron, and the
 argument names of each call. Each call must have all the required arguments.
 Local time is the timezone of the person's account, as for reminders. When the
 person changes that timezone in **Settings → Preferences**, the schedule moves
-with it.
+with it. The agent converts a time that the person gives in another timezone, such
+as "14:30 Indian time", to local time. The schedule to confirm shows its next
+time with the local timezone, such as `Friday 18 December, 09:00 (UTC)`.
 
 Each schedule has its own DBOS schedule. At each due time, Druks makes each
 call itself. It calls as the owner, from the conversation, with the tools of the

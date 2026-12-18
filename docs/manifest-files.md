@@ -486,7 +486,8 @@ for your answer and each workflow whose latest run failed.
 The page of a workflow, at `/workflows/<name>`, has the form that starts it,
 as [the home page of an App file](#the-home-page-of-an-app-file) shows a
 workflow with no record. It also shows when the workflow runs, its next three
-runs on a schedule, its steps, and its recent runs with their cost. A member
+runs on a schedule, its steps, and its recent runs with their cost. **Show more**
+under the runs shows older runs, ten at a time, down to the oldest. A member
 reads the steps of each workflow that the member can start. The Dashboard
 lists these workflows and the last run that the member started. **Use my last
 inputs** fills the form from that run. An option that is no longer available

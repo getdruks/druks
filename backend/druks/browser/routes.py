@@ -193,20 +193,46 @@ async def open_login_window(
 @router.websocket("/{profile_id}/login-window/ws")
 async def login_window_socket(websocket: WebSocket, profile_id: str) -> None:
     if not is_same_origin(websocket):
-        await websocket.close(code=1008)
+        await _refuse_login_window(
+            websocket,
+            profile_id,
+            "You opened Druks at an address that it does not expect. Open Druks at its own "
+            "address, then reload.",
+        )
         return
     try:
         # A socket takes no route dependency, so it checks the account itself.
         async with session_scope(websocket.app.state.engine) as session:
             account = await require_operator(session, websocket)
             await BrowserProfile.get_for_account(session, profile_id, account)
-        window = await LoginWindow.get_for_profile(profile_id)
     except (HTTPException, ObjectNotFound, PermissionDenied, exceptions.BrowserApiError):
-        window = None
-    if not window:
-        await websocket.close(code=1008)
+        await _refuse_login_window(
+            websocket, profile_id, "Your account cannot open this browser profile."
+        )
+        return
+    try:
+        window = await LoginWindow.get_for_profile(profile_id)
+    except exceptions.BrowserLoginWindowGoneError:
+        await _refuse_login_window(
+            websocket,
+            profile_id,
+            "No sign-in window is open for this profile. Reload the page to open a new one.",
+        )
         return
     await stream_screen(websocket, window.host_id)
+
+
+async def _refuse_login_window(websocket: WebSocket, profile_id: str, reason: str) -> None:
+    # A close before the accept reaches the browser as a 403 with no reason, so the socket
+    # opens and then closes with the reason that the page shows.
+    logger.warning(
+        "Refused the sign-in window socket of browser profile %s from origin %s: %s",
+        profile_id,
+        websocket.headers.get("origin"),
+        reason,
+    )
+    await websocket.accept()
+    await websocket.close(code=1008, reason=reason)
 
 
 @router.post("/{profile_id}/login-window/save", status_code=204)

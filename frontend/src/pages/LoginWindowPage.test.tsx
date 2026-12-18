@@ -6,19 +6,30 @@ import { afterEach, describe, expect, it, vi } from 'vitest'
 import { LoginWindowPage } from './LoginWindowPage'
 
 const rfbState = vi.hoisted(() => ({
-  instances: [] as Array<EventTarget & { url: string; disconnect: ReturnType<typeof vi.fn> }>,
+  instances: [] as Array<EventTarget & { url: string; socket: EventTarget; disconnect: ReturnType<typeof vi.fn> }>,
 }))
+
+class FakeWebSocket extends EventTarget {
+  url: string
+
+  constructor(url: string) {
+    super()
+    this.url = url
+  }
+}
 
 vi.mock('@novnc/novnc', () => {
   class FakeRFB extends EventTarget {
     url: string
+    socket: EventTarget & { url: string }
     scaleViewport = false
     resizeSession = true
     disconnect = vi.fn()
 
-    constructor(_target: HTMLElement, url: string) {
+    constructor(_target: HTMLElement, socket: EventTarget & { url: string }) {
       super()
-      this.url = url
+      this.url = socket.url
+      this.socket = socket
       rfbState.instances.push(this)
     }
   }
@@ -26,6 +37,7 @@ vi.mock('@novnc/novnc', () => {
 })
 
 function renderPage() {
+  vi.stubGlobal('WebSocket', FakeWebSocket)
   const queryClient = new QueryClient({ defaultOptions: { queries: { retry: false } } })
   render(
     <StrictMode>
@@ -111,6 +123,23 @@ describe('LoginWindowPage', () => {
     const save = fetchMock.mock.calls.find(([url]) => url.endsWith('/login-window/save'))
     expect(save?.[1]?.body).toBe(JSON.stringify({ messageId: 'reply-1' }))
     window.history.pushState({}, '', '/')
+  })
+
+  it('shows why Druks closed the window, and offers a reload', async () => {
+    vi.stubGlobal('fetch', vi.fn(async () => new Response(null, { status: 204 })))
+    const reload = vi.fn()
+    vi.spyOn(window, 'location', 'get').mockReturnValue({ ...window.location, reload })
+    renderPage()
+    await waitFor(() => expect(rfbState.instances).toHaveLength(1))
+    const [client] = rfbState.instances
+
+    const reason = 'No sign-in window is open for this profile. Reload the page to open a new one.'
+    client!.socket.dispatchEvent(Object.assign(new Event('close'), { reason }))
+    client!.dispatchEvent(new Event('disconnect'))
+
+    expect(await screen.findByText(reason)).toBeTruthy()
+    fireEvent.click(screen.getByRole('button', { name: 'Reload' }))
+    expect(reload).toHaveBeenCalledOnce()
   })
 
   it('cancels without writing browser state', async () => {
