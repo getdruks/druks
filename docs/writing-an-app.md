@@ -2507,7 +2507,9 @@ such as its teams or its projects. It takes the `Connection` that the sandbox
 signs in with: a person's sign-in, or the service's own card. Read the provider
 with your service's own client, made for that row, so that an agent is never told
 about something that it cannot reach. Return a dict of facts, each under the words
-that the agent reads, with a string or a list of strings as its value:
+that the agent reads, with a string or a list of strings as its value. A call gets a
+share of the block of facts. When the facts do not fit in it, the call is told the
+first ones, so put the most important facts first:
 
 ```python
 @classmethod
@@ -2520,6 +2522,17 @@ async def get_facts(cls, connection: Connection) -> dict[str, str | list[str]]:
 Druks keeps the facts of each connection with the time that it read them. It reads
 them again when they are a day old, after someone saves the card or signs in again,
 and after an install. When a read fails, Druks logs it and keeps the old facts.
+Raise when a read gets nothing usable, so that the old facts stay. When it gets only
+part of what it needs, return what it got with a fact that says what it left out, as
+GitHub's counts of the installations and repositories that Druks did not read do.
+After a failed read, Druks does not read the same connection again for 10 minutes.
+
+A workspace can narrow the row of a sandbox to some `resources`, such as the
+repositories of a GitHub App key. Druks keeps the facts for the whole row. Override
+`get_reached_facts` to keep only the facts of the resources that the sandbox's token
+covers. It takes the kept facts and the `resources` of the sandbox, and returns the
+facts that the call is told. Empty `resources` means that the token covers all that
+the row reaches. The default keeps all the facts.
 
 If the service has OAuth endpoints, each account
 uses its own sign-in at the service, with no second consent. If not, the

@@ -240,16 +240,22 @@ Druks writes two kinds of facts. The first kind is the facts that the service's 
 holds for agents, such as the accounts that the GitHub App is installed on, with the
 time that Druks last stored the card. The second kind is the facts that the service
 reads from the provider with the credential of the sandbox, such as the Linear
-workspace, its teams with their keys, and the workflow states of each team. A service's page says what it reads, as
-[Jira's](services/atlassian.md#what-jira-tells-agents) does. Druks
-writes them with the time that it read them. It keeps them for each connection, and
-reads them again when they are a day old. It also reads them again after someone
-saves the card or signs in again, after an install, and after `druks.toml` gives the
-card another key at startup. When a read fails, the call gets the old facts with their
-old time. A fact can have changed at the provider since then. Druks cuts each fact's
-line at 400 characters and the block at 2,000, in the middle of a line, so a call can
-miss the last teams of a large workspace, and the services after it. The card of the service shows the facts that it read through its own login
-and through your sign-ins, and when it read them.
+workspace, its teams with their keys, and the workflow states of each team. A
+service's page says what it reads, as [Jira's](services/atlassian.md#what-jira-tells-agents)
+and [GitHub's](configuration.md#github) do. When the workspace narrows the sandbox's
+token to some resources, such as a build's repositories, the call is told only about
+those. Druks writes them with the time that it read them. It keeps them for each
+connection, and reads them again when they are a day old. It also reads them again
+after someone saves the card or signs in again, after an install, and after
+`druks.toml` gives the card another key at startup. When a read fails, the call gets
+the old facts with their old time, and the calls of the next 10 minutes on the same
+connection do not read again. A fact can have changed at the provider since then.
+Druks cuts each fact's line at 400 characters. It splits the block of 2,000
+characters evenly among its entries. An entry that needs less than its share gives
+the rest to the others. An entry whose facts do not fit in its share keeps its first
+facts, and a last line gives the number of facts that Druks leaves out. The card of
+the service shows the facts that it read through its own login and through your
+sign-ins, and when it read them.
 
 When the sandbox reaches two or more of the services that map people, Linear and
 GitHub, the block ends with the people of the installation. Druks lists each Druks

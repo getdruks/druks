@@ -48,7 +48,7 @@ _ANNOTATIONS_PER_REQUEST = 50
 # so it survives the per-call-site client construction; keyed by app id;
 # serves the last-known set when GitHub hiccups.
 _INSTALLATION_ACCOUNTS_TTL_SECONDS = 600.0
-_INSTALLATION_ACCOUNTS_CACHE: dict[str, tuple[float, tuple[str, ...]]] = {}
+_INSTALLATION_ACCOUNTS_CACHE: dict[str, tuple[float, dict[str, bool]]] = {}
 
 
 class GitHubAppClient:
@@ -121,43 +121,50 @@ class GitHubAppClient:
             response = await client.rest.users.async_get_by_username(f"{self._slug}[bot]")
         return response.parsed_data.id
 
-    async def list_installation_accounts(self, cached: bool = True) -> tuple[str, ...]:
+    async def list_installation_accounts(
+        self, cached: bool = True, *, is_suspended_listed: bool = True
+    ) -> tuple[str, ...]:
         """Account logins (orgs/users) this App is installed on — the
         authoritative "where druks may act". Install the App somewhere and
         druks works there; uninstall and it stops. Cached ~10 min per app
         id, serving the last-known set when GitHub hiccups. ``cached=False``
-        asks now, after an install."""
+        asks now, after an install. ``is_suspended_listed=False`` leaves out the
+        accounts whose installation is suspended, which gets no token."""
         known = _INSTALLATION_ACCOUNTS_CACHE.get(self._app_id)
         now = time.monotonic()
         if cached and known and now - known[0] < _INSTALLATION_ACCOUNTS_TTL_SECONDS:
-            return known[1]
-        try:
-            accounts: list[str] = []
-            page = 1
-            while True:
-                response = await self._app.rest.apps.async_list_installations(
-                    per_page=100, page=page
-                )
-                batch = response.parsed_data
-                accounts.extend(
-                    str(login)
-                    for installation in batch
-                    if (login := getattr(installation.account, "login", None))
-                )
-                if len(batch) < 100:
-                    break
-                page += 1
-        except Exception:
-            if known:
+            accounts = known[1]
+        else:
+            # Each account's login, and whether its installation is suspended.
+            accounts: dict[str, bool] = {}
+            try:
+                page = 1
+                while True:
+                    response = await self._app.rest.apps.async_list_installations(
+                        per_page=100, page=page
+                    )
+                    batch = response.parsed_data
+                    for installation in batch:
+                        if login := getattr(installation.account, "login", None):
+                            accounts.setdefault(str(login), bool(installation.suspended_at))
+                    if len(batch) < 100:
+                        break
+                    page += 1
+            except Exception:
+                if not known:
+                    raise
                 logger.warning(
                     "Could not refresh App installations; serving the last-known set.",
                     exc_info=True,
                 )
-                return known[1]
-            raise
-        result = tuple(dict.fromkeys(accounts))
-        _INSTALLATION_ACCOUNTS_CACHE[self._app_id] = (now, result)
-        return result
+                accounts = known[1]
+            else:
+                _INSTALLATION_ACCOUNTS_CACHE[self._app_id] = (now, accounts)
+        return tuple(
+            login
+            for login, is_suspended in accounts.items()
+            if is_suspended_listed or not is_suspended
+        )
 
     async def get_app_permissions(self) -> dict[str, str]:
         """What GitHub grants the App today, by permission name."""
@@ -185,25 +192,107 @@ class GitHubClient:
             auto_retry=RETRY_SERVER_ERROR,
         )
 
-    async def list_repos(self) -> list[dict[str, Any]]:
-        """The repositories the installation can see, as
-        ``[{"full_name": "<owner>/<name>", "description": ...}, ...]``."""
+    async def list_repos(
+        self, installation_id: int = 0, *, limit: int | None = None
+    ) -> list[dict[str, Any]]:
+        """The repositories that the token reaches, in GitHub's order, as
+        ``[{"full_name": "<owner>/<name>", "description": ..., "node_id": ...,
+        "pushed_at": ...}, ...]``. With ``installation_id``, the token is a person's, and
+        reaches the repositories of that installation that the person also reaches.
+        Without it, the token is the installation's own. ``pushed_at`` is empty for a
+        repository with no commits. With ``limit``, the read stops at the page that reaches
+        it, and gives at most ``limit``."""
+        apps = self._github.rest.apps
         repos: list[dict[str, Any]] = []
         page = 1
         while True:
-            response = await self._github.rest.apps.async_list_repos_accessible_to_installation(
-                per_page=100,
-                page=page,
-            )
+            if installation_id:
+                response = await apps.async_list_installation_repos_for_authenticated_user(
+                    installation_id, per_page=100, page=page
+                )
+            else:
+                response = await apps.async_list_repos_accessible_to_installation(
+                    per_page=100, page=page
+                )
             items = response.parsed_data.repositories
             repos.extend(
-                {"full_name": repository.full_name, "description": repository.description}
+                {
+                    "full_name": repository.full_name,
+                    "description": repository.description,
+                    "node_id": repository.node_id,
+                    "pushed_at": str(repository.pushed_at or ""),
+                }
                 for repository in items
             )
-            if len(items) < 100:
-                break
+            if len(items) < 100 or (limit and len(repos) >= limit):
+                return repos[:limit]
             page += 1
-        return repos
+
+    async def list_user_installation_ids(self) -> list[int]:
+        """The ids of the App's installations that a person's token reaches and that are
+        not suspended."""
+        installation_ids = []
+        page = 1
+        while True:
+            response = await self._github.rest.apps.async_list_installations_for_authenticated_user(
+                per_page=100, page=page
+            )
+            batch = response.parsed_data.installations
+            installation_ids.extend(item.id for item in batch if not item.suspended_at)
+            if len(batch) < 100:
+                return installation_ids
+            page += 1
+
+    async def list_required_checks(
+        self, node_ids: Sequence[str]
+    ) -> dict[str, tuple[str, list[str]] | None]:
+        """The default branch of each repository of ``node_ids``, by its full name, with the
+        checks required to merge into it: those of its branch protection, as a person
+        without admin rights sees them, and those of the active rulesets. None for a
+        repository with no commits, which has no default branch."""
+        required = {}
+        # GitHub answers at most 100 nodes at a time.
+        for start in range(0, len(node_ids), 100):
+            data = await self._github.async_graphql(
+                """
+                query RequiredChecks($ids: [ID!]!) {
+                  nodes(ids: $ids) {
+                    ... on Repository {
+                      nameWithOwner
+                      defaultBranchRef {
+                        name
+                        refUpdateRule { requiredStatusCheckContexts }
+                        rules(first: 100) {
+                          nodes {
+                            parameters {
+                              ... on RequiredStatusChecksParameters {
+                                requiredStatusChecks { context }
+                              }
+                            }
+                          }
+                        }
+                      }
+                    }
+                  }
+                }
+                """,
+                {"ids": list(node_ids[start : start + 100])},
+            )
+            for node in data["nodes"]:
+                branch = node["defaultBranchRef"]
+                if not branch:
+                    required[node["nameWithOwner"]] = None
+                    continue
+                protection = branch["refUpdateRule"] or {}
+                contexts = list(protection.get("requiredStatusCheckContexts") or [])
+                for rule in branch["rules"]["nodes"]:
+                    parameters = rule["parameters"] or {}
+                    contexts.extend(
+                        check["context"] for check in parameters.get("requiredStatusChecks", [])
+                    )
+                # A check that both the protection and a ruleset require is told once.
+                required[node["nameWithOwner"]] = (branch["name"], list(dict.fromkeys(contexts)))
+        return required
 
     async def create_repo_from_template(self, owner: str, template_repo: str, name: str) -> str:
         """A new private repo ``name`` under ``owner``, generated from the

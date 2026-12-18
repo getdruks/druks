@@ -738,6 +738,22 @@ sandbox's repo, with the expiry that GitHub gives it. The proxy fetches a new
 token before that token expires. The token reaches that repo and the project's
 other repos that the same installation covers, and no other repo.
 
+An agent call whose sandbox reaches GitHub is told the repositories that its
+credential reaches, the most recently pushed first. Each repository comes with its
+default branch and the checks that its branch protection and its active rulesets
+require to merge into that branch. Druks reads them with the token of each
+installation of the App, or with a person's sign-in for a saved agent that uses it.
+Druks reads the branch and the checks of the 100 most recently pushed of the first
+500 repositories that GitHub lists. The first facts count the installations that
+GitHub refused, such as a suspended one, and the repositories that Druks did not
+read. A read that takes more than 30 seconds fails as a whole. Then the call gets the
+facts read before, and Druks does not read again for 10 minutes. A sandbox whose
+token covers only some repositories, as a build's does, is told only about those
+that its token reaches. The App reads them with the **Metadata** and **Contents**
+permissions above, so an existing App needs no new permission. See
+[Concepts](concepts.md#instructions-harnesses-workspaces-and-sandboxes) for when
+Druks reads them again and how much of them a call is told.
+
 The `software_factory` build clones and pushes as the operator App. A review
 clones as the reviewer App when one is connected. Builds and reviews also get the
 GitHub MCP server for `api.githubcopilot.com`. The build's server acts as the

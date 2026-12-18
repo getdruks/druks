@@ -2714,15 +2714,18 @@ class Instruction:
                 workspace_class = workflow.workspace_class
                 workspace = workspace_class(subject)
                 agent = await Agent.get(session, id=agent_id) if agent_id else None
+                workspace_servers = ()
                 mcp_servers = ()
                 mcp_secret_refs = []
                 if self.include_mcp:
+                    workspace_servers = await workspace_class.get_mcp_servers(subject)
                     mcp_servers, mcp_secret_refs = await workspace_class.get_all_mcp_servers(
                         session,
                         subject=subject,
                         account_id=workflow.account_id,
                         # A saved agent reaches only the services that it lists.
                         services=agent.services if agent else None,
+                        workspace_servers=workspace_servers,
                     )
                 if lent_browser:
                     server, secret = lent_browser
@@ -2762,7 +2765,19 @@ class Instruction:
                     row = await session.get(VaultSecret, secret.secret_id)
                     service = service_registry.get(row.audience_name)
                     if service and row.audience == Audience.service(service.slug):
-                        connections.append(Connection(service, row))
+                        # The call is told only about what the box's token covers.
+                        connections.append(Connection(service, row, resources=secret.resources))
+                # A server of the workspace that signs in with a row of the workspace is told
+                # about too, and never prepares the box. A server with no row of its own is
+                # this installation.
+                server_connections = []
+                for server in workspace_servers:
+                    row = server.secret_id and await session.get(VaultSecret, server.secret_id)
+                    service = row and service_registry.get(row.audience_name)
+                    if service and row.audience == Audience.service(service.slug):
+                        server_connections.append(
+                            Connection(service, row, resources=server.resources)
+                        )
                 if agent:
                     preamble.append(agent.prompt)
                     account = await session.get(Account, workflow.account_id)
@@ -2789,7 +2804,11 @@ class Instruction:
                             facts = await render_prompt("chat/_sign_ins.md", sign_ins=sign_ins)
                             preamble.append(facts.rstrip())
                 service_facts = await list_service_facts(
-                    session, workflow.account_id, connections, mcp_servers
+                    session,
+                    workflow.account_id,
+                    [*server_connections, *connections],
+                    mcp_servers,
+                    workspace_server_names={server.name for server in workspace_servers},
                 )
                 if service_facts:
                     block = await render_prompt(

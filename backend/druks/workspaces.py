@@ -144,6 +144,7 @@ class Workspace:
         *,
         skip_unauthenticated: bool = False,
         services: Sequence[str] | None = None,
+        workspace_servers: tuple[SandboxMcpServer, ...] | None = None,
     ) -> tuple[tuple[McpServer, ...], list[SecretRef]]:
         """Return the MCP servers that a box of this workspace reaches, as the harness names
         them. Also return the secret refs of the box's entries, one for each bearer and
@@ -153,8 +154,11 @@ class Workspace:
         each account keys or connects it for itself, or when ``skip_unauthenticated`` leaves
         it out. ``services`` keeps only the registry servers that a saved agent lists, each
         by the slug of the service that owns its host, or else by its own name. The
-        workspace's servers always stay."""
-        workspace_servers = await cls.get_mcp_servers(subject)
+        workspace's servers always stay. A caller that has read them already passes them as
+        ``workspace_servers``."""
+        # ast-grep-ignore: rule-2 -- None reads the servers; an empty tuple is a read of none.
+        if workspace_servers is None:
+            workspace_servers = await cls.get_mcp_servers(subject)
         workspace_names = {server.name for server in workspace_servers}
         if len(workspace_names) != len(workspace_servers):
             # The emitted harness config has one key for each name. A duplicate name breaks

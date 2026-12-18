@@ -9,8 +9,9 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from sqlalchemy.orm import Mapped, mapped_column
 
 from druks.models import Base
+from druks.redis import get_client
 
-from .constants import SERVICE_FACTS_TTL
+from .constants import SERVICE_FACTS_BACKOFF_KEY, SERVICE_FACTS_BACKOFF_SECONDS, SERVICE_FACTS_TTL
 
 if TYPE_CHECKING:
     from .base import Connection
@@ -39,9 +40,13 @@ class ServiceFacts(Base):
     ) -> "ServiceFacts | None":
         """The facts that ``connection`` sees. Druks reads them from the provider first
         when it has none, or when they are older than ``SERVICE_FACTS_TTL``. A read that
-        fails keeps the old facts and their time. None when the service has no facts."""
+        fails keeps the old facts and their time, and the calls on the row read nothing for
+        ``SERVICE_FACTS_BACKOFF_SECONDS``. None when the service has no facts."""
         row = await session.get(cls, connection.id)
         if row and row.fetched_at > Base.utc_now() - SERVICE_FACTS_TTL:
+            return row
+        backoff_key = SERVICE_FACTS_BACKOFF_KEY.format(secret=connection.id)
+        if await get_client().exists(backoff_key):
             return row
         try:
             facts = await connection.service.get_facts(connection)
@@ -52,6 +57,7 @@ class ServiceFacts(Base):
                 connection.service.slug,
                 type(error).__name__,
             )
+            await get_client().set(backoff_key, "1", ex=SERVICE_FACTS_BACKOFF_SECONDS)
             return row
         if facts:
             fetched_at = Base.utc_now()
@@ -77,5 +83,6 @@ class ServiceFacts(Base):
     async def delete_for_secret(cls, session: AsyncSession, secret_id: str) -> None:
         """Forget what the service read through the vault row ``secret_id``. A row that
         someone connects again can reach other teams or repositories, so the next call
-        reads the facts again."""
+        reads the facts again, also after a read that failed."""
         await session.execute(delete(cls).where(cls.secret_id == secret_id))
+        await get_client().delete(SERVICE_FACTS_BACKOFF_KEY.format(secret=secret_id))

@@ -115,7 +115,10 @@ class _GitHubKit:
 
     async def _installations(self, per_page: int, page: int) -> SimpleNamespace:
         self.calls.append("GET app/installations")
-        rows = [SimpleNamespace(account=SimpleNamespace(login=login)) for login in INSTALLATIONS]
+        rows = [
+            SimpleNamespace(account=SimpleNamespace(login=login), suspended_at=None)
+            for login in INSTALLATIONS
+        ]
         return SimpleNamespace(parsed_data=rows)
 
     async def _delete_ref(self, owner: str, name: str, ref: str) -> None:

@@ -8,6 +8,9 @@ from unittest.mock import AsyncMock, Mock, call
 import druks.services.github.client as github_api
 import pytest
 from conftest import connect_service
+from druks.accounts.models import Account
+from druks.secrets.datastructures import Audience
+from druks.secrets.models import VaultSecret
 from druks.services import Connection, ServiceNotConnectedError
 from druks.services.github import Github, GithubApp
 from druks.services.github.client import GitHubAppClient, GitHubClient
@@ -15,6 +18,7 @@ from druks.services.github.exceptions import (
     GitHubAppNotActiveError,
     GitHubAppNotInstalledError,
     GitHubRebaseError,
+    GitHubUnavailableError,
 )
 from githubkit.exception import GraphQLFailed, RequestFailed, RequestTimeout
 from githubkit.retry import RETRY_SERVER_ERROR
@@ -465,12 +469,18 @@ async def test_installation_lookup_404_names_the_repo() -> None:
 
 async def test_list_repos_paginates() -> None:
     first_page = [
-        SimpleNamespace(full_name=f"czpython/repo-{number}", description=None)
+        SimpleNamespace(
+            full_name=f"czpython/repo-{number}", description=None, node_id="R", pushed_at=None
+        )
         for number in range(100)
     ]
     second_page = [
-        SimpleNamespace(full_name="czpython/repo-100", description="first"),
-        SimpleNamespace(full_name="czpython/repo-101", description="second"),
+        SimpleNamespace(
+            full_name="czpython/repo-100", description="first", node_id="R", pushed_at=None
+        ),
+        SimpleNamespace(
+            full_name="czpython/repo-101", description="second", node_id="R", pushed_at=None
+        ),
     ]
     apps = SimpleNamespace(
         async_list_repos_accessible_to_installation=AsyncMock(
@@ -485,8 +495,13 @@ async def test_list_repos_paginates() -> None:
     repos = await client.list_repos()
 
     assert len(repos) == 102
-    assert repos[0] == {"full_name": "czpython/repo-0", "description": None}
-    assert repos[-1] == {"full_name": "czpython/repo-101", "description": "second"}
+    assert repos[0] == {
+        "full_name": "czpython/repo-0",
+        "description": None,
+        "node_id": "R",
+        "pushed_at": "",
+    }
+    assert repos[-1]["description"] == "second"
     apps.async_list_repos_accessible_to_installation.assert_has_awaits(
         [call(per_page=100, page=1), call(per_page=100, page=2)]
     )
@@ -533,6 +548,21 @@ async def test_get_bot_user_id_without_an_active_installation_says_so() -> None:
 
     with pytest.raises(GitHubAppNotActiveError, match="no active installation"):
         await _TestGitHubAppClient(apps).get_bot_user_id()
+
+
+async def test_the_app_lists_the_accounts_of_its_installations_that_are_not_suspended() -> None:
+    installations = [
+        SimpleNamespace(account=SimpleNamespace(login="acme"), suspended_at=None),
+        SimpleNamespace(account=SimpleNamespace(login="globex"), suspended_at="2026-12-01"),
+    ]
+    apps = SimpleNamespace(
+        async_list_installations=AsyncMock(return_value=SimpleNamespace(parsed_data=installations))
+    )
+    client = _TestGitHubAppClient(apps)
+    client._app_id = "suspended-test"
+
+    assert await client.list_installation_accounts(cached=False) == ("acme", "globex")
+    assert await client.list_installation_accounts(is_suspended_listed=False) == ("acme",)
 
 
 async def test_the_app_row_keeps_the_bot_user_id(druks_db, monkeypatch: pytest.MonkeyPatch):
@@ -776,3 +806,240 @@ def test_github_clients_wait_with_a_limit() -> None:
 
     assert [client.config.timeout for client in clients] == [github_api.DEFAULT_TIMEOUT] * 2
     assert [client.config.auto_retry for client in clients] == [RETRY_SERVER_ERROR] * 2
+
+
+async def test_a_persons_token_lists_the_repositories_of_one_installation() -> None:
+    repository = SimpleNamespace(
+        full_name="acme/api", description=None, node_id="R_api", pushed_at="2026-12-10"
+    )
+    listing = AsyncMock(
+        return_value=SimpleNamespace(parsed_data=SimpleNamespace(repositories=[repository]))
+    )
+    apps = SimpleNamespace(async_list_installation_repos_for_authenticated_user=listing)
+    client = _TestGitHubClient(SimpleNamespace(rest=SimpleNamespace(apps=apps)))
+
+    [repo] = await client.list_repos(22)
+
+    assert (repo["full_name"], repo["pushed_at"]) == ("acme/api", "2026-12-10")
+    listing.assert_awaited_once_with(22, per_page=100, page=1)
+
+
+async def test_a_listing_with_a_limit_stops_at_the_page_that_reaches_it() -> None:
+    page = [
+        SimpleNamespace(full_name=f"acme/r{index}", description=None, node_id="R", pushed_at=None)
+        for index in range(100)
+    ]
+    listing = AsyncMock(
+        return_value=SimpleNamespace(parsed_data=SimpleNamespace(repositories=page))
+    )
+    apps = SimpleNamespace(async_list_repos_accessible_to_installation=listing)
+    client = _TestGitHubClient(SimpleNamespace(rest=SimpleNamespace(apps=apps)))
+
+    repos = await client.list_repos(limit=150)
+
+    assert (len(repos), listing.await_count) == (150, 2)
+
+
+async def test_a_persons_token_skips_the_suspended_installations() -> None:
+    installations = [
+        SimpleNamespace(id=11, suspended_at=None),
+        SimpleNamespace(id=22, suspended_at="x"),
+    ]
+    listing = AsyncMock(
+        return_value=SimpleNamespace(parsed_data=SimpleNamespace(installations=installations))
+    )
+    apps = SimpleNamespace(async_list_installations_for_authenticated_user=listing)
+    client = _TestGitHubClient(SimpleNamespace(rest=SimpleNamespace(apps=apps)))
+
+    assert await client.list_user_installation_ids() == [11]
+
+
+async def test_the_required_checks_join_the_branch_protection_and_the_rulesets() -> None:
+    def ruleset(*contexts: str) -> dict:
+        checks = [{"context": context} for context in contexts]
+        return {"parameters": {"requiredStatusChecks": checks}}
+
+    nodes = [
+        {
+            "nameWithOwner": "acme/api",
+            "defaultBranchRef": {
+                "name": "main",
+                "refUpdateRule": {"requiredStatusCheckContexts": ["ci"]},
+                "rules": {"nodes": [ruleset("ci", "lint"), {"parameters": {}}]},
+            },
+        },
+        {
+            "nameWithOwner": "acme/site",
+            "defaultBranchRef": {"name": "trunk", "refUpdateRule": None, "rules": {"nodes": []}},
+        },
+        {"nameWithOwner": "acme/empty", "defaultBranchRef": None},
+    ]
+    client = _TestGitHubClient(
+        SimpleNamespace(async_graphql=AsyncMock(return_value={"nodes": nodes}))
+    )
+
+    required = await client.list_required_checks(["R_1", "R_2", "R_3"])
+
+    assert required == {
+        "acme/api": ("main", ["ci", "lint"]),
+        "acme/site": ("trunk", []),
+        "acme/empty": None,
+    }
+
+
+class _FactsClient:
+    """GitHub as one token reads it: the repositories of each installation, by name with
+    their push time, and the checks of each. With ``is_unlisted``, GitHub refuses the list
+    of the repositories. With ``is_refused``, it refuses the query of the checks."""
+
+    def __init__(
+        self,
+        repositories: dict[str, str],
+        *,
+        is_unlisted: bool = False,
+        is_refused: bool = False,
+    ) -> None:
+        self.repositories = repositories
+        self.is_unlisted = is_unlisted
+        self.is_refused = is_refused
+        self.listed = []
+
+    async def list_repos(self, installation_id=0, *, limit=None):
+        self.listed.append((installation_id, limit))
+        if self.is_unlisted:
+            raise _make_request_failed(403)
+        repos = [
+            {"full_name": name, "node_id": name, "pushed_at": pushed_at}
+            for name, pushed_at in self.repositories.items()
+        ]
+        return repos[:limit]
+
+    async def list_required_checks(self, node_ids):
+        if self.is_refused:
+            raise GraphQLFailed(SimpleNamespace(errors=["refused"]))  # type: ignore[arg-type]
+        return {name: ("main", ["ci"] if name == "acme/api" else []) for name in node_ids}
+
+
+@pytest.fixture
+async def github_card(druks_db):
+    return await connect_service(
+        "github", identity={"app_id": "1", "slug": "druks"}, secrets={"private_key": "pem"}
+    )
+
+
+def _install(monkeypatch: pytest.MonkeyPatch, clients: dict[str, _FactsClient]) -> None:
+    """Install the App on the account of each of ``clients``, and on an account whose
+    installation is suspended, which gets no token."""
+
+    async def get_client(owner_or_repo):
+        if owner_or_repo == "suspended":
+            raise _make_request_failed(403)
+        return clients[owner_or_repo]
+
+    async def list_installation_accounts(*, is_suspended_listed=True):
+        return (*clients, "suspended") if is_suspended_listed else tuple(clients)
+
+    app = SimpleNamespace(list_installation_accounts=list_installation_accounts)
+    monkeypatch.setattr(GithubApp, "_app_client", staticmethod(lambda row: app))
+    monkeypatch.setattr(Github, "get_client", get_client)
+
+
+async def test_the_app_reads_each_installation_with_its_own_token(
+    github_card, monkeypatch: pytest.MonkeyPatch
+):
+    _install(
+        monkeypatch,
+        {
+            "acme": _FactsClient({"acme/api": "2026-12-10", "acme/old": "2025-01-01"}),
+            "globex": _FactsClient({"globex/web": "2026-12-15"}),
+            "initech": _FactsClient({"initech/app": "2026-12-01"}, is_refused=True),
+            "umbrella": _FactsClient({"umbrella/lab": "2026-12-20"}, is_unlisted=True),
+        },
+    )
+    monkeypatch.setattr("druks.services.github.services._REPOSITORIES_READ", 3)
+
+    facts = await Github.get_facts(Connection(Github, github_card))
+
+    # The oldest repository is past the bound, GitHub refused the checks of initech's and
+    # the list of umbrella's, and the suspended installation is left out.
+    assert list(facts.items()) == [
+        ("Installations that Druks could not read", "1"),
+        ("Repositories that Druks did not read", "2"),
+        ("globex/web", "default branch main; no required checks"),
+        ("acme/api", "default branch main; required checks: ci"),
+    ]
+
+
+async def test_a_read_lists_a_bounded_number_of_repositories(
+    github_card, monkeypatch: pytest.MonkeyPatch
+):
+    acme = _FactsClient({"acme/api": "2026-12-10", "acme/site": "2026-12-11", "acme/old": ""})
+    globex = _FactsClient({"globex/web": "2026-12-15"})
+    _install(monkeypatch, {"acme": acme, "globex": globex})
+    monkeypatch.setattr("druks.services.github.services._REPOSITORIES_LISTED", 2)
+    monkeypatch.setattr("druks.services.github.services._REPOSITORIES_READ", 1)
+
+    facts = await Github.get_facts(Connection(Github, github_card))
+
+    assert (acme.listed, globex.listed) == ([(0, 2)], [])
+    assert facts["Repositories that Druks did not read"] == "1 or more"
+    assert list(facts)[-1] == "acme/site"
+
+
+@pytest.mark.parametrize("refusal", ["is_unlisted", "is_refused"])
+async def test_a_read_that_gets_no_checks_fails_so_that_the_old_facts_stay(
+    github_card, monkeypatch: pytest.MonkeyPatch, refusal
+):
+    _install(monkeypatch, {"acme": _FactsClient({"acme/api": "2026-12-10"}, **{refusal: True})})
+
+    with pytest.raises(GitHubUnavailableError):
+        await Github.get_facts(Connection(Github, github_card))
+
+
+async def test_a_sign_in_reads_the_installations_that_the_person_reaches(
+    druks_db, github_card, monkeypatch: pytest.MonkeyPatch
+):
+    person = await Account.get_or_create(druks_db, "person@example.com")
+    sign_in = await VaultSecret.connect(
+        druks_db, Audience.service("github"), account_id=person.id, refresh_token="rt", scopes=[]
+    )
+    monkeypatch.setattr(Connection, "get_access_token", AsyncMock(return_value="ghu-person"))
+    client = _FactsClient({"globex/web": "2026-12-15"})
+    client.list_user_installation_ids = AsyncMock(return_value=[22])
+    tokens = []
+
+    def make_client(token, **identity):
+        tokens.append(token)
+        return client
+
+    monkeypatch.setattr(github_api, "GitHubClient", make_client)
+
+    facts = await Github.get_facts(Connection(Github, sign_in))
+
+    assert (tokens, client.listed) == (["ghu-person"], [(22, 500)])
+    assert list(facts) == ["globex/web"]
+
+
+FACTS = {
+    "acme/api": "default branch main; required checks: ci",
+    "acme/site": "default branch main; no required checks",
+}
+
+
+def test_a_narrowed_box_is_told_only_the_repositories_that_its_token_reaches() -> None:
+    # The token is minted for the owner of the first repository, so globex/web is not in it.
+    # Druks read every repository of the row, so no installation covers acme/unread.
+    reached = Github.get_reached_facts(FACTS, ("Acme/Site", "acme/unread", "globex/web"))
+
+    assert reached == {"acme/site": "default branch main; no required checks"}
+
+
+def test_a_narrowed_box_counts_its_repositories_that_druks_did_not_read() -> None:
+    facts = {"Repositories that Druks did not read": "40 or more", **FACTS}
+
+    reached = Github.get_reached_facts(facts, ("acme/site", "acme/unread"))
+
+    assert reached == {
+        "Repositories that Druks did not read": "1",
+        "acme/site": "default branch main; no required checks",
+    }

@@ -3,7 +3,7 @@ of a person that a sandbox of their agent holds, the facts that Druks keeps abou
 service, and the logins of each person at the services that map people. App code reads
 none of them."""
 
-from collections.abc import Sequence
+from collections.abc import Collection, Iterable, Sequence
 from urllib.parse import urlsplit
 
 from sqlalchemy.ext.asyncio import AsyncSession
@@ -11,12 +11,14 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from druks.accounts.models import Account
 from druks.mcp import models as mcp_models
 from druks.mcp.enums import Credential
+from druks.prompts.resolver import render_prompt
 from druks.registry import service_registry
 from druks.sandbox.datastructures import McpServer
 from druks.secrets.datastructures import Audience
 from druks.secrets.models import VaultSecret
 
 from .base import Connection
+from .constants import SERVICE_FACT_LINE_CHARS, SERVICE_FACTS_CHARS
 from .models import ServiceFacts
 
 
@@ -86,15 +88,22 @@ async def list_service_facts(
     account_id: str | None,
     connections: Sequence[Connection],
     mcp_servers: Sequence[McpServer],
+    *,
+    workspace_server_names: Collection[str] = (),
 ) -> list[dict]:
     """What Druks knows about each service that a box reaches, through one of its
-    ``connections`` or one of the ``mcp_servers`` that it reaches as ``account_id``. An
+    ``connections`` or one of the ``mcp_servers`` that it reaches as ``account_id``. A
+    server of ``workspace_server_names`` signs in with a row of the workspace, which is one
+    of ``connections``, and never with the registry's server of the same name. An
     entry holds the ``agent_facts`` of the service's card, ``at`` the time that Druks last
     stored the card, or, with ``is_read``, the ``ServiceFacts`` that the service reads with
-    the box's credential, ``at`` the time that it read them. When the box reaches two or
-    more services that are ``is_in_people_map``, the last entry names each account that has
-    signed in to two or more of them, with its login at each, ``at`` the time that Druks
-    last stored any of these sign-ins."""
+    the box's credential, as ``Service.get_reached_facts`` narrows them to the
+    connection's ``resources``, ``at`` the time that it read them. When the box reaches two
+    or more services that are ``is_in_people_map``, the last entry names each account that
+    has signed in to two or more of them, with its login at each, ``at`` the time that
+    Druks last stored any of these sign-ins. Each entry gives its facts as the ``lines``
+    that fit in its share of the block. An entry that does not fit ends with a line that
+    says how many facts it leaves out: "N more not shown"."""
     reached = {connection.service: connection for connection in connections}
     mcp_hosts = {urlsplit(server.url).hostname for server in mcp_servers}
     if mcp_hosts:
@@ -105,6 +114,7 @@ async def list_service_facts(
         for access in await mcp_models.McpServer.list_access(session, owner.id if owner else None):
             if (
                 access.service
+                and access.name not in workspace_server_names
                 and access.secret
                 and access.secret.audience == Audience.service(access.service)
                 and urlsplit(access.url).hostname in mcp_hosts
@@ -137,12 +147,13 @@ async def list_service_facts(
                     }
                 )
         if service in reached:
-            row = await ServiceFacts.get_for_connection(session, reached[service])
+            connection = reached[service]
+            row = await ServiceFacts.get_for_connection(session, connection)
             if row:
                 service_facts.append(
                     {
                         "title": service.title,
-                        "facts": row.facts,
+                        "facts": service.get_reached_facts(row.facts, connection.resources),
                         "at": row.fetched_at,
                         "is_read": True,
                     }
@@ -177,4 +188,57 @@ async def list_service_facts(
                     "is_read": False,
                 }
             )
+    if service_facts:
+        return await _fit_in_block(service_facts)
     return service_facts
+
+
+async def _fit_in_block(service_facts: list[dict]) -> list[dict]:
+    """Each entry of ``service_facts`` with, in place of its facts, the ``lines`` of as many
+    of them as fit in its share of ``SERVICE_FACTS_CHARS``. Druks splits the room that the
+    template leaves evenly among the entries. An entry that needs less than its share
+    gives the rest to the others. An entry keeps its first facts, and its last line counts
+    those that it cuts."""
+    entries = [
+        {name: value for name, value in entry.items() if name != "facts"} for entry in service_facts
+    ]
+    # The template's header and the title of each entry, without a line.
+    frame = await render_prompt(
+        "chat/_service_facts.md", service_facts=[{**entry, "lines": []} for entry in entries]
+    )
+    room = SERVICE_FACTS_CHARS - len(frame)
+    lines = [
+        [_get_line(label, value) for label, value in entry["facts"].items()]
+        for entry in service_facts
+    ]
+    smallest_first = sorted(range(len(entries)), key=lambda index: _get_size(lines[index]))
+    for position, index in enumerate(smallest_first):
+        share = room // (len(smallest_first) - position)
+        told = lines[index]
+        if _get_size(told) > share:
+            # The line that counts the cut facts takes room in the share too.
+            used = _get_size([f"{len(told)} more not shown"])
+            kept = []
+            for line in told:
+                used += _get_size([line])
+                if used > share:
+                    break
+                kept.append(line)
+            told = [*kept, f"{len(told) - len(kept)} more not shown"]
+        room -= _get_size(told)
+        entries[index]["lines"] = told
+    return entries
+
+
+def _get_line(label: str, value: str | list[str]) -> str:
+    """The text of a fact, cut at ``SERVICE_FACT_LINE_CHARS``."""
+    # ast-grep-ignore: rule-3 -- A fact is a text or a list of texts, as get_facts gives it.
+    text = f"{label}: {', '.join(value) if isinstance(value, list) else value}"
+    if len(text) > SERVICE_FACT_LINE_CHARS:
+        return text[: SERVICE_FACT_LINE_CHARS - 1] + "…"
+    return text
+
+
+def _get_size(lines: Iterable[str]) -> int:
+    # The template writes each line after "  - " and ends it with a line break.
+    return sum(len("  - ") + len(line) + 1 for line in lines)

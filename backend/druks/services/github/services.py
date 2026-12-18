@@ -8,7 +8,7 @@ from urllib.parse import quote
 
 import httpx
 from githubkit import GitHub
-from githubkit.exception import RequestError, RequestFailed
+from githubkit.exception import GraphQLFailed, RequestError, RequestFailed
 from githubkit.retry import RETRY_SERVER_ERROR
 from pydantic import BaseModel, Field, SecretStr
 
@@ -30,6 +30,18 @@ logger = logging.getLogger(__name__)
 # The lookup makes three calls, each with its own timeout and retries, and a chat turn
 # can wait on it.
 _BOT_LOOKUP_TIMEOUT = 10.0
+# Each agent call waits for the read of the facts, so a slow GitHub must not hold it. A
+# page of a hundred repositories takes GitHub about 3 seconds, and the checks of a hundred
+# about 8.
+_FACTS_TIMEOUT = 30.0
+# The lookup of each installation of the App and the token that Druks mints for it.
+_TOKENS_TIMEOUT = 15.0
+# The repositories that a read lists, and those whose branch and checks it reads: the most
+# recently pushed of those that it lists.
+_REPOSITORIES_LISTED = 500
+_REPOSITORIES_READ = 100
+_NOT_READ = "Repositories that Druks did not read"
+_INSTALLATIONS_NOT_READ = "Installations that Druks could not read"
 
 
 class GithubApp(Service):
@@ -192,6 +204,123 @@ class GithubApp(Service):
         ``<id>+<login>@users.noreply.github.com`` address to that user."""
         login = connection.row.identity["login"]
         return login, f"{connection.row.identity['subject']}+{login}@users.noreply.github.com"
+
+    @classmethod
+    async def get_facts(cls, connection: Connection) -> dict[str, str | list[str]]:
+        """Each repository that ``connection`` reaches, by its full name, the most recently
+        pushed first, with its default branch and the checks required to merge into it. A
+        person's sign-in reads with the person's token, through each installation of the App
+        that they reach. The App's own row reads with the token of each installation.
+        ``GitHubUnavailableError`` when GitHub refuses every installation or every check,
+        so that the facts read before stay."""
+        card = await cls.get()
+        if connection.account_id:
+            # The refresh has no time limit: a refresh cut short can lose the new refresh
+            # token that GitHub gave.
+            client = github.GitHubClient(
+                await connection.get_access_token(),
+                app_id=card.identity["app_id"],
+                slug=card.identity["slug"],
+            )
+            async with asyncio.timeout(_FACTS_TIMEOUT):
+                installation_ids = await client.list_user_installation_ids()
+                return await cls._read_repositories(
+                    [(client, installation_id) for installation_id in installation_ids],
+                    refused=0,
+                )
+        clients = []
+        refused = 0
+        async with asyncio.timeout(_TOKENS_TIMEOUT):
+            app = cls._app_client(card)
+            # A suspended installation gets no token.
+            for account in await app.list_installation_accounts(is_suspended_listed=False):
+                try:
+                    clients.append((await cls.get_client(account), 0))
+                except (exceptions.GitHubAppNotInstalledError, RequestError) as error:
+                    logger.warning("Druks reads no facts of %s: %s", account, type(error).__name__)
+                    refused += 1
+        async with asyncio.timeout(_FACTS_TIMEOUT):
+            return await cls._read_repositories(clients, refused=refused)
+
+    @staticmethod
+    async def _read_repositories(
+        reads: list[tuple[github.GitHubClient, int]], *, refused: int
+    ) -> dict[str, str | list[str]]:
+        """The facts of the repositories that each client of ``reads`` lists for its
+        installation, past ``refused`` installations that gave no token. The counts of the
+        installations and the repositories that Druks did not read come first."""
+        listed = []
+        for client, installation_id in reads:
+            if len(listed) >= _REPOSITORIES_LISTED:
+                break
+            try:
+                repos = await client.list_repos(
+                    installation_id, limit=_REPOSITORIES_LISTED - len(listed)
+                )
+            except RequestError as error:
+                logger.warning("Druks lists no repositories of GitHub: %s", type(error).__name__)
+                refused += 1
+                continue
+            listed.extend((client, repo) for repo in repos)
+        if refused and not listed:
+            raise exceptions.GitHubUnavailableError("GitHub listed no repository.")
+        listed.sort(key=lambda item: item[1]["pushed_at"], reverse=True)
+        chosen = listed[:_REPOSITORIES_READ]
+        not_read = len(listed) - len(chosen)
+        required = {}
+        # The token of an installation reads the checks of only that installation's repositories.
+        for client in dict.fromkeys(client for client, _ in chosen):
+            node_ids = [repo["node_id"] for reader, repo in chosen if reader is client]
+            try:
+                required |= await client.list_required_checks(node_ids)
+            except (GraphQLFailed, RequestError) as error:
+                logger.warning("Druks reads no checks of GitHub: %s", type(error).__name__)
+                not_read += len(node_ids)
+        if chosen and not required:
+            raise exceptions.GitHubUnavailableError("GitHub gave the checks of no repository.")
+        facts = {}
+        if refused:
+            facts[_INSTALLATIONS_NOT_READ] = str(refused)
+        if len(listed) >= _REPOSITORIES_LISTED:
+            # GitHub can list more repositories than Druks did.
+            facts[_NOT_READ] = f"{not_read} or more"
+        elif not_read:
+            facts[_NOT_READ] = str(not_read)
+        for _, repo in chosen:
+            name = repo["full_name"]
+            if name not in required:
+                continue
+            if not required[name]:
+                facts[name] = "empty, with no default branch"
+                continue
+            branch, checks = required[name]
+            if checks:
+                facts[name] = f"default branch {branch}; required checks: {', '.join(checks)}"
+            else:
+                facts[name] = f"default branch {branch}; no required checks"
+        return facts
+
+    @classmethod
+    def get_reached_facts(
+        cls, facts: dict[str, str | list[str]], resources: tuple[str, ...]
+    ) -> dict[str, str | list[str]]:
+        """The facts of the repositories of ``resources`` that the box's token reaches. As
+        ``issue_token`` mints it, the token reaches only the repositories of the owner of
+        the first one. When Druks read only some of the row's repositories or installations,
+        ``_NOT_READ`` counts those of ``resources`` that it did not read. When it read them all, a
+        repository that the facts do not name is in no installation, and the token does
+        not reach it."""
+        if not resources:
+            return facts
+        owner = resources[0].split("/", 1)[0].lower()
+        reached = {
+            resource.lower() for resource in resources if resource.split("/", 1)[0].lower() == owner
+        }
+        told = {name: value for name, value in facts.items() if name.lower() in reached}
+        not_read = len(reached) - len(told)
+        if not_read and (_NOT_READ in facts or _INSTALLATIONS_NOT_READ in facts):
+            return {_NOT_READ: str(not_read), **told}
+        return told
 
     @classmethod
     async def get_client(cls, owner_or_repo: str) -> github.GitHubClient:

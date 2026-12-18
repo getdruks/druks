@@ -76,10 +76,10 @@ async def test_a_box_that_reaches_jira_is_told_each_project_that_it_browses_with
 
     [entry] = await list_service_facts(druks_db, default_account.id, [], [ATLASSIAN])
 
-    assert entry["facts"] == {
-        "ENG (Engineering) statuses": ["To Do", "In Progress", "Done"],
-        "OPS (Ops) statuses": ["Open"],
-    }
+    assert entry["lines"] == [
+        "ENG (Engineering) statuses: To Do, In Progress, Done",
+        "OPS (Ops) statuses: Open",
+    ]
     assert set(jira.calls) == {CARD_LOGIN}
 
 
