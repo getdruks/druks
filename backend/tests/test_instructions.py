@@ -23,6 +23,7 @@ from druks.apps import App
 from druks.browser import BrowserClient, BrowserSession
 from druks.browser.agent_browsers import AgentBrowser
 from druks.chat.service import report_quota_resume, report_quota_wait
+from druks.contrib.software_factory.services import GithubReviewer
 from druks.db import db_session
 from druks.durable import AgentCall, WorkflowError
 from druks.durable.engine import _step_engine
@@ -50,7 +51,7 @@ from druks.prompts import render_prompt
 from druks.registry import service_registry
 from druks.sandbox import Sandbox
 from druks.sandbox.client import sandbox_client
-from druks.sandbox.datastructures import McpServer, SandboxSecret
+from druks.sandbox.datastructures import McpServer, SandboxMcpServer, SandboxSecret
 from druks.sandbox.exceptions import SandboxDownloadError
 from druks.sandbox.host import Host
 from druks.sandbox.models import SandboxIdentity, SecretRef
@@ -583,6 +584,77 @@ async def test_a_call_is_told_what_druks_knows_about_the_services_that_its_box_r
     assert set(linear_api.calls) == {"lin"}
 
 
+async def test_a_box_whose_token_covers_some_repositories_is_told_only_about_them(
+    druks_db, tmp_path, monkeypatch, current_run
+):
+    sandbox = _patch_runtime(monkeypatch, tmp_path, {"ok": True})
+    _patch_ephemeral(monkeypatch, sandbox)
+    monkeypatch.setattr(service_registry.get("github"), "prepare_sandbox", AsyncMock())
+    card = await connect_service("github", identity={}, secrets={"private_key": "pem"})
+    # The App's own row reaches both repositories, and the box's token only one of them.
+    facts = {
+        "acme/api": "default branch main; required checks: ci",
+        "acme/secret": "default branch main; no required checks",
+    }
+    druks_db.add(ServiceFacts(secret_id=card.id, facts=facts, fetched_at=datetime.now(UTC)))
+    await druks_db.flush()
+    secrets = [
+        SandboxSecret(name="github", secret_id=card.id, resources=("acme/api",), host="github.com")
+    ]
+    monkeypatch.setattr(Workspace, "get_secrets", AsyncMock(return_value=secrets))
+
+    await DUMMY_INSTRUCTION._run(workflow_id="wf-9")
+
+    prompt = sandbox.run_agent.await_args.kwargs["prompt"]
+    assert "  - acme/api: default branch main; required checks: ci\n" in prompt
+    assert "acme/secret" not in prompt
+
+
+async def test_a_review_box_is_told_only_the_repositories_of_its_reviewer_app(
+    druks_db, tmp_path, monkeypatch, current_run
+):
+    sandbox = _patch_runtime(monkeypatch, tmp_path, {"ok": True})
+    _patch_ephemeral(monkeypatch, sandbox)
+    monkeypatch.setattr(GithubReviewer, "prepare_sandbox", AsyncMock())
+    reviewer = await connect_service("github_reviewer", identity={}, secrets={"private_key": "pem"})
+    sign_in = await VaultSecret.connect(
+        druks_db,
+        Audience.service("github"),
+        account_id=current_run.account_id,
+        refresh_token="ghr_one",
+        scopes=[],
+        identity={"authority": "https://github.com", "subject": "1", "login": "octocat"},
+    )
+    # The registry also serves GitHub's MCP host, with the person's sign-in.
+    await mcp_models.McpServer.create(
+        druks_db, name="github", url="https://api.githubcopilot.com/mcp/", is_oauth=True
+    )
+    for row, facts in [
+        (reviewer, {"acme/api": "default branch main", "acme/secret": "default branch main"}),
+        (sign_in, {"octocat/private": "default branch main"}),
+    ]:
+        druks_db.add(ServiceFacts(secret_id=row.id, facts=facts, fetched_at=datetime.now(UTC)))
+    await druks_db.flush()
+    secret = SandboxSecret(
+        name="github_reviewer", secret_id=reviewer.id, resources=("acme/api",), host="github.com"
+    )
+    server = SandboxMcpServer(
+        name="github",
+        url="https://api.githubcopilot.com/mcp/",
+        secret_id=reviewer.id,
+        resources=("acme/api",),
+    )
+    monkeypatch.setattr(Workspace, "get_secrets", AsyncMock(return_value=[secret]))
+    monkeypatch.setattr(Workspace, "get_mcp_servers", AsyncMock(return_value=(server,)))
+
+    await DUMMY_INSTRUCTION._run(workflow_id="wf-9")
+
+    prompt = sandbox.run_agent.await_args.kwargs["prompt"]
+    assert "  - acme/api: default branch main\n" in prompt
+    assert "acme/secret" not in prompt
+    assert "octocat/private" not in prompt
+
+
 async def test_a_long_fact_stays_under_its_cap_and_keeps_the_next_fact():
     fetched_at = datetime(2026, 12, 16, tzinfo=UTC)
     service_facts = [
@@ -594,6 +666,7 @@ async def test_a_long_fact_stays_under_its_cap_and_keeps_the_next_fact():
             },
             "at": fetched_at,
             "is_read": True,
+            "left_out": 0,
         },
     ]
 

@@ -2762,7 +2762,8 @@ class Instruction:
                     row = await session.get(VaultSecret, secret.secret_id)
                     service = service_registry.get(row.audience_name)
                     if service and row.audience == Audience.service(service.slug):
-                        connections.append(Connection(service, row))
+                        # The call is told only about what the box's token covers.
+                        connections.append(Connection(service, row, resources=secret.resources))
                 if agent:
                     preamble.append(agent.prompt)
                     account = await session.get(Account, workflow.account_id)
@@ -2788,8 +2789,29 @@ class Instruction:
                         if sign_ins:
                             facts = await render_prompt("chat/_sign_ins.md", sign_ins=sign_ins)
                             preamble.append(facts.rstrip())
+                # A server of the workspace signs in with its own row, narrowed as the
+                # workspace narrows it. A sign-in that the registry holds for the same host
+                # never speaks for it.
+                workspace_servers = ()
+                if self.include_mcp:
+                    workspace_servers = await workspace_class.get_mcp_servers(subject)
+                server_connections = []
+                for server in workspace_servers:
+                    # A server with no row of its own is this installation.
+                    if not server.secret_id:
+                        continue
+                    row = await session.get(VaultSecret, server.secret_id)
+                    service = service_registry.get(row.audience_name)
+                    if service and row.audience == Audience.service(service.slug):
+                        server_connections.append(
+                            Connection(service, row, resources=server.resources)
+                        )
+                workspace_names = {server.name for server in workspace_servers}
                 service_facts = await list_service_facts(
-                    session, workflow.account_id, connections, mcp_servers
+                    session,
+                    workflow.account_id,
+                    [*server_connections, *connections],
+                    [server for server in mcp_servers if server.name not in workspace_names],
                 )
                 if service_facts:
                     block = await render_prompt(

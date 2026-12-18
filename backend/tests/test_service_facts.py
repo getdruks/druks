@@ -6,12 +6,15 @@ from conftest import LINEAR_STATES, connect_service, fake_linear, install_servic
 from druks.accounts.models import Account
 from druks.mcp import models as mcp_models
 from druks.models import Base
+from druks.prompts.resolver import render_prompt
 from druks.registry import service_registry
 from druks.sandbox.datastructures import McpServer
 from druks.secrets.datastructures import Audience
 from druks.secrets.models import VaultSecret
 from druks.services import Connection, Service
 from druks.services.constants import SERVICE_FACTS_TTL
+from druks.services.github import Github
+from druks.services.jira import Jira
 from druks.services.linear import Linear
 from druks.services.models import ServiceFacts
 from druks.services.sign_ins import list_service_facts
@@ -288,3 +291,57 @@ async def test_an_account_without_a_sign_in_at_a_third_service_that_maps_people_
     )
 
     assert people["facts"] == {"ana@example.com": ANA_LINE}
+
+
+async def test_each_service_keeps_a_share_of_the_block(druks_db, linear_card):
+    github_card = await connect_service(
+        "github",
+        identity={"app_id": "1", "slug": "druks", "installations": ["acme"]},
+        secrets={"private_key": "pem"},
+    )
+    jira_card = await connect_service(
+        "jira",
+        identity={"email": "svc@example.com", "base_url": "https://acme.atlassian.net"},
+        secrets={"api_key": "jira-token", "webhook_secret": "hook"},
+    )
+    repositories = {
+        "Repositories that Druks did not read": "40",
+        **{f"acme/repo-{index}": "default branch main; no required checks" for index in range(60)},
+    }
+    # Jira reads at most 20 projects, each line about 100 characters long.
+    projects = {
+        f"P{index} (Project {index}) statuses": ["To Do", "In Progress", "In Review", "Done"]
+        for index in range(20)
+    }
+    states = {f"T{index} (Team {index}) states": ["Todo", "Done"] for index in range(80)}
+    await _keep(druks_db, github_card, repositories, timedelta(hours=1))
+    await _keep(druks_db, jira_card, projects, timedelta(hours=1))
+    await _keep(druks_db, linear_card, {"workspace": "Acme", **states}, timedelta(hours=1))
+    for index in range(30):
+        username = f"person-{index}@example.com"
+        await _sign_in(druks_db, username, "github", {"subject": str(index), "login": f"p{index}"})
+        await _sign_in(
+            druks_db, username, "linear", {"subject": f"lin-{index}", "name": f"Person {index}"}
+        )
+    connections = [
+        Connection(Github, github_card),
+        Connection(Jira, jira_card),
+        Connection(Linear, linear_card),
+    ]
+
+    service_facts = await list_service_facts(druks_db, None, connections, [])
+    block = await render_prompt("chat/_service_facts.md", service_facts=service_facts)
+
+    assert len(block) <= 2000
+    # The entry of the GitHub card is small, and keeps all of its facts.
+    assert "  - GitHub App: druks\n" in block
+    # A cut entry keeps its first facts and counts the rest.
+    assert "  - Repositories that Druks did not read: 40\n" in block
+    assert "  - workspace: Acme\n" in block
+    assert "  - P0 (Project 0) statuses: To Do, In Progress, In Review, Done\n" in block
+    *entries, people = service_facts
+    read = [entry for entry in entries if entry["is_read"]]
+    assert [entry["title"] for entry in [*read, people]] == ["GitHub", "Jira", "Linear", PEOPLE]
+    for entry in [*read, people]:
+        assert entry["left_out"] and len(entry["facts"]) > 3
+        assert f"  - {entry['left_out']} more not shown\n" in block
