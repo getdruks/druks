@@ -766,6 +766,10 @@ async def deliver_pending(session: AsyncSession, conversation: Conversation) -> 
             )
         except ChatSandboxGone:
             await _interrupt_turn(session, conversation)
+            # The worker died while it followed the turn, so the channel still shows that
+            # the agent works.
+            if channel := conversation.channel:
+                await channel.show_working(session, conversation, message, is_working=False)
             continue
         try:
             await follow_turn(session, conversation, message, Bridge(host))
@@ -1085,71 +1089,80 @@ async def follow_turn(
     naming: asyncio.Task | None = None,
 ) -> None:
     """Stream the turn's events until the agent settles, then save the reply. A new web
-    conversation gets its name as soon as the harness's naming call answers."""
+    conversation gets its name as soon as the harness's naming call answers. The channel
+    shows that the agent works until the turn ends, however it ends."""
     redis = get_client()
     position_key = f"chat:{conversation.id}:position"
     last_cost = None
-    while True:
-        status = await bridge.request("status", conversationId=conversation.id)
-        if status["messageId"] != message.id and status["status"] in BRIDGE_SETTLED_STATUSES:
-            # The bridge never got the prompt: the turn's messages go back to pending, and the
-            # delivery loop sends them again. The results of a start begin no turn of their
-            # own, so they wait for the person's message.
-            for pending in await conversation.end_turn(session, MessageState.PENDING):
-                # The next send can end on another message, which then runs the turn.
-                pending.model = pending.subscription_id = None
-                if pending.is_internal and pending.reply_to:
-                    pending.state = MessageState.DEFERRED
-            await session.commit()
-            return
-        if status["status"] in ("missing", "interrupted"):
-            if status["status"] == "interrupted" and status["messageId"] == message.id:
-                message.cost_usd, message.token_count = get_turn_usage(status)
-            # The bridge keeps the error of its last turn until the next one begins, so the
-            # error counts only when it belongs to this turn's message.
-            error = status.get("error", "") if status["messageId"] == message.id else ""
-            await _interrupt_turn(session, conversation, error=error, harness=status["harness"])
-            return
-        if status["messageId"] != message.id:
-            # The bridge moved on to a newer message, which runs its own turn; end this one.
-            await conversation.end_turn(session, MessageState.INTERRUPTED)
-            await session.commit()
-            await reset_live_stream(conversation.id)
-            return
-        saved = await redis.get(position_key)
-        position = json.loads(saved) if saved else {}
-        after = position["sequence"] if position.get("epoch") == status["epoch"] else 0
-        events = await bridge.events(conversation.id, after)
-        if conversation.kind == ConversationKind.PREVIEW:
-            cost, _ = get_turn_usage(status)
-            if cost != last_cost:
-                await publish(
-                    conversation.id,
-                    {"type": "cost", "messageId": message.id, "costUsd": cost},
-                )
-                last_cost = cost
-        if events:
-            position = {"epoch": status["epoch"], "sequence": events[-1]["sequence"]}
-            async with redis.pipeline(transaction=True) as transaction:
-                for event in events:
-                    transaction.xadd(
-                        events_key(conversation.id),
-                        {"event": json.dumps({"type": "event", **event})},
+    if channel := conversation.channel:
+        await channel.show_working(session, conversation, message, is_working=True)
+    try:
+        while True:
+            status = await bridge.request("status", conversationId=conversation.id)
+            if status["messageId"] != message.id and status["status"] in BRIDGE_SETTLED_STATUSES:
+                # The bridge never got the prompt: the turn's messages go back to pending, and the
+                # delivery loop sends them again. The results of a start begin no turn of their
+                # own, so they wait for the person's message.
+                for pending in await conversation.end_turn(session, MessageState.PENDING):
+                    # The next send can end on another message, which then runs the turn.
+                    pending.model = pending.subscription_id = None
+                    if pending.is_internal and pending.reply_to:
+                        pending.state = MessageState.DEFERRED
+                await session.commit()
+                return
+            if status["status"] in ("missing", "interrupted"):
+                if status["status"] == "interrupted" and status["messageId"] == message.id:
+                    message.cost_usd, message.token_count = get_turn_usage(status)
+                # The bridge keeps the error of its last turn until the next one begins, so the
+                # error counts only when it belongs to this turn's message.
+                error = status.get("error", "") if status["messageId"] == message.id else ""
+                await _interrupt_turn(session, conversation, error=error, harness=status["harness"])
+                return
+            if status["messageId"] != message.id:
+                # The bridge moved on to a newer message, which runs its own turn; end this one.
+                await conversation.end_turn(session, MessageState.INTERRUPTED)
+                await session.commit()
+                await reset_live_stream(conversation.id)
+                return
+            saved = await redis.get(position_key)
+            position = json.loads(saved) if saved else {}
+            after = position["sequence"] if position.get("epoch") == status["epoch"] else 0
+            events = await bridge.events(conversation.id, after)
+            if conversation.kind == ConversationKind.PREVIEW:
+                cost, _ = get_turn_usage(status)
+                if cost != last_cost:
+                    await publish(
+                        conversation.id,
+                        {"type": "cost", "messageId": message.id, "costUsd": cost},
                     )
-                transaction.expire(events_key(conversation.id), SANDBOX_HOST_LEASE_SECONDS)
-                transaction.set(position_key, json.dumps(position), ex=SANDBOX_HOST_LEASE_SECONDS)
-                await transaction.execute()
-            after = position["sequence"]
-        if naming and naming.done():
-            await name_conversation(session, conversation, naming)
-            naming = None
-        if status["status"] in ("replied", "cancelled") and after >= status["sequence"]:
-            await finish_turn(session, conversation, message, bridge, status)
-            if naming:
+                    last_cost = cost
+            if events:
+                position = {"epoch": status["epoch"], "sequence": events[-1]["sequence"]}
+                async with redis.pipeline(transaction=True) as transaction:
+                    for event in events:
+                        transaction.xadd(
+                            events_key(conversation.id),
+                            {"event": json.dumps({"type": "event", **event})},
+                        )
+                    transaction.expire(events_key(conversation.id), SANDBOX_HOST_LEASE_SECONDS)
+                    transaction.set(
+                        position_key, json.dumps(position), ex=SANDBOX_HOST_LEASE_SECONDS
+                    )
+                    await transaction.execute()
+                after = position["sequence"]
+            if naming and naming.done():
                 await name_conversation(session, conversation, naming)
-            return
-        if not events:
-            await asyncio.sleep(0.25)
+                naming = None
+            if status["status"] in ("replied", "cancelled") and after >= status["sequence"]:
+                await finish_turn(session, conversation, message, bridge, status)
+                if naming:
+                    await name_conversation(session, conversation, naming)
+                return
+            if not events:
+                await asyncio.sleep(0.25)
+    finally:
+        if channel:
+            await channel.show_working(session, conversation, message, is_working=False)
 
 
 async def finish_turn(

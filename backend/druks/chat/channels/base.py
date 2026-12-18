@@ -152,6 +152,13 @@ class Channel:
         raise NotImplementedError
 
     @classmethod
+    async def show_working(
+        cls, session: AsyncSession, conversation: Conversation, message: Message, is_working: bool
+    ) -> None:
+        """Show the person that the agent works on the turn of ``message``, or stop showing it.
+        A channel with no such sign shows nothing."""
+
+    @classmethod
     async def read_thread(cls, session: AsyncSession, conversation: Conversation) -> list[dict]:
         """The conversation's thread at its source, oldest first."""
         raise ChannelHasNoThreadsError(f"A {cls.name} conversation has no thread to read.")

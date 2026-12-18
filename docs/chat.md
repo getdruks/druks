@@ -473,7 +473,10 @@ until its first text or tool row. The first message can take longer than later
 messages. The composer stays available while you wait.
 
 On Slack, GitHub, and WhatsApp, Druks reacts with 👀 to your message when
-delivery starts, before the sandbox is ready. A paused conversation gets none.
+delivery starts, before the sandbox is ready. On Slack, the line "is working…"
+then shows under the thread, or under your message in a direct message, while the
+agent works. It names the agent, or the Slack app in a conversation with the Bot,
+and goes away when the turn ends. A paused conversation gets neither.
 
 ## Send, stop, and send again
 

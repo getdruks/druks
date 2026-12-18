@@ -9,7 +9,7 @@ from urllib.parse import parse_qsl, urlparse
 import druks.chat.channels.slack.subscribers  # noqa: F401 — the webhook publishes to it
 import httpx
 import pytest
-from aiohttp import web
+from aiohttp import ClientConnectionError, web
 from aiohttp.test_utils import TestServer
 from conftest import Answer, bind_ambient_session, confirmed_start, install_service
 from druks import ui
@@ -25,7 +25,7 @@ from druks.chat.channels.slack.constants import LINK_KEY
 from druks.chat.constants import CHAT_KEY_NAME, CONVERSATION_HEADER
 from druks.chat.dependencies import current_conversation
 from druks.chat.enums import ConversationKind, ConversationSource, MessageRole, MessageState
-from druks.chat.exceptions import ChannelHasNoThreadsError
+from druks.chat.exceptions import ChannelHasNoThreadsError, ChatSandboxGone
 from druks.chat.models import Automation, Conversation, Message
 from druks.chat.routes import read_file, read_thread, require_tag
 from druks.files import File
@@ -444,6 +444,135 @@ async def test_an_agents_reply_comes_from_the_app_until_the_workspace_approves_n
     await reply_in_slack(druks_db, card, ana, agent.id)
 
     assert [("username" in sent, "icon_url" in sent) for _, sent in slack] == [(False, False)]
+
+
+async def follow_interrupted_turn(session, conversation, monkeypatch, *, source_id):
+    """Follow the turn of one person's message to its end, which the bridge reports as
+    interrupted, and return the message."""
+    message = await conversation.create_message(session, "Hi", source_id=source_id)
+    assert await message.mark_delivered(session)
+    await session.commit()
+
+    async def request(self, method, **values):
+        return {
+            "cost": 0,
+            "costBefore": 0,
+            "usage": {},
+            "status": "interrupted",
+            "messageId": message.id,
+            "harness": "claude",
+            "error": "",
+        }
+
+    monkeypatch.setattr(Bridge, "request", request)
+    await service.follow_turn(session, conversation, message, Bridge(None))
+    return message
+
+
+def statuses(calls):
+    return [
+        (sent["channel_id"], sent["thread_ts"], sent["status"])
+        for method, sent in calls
+        if method == "assistant.threads.setStatus"
+    ]
+
+
+async def test_a_turn_shows_that_the_agent_works_under_its_thread_until_it_ends(
+    card, druks_db, slack, monkeypatch
+):
+    ana = await Account.get_or_create(druks_db, "ana@example.com")
+    conversation = await thread_conversation(druks_db, card, ana, thread_id="C1:10.0")
+
+    await follow_interrupted_turn(druks_db, conversation, monkeypatch, source_id="C1:12.0")
+
+    assert [method for method, _ in slack] == [
+        "assistant.threads.setStatus",
+        "chat.postMessage",
+        "assistant.threads.setStatus",
+    ]
+    assert statuses(slack) == [("C1", "10.0", "is working…"), ("C1", "10.0", "")]
+
+
+async def test_a_turn_that_a_click_starts_in_a_direct_message_shows_it_under_the_last_message(
+    card, druks_db, slack, monkeypatch
+):
+    # A click on a choice becomes a message with no Slack id. A reply at the top of a DM does
+    # not clear Slack's line, so the end of the turn does.
+    ana = await Account.get_or_create(druks_db, "ana@example.com")
+    conversation = await thread_conversation(druks_db, card, ana, thread_id="")
+    await conversation.create_message(druks_db, "Open an issue", source_id="D1:5.0")
+
+    await follow_interrupted_turn(druks_db, conversation, monkeypatch, source_id=None)
+
+    assert statuses(slack) == [("D1", "5.0", "is working…"), ("D1", "5.0", "")]
+
+
+async def test_a_turn_whose_sandbox_is_gone_after_a_restart_clears_the_line(
+    card, druks_db, slack, monkeypatch
+):
+    # The worker died while it followed the turn, so the turn's own end never ran.
+    ana = await Account.get_or_create(druks_db, "ana@example.com")
+    conversation = await thread_conversation(druks_db, card, ana, thread_id="")
+    message = await conversation.create_message(druks_db, "Hi", source_id="D1:5.0")
+    assert await message.mark_delivered(druks_db)
+    await druks_db.commit()
+    monkeypatch.setattr(
+        service, "get_running_sandbox", AsyncMock(side_effect=ChatSandboxGone("expired"))
+    )
+
+    await service.deliver_pending(druks_db, conversation)
+
+    assert message.state == MessageState.INTERRUPTED
+    assert statuses(slack) == [("D1", "5.0", "")]
+
+
+async def test_a_turn_that_fails_still_clears_the_line(card, druks_db, slack, monkeypatch):
+    ana = await Account.get_or_create(druks_db, "ana@example.com")
+    conversation = await thread_conversation(druks_db, card, ana, thread_id="C1:10.0")
+    message = await conversation.create_message(druks_db, "Hi", source_id="C1:12.0")
+
+    async def request(self, method, **values):
+        raise RuntimeError("the bridge went away")
+
+    monkeypatch.setattr(Bridge, "request", request)
+    with pytest.raises(RuntimeError):
+        await service.follow_turn(druks_db, conversation, message, Bridge(None))
+
+    assert statuses(slack) == [("C1", "10.0", "is working…"), ("C1", "10.0", "")]
+
+
+@pytest.mark.parametrize(
+    "failure",
+    [
+        SlackApiError("", {"ok": False, "error": "missing_scope"}),
+        ClientConnectionError("Cannot connect to host slack.com:443"),
+        TimeoutError(),
+    ],
+)
+async def test_a_failed_status_only_logs_and_the_turn_goes_on(
+    card, druks_db, slack, monkeypatch, caplog, failure
+):
+    ana = await Account.get_or_create(druks_db, "ana@example.com")
+    conversation = await thread_conversation(druks_db, card, ana, thread_id="C1:10.0")
+    answer = SlackClient.api_call
+
+    async def api_call(client, api_method, **request):
+        if api_method == "assistant.threads.setStatus":
+            raise failure
+        return await answer(client, api_method, **request)
+
+    monkeypatch.setattr(SlackClient, "api_call", api_call)
+    with caplog.at_level(logging.WARNING):
+        message = await follow_interrupted_turn(
+            druks_db, conversation, monkeypatch, source_id="C1:12.0"
+        )
+
+    assert [method for method, _ in slack] == ["chat.postMessage"]
+    assert message.state == MessageState.INTERRUPTED
+    failures = [
+        record for record in caplog.records if "could not show the status" in record.message
+    ]
+    assert len(failures) == 2
 
 
 async def test_delivery_reacts_with_eyes_to_each_message_from_slack(
