@@ -10,6 +10,8 @@ class AgentKind(StrEnum):
 class LessonState(StrEnum):
     # The owner has not decided yet.
     PROPOSED = "proposed"
+    # The scan found a threat in the proposed text. No one sees it.
+    BLOCKED = "blocked"
     # The agent reads it in every call.
     ACCEPTED = "accepted"
     DECLINED = "declined"

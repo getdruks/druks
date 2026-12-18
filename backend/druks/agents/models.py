@@ -13,6 +13,7 @@ from druks.accounts.enums import AccountKind
 from druks.accounts.models import Account
 from druks.agents.constants import LESSONS_CAP, PICTURE_CONTENT_TYPES, PRIVATE_AGENT_MESSAGE
 from druks.agents.enums import AgentKind, LessonState
+from druks.agents.threat_patterns import scan_for_threats
 from druks.chat.enums import ConversationKind, MessageRole
 from druks.chat.models import Conversation, Message
 from druks.core.models import SoftDelete, Uuid7Pk
@@ -662,6 +663,19 @@ class Agent(Model, Uuid7Pk, SoftDelete):
             )
         )
 
+    async def list_delivered_lessons(
+        self, session: AsyncSession
+    ) -> tuple[list["Lesson"], dict[str, list[str]]]:
+        """The accepted lessons that the agent reads after its instructions, and the threats
+        in the accepted lessons that the scan keeps out, by lesson id."""
+        lessons, withheld_lessons = [], {}
+        for lesson in await self.list_lessons(session):
+            if threats := scan_for_threats(lesson.text):
+                withheld_lessons[lesson.id] = threats
+            else:
+                lessons.append(lesson)
+        return lessons, withheld_lessons
+
     async def list_enabled_skills(self, session: AsyncSession) -> list[str]:
         """The picked skills that are still enabled in Settings → Skills."""
         enabled = {skill.name for skill in await Skill.list_enabled(session)}
@@ -771,7 +785,38 @@ class Lesson(Model, Uuid7Pk):
     # The conversation read outside content, such as a mail, a ticket or a web page. A typed
     # "OK" never accepts a flagged lesson.
     is_flagged: Mapped[bool] = mapped_column(default=False)
+    # The threats that the scan found in the proposed text. A blocked lesson holds them.
+    threats: Mapped[list[str]] = mapped_column(
+        JSONB, default=list, server_default=text("'[]'::jsonb")
+    )
     created_at: Mapped[datetime] = mapped_column(default=Model.utc_now)
+
+    @classmethod
+    async def propose(
+        cls,
+        session: AsyncSession,
+        *,
+        agent_id: str,
+        text: str,
+        corrected_by: str,
+        conversation_id: str | None = None,
+        replaces: Sequence[str] = (),
+    ) -> Self:
+        """Propose a lesson to the agent's owner. A text in which the scan finds a threat is
+        blocked: Druks keeps it with the threats, and no one sees it."""
+        threats = scan_for_threats(text)
+        lesson = cls(
+            agent_id=agent_id,
+            text=text,
+            state=LessonState.BLOCKED if threats else LessonState.PROPOSED,
+            threats=threats,
+            replaces=list(replaces),
+            conversation_id=conversation_id,
+            corrected_by=corrected_by,
+        )
+        session.add(lesson)
+        await session.flush()
+        return lesson
 
     async def accept(
         self, session: AsyncSession, *, decided_by: Account, text: str | None = None
@@ -785,6 +830,11 @@ class Lesson(Model, Uuid7Pk):
         if text and text != self.text:
             self.text = text
             self.is_edited = True
+        if threats := scan_for_threats(self.text):
+            raise ValidationError(
+                f"The text holds what the scan blocks: {', '.join(threats)}. Every call of the "
+                "agent reads the lesson. Rewrite it without them."
+            )
         if any(lesson_id not in accepted for lesson_id in self.replaces):
             raise ValidationError(
                 "The lessons that this proposal replaces changed after it was proposed. Decline it."

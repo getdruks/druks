@@ -96,6 +96,10 @@ class Message(Base, Uuid7Pk):
     lessons: Mapped[list[str]] = mapped_column(
         JSONB, default=list, server_default=text("'[]'::jsonb")
     )
+    # The threats in the accepted lessons that the scan kept out of the turn, by lesson id.
+    withheld_lessons: Mapped[dict[str, list[str]]] = mapped_column(
+        JSONB, default=dict, server_default=text("'{}'::jsonb")
+    )
     created_at: Mapped[datetime] = mapped_column(default=Base.utc_now)
     delivered_at: Mapped[datetime | None]
 

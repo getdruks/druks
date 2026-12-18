@@ -2756,7 +2756,7 @@ class Instruction:
                 # What the call is told before its template: the agent and its lessons, then its
                 # environment.
                 preamble = []
-                lesson_ids = []
+                lesson_ids, withheld_lessons = [], {}
                 # The workspace's own credentials prepare the box before any sign-in does, so
                 # that the co-author line of a sign-in is the one that stays.
                 connections = []
@@ -2767,7 +2767,7 @@ class Instruction:
                         connections.append(Connection(service, row))
                 if agent:
                     preamble.append(agent.prompt)
-                    lessons = await agent.list_lessons(session)
+                    lessons, withheld_lessons = await agent.list_delivered_lessons(session)
                     lesson_ids = [lesson.id for lesson in lessons]
                     if lessons:
                         block = await render_prompt("chat/_lessons.md", lessons=lessons)
@@ -2923,6 +2923,7 @@ class Instruction:
                         subscription_id=subscription_id,
                         api_key_id=api_key_id,
                         lessons=lesson_ids,
+                        withheld_lessons=withheld_lessons,
                     )
                     attempt = runner.run_agent(
                         harness=harness,

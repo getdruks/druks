@@ -1,7 +1,8 @@
-from collections.abc import Sequence
+from collections.abc import Mapping, Sequence
 from dataclasses import dataclass
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
+from types import MappingProxyType
 from typing import TYPE_CHECKING, Literal
 
 import sqlalchemy
@@ -947,6 +948,10 @@ class AgentCall(Base, Uuid7Pk):
     lessons: Mapped[list[str]] = mapped_column(
         JSONB, default=list, server_default=sqlalchemy.text("'[]'::jsonb")
     )
+    # The threats in the accepted lessons that the scan kept out of the call, by lesson id.
+    withheld_lessons: Mapped[dict[str, list[str]]] = mapped_column(
+        JSONB, default=dict, server_default=sqlalchemy.text("'{}'::jsonb")
+    )
 
     @property
     def live_status(self) -> AgentCallStatus:
@@ -1012,6 +1017,7 @@ class AgentCall(Base, Uuid7Pk):
         subscription_id: str | None,
         api_key_id: str | None,
         lessons: Sequence[str] = (),
+        withheld_lessons: Mapping[str, list[str]] = MappingProxyType({}),
     ) -> None:
         # Record the call as RUNNING once the agent starts on its host, in a committed
         # transaction of its own. Its id names its on-disk transcript dir. The live step
@@ -1042,6 +1048,7 @@ class AgentCall(Base, Uuid7Pk):
                     subscription_id=subscription_id,
                     api_key_id=api_key_id,
                     lessons=list(lessons),
+                    withheld_lessons=dict(withheld_lessons),
                 )
             )
             await session.commit()

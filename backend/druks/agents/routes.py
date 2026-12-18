@@ -423,9 +423,9 @@ async def list_agent_conversations(
 async def list_agent_lessons(
     agent_id: str, session: SessionDep, account: Account = Depends(current_session_account)
 ) -> list[dict]:
-    """The agent's accepted lessons, which every call of the agent reads, so everyone who
-    can open the agent reads them too. Its owner and an admin also get the proposals, and
-    the lessons that they declined or retired."""
+    """The agent's accepted lessons, for everyone who can open the agent. Delivery leaves
+    out an accepted lesson that fails the scan, and this list still holds it. The owner
+    and an admin also get the proposals, and the lessons that they declined or retired."""
     agent = await Agent.get_for_account(session, agent_id, account)
     states = [LessonState.ACCEPTED]
     if account.can_edit(agent):

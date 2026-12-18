@@ -56,6 +56,9 @@ class AgentCallResponse(Schema):
     tokens: TokenUsage | None = Field(default=None, validation_alias="token_usage")
     # The ids of the saved agent's lessons that the call read.
     lessons: list[str]
+    # The threats in the saved agent's accepted lessons that the scan kept out of the call,
+    # by lesson id.
+    withheld_lessons: dict[str, list[str]]
 
 
 class ArtifactFile(Schema):

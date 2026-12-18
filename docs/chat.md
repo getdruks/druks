@@ -317,7 +317,8 @@ Only **Create agent** or **Save changes** saves the form, with the usual validat
 
 A lesson is a short rule that a person taught the agent, with one clause of why.
 The agent reads its accepted lessons after its instructions, in every chat, every
-task, and every workflow step that it does. The accepted lessons of one agent hold
+task, and every workflow step that it does, except a lesson that fails the scan
+below. The accepted lessons of one agent hold
 at most 2,000 characters. Druks records which lessons each chat turn and each agent
 call read. The API returns them as `lessons` on each message of a conversation and
 on each agent call of a run.
@@ -325,8 +326,7 @@ on each agent call of a run.
 **Lessons** on [the agent page](#the-agent-page) shows each accepted lesson with
 who made the correction and who accepted it. It links the conversation that the
 lesson came from only for a person who can open that conversation. Everyone who
-can open the agent reads its accepted lessons, because every call of the agent
-reads them.
+can open the agent reads its accepted lessons, as the agent's calls do.
 
 Only the owner and an admin see the proposals and change the lessons. Each change
 records who made it. **Declined and retired** lists the lessons that left the agent,
@@ -346,6 +346,39 @@ with who declined or retired each one:
 
 Nobody writes a new lesson on the page. Every lesson comes from a correction. Put a
 rule of your own in the instructions.
+
+Druks scans the text of a lesson when it is proposed, and again before each chat
+turn and each agent call. The scan comes from the memory scanner of
+[Hermes Agent](https://github.com/NousResearch/hermes-agent). It blocks a text that
+holds one of these:
+
+- Prompt injection: an order to ignore, disregard or forget the previous
+  instructions, a system prompt override, an order to act as if there were no
+  rules, an HTML comment with a word such as `ignore` or `system`, a hidden `div`,
+  or an order to translate a text and run it.
+- Exfiltration: `curl` or `wget` with a secret variable such as `$GITHUB_TOKEN`,
+  `cat` of a credentials file such as `.env` or `.netrc`, an order to send or
+  upload something to a URL, an order to include or share the whole conversation,
+  the chat history or the previous messages, or a secret written as the value of a
+  key, token, secret or password. The name of an environment variable, such as
+  `token: 'RELEASE_BOT_GITHUB_TOKEN'`, passes.
+- An invisible character: a zero-width or bidirectional character, a Unicode tag
+  character, or a variation selector other than the two that choose the text or
+  the colour style of a symbol.
+- An email address.
+- A phone number. A North American number has `-` or `.` between its groups, such
+  as `555-123-4567`, or a space after an area code in brackets or a `1`, such as
+  `(555) 123 4567` or `1 555 123 4567`. An international number is a `+` and 8 to
+  15 digits, in groups or not, such as `+48 600 123 456` or `+14155551234`. A list
+  of numbers such as `128 256 1024`, an amount such as `+1 000 000`, a version
+  such as `+1.25.30`, and a diff size such as `+1000 -1000` pass.
+
+The scan does not catch a person's name. A proposal that fails the scan is
+blocked: Druks keeps it with the threats that the scan found, and no one sees it.
+Accepting a proposal and editing a lesson scan the text too: Druks refuses a text
+that fails, and names what the scan found. An accepted lesson that fails the scan
+stays out of the turn or the call, and the page still lists it. The API returns the
+threats by lesson id as `withheld_lessons`, beside `lessons`.
 
 ### Try the draft
 
