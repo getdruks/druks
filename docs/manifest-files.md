@@ -1768,10 +1768,11 @@ Each call borrows the [browser profile](configuration.md#browser-profiles) of
 the account of the run for the site: that person's own profile, else the shared
 one. The browser is read only when `readOnly` or the **Read only** switch of the
 profile says so. A new profile has **Read only** on, so turn it off in
-**Browsers** before an instruction sends. A person who starts the workflow, also with the tool
-`start_<file name>`, is the account of the run. So is a person who makes a
-[schedule](chat.md#schedules) in a chat with `create_schedule` that calls that
-tool. Each run of the schedule then borrows the profile of that person.
+**Browsers** before an instruction sends. A person who starts the workflow, also
+with the tool `start_<file name>`, is the account of the run. So is a person who
+makes a [schedule](chat.md#schedules) in a chat with `create_schedule` that
+calls that tool. Each run of the schedule then borrows the profile of that
+person.
 
 ### A run in its repository
 

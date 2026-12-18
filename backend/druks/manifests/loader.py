@@ -231,7 +231,7 @@ def declare_step_file(manifest: spec.Step) -> None:
     instruction.register(registry.instruction_registry, manifest.name)
     if instruction.browser:
         instruction.browser.register(
-            registry.browser_session_registry, manifest.name, app=manifest.name
+            registry.browser_session_registry, instruction.id, app=manifest.name
         )
 
 

@@ -244,4 +244,5 @@ def iter_bots() -> "list[Bot]":
 
 
 def iter_browser_sessions() -> "list[BrowserSession]":
-    return [*_list("browser_sessions"), *browser_session_registry.all()]
+    sessions = [*_list("browser_sessions"), *browser_session_registry.all()]
+    return sorted(sessions, key=lambda session: session.name)

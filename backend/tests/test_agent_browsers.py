@@ -39,6 +39,7 @@ from druks.chat.bridge import Bridge
 from druks.chat.constants import BROWSER_ALLOWED_MESSAGE, CONVERSATION_HEADER
 from druks.chat.enums import ConversationKind, MessageState
 from druks.chat.models import Conversation, Message
+from druks.db import AutocommitSession, db_session
 from druks.mcp.exceptions import MissingEndpointError
 from druks.notifications.models import Notification
 from druks.redis import get_client
@@ -77,7 +78,9 @@ def atlas(druks_db, tmp_path, monkeypatch):
     @asynccontextmanager
     async def borrow(*, client, token, is_recorded):
         assert is_recorded
-        session.borrows.append({"client": client, "token": token, "is_open": True})
+        session.borrows.append(
+            {"client": client, "token": token, "is_open": True, "session": db_session()}
+        )
         try:
             yield FakeBrowser(), None
         finally:
@@ -189,6 +192,15 @@ async def test_lend_gives_the_box_a_key_for_the_browser_tools(druks_db, atlas, a
     assert not await records()
     assert not borrow["is_open"]
     assert not await druks_db.scalar(select(BrowserRecording.id))
+
+
+async def test_lend_gives_the_borrow_the_session_of_a_step(atlas, account):
+    async with AgentBrowser.lend(
+        atlas, BrowserClient.PINCHTAB, account_id=account.id, call_id="call-1"
+    ):
+        pass
+
+    assert isinstance(atlas.borrows[0]["session"], AutocommitSession)
 
 
 async def test_a_cancelled_call_revokes_its_key_and_releases_the_browser(druks_db, atlas, account):
