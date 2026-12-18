@@ -123,7 +123,10 @@ function ScreenRecording({ entry, time, ref, hidden }: {
   const seconds = time - entry.elapsed
   return (
     <div className="br-video" hidden={hidden}>
-      <video ref={ref} src={entry.screenRecording!.url} poster={screenshot?.url} aria-label={step ?? 'The page between two steps'} muted playsInline preload="auto" />
+      {/* A screen recording ends at the last change of the page, so its last frame is short.
+          Chrome can then keep the first frame on the screen. A seek to the end shows the last frame. */}
+      <video ref={ref} src={entry.screenRecording!.url} poster={screenshot?.url} aria-label={step ?? 'The page between two steps'} muted playsInline preload="auto"
+        onEnded={event => { event.currentTarget.currentTime = event.currentTarget.duration }} />
       {click && seconds >= click.elapsed && seconds < click.elapsed + CLICK_SECONDS && (
         <svg viewBox={`0 0 ${click.pageWidth} ${click.pageHeight}`} aria-hidden="true">
           <circle className="br-click" cx={click.x} cy={click.y} r={34} />
