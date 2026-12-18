@@ -223,7 +223,7 @@ def list_answer_names(kind: str) -> list[str]:
         return ["summary", "answer"]
     if kind in workflow_registry:
         workflow = workflow_registry.get(kind)
-        if "manifest" in vars(workflow):
+        if workflow.manifest:
             return list_text_outputs(workflow.manifest)
     return []
 

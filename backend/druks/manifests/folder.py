@@ -98,7 +98,7 @@ def list_files() -> list[dict]:
         workflow.kind: workflow
         for workflow in registry.workflow_registry.all()
         # A workflow of a Watcher file and a class of Python have no Workflow file.
-        if "manifest" in vars(workflow)
+        if workflow.manifest
     }
     files = []
     for file_name, manifest in manifests.items():

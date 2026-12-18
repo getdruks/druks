@@ -73,9 +73,8 @@ def list_workflow_files() -> list[tuple[type[Workflow], spec.Workflow]]:
     files = []
     for started in registry.workflow_registry.all():
         # A class of Python that names no app is in the registry too, and it has no file.
-        manifest = vars(started).get("manifest")
-        if manifest and manifest.runs.on_demand:
-            files.append((started, manifest))
+        if started.manifest and started.manifest.runs.on_demand:
+            files.append((started, started.manifest))
     return sorted(files, key=lambda file: file[1].name)
 
 

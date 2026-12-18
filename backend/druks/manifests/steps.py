@@ -1576,8 +1576,8 @@ def list_finish_listeners(finished: type[Workflow]) -> list[type[Workflow]]:
     return [
         listener
         for listener in registry.iter_workflows()
-        if (manifest := vars(listener).get("manifest"))
-        and name in manifest.runs.on_workflow_finished
+        if listener.manifest
+        and name in listener.manifest.runs.on_workflow_finished
         and (
             listener.app == finished.app
             or not (finished.app or registry.get_workflow(f"{listener.app}.{name}"))
@@ -1696,7 +1696,7 @@ async def take_event(session: AsyncSession, name: str, published: dict) -> list[
                 continue
             listed += await save_row(session, app, record, name, published, connection)
     for listener in registry.iter_workflows():
-        manifest = vars(listener).get("manifest")
+        manifest = listener.manifest
         if not manifest or name not in manifest.runs.on_event:
             continue
         filters = manifest.runs.on_event[name]

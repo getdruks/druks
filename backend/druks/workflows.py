@@ -207,6 +207,7 @@ if TYPE_CHECKING:
 
     from druks.browser.sessions import BrowserSession
     from druks.harnesses.base import Harness
+    from druks.manifests.spec import WorkflowPart
     from druks.sandbox.datastructures import AgentResult
     from druks.sandbox.host import Host
     from druks.services.base import ServiceField
@@ -1226,6 +1227,9 @@ class Workflow:
     # run supplies it or stores it. The workflow of a Workflow file or a Watcher file
     # declares None: it belongs to the installation, and its kind is the name of the file.
     app: ClassVar[str | None] = None
+    # The workflow of the manifest file that declares this class. None for a class of Python
+    # and for the workflow of a Watcher file.
+    manifest: ClassVar["WorkflowPart | None"] = None
     # What this workflow's runs are about, written ``subject = WorkItem`` on the
     # subclass. None for a workflow about nothing, which declares no subject.
     subject = _DeclaredSubject(None)
@@ -1907,8 +1911,8 @@ class Workflow:
         label = get_display_label(cls.kind)
         description = None
         # Only a file describes its workflow in words for a person.
-        if manifest := vars(cls).get("manifest"):
-            description = manifest.description
+        if cls.manifest:
+            description = cls.manifest.description
         # A tool of a Python app can start another workflow first, such as the one that
         # prepares a new repository. The question then names the tool.
         elif tool and (command := get_command_name(tool)):
