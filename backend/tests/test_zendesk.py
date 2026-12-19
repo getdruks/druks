@@ -1,7 +1,6 @@
 import json
 import logging
 import threading
-from datetime import UTC, datetime
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from importlib import import_module
 from types import SimpleNamespace
@@ -16,9 +15,7 @@ from druks.services import OauthExchangeError
 from pydantic import ValidationError
 
 API = "https://acme.zendesk.com"
-EXPORT = "/api/v2/incremental/tickets/cursor"
-# 2026-12-18T09:00:00Z, when the clock of a fake account starts.
-START = 1_797_584_400
+TICKETS = "/api/v2/tickets"
 TICKET_URL = f"{API}/api/v2/tickets/35436"
 TOKEN = "secret-zendesk-access-token"
 STAMP = "2026-12-11T09:30:00Z"
@@ -66,26 +63,16 @@ def page(key: str, *items, after_cursor: str = "") -> httpx.Response:
     return httpx.Response(200, json=body)
 
 
-def stamp(seconds: int) -> str:
-    return datetime.fromtimestamp(seconds, UTC).strftime("%Y-%m-%dT%H:%M:%SZ")
-
-
 class HelpDesk:
-    """A Zendesk account as its cursor-based ticket export gives it. The export lists each
-    ticket once, at its last change, oldest change first, ``page_size`` tickets to a page. It
-    leaves out the changes of the last minute of ``clock``. A cursor names the last ticket of
-    its page, until the account forgets it."""
+    """A Zendesk account as its list of tickets gives it, newest ticket first, ``page[size]``
+    tickets to a page. A cursor is the ID of the last ticket of its page."""
 
     def __init__(self) -> None:
-        self.clock = START
-        self.page_size = 1000
         self.tickets = {}
-        self.cursors = {}
         self.requests = []
 
     def create(self, *ticket_ids: int, **fields) -> None:
         for ticket_id in ticket_ids:
-            self.clock += 1
             self.tickets[ticket_id] = {
                 "id": ticket_id,
                 "url": f"{API}/api/v2/tickets/{ticket_id}.json",
@@ -94,49 +81,18 @@ class HelpDesk:
                 "requester_id": USER["id"],
                 "priority": None,
                 "status": "new",
-                "created_at": stamp(self.clock),
-                "updated_at": stamp(self.clock),
-                "generated_timestamp": self.clock,
+                "created_at": STAMP,
                 **fields,
             }
 
-    def change(self, ticket_id: int, **fields) -> None:
-        """A comment, or the new values ``fields``, moves the ticket to the end of the export."""
-        self.clock += 1
-        self.tickets[ticket_id].update(
-            fields, updated_at=stamp(self.clock), generated_timestamp=self.clock
-        )
-
-    def later(self) -> None:
-        """Five minutes pass, as between two polls."""
-        self.clock += 300
-
-    def export(self, query: dict) -> tuple[int, dict]:
-        if "cursor" in query:
-            after = self.cursors.get(query["cursor"][0])
-            if not after:
-                # Zendesk documents no answer for a cursor that it no longer has, so the fake
-                # answers with a client error.
-                return 422, {"error": "InvalidValue", "description": "The cursor is not valid."}
-        else:
-            # Each ticket has an ID above 0, so the export starts with the second start_time.
-            after = (int(query["start_time"][0]), 0)
-        changes = sorted(
-            (ticket["generated_timestamp"], ticket_id)
-            for ticket_id, ticket in self.tickets.items()
-            if ticket["generated_timestamp"] <= self.clock - 60
-        )
-        rest = [change for change in changes if change > after]
-        listed = rest[: self.page_size]
-        cursor = f"cursor-{len(self.cursors) + 1}"
-        self.cursors[cursor] = listed[-1] if listed else after
+    def list_tickets(self, query: dict) -> tuple[int, dict]:
+        before = int(query.get("page[after]", [max(self.tickets, default=0) + 1])[0])
+        rest = sorted((ticket_id for ticket_id in self.tickets if ticket_id < before), reverse=True)
+        listed = rest[: int(query["page[size]"][0])]
+        has_more = len(rest) > len(listed)
         return 200, {
-            "tickets": [self.tickets[ticket_id] for _, ticket_id in listed],
-            "after_cursor": cursor,
-            "after_url": f"{API}{EXPORT}?cursor={cursor}",
-            "before_cursor": None,
-            "before_url": None,
-            "end_of_stream": len(rest) <= self.page_size,
+            "tickets": [self.tickets[ticket_id] for ticket_id in listed],
+            "meta": {"has_more": has_more, "after_cursor": str(listed[-1]) if listed else None},
         }
 
 
@@ -146,7 +102,7 @@ class ZendeskApi(BaseHTTPRequestHandler):
         query = parse_qs(url.query)
         desk = self.server.desk
         desk.requests.append((self.headers["Host"], self.headers["Authorization"], url.path, query))
-        status, answer = desk.export(query)
+        status, answer = desk.list_tickets(query)
         body = json.dumps(answer).encode()
         self.send_response(status)
         self.send_header("Content-Type", "application/json")
@@ -204,8 +160,7 @@ async def client(zendesk, card, monkeypatch):
 @pytest.fixture
 def desk(zendesk, monkeypatch):
     """A Zendesk account behind an HTTP server on this host. A request for the host of the
-    account leaves through the transport of httpx for this server, and keeps its Host header.
-    The client reads the clock of the account as the time of now."""
+    account leaves through the transport of httpx for this server, and keeps its Host header."""
     desk = HelpDesk()
     server = ThreadingHTTPServer(("127.0.0.1", 0), ZendeskApi)
     server.desk = desk
@@ -220,7 +175,6 @@ def desk(zendesk, monkeypatch):
         return await send(self, request)
 
     monkeypatch.setattr(httpx.AsyncHTTPTransport, "handle_async_request", send_to_the_server)
-    monkeypatch.setattr(zendesk.client, "time", SimpleNamespace(time=lambda: desk.clock))
     yield desk
     server.shutdown()
     server.server_close()
@@ -417,13 +371,9 @@ def test_a_step_of_an_app_file_takes_the_access_token_of_zendesk(zendesk, tmp_pa
 
 async def test_after_the_first_poll_each_new_ticket_comes_once_as_its_event(client, desk):
     desk.create(35435)
-    desk.later()
     position, tickets = await poll(client, None)
     desk.create(35436, subject="Refund for order 1042", priority="urgent")
-    # A change of a ticket from before the first poll puts it in the export.
-    desk.change(35435, status="open")
     desk.create(35437)
-    desk.later()
 
     position, events = await client.list_new_tickets(position)
 
@@ -435,169 +385,56 @@ async def test_after_the_first_poll_each_new_ticket_comes_once_as_its_event(clie
         "priority": "urgent",
         "status": "new",
         "url": f"{API}/agent/tickets/35436",
-        "created_at": "2026-12-18T09:05:02Z",
+        "created_at": STAMP,
     }
     assert [event["ticket_id"] for event in events] == ["35436", "35437"]
 
-    desk.change(35436, status="pending")
-    desk.change(35437)
-    # A ticket from before the first poll never comes, however often it changes.
-    desk.change(35435, status="solved")
+    # A change of a ticket gives nothing, and a deleted ticket leaves the list.
+    desk.tickets[35436]["status"] = "pending"
+    del desk.tickets[35437]
     desk.create(35438)
-    desk.later()
     _, tickets = await poll(client, position)
 
     assert tickets == ["35438"]
-    # The first poll sends nothing. The next one reads the export from the time of the first
-    # poll, and the one after it from the cursor of its last page, at the host of the account.
+    # The list holds the tickets of each support type, at the host of the account.
+    scope = {"sort": ["-id"], "support_type_scope": ["all"]}
     assert desk.requests == [
-        ("acme.zendesk.com", f"Bearer {TOKEN}", EXPORT, {"start_time": [str(START + 301)]}),
-        ("acme.zendesk.com", f"Bearer {TOKEN}", EXPORT, {"cursor": ["cursor-1"]}),
+        ("acme.zendesk.com", f"Bearer {TOKEN}", TICKETS, scope | {"page[size]": ["1"]}),
+        ("acme.zendesk.com", f"Bearer {TOKEN}", TICKETS, scope | {"page[size]": ["100"]}),
+        ("acme.zendesk.com", f"Bearer {TOKEN}", TICKETS, scope | {"page[size]": ["100"]}),
     ]
 
 
-async def test_a_burst_over_the_limit_comes_over_several_polls_in_order_and_once(client, desk):
-    desk.page_size = 40
-    position, _ = await poll(client, None)
-    desk.create(*range(1, 120))
-    desk.later()
-
-    position, first = await poll(client, position)
-
-    # The poll read two pages, and keeps the rest of the second one.
-    assert (len(desk.requests), len(position["waiting_tickets"])) == (2, 30)
-
-    # A ticket that waits changes, so the next page gives it again while it still waits.
-    desk.change(60, status="open")
-    desk.later()
-    position, second = await poll(client, position)
-    _, third = await poll(client, position)
-
-    assert first + second + third == [str(number) for number in range(1, 120)]
-    assert len(desk.requests) == 4
-
-
-async def test_a_ticket_that_changes_before_the_export_reaches_it_comes_after_the_backlog(
-    zendesk, client, desk
-):
-    desk.page_size = 1
-    position, _ = await poll(client, None)
-    desk.create(1)
-    # Two hours later, six tickets come at once, and a comment moves ticket 1 behind them.
-    desk.clock += 2 * zendesk.client.MOST_HIDDEN_SECONDS
-    desk.create(2, 3, 4, 5, 6, 7)
-    desk.change(1)
-    desk.later()
-    position, first = await poll(client, position)
-
-    # A poll reads at most three pages.
-    assert (first, len(desk.requests)) == (["2", "3", "4"], 3)
-
-    desk.later()
-    position, second = await poll(client, position)
-    desk.later()
-    _, third = await poll(client, position)
-
-    assert (second, third) == (["5", "6", "7"], ["1"])
-
-
-async def test_a_ticket_that_changes_before_each_poll_comes_when_its_changes_stop(client, desk):
-    position, _ = await poll(client, None)
-    desk.create(35436, 35437)
-    arrivals = []
-    # A conversation of messaging changes ticket 35436 in the last minute before six polls.
-    for _ in range(6):
-        desk.later()
-        desk.change(35436)
-        position, tickets = await poll(client, position)
-        arrivals.append(tickets)
-    desk.later()
-    _, tickets = await poll(client, position)
-
-    assert arrivals == [["35437"], [], [], [], [], []]
-    assert tickets == ["35436"]
-
-
-async def test_after_a_break_a_ticket_that_the_last_minute_kept_out_comes_next(
-    zendesk, client, desk
-):
-    position, _ = await poll(client, None)
-    desk.create(35436)
-    # Nothing takes the event for two hours, so nothing polls.
-    desk.clock += 2 * zendesk.client.MOST_HIDDEN_SECONDS
-    desk.create(35437)
-    desk.later()
-    desk.change(35436)
-    position, first = await poll(client, position)
-    desk.later()
-    _, second = await poll(client, position)
-
-    assert (first, second) == (["35437"], ["35436"])
-
-
-async def test_a_poll_forgets_a_ticket_an_hour_after_an_earlier_read_to_the_end_passed_it(
-    zendesk, client, desk
-):
-    hour = zendesk.client.MOST_HIDDEN_SECONDS
-    position, _ = await poll(client, None)
-    desk.create(35436, 35437)
-    desk.later()
-    position, first = await poll(client, position)
-    # The next read reaches the end of the export an hour after the creation of 35437.
-    desk.clock = START + 1 + hour
-    desk.create(35438)
-    desk.later()
-    position, second = await poll(client, position)
-    desk.later()
-
-    position, third = await poll(client, position)
-
-    assert (first, second, third) == (["35436", "35437"], ["35438"], [])
-    # The third read forgets 35436, created more than an hour before the end of the second
-    # read, and keeps 35437, created exactly an hour before it.
-    assert position["selected_tickets"] == {"35437": START + 2, "35438": START + 2 + hour}
-
-    desk.change(35436)
-    desk.change(35437, status="solved")
-    desk.later()
-    _, fourth = await poll(client, position)
-
-    assert fourth == []
-
-
-async def test_a_cursor_that_zendesk_lost_goes_on_from_now_after_the_tickets_that_wait(
+async def test_the_first_poll_of_an_account_with_no_ticket_gives_its_first_ticket_next(
     client, desk
 ):
     position, _ = await poll(client, None)
-    desk.create(*range(1, 61))
-    desk.later()
-    position, _ = await poll(client, position)
-    desk.cursors.clear()
-    desk.create(61)
-    desk.later()
+    desk.create(1)
 
-    position, waiting_tickets = await poll(client, position)
-    desk.create(62)
-    desk.later()
     _, tickets = await poll(client, position)
 
-    assert waiting_tickets == [str(number) for number in range(51, 61)]
-    assert tickets == ["62"]
-    assert [query for *_, query in desk.requests] == [
-        {"start_time": [str(START)]},
-        {"cursor": ["cursor-1"]},
-        {"start_time": [str(START + 661)]},
-    ]
+    assert tickets == ["1"]
 
 
-async def test_a_full_position_fails_before_it_reads_the_export(zendesk, client, desk):
+async def test_a_burst_over_the_limit_comes_over_several_polls_in_order_and_once(client, desk):
     position, _ = await poll(client, None)
-    most = zendesk.client.MOST_SELECTED_TICKETS
-    position["selected_tickets"] = {str(ticket_id): START for ticket_id in range(most)}
+    desk.create(*range(1, 121))
 
-    with pytest.raises(zendesk.ZendeskError) as raised:
-        await client.list_new_tickets(position)
+    position, first = await poll(client, position)
+    desk.create(121)
+    position, second = await poll(client, position)
+    position, third = await poll(client, position)
+    _, fourth = await poll(client, position)
 
-    assert str(raised.value).startswith(f"The position holds {most} new tickets")
-    assert not raised.value.status_code
-    assert desk.requests == []
+    assert first + second + third == [str(ticket_id) for ticket_id in range(1, 122)]
+    assert (len(first), len(second), fourth) == (50, 50, [])
+
+
+async def test_a_poll_reads_the_newest_thousand_tickets_and_misses_the_older_ones(client, desk):
+    position, _ = await poll(client, None)
+    desk.create(*range(1, 1011))
+
+    position, tickets = await poll(client, position)
+
+    assert tickets == [str(ticket_id) for ticket_id in range(11, 61)]
+    assert len(desk.requests) == 11

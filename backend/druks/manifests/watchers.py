@@ -320,7 +320,7 @@ def read_answer(answer: bytes | tuple, manifest: spec.Watcher, *, failure: str) 
     position and its items. The position stays as the call gave it, an item drops another
     key, and a time or an amount in an item becomes text. Raise ``FatalError`` that starts
     with ``failure`` and gives the reasons."""
-    fields = manifest.emits.fields
+    fields = manifest.emits.field_names
     event = create_model(
         manifest.emits.name,
         __config__=ConfigDict(extra="ignore" if manifest.call else "forbid"),

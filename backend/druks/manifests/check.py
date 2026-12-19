@@ -247,7 +247,7 @@ class Installation:
             for name, model in registry.event_registry.items()
             if issubclass(model, WebhookEvent)
         } | {
-            manifest.emits.name: dict.fromkeys(manifest.emits.fields, object)
+            manifest.emits.name: dict.fromkeys(manifest.emits.field_names, object)
             for manifest in manifests.values()
             if manifest.kind == "Watcher"
         }

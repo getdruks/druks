@@ -8,5 +8,12 @@ runs:
 emits:
   name: outlook_calendar.event_created
   label: A new event is added to Outlook Calendar
-  fields: [event_id, title, starts_at, ends_at, organizer, attendees, has_outside_guests]
+  fields:
+    - event_id
+    - title
+    - starts_at
+    - ends_at
+    - organizer
+    - {name: attendees, type: text, many: true}
+    - {name: has_outside_guests, type: boolean}
 call: outlook_calendar.list_new_events
