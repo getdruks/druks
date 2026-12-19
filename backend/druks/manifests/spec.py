@@ -22,6 +22,8 @@ from pydantic import (
 from pydantic.alias_generators import to_camel
 from pydantic_core import PydanticCustomError
 
+from druks.mcp.constants import HEADER_NAME_PATTERN
+
 from . import constants
 
 
@@ -151,6 +153,14 @@ PackageName = Annotated[
         r"[A-Za-z_][A-Za-z0-9_]*",
         "is not the name of a top-level package. Name one installed package with no "
         "dot, such as acme_reports.",
+    ),
+]
+HeaderName = Annotated[
+    str,
+    named(
+        HEADER_NAME_PATTERN.pattern,
+        "is not the name of an HTTP header. Give a name with no space and no colon, "
+        "such as X-Api-Key.",
     ),
 ]
 Shell = Literal["bash", "python"]
@@ -893,6 +903,14 @@ class CardField(Part):
         return refuse_an_attribute_of_a_model(name)
 
 
+class CardSecret(CardField):
+    """A secret of the card. ``header`` names the HTTP header that carries the secret
+    alone, from the client of the service and from the secrets proxy of a box. A fact is
+    no credential, so it has no header."""
+
+    header: HeaderName | None = None
+
+
 class Service(Manifest):
     kind: Literal["Service"]
     name: Slug
@@ -906,19 +924,35 @@ class Service(Manifest):
             "path, such as api.mailgun.net.",
         ),
     ]
-    secrets: Annotated[list[CardField], AfterValidator(refuse_a_name_twice)]
+    secrets: Annotated[list[CardSecret], AfterValidator(refuse_a_name_twice)]
     # The fields of the card that are not secrets, such as the id of an account.
     facts: Annotated[list[CardField], AfterValidator(refuse_a_name_twice)] = []
 
     @field_validator("secrets")
     @classmethod
-    def refuse_no_secret(cls, secrets: list[CardField]) -> list[CardField]:
+    def refuse_no_secret(cls, secrets: list[CardSecret]) -> list[CardSecret]:
         if secrets:
             return secrets
         raise PydanticCustomError(
             "no_secret",
             "A Service file has no secret, so its card has nothing to paste. Add a secret.",
         )
+
+    @field_validator("secrets")
+    @classmethod
+    def refuse_a_header_twice(cls, secrets: list[CardSecret]) -> list[CardSecret]:
+        # HTTP reads the name of a header in any case, so X-Api-Key and x-api-key are one header.
+        headers = [secret.header.lower() for secret in secrets if secret.header]
+        for secret in secrets:
+            if secret.header and headers.count(secret.header.lower()) > 1:
+                raise PydanticCustomError(
+                    "header_twice",
+                    "Two secrets name the header '{header}'. A header carries one secret, and "
+                    "the case of its letters does not count. Give one of the two another "
+                    "header.",
+                    {"header": secret.header},
+                )
+        return secrets
 
     @model_validator(mode="after")
     def refuse_a_name_in_both_lists(self) -> "Service":

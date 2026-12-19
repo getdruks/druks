@@ -3,6 +3,7 @@ import os
 import shutil
 import sys
 import textwrap
+import traceback
 from datetime import UTC, datetime
 from importlib.metadata import EntryPoint, entry_points
 from pathlib import Path
@@ -12,7 +13,7 @@ from unittest.mock import AsyncMock
 
 import httpx
 import pytest
-from conftest import snapshot_webhooks
+from conftest import connect_service, snapshot_webhooks
 from dbos import DBOS
 from druks import cli, ui
 from druks.accounts.context import current_account_id
@@ -28,7 +29,12 @@ from druks.durable.models import Artifact, Run
 from druks.events.models import Event
 from druks.exceptions import ObjectNotFound
 from druks.manifests.check import check_manifests
-from druks.manifests.exceptions import ManifestError, TableChangeError, TableMismatchError
+from druks.manifests.exceptions import (
+    ManifestError,
+    ServiceFileError,
+    TableChangeError,
+    TableMismatchError,
+)
 from druks.manifests.routes import router as workflows_router
 from druks.manifests.steps import get_box_secrets
 from druks.manifests.tables import change_file_tables, check_file_tables, list_table_changes
@@ -919,12 +925,164 @@ async def test_an_admin_connects_a_service_file_on_its_card(
     assert card["connected"]
 
 
+WATCHER_FILE = """
+apiVersion: druks/v1
+kind: Watcher
+name: mailgun-watch-bounces
+watches: mailgun
+runs:
+  onSchedule: "0 0 1 1 *"
+emits:
+  name: mailgun.bounced
+  fields: [address]
+run: |
+  async def poll(mailgun, position):
+      return position, []
+"""
+
+
 def test_the_check_accepts_the_folder_again_after_the_load(manifests, declared_services):
     (manifests / "mailgun.yaml").write_text(SERVICE_FILE)
     (manifests / "mailgun-send-email.yaml").write_text(STEP_FILE)
+    (manifests / "mailgun-watch-bounces.yaml").write_text(WATCHER_FILE)
     loader.load_installed_apps()
 
     check_manifests([], installation=manifests)
+
+
+ORDERS_FILE = """
+apiVersion: druks/v1
+kind: Service
+name: acme_orders
+host: orders.acme.example
+secrets:
+  - name: api_key
+    label: API key
+    header: X-Api-Key
+  - name: partner_token
+    label: Partner token
+    help: Paste Bearer, a space and the token.
+    header: Authorization
+  - name: signing_secret
+    label: Signing secret
+"""
+CARD = {"api_key": "AKs8/r+Q2w==", "partner_token": "Bearer tok-1", "signing_secret": "sign-1"}
+
+
+@pytest.fixture
+async def orders(manifests, declared_services, druks_db, monkeypatch):
+    """The order API of the Service file acme_orders, whose card holds CARD. ``client``
+    is the client of the service, and each of its requests takes the next of
+    ``answers``."""
+    (manifests / "acme-orders.yaml").write_text(ORDERS_FILE)
+    loader.load_installed_apps()
+    await connect_service("acme_orders", identity={}, secrets=CARD)
+    fake = SimpleNamespace(requests=[], answers=[])
+
+    def handle(request: httpx.Request) -> httpx.Response:
+        fake.requests.append(request)
+        return fake.answers.pop(0)
+
+    async def handle_async_request(self, request):
+        return await httpx.MockTransport(handle).handle_async_request(request)
+
+    monkeypatch.setattr(httpx.AsyncHTTPTransport, "handle_async_request", handle_async_request)
+    fake.client = await service_registry.get("acme_orders").get_client()
+    return fake
+
+
+async def test_the_client_of_a_service_file_sends_each_secret_alone_in_the_header_it_names(
+    orders,
+):
+    orders.answers = [httpx.Response(200, json={"cursor": "c2", "orders": []})]
+
+    page = await orders.client.request("GET", "/orders", params={"after": "c1"})
+
+    assert page == {"cursor": "c2", "orders": []}
+    [request] = orders.requests
+    assert str(request.url) == "https://orders.acme.example/orders?after=c1"
+    # The signing secret names no header, so no header holds it.
+    assert {name: value for name, value in request.headers.items() if value in CARD.values()} == {
+        "x-api-key": "AKs8/r+Q2w==",
+        "authorization": "Bearer tok-1",
+    }
+
+
+async def test_a_refusal_names_the_request_and_the_answer_and_hides_each_secret_it_quotes(
+    orders,
+):
+    # The API quotes the partner token with no "Bearer".
+    orders.answers = [httpx.Response(401, text="Neither AKs8/r+Q2w== nor tok-1 is a key.")]
+
+    with pytest.raises(ServiceFileError) as refused:
+        await orders.client.request("GET", "/orders")
+
+    assert str(refused.value) == (
+        "acme_orders answered GET https://orders.acme.example/orders with HTTP 401: "
+        "Neither <redacted> nor <redacted> is a key."
+    )
+
+
+async def test_an_error_inside_the_block_of_an_open_answer_stays_as_it_is(orders):
+    orders.answers = [httpx.Response(200, text="rows")]
+    failure = httpx.ConnectError("The other API is down.")
+
+    with pytest.raises(httpx.ConnectError) as raised:
+        async with orders.client.stream("GET", "/export"):
+            raise failure
+
+    assert raised.value is failure
+
+
+@pytest.mark.parametrize(
+    ("card", "refusal"),
+    [
+        # An admin connected the card before the file named the partner token.
+        (
+            {"api_key": "AKs8/r+Q2w=="},
+            "The card of acme_orders has no 'partner_token', which its Service file names. "
+            "Paste it on the card in Settings → Connections → Services.",
+        ),
+        # A paste from a document can end with a curly quote.
+        (
+            {**CARD, "api_key": "AKs8/r+Q2w==\u2019"},
+            "The 'api_key' of the card of acme_orders holds a character that is not ASCII, "
+            "such as a curly quote, and an HTTP header takes only ASCII. Paste it again on "
+            "the card in Settings → Connections → Services.",
+        ),
+    ],
+)
+async def test_a_card_that_cannot_fill_a_header_gives_no_client_and_says_what_to_paste(
+    manifests, declared_services, druks_db, card, refusal
+):
+    (manifests / "acme-orders.yaml").write_text(ORDERS_FILE)
+    loader.load_installed_apps()
+    await connect_service("acme_orders", identity={}, secrets=card)
+
+    with pytest.raises(ServiceNotConnectedError) as refused:
+        await service_registry.get("acme_orders").get_client()
+
+    assert str(refused.value) == refusal
+
+
+async def test_a_request_that_does_not_reach_the_api_names_only_the_kind_of_the_error(
+    orders, monkeypatch
+):
+    async def fail(self, request):
+        # h11 quotes a header value that it refuses, such as a key pasted with a newline.
+        raise httpx.LocalProtocolError(f"Illegal header value b'{CARD['api_key']}\\n'")
+
+    monkeypatch.setattr(httpx.AsyncHTTPTransport, "handle_async_request", fail)
+
+    with pytest.raises(ServiceFileError) as refused:
+        await orders.client.request("GET", "/orders")
+
+    assert str(refused.value) == (
+        "Druks could not reach acme_orders for GET https://orders.acme.example/orders: "
+        "LocalProtocolError. Check the host of the Service file and the secrets of its card."
+    )
+    # DBOS logs the error of a poll that it tries again with its traceback and causes.
+    assert CARD["api_key"] not in "".join(traceback.format_exception(refused.value))
 
 
 async def test_an_account_on_no_team_can_use_the_workflow_of_a_workflow_file(manifests, druks_db):
