@@ -50,6 +50,11 @@ class PullRequestReadyForReview(PullRequestEvent):
     event_label = "A pull request is ready for review in GitHub"
 
 
+class PullRequestReviewRequested(PullRequestEvent):
+    name = "github.pr_review_requested"
+    event_label = "Somebody asks for a review of a pull request in GitHub"
+
+
 class PullRequestReviewSubmitted(WebhookEvent):
     name = "github.pr_review_submitted"
     event_label = "A pull request gets a review in GitHub"
@@ -319,6 +324,9 @@ class GitHubEvents(Webhook):
 
     async def on_pull_request_ready_for_review(self) -> Response:
         return await self._publish_pull_request(PullRequestReadyForReview)
+
+    async def on_pull_request_review_requested(self) -> Response:
+        return await self._publish_pull_request(PullRequestReviewRequested)
 
     async def _publish_pull_request(self, event: type[PullRequestEvent]) -> Response:
         pull_request = self.data["pull_request"]

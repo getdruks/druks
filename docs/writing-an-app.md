@@ -2034,7 +2034,8 @@ the claim, so that the provider can retry.
 ### GitHub facts
 
 The operator App's webhook publishes `github.pr_opened`, `github.pr_synchronized`,
-`github.pr_edited`, and `github.pr_ready_for_review`, the App's own pull requests included.
+`github.pr_edited`, `github.pr_ready_for_review`, and `github.pr_review_requested`, the App's
+own pull requests included.
 Each carries `repo`, `pr_number`, `branch`, `is_fork`, `base_branch`,
 `head_sha`, `title`, `body`, `draft`, `author`, and `author_can_write`. A fork
 can use any branch name. A subscriber that matches on `branch` then filters with
