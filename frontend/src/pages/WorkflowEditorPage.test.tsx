@@ -14,6 +14,7 @@ function renderEditor(editor: ReactElement, path = '/workflows/new') {
   if (!vi.isMockFunction(api.agents)) vi.spyOn(api, 'agents').mockResolvedValue([])
   vi.spyOn(api, 'listWorkflowEvents').mockResolvedValue({
     'mail.arrived': { label: 'Mail arrives in Mail', service: 'Mail', inputs: [{ name: 'address', type: 'text', optional: true, many: false }], signIn: null, schedule: '*/5 * * * *', packagedWatcher: null },
+    'google_drive.file_created': { label: 'A new file is added to Google Drive', service: 'Google Drive', inputs: [], signIn: { slug: 'google_drive', access: ['read', 'files'] }, schedule: '*/5 * * * *', packagedWatcher: null },
   })
   const queryClient = new QueryClient({ defaultOptions: { queries: { retry: false } } })
   const location = memoryLocation({ path, record: true })
@@ -205,6 +206,17 @@ describe('WorkflowEditorPage', () => {
     expect(await screen.findByText('Every day at 11:45 (UTC)')).toBeTruthy()
     fireEvent.click(screen.getByText('Every day at 11:45 (UTC)'))
     expect(await screen.findByText('It runs in UTC, the installation timezone.')).toBeTruthy()
+  })
+
+  it('offers an event without the name of its service, and starts the workflow on its whole label', async () => {
+    vi.spyOn(api, 'readWorkflowFile').mockResolvedValue({ ...SAVED, text: `${SAMPLE}runs:\n  onEvent:\n    google_drive.file_created: {}\n` })
+    vi.spyOn(api, 'checkWorkflowFile').mockResolvedValue(VALID)
+    renderEditor(<WorkflowEditPage />, '/workflows/edit?file=scan.yaml')
+
+    fireEvent.click(await screen.findByText('When a new file is added to Google Drive'))
+    expect(screen.getByRole<HTMLInputElement>('radio', { name: 'A new file is added' }).checked).toBe(true)
+    fireEvent.change(screen.getByLabelText('Service'), { target: { value: 'Mail' } })
+    expect(screen.getByRole('radio', { name: 'Mail arrives' })).toBeTruthy()
   })
 
   it('removes the second of two steps with one name, and saves over the text that it opened', async () => {

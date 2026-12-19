@@ -556,6 +556,7 @@ def test_app_and_service_tables_pass_through_setup(tmp_path):
         "gmail": {"enabled": True},
         "sentry": {"enabled": True},
         "notion": {"enabled": True},
+        "google_drive": {"enabled": True},
     }
 
     toml_path.write_text(
@@ -563,6 +564,7 @@ def test_app_and_service_tables_pass_through_setup(tmp_path):
         .replace("[services.gmail]\nenabled = true\n", "")
         .replace("[services.sentry]\nenabled = true\n", "")
         .replace("[services.notion]\nenabled = true\n", "")
+        .replace("[services.google_drive]\nenabled = true\n", "")
         + "\n[apps.software_factory]\nenabled = false\n\n[services.jira]\nenabled = false\n"
     )
 
