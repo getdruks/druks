@@ -1,8 +1,9 @@
 import json
 import logging
+from datetime import UTC, datetime, timedelta
 from importlib import import_module
 from types import SimpleNamespace
-from unittest.mock import AsyncMock
+from unittest.mock import AsyncMock, Mock
 
 import httpx
 import pytest
@@ -29,6 +30,8 @@ POST = {
         }
     ],
 }
+# The time of the first poll of the watcher.
+START = datetime(2027, 1, 4, 9, 0, tzinfo=UTC)
 APP_FILE = """
 apiVersion: druks/v1
 kind: App
@@ -80,6 +83,52 @@ def card(postiz, monkeypatch):
 @pytest.fixture
 def settings(postiz):
     return postiz.Postiz.settings_model(api_url=API_URL, api_key=KEY)
+
+
+@pytest.fixture
+def poll(postiz, card, monkeypatch):
+    """One poll of the watcher, ``at`` hours after the first poll. Druks keeps the position
+    as JSON between two polls."""
+    clock = Mock(wraps=datetime)
+    monkeypatch.setattr(postiz.client, "datetime", clock)
+
+    async def poll(position, at=0, **arguments):
+        clock.now.return_value = START + timedelta(hours=at)
+        client = await postiz.Postiz.get_client()
+        position, results = await client.list_due_results(position, **arguments)
+        return json.loads(json.dumps(position)), results
+
+    return poll
+
+
+def post(post_id: str, hours: float, **fields) -> dict:
+    """A published post as Postiz lists it, published ``hours`` after the first poll, with
+    ``fields`` over its own."""
+    return {
+        "id": post_id,
+        "publishDate": (START + timedelta(hours=hours)).strftime("%Y-%m-%dT%H:%M:%S.000Z"),
+        "state": "PUBLISHED",
+        "releaseId": f"urn:li:share:{post_id}",
+        "integration": {"id": LINKEDIN["id"], "providerIdentifier": "linkedin"},
+        **fields,
+    }
+
+
+def listed(*posts: dict) -> httpx.Response:
+    return httpx.Response(200, json={"posts": list(posts)})
+
+
+def figures(*series: dict) -> httpx.Response:
+    return httpx.Response(200, json=list(series))
+
+
+def series(label: str, *totals: tuple) -> dict:
+    """The figure ``label`` of a post, with each ``(date, total)`` of ``totals``."""
+    return {
+        "label": label,
+        "data": [{"total": total, "date": date} for date, total in totals],
+        "percentageChange": 0,
+    }
 
 
 def test_the_card_keeps_the_api_url_without_its_last_slash(postiz):
@@ -142,6 +191,7 @@ async def test_the_card_refuses_a_key_when_postiz_gives_no_answer(
 async def test_each_call_sends_postiz_its_request_with_the_key(postiz, card, postiz_api):
     connect = {"url": "https://postiz.example.com/integrations/connect/7f3a"}
     created = [{"postId": "cm4post", "integration": LINKEDIN["id"]}]
+    analytics = [series("Likes", ("2027-01-05", "150"), ("2027-01-06", "175"))]
     postiz_api.answers = [
         httpx.Response(200, json=[LINKEDIN]),
         httpx.Response(200, json=connect),
@@ -149,6 +199,7 @@ async def test_each_call_sends_postiz_its_request_with_the_key(postiz, card, pos
         httpx.Response(201, json=created),
         httpx.Response(200, json={"posts": [{"id": "cm4post", "group": "g1"}]}),
         httpx.Response(200, json={}),
+        httpx.Response(200, json=analytics),
     ]
     client = await postiz.Postiz.get_client()
 
@@ -162,6 +213,7 @@ async def test_each_call_sends_postiz_its_request_with_the_key(postiz, card, pos
         {"id": "cm4post", "group": "g1"}
     ]
     await client.delete_post("cm4post")
+    assert await client.get_post_analytics("cm4post") == analytics
 
     assert [(request.method, request.url) for request in postiz_api.requests] == [
         ("GET", httpx.URL(f"{API}/integrations")),
@@ -176,6 +228,7 @@ async def test_each_call_sends_postiz_its_request_with_the_key(postiz, card, pos
             ),
         ),
         ("DELETE", httpx.URL(f"{API}/posts/cm4post")),
+        ("GET", httpx.URL(f"{API}/analytics/post/cm4post", params={"date": "7"})),
     ]
     assert {request.headers["Authorization"] for request in postiz_api.requests} == {KEY}
     assert json.loads(postiz_api.requests[1].content) == {
@@ -231,3 +284,170 @@ def test_a_step_of_an_app_file_takes_the_key_of_postiz(postiz, tmp_path):
     app_file.write_text(APP_FILE)
 
     check_manifests([app_file])
+
+
+async def test_the_first_poll_starts_at_now_and_a_post_gives_no_age_that_it_reached_before(
+    poll, postiz_api
+):
+    start, results = await poll(None)
+    assert (results, postiz_api.requests) == ([], [])
+    # The post was 50 hours old at the first poll.
+    old = post("cm4old", -50)
+    postiz_api.answers = [listed(old)]
+    position, results = await poll(start, 1)
+    assert results == []
+
+    postiz_api.answers = [listed(old), figures()]
+    _, results = await poll(position, 118)
+
+    assert [result["hours"] for result in results] == [168]
+
+
+async def test_a_poll_reads_the_figures_only_of_a_published_post_that_reached_an_age(
+    poll, postiz_api
+):
+    start, _ = await poll(None)
+    postiz_api.answers = [
+        listed(
+            post("cm4due", 1),
+            post("cm4young", 10),
+            post("cm4queued", 1, state="QUEUE"),
+            post("cm4failed", 1, state="ERROR"),
+            post("cm4unknown", 1, releaseId=""),
+            post("cm4missing", 1, releaseId="missing"),
+            post("cm4weekly", 1, intervalInDays=7),
+        ),
+        figures(),
+    ]
+
+    _, results = await poll(start, 30, hours=[24])
+
+    assert [result["live_post"] for result in results] == ["linkedin:urn:li:share:cm4due"]
+    assert [request.url.path for request in postiz_api.requests] == [
+        "/api/public/v1/posts",
+        "/api/public/v1/analytics/post/cm4due",
+    ]
+
+
+async def test_a_post_gives_one_result_for_each_age(poll, postiz_api):
+    start, _ = await poll(None)
+    live = post("cm4post", 1)
+    postiz_api.answers = [listed(live), figures()]
+    position, first = await poll(start, 49)
+    postiz_api.answers = [listed(live)]
+    position, again = await poll(position, 50)
+    postiz_api.answers = [listed(live), figures()]
+    position, second = await poll(position, 169)
+    postiz_api.answers = [listed(live)]
+    _, last = await poll(position, 170)
+
+    assert [result["hours"] for result in first + again + second + last] == [48, 168]
+    assert postiz_api.answers == []
+
+
+async def test_a_post_that_reached_both_ages_during_a_break_gives_only_the_newest(poll, postiz_api):
+    start, _ = await poll(None)
+    live = post("cm4post", 1)
+    postiz_api.answers = [listed(live), figures()]
+    position, results = await poll(start, 200)
+    postiz_api.answers = [listed(live)]
+    _, later = await poll(position, 201)
+
+    assert [result["hours"] for result in results + later] == [168]
+
+
+async def test_a_backlog_over_the_limit_comes_oldest_first_over_two_polls(postiz, poll, postiz_api):
+    limit = postiz.client.RESULTS_PER_POLL
+    start, _ = await poll(None)
+    # One post each hour, which Postiz lists newest first.
+    posts = [post(f"cm4post{number:02}", number + 1) for number in range(limit + 2)]
+    postiz_api.answers = [listed(*reversed(posts)), *[figures()] * limit]
+    position, first = await poll(start, 60)
+    assert len(postiz_api.requests) == 1 + limit
+
+    postiz_api.answers = [listed(*reversed(posts)), figures(), figures()]
+    _, second = await poll(position, 61)
+
+    assert len(first) == limit
+    assert [result["live_post"] for result in first + second] == [
+        f"linkedin:urn:li:share:{each['id']}" for each in posts
+    ]
+    # The second search reaches back to the first post that waited, which became due at 59.
+    assert [
+        request.url for request in postiz_api.requests if request.url.path.endswith("/posts")
+    ] == [
+        httpx.URL(
+            f"{API}/posts",
+            params={
+                "startDate": (START - timedelta(hours=168)).isoformat(),
+                "endDate": (START + timedelta(hours=12)).isoformat(),
+            },
+        ),
+        httpx.URL(
+            f"{API}/posts",
+            params={
+                "startDate": (START + timedelta(hours=59 - 168)).isoformat(),
+                "endDate": (START + timedelta(hours=13)).isoformat(),
+            },
+        ),
+    ]
+
+
+async def test_a_result_names_the_post_on_its_network_and_the_time_of_the_read(poll, postiz_api):
+    start, _ = await poll(None)
+    page = {"id": "cm4page", "providerIdentifier": "linkedin-page"}
+    facebook = {"id": "cm4facebook", "providerIdentifier": "facebook"}
+    x = {"id": "cm4x", "providerIdentifier": "x"}
+    postiz_api.answers = [
+        listed(
+            post("cm4post1", 1, integration=page),
+            post("cm4post2", 2, integration=facebook, releaseId="104857600_122100000002"),
+            post("cm4post3", 3, integration=x, releaseId="1879000000000000001"),
+        ),
+        figures(),
+        figures(),
+        figures(),
+    ]
+
+    _, results = await poll(start, 60)
+
+    read_at = START + timedelta(hours=60)
+    assert [(result["live_post"], result["observed_at"]) for result in results] == [
+        ("linkedin:urn:li:share:cm4post1", read_at),
+        ("facebook:122100000002", read_at),
+        ("x:1879000000000000001", read_at),
+    ]
+
+
+async def test_each_figure_is_the_newest_total_of_its_labels_and_null_when_postiz_has_none(
+    poll, postiz_api
+):
+    start, _ = await poll(None)
+    postiz_api.answers = [
+        listed(post("cm4post1", 1), post("cm4post2", 2), post("cm4post3", 3)),
+        figures(
+            # The newest day has no number yet.
+            series("Views", ("2027-01-06", "80"), ("2027-01-08", None), ("2027-01-07", "120")),
+            series("Likes", ("2027-01-07", "0")),
+            series("Comments", ("2027-01-07", "4")),
+        ),
+        figures(
+            series("Impressions", ("2027-01-07", "900")),
+            series("Reactions", ("2027-01-07", "12")),
+            series("Replies", ("2027-01-07", "3")),
+            series("Retweets", ("2027-01-07", "5")),
+        ),
+        # Postiz answers an empty list when the network failed.
+        figures(),
+    ]
+
+    _, results = await poll(start, 60)
+
+    assert [
+        {figure: result[figure] for figure in ("views", "likes", "comments", "shares")}
+        for result in results
+    ] == [
+        {"views": 120, "likes": 0, "comments": 4, "shares": None},
+        {"views": 900, "likes": 12, "comments": 3, "shares": 5},
+        {"views": None, "likes": None, "comments": None, "shares": None},
+    ]
