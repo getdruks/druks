@@ -8,7 +8,7 @@ import {
   type RefObject,
 } from 'react'
 import { useQuery } from '@tanstack/react-query'
-import { Activity, AppWindow, ArrowLeft, Bot, CalendarDays, LayoutGrid, MessageSquare, Monitor, MonitorCheck, MonitorOff, Search, Settings, Workflow } from 'lucide-react'
+import { Activity, AppWindow, ArrowLeft, Bot, CalendarDays, ChartNoAxesCombined, LayoutGrid, MessageSquare, Monitor, MonitorCheck, MonitorOff, Search, Settings, Workflow } from 'lucide-react'
 import { Link, Redirect, Route, Router, Switch, useLocation, type RouterProps } from 'wouter'
 import { navigate as browserNavigate, useLocationProperty } from 'wouter/use-browser-location'
 
@@ -33,6 +33,7 @@ import { ChatPage } from './pages/ChatPage'
 import { LoginWindowPage } from './pages/LoginWindowPage'
 import { StepPage } from './pages/StepPage'
 import { SchedulesPage } from './pages/SchedulesPage'
+import { UsagePage } from './pages/UsagePage'
 import { WorkflowEditPage, WorkflowEditorPage } from './pages/WorkflowEditorPage'
 import { WorkflowPage } from './pages/WorkflowPage'
 import { WorkflowsPage } from './pages/WorkflowsPage'
@@ -47,7 +48,7 @@ import { appHome, appLabel, appOwning, getAppUI, registeredApps } from './apps/r
 
 const ROUTER_BASE = import.meta.env.BASE_URL.replace(/\/$/, '')
 const SHELL_PAGES: Record<string, string> = {
-  '/': 'Dashboard', '/events': 'Activity', '/schedules': 'Schedules',
+  '/': 'Dashboard', '/events': 'Activity', '/usage': 'Usage', '/schedules': 'Schedules',
   '/workflows': 'Workflows',
 }
 
@@ -132,7 +133,7 @@ export function App({ account }: { account: Account }) {
     const proceed = () => {
       position.current += options?.replace ? 0 : 1
       const work =
-        !window.location.pathname.startsWith(settingsPath) && window.location.pathname !== `${ROUTER_BASE}/usage` && to.startsWith(settingsPath)
+        !window.location.pathname.startsWith(settingsPath) && to.startsWith(settingsPath)
           ? {
               path: window.location.pathname,
               search: window.location.search.slice(1),
@@ -185,7 +186,7 @@ function AppContexts({
   const [work, setWork] = useState<{ path: string; search: string; hash: string }>(
     () => window.history.state?.druksWork ?? { path: `${ROUTER_BASE}/`, search: '', hash: '' },
   )
-  if (location !== '/usage' && !isSettings && (work.path !== rawPath || work.search !== search || work.hash !== hash))
+  if (!isSettings && (work.path !== rawPath || work.search !== search || work.hash !== hash))
     setWork({ path: rawPath, search, hash })
   if (
     isSettings &&
@@ -209,7 +210,6 @@ function AppContexts({
 
   return (
     <>
-      {location === '/usage' && <Redirect to="/settings/usage" replace />}
       <Router base={ROUTER_BASE} hook={workLocation} searchHook={workQuery} aroundNav={aroundNav}>
         <AppShell account={account} hidden={isSettings} unsavedFormRef={unsavedFormRef} />
       </Router>
@@ -298,7 +298,7 @@ function AppShell({
       const isInField = event.target instanceof HTMLElement
         && (event.target.isContentEditable || event.target.matches('input, select, textarea'))
       if (event.key === 'Escape' && !isInField) {
-        const sharedDetail = location === '/events' || location === '/schedules' || location === '/agents'
+        const sharedDetail = location === '/events' || location === '/usage' || location === '/schedules' || location === '/agents'
         const parent = ui?.parentPath?.(location) ?? (sharedDetail && app ? appHome(app) : undefined)
         if (parent) {
           if (navCount.current > 0) window.history.back()
@@ -359,11 +359,19 @@ function AppShell({
             </Link>
             <Link
               href="/events"
-              className="sidebar-link sidebar-link--group"
+              className="sidebar-link"
               aria-current={location === '/events' ? 'page' : undefined}
             >
               <Activity size={17} aria-hidden="true" />
               Activity
+            </Link>
+            <Link
+              href="/usage"
+              className="sidebar-link"
+              aria-current={location === '/usage' ? 'page' : undefined}
+            >
+              <ChartNoAxesCombined size={17} aria-hidden="true" />
+              Usage
             </Link>
             <Link
               href="/schedules"
@@ -375,7 +383,7 @@ function AppShell({
             </Link>
             <Link
               href="/agents"
-              className="sidebar-link sidebar-link--group"
+              className="sidebar-link"
               aria-current={isAgents ? 'page' : undefined}
             >
               <Bot size={17} aria-hidden="true" />
@@ -549,6 +557,9 @@ function AppShell({
           </Route>
           <Route path="/chat/:id?">
             {(params) => <ChatPage id={params.id} account={account} />}
+          </Route>
+          <Route path="/usage">
+            <UsagePage />
           </Route>
           <Route path="/schedules">
             <SchedulesPage isAdmin={account.role === 'admin'} />

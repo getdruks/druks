@@ -14,7 +14,6 @@ import {
   ArrowLeft,
   ArrowUpRight,
   BookOpen,
-  ChartNoAxesCombined,
   Cpu,
   KeyRound,
   Link as LinkIcon,
@@ -46,7 +45,6 @@ import { harnessColors } from '../lib/harnessColors'
 import { useThemePreference } from '../lib/preferences'
 import { ManifestDetails } from './ManifestDetails'
 import { Page } from './Page'
-import { UsagePage } from '../pages/UsagePage'
 import { workflowMapQuery } from '../lib/workflows'
 import { PeoplePane } from './PeoplePane'
 import { PhonesPane } from './PhonesPane'
@@ -89,7 +87,6 @@ const SECTIONS: { id: string; label: string; group: string; icon: LucideIcon }[]
   { id: 'people', label: 'People', group: 'Organization', icon: Users },
   { id: 'teams', label: 'Teams', group: 'Organization', icon: UsersRound },
   { id: 'personal', label: 'Preferences', group: 'Personal', icon: SlidersHorizontal },
-  { id: 'usage', label: 'Usage', group: 'Personal', icon: ChartNoAxesCombined },
   { id: 'api-tokens', label: 'API tokens', group: 'Personal', icon: KeyRound },
   { id: 'phones', label: 'Phones', group: 'Personal', icon: Smartphone },
 ]
@@ -666,7 +663,7 @@ export function SettingsPages({
         id={appName ? 'app-settings-content' : 'settings-content'}
         tabIndex={-1}
       >
-        {section === 'usage' ? <UsagePage /> : <Page inset>
+        <Page inset>
           {paneSection === 'details' && part?.file ? (
             <header className="wf-detail-head"><div>
               <h1 ref={heading} tabIndex={-1}>{part.title}<span className="druks-badge">App</span></h1>
@@ -998,7 +995,7 @@ export function SettingsPages({
             (!validAppPage || (!sections.some((entry) => entry.id === section) && !app)) && (
               <p>No settings page matches this address.</p>
             )}
-        </Page>}
+        </Page>
       </Content>
       {formPage && (
         <footer className="settings-save-bar">

@@ -43,9 +43,8 @@ export function useUsage() {
 }
 
 /**
- * Scrape history for the usage page's trend sparklines + burn-rate
- * math. New points land when a scrape writes a snapshot, so a 60s
- * refetch mirrors :func:`useUsage`.
+ * Scrape history for the pace of each quota window on the Usage page. A
+ * scrape adds the new points, so a 60s refetch mirrors :func:`useUsage`.
  */
 export function useUsageHistory() {
   return useQuery<UsageHistoryResponse>({

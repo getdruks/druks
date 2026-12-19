@@ -36,7 +36,7 @@ them, copy the same files from a newer release.
 
 - The work sidebar and searchable installed app roster
 - Settings
-- Dashboard, Chat, Activity, Schedules, Agents, Browsers, and Workflows
+- Dashboard, Chat, Activity, Usage, Schedules, Agents, Browsers, and Workflows
 - Shared routing and fallback behavior.
 
 `src/components/Page.tsx` owns page width, outer spacing, and scrolling. Use
@@ -60,13 +60,11 @@ Import the module one time from `src/apps/index.ts`. The shell finds the
 registration and does not hardcode the app name.
 
 The work sidebar keeps the same destinations across app pages. The Dashboard
-opens at `/`. Dashboard and Chat form the first group. Activity and Schedules
-come next, then Agents, Browsers, and Workflows, then Apps. Usage is a personal Settings
-section at `/settings/usage`. The route `/usage` redirects there.
-App-declared navigation appears below the page
-header. Settings opens from the bottom of the sidebar. Below 650 px, a
-navigation button opens a modal drawer. Escape closes the drawer and returns
-focus to the button.
+opens at `/`. The links are one list: Dashboard, Chat, Activity, Usage, Schedules,
+Agents, Browsers, and Workflows. Apps come after it. App-declared navigation
+appears below the page header. Settings opens from the bottom of the sidebar.
+Below 650 px, a navigation button opens a modal drawer. Escape closes the drawer
+and returns focus to the button.
 
 The Dashboard shows members the Workflows table with their own latest runs
 when no app filter is active. The Workflows page at `/workflows` adds List and

@@ -1,10 +1,9 @@
-import '../operations.css'
 import { Page } from '../components/Page'
 import { UsagePanel } from '../components/UsagePanel'
 
 export function UsagePage() {
   return (
-    <Page inset scroll="page" className="page-usage">
+    <Page inset scroll="page">
       <UsagePanel />
     </Page>
   )
