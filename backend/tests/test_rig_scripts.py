@@ -98,8 +98,12 @@ def test_a_second_pull_brings_nothing(boxes):
     assert (box / "app.py").read_text() == "value = 1\nformatted\n"
 
 
-def test_connect_puts_the_rig_first_in_the_ssh_config_once(tmp_path):
-    env = {"HOME": str(tmp_path), "PATH": "/usr/bin:/bin"}
+def test_connect_puts_the_rig_first_in_the_ssh_config_once_and_opens_the_connection(tmp_path):
+    ssh = tmp_path / "bin" / "ssh"
+    ssh.parent.mkdir()
+    ssh.write_text('#!/bin/sh\necho "$*" >> "$HOME/calls"\n')
+    ssh.chmod(0o755)
+    env = {"HOME": str(tmp_path), "PATH": f"{ssh.parent}:/usr/bin:/bin"}
     (tmp_path / ".druks").mkdir()
     (tmp_path / ".ssh").mkdir()
     (tmp_path / ".ssh" / "config").write_text("Host github.com\n  User git\n")
@@ -114,6 +118,8 @@ def test_connect_puts_the_rig_first_in_the_ssh_config_once(tmp_path):
     )
     proxy = f"ProxyCommand {druks}/tailcat --key={druks}/rig.private.json tcpGFwWCC_Tc-RRb 22"
     assert proxy in (druks / "rig_ssh_config").read_text()
+    # The second binding first ends the connection of the first one.
+    assert (tmp_path / "calls").read_text() == "-O exit rig\nrig true\n" * 2
 
 
 def test_an_unknown_verb_is_refused(boxes):
