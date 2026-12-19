@@ -1,0 +1,11 @@
+apiVersion: druks/v1
+kind: Watcher
+name: zendesk-new-tickets
+watches: zendesk
+runs:
+  onSchedule: "*/5 * * * *"
+emits:
+  name: zendesk.ticket_created
+  label: A new ticket arrives in Zendesk
+  fields: [ticket_id, subject, requester, priority, status, url, created_at]
+call: zendesk.list_new_tickets

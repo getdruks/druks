@@ -552,7 +552,10 @@ def test_app_and_service_tables_pass_through_setup(tmp_path):
     env_path = tmp_path / ".env"
     _run(env_path, provider="docker")
     toml_path = tmp_path / "druks.toml"
-    assert _read_toml(toml_path)["services"]["gmail"]["enabled"]
+    assert _read_toml(toml_path)["services"] == {
+        "gmail": {"enabled": True},
+        "zendesk": {"enabled": True},
+    }
 
     toml_path.write_text(
         toml_path.read_text().replace("[services.gmail]\nenabled = true\n", "")
@@ -569,7 +572,7 @@ def test_app_and_service_tables_pass_through_setup(tmp_path):
 
     config = _read_toml(toml_path)
     assert config["apps"] == {"software_factory": {"enabled": False}}
-    assert config["services"] == {"jira": {"enabled": False}}
+    assert config["services"] == {"zendesk": {"enabled": True}, "jira": {"enabled": False}}
     assert config["providers"] == {"anthropic": {"sign_in": "setup_token"}}
     assert not any("JIRA" in key or "SOFTWARE_FACTORY" in key for key in read_env(env_path))
 
