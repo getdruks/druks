@@ -3049,7 +3049,6 @@ def test_a_prompt_with_no_box_prints_each_read_of_the_workspace():
 @pytest.mark.parametrize(
     ("slug", "service", "file_name"),
     [
-        ("gmail", "Gmail", "gmail-inbox-arrivals.yaml"),
         ("google_drive", "GoogleDrive", "google-drive-new-files.yaml"),
         ("notion", "Notion", "notion-new-pages.yaml"),
         ("outlook_calendar", "OutlookCalendar", "outlook-calendar-new-events.yaml"),
@@ -3059,7 +3058,8 @@ def test_a_prompt_with_no_box_prints_each_read_of_the_workspace():
     ],
 )
 def test_the_watcher_of_a_service_passes_the_check(declared_services, slug, service, file_name):
-    # No app of the suite uses these services, so the test declares each one.
+    # No app of the suite uses these services, so the test declares each one. Gmail is
+    # declared already, and the events of the workflow editor hold its watcher.
     module = importlib.import_module(f"druks.services.{slug}")
     service_registry.register(getattr(module, service))
 

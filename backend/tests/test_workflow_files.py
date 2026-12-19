@@ -194,7 +194,11 @@ async def test_each_event_of_a_webhook_or_a_watcher_has_its_label(
         "inputs": [{"name": "address", "type": "markdown", "many": False, "optional": True}],
         "signIn": None,
         "schedule": "0 0 1 1 *",
-        "watcher": None,
+        "watcher": {
+            "name": "mailgun-watch-bounces",
+            "file": "mailgun-watch-bounces.yaml",
+            "isEditable": True,
+        },
     }
 
 
