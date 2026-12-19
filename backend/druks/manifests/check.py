@@ -1,3 +1,4 @@
+import ast
 import graphlib
 import importlib.util
 import inspect
@@ -636,16 +637,29 @@ class Installation:
                         "a fork. No such event starts a workflow. Remove the filter.",
                     )
 
-    def check_script(self, script, shell, key):
-        """Yield a refusal when the script does not parse. With the lint, yield one for
-        each finding of ruff or shellcheck in a script that parses. A script with no
-        ``shell`` is bash."""
+    def check_script(self, script, shell, key, fix="Correct it.", used_imports=()):
+        """Yield a refusal when the script does not parse, with ``fix`` after the reason.
+        With the lint, yield one for each finding of ruff or shellcheck in a script that
+        parses. Ruff counts each import of ``used_imports``, such as
+        ``acme_orders.watchers.poll``, as used. A script with no ``shell`` is bash."""
         if shell == "python":
             linter = constants.RUFF
+            if used_imports:
+                # The JSON of a list of names is a list of TOML too. Only ruff 0.7.0 and
+                # newer take the setting, so a script with no such import does not give it.
+                allowed = f"lint.pyflakes.allowed-unused-imports = {json.dumps(used_imports)}"
+                linter = [*linter, "--config", allowed]
             try:
                 compile(script, key, "exec")
             except SyntaxError as error:
-                yield key, f"Line {error.lineno} is not Python: {error.msg}. Correct it."
+                yield key, f"Line {error.lineno} is not Python: {error.msg}. {fix}"
+                return
+            except (RecursionError, MemoryError):
+                yield (
+                    key,
+                    "The code holds too many expressions inside each other for Python to "
+                    f"read. {fix}",
+                )
                 return
         else:
             linter = constants.SHELLCHECK
@@ -660,7 +674,7 @@ class Installation:
             # code says that it does not.
             if parsed.returncode:
                 line, reason = re.search(r"line (\d+): (.*)", parsed.stderr).groups()
-                yield key, f"Line {line} is not bash: {reason}. Correct it."
+                yield key, f"Line {line} is not bash: {reason}. {fix}"
                 return
         if self.lint:
             tool = linter[0]
@@ -671,7 +685,15 @@ class Installation:
                     f"{tool} is not installed, and 'druks check manifest' lints each "
                     f"{shell or 'bash'} script with it. Install {tool}, or pass --no-lint."
                 ) from error
-            for finding in json.loads(linted.stdout):
+            try:
+                findings = json.loads(linted.stdout)
+            except json.JSONDecodeError as error:
+                reason = linted.stderr.strip().partition("\n")[0]
+                raise ManifestError(
+                    f"{tool} did not lint the script of '{key}': {reason}. Install a newer "
+                    f"{tool}, or pass --no-lint."
+                ) from error
+            for finding in findings:
                 if shell == "python":
                     line, code = finding["location"]["row"], finding["code"]
                 else:
@@ -1916,18 +1938,7 @@ class Installation:
         if watcher.watches not in self.secret_fields:
             yield (
                 "watches",
-                f"'{watcher.watches}' names no service. Name a service of Druks or a Service file.",
-            )
-        elif (
-            watcher.run
-            and watcher.watches not in self.sign_in_services
-            and watcher.watches in self.services_no_box_holds
-        ):
-            yield (
-                "watches",
-                f"People do not sign in to '{watcher.watches}', and it has no host with a "
-                "pasted secret, so a script cannot reach it. Watch a service that people sign "
-                "in to, or a service with a host and a pasted secret, such as a Service file.",
+                f"'{watcher.watches}' names no service. Name a service of Druks.",
             )
         elif watcher.watches in self.sign_in_services:
             # A file with no ``access`` asks as one that names only the service.
@@ -1974,33 +1985,67 @@ class Installation:
                 "such as '0 9 28 2 *'.",
             )
         if watcher.run:
-            yield from self.check_script(watcher.run, watcher.shell, "run")
-        elif watcher.watches in self.secret_fields:
-            yield from self.check_call(watcher)
+            yield from self.check_poll(watcher.run)
+        if watcher.watches in self.secret_fields:
+            yield from self.check_client(watcher)
 
-    def check_call(self, watcher):
+    def check_poll(self, run):
+        """Yield the refusals of ``run``, the Python of a watcher. It defines ``poll`` at its
+        top level, with an ``async def`` or with an import, and it passes the lint. Druks
+        calls ``poll``, so ruff counts its import as used. The check reads the code and runs
+        none of it, so a package that is not installed and a ``with`` that does not fit
+        ``poll`` fail at the first poll."""
+        fix = "Write Python that defines async def poll(client, position)."
+        try:
+            statements = ast.parse(run).body
+        except (SyntaxError, RecursionError, MemoryError):
+            yield from self.check_script(run, "python", "run", fix)
+            return
+        is_defined = False
+        # Ruff names an import by its module and its name.
+        imports = []
+        for statement in statements:
+            match statement:
+                case ast.AsyncFunctionDef(name="poll"):
+                    is_defined = True
+                case ast.FunctionDef(name="poll", lineno=line):
+                    is_defined = True
+                    yield (
+                        "run",
+                        f"Line {line} defines poll with no async, and Druks awaits poll. {fix}",
+                    )
+                case ast.ImportFrom(module=module, names=names):
+                    imports += [
+                        f"{module}.{alias.name}"
+                        for alias in names
+                        if (alias.asname or alias.name) == "poll"
+                    ]
+        if not (is_defined or imports):
+            yield "run", f"The code defines no poll at its top level. {fix}"
+        yield from self.check_script(run, "python", "run", fix, imports)
+
+    def check_client(self, watcher):
         """Yield a refusal when Druks cannot make the client of the service that
-        ``watcher`` watches, or when the client has no call that the file can name with
-        its ``with``. Druks makes the client of a sign-in with ``get_client(connection)``,
-        and the client of a card with ``get_client()``. The class of the client is the
-        return annotation of ``get_client``, so the check makes no client."""
-        slug, _, name = watcher.call.partition(".")
-        # A script reaches a service that people sign in to, or a host with a pasted secret.
-        fix = "Write the watcher with 'run'."
-        if slug not in self.sign_in_services and slug in self.services_no_box_holds:
-            fix = f"A script cannot reach '{slug}' either. Watch another service."
+        ``watcher`` watches, or when the client has no call that the ``call`` of the file
+        can name with its ``with``. Druks makes the client of a sign-in with
+        ``get_client(connection)``, and the client of a card with ``get_client()``. A
+        ``call`` and a ``poll`` get the same client. The class of the client is the return
+        annotation of ``get_client``, so the check makes no client. Only a ``call`` needs
+        that class, so the check reads the annotations only for a ``call``."""
+        slug = watcher.watches
         get_client = self.client_factories.get(slug)
         if not get_client:
             yield (
-                "call",
-                f"The service '{slug}' has no client, so a watcher cannot call it. {fix}",
+                "watches",
+                f"The service '{slug}' has no client, so a watcher cannot poll it. Watch "
+                "another service.",
             )
             return
         try:
-            signature = inspect.signature(get_client, eval_str=True)
+            signature = inspect.signature(get_client, eval_str=bool(watcher.call))
         except NameError as error:
             yield (
-                "call",
+                "watches",
                 f"Druks cannot read the annotations of the get_client of '{slug}': {error}. "
                 "Import each name that they use at run time, not only for type checking.",
             )
@@ -2014,43 +2059,43 @@ class Installation:
         ]
         if slug in self.sign_in_services and taken != ["connection"]:
             yield (
-                "call",
+                "watches",
                 f"People sign in to '{slug}', so Druks polls each sign-in with the client "
                 f"that get_client(connection) makes. The get_client of '{slug}' takes "
-                f"{', '.join(taken) or 'nothing'}. {fix}",
+                f"{', '.join(taken) or 'nothing'}. Watch another service.",
             )
-            return
-        if slug not in self.sign_in_services and taken:
+        elif slug not in self.sign_in_services and taken:
             yield (
-                "call",
+                "watches",
                 f"People do not sign in to '{slug}', so Druks polls its card with the client "
                 f"that get_client() makes. The get_client of '{slug}' takes "
-                f"{', '.join(taken)}. {fix}",
+                f"{', '.join(taken)}. Watch another service.",
             )
-            return
-        client = signature.return_annotation
-        calls = [
-            each
-            for each, method in inspect.getmembers(client, inspect.iscoroutinefunction)
-            if list(inspect.signature(method).parameters)[1:2] == ["position"]
-        ]
-        if name not in calls:
-            yield (
-                "call",
-                f"The client of '{slug}' has no watcher call '{name}'. A watcher call is an "
-                "async method whose first argument is position. Its watcher calls are: "
-                f"{', '.join(calls) or 'none'}.",
-            )
-            return
-        try:
-            # The client and the position come before the arguments of ``with``.
-            inspect.signature(getattr(client, name)).bind(None, None, **watcher.arguments)
-        except TypeError as error:
-            yield (
-                "with",
-                f"'with' does not fit {watcher.call}: {error}. Give each argument that the "
-                "call requires, and no argument that it does not take.",
-            )
+        elif watcher.call:
+            client = signature.return_annotation
+            name = watcher.call.partition(".")[2]
+            calls = [
+                each
+                for each, method in inspect.getmembers(client, inspect.iscoroutinefunction)
+                if list(inspect.signature(method).parameters)[1:2] == ["position"]
+            ]
+            if name not in calls:
+                yield (
+                    "call",
+                    f"The client of '{slug}' has no watcher call '{name}'. A watcher call is "
+                    "an async method whose first argument is position. Its watcher calls are: "
+                    f"{', '.join(calls) or 'none'}.",
+                )
+                return
+            try:
+                # The client and the position come before the arguments of ``with``.
+                inspect.signature(getattr(client, name)).bind(None, None, **watcher.arguments)
+            except TypeError as error:
+                yield (
+                    "with",
+                    f"'with' does not fit {watcher.call}: {error}. Give each argument that the "
+                    "call requires, and no argument that it does not take.",
+                )
 
 
 def read_service_watchers(manifests: dict[Path, spec.Manifest]) -> dict[Path, spec.Watcher]:
