@@ -19,6 +19,7 @@ from zoneinfo import ZoneInfo
 import httpx
 import psycopg
 import pytest
+import pytest_asyncio
 import yaml
 from blinker import signal
 from conftest import (
@@ -27,6 +28,7 @@ from conftest import (
     connect_service,
     make_agent_result,
     snapshot_apps,
+    snapshot_webhooks,
 )
 from dbos import DBOS
 from druks import doctor
@@ -70,12 +72,10 @@ from druks.notifications.models import Notification
 from druks.notifications.services import get_rendered_ask, validate_in_app_answer
 from druks.registry import (
     app_registry,
-    event_registry,
     get_app,
     get_instruction,
     get_workflow,
     service_registry,
-    webhook_registry,
 )
 from druks.sandbox.host import Host
 from druks.sandbox.layout import get_repo_root, get_work_root
@@ -1214,8 +1214,7 @@ async def runtime(tmp_path_factory):
     (data_dir / "manifests" / "file-bills.yaml").write_text(BILLS_APP_FILE)
     shutil.copy(Path(__file__).parent / "vendor-review.yaml", data_dir / "manifests")
     shutil.copy(Path(__file__).parent / "mailgun.yaml", data_dir / "manifests")
-    webhooks = dict(webhook_registry._items)
-    declared = dict(event_registry)
+    restore_webhooks = snapshot_webhooks()
 
     # The events of the files. Their fields take any value, so a test can send a value
     # that a field of a record does not fit.
@@ -1408,9 +1407,7 @@ async def runtime(tmp_path_factory):
         shutdown()
         await engine.dispose()
         configure_settings(original_settings)
-        webhook_registry._items = webhooks
-        event_registry.clear()
-        event_registry.update(declared)
+        restore_webhooks()
         app_registry._items.clear()
         app_registry._items.update(apps)
         service_registry._items.clear()
@@ -1457,8 +1454,8 @@ async def wait_for_the_state(engine, run_id, state):
     raise AssertionError(f"The run {run_id} is not {state}.")
 
 
-@pytest.fixture
-def box(monkeypatch):
+@pytest_asyncio.fixture(loop_scope="module")
+async def box(runtime, monkeypatch):
     """The fake boxes of a run. A test gives it what its scripts, as ``script``, and its
     agent answer. Each box that a run asks for is a new one, ``host-1`` and up. ``log``
     holds when each box started, ran an agent and was released. ``secrets`` holds the
@@ -1503,7 +1500,12 @@ def box(monkeypatch):
 
     monkeypatch.setattr("druks.sandbox.client.Client.ephemeral", ephemeral)
     monkeypatch.setattr("druks.sandbox.client.Client.lease", lease)
-    return host
+    yield host
+    # A run that a test started and did not wait for would open its boxes in the next test.
+    going = select(Run.id).where(Run.state.in_((RunState.SCHEDULED, RunState.RUNNING)))
+    async with asyncio.timeout(15), get_session(runtime.engine) as session:
+        while await session.scalar(going.limit(1)):
+            await asyncio.sleep(0.1)
 
 
 def printing(answer: dict) -> subprocess.CompletedProcess:

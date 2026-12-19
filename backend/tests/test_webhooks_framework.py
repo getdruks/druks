@@ -2,6 +2,7 @@ import hashlib
 import hmac
 
 import pytest
+from conftest import snapshot_webhooks
 from druks.accounts.context import Actor, current_actor
 from druks.database import configure_session
 from druks.db import db_session
@@ -31,14 +32,9 @@ def _isolated_registry():
     ``__init_subclass__``. Restore the pre-test state so tests don't
     bleed registrations into each other.
     """
-    snapshot = dict(webhook_registry._items)
-    declared = dict(event_registry)
-    try:
-        yield
-    finally:
-        webhook_registry._items = snapshot
-        event_registry.clear()
-        event_registry.update(declared)
+    restore = snapshot_webhooks()
+    yield
+    restore()
 
 
 @pytest.fixture

@@ -12,6 +12,7 @@ from unittest.mock import AsyncMock
 
 import httpx
 import pytest
+from conftest import snapshot_webhooks
 from dbos import DBOS
 from druks import cli, ui
 from druks.accounts.context import current_account_id
@@ -39,14 +40,12 @@ from druks.notifications.models import Notification
 from druks.notifications.services import get_run_card, validate_in_app_answer
 from druks.registry import (
     app_registry,
-    event_registry,
     get_app,
     get_instruction,
     get_workflow,
     iter_instructions,
     iter_workflows,
     service_registry,
-    webhook_registry,
 )
 from druks.sandbox.datastructures import SandboxSecret
 from druks.secrets.datastructures import Audience
@@ -189,12 +188,9 @@ def pinger(tmp_path, monkeypatch):
     monkeypatch.syspath_prepend(str(tmp_path))
     entry = EntryPoint(name="pinger", value="druks_pinger.app:Pinger", group="druks.apps")
     monkeypatch.setattr(loader, "entry_points", lambda *, group: [entry])
-    webhooks = dict(webhook_registry._items)
-    declared = dict(event_registry)
+    restore_webhooks = snapshot_webhooks()
     yield
-    webhook_registry._items = webhooks
-    event_registry.clear()
-    event_registry.update(declared)
+    restore_webhooks()
     for name in [name for name in sys.modules if name.startswith("druks_pinger")]:
         del sys.modules[name]
 
