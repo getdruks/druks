@@ -275,6 +275,7 @@ class Build(Workflow):
         self,
         step: str,
         *,
+        status: str = "in progress",
         message: str = "",
         requested_changes: Sequence[str] = (),
         new_tickets: Sequence[str] = (),
@@ -287,28 +288,34 @@ class Build(Workflow):
         progress_steps = []
         for index, label in enumerate(steps):
             if index < position:
-                status = ui.StatusValue("done", tone="success")
+                step_status = ui.StatusValue("done", tone="success")
             elif index == position:
-                status = ui.StatusValue("in progress", tone="active")
+                step_status = ui.StatusValue(status, tone="active")
             else:
-                status = ui.StatusValue("to do")
-            progress_steps.append(ui.ProgressStep(label=label, status=status))
-        blocks: list[ui.Block] = [
-            ui.Text(f"{work_item.ticket_key} {work_item.title}"),
-            ui.Progress("Build", steps=progress_steps),
-        ]
+                step_status = ui.StatusValue("to do")
+            progress_steps.append(ui.ProgressStep(label=label, status=step_status))
+        blocks: list[ui.Block] = [ui.Progress("Build", steps=progress_steps)]
         if requested_changes:
             blocks.append(ui.List(requested_changes, title="Requested changes"))
         if new_tickets:
             blocks.append(ui.List(new_tickets, title="New tickets"))
         if message:
             blocks.append(ui.Callout(message))
+        links = []
         if self.pr_number:
             pull_request = f"https://github.com/{work_item.repo}/pull/{self.pr_number}"
-            blocks.append(ui.Link(f"Pull request #{self.pr_number}", url=pull_request))
+            links.append(ui.Link(f"Pull request #{self.pr_number}", url=pull_request))
+        ticket = None
         if work_item.ticket_url:
-            blocks.append(ui.Link("Ticket", url=work_item.ticket_url))
-        await self.report(blocks)
+            ticket = ui.Link(url=work_item.ticket_url)
+        card = ui.Card(
+            title=work_item.ticket_key,
+            description=work_item.title,
+            link=ticket,
+            blocks=blocks,
+            controls=links,
+        )
+        await self.report([card])
 
     async def get_prompt_context(self, **context) -> dict:
         work_item = await self.subject
@@ -380,11 +387,14 @@ class Build(Workflow):
         answered_questions: list[dict[str, str]] = []
         operator_note = ""
         requested_changes: list[str] = []
-        message = "Druks writes the plan."
+        status = "writing the plan"
+        message = ""
         critique = ""
         reviewed = False
         while True:
-            await self._report_step("Plan", message=message, requested_changes=requested_changes)
+            await self._report_step(
+                "Plan", status=status, message=message, requested_changes=requested_changes
+            )
             plan = await SoftwareFactory.generate_plan(
                 answered_questions=answered_questions,
                 operator_note=operator_note,
@@ -433,7 +443,8 @@ class Build(Workflow):
             ]
             if operator_note:
                 requested_changes.append(operator_note)
-            message = "Druks returns with the revised plan."
+            status = "revising the plan"
+            message = "No action needed right now. Druks returns with the revised plan."
 
     @step
     async def _split(self) -> dict[str, str]:
@@ -463,23 +474,19 @@ class Build(Workflow):
 
     async def _implement_phase(self) -> None:
         await self._create_branch()
-        message = "Druks implements the plan and opens a draft pull request."
+        status = "implementing the plan"
         while True:
             previous_delivery = self.journal.last_implementation
             requested_changes = []
             if self.journal.revision_request:
                 requested_changes.append(self.journal.revision_request)
-            await self._report_step(
-                "Implement", message=message, requested_changes=requested_changes
-            )
+            await self._report_step("Implement", status=status, requested_changes=requested_changes)
             delivery = await self.implement()
-            message = "Druks changes the pull request."
+            status = "changing the pull request"
             can_revise = (
                 self.journal.implementation_revision < self._settings.max_implementation_revisions
             )
-            await self._report_step(
-                "Draft pull request", message="Druks waits for CI on the pull request."
-            )
+            await self._report_step("Draft pull request", status="waiting for CI")
             ci_report = await self._wait_for_ci()
             # The implementer pushes nothing when no red check comes from its diff, and it
             # can rerun such a check. Druks thus reads CI on that head again. Red CI there
@@ -487,7 +494,7 @@ class Build(Workflow):
             has_pushed = not previous_delivery or delivery.head_sha != previous_delivery.head_sha
             if ci_report.conclusion == "red" and has_pushed and can_revise:
                 continue
-            await self._report_step("Review", message="Druks reviews the pull request.")
+            await self._report_step("Review", status="reviewing the pull request")
             review = await self._review_work()
             if review.decision == "request_changes" and can_revise:
                 continue

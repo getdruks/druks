@@ -758,6 +758,10 @@ def _link_button(label: str, url: str) -> dict:
     return {"type": "actions", "elements": [_url_button(label, url)]}
 
 
+def _open_in_druks(url: str) -> dict:
+    return _link_button("Open in Druks", url)
+
+
 def _image_block(url: str, alternative_text: str) -> dict:
     return {"type": "image", "image_url": url, "alt_text": alternative_text}
 
@@ -1318,7 +1322,10 @@ async def test_an_action_takes_a_button_up_to_a_limit_and_its_label_linked_to_th
     button_post, text_post = slack.posts
     assert button_post["blocks"][0]["type"] == "actions"
     label = make(limit + 1).label
-    assert text_post["blocks"] == [{"type": "markdown", "text": f"[{label}]({page})\n{page}"}]
+    assert text_post["blocks"] == [
+        {"type": "markdown", "text": f"[{label}]({page})"},
+        _open_in_druks(page),
+    ]
 
 
 async def test_actions_past_the_room_of_a_message_go_out_as_their_labels_linked_to_the_run(
@@ -1345,7 +1352,8 @@ async def test_actions_past_the_room_of_a_message_go_out_as_their_labels_linked_
         encode_action("t", number) for number in range(49)
     ]
     labels = [f"[Archive {number}]({page})" for number in range(49, 60)]
-    assert rest == {"type": "markdown", "text": "\n\n".join(labels) + f"\n{page}"}
+    labels.append(f"[Open in Druks]({page})")
+    assert rest == {"type": "markdown", "text": "\n\n".join(labels)}
 
 
 async def test_a_table_that_selects_rows_goes_out_as_its_text(druks_db, slack):
@@ -2004,6 +2012,7 @@ def test_a_table_goes_out_under_its_title_with_a_number_a_link_text_or_a_dash_in
 
 
 def test_a_table_of_300_rows_shows_200_and_a_line_that_says_how_many_it_left_out():
+    set_endpoint("https://druks.example")
     page = "https://druks.example/runs/run-1"
     table = ui.Table(
         columns=[ui.TableColumn("Fan")],
@@ -2015,7 +2024,7 @@ def test_a_table_of_300_rows_shows_200_and_a_line_that_says_how_many_it_left_out
     notice = TABLE_OMISSION_MESSAGE.format(left=100, total=300) + OMISSION_LINK.format(link=page)
     assert line == {"type": "markdown", "text": notice}
     assert data_table == _data_table("Fan", ["Fan"], *([f"Fan {number}"] for number in range(200)))
-    assert link == {"type": "markdown", "text": page}
+    assert link == _open_in_druks(page)
 
 
 def test_the_tables_of_a_message_share_slack_s_limit_for_the_text_of_their_cells():
@@ -2043,8 +2052,12 @@ def _action_cell(label: str, action_id: str) -> dict:
     return {"type": "action_cell", "element": button}
 
 
+def _bold(text: str) -> dict:
+    return {"type": "text", "text": text, "style": {"bold": True}}
+
+
 def _rich_text(*elements: dict) -> dict:
-    """The rich text cell of ``elements``."""
+    """The rich text of ``elements``."""
     section = {"type": "rich_text_section", "elements": list(elements)}
     return {"type": "rich_text", "elements": [section]}
 
@@ -3013,21 +3026,23 @@ def test_a_card_that_holds_blocks_and_a_section_with_a_title_go_out_as_container
 
     card_container, section_container = get_blocks("text", blocks=[card, section], token="t")
 
-    # The links of a card follow its blocks. The links of a section come first.
     assert card_container == {
         "type": "container",
         "title": _label("Rack 3"),
+        "rich_text_title": _rich_text(
+            {
+                "type": "link",
+                "url": "https://druks.example/field_notes/notes/3",
+                "text": "Rack 3",
+                "style": {"bold": True},
+            }
+        ),
         "subtitle": _label("Fan noise since Monday."),
+        "has_header_divider": True,
         "child_blocks": [
             _section("Swap the &lt;front&gt; fan &amp; test it."),
             {"type": "divider"},
-            {
-                "type": "actions",
-                "elements": [
-                    _url_button("Rack 3", "https://druks.example/field_notes/notes/3"),
-                    _url_button("Logs", "https://logs.example/3", f"{LINK_BUTTON_ACTION_ID}:1"),
-                ],
-            },
+            _link_button("Logs", "https://logs.example/3"),
         ],
     }
     assert section_container == {
@@ -3050,10 +3065,9 @@ def test_a_card_that_holds_blocks_and_a_section_with_a_title_go_out_as_container
     ("make", "limit"),
     [
         (lambda size: ui.Section(title="T" * size, blocks=[ui.Divider()]), 150),
-        (lambda size: ui.Card(title="Rack 3", description="D" * size, blocks=[ui.Divider()]), 150),
         (lambda size: ui.Section(title="Log", blocks=[ui.Text("x" * size)]), 3000),
     ],
-    ids=["title", "subtitle", "section-text"],
+    ids=["title", "section-text"],
 )
 def test_a_container_takes_slack_s_container_up_to_a_limit_and_its_text_form_past_it(make, limit):
     block_past_limit = make(limit + 1)
@@ -3063,6 +3077,67 @@ def test_a_container_takes_slack_s_container_up_to_a_limit_and_its_text_form_pas
     assert container["type"] == "container"
     assert get_blocks("text", blocks=[block_past_limit]) == [
         {"type": "markdown", "text": block_past_limit.to_markdown()}
+    ]
+
+
+def test_a_long_description_takes_the_first_child_and_the_link_follows_the_full_container():
+    set_endpoint("https://druks.example")
+    page = "https://druks.example/runs/run-1"
+    card = ui.Card(
+        title="Rack 3",
+        description="D" * 150 + "&",
+        link=ui.Link(page="nowhere"),
+        blocks=[ui.Divider()] * 9,
+    )
+
+    assert get_blocks("text", blocks=[card], deep_link=page) == [
+        {
+            "type": "container",
+            "title": _label("Rack 3"),
+            "rich_text_title": _rich_text(_bold("Rack 3")),
+            "has_header_divider": True,
+            "child_blocks": [_section("D" * 150 + "&amp;")] + [{"type": "divider"}] * 9,
+        },
+        _open_in_druks(page),
+    ]
+
+
+@pytest.mark.parametrize(
+    ("card", "shape"),
+    [
+        (ui.Card(title="Rack 3", blocks=[ui.Divider()] * 9), ["container"]),
+        (ui.Card(title="Rack 3", blocks=[ui.Divider()] * 10), ["container", "markdown"]),
+        (
+            ui.Card(
+                blocks=[ui.Image(url="https://shots.example/fan.png", alternative_text="The fan.")]
+            ),
+            ["card", "markdown"],
+        ),
+    ],
+    ids=["room", "full", "simple"],
+)
+def test_a_callout_goes_in_the_container_of_a_lone_card_that_has_room(card, shape):
+    parts = get_blocks("text", blocks=[card, ui.Callout("Failed.")])
+
+    assert [part["type"] for part in parts] == shape
+
+
+def test_words_that_look_like_a_link_to_no_web_address_stay_words():
+    note = "Follow [the guide](docs/guide.md)."
+    section = ui.Section(title="Rack 3", blocks=[ui.List([note])])
+
+    (container,) = get_blocks("text", blocks=[section])
+
+    (bullets,) = container["child_blocks"][0]["elements"]
+    assert bullets["elements"][0]["elements"] == [{"type": "text", "text": note}]
+
+
+def test_a_page_outside_druks_keeps_its_address_in_place_of_the_button():
+    set_endpoint("https://druks.example")
+    page = "https://github.com/acme/app/pull/7"
+
+    assert get_blocks("text", blocks=[ui.Markdown("Waiting for a review.")], deep_link=page) == [
+        {"type": "markdown", "text": f"Waiting for a review.\n{page}"}
     ]
 
 
@@ -3277,7 +3352,13 @@ def test_a_list_with_a_card_that_a_carousel_cannot_hold_shows_each_card_in_order
     assert get_blocks("text", blocks=[racks, shelves]) == [
         {"type": "markdown", "text": "### Racks"},
         {"type": "card", "title": _label("Rack 3")},
-        {"type": "container", "title": _label("Rack 4"), "child_blocks": [_section("Fan noise.")]},
+        {
+            "type": "container",
+            "title": _label("Rack 4"),
+            "rich_text_title": _rich_text(_bold("Rack 4")),
+            "has_header_divider": True,
+            "child_blocks": [_section("Fan noise.")],
+        },
         {"type": "markdown", "text": "Fan noise.\n\n### Shelves\n\nNo shelves\n\nAdd one."},
     ]
 
@@ -3645,6 +3726,7 @@ def test_a_timeline_goes_out_as_a_plan_with_a_task_for_each_item_oldest_first():
 
 
 def test_a_plan_keeps_its_last_50_tasks_under_a_line_that_says_how_many_it_left_out():
+    set_endpoint("https://druks.example")
     page = "https://druks.example/runs/run-1"
     steps = [_step(f"Step {number}") for number in range(53)]
 
@@ -3654,7 +3736,7 @@ def test_a_plan_keeps_its_last_50_tasks_under_a_line_that_says_how_many_it_left_
             "title": "Build",
             "tasks": [_task(number, f"Step {number}", "pending") for number in range(50)],
         },
-        {"type": "markdown", "text": page},
+        _open_in_druks(page),
     ]
     assert get_blocks("text", blocks=[ui.Progress("Build", steps=steps)], deep_link=page) == [
         {
@@ -3667,7 +3749,7 @@ def test_a_plan_keeps_its_last_50_tasks_under_a_line_that_says_how_many_it_left_
             "title": "Build",
             "tasks": [_task(number, f"Step {number}", "pending") for number in range(3, 53)],
         },
-        {"type": "markdown", "text": page},
+        _open_in_druks(page),
     ]
 
 
@@ -3692,13 +3774,21 @@ def test_a_progress_with_no_steps_and_a_timeline_with_no_items_are_no_plan():
     ]
 
 
-def test_only_the_message_holds_a_plan_and_a_group_with_one_shows_its_text_form():
+def test_progress_in_a_section_shows_tags_and_leaves_the_plan_for_the_message():
     progress = ui.Progress("Build", steps=[_step("Plan", "planning", "active")])
     section = ui.Section(title="Rack 3", blocks=[ui.Divider(), progress])
     columns = ui.Columns([_FAN, ui.Timeline([_item("Run started")], title="Events")])
 
     # A stack adds no level. Its plan is in the message.
     assert get_blocks("text", blocks=[section, columns, ui.Stack([progress])]) == [
-        {"type": "markdown", "text": f"{section.to_markdown()}\n\n{columns.to_markdown()}"},
+        {
+            "type": "container",
+            "title": _label("Rack 3"),
+            "child_blocks": [
+                {"type": "divider"},
+                _rich_text({"type": "tag", "text": "Plan", "color": "orange"}),
+            ],
+        },
+        {"type": "markdown", "text": columns.to_markdown()},
         {"type": "plan", "title": "Build", "tasks": [_task(0, "Plan", "in_progress")]},
     ]

@@ -58,7 +58,7 @@ RUN_STATE_STEPS = {
     "parked": ("waiting", "active"),
     "finished": ("finished", "success"),
     "failed": ("failed", "danger"),
-    "cancelled": ("cancelled", "neutral"),
+    "cancelled": ("cancelled", "warning"),
 }
 
 # The ends that a run announces in its own last step. DBOS records them after that step.

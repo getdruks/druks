@@ -17,7 +17,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from druks import ui
 from druks.accounts.models import Account
 from druks.chat.channels.constants import IMAGE_EXTENSIONS
-from druks.chat.channels.delivery import cut_markdown, get_image_files
+from druks.chat.channels.delivery import cut_markdown, get_image_files, is_druks_page
 from druks.chat.exceptions import FormError
 from druks.files.storage import get_file_storage
 from druks.notifications import constants as notifications
@@ -557,7 +557,10 @@ async def deliver(
             if token:
                 block_controls += pick_controls(block, parts)
         if deep_link:
-            elements.append(get_text_block(f"[Open in Druks]({deep_link})"))
+            label = escape_markdown(deep_link)
+            if is_druks_page(deep_link):
+                label = "Open in Druks"
+            elements.append(get_text_block(f"[{label}]({deep_link})"))
         message = MessageActivityInput(summary=body[: constants.SUMMARY_LIMIT])
         message.add_card(cards.AdaptiveCard(body=[*elements, *controls]))
         if get_message_size(message) <= constants.MESSAGE_BYTES_LIMIT:

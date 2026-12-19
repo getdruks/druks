@@ -536,13 +536,15 @@ draws inside another block:
 | `Facts`, `Metrics` | A grid of two columns: each label in bold above its value, under the title in bold. A section of Slack holds 10 of them. More start a new section. |
 | `Divider` | A divider. |
 | `Link` | A button that opens the address of the link. |
+| `List` | In a container or a layout, a bold title and a bullet for each item. A value with a link stays a link. At the top of the message, the list shows its text form. |
+| `Callout` | In a container or a layout, a context block with the title in bold and the text. A callout with controls or at the top of the message shows its text form. |
 | `Table` | A data table that the person can sort and read page by page. The title is its caption, or the first column label when the table has no title. A `NumberValue` is a number cell. Slack sorts a column of number cells as numbers. A value with a link is a link. A cell that holds only an `Action` with no fields is a button. See [Actions in Slack](#actions-in-slack). Any other value shows its text form. An empty value or column label shows a dash. The row detail stays on the dashboard. A table that selects rows shows its text form. |
 | `Chart` | A chart of the same kind: line, bar, area, or pie. A line, bar, or area chart has the categories along the axis, in their order. Each series has a point for each category. The category label and the value label are the titles of the axes. A pie has no axes. It has a segment for each category, in their order, with the label of the category and its value. A chart with no title takes its value label as its title. An empty category or series label shows a dash. |
-| `Progress` | With steps, a plan of tasks under its label, with a task for each step. The tone of the status of a step gives the state of its task. See [Plans in Slack](#plans-in-slack). |
+| `Progress` | With steps, a [plan](#plans-in-slack) at the top of the message. In a container or a layout, a row of colored tags with arrows between them. |
 | `Timeline` | A plan of tasks under its title, with a task for each item, oldest first. The description and the time of an item are the details of its task. See [Plans in Slack](#plans-in-slack). |
 | `Image` | An image. Slack fetches an image at an outside address. Druks uploads the image of a Druks file to Slack. The alternative text is its alt text. The caption is its title. An image with no caption has no title. |
 | `ImageGallery` | An image for each image of the gallery, in their order. The title of the gallery is a heading above them, as in its text form. A gallery with no title has no heading. |
-| `Card` | A card with its title, its description, its image, and a button for each link. A card that holds other blocks is a container. |
+| `Card` | A card with its title, its description, its image, and a button for each link. A card that holds other blocks is a container with the link on its title. |
 | `Cards` | A carousel of cards that the person can scroll, under the title of the list. |
 | `Section` | A container under its title. A section with no title shows its blocks in order. |
 | `Columns` | A layout with the columns side by side. |
@@ -551,12 +553,16 @@ draws inside another block:
 | `Form` | At the top of the context, a form that sends on a button has an input for each of its fields. Under them, it has a button for its action and one for each of its extra actions. See [Actions in Slack](#actions-in-slack). |
 
 Every other block shows its text form. A value in a fact or a metric shows its
-text form. A value with a link stays a link. Slack has no colored label. A
-`StatusValue` shows its words without its tone. In a
-[plan](#plans-in-slack), the tone of a status gives the state of a task.
+text form and keeps its link. A `StatusValue` there shows only its words.
+In a [plan](#plans-in-slack), the tone gives the state of a task. On a tag,
+the tone gives the color. Slack shows `active` in orange, `success` in green,
+`warning` in yellow, `danger` in red and `neutral` in gray.
 
 A click on a link button opens the address. The click does not answer the
-approval.
+approval. When the installation has an endpoint, the button **Open in Druks**
+follows the blocks and opens the run's page. A message with no blocks ends with
+the address of the page. When a gate waits for an answer on a page outside
+Druks, the message ends with the address of that page.
 
 A block past a limit of Slack shows its text form:
 
@@ -678,11 +684,23 @@ its hero image. It has a button for each link: the `link` of the card, each
 `link` of the card shows the title, as in its text form. A card with no title
 shows no button for its `link`.
 
-Any other `Card` is a container. The container shows the title, the
-description as its subtitle, and the blocks of the card. The buttons for the
-`link` of the card and for each `Link` of its controls follow the blocks. A
-`Section` with a title is a container too, under its title. The buttons for the
-`Link` controls of a section come before its blocks.
+Any other `Card` is a container with a divider below its header. The title
+opens the `link` of the card when it has an address. The description is the
+subtitle. A description longer than 150 characters takes the first block
+below the header instead. Each `Link` in the controls gives a button after
+the blocks.
+
+When the card holds a `Progress` with steps, a tag after the title shows the
+status of the last step whose tone is not `neutral`. If all steps have the
+tone `neutral`, the title has no tag. The row below the header shows each
+step label in the color of its status. It omits the label of the progress.
+
+When the message holds one card, its container also holds **Open in Druks** and
+a `Callout` that follows the card. When it has no room for both, they follow the
+card.
+
+A `Section` with a title is a container too. The buttons for its `Link`
+controls come before its blocks.
 
 Slack runs no action of the controls of a card or a section. An `Action` of the
 controls does not show in Slack. The drag of a card and the `drop` action of a
@@ -709,8 +727,9 @@ place. The buttons for the `Link` controls of the section come first.
 Slack holds only some blocks inside a container or a layout:
 
 - A container holds `Text`, `Facts`, `Metrics`, a `Divider`, a `Link`, an
-  `Image`, and `Columns`. Text is a section of Slack's mrkdwn. Druks escapes
-  `&`, `<`, and `>` in it.
+  `Image`, `Columns`, a `Progress` with steps, a `List` with items and a
+  `Callout` without controls. Druks escapes `&`, `<` and `>` in text sections
+  and callouts.
 - An item of a layout holds the same blocks, except `Columns`. It also holds a
   `Card`, a `Cards` list with no title that is a carousel, a `Section` with a
   title, a `Table` that selects no rows, and a `Chart`.
@@ -729,11 +748,12 @@ such a group with Slack's blocks.
 
 A group shows its text form past one of these limits of Slack:
 
-- The title of a card of more than 150 characters, a description of more than
-  200 characters, or more than 3 links
-- The title or the subtitle of a container of more than 150 characters, no
-  title, or more than 10 blocks inside
-- Text inside a container or a layout of more than 3,000 characters
+- The title of a card of more than 150 characters, or, for a card of Slack, a
+  description of more than 200 characters or more than 3 links
+- The title of a container of more than 150 characters, no title, or more than
+  10 blocks inside
+- A text section or a list of more than 3,000 characters inside a container
+  or a layout, or a callout of more than 2,000 characters
 - A table in a layout whose rows do not all fit. Only the top of the message
   holds the line that says how many rows Druks did not send.
 
@@ -758,8 +778,8 @@ then shows each of its cards on its own.
 
 ### Plans in Slack
 
-A `Progress` with steps is a plan of Slack, with a task for each step, in their
-order. The label of the progress is the title of the plan. A task of Slack is
+At the top of a message, a `Progress` with steps is a plan with a task for
+each step in order. The label of the progress is the title of the plan. A task is
 pending, in progress, complete, or in error. The tone of the status of a step
 gives the state of its task:
 
@@ -772,9 +792,9 @@ gives the state of its task:
 
 A task does not show the words or the link of its status. After a person
 cancels a workflow, the step of its [status](#status-in-slack) that was in
-progress has the tone `neutral`. Its task is then pending, above the callout
-that says "Cancelled.". A `Progress` with no steps shows its text form: its
-share, or that it still runs.
+progress has the tone `warning`. In a plan, its task is pending. In a card,
+its tag is yellow and the header shows "Cancelled". A `Progress` with no
+steps shows its text form.
 
 A `Timeline` is a plan with a task for each item, oldest first. The title of the
 timeline is the title of the plan. A timeline with no title gets the title
@@ -788,11 +808,11 @@ plan then says how many tasks Druks did not send. It links to the run's page
 when the installation has an endpoint.
 
 Slack takes one plan in a message. The first `Progress` with steps or
-`Timeline` with items is the plan. Each later one shows its text form. Slack
-holds a plan only in the message, not in a container or a layout. A `Stack` and
-a `Section` with no title show a plan in their place. A group that holds a
-`Progress` or a `Timeline` shows its text form. A plan takes one of the 50
-blocks of a message, whatever the number of its tasks.
+`Timeline` with items at the top of the message is the plan. Each later one
+there shows its text form. A `Stack` and a `Section` with no title show a
+plan in their place. Inside a container or a layout, progress shows tags
+and a timeline with items makes the group show its text form. A plan takes
+one of the 50 blocks of a message, whatever the number of its tasks.
 
 ### Actions in Slack
 
@@ -943,6 +963,10 @@ selected action on the server. Only the person who clicked sees a refusal.
 The bot sends a link to connect an account or a later refusal from the app
 to that person's personal chat.
 
+The link **Open in Druks** follows the blocks and opens the run's page. When a
+gate waits for an answer on a page outside Druks, the link shows the address of
+that page.
+
 Druks allows 80 KB for the message in UTF-16, excluding inline image data.
 If the card exceeds this limit or Teams refuses it, Druks sends the body as
 text. It cuts the end of the body if necessary. The link, question, inputs,
@@ -953,12 +977,14 @@ chose or wrote. An answer in Druks closes the question in Teams.
 
 A workflow shows where it stands with blocks. See
 [Report status](writing-an-app.md#report-status). Slack draws the blocks of a
-status as it draws the blocks of an approval, with no buttons. The link to the
-run page follows them when the installation sets `urls.endpoint`. Each edit draws
-them again.
+status as it draws the blocks of an approval. A status has link buttons only.
+When the installation sets `urls.endpoint`, **Open in Druks** opens the run
+page. Each edit draws the blocks again.
 
 While the workflow waits, and after it ends, Druks adds a `Callout` at the end of
-the status. It says what the workflow waits for, or how it ended.
+the status. It says what the workflow waits for, or how it ended. When the status
+is one card, the callout goes inside it if there is room. See
+[Cards and groups in Slack](#cards-and-groups-in-slack).
 
 ## Actions and links
 

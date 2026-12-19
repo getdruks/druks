@@ -14,7 +14,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from druks import ui
 from druks.accounts.models import Account
 from druks.chat.channels.constants import IMAGE_EXTENSIONS, TRUNCATION_MARKER
-from druks.chat.channels.delivery import cut_markdown, get_image_files
+from druks.chat.channels.delivery import cut_markdown, get_image_files, is_druks_page
 from druks.chat.channels.slack import constants as slack
 from druks.chat.exceptions import FormError
 from druks.files.storage import get_file_storage
@@ -26,7 +26,7 @@ from druks.notifications.exceptions import (
     DeliveryError,
 )
 from druks.services.slack.client import SlackClient
-from druks.ui.blocks import get_absolute_url
+from druks.ui.blocks import get_absolute_url, iter_parts
 
 logger = logging.getLogger(__name__)
 
@@ -49,7 +49,7 @@ _BLOCK_REFUSALS = {
 }
 
 # A link as a text form writes it: its words, each bracket escaped, then its address.
-_MARKDOWN_LINK = re.compile(r"\[((?:\\.|[^\\\]])*)\]\(([^)\s]+)\)")
+_MARKDOWN_LINK = re.compile(r"\[((?:\\.|[^\\\]])*)\]\((https?://[^)\s]+)\)", re.IGNORECASE)
 
 # An outside http(s) address. Its path ends at the query or the fragment.
 _OUTSIDE_ADDRESS = re.compile(r"https?://[^/?#]*(?P<path>[^?#]*)", re.IGNORECASE)
@@ -263,6 +263,33 @@ def escape_mrkdwn(text: str) -> str:
     return text.replace("&", "&amp;").replace("<", "&lt;").replace(">", "&gt;")
 
 
+def get_tag(text: str, tone: str) -> dict:
+    return {
+        "type": "tag",
+        "text": text or slack.EMPTY_CELL_TEXT,
+        "color": slack.TAG_COLORS[tone],
+    }
+
+
+def get_rich_text(elements: list[dict]) -> dict:
+    section = {"type": "rich_text_section", "elements": elements}
+    return {"type": "rich_text", "elements": [section]}
+
+
+def get_text_elements(text: str) -> list[dict]:
+    """The words and the links of ``text``, in order, as rich text holds them."""
+    elements, end = [], 0
+    for link in _MARKDOWN_LINK.finditer(text):
+        escaped_words, address = link.groups()
+        words = escaped_words.replace("\\[", "[").replace("\\]", "]")
+        elements.append({"type": "text", "text": text[end : link.start()]})
+        elements.append({"type": "link", "url": address, "text": words})
+        end = link.end()
+    elements.append({"type": "text", "text": text[end:]})
+    # Slack takes no text element without text.
+    return [element for element in elements if element["text"]]
+
+
 def get_link_buttons(links: Sequence[ui.Link]) -> list[dict]:
     """A button that opens each of ``links``, in order. A button is empty when Slack cannot
     draw it: its link has no address, or its label is empty, or its label or its address is too
@@ -348,25 +375,20 @@ def get_card_block(card: ui.Card, slack_file_ids: dict[str, str] | None) -> dict
     return {}
 
 
-def get_container(title: str, subtitle: str, child_blocks: list[dict]) -> dict:
-    """The container that holds ``child_blocks`` under ``title`` and ``subtitle``. Empty when
-    Slack cannot draw it: with no title, with a title or a subtitle that is too long, with no
-    child or more children than Slack takes, or with a child in a markdown block. Only the
-    message holds markdown."""
+def get_container(title: str, child_blocks: list[dict]) -> dict:
+    """The container that holds ``child_blocks`` under ``title``. Empty when Slack cannot draw
+    it: with no title, with a title that is too long, with no child or more children than Slack
+    takes, or with a child in a markdown block. Only the message holds markdown."""
     if (
         0 < len(title) <= slack.CONTAINER_TITLE_LIMIT
-        and len(subtitle) <= slack.CONTAINER_TITLE_LIMIT
         and 0 < len(child_blocks) <= slack.CONTAINER_BLOCKS_LIMIT
         and all(child["type"] != "markdown" for child in child_blocks)
     ):
-        container = {
+        return {
             "type": "container",
             "title": {"type": "plain_text", "text": title},
             "child_blocks": child_blocks,
         }
-        if subtitle:
-            container["subtitle"] = {"type": "plain_text", "text": subtitle}
-        return container
     return {}
 
 
@@ -416,7 +438,8 @@ def get_parts(
 
     Each kind of Druks block has a branch of its own. Facts and metrics become a section of
     fields for each ten, with the title on the first. A divider becomes a divider. A link
-    becomes a button that opens it. In a container or a layout, text becomes a section.
+    becomes a button that opens it. In a container or a layout, text becomes a section, a
+    callout becomes a context block, and a list becomes rich text with a bullet for each item.
 
     A table becomes a data table of its first rows that fit. When rows do not fit, a line
     above it says how many rows Druks did not send, with the link. In a layout, a table becomes
@@ -434,7 +457,8 @@ def get_parts(
     description and the time of an item are the details of its task. The task is complete
     unless the tone of the status of the item gives another state. A plan holds the last 50
     tasks. When there are more, a line above it says how many Druks did not send, with the
-    link. Only the message holds a plan. A message draws its first plan.
+    link. Only the message holds a plan. A message draws its first plan. In a container or a
+    layout, a progress with steps becomes a tag for each step, in the color of its tone.
 
     Only a block at the top of the message has ``token``, and only until its approval has an
     outcome. Such an action becomes an input for each of its fields and a button that
@@ -502,6 +526,27 @@ def get_parts(
             mrkdwn = escape_mrkdwn(text)
             if 0 < len(mrkdwn) <= slack.SECTION_TEXT_LIMIT:
                 parts = [{"type": "section", "text": {"type": "mrkdwn", "text": mrkdwn}}]
+        case ui.Callout(title=title, text=text, controls=[]) if parent != "message":
+            mrkdwn = escape_mrkdwn(text)
+            if title:
+                mrkdwn = f"*{escape_mrkdwn(title)}*\n{mrkdwn}"
+            if 0 < len(mrkdwn) <= slack.FIELD_TEXT_LIMIT:
+                parts = [{"type": "context", "elements": [{"type": "mrkdwn", "text": mrkdwn}]}]
+        case ui.List(title=title, items=items) if (
+            parent != "message" and items and len(block.to_markdown()) <= slack.SECTION_TEXT_LIMIT
+        ):
+            bullets = [
+                {
+                    "type": "rich_text_section",
+                    "elements": get_text_elements(item.to_markdown() or slack.EMPTY_CELL_TEXT),
+                }
+                for item in items
+            ]
+            sections = [{"type": "rich_text_list", "style": "bullet", "elements": bullets}]
+            if title:
+                heading = {"type": "text", "text": title, "style": {"bold": True}}
+                sections.insert(0, {"type": "rich_text_section", "elements": [heading]})
+            parts = [{"type": "rich_text", "elements": sections}]
         case ui.Table(title=title, columns=columns, rows=rows, actions=[]) if (
             parent != "container" and 0 < len(columns) <= slack.TABLE_COLUMNS_LIMIT
         ):
@@ -514,14 +559,6 @@ def get_parts(
 
                 for cell_index, value in enumerate(row.cells):
                     text = value.to_markdown() or slack.EMPTY_CELL_TEXT
-                    elements, end = [], 0
-
-                    for link in _MARKDOWN_LINK.finditer(text):
-                        escaped_words, address = link.groups()
-                        words = escaped_words.replace("\\[", "[").replace("\\]", "]")
-                        elements.append({"type": "text", "text": text[end : link.start()]})
-                        elements.append({"type": "link", "url": address, "text": words})
-                        end = link.end()
                     match value:
                         case ui.ControlsValue(controls=[ui.Action(fields=[]) as action]) if (
                             token
@@ -537,14 +574,8 @@ def get_parts(
                         case ui.NumberValue(number=number):
                             # Slack sorts a column of number cells as numbers.
                             cells.append({"type": "raw_number", "value": number, "text": text})
-                        case _ if elements:
-                            elements.append({"type": "text", "text": text[end:]})
-                            # Slack takes no text element without text.
-                            section = {
-                                "type": "rich_text_section",
-                                "elements": [element for element in elements if element["text"]],
-                            }
-                            cells.append({"type": "rich_text", "elements": [section]})
+                        case _ if _MARKDOWN_LINK.search(text):
+                            cells.append(get_rich_text(get_text_elements(text)))
                         case _:
                             cells.append({"type": "raw_text", "text": text})
                     texts.append(text)
@@ -638,6 +669,13 @@ def get_parts(
                     ],
                 }
                 parts = [{"type": "data_visualization", "title": heading, "chart": chart}]
+        case ui.Progress(steps=steps) if parent != "message" and steps:
+            elements = []
+            for step in steps:
+                if elements:
+                    elements.append({"type": "text", "text": "  →  "})
+                elements.append(get_tag(step.label, step.status.tone))
+            parts = [get_rich_text(elements)]
         case ui.Progress(label=label, steps=steps) if (
             parent == "message" and room["plans"] and steps
         ):
@@ -713,21 +751,35 @@ def get_parts(
             card_block := get_card_block(block, slack_file_ids)
         ):
             parts = [card_block]
-        case ui.Card(title=title, description=description, link=link) if (
+        case ui.Card(title=title, description=description, link=link, blocks=children) if (
             not is_simple_card(block) and parent != "container" and depth < slack.NESTING_LIMIT
         ):
-            # The link of the card takes its title as its label, as in its text form.
-            links = [link.model_copy(update={"label": title})] if link else []
-            links += [control for control in block.controls if control.block == "link"]
+            header: dict = {"has_header_divider": True}
+            # A description that is too long for the subtitle opens the container.
+            if len(description) > slack.CONTAINER_TITLE_LIMIT:
+                children = [ui.Text(description), *children]
+            elif description:
+                header["subtitle"] = {"type": "plain_text", "text": description}
+            heading = {"type": "text", "text": title, "style": {"bold": True}}
+            if link and (address := get_absolute_url(link.url)):
+                heading |= {"type": "link", "url": address}
+            elements = [heading]
+            steps = iter_parts(children, ui.ProgressStep)
+            started_statuses = [step.status for step in steps if step.status.tone != "neutral"]
+            if started_statuses:
+                status = started_statuses[-1]
+                label = status.label[:1].upper() + status.label[1:]
+                elements += [{"type": "text", "text": "  "}, get_tag(label, status.tone)]
+            # Slack shows this title in place of the plain one.
+            header["rich_text_title"] = get_rich_text(elements)
             child_blocks = [
                 part
-                for child in block.blocks
+                for child in children
                 for part in draw(child, parent="container", depth=depth + 1)
             ]
-            if container := get_container(
-                title, description, [*child_blocks, *get_link_actions(links)]
-            ):
-                parts = [container]
+            links = [control for control in block.controls if control.block == "link"]
+            if container := get_container(title, [*child_blocks, *get_link_actions(links)]):
+                parts = [container | header]
         case ui.Cards(title=title, cards=cards) if cards and parent != "container":
             heading = [{"type": "markdown", "text": f"### {title}"}] if title else []
             card_blocks = [get_card_block(card, slack_file_ids) for card in cards]
@@ -762,7 +814,7 @@ def get_parts(
                     for child in children
                     for part in draw(child, parent="container", depth=depth + 1)
                 ]
-                if container := get_container(title, "", [*actions, *child_blocks]):
+                if container := get_container(title, [*actions, *child_blocks]):
                     parts = [container]
         case ui.Columns(blocks=columns) if len(columns) <= slack.LAYOUT_ITEMS_LIMIT:
             # Columns that cannot be a layout here show their text form.
@@ -804,9 +856,10 @@ def get_blocks(
     outcome: str = "",
 ) -> list[dict]:
     """The blocks of a notification's message, in order. First come ``text`` as markdown, or
-    ``blocks`` as Slack draws them, with ``deep_link`` on the line after them. A chat agent's
-    ``question`` comes after that. Then come an input for each of ``fields``, a button that
-    carries ``token`` for each action, and ``outcome``.
+    ``blocks`` as Slack draws them, with a link that opens ``deep_link``. An address outside
+    Druks is a line of text in place of the link. A chat agent's ``question`` comes after that.
+    Then come an input for each of ``fields``, a button that carries ``token`` for each action,
+    and ``outcome``.
 
     Fields without actions are a form. Its one button is its Submit button. Fields with
     actions are a run's questions and note.
@@ -816,7 +869,9 @@ def get_blocks(
     with its question in the content.
 
     ``get_parts`` draws each of ``blocks``. While there is no ``outcome``, the actions of the
-    blocks carry ``token``. Text that follows text joins it in one markdown block.
+    blocks carry ``token``. Text that follows text joins it in one markdown block. When the
+    blocks are one card, with or without a callout after it, the container of the card holds
+    the callout and the link if they fit.
 
     ``blocks`` use the room that the rest leaves, the question included. Each block inside a
     container, a carousel, or a layout takes room too. When no room is left, the last block
@@ -876,18 +931,34 @@ def get_blocks(
     if question:
         controls.insert(0, {"type": "markdown", "text": question})
     content: list[dict] = []
+    message_room = {
+        "cells": slack.MESSAGE_CELL_TEXT_LIMIT,
+        "charts": slack.MESSAGE_CHARTS_LIMIT,
+        "plans": slack.MESSAGE_PLANS_LIMIT,
+    }
     draw = partial(
         get_parts,
-        room={
-            "cells": slack.MESSAGE_CELL_TEXT_LIMIT,
-            "charts": slack.MESSAGE_CHARTS_LIMIT,
-            "plans": slack.MESSAGE_PLANS_LIMIT,
-        },
+        room=message_room,
         slack_file_ids=slack_file_ids,
         deep_link=deep_link,
         token=None if outcome else token,
     )
+    line, links = deep_link or "", []
+    if is_druks_page(line):
+        line, links = "", [ui.Link("Open in Druks", url=line)]
+    match blocks:
+        case [ui.Card() as card] | [ui.Card() as card, ui.Callout()] if not is_simple_card(card):
+            contents = {
+                "blocks": [*card.blocks, *blocks[1:]],
+                "controls": [*card.controls, *links],
+            }
+            whole_card = card.model_copy(update=contents)
+            # This draw only asks whether it all fits. It takes no room from the message.
+            parts = draw(whole_card, room=dict(message_room))
+            if parts and parts[0]["type"] == "container":
+                blocks, links = [whole_card], []
 
+    blocks = [*blocks, *links]
     for index, block in enumerate(blocks):
         parts = draw(block, index=index)
         # One block of the room stays free for the link. When no room is left, its last
@@ -905,7 +976,6 @@ def get_blocks(
                 content.append(part)
         if is_full:
             break
-    line = deep_link or ""
     markdown_size = sum(len(part["text"]) for part in content if part["type"] == "markdown")
     # The line adds one newline before it.
     if markdown_size + bool(line) + len(line) + len(question) > slack.MARKDOWN_TEXT_LIMIT:
