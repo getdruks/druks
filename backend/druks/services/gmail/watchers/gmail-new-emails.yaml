@@ -1,0 +1,12 @@
+apiVersion: druks/v1
+kind: Watcher
+name: gmail-new-emails
+watches: gmail
+access: [gmail.read]
+runs:
+  onSchedule: "*/5 * * * *"
+emits:
+  name: gmail.email_received
+  label: A new email arrives in Gmail
+  fields: [message_id, thread_id, sender, subject, snippet]
+call: gmail.list_new_messages

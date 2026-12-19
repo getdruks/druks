@@ -2474,7 +2474,7 @@ workflows:
   - name: summarize
     inputs:
       - {name: account, type: gmail}
-      - {name: subject, type: text, optional: true}
+      - {name: subject, type: markdown, optional: true}
     runs:
       onEvent:
         gmail.email_received: {}
