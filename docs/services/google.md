@@ -252,6 +252,111 @@ Druks saves the new position before it publishes events. If a subscriber
 fails, the next poll skips those events. A manual retry can repeat them.
 See [A Watcher file](/manifest-files#a-watcher-file).
 
+## Start a workflow when an event is added to Google Calendar
+
+Druks ships the watcher `google-calendar-new-events`. A new `druks.toml` from
+`druks setup` enables Google Calendar. On an existing installation, add this
+table if no app loads Google Calendar, then restart Druks.
+
+```toml
+[services.google_calendar]
+enabled = true
+```
+
+An admin can select the event before anyone connects the Google Calendar card
+or signs in. To start runs, enable the
+[Google Calendar API](https://developers.google.com/workspace/calendar/api/v3/reference)
+and [connect the OAuth client](#connect-a-google-cloud-oauth-client) on the
+Google Calendar card.
+
+1. As an admin, open **Workflows → New workflow**. Give the workflow a name
+   in **Setup**.
+2. In **Start → How it starts**, select **When something happens in a service**.
+3. Select **Google Calendar**, then **A new event is added**.
+4. Add a step. For example, ask an agent to prepare a brief for a meeting
+   with a customer.
+5. Save the workflow and restart Druks.
+6. As the owner of the calendar, sign in to Google Calendar under **Settings →
+   Connections → Services**. If your sign-in lacks `google_calendar.read`, the
+   scope `calendar.events.owned.readonly`, reconnect it.
+7. Allow the workflow on that sign-in.
+
+The editor adds the `account` input of type `google_calendar` for the sign-in.
+For each field of `google_calendar.event_created` that a step reads, it adds an
+optional input.
+
+| Field | Value |
+| --- | --- |
+| `event_id` | Google's ID of the event |
+| `title` | Title of the event, or null |
+| `starts_at` | Start as RFC 3339 in the time zone of the calendar, such as `2027-04-01T09:00:00+02:00`. For an all-day event, the date of the first day, such as `2027-04-01` |
+| `ends_at` | End as RFC 3339 in the time zone of the calendar. For an all-day event, the date of the day after the last day |
+| `organizer` | Lowercase address of the organizer, or null |
+| `attendees` | List of the lowercase addresses of the guests, without the rooms |
+| `has_outside_guests` | `true` when the organizer or a guest has another mail domain than the address of the sign-in |
+
+A new event is an event that Google created after the start of the watcher,
+by Google's `created`. An event that the person makes is new, and so is an
+event that Gmail makes from a mail, such as a flight. An event that Google
+created before the start is not new. An edit, an answer to an invitation and
+a deletion start no run. A recurring meeting starts one run, with the times of
+its first day. A changed or cancelled day of it starts no run. The watcher
+asks Google only for ordinary events and for the events that Gmail makes, so a
+birthday, focus time, out of office and a working location start no run.
+
+A room is no guest, so it is not in `attendees` and does not make an outside
+guest. Druks reads an address in the domain `calendar.google.com` or under it,
+such as `c_8f2b@group.calendar.google.com`, as the address of a calendar and
+not of a person. A shared calendar can organize an event under such an
+address. Such an address does not make an outside guest. To start runs only
+for meetings with outside guests, such as meetings with customers, use the
+**YAML** tab:
+
+```yaml
+runs:
+  onEvent:
+    google_calendar.event_created:
+      has_outside_guests: true
+```
+
+### When the watcher delivers events
+
+Druks polls a live sign-in every five minutes while its owner allows at
+least one workflow or app that takes the event, as it does for
+[Gmail](#when-the-watcher-delivers-mail). The watcher reads the primary
+calendar of the sign-in. The other calendars of the person, and the calendars
+that other people share with the person, start no run.
+
+All workflows on the sign-in share one position. With no saved position, the
+first successful poll takes the time when it starts as the start. Google gives
+the token of the next
+[sync](https://developers.google.com/workspace/calendar/api/guides/sync) only
+on the last page, so the first poll reads each page of the calendar, and
+starts no run. A first poll that runs longer than 60 seconds fails, as
+[A watcher that calls a client](/manifest-files#a-watcher-that-calls-a-client)
+says, and the next poll starts again with no position.
+
+Each later poll reads each change after the position, and gives up to 50 new
+events. The next poll reads the same changes again, and gives the rest. A poll
+that gives each new event of its changes moves the start on to the time of the
+newest change. Google lists the changes in no order, so the newest change is
+not always the last one. A deletion and a cancelled day have no time, so they
+do not move the start. Druks gives each event once.
+
+If all workflows and apps stop taking the event, the next poll goes on from
+the break, and gives the events that Google created during the break, 50 at a
+time. If Google refuses the position as gone, with HTTP 410, the watcher goes
+on from now, as a first poll does. It misses the events that Google created in
+between, also when someone edits them later. Any other refusal fails the poll
+after three tries, as
+[A watcher that calls a client](/manifest-files#a-watcher-that-calls-a-client)
+says, and the next poll tries again from the saved position. When Google ends
+a sign-in, the watcher stops until the owner signs in again.
+
+Druks saves the new position before it publishes events. If a subscriber
+fails, the next poll skips those events. A manual retry can repeat them.
+See [A Watcher file](/manifest-files#a-watcher-file).
+
 ## What each sign-in permits
 
 | Service | Host | Name in `access` | Scope of Google | What it permits |
@@ -261,6 +366,7 @@ See [A Watcher file](/manifest-files#a-watcher-file).
 | `gmail` | `gmail.googleapis.com` | `gmail.modify` | `gmail.modify` | Read, label, make a draft, and send mail. Not delete mail for good |
 | `google_analytics` | `analyticsdata.googleapis.com` | `google_analytics.read` | `analytics.readonly` | See and download the Google Analytics data of each property that the person can open |
 | `google_calendar` | `www.googleapis.com` | `google_calendar.events` | `calendar.events.owned` | Make and change events on the calendars that the person owns |
+| `google_calendar` | `www.googleapis.com` | `google_calendar.read` | `calendar.events.owned.readonly` | See the events on the calendars that the person owns |
 | `google_sheets` | `sheets.googleapis.com` | `google_sheets.read` | `spreadsheets.readonly` | Read each spreadsheet that the person can open |
 | `google_sheets` | `sheets.googleapis.com` | `google_sheets.write` | `spreadsheets`, `drive` | Make spreadsheets, read and edit each spreadsheet that the person can open, and see, edit, and delete each file in their Drive |
 | `google_docs` | `docs.googleapis.com` | `google_docs.read` | `documents.readonly` | Read each document that the person can open |
