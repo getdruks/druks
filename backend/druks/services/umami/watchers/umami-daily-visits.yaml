@@ -1,0 +1,20 @@
+apiVersion: druks/v1
+kind: Watcher
+name: umami-daily-visits
+watches: umami
+runs:
+  onSchedule: "30 * * * *"
+emits:
+  name: umami.day_counted
+  label: Umami counts the page views of a day
+  fields:
+    - website_id
+    - domain
+    - placement_id
+    - day
+    - {name: pageviews, type: number}
+    - time_zone
+    - {name: observed_at, type: time}
+call: umami.list_daily_visits
+with:
+  time_zone: UTC

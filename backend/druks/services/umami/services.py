@@ -1,10 +1,15 @@
 import uuid
+from collections.abc import AsyncIterator
+from contextlib import asynccontextmanager
 
 import httpx
 from pydantic import BaseModel, Field, SecretStr, field_validator
 
 from druks.services import Resource, ResourceError, Service
 from druks.services.exceptions import ServiceConnectError
+
+from .client import UmamiClient
+from .exceptions import UmamiError
 
 # A website id is uuid5(WEBSITE_NAMESPACE, resource name): the same name always gives
 # the same id, so the site stores none. Any fixed UUID does; a new one orphans every website.
@@ -46,25 +51,19 @@ class Umami(Service):
 
     @classmethod
     async def verify(cls, settings: Settings) -> dict[str, str]:
+        client = UmamiClient(settings.url, settings.api_key.get_secret_value())
         try:
-            async with cls._client(settings.url, settings.api_key.get_secret_value()) as client:
-                response = await client.get("/api/websites", params={"pageSize": 1})
+            await client.request("GET", "/api/websites", params={"pageSize": 1})
+        except UmamiError as error:
+            raise ServiceConnectError("Umami did not accept this API key.") from error
         except httpx.HTTPError as error:
             raise ServiceConnectError("Druks could not reach this Umami instance.") from error
-        if response.status_code >= 400:
-            raise ServiceConnectError("Umami did not accept this API key.")
         return {}
 
     @classmethod
-    async def get_client(cls) -> httpx.AsyncClient:
+    async def get_client(cls) -> UmamiClient:
         card = await cls.get()
-        return cls._client(card.identity["url"], card.secrets["api_key"])
-
-    @staticmethod
-    def _client(url: str, api_key: str) -> httpx.AsyncClient:
-        return httpx.AsyncClient(
-            base_url=url, headers={"Authorization": f"Bearer {api_key}"}, timeout=30
-        )
+        return UmamiClient(card.identity["url"], card.secrets["api_key"])
 
     class Websites(Resource):
         """One Umami website per site."""
@@ -74,35 +73,40 @@ class Umami(Service):
             return str(uuid.uuid5(WEBSITE_NAMESPACE, self.name))
 
         async def create(self, *, domain: str) -> None:
-            async with await self.service.get_client() as client:
-                existing = await client.get(f"/api/websites/{self.website_id}")
-                # A user's key gets 401 for a website that does not exist, and an
-                # admin's key gets 200 with null. Only a body is a website.
-                if existing.status_code == 200 and existing.json():
-                    return
-                created = await client.post(
-                    "/api/websites",
-                    json={"id": self.website_id, "name": self.name, "domain": domain},
+            client = await self.service.get_client()
+            async with self._in_step("create"):
+                try:
+                    # A user's key gets 401 for a website that does not exist, and an
+                    # admin's key gets 200 with null. Only a body is a website.
+                    if await client.get_website(self.website_id):
+                        return
+                except UmamiError as error:
+                    if error.status_code != 401:
+                        raise
+                await client.create_website(
+                    {"id": self.website_id, "name": self.name, "domain": domain}
                 )
-                await self._refuse("create", created)
 
         async def update(self, *, domain: str) -> None:
-            async with await self.service.get_client() as client:
-                updated = await client.post(
-                    f"/api/websites/{self.website_id}", json={"domain": domain}
-                )
-                await self._refuse("update", updated)
+            client = await self.service.get_client()
+            async with self._in_step("update"):
+                await client.update_website(self.website_id, {"domain": domain})
 
         async def delete(self) -> None:
-            async with await self.service.get_client() as client:
-                removed = await client.delete(f"/api/websites/{self.website_id}")
-                # A user's key gets 401 for a website that does not exist.
-                if removed.status_code in (401, 404):
-                    return
-                await self._refuse("delete", removed)
+            client = await self.service.get_client()
+            async with self._in_step("delete"):
+                try:
+                    await client.delete_website(self.website_id)
+                except UmamiError as error:
+                    # A user's key gets 401 for a website that does not exist.
+                    if error.status_code not in (401, 404):
+                        raise
 
-        async def _refuse(self, step: str, response: httpx.Response) -> None:
-            if response.status_code >= 400:
+        @asynccontextmanager
+        async def _in_step(self, step: str) -> AsyncIterator[None]:
+            try:
+                yield
+            except UmamiError as error:
                 raise ResourceError(
-                    step, self.path, f"Umami refused the website ({response.status_code})."
-                )
+                    step, self.path, f"Umami refused the website ({error.status_code})."
+                ) from error

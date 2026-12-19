@@ -3239,6 +3239,7 @@ def test_a_prompt_with_no_box_prints_each_read_of_the_workspace():
         ("outlook_calendar", "OutlookCalendar", "outlook-calendar-new-events.yaml"),
         ("outlook_mail", "OutlookMail", "outlook-mail-new-emails.yaml"),
         ("sentry", "Sentry", "sentry-new-issues.yaml"),
+        ("umami", "Umami", "umami-daily-visits.yaml"),
         ("zendesk", "Zendesk", "zendesk-new-tickets.yaml"),
     ],
 )
