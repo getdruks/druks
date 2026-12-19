@@ -1,0 +1,11 @@
+apiVersion: druks/v1
+kind: Watcher
+name: notion-new-pages
+watches: notion
+runs:
+  onSchedule: "*/5 * * * *"
+emits:
+  name: notion.page_created
+  label: A new page is added to a Notion database
+  fields: [page_id, database_id, title, url, created_by, created_at]
+call: notion.list_new_pages
