@@ -4,7 +4,7 @@ import threading
 from datetime import UTC, datetime
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from importlib import import_module
-from operator import itemgetter
+from operator import ge, itemgetter, lt
 from types import SimpleNamespace
 from unittest.mock import AsyncMock, Mock
 from urllib.parse import urlsplit
@@ -22,6 +22,7 @@ LEADS = "8e2b6f0a-4c1d-4a5e-9b3f-2d7c1e6a9f40"
 TASKS = "3f9a1c7e-5b2d-4e8f-a6c4-0b1d9e7f2a53"
 WIKI = "6b4e2d9f-8a1c-4f3e-b7d5-9c0a2e4f6b18"
 PERSON = "5d1e8a3c-7f2b-4c9a-b0e6-1a4d8c3f7e92"
+EDITOR = "c7a4e1b9-2d6f-4b8a-9e3c-5f0d7a2b6c14"
 PAGE = {
     "object": "page",
     "id": "page-1",
@@ -111,7 +112,6 @@ def add_page(server, data_source: dict | None, minute: str, title: tuple[str, ..
             "data_source_id": data_source["id"],
             "database_id": data_source["parent"]["database_id"],
         }
-    texts = [{"type": "text", "text": {"content": part}, "plain_text": part} for part in title]
     server.pages.append(
         {
             "object": "page",
@@ -120,10 +120,33 @@ def add_page(server, data_source: dict | None, minute: str, title: tuple[str, ..
             "created_by": {"object": "user", "id": PERSON},
             "parent": parent,
             "url": f"https://app.notion.com/p/{page_id.replace('-', '')}",
-            "properties": {"Company": {"id": "title", "type": "title", "title": texts}},
+            "properties": {"Company": {"id": "title", "type": "title", "title": []}},
         }
     )
+    edit_page(server, page_id, minute, title)
     return page_id
+
+
+def edit_page(server, page_id: str, minute: str, title: tuple[str, ...] = ()) -> None:
+    """Give the page ``page_id`` the title whose rich text has the parts of ``title``, in
+    an edit of EDITOR at ``minute`` of 2026-12-18."""
+    [page] = [page for page in server.pages if page["id"] == page_id]
+    page["last_edited_time"] = f"2026-12-18T{minute}:00.000Z"
+    page["last_edited_by"] = {"object": "user", "id": EDITOR}
+    page["properties"]["Company"]["title"] = [
+        {"type": "text", "text": {"content": part}, "plain_text": part} for part in title
+    ]
+
+
+def meets(found: dict, condition: dict) -> bool:
+    """Whether the page or the data source ``found`` meets the timestamp filter
+    ``condition`` of a query, or each filter of its ``and``."""
+    if "and" in condition:
+        return all(meets(found, part) for part in condition["and"])
+    timestamp = condition["timestamp"]
+    [(bound, value)] = condition[timestamp].items()
+    compare = {"on_or_after": ge, "before": lt}[bound]
+    return compare(datetime.fromisoformat(found[timestamp]), datetime.fromisoformat(value))
 
 
 @pytest.fixture
@@ -169,8 +192,8 @@ def clock(notion, monkeypatch):
 @pytest.fixture
 def notion_server(client, clock):
     """Notion on this host, which ``client`` reaches with real HTTP. It answers Search and
-    Query a data source from the data sources and the pages that a test adds, one page of
-    results at a time."""
+    Query a data source from the data sources and the pages that a test adds or edits, one
+    page of results at a time."""
 
     class Handler(BaseHTTPRequestHandler):
         def do_POST(self) -> None:
@@ -184,7 +207,6 @@ def notion_server(client, clock):
                 ]
             else:
                 data_source_id = path.removeprefix("/v1/data_sources/").removesuffix("/query")
-                on_or_after = datetime.fromisoformat(body["filter"]["created_time"]["on_or_after"])
                 [sort] = body["sorts"]
                 # A wiki holds databases beside its pages, and gives their data sources
                 # unless result_type is page. Notion gives the results of one minute in no
@@ -196,7 +218,7 @@ def notion_server(client, clock):
                         if found.get("database_parent", found["parent"]).get("data_source_id")
                         == data_source_id
                         and found["object"] == body.get("result_type", found["object"])
-                        and datetime.fromisoformat(found["created_time"]) >= on_or_after
+                        and meets(found, body["filter"])
                     ),
                     key=itemgetter(sort["timestamp"]),
                     reverse=sort["direction"] == "descending",
@@ -535,3 +557,164 @@ async def test_a_burst_over_the_limit_comes_in_order_over_several_polls_each_pag
     assert sorted(item["page_id"] for item in given) == sorted(burst)
     assert [item["created_at"] for item in given] == sorted(item["created_at"] for item in given)
     assert await client.list_new_pages(position) == (position, [])
+
+
+async def test_the_first_poll_of_edits_gives_no_page_and_the_next_gives_each_page_edited_after_it(
+    client, notion_server, clock
+):
+    leads = add_data_source(notion_server, LEADS)
+    edited = add_page(notion_server, leads, "10:20")
+    add_page(notion_server, leads, "10:29")
+
+    position, items = await client.list_edited_pages(None)
+
+    assert items == []
+    edit_page(notion_server, edited, "10:33")
+    added = add_page(notion_server, leads, "10:32")
+    clock.now.return_value = datetime(2026, 12, 18, 10, 36, 20, tzinfo=UTC)
+    # Druks keeps the position as JSON.
+    _, items = await client.list_edited_pages(json.loads(json.dumps(position)))
+    assert [item["page_id"] for item in items] == [added, edited]
+
+
+async def test_the_first_poll_with_include_existing_gives_each_page_once_then_goes_on_from_it(
+    client, notion_server, clock
+):
+    leads, tasks = add_data_source(notion_server, LEADS), add_data_source(notion_server, TASKS)
+    existing = [add_page(notion_server, leads, "10:10") for _ in range(120)]
+    existing += [add_page(notion_server, tasks, "10:10") for _ in range(20)]
+    existing.append(add_page(notion_server, tasks, "10:29"))
+    late = add_page(notion_server, leads, "10:30")
+
+    position, first = await client.list_edited_pages(None, include_existing=True)
+    clock.now.return_value = datetime(2026, 12, 18, 10, 36, 20, tzinfo=UTC)
+    _, second = await client.list_edited_pages(position, include_existing=True)
+
+    assert sorted(item["page_id"] for item in first) == sorted(existing)
+    assert [item["edited_at"] for item in first] == sorted(item["edited_at"] for item in first)
+    assert [item["page_id"] for item in second] == [late]
+
+
+async def test_an_edit_poll_gives_the_pages_of_each_database_and_database_keeps_one_database(
+    notion, client, notion_server, clock, monkeypatch
+):
+    # Two results a page, so that Search gives the three data sources on two pages.
+    monkeypatch.setattr(notion.client, "PAGE_SIZE", 2)
+    inbound, outbound = add_data_source(notion_server, LEADS), add_data_source(notion_server, LEADS)
+    tasks = add_data_source(notion_server, TASKS)
+    position, _ = await client.list_edited_pages(None)
+    lead = add_page(notion_server, inbound, "10:20")
+    edit_page(notion_server, lead, "10:32", title=("Ana ", "Lima"))
+    add_page(notion_server, None, "10:32")
+    task = add_page(notion_server, tasks, "10:33")
+    called = add_page(notion_server, outbound, "10:34")
+    clock.now.return_value = datetime(2026, 12, 18, 10, 36, 20, tzinfo=UTC)
+
+    _, items = await client.list_edited_pages(position)
+
+    assert [(item["page_id"], item["database_id"]) for item in items] == [
+        (lead, LEADS),
+        (task, TASKS),
+        (called, LEADS),
+    ]
+    assert items[0] == {
+        "page_id": lead,
+        "database_id": LEADS,
+        "title": "Ana Lima",
+        "url": f"https://app.notion.com/p/{lead.replace('-', '')}",
+        "edited_by": EDITOR,
+        "edited_at": "2026-12-18T10:32:00.000Z",
+    }
+    _, items = await client.list_edited_pages(position, database=LEADS.replace("-", ""))
+    assert [item["page_id"] for item in items] == [lead, called]
+    with pytest.raises(ValueError):
+        await client.list_edited_pages(position, database="")
+
+
+async def test_a_wiki_gives_its_edited_pages_and_not_its_new_databases(
+    client, notion_server, clock
+):
+    wiki = add_data_source(notion_server, WIKI)
+    position, _ = await client.list_edited_pages(None)
+    add_data_source(notion_server, TASKS, minute="10:32", wiki=wiki)
+    page = add_page(notion_server, wiki, "10:33")
+    clock.now.return_value = datetime(2026, 12, 18, 10, 36, 20, tzinfo=UTC)
+
+    _, items = await client.list_edited_pages(position)
+
+    assert [item["page_id"] for item in items] == [page]
+
+
+async def test_an_edit_poll_leaves_the_minute_before_it_to_the_next_poll(
+    client, notion_server, clock
+):
+    leads = add_data_source(notion_server, LEADS)
+    position, _ = await client.list_edited_pages(None)
+    # A query shows this edit of the minute before the first poll only after that poll.
+    late = add_page(notion_server, leads, "10:30")
+    edited = add_page(notion_server, leads, "10:31")
+    clock.now.return_value = datetime(2026, 12, 18, 10, 32, 20, tzinfo=UTC)
+
+    position, second = await client.list_edited_pages(position)
+    clock.now.return_value = datetime(2026, 12, 18, 10, 33, 20, tzinfo=UTC)
+    position, third = await client.list_edited_pages(position)
+
+    assert [item["page_id"] for item in second] == [late]
+    assert [item["page_id"] for item in third] == [edited]
+    clock.now.return_value = datetime(2026, 12, 18, 10, 40, 20, tzinfo=UTC)
+    assert await client.list_edited_pages(position) == (
+        {"minute": "2026-12-18T10:39:00.000Z"},
+        [],
+    )
+
+
+async def test_two_edits_of_a_page_in_one_minute_give_its_last_text_once(
+    client, notion_server, clock
+):
+    leads = add_data_source(notion_server, LEADS)
+    position, _ = await client.list_edited_pages(None)
+    page = add_page(notion_server, leads, "10:32", title=("Draft",))
+    clock.now.return_value = datetime(2026, 12, 18, 10, 32, 40, tzinfo=UTC)
+    position, during = await client.list_edited_pages(position)
+    edit_page(notion_server, page, "10:32", title=("Final",))
+    clock.now.return_value = datetime(2026, 12, 18, 10, 36, 20, tzinfo=UTC)
+
+    _, items = await client.list_edited_pages(position)
+
+    assert during == []
+    assert [(item["page_id"], item["title"]) for item in items] == [(page, "Final")]
+
+
+async def test_an_edited_page_comes_again_only_after_another_edit(client, notion_server, clock):
+    leads = add_data_source(notion_server, LEADS)
+    page = add_page(notion_server, leads, "10:20", title=("Ana",))
+    position, _ = await client.list_edited_pages(None)
+    edit_page(notion_server, page, "10:32", title=("Ana Lima",))
+    clock.now.return_value = datetime(2026, 12, 18, 10, 36, 20, tzinfo=UTC)
+    position, first = await client.list_edited_pages(position)
+    clock.now.return_value = datetime(2026, 12, 18, 10, 41, 20, tzinfo=UTC)
+    position, unchanged = await client.list_edited_pages(position)
+    edit_page(notion_server, page, "10:42", title=("Ana Souza",))
+    clock.now.return_value = datetime(2026, 12, 18, 10, 46, 20, tzinfo=UTC)
+
+    _, again = await client.list_edited_pages(position)
+
+    assert [item["title"] for item in first] == ["Ana Lima"]
+    assert unchanged == []
+    assert [(item["page_id"], item["title"]) for item in again] == [(page, "Ana Souza")]
+
+
+async def test_a_page_that_moves_to_another_database_during_an_edit_poll_comes_once(
+    client, notion_server, clock
+):
+    leads, tasks = add_data_source(notion_server, LEADS), add_data_source(notion_server, TASKS)
+    position, _ = await client.list_edited_pages(None)
+    page_id = add_page(notion_server, leads, "10:32")
+    # The query of leads finds the page, which then moves, and the query of tasks finds it too.
+    moved = {"type": "data_source_id", "data_source_id": tasks["id"], "database_id": TASKS}
+    notion_server.pages.append({**notion_server.pages[-1], "parent": moved})
+    clock.now.return_value = datetime(2026, 12, 18, 10, 36, 20, tzinfo=UTC)
+
+    _, items = await client.list_edited_pages(position)
+
+    assert [(item["page_id"], item["database_id"]) for item in items] == [(page_id, TASKS)]

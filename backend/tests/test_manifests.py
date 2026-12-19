@@ -3236,6 +3236,7 @@ def test_a_prompt_with_no_box_prints_each_read_of_the_workspace():
         ("google_calendar", "GoogleCalendar", "google-calendar-new-events.yaml"),
         ("google_drive", "GoogleDrive", "google-drive-new-files.yaml"),
         ("notion", "Notion", "notion-new-pages.yaml"),
+        ("notion", "Notion", "notion-edited-pages.yaml"),
         ("outlook_calendar", "OutlookCalendar", "outlook-calendar-new-events.yaml"),
         ("outlook_mail", "OutlookMail", "outlook-mail-new-emails.yaml"),
         ("sentry", "Sentry", "sentry-new-issues.yaml"),
