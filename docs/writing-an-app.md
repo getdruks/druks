@@ -1746,8 +1746,19 @@ When a person retries a workflow that failed, it keeps the message. The message
 shows the last report again, as you wrote it, until the workflow reports, waits,
 or ends.
 
-An approval stays a message of its own, with its buttons. An answer to the
-approval, or its close, edits only the message of the approval.
+A question of the workflow, such as an approval, is a reply in the thread of the
+status, with its buttons. The reply mentions the person, because Slack does not tell
+them of an edit of the status. The question is a message of its own in these cases:
+
+- The status has no message yet.
+- The question goes to an account that does not have the status, such as another
+  approver.
+- The account has no linked Slack user.
+- Slack refuses the reply.
+
+In a chat that is in a thread, the status and the question are both in that thread.
+
+An answer to the question, or its close, edits only the message of the question.
 
 The final status is in addition to what Druks already sends when a workflow
 ends. Druks still tells the chat that started the workflow its result, its

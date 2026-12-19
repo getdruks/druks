@@ -20,7 +20,7 @@ from druks.chat.service import deliver
 from druks.exceptions import ValidationError
 from druks.files.datastructures import File
 from druks.notifications.constants import CLOSED_MESSAGE
-from druks.notifications.exceptions import ChannelUnavailableError
+from druks.notifications.exceptions import ChannelUnavailableError, DeliveryError
 from druks.notifications.models import Notification, mint_correlation_token
 from druks.prompts import render_prompt
 from druks.redis import get_client
@@ -459,7 +459,10 @@ class SlackChannel(Channel):
         of its buttons and inputs. Without a conversation, post the notification for its
         account in the channel that the person chose. When the bot cannot post there, post
         it in the bot's DM with their Slack user. An account with neither gets no
-        message."""
+        message.
+
+        The question of a run goes in the thread of the run's status. When Slack refuses the
+        reply, the question goes where each other notification goes."""
         return await cls._post(
             session,
             conversation=conversation,
@@ -485,7 +488,8 @@ class SlackChannel(Channel):
         account = await notification.get_account(session)
         if conversation:
             room, _, thread_ts = conversation.thread_id.partition(":")
-            rooms = [room or conversation.user_id]
+            user_id = conversation.user_id
+            rooms = [room or user_id]
             sender = await cls.get_sender(conversation)
             if notification.is_acknowledged:
                 actions, fields, outcome = None, None, CLOSED_MESSAGE
@@ -495,11 +499,8 @@ class SlackChannel(Channel):
                 audience=Audience.service(Slack.slug),
                 account_id=notification.account_id,
             )
-            rooms = []
-            if account.notification_channel_id:
-                rooms.append(account.notification_channel_id)
-            if sign_ins:
-                rooms.append(sign_ins[0].identity["subject"])
+            user_id = sign_ins[0].identity["subject"] if sign_ins else None
+            rooms = [room for room in (account.notification_channel_id, user_id) if room]
             if not rooms:
                 return
         post = partial(
@@ -518,6 +519,25 @@ class SlackChannel(Channel):
             question_offset=notification.question_offset,
             **sender,
         )
+        status = await notification.get_posted_status(session)
+        # A chat in a thread has the status in that thread already.
+        if status and user_id and not thread_ts:
+            room, status_ts = status.message_id.split(":")
+            # In a channel, Slack tells a person of a reply only when it mentions them. The
+            # mention joins the first block, so that each action keeps its position.
+            mention = ui.Markdown(f"<@{user_id}>")
+            head = ui.Stack([mention, blocks[0]]).model_dump(mode="json", by_alias=True)
+            try:
+                posted = await post(
+                    room,
+                    body=f"{mention.text}\n\n{body}",
+                    blocks=[head, *blocks[1:]],
+                    thread_ts=status_ts,
+                )
+            except DeliveryError as error:
+                logger.warning("question %s left its thread: %s", notification.id, error)
+            else:
+                return f"{posted['channel']}:{posted['ts']}"
         try:
             posted = await post(rooms[0])
         except ChannelUnavailableError:
