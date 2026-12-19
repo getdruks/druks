@@ -3,6 +3,7 @@ from contextlib import asynccontextmanager
 from types import SimpleNamespace
 from unittest.mock import AsyncMock
 
+import pytest
 from conftest import IDENTITY_HEADER, header_app
 from dbos import DBOS
 from druks.accounts.context import current_account_id
@@ -166,28 +167,35 @@ async def test_each_event_of_a_webhook_or_a_watcher_has_its_label(
     }
 
 
+@pytest.mark.parametrize(
+    ("slug", "event", "watcher"),
+    [
+        ("gmail", "gmail.email_received", "gmail-inbox-arrivals"),
+        ("google_drive", "google_drive.file_created", "google-drive-new-files"),
+    ],
+)
 async def test_the_editor_offers_an_enabled_service_event_before_the_first_file_or_sign_in(
-    manifests, declared_services, druks_db, monkeypatch
+    manifests, declared_services, druks_db, monkeypatch, slug, event, watcher
 ):
     admin = await Account.get_or_create(druks_db, "admin@example.com")
     manifests.rmdir()
-    for module in ("druks.services.gmail", "druks.services.gmail.services"):
+    for module in (f"druks.services.{slug}", f"druks.services.{slug}.services"):
         monkeypatch.delitem(sys.modules, module, raising=False)
     services = get_settings().services
-    monkeypatch.setitem(services, "gmail", {"enabled": True})
+    monkeypatch.setitem(services, slug, {"enabled": True})
     loader.load_installed_apps()
 
-    assert "gmail.email_received" in event_registry
+    assert event in event_registry
     async with read_page_as(admin) as client:
         events = (await client.get("/api/workflows/events")).json()
         parts = (await client.get("/api/workflows/map")).json()
-        assert events["gmail.email_received"]["signIn"]["slug"] == "gmail"
-        assert "Watcher:gmail-inbox-arrivals" not in parts
-        assert "Service:gmail" not in parts
+        assert events[event]["signIn"]["slug"] == slug
+        assert f"Watcher:{watcher}" not in parts
+        assert f"Service:{slug}" not in parts
 
-        monkeypatch.setitem(services, "gmail", {"enabled": False})
+        monkeypatch.setitem(services, slug, {"enabled": False})
         loader.load_installed_apps()
-        assert "gmail.email_received" not in (await client.get("/api/workflows/events")).json()
+        assert event not in (await client.get("/api/workflows/events")).json()
 
 
 async def test_a_local_watcher_replaces_the_packaged_watcher_of_the_same_event(

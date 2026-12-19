@@ -213,10 +213,10 @@ function Start(props: PanelProps & { events: WorkflowEvents, timezone?: string }
         <legend className="druks-control-label">Event</legend>
         <div className="wf-events">
           {choices.filter(([, item]) => item.service === service).map(([key, item]) => {
-            const suffix = ` in ${item.service}`
+            const suffix = [` in ${item.service}`, ` to ${item.service}`].find((words) => item.label?.endsWith(words))
             return <label key={key}>
               <input type="radio" name="event" checked={key === eventNames[0]} onChange={() => change('onEvent', key)} />
-              {item.label?.endsWith(suffix) ? item.label.slice(0, -suffix.length) : item.label ?? key}
+              {suffix ? item.label!.slice(0, -suffix.length) : item.label ?? key}
             </label>
           })}
         </div>

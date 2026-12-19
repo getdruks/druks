@@ -1,0 +1,12 @@
+apiVersion: druks/v1
+kind: Watcher
+name: google-drive-new-files
+watches: google_drive
+access: [google_drive.read]
+runs:
+  onSchedule: "*/5 * * * *"
+emits:
+  name: google_drive.file_created
+  label: A new file is added to Google Drive
+  fields: [file_id, name, mime_type, folder_id, owner, url]
+call: google_drive.list_new_files

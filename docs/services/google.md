@@ -123,6 +123,127 @@ Druks saves the new position before it publishes events. If a subscriber
 fails, the next poll skips those events. A manual retry can repeat them.
 See [A Watcher file](/manifest-files#a-watcher-file).
 
+## Start a workflow when a file is added to Google Drive
+
+Druks ships the watcher `google-drive-new-files`. A new `druks.toml` from
+`druks setup` enables Google Drive. On an existing installation, add this
+table if no app loads Google Drive, then restart Druks.
+
+```toml
+[services.google_drive]
+enabled = true
+```
+
+An admin can select the event before anyone connects the Google Drive card or
+signs in. To start runs, enable the
+[Google Drive API](https://developers.google.com/workspace/drive/api/reference/rest/v3)
+and [connect the OAuth client](#connect-a-google-cloud-oauth-client) on the
+Google Drive card.
+
+1. As an admin, open **Workflows → New workflow**. Give the workflow a name
+   in **Setup**.
+2. In **Start → How it starts**, select **When something happens in a service**.
+3. Select **Google Drive**, then **A new file is added**.
+4. Add a step. For example, ask an agent to sort a receipt by its name.
+5. Save the workflow and restart Druks.
+6. As the owner of the Drive, sign in to Google Drive under **Settings →
+   Connections → Services**. If your sign-in lacks `google_drive.read`, the
+   scope `drive.readonly`, reconnect it.
+7. Allow the workflow on that sign-in.
+
+The editor adds the `account` input of type `google_drive` for the sign-in.
+For each field of `google_drive.file_created` that a step reads, it adds an
+optional input.
+
+| Field | Value |
+| --- | --- |
+| `file_id` | Drive file ID |
+| `name` | Name of the file |
+| `mime_type` | MIME type of the file, such as `application/pdf` |
+| `folder_id` | ID of the folder that holds the file, or null when the person cannot see that folder |
+| `owner` | Email address of the owner of the file, or null |
+| `url` | Link that opens the file in Google Drive |
+
+A new file is a file that Drive created after the start of the watcher, by
+Drive's `createdTime`. A file that the person uploads or makes is new, and so
+is a file that someone else makes in a folder that they share with the person.
+A file that Drive created before the start is not new, also when someone then
+shares it with the person or moves it into the folder. An edit, a move or a
+share starts no run. A folder, a file in the trash and a removed file start no
+run.
+
+A workflow that wants one kind of file filters on `mime_type` in `onEvent`.
+Use the **YAML** tab:
+
+```yaml
+runs:
+  onEvent:
+    google_drive.file_created:
+      mime_type: application/pdf
+```
+
+### Watch one folder
+
+The watcher of Druks gives the new files of the whole Drive of each sign-in.
+To keep the files of one folder, put this Watcher file in
+`<DRUKS_DATA_DIR>/manifests/` and restart Druks. It emits the same event, so
+it replaces the watcher of Druks. `folder` is the name of a folder or its ID.
+
+```yaml
+apiVersion: druks/v1
+kind: Watcher
+name: acme-drive-receipts
+watches: google_drive
+access: [google_drive.read]
+runs:
+  onSchedule: "*/5 * * * *"
+emits:
+  name: google_drive.file_created
+  label: A new file is added to Google Drive
+  fields: [file_id, name, mime_type, folder_id, owner, url]
+call: google_drive.list_new_files
+with:
+  folder: Receipts
+```
+
+Each poll finds the folder in the Drive of its sign-in, so one file serves
+each person. When a sign-in has no folder with that name or ID, the poll
+gives no file, and it starts again from that time. When two folders have the
+name, the poll fails: give the ID of the folder. See
+[A watcher that calls a client](/manifest-files#a-watcher-that-calls-a-client).
+
+### When the watcher delivers files
+
+Druks polls a live sign-in every five minutes while its owner allows at
+least one workflow or app that takes the event, as it does for
+[Gmail](#when-the-watcher-delivers-mail).
+
+All workflows on the sign-in share one position. With no saved position, the
+first successful poll records the current point in the changes of Drive, and
+the time of Google's answer as the start. Google gives that time to the
+second, so a file that Drive created in that second is not new. Each later
+poll reads up to 1,000 changes and gives up to 50 files. The next poll gives
+the rest. A poll that reads each change up to now and gives each new file
+moves the start on to the time of the last change. Druks gives each file once.
+
+The watcher reads the changes in the Drive of the person: My Drive and the
+files that others share with the person. It does not ask Drive for the files
+of shared drives, so a file in a shared drive starts no run.
+
+If all workflows and apps stop taking the event, the next poll goes on from
+the break. Drive keeps its changes, so the poll gives the files that Drive
+created during the break, 50 at a time. If Drive refuses the changes as gone,
+with HTTP 410, the watcher goes on from now, as a first poll does. It misses
+the files that Drive created in between, also when someone edits them later.
+Any other refusal fails the poll after three tries, as
+[A watcher that calls a client](/manifest-files#a-watcher-that-calls-a-client)
+says, and the next poll tries again from the saved position. When Google ends
+a sign-in, the watcher stops until the owner signs in again.
+
+Druks saves the new position before it publishes events. If a subscriber
+fails, the next poll skips those events. A manual retry can repeat them.
+See [A Watcher file](/manifest-files#a-watcher-file).
+
 ## What each sign-in permits
 
 | Service | Host | Name in `access` | Scope of Google | What it permits |
@@ -223,7 +344,7 @@ own.
 `GoogleDrive.get_client(connection)`, from `druks.services.google_drive`, gives
 the client of a sign-in. It makes these calls of the
 [Drive API](https://developers.google.com/workspace/drive/api/reference/rest/v3).
-Each call sends Google's JSON as it is, and returns Google's answer or the
+Each file call sends Google's JSON as it is, and returns Google's answer or the
 content of a file. Each call that takes `supportsAllDrives` sends it, so the
 calls reach files in shared drives too.
 
@@ -244,6 +365,64 @@ calls reach files in shared drives too.
 
 An upload that runs again after an interruption makes a second file, so upload
 in a step of its own.
+
+The client follows the changes in the Drive of the sign-in with these calls:
+
+- `list_changes(position, params=None, limit=50)`, which returns
+  `(position, changes)`: the
+  [changes](https://developers.google.com/workspace/drive/api/reference/rest/v3/changes/list)
+  of the files that the person can see after `position`, oldest first, and the
+  position after them. Each change is Google's JSON as it is. `params` holds
+  Google's query parameters, such as `fields` or `includeItemsFromAllDrives`.
+  When `fields` does not name `nextPageToken` and `newStartPageToken`, the
+  client adds them.
+- `list_new_files(position, folder=None)`, which returns `(position, files)`:
+  the files that Drive created after the position, each with the fields of
+  `google_drive.file_created`, and the position after them
+- `get_folder_id(folder)`, Drive's ID of the folder that the person can see
+  under the name or the ID `folder`, or `None` when the person has no such
+  folder. When several folders have the name, it raises `GoogleError`.
+
+A position of `list_changes` is a page token of Drive, as a string. Keep the
+position that a call returns, and give it to the next call. Without a
+position, a call returns the position of now and no change. `list_changes`
+asks Drive for pages that hold at most the rest of `limit`, so it returns at
+most `limit` changes. Its position then starts the next page of Drive. A call
+that returns fewer than `limit` changes read each change up to now.
+
+Drive's reference says that a page token does not expire, and it names no
+status for a lost one. `list_changes` raises `GoogleError` when Drive refuses
+a page, also with HTTP 410, Gone. To go on from now, call it with no position.
+When Drive refuses the changes that `list_new_files` reads with HTTP 410, the
+call goes on from now: it returns the position of now and no file, as a call
+with no position does.
+
+`list_new_files` returns each new file once, in the order of its last change.
+A file is new when Drive created it after the `created_after` of the
+position, by its `createdTime`. A folder, a file in the trash and a removed
+file are not new. The call does not ask Drive for the files of shared drives.
+A call reads at most 1,000 changes and returns at most 50 files. The next call
+returns the rest.
+
+The position of `list_new_files` is a JSON object. Keep it as it is. It holds
+Drive's page token, `created_after`, and the files that the call returned
+since that time. Without a position, `created_after` is the end of the second
+of Google's answer, so a file of that second is not new. When a call reads
+each change up to now, `created_after` goes on to the time of the last
+change, and the call forgets the files that Drive created before that time.
+Drive lists the changes oldest first, so the call saw each of those files. A
+call that reads 1,000 changes asks Drive for one more, to tell whether it read
+each change.
+
+`folder` is the name of a folder, such as `Receipts`, or its ID. A call finds
+the folder with `get_folder_id` among the folders of the person that are not
+in the trash. When the person has no such folder, the call returns the
+position of now and no file. When two folders have the name, the call raises
+`GoogleError`: give the ID of the folder.
+
+The client sends each request once, and does not try it again. When Google
+refuses a request, a call raises `GoogleError`. See
+[When Google refuses a request](#when-google-refuses-a-request).
 
 ## Google Search Console in a Python app
 
