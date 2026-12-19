@@ -559,6 +559,7 @@ def test_app_and_service_tables_pass_through_setup(tmp_path):
         "google_drive": {"enabled": True},
         "zendesk": {"enabled": True},
         "outlook_mail": {"enabled": True},
+        "outlook_calendar": {"enabled": True},
     }
 
     toml_path.write_text(
@@ -569,6 +570,7 @@ def test_app_and_service_tables_pass_through_setup(tmp_path):
         .replace("[services.google_drive]\nenabled = true\n", "")
         .replace("[services.zendesk]\nenabled = true\n", "")
         .replace("[services.outlook_mail]\nenabled = true\n", "")
+        .replace("[services.outlook_calendar]\nenabled = true\n", "")
         + "\n[apps.software_factory]\nenabled = false\n\n[services.jira]\nenabled = false\n"
     )
 
