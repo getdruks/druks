@@ -89,6 +89,9 @@ First the check decides what one file can decide by itself:
 - Each output of a step with `instruction` has a `value`. The agent answers
   only the outputs of the instruction.
 - An instruction has a `prompt`, or `skills` and no `prompt`.
+- The `site` of a `browser` is a bare host, such as `linkedin.com`. A
+  `browser` with `anonymous` has no `persist`. A Step file with `browser` has a
+  `prompt`.
 - The `agent` of a workflow is the slug of a saved agent: lowercase letters
   and digits with hyphens between them, such as `release-manager`.
 - `label` on a workflow needs `onDemand`. `onRecordAdd` needs a workflow with a
@@ -1714,6 +1717,68 @@ failure names the slug and says which case it is:
   public, or name another agent.
 
 A rename of the agent keeps its slug, so the file needs no change.
+
+### An instruction that drives a browser
+
+An instruction with `browser` drives a signed-in browser for one site, as an
+instruction of a Python app does with
+[a browser session](writing-an-app.md#give-an-instruction-a-browser-session).
+A Step file with a `prompt` takes `browser` too:
+
+```yaml
+# linkedin-reply-to-leads.yaml
+apiVersion: druks/v1
+kind: Workflow
+name: linkedin-reply-to-leads
+agent: sales-assistant
+runs:
+  onDemand: true
+instructions:
+  - name: read_inboxes
+    prompt: Read the new messages in the inbox. Write a reply to each lead.
+    browser: {site: linkedin.com}
+    outputs:
+      - name: replies
+        type: markdown
+  - name: send_replies
+    prompt: Send each reply in {{ workflow.replies }} that the person approved.
+    browser: {site: linkedin.com, persist: true}
+steps:
+  - {name: read, instruction: read_inboxes}
+  - {name: review, ask: [replies]}
+  - {name: send, instruction: send_replies}
+```
+
+`browser` has these keys:
+
+| Key | What it does |
+| --- | --- |
+| `site` | The site, a bare host such as `linkedin.com`. Required. |
+| `persist` | Druks writes the state of the browser back to the profile after each call. Use it for a site that signs out a login that it does not see in use. |
+| `headless` | The browser runs with no screen. Use it only for a site that accepts a headless browser. |
+| `readOnly` | The browser drops each request that is not a GET. A site that loads its data with POST, such as LinkedIn, then shows an error page, so keep it off there and say "only read" in the prompt. |
+| `anonymous` | The browser opens with an empty profile, and nobody signs in. It has no `persist`. |
+
+The keys are those of `BrowserSession`. Druks starts PinchTab beside Chrome, and
+the agent drives the browser with the `browser` tools. The call gets no other
+MCP server, because the instruction of a manifest file gets none.
+
+Each instruction with `browser` has a browser session of its own, with the id
+of the instruction. The session of an App file belongs to its app. A Workflow
+file and a Step file have no app, so their sessions belong to the file.
+**Browsers** lists the site with the name of the app or of the file. Two
+instructions that name one site borrow the same profile, as the example does:
+one reads, and the other sends.
+
+Each call borrows the [browser profile](configuration.md#browser-profiles) of
+the account of the run for the site: that person's own profile, else the shared
+one. The browser is read only when `readOnly` or the **Read only** switch of the
+profile says so. A new profile has **Read only** on, so turn it off in
+**Browsers** before an instruction sends. A person who starts the workflow, also
+with the tool `start_<file name>`, is the account of the run. So is a person who
+makes a [schedule](chat.md#schedules) in a chat with `create_schedule` that
+calls that tool. Each run of the schedule then borrows the profile of that
+person.
 
 ### A run in its repository
 

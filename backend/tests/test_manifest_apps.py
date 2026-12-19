@@ -22,6 +22,7 @@ from druks.agents.models import Agent
 from druks.agents.routes import router as agents_router
 from druks.api import artifacts, runs, subjects
 from druks.apps import loader
+from druks.browser import BrowserClient
 from druks.chat.models import Conversation
 from druks.durable.models import Artifact, Run
 from druks.events.models import Event
@@ -43,6 +44,7 @@ from druks.registry import (
     get_app,
     get_instruction,
     get_workflow,
+    iter_browser_sessions,
     iter_instructions,
     iter_workflows,
     service_registry,
@@ -825,6 +827,65 @@ def test_a_workflow_file_is_a_workflow_of_the_installation(manifests):
     assert triage.prompt_text == "Sort the findings of the scan."
     assert workflow in iter_workflows()
     assert triage in iter_instructions()
+
+
+BROWSER_INSTRUCTIONS = """
+instructions:
+  - name: read_inbox
+    prompt: Read the inbox.
+    browser: {site: linkedin.com, readOnly: true}
+  - name: send_replies
+    prompt: Send the replies.
+    browser: {site: linkedin.com, persist: true}
+"""
+
+
+def test_each_instruction_of_an_app_file_with_a_browser_drives_a_session_of_the_app(manifests):
+    (manifests / "outreach.yaml").write_text(
+        APP_FILE.replace("peer_tracker", "outreach") + BROWSER_INSTRUCTIONS
+    )
+
+    loader.load_installed_apps()
+
+    read_inbox = get_instruction("outreach.read_inbox")
+    send_replies = get_instruction("outreach.send_replies")
+    assert (read_inbox.browser_client, send_replies.browser_client) == (
+        BrowserClient.PINCHTAB,
+        BrowserClient.PINCHTAB,
+    )
+    assert get_app("outreach").browser_sessions.all() == [read_inbox.browser, send_replies.browser]
+    assert [
+        (session.name, session.app, session.site, session.read_only, session.persist)
+        for session in (read_inbox.browser, send_replies.browser)
+    ] == [
+        ("outreach.read_inbox", "outreach", "linkedin.com", True, False),
+        ("outreach.send_replies", "outreach", "linkedin.com", False, True),
+    ]
+
+
+def test_the_browser_session_of_a_workflow_file_or_a_step_file_belongs_to_the_file(manifests):
+    (manifests / "linkedin-reply-to-leads.yaml").write_text(
+        WORKFLOW_FILE.replace("osv-scan-dependencies", "linkedin-reply-to-leads").replace(
+            "    prompt: Sort the findings of the scan.\n",
+            "    prompt: Sort the findings of the scan.\n    browser: {site: linkedin.com}\n",
+        )
+    )
+    (manifests / "linkedin-send-reply.yaml").write_text(
+        "apiVersion: druks/v1\nkind: Step\nname: linkedin-send-reply\n"
+        "prompt: Send the reply.\nbrowser: {site: linkedin.com}\n"
+    )
+
+    loader.load_installed_apps()
+
+    sessions = [session for session in iter_browser_sessions() if session.site == "linkedin.com"]
+    assert sessions == [
+        get_instruction("linkedin-reply-to-leads.triage").browser,
+        get_instruction("linkedin-send-reply").browser,
+    ]
+    assert [(session.name, session.app) for session in sessions] == [
+        ("linkedin-reply-to-leads.triage", "linkedin-reply-to-leads"),
+        ("linkedin-send-reply", "linkedin-send-reply"),
+    ]
 
 
 SERVICE_FILE = """

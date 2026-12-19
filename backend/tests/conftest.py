@@ -30,6 +30,7 @@ from druks.registry import (
     _app_classes,
     _app_packages,
     app_registry,
+    browser_session_registry,
     event_registry,
     instruction_registry,
     service_registry,
@@ -224,7 +225,12 @@ def registered_apps():
     # A test that calls load_installed_apps() leaves the registries as found.
     saved = {
         registry: dict(registry._items)
-        for registry in (app_registry, workflow_registry, instruction_registry)
+        for registry in (
+            app_registry,
+            workflow_registry,
+            instruction_registry,
+            browser_session_registry,
+        )
     }
     yield
     for registry, items in saved.items():

@@ -29,6 +29,7 @@ from druks.browser.pinchtab import PinchTab
 from druks.db import db_session
 from druks.exceptions import LockHeldError
 from druks.locks import lock
+from druks.registry import Registry
 from druks.sandbox.client import sandbox_client
 from druks.sandbox.constants import SANDBOX_HOST_LEASE_SECONDS
 from druks.sandbox.datastructures import Sandbox
@@ -80,7 +81,9 @@ class BrowserSession:
     # profile with Read only on does. The login window is unaffected.
     read_only: bool = False
     # ``name`` is ``<app>.<attribute>``; ``app`` is the name of that App.
-    # __set_name__ reads both from the class.
+    # __set_name__ reads both from the class. The loader names the session of an
+    # instruction of a manifest file by the id of the instruction. Its ``app`` is the
+    # app of an App file, or the name of a Workflow file or a Step file.
     name: str = field(init=False, default="")
     app: str = field(init=False, default="")
 
@@ -92,9 +95,14 @@ class BrowserSession:
             )
 
     def __set_name__(self, owner: type, attr: str) -> None:
-        self.name = f"{owner.name}.{attr}"
-        self.app = owner.name
-        owner.browser_sessions.register(self)
+        self.register(owner.browser_sessions, f"{owner.name}.{attr}", app=owner.name)
+
+    def register(self, registry: Registry, name: str, *, app: str) -> None:
+        """File the session in ``registry`` under ``name``. ``app`` is the name of the App
+        or of the manifest file that holds it. The Browsers pane lists the site for it."""
+        self.name = name
+        self.app = app
+        registry.register(self)
 
     @property
     def initial_status(self) -> BrowserSessionStatus:

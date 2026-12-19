@@ -21,6 +21,8 @@ from pydantic import (
 from pydantic.alias_generators import to_camel
 from pydantic_core import PydanticCustomError
 
+from druks.browser.constants import SITE_RE
+
 from . import constants
 
 
@@ -409,6 +411,29 @@ Inputs = Annotated[list[Input], AfterValidator(refuse_a_name_twice)]
 Outputs = Annotated[list[Output], AfterValidator(refuse_a_name_twice)]
 
 
+class Browser(Part):
+    """The site whose browser profile the agent of an instruction drives. Each key is
+    the keyword of a ``BrowserSession``."""
+
+    site: Annotated[
+        str, named(SITE_RE.pattern, "is not a site. Give a bare host, such as linkedin.com.")
+    ]
+    persist: bool = False
+    headless: bool = False
+    read_only: bool = False
+    anonymous: bool = False
+
+    @model_validator(mode="after")
+    def refuse_persist_when_anonymous(self) -> "Browser":
+        if self.anonymous and self.persist:
+            raise PydanticCustomError(
+                "anonymous_persist",
+                "The browser has 'anonymous' and 'persist'. An anonymous browser has no "
+                "state to write back. Remove 'persist'.",
+            )
+        return self
+
+
 class Instruction(Part):
     """An instruction with ``skills`` and no ``prompt`` gets one fixed prompt: follow the
     skills."""
@@ -418,6 +443,7 @@ class Instruction(Part):
     prompt: str | None = None
     skills: list[str] = []
     outputs: Outputs = []
+    browser: Browser | None = None
 
     @model_validator(mode="after")
     def refuse_no_prompt(self) -> "Instruction":
@@ -853,6 +879,7 @@ class Step(Manifest):
     shell: Shell | None = None
     prompt: str | None = None
     skills: list[str] = []
+    browser: Browser | None = None
 
     @model_validator(mode="after")
     def refuse_a_wrong_mix(self) -> "Step":
@@ -860,6 +887,12 @@ class Step(Manifest):
             raise PydanticCustomError(
                 "step_ways",
                 "A Step file has one of 'run' and 'prompt'. Keep exactly one of them.",
+            )
+        if self.browser and self.run:
+            raise PydanticCustomError(
+                "browser_without_prompt",
+                "The step has 'browser' and 'run'. Only the agent of a 'prompt' drives a "
+                "browser. Use 'prompt', or remove 'browser'.",
             )
         if self.shell and not self.run:
             raise PydanticCustomError(
