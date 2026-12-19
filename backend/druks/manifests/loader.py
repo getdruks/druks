@@ -234,7 +234,7 @@ def declare_watcher(manifest: spec.Watcher) -> None:
     ``watcher``: ``steps.start_on_event`` reads the ``manifest`` of each workflow."""
     name = manifest.emits.name
     # A script prints the values of the fields, so they have no type.
-    event = pydantic.create_model(name, **dict.fromkeys(manifest.emits.fields, (object, None)))
+    event = pydantic.create_model(name, **dict.fromkeys(manifest.emits.field_names, (object, None)))
     event.event_label = manifest.emits.label or ""
     registry.event_registry[name] = event
     if not watchers.is_taken(name):

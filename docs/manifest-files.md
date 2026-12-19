@@ -2330,6 +2330,13 @@ a run still goes starts no second run for that sign-in.
 where. The dashboard shows it after "When": "When a new email arrives in Gmail".
 With no label, the dashboard shows `emits.name`.
 
+A field of `emits.fields` is a name, or a name with a type:
+`{name: attendees, type: text, many: true}`. The type is `markdown`, `text`,
+`number`, `boolean` or `time`, and `many` makes the field a list. A field with
+only a name is a `markdown`. The workflow editor gives the input that it adds
+for a field this type. An input takes only a value of its type, so give a field
+that holds a list, a number or `true` and `false` its type.
+
 A run gives the script one JSON object on stdin, `{"position": ...}`, with the
 position that Druks kept for the watcher and that vault row. The first tick
 gives the position null. The script prints one JSON object on stdout, with

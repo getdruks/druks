@@ -930,23 +930,43 @@ class WatcherRuns(Part):
     on_schedule: str
 
 
-class Emits(Part):
-    name: str
-    label: str | None = None
-    fields: list[Slug] = []
+class EventField(Part):
+    """A field of the event of a watcher. The type is the type of the input that a
+    workflow reads the field with. A file can give only the name, and the field is then a
+    text."""
 
-    @field_validator("fields")
+    name: Slug
+    type: Literal["markdown", "text", "number", "boolean", "time"] = "markdown"
+    many: bool = False
+
+    @model_validator(mode="before")
     @classmethod
-    def refuse_a_word_of_the_event(cls, fields: list[str]) -> list[str]:
+    def take_a_name(cls, field: object) -> object:
+        # ast-grep-ignore: rule-3 -- A file gives a field as a name or as an object.
+        return {"name": field} if isinstance(field, str) else field
+
+    @field_validator("name")
+    @classmethod
+    def refuse_a_word_of_the_event(cls, name: str) -> str:
         # The event of a sign-in names the sign-in in ``sign_in``, at the top of the event.
-        if "sign_in" in fields:
+        if name == "sign_in":
             raise PydanticCustomError(
                 "reserved_name",
                 "A field of an event cannot take the name 'sign_in'. Druks gives the event "
                 "of a sign-in that name. Give the field another name.",
             )
         # Each field of the event is one field of its model.
-        return [refuse_an_attribute_of_a_model(name) for name in fields]
+        return refuse_an_attribute_of_a_model(name)
+
+
+class Emits(Part):
+    name: str
+    label: str | None = None
+    fields: list[EventField] = []
+
+    @property
+    def field_names(self) -> list[str]:
+        return [field.name for field in self.fields]
 
 
 class Watcher(Manifest):

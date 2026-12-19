@@ -62,10 +62,9 @@ enabled = true
 
 An admin can select the event before anyone installs the card. To start runs,
 [connect the OAuth client](#connect-an-oauth-client), and install the card as
-a Zendesk admin. The watcher reads the
-[incremental ticket export](https://developer.zendesk.com/api-reference/ticketing/ticket-management/incremental_exports/#incremental-ticket-export-cursor-based),
-and only an admin can read it. When the user of the install is not an admin,
-Zendesk refuses each poll with HTTP 403.
+the Zendesk user whose tickets start runs. The watcher reads
+[List Tickets](https://developer.zendesk.com/api-reference/ticketing/tickets/tickets/#list-tickets),
+which gives an agent only the tickets that the agent can reach.
 
 1. As an admin, open **Workflows → New workflow**. Give the workflow a name
    in **Setup**.
@@ -100,41 +99,23 @@ runs:
 ### When the watcher delivers tickets
 
 Druks polls the card every five minutes when a workflow or an app takes the
-event. With no saved position, the first poll records its time, and a ticket
-that Zendesk created before that time starts no run. Each later poll gives up
-to 50 new tickets, in the order of the export. Druks keeps the rest in order
-for the next polls. When nothing takes the event for a while, the next poll
-goes on from the saved position, so the tickets created in the meantime arrive
-too.
-
-The export lists each ticket that changed, at its last change. A poll reads at
-most three pages of up to 1,000 tickets, because Zendesk takes 10 requests of
-its incremental exports in a minute, and the other clients of the account
-share them. So after a change of many tickets at once, new tickets can arrive
-some polls later.
+event. With no saved position, the first poll records the ID of the newest
+ticket, and a ticket that Zendesk created before it starts no run. Zendesk
+numbers its tickets in the order that it creates them, so a ticket with a
+higher ID is new. Each later poll gives up to 50 new tickets, oldest first, and
+the next polls give the rest. When nothing takes the event for a while, the
+next poll goes on from the saved position, so the tickets created in the
+meantime arrive too.
 
 The watcher gives a new ticket once. A later comment, or a change of the status
 or of another field, gives nothing. A ticket that somebody deleted before the
-watcher read it arrives too. The export leaves out the last minute, so a poll
-does not see a ticket that changed in that minute. A ticket that changes before
-each poll, such as a conversation of messaging, arrives when its changes stop.
-The watcher can miss a ticket only when no poll gets it in the hour after its
-creation.
+watcher read it gives nothing either. The watcher reads the tickets of each
+support type, so a ticket that only an AI agent handles arrives too.
 
-When Zendesk refuses the saved cursor of the export with HTTP 4xx, other than
-401, 403, and 429, the watcher takes the cursor as lost. It gives the tickets
-that it kept and goes on from now. It misses the tickets that it did not read
-yet. HTTP 401, 403, 429, and 5xx fail the poll, and the watcher keeps its
-position.
+A poll reads the newest 1,000 tickets at most. When Zendesk holds more new
+tickets than that, the watcher misses the oldest of them.
 
-The position keeps the ID of each new ticket for at least an hour. It forgets
-an ID only when a poll reads to the end of the export. When Zendesk gets more
-than 50 new tickets, or changes more than 3,000 tickets, in five minutes for a
-long time, no poll reads to the end, and the position grows. When it holds
-10,000 tickets, each poll fails and keeps it. To go on from now, put a
-local Watcher file that emits `zendesk.ticket_created` under a new `name` in
-`<DRUKS_DATA_DIR>/manifests/`, and restart Druks. A watcher with a new name has
-no saved position.
+HTTP 401, 403, 429, and 5xx fail the poll, and the watcher keeps its position.
 
 Druks saves the new position before it publishes events. If a subscriber
 fails, the next poll skips those events. A manual retry can repeat them.
@@ -146,8 +127,8 @@ The grant acts as the Zendesk user who allowed the install. It reaches each
 ticket that the role of that user reaches, and Zendesk shows that user as the
 author of each change. To limit what Druks reaches, install as an agent whose
 role reaches only those tickets. The
-[watcher](#start-a-workflow-when-a-ticket-arrives) then fails, because only an
-admin can read the export that it reads.
+[watcher](#start-a-workflow-when-a-ticket-arrives) then gives only those
+tickets.
 
 Druks asks for the scopes `read` and `tickets:write`. A search needs `read`,
 which reads each record that the user can read, not only tickets.
@@ -174,8 +155,6 @@ Each call sends Zendesk's JSON as it is, and returns Zendesk's answer:
   [Show Ticket](https://developer.zendesk.com/api-reference/ticketing/tickets/tickets/#show-ticket)
 - `list_comments(ticket_id)`:
   [List Comments](https://developer.zendesk.com/api-reference/ticketing/tickets/ticket_comments/#list-comments)
-- `get_ticket_changes(*, cursor=None, start_time=None)`:
-  [Incremental Ticket Export, Cursor Based](https://developer.zendesk.com/api-reference/ticketing/ticket-management/incremental_exports/#incremental-ticket-export-cursor-based)
 - `create_ticket(body, *, idempotency_key)`:
   [Create Ticket](https://developer.zendesk.com/api-reference/ticketing/tickets/tickets/#create-ticket)
 - `update_ticket(ticket_id, body, *, updated_stamp="")`:
@@ -190,16 +169,14 @@ the client sends the cursor of the last page to the host of the account. It
 does not follow an address that an answer names. Zendesk keeps the cursor of a
 search for one hour.
 
-`get_ticket_changes` returns one page of the export. Give it `start_time`, in
-Unix seconds, for the first page, and the `after_cursor` of a page as `cursor`
-for the next page. Only an admin can read the export.
-
 `list_new_tickets(position)` is the call that
 [the watcher](#start-a-workflow-when-a-ticket-arrives) makes, as
 [A watcher that calls a client](/manifest-files#a-watcher-that-calls-a-client)
-says. It reads the export with `get_ticket_changes`, and returns a new position
-and the fields of `zendesk.ticket_created` for each new ticket. With no
-position, it returns the position of now and no ticket.
+says. It reads
+[List Tickets](https://developer.zendesk.com/api-reference/ticketing/tickets/tickets/#list-tickets),
+newest first, and returns a new position and the fields of
+`zendesk.ticket_created` for each new ticket. With no position, it returns the
+position of the newest ticket and no ticket.
 
 A `comment` in the body of `create_ticket` or `update_ticket` must say
 `public`: `false` for an internal note, which only agents see, and `true` for a
@@ -237,9 +214,3 @@ Zendesk refuses a call that the role of the user does not permit with HTTP
 [rate limits](https://developer.zendesk.com/api-reference/introduction/rate-limits/)
 raises `ZendeskError` too. Zendesk takes at most 30 updates of one ticket by
 one user in 10 minutes, and 100 searches in a minute for each account.
-
-`list_new_tickets` raises nothing when Zendesk refuses its saved cursor with
-HTTP 4xx, other than 401, 403, and 429. It goes on from now, as
-[When the watcher delivers tickets](#when-the-watcher-delivers-tickets) says.
-It raises `ZendeskError` when its position holds 10,000 tickets, before it
-sends a request. That error has no status, and its `status_code` is `None`.

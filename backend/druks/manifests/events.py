@@ -78,7 +78,7 @@ def list_events(manifests: dict[str, spec.Manifest]) -> dict[str, WorkflowEventC
                 "service": service.title if service else spec.make_label(manifest.watches),
                 "label": manifest.emits.label,
                 "inputs": [
-                    {"name": field, "optional": True} | INPUT_TYPES[str]
+                    {"name": field.name, "type": field.type, "many": field.many, "optional": True}
                     for field in manifest.emits.fields
                 ],
                 "sign_in": sign_in,

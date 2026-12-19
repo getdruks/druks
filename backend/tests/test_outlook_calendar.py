@@ -9,6 +9,8 @@ from urllib.parse import parse_qsl, unquote, urlsplit
 
 import httpx
 import pytest
+from druks.manifests.check import check_manifests
+from druks.manifests.events import list_events
 from druks.registry import service_registry
 from druks.services import Connection
 
@@ -82,6 +84,15 @@ async def test_each_call_sends_graph_its_json_with_the_token_of_the_sign_in(
     assert json.loads(microsoft.requests[2].content) == schedule
     assert json.loads(microsoft.requests[3].content) == {**event, "transactionId": "lead-42-intro"}
     assert json.loads(microsoft.requests[4].content) == change
+
+
+def test_the_editor_gives_the_inputs_of_a_list_and_a_yes_or_no_their_types(outlook_calendar):
+    event = list_events(check_manifests([]))["outlook_calendar.event_created"]
+
+    inputs = {entry.name: (entry.type, entry.many) for entry in event.inputs}
+    assert inputs["attendees"] == ("text", True)
+    assert inputs["has_outside_guests"] == ("boolean", False)
+    assert inputs["title"] == ("markdown", False)
 
 
 def person(address: str) -> dict:

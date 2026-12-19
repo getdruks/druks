@@ -450,12 +450,6 @@ runs:
       has_outside_guests: true
 ```
 
-The editor gives each input that it adds the type `markdown`. Such an input
-does not take the list of `attendees`, or the `true` or `false` of
-`has_outside_guests`, and Druks then starts no run. To read one of these fields
-in a step, change the type of its input in the **YAML** tab: `type: text` with
-`many: true` for `attendees`, and `type: boolean` for `has_outside_guests`.
-
 ### When the watcher publishes an event
 
 The watcher polls the default calendar of each sign-in every five minutes, as
