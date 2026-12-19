@@ -32,6 +32,13 @@ class StepCheckError(DruksError):
     or the person to run it as is wrong. The message says why."""
 
 
+class ServiceFileError(DruksError):
+    """A request of the client of a Service file failed. When the API refused it, the
+    message names the request, the HTTP status and what the API answered. When Druks did
+    not reach the API, the message names the request and the kind of the error. The
+    message holds no secret of the card as the client sent it."""
+
+
 class StepStoppedError(DruksError):
     """A person chose Stop at a step that waited for them, so the run ends at that step.
     ``answered_by`` is the username of that person, or empty."""

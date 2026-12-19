@@ -1177,6 +1177,46 @@ workflows:
     steps:
       - {name: file, run: file}
 """
+# The example of the docs of a Service file and its watcher, with the cron of a test.
+ORDERS_SERVICE_FILE = """
+apiVersion: druks/v1
+kind: Service
+name: acme_orders
+host: orders.acme.example
+secrets:
+  - name: api_key
+    label: API key
+    header: X-Api-Key
+"""
+ORDERS_WATCHER_FILE = """
+apiVersion: druks/v1
+kind: Watcher
+name: acme-new-orders
+watches: acme_orders
+runs:
+  onSchedule: "0 0 1 1 *"
+emits:
+  name: acme_orders.order_created
+  label: A new order arrives
+  fields: [order_id, customer, url]
+run: |
+  async def poll(orders, position):
+      # With no "after", this API gives the cursor of now and no orders.
+      page = await orders.request("GET", "/orders", params={"after": position} if position else {})
+      return page["cursor"], page["orders"]
+"""
+CONFIRM_WORKFLOW_FILE = """
+apiVersion: druks/v1
+kind: Workflow
+name: confirm-new-orders
+runs:
+  onEvent:
+    acme_orders.order_created: {}
+inputs:
+  - {name: order_id, type: text}
+steps:
+  - {name: confirm, run: confirm, secrets: [acme_orders.api_key]}
+"""
 
 
 class MailClient:
@@ -1263,6 +1303,9 @@ async def runtime(tmp_path_factory):
     (data_dir / "manifests" / "postbox-list-new-mail.yaml").write_text(CARD_LIST_WATCHER_FILE)
     (data_dir / "manifests" / "mailhost-watch-billing.yaml").write_text(BILLING_WATCHER_FILE)
     (data_dir / "manifests" / "file-bills.yaml").write_text(BILLS_APP_FILE)
+    (data_dir / "manifests" / "acme-orders.yaml").write_text(ORDERS_SERVICE_FILE)
+    (data_dir / "manifests" / "acme-new-orders.yaml").write_text(ORDERS_WATCHER_FILE)
+    (data_dir / "manifests" / "confirm-new-orders.yaml").write_text(CONFIRM_WORKFLOW_FILE)
     shutil.copy(Path(__file__).parent / "vendor-review.yaml", data_dir / "manifests")
     shutil.copy(Path(__file__).parent / "mailgun.yaml", data_dir / "manifests")
     restore_webhooks = snapshot_webhooks()
@@ -5837,6 +5880,85 @@ async def test_a_call_that_fails_three_times_fails_the_run_with_the_last_error(
     saved = await get_position(runtime, sign_in, LIST)
     assert (saved.position, saved.run_id) == ("old", "seed")
     assert published == []
+
+
+ORDERS = "acme-new-orders"
+CONFIRM_ORDER = "confirm-new-orders"
+
+
+@pytest.fixture
+async def orders_api(runtime, monkeypatch):
+    """The order API of Acme, with the key ``ord-key`` on the card of acme_orders and no
+    position of its watcher. Each request takes the next of ``answers``."""
+    async with session_scope(runtime.engine) as session:
+        card = await connect_service("acme_orders", identity={}, secrets={"api_key": "ord-key"})
+        await session.execute(delete(WatcherPosition).where(WatcherPosition.name == ORDERS))
+    fake = SimpleNamespace(card=card, requests=[], answers=[])
+
+    def handle(request: httpx.Request) -> httpx.Response:
+        fake.requests.append(request)
+        return fake.answers.pop(0)
+
+    async def handle_async_request(self, request):
+        return await httpx.MockTransport(handle).handle_async_request(request)
+
+    monkeypatch.setattr(httpx.AsyncHTTPTransport, "handle_async_request", handle_async_request)
+    yield fake
+    async with session_scope(runtime.engine) as session:
+        await service_registry.get("acme_orders").disconnect(session)
+
+
+async def test_a_watcher_of_a_service_file_polls_with_its_key_and_starts_the_workflow_of_the_event(
+    runtime, box, orders_api
+):
+    answering_scripts(box)
+    order = {"order_id": "o-7", "customer": "Globex", "url": "https://orders.acme.example/o-7"}
+    orders_api.answers = [
+        httpx.Response(200, json={"cursor": "c1", "orders": []}),
+        httpx.Response(200, json={"cursor": "c2", "orders": [order]}),
+    ]
+    before = await list_run_ids(runtime, CONFIRM_ORDER)
+
+    [first] = await tick_runs(runtime, ORDERS)
+    [second] = await tick_runs(runtime, ORDERS)
+
+    assert (first.state, second.state) == (RunState.FINISHED, RunState.FINISHED)
+    sent = [(str(request.url), request.headers["X-Api-Key"]) for request in orders_api.requests]
+    assert sent == [
+        ("https://orders.acme.example/orders", "ord-key"),
+        ("https://orders.acme.example/orders?after=c1", "ord-key"),
+    ]
+    assert (await get_position(runtime, orders_api.card.id, ORDERS)).position == "c2"
+    [confirmed] = await list_new_runs(runtime, CONFIRM_ORDER, before)
+    assert confirmed.state == RunState.FINISHED
+    assert [each["workflow"]["order_id"] for each in list_stdins(box, "confirm")] == ["o-7"]
+
+
+async def test_a_refusal_of_the_api_fails_the_watcher_with_its_answer_and_never_shows_the_key(
+    runtime, orders_api, caplog
+):
+    await add_position(runtime, orders_api.card.id, "c2", name=ORDERS)
+    # The API quotes the key that it refuses, at each of the three tries.
+    orders_api.answers = [
+        httpx.Response(401, json={"error": "The key ord-key is revoked."}) for _ in range(3)
+    ]
+    caplog.set_level(logging.DEBUG)
+    # The logger of DBOS does not pass its records on to the root logger.
+    logging.getLogger("dbos").addHandler(caplog.handler)
+    try:
+        [run] = await tick_runs(runtime, ORDERS)
+    finally:
+        logging.getLogger("dbos").removeHandler(caplog.handler)
+
+    assert (run.state, run.failure) == (
+        RunState.FAILED,
+        "acme_orders answered GET https://orders.acme.example/orders with HTTP 401: "
+        '{"error":"The key <redacted> is revoked."}',
+    )
+    assert "The key <redacted> is revoked." in caplog.text
+    assert "ord-key" not in caplog.text
+    saved = await get_position(runtime, orders_api.card.id, ORDERS)
+    assert (saved.position, saved.run_id) == ("c2", "seed")
 
 
 async def check_step(name, sample=None, username="op@example.com", file="run-peers.yaml"):

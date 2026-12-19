@@ -594,6 +594,26 @@ async def test_a_service_with_one_secret_issues_it_under_any_name(declared_servi
     assert await row.issue_token((), name="billing_token") == ("key-1", None)
 
 
+async def test_a_service_issues_nothing_under_a_field_that_its_card_lacks(
+    declared_services, druks_db
+):
+    class Acme(Service):
+        class Settings(BaseModel):
+            api_key: SecretStr
+            signing_secret: SecretStr
+
+    # An admin connected the card before the service had the second field.
+    row = await connect_service("acme", identity={}, secrets={"api_key": "key-1"})
+
+    with pytest.raises(MissingSecretError) as refused:
+        await row.issue_token((), name=Acme.fields.signing_secret.secret_name)
+
+    assert str(refused.value) == (
+        "The card of acme holds no 'signing_secret'. Paste it on the card in Settings → "
+        "Connections → Services."
+    )
+
+
 async def test_github_issues_no_token_without_a_repo(druks_db):
     row = await connect_service(
         "github", identity={"app_id": "1", "slug": "druks-operator"}, secrets={"private_key": "pem"}

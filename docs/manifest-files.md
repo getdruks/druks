@@ -108,6 +108,10 @@ First the check decides what one file can decide by itself:
 - A Service file has at least one secret. The `name` of a secret is a slug,
   such as `api_key`, and is in the file once. The check refuses a name that a
   pydantic model cannot take as a field, such as `model_dump`.
+- The `header` of a secret is the name of an HTTP header, such as `X-Api-Key`,
+  with no space and no colon. Two secrets of a Service file do not name the same
+  `header`. The case of the letters does not count, so `X-Api-Key` and
+  `x-api-key` are one header. A fact has no `header`.
 - The `name` of an instruction, of a workflow of an App file, of a step, of a
   field of a record, of an input and of an output is a slug, such as
   `compare_peer`. A run keeps its checkpoints by the name of each step.
@@ -602,6 +606,43 @@ on the card and saves them. Like a
 service of Druks, `[services.<slug>]` in druks.toml can turn it off. Until an
 admin connects it, `druks doctor` shows it as pending. A Service file has no
 sign-in, so no field can be typed with it.
+
+A secret can name `header`, the HTTP header that carries it:
+
+```yaml
+apiVersion: druks/v1
+kind: Service
+name: acme_orders
+host: orders.acme.example
+secrets:
+  - name: api_key
+    label: API key
+    header: X-Api-Key
+```
+
+The value of the secret goes alone in that header, with no word before it. It
+goes there from the client of the service, and from the secrets proxy of a box
+whose step lists the secret. A secret with no `header` is in no header of the
+client, but the secrets proxy puts it in `Authorization`, after `Bearer`. An
+API that wants `Authorization: Bearer <key>` takes `header: Authorization`.
+The admin then pastes `Bearer`, a space and the key, so say that in the `help`
+of the secret.
+
+The service has a client, which `get_client()` makes from the card. The client
+sends its requests to `https://<host>`, with each secret that names a header in
+that header. When the card lacks such a secret, or the secret holds a character
+that is not ASCII, `get_client()` raises an error that says what to paste. A
+card lacks a secret that the file got after an admin connected the card.
+
+`request` gives the JSON of the answer, `send` gives the answer, and `stream`
+keeps the answer open for the caller. When the API refuses a request, the
+client raises an error that names the request, the HTTP status and what the API
+answered. The error hides each secret that the client sends where the answer
+quotes it as the client sent it. When the client does not reach the API, the
+error names the request and only the kind of the failure. An error inside the
+block of `stream` stays as it is. The client has no other call. A watcher of
+the service polls with
+it: see [A watcher that calls a client](#a-watcher-that-calls-a-client).
 
 Druks makes one instruction for each instruction of the file, with the id
 `<app>.<name>`, the `prompt` and the `description`. A prompt reads a value
@@ -2414,11 +2455,38 @@ nothing that Druks keeps.
 The client is what the `get_client` of the service makes. For a service that
 people sign in to, Druks makes it with `get_client(connection)` from the sign-in
 of the run. For a service that people do not sign in to, Druks makes it with
-`get_client()` from the card. The check reads the client from the return
-annotation of `get_client`, and it makes no client. The check refuses the file
-when:
+`get_client()` from the card.
 
-- The service has no `get_client`. A Service file has none.
+The client of a Service file has no watcher call, so a watcher of its service
+defines `poll` in `run`. `poll` sends its requests with `request`, `send` or
+`stream`:
+
+```yaml
+apiVersion: druks/v1
+kind: Watcher
+name: acme-new-orders
+watches: acme_orders
+runs:
+  onSchedule: "*/5 * * * *"
+emits:
+  name: acme_orders.order_created
+  label: A new order arrives
+  fields: [order_id, customer, url]
+run: |
+  async def poll(orders, position):
+      # With no "after", this API gives the cursor of now and no orders.
+      page = await orders.request("GET", "/orders", params={"after": position} if position else {})
+      return page["cursor"], page["orders"]
+```
+
+The check reads the client from the return annotation of `get_client`, and it
+makes no client. It knows each Service file that it reads, so a new Service
+file and its Watcher file pass the check before Druks loads them. The check
+refuses the file when:
+
+- The service has no `get_client`.
+- The file has `call`, and it watches the service of a Service file, whose
+  client has no watcher call.
 - People sign in to the service and its `get_client` takes another argument than
   `connection`, or takes `connection` only as a keyword argument. People do not
   sign in to the service and its `get_client` takes an argument.

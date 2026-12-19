@@ -229,8 +229,9 @@ class Authentication:
         ``<slug>_<field>`` for a pasted field. The API key comes as the rest of its
         ``get_authorization`` value after the word that ``get_auth`` gives the box, unless
         ``api_key`` names a header of its own. Under any other name it is the installed app's
-        access token, else the one secret the row holds. Override for a provider that mints a
-        token per resource."""
+        access token. With no such token, a field that the row lacks raises
+        ``MissingSecretError``, and any other name gives the one secret the row holds.
+        Override for a provider that mints a token per resource."""
         row = await cls.service.get()
         field_name = name.removeprefix(f"{cls.service.slug}_")
         if field_name in row.secrets:
@@ -241,6 +242,11 @@ class Authentication:
         if cls.oauth and (grant := await cls.service.get_grant()):
             client = await cls.service.get_oauth_client()
             return await client.get_access_token(grant.session, connection=grant)
+        if field_name in vars(cls.service.fields):
+            raise MissingSecretError(
+                f"The card of {cls.service.slug} holds no '{field_name}'. Paste it on the card "
+                "in Settings → Connections → Services."
+            )
         if len(row.secrets) != 1:
             raise MissingSecretError(
                 f"{cls.service.slug} holds {len(row.secrets)} secrets. Name the field."

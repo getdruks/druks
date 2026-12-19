@@ -5,9 +5,12 @@ import importlib.util
 import logging
 import sys
 from collections import defaultdict
+from collections.abc import AsyncIterator
+from contextlib import AsyncExitStack, asynccontextmanager
 from datetime import datetime
 from importlib.machinery import ModuleSpec
 
+import httpx
 import pydantic
 from blinker import signal
 from sqlalchemy import ForeignKey, UniqueConstraint, select
@@ -17,14 +20,17 @@ from sqlalchemy.orm import Mapped, column_property, mapped_column, relationship
 from druks import models, registry
 from druks.apps import App
 from druks.secrets.models import VaultSecret
-from druks.services import Connection, Service
+from druks.services import Connection, Service, auth
 from druks.services.base import ScopedService
+from druks.services.client import ServiceClient
+from druks.services.exceptions import ServiceNotConnectedError
 from druks.workflows import Instruction, Workflow
 
 from . import actions, constants, pages, python_types, schemas, spec, steps, watchers
 from .check import is_cron
 from .contracts import ManifestOutput
 from .datastructures import WatchedCard
+from .exceptions import ServiceFileError
 from .models import Number, Times
 
 logger = logging.getLogger(__name__)
@@ -265,11 +271,85 @@ def declare_watcher(manifest: spec.Watcher) -> None:
     )
 
 
+class ServiceFileClient(ServiceClient):
+    """The client of the service of a Service file. It sends its requests to
+    ``https://<host>``, with each secret of the card that names a header alone in that
+    header. ``ServiceNotConnectedError`` when the card has no such secret, or has one that
+    no header can carry. Its errors show no secret as the client sent it:
+    ``get_error_message`` hides each secret that the API quotes, and ``stream`` names
+    only the kind of the error of a request that got no answer."""
+
+    error = ServiceFileError
+
+    def __init__(self, manifest: spec.Service, card: dict[str, str]) -> None:
+        self.name = manifest.name
+        self.url = f"https://{manifest.host}"
+        self.headers = {}
+        for secret in manifest.secrets:
+            if secret.header:
+                # A card that an admin connected before the file named the secret lacks it.
+                if secret.name not in card:
+                    raise ServiceNotConnectedError(
+                        self.name,
+                        f"The card of {self.name} has no '{secret.name}', which its Service "
+                        "file names. Paste it on the card in Settings → Connections → "
+                        "Services.",
+                    )
+                if not card[secret.name].isascii():
+                    raise ServiceNotConnectedError(
+                        self.name,
+                        f"The '{secret.name}' of the card of {self.name} holds a character "
+                        "that is not ASCII, such as a curly quote, and an HTTP header takes "
+                        "only ASCII. Paste it again on the card in Settings → Connections → "
+                        "Services.",
+                    )
+                self.headers[secret.header] = card[secret.name]
+
+    @asynccontextmanager
+    async def stream(self, method: str, path: str, **values) -> AsyncIterator[httpx.Response]:
+        async with AsyncExitStack() as opened:
+            # Only the request is in the try. An error in the block of the caller is no
+            # error of this request, so it stays as it is.
+            try:
+                response = await opened.enter_async_context(super().stream(method, path, **values))
+            except httpx.HTTPError as error:
+                raise ServiceFileError(
+                    f"Druks could not reach {self.name} for {method} {self.url}{path}: "
+                    f"{type(error).__name__}. Check the host of the Service file and the "
+                    "secrets of its card."
+                ) from None
+            yield response
+
+    def get_error_message(self, response: httpx.Response) -> str:
+        """What the API answered, with each secret that the client sends hidden."""
+        answer = super().get_error_message(response)
+        for value in self.headers.values():
+            # An API can quote the key of a value such as "Bearer <key>" with no "Bearer".
+            for secret in (value, *value.split()[-1:]):
+                answer = answer.replace(secret, "<redacted>")
+        return answer
+
+
 def declare_service(manifest: spec.Service) -> None:
     """Make the Service class of a Service file. Its card has one secret field for each
-    secret of the file, and one text field for each fact. The class is in the module
+    secret of the file, and one text field for each fact. ``get_client()`` makes a
+    ``ServiceFileClient`` from the card. The secrets proxy of a box puts a secret with a
+    ``header`` alone in that header, as the client does. The class is in the module
     ``druks_manifest_<name>``, which is only a name, so the check tells it from a service
     that Python defines."""
+    secret_headers = {secret.name: secret.header for secret in manifest.secrets}
+
+    class Authentication(auth.Authentication):
+        @classmethod
+        def get_auth(cls, name: str, row: VaultSecret) -> tuple[str, str]:
+            header = secret_headers.get(name.removeprefix(f"{cls.service.slug}_"))
+            if header:
+                return header, ""
+            return super().get_auth(name, row)
+
+    async def get_client(cls) -> ServiceFileClient:
+        return ServiceFileClient(manifest, (await cls.get()).secrets)
+
     settings = pydantic.create_model(
         "Settings",
         **{
@@ -290,6 +370,8 @@ def declare_service(manifest: spec.Service) -> None:
         {
             "__module__": f"druks_manifest_{manifest.name}",
             "Settings": settings,
+            "Authentication": Authentication,
+            "get_client": classmethod(get_client),
             **manifest.model_dump(include={"host", "description"}, exclude_none=True),
         },
     )

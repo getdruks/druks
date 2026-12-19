@@ -6,6 +6,7 @@ from unittest.mock import AsyncMock
 
 import httpx
 import pytest
+import yaml
 from conftest import connect_provider, connect_service
 from drukbox_sdk import SandboxAPI
 from drukbox_sdk.exceptions import SandboxUnavailableError
@@ -14,6 +15,8 @@ from druks.db import db_session
 from druks.durable.engine import _step_engine, step_session
 from druks.harnesses import providers as pbase
 from druks.harnesses.providers import AnthropicProvider
+from druks.manifests import loader as manifest_loader
+from druks.manifests import spec
 from druks.mcp.enums import IdentityMode, Toolkit
 from druks.mcp.inbound import get_druks_account_token
 from druks.mcp.models import McpServer
@@ -754,6 +757,50 @@ async def test_a_card_key_entry_sends_the_authorization_value_that_its_service_m
         "YW5hQGFjbWUudGVzdDphY21lLWtleQ==",
         None,
     )
+
+
+ORDERS_FILE = """
+apiVersion: druks/v1
+kind: Service
+name: acme_orders
+host: orders.acme.example
+secrets:
+  - {name: api_key, label: API key, header: X-Api-Key}
+  - {name: partner_token, label: Partner token}
+"""
+
+
+async def test_a_secret_of_a_service_file_fills_its_header_alone_or_else_authorization(
+    druks_db, declared_services
+):
+    manifest_loader.declare_service(spec.Service.model_validate(yaml.safe_load(ORDERS_FILE)))
+    await seed_run(db_session(), kind=Summarize.kind, run_id="run-1")
+    card = await connect_service(
+        "acme_orders", identity={}, secrets={"api_key": "key-1", "partner_token": "tok-1"}
+    )
+    _, entries = await SandboxIdentity.create(
+        db_session(),
+        account_id=(await Account.get_for_run(db_session(), None)).id,
+        run_id="run-1",
+        scoped_to="workflow",
+        secret_refs=[
+            SecretRef(name=name, secret_id=card.id, host="orders.acme.example")
+            for name in ("acme_orders_api_key", "acme_orders_partner_token")
+        ],
+        secrets_hash="",
+    )
+
+    # The secrets proxy sends the prefix of an entry and then the value that it fetches.
+    api_key = entries["acme_orders_api_key"].entry()
+    assert (api_key["auth_header"], api_key["auth_prefix"]) == ("X-Api-Key", "")
+    assert await card.issue_token((), name="acme_orders_api_key") == ("key-1", None)
+    # A secret with no header goes in Authorization, after Bearer.
+    partner_token = entries["acme_orders_partner_token"].entry()
+    assert (partner_token["auth_header"], partner_token["auth_prefix"]) == (
+        "Authorization",
+        "Bearer ",
+    )
+    assert await card.issue_token((), name="acme_orders_partner_token") == ("tok-1", None)
 
 
 async def test_an_installed_app_entry_fills_the_header_that_its_service_names(
