@@ -111,18 +111,18 @@ describe('UsagePanel', () => {
     })
     const { container } = renderPanel()
 
-    const row = (await screen.findByRole('rowheader', { name: /^anthropic/ })).closest('tr')!
+    const row = (await screen.findByRole('rowheader', { name: /^Anthropic/ })).closest('tr')!
     expect(Array.from(row.querySelectorAll('td'), (cell) => cell.textContent)).toEqual([
       '$2.426 runs',
       '$1.001 turn',
-      '4.2M',
+      '4.20M',
       '$3.42',
     ])
-    const totals = screen.getByRole('rowheader', { name: /^total/ }).closest('tr')!
+    const totals = screen.getByRole('rowheader', { name: /^Total/ }).closest('tr')!
     expect(Array.from(totals.querySelectorAll('td'), (cell) => cell.textContent)).toEqual([
       '$2.426 runs',
       '$1.001 turn',
-      '4.2M',
+      '4.20M',
       '$3.42',
     ])
     expect(container.querySelectorAll('.us-hour-seg.is-chat')).toHaveLength(1)
@@ -151,20 +151,51 @@ describe('UsagePanel', () => {
     const { container } = renderPanel()
 
     await screen.findByText('Fable weekly limit reached')
-    expect(container.querySelector('.us-week-carousel .us-win-label')?.textContent).toBe(
-      'weekly · Fable · exhausted',
-    )
+    expect(screen.getByText('Weekly · Fable')).toBeTruthy()
     expect(screen.getByText('0%')).toBeTruthy()
-    expect(container.querySelector('.us-week-carousel .us-spark')).toBeTruthy()
     expect(container.querySelectorAll('.us-week-dot')).toHaveLength(2)
-    expect(screen.getByText(/New Anthropic runs on Fable will fail until the window resets/)).toBeTruthy()
-    expect(screen.queryByText(/New Anthropic runs will fail until the window resets/)).toBeNull()
+    expect(screen.getByText(/Runs on Fable wait and go on after the reset.*Other Anthropic models still have quota/)).toBeTruthy()
 
-    fireEvent.click(screen.getByRole('button', { name: 'Next weekly window' }))
+    fireEvent.click(screen.getByRole('button', { name: 'Next window' }))
 
+    expect(screen.getByText('Weekly · All models')).toBeTruthy()
     expect(screen.getByText('62%')).toBeTruthy()
-    expect(container.querySelector('.us-week-carousel .us-spark')).toBeNull()
-    expect(screen.queryByText('weekly · Fable · exhausted')).toBeNull()
+    expect(screen.queryByText('Weekly · Fable')).toBeNull()
+  })
+
+  it('shows the reserve quota after the weekly windows', async () => {
+    stubFetch({
+      providers: [{
+        ...usage.providers[0]!,
+        weeks: [{ percentLeft: 0, resetsAt: null, model: null }],
+        reserve: { percentLeft: 90, resetsAt: null, model: null },
+      }],
+    })
+    renderPanel()
+
+    expect(await screen.findByText(/The reserve quota has 90% left/)).toBeTruthy()
+    fireEvent.click(screen.getByRole('button', { name: 'Next window' }))
+    expect(screen.getByText('Reserve quota')).toBeTruthy()
+    expect(screen.getByText('90%')).toBeTruthy()
+  })
+
+  it('tells when a window runs out only when that is before its reset', async () => {
+    const hoursFromNow = (hours: number) => new Date(Date.now() + hours * 3_600_000).toISOString()
+    const points = [{ t: hoursFromNow(-2), pct: 100 }, { t: hoursFromNow(0), pct: 40 }]
+    stubFetch(
+      {
+        providers: [{
+          ...usage.providers[0]!,
+          fiveHour: { percentLeft: 40, resetsAt: hoursFromNow(3), model: null },
+          weeks: [{ percentLeft: 40, resetsAt: hoursFromNow(1), model: null }],
+        }],
+      },
+      { providers: [{ id: 'anthropic', reserve: [], fiveHour: points, weeks: [{ model: null, points }] }] },
+    )
+    renderPanel()
+
+    const pace = await screen.findByText('Runs out in about 1 hour')
+    expect(pace.closest('.us-win')!.textContent).toContain('5-hour window')
   })
 
   it('pages between weekly windows with the same scope', async () => {
@@ -196,9 +227,9 @@ describe('UsagePanel', () => {
     renderPanel()
 
     expect(await screen.findByText('10%')).toBeTruthy()
-    fireEvent.click(screen.getByRole('button', { name: 'Next weekly window' }))
+    fireEvent.click(screen.getByRole('button', { name: 'Next window' }))
     expect(screen.getByText('80%')).toBeTruthy()
-    fireEvent.click(screen.getByRole('button', { name: 'Show weekly window 2 of 2: all models' }))
+    fireEvent.click(screen.getByRole('button', { name: 'Show window 2 of 2: Weekly · All models' }))
     expect(screen.getByText('10%')).toBeTruthy()
   })
 })

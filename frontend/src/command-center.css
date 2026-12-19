@@ -61,7 +61,6 @@
 .sidebar-brand, .sidebar-brand:visited { color: var(--druks-color-text-primary); text-decoration: none; }
 .sidebar-work { display: flex; flex-direction: column; gap: 3px; }
 .sidebar-link { display: flex; align-items: center; gap: 10px; width: 100%; min-height: 44px; padding: 9px 10px; border: 0; border-radius: var(--druks-radius-control); color: var(--druks-color-text-secondary); text-decoration: none; font-size: 15px; text-align: left; }
-.sidebar-link--group { margin-top: 18px; }
 .sidebar-link:visited { color: var(--druks-color-text-secondary); }
 .sidebar-link:hover { background: var(--druks-color-surface-subtle); color: var(--druks-color-text-primary); }
 .sidebar-link[aria-current="page"] { color: var(--druks-color-text-primary); background: var(--druks-color-selection-surface); font-weight: var(--druks-typography-selected-weight); }
