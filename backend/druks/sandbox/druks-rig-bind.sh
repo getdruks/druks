@@ -53,13 +53,15 @@ case "${1:-}" in
         mkdir -p "$HOME/.ssh"
         chmod 700 "$HOME/.ssh"
         # The tunnel checks the rig's key, which the address holds. SSH's own check of the
-        # host key adds nothing.
+        # host key adds nothing. A tunnel that drops closes no session. Without the keepalive,
+        # `ssh rig` then waits forever.
         cat > "$dir/rig_ssh_config" << EOF
 Host rig
   ProxyCommand $dir/tailcat --key=$dir/rig.private.json $2 22
   StrictHostKeyChecking no
   UserKnownHostsFile /dev/null
   LogLevel ERROR
+  ServerAliveInterval 30
 EOF
         include="Include $dir/rig_ssh_config"
         config=$HOME/.ssh/config
