@@ -553,11 +553,15 @@ class Build(Workflow):
 
     async def _work_gate(self, refused_merge_state: str | None = None) -> bool:
         """Park for work approval. Return True when the work is done, or False when it
-        goes back to implementation. A merge that GitHub refused parks even with no
-        approval gate: a person must act on GitHub first."""
-        if self._policy.implementation_approval_gate() == "none" and not refused_merge_state:
-            # GitHub merges no draft. Only a ready PR leaves draft, as a park does.
-            if self._policy.on_approval == "merge" and self.journal.is_ready_for_review:
+        goes back to implementation. With no approval gate, a PR that is not ready parks,
+        and so does a merge that GitHub refused: a person must act first."""
+        if (
+            self._policy.implementation_approval_gate() == "none"
+            and self.journal.is_ready_for_review
+            and not refused_merge_state
+        ):
+            # GitHub merges no draft.
+            if self._policy.on_approval == "merge":
                 await self._clear_draft()
             return await self._approved_work()
         label = f"Review implementation on GitHub: PR #{self.pr_number}"

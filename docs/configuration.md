@@ -793,7 +793,9 @@ the review. Red CI on a new head returns the work to the implementer, which can
 rerun a failed job that its change did not cause. When the implementer pushes
 nothing, the build reads CI on that head again and then starts the review. The
 pull request leaves draft when the review of a head with green CI requests no
-changes, or when a person approves it.
+changes, or when a person approves it. When the rounds end and the pull request
+is still a draft, the build waits for a person, even when
+`gates.implementation_approval` is `none`.
 
 Each agent of a build keeps its conversation for the build. Red CI, a review that
 requests changes, and a person's request reach the implementer as the next
