@@ -1,0 +1,12 @@
+apiVersion: druks/v1
+kind: Watcher
+name: outlook-mail-new-emails
+watches: outlook_mail
+access: [outlook_mail.read]
+runs:
+  onSchedule: "*/5 * * * *"
+emits:
+  name: outlook_mail.email_received
+  label: A new email arrives in Outlook
+  fields: [message_id, conversation_id, sender, subject, snippet]
+call: outlook_mail.list_new_messages

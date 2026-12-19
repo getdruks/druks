@@ -110,6 +110,104 @@ install it for each person, a Teams admin adds it to a setup policy, under
 People then write to the bot in a personal chat: see
 [Microsoft Teams](/chat#microsoft-teams) in the Chat guide.
 
+## Start a workflow when an email arrives
+
+Druks ships the watcher `outlook-mail-new-emails`. A new `druks.toml` from
+`druks setup` enables Outlook Mail. On an existing installation, add this table
+if no app loads Outlook Mail, then restart Druks.
+
+```toml
+[services.outlook_mail]
+enabled = true
+```
+
+An admin can select the event before anyone connects the Outlook Mail card or
+signs in. To start runs,
+[connect the app registration](#connect-a-microsoft-entra-app-registration) on
+the Outlook Mail card.
+
+1. As an admin, open **Workflows → New workflow**. Give the workflow a name in
+   **Setup**.
+2. In **Start → How it starts**, select **When something happens in a service**.
+3. Select **Outlook Mail**, then **A new email arrives**.
+4. Add a step. For example, ask an agent to sort a request from the subject and
+   snippet.
+5. Save the workflow and restart Druks.
+6. As the mailbox owner, sign in to Outlook Mail under **Settings → Connections
+   → Services**. If your sign-in lacks `Mail.Read`, reconnect it.
+7. Allow the workflow on that sign-in.
+
+The editor adds the `account` input of type `outlook_mail` for the sign-in. For
+each field of `outlook_mail.email_received` that a step reads, it adds an
+optional input.
+
+| Field | Value |
+| --- | --- |
+| `message_id` | Graph message ID |
+| `conversation_id` | Graph conversation ID |
+| `sender` | Lowercase address from the From field, without the display name, or null |
+| `subject` | Subject, or null |
+| `snippet` | `bodyPreview` of Graph, the start of the body as text, or null |
+
+An address without `@`, such as the directory path that Exchange gives some
+senders, counts as no address. Druks does not read the body or the attachments
+of a mail.
+
+Any new message in the Inbox can start a run, including a newsletter. A read
+flag and a deletion start no run. Mail that a person moves into the Inbox
+starts a run only when Graph received it at most a few polls before. To select
+one exact sender before a run starts, use the **YAML** tab.
+
+```yaml
+runs:
+  onEvent:
+    outlook_mail.email_received:
+      sender: billing@example.com
+```
+
+The watcher reads the Inbox. To watch another folder, replace the watcher with
+a local Watcher file, as [A Watcher file](/manifest-files#a-watcher-file) says,
+and give the folder in `with`:
+
+```yaml
+call: outlook_mail.list_new_messages
+with:
+  folder: Archive
+```
+
+Give the file a new `name` and the same `emits.name`. Druks keeps a position for
+each name of a watcher, and a saved position reads the folder that it started
+in.
+
+### When the watcher delivers mail
+
+Druks polls a live sign-in every five minutes while its owner allows at least
+one workflow or app that takes the event. All workflows on the sign-in share
+one position. With no saved position, the first successful poll records the
+current point of the folder. Mail that arrives between approval and that poll
+starts no run.
+
+Each later poll reads the
+[message delta](https://learn.microsoft.com/en-us/graph/api/message-delta) of
+the folder until it holds about 50 mails, or for 40 seconds. The next poll
+reads the rest. The delta also lists read flags and deletions, and it can list
+a mail again. A poll gives a mail only when Graph received it at most a few
+polls before and no poll gave it before. So each new mail gives one event, and
+Druks delivers it as [A Watcher file](/manifest-files#a-watcher-file) says.
+
+Graph can list a mail in the delta some time after it received the mail, and
+its docs give no limit to that
+[delay](https://learn.microsoft.com/en-us/graph/delta-query-overview#processing-delays).
+A mail that the delta lists about ten minutes or more after Graph received it
+can start no run.
+
+When Graph no longer has the saved position, it answers HTTP 410 or the error
+code `syncStateNotFound`. The watcher then continues from now, and mail that it
+did not read before starts no run. Another refusal of Graph, such as
+HTTP 401, 403, or 429, or a folder that Graph does not find, fails the poll and
+keeps the saved position, so a later poll reads the same mail. See
+[A watcher that calls a client](/manifest-files#a-watcher-that-calls-a-client).
+
 ## What each sign-in permits
 
 | Service | Host | Name in `access` | Graph permission | What it permits |
@@ -207,21 +305,42 @@ stays in the OneDrive of the person.
 
 When Graph refuses a request, the client of each service raises
 `MicrosoftError`, from `druks.services.microsoft`. Its message names the
-request, and Graph's status, error code, and message.
+request, and Graph's status, error code, and message. Its `status_code` holds
+the HTTP status of Graph's answer, such as 410, and its `code` holds Graph's
+error code, such as `ErrorItemNotFound`. When the error holds a more specific
+code in `innerError`, `code` holds that code. `code` is empty when the answer
+holds no error code.
+
+A client also raises `MicrosoftError` when it refuses a next link that leads
+elsewhere than Graph, before it sends a request. That error has no status, and
+its `status_code` is `None`.
 
 ## Outlook Mail in a Python app
 
 `OutlookMail.get_client(connection)`, from `druks.services.outlook_mail`, gives
 the client of a sign-in. It makes these calls of the
 [Graph mail API](https://learn.microsoft.com/en-us/graph/api/resources/mail-api-overview).
-Each call sends Graph's JSON as it is, and returns Graph's answer:
+Each call but `list_new_messages` sends Graph's JSON as it is, and returns
+Graph's answer:
 
 - `list_messages(folder, params)`, where `folder` is the id of a folder or a
   name that Graph knows, such as `inbox`, and `params` holds Graph's query
   parameters, such as `{"$top": 25}`
+- `list_message_changes(folder, params)`, the first page of the
+  [message delta](https://learn.microsoft.com/en-us/graph/api/message-delta) of
+  `folder`, where `params` holds Graph's query parameters, such as
+  `{"changeType": "created"}`
 - `get_next_page(next_link)`, which reads the page that the `@odata.nextLink`
-  of a page names. It refuses a link that leads elsewhere than
-  `https://graph.microsoft.com`, and sends no request with it.
+  of a page names, or the `@odata.deltaLink` of the last page of a delta. It
+  refuses a link that leads elsewhere than `https://graph.microsoft.com`, and
+  sends no request with it.
+- `list_new_messages(position, folder="Inbox")`, which returns
+  `(position, mails)`: the mail that arrived in `folder` after `position`, and
+  the position after it. Each mail holds the fields of
+  `outlook_mail.email_received`. Keep the position that a call returns, and
+  give it to the next call. Without a position, the call returns the position
+  of now and no mail. See
+  [When the watcher delivers mail](#when-the-watcher-delivers-mail).
 - `get_message(message_id)`
 - `create_reply(message_id, body)`, which makes a draft that answers the
   sender. It sends nothing.
