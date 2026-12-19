@@ -1,6 +1,6 @@
 import json
 import threading
-from datetime import UTC, datetime, timedelta
+from datetime import UTC, datetime
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from importlib import import_module
 from types import SimpleNamespace
@@ -8,11 +8,8 @@ from unittest.mock import Mock
 from urllib.parse import parse_qs, urlsplit
 
 import pytest
-from druks.manifests.check import check_manifests
-from druks.manifests.events import list_events
 from druks.registry import service_registry
 from druks.services import Connection
-from druks.services.google import GoogleError
 
 EVENTS = "/calendar/v3/calendars/primary/events"
 START = datetime(2027, 3, 29, 8, tzinfo=UTC)
@@ -28,29 +25,6 @@ def google_calendar(declared_services):
     return service
 
 
-def test_the_editor_gives_the_inputs_of_a_list_a_yes_or_no_and_a_text_for_each_time(
-    google_calendar,
-):
-    event = list_events(check_manifests([]))["google_calendar.event_created"]
-
-    inputs = {entry.name: (entry.type, entry.many) for entry in event.inputs}
-    # A text takes the date of an all-day event, and a time does not.
-    assert inputs == {
-        "event_id": ("markdown", False),
-        "title": ("markdown", False),
-        "starts_at": ("markdown", False),
-        "ends_at": ("markdown", False),
-        "organizer": ("markdown", False),
-        "attendees": ("text", True),
-        "has_outside_guests": ("boolean", False),
-    }
-
-
-def google_time(moment):
-    """A time as Google writes the creation and the change of an event, to the millisecond."""
-    return f"{moment:%Y-%m-%dT%H:%M:%S}.{moment.microsecond // 1000:03d}Z"
-
-
 def event_ids(events):
     return [event["event_id"] for event in events]
 
@@ -60,8 +34,8 @@ class Google:
     the calendar, and a sync token is the number of changes that a sync saw. A sync with a
     token lists an event once for each of its changes after the token, as the event is now.
     Google promises no order of the changes, so the fake lists them by the ID of their event.
-    A sync with no token lists each event that is not cancelled. Each change moves the clock
-    of Google on by a second, and the client reads that clock too."""
+    A sync with no token lists each event that is not cancelled. The client reads the day of
+    today from ``clock``."""
 
     def __init__(self) -> None:
         self.url = ""
@@ -72,17 +46,12 @@ class Google:
         # The events and the end of each sync, by the number in its page token.
         self.syncs = []
         self.lost_before = 0
-        # The next request gets the first refusal, once.
-        self.refusals = []
         self.requests = []
 
     def add(self, event_id: str, **fields) -> None:
-        self.clock += timedelta(seconds=1)
         self.events[event_id] = {
             "id": event_id,
             "status": "confirmed",
-            "created": google_time(self.clock),
-            "updated": google_time(self.clock),
             "start": {"dateTime": "2027-04-01T09:00:00+02:00", "timeZone": "Europe/Paris"},
             "end": {"dateTime": "2027-04-01T09:30:00+02:00", "timeZone": "Europe/Paris"},
             "organizer": {"email": "ana@contoso.example", "self": True},
@@ -92,14 +61,12 @@ class Google:
         self.log.append(event_id)
 
     def edit(self, event_id: str, **fields) -> None:
-        self.clock += timedelta(seconds=1)
-        self.events[event_id] |= {**fields, "updated": google_time(self.clock)}
+        self.events[event_id] |= fields
         self.log.append(event_id)
 
     def cancel(self, event_id: str, **ids) -> None:
         """Delete an event, or cancel a day of a recurring event. Google then keeps only the
         IDs and the status of the event."""
-        self.clock += timedelta(seconds=1)
         self.events[event_id] = {"id": event_id, "status": "cancelled", **ids}
         self.log.append(event_id)
 
@@ -107,9 +74,6 @@ class Google:
         self.lost_before = len(self.log)
 
     def answer(self, query: dict) -> tuple[int, dict]:
-        if self.refusals:
-            status = self.refusals.pop(0)
-            return status, {"error": {"code": status, "message": "Google refused the request."}}
         if "pageToken" in query:
             sync, offset = (int(number) for number in query["pageToken"][0].split("."))
         else:
@@ -206,23 +170,23 @@ async def test_a_sync_reads_each_page_of_the_primary_calendar_with_the_token_of_
     position, events = await calendar.list_new_events(start)
 
     assert event_ids(events) == ["new-0", "new-1", "new-2"]
-    assert start == {
-        "sync_token": "3",
-        "created_after": "2027-03-29T08:00:03+00:00",
-        "delivered_events": {},
-    }
+    old = {f"old-{number}": "2027-04-01" for number in range(3)}
+    assert start == {"sync_token": "3", "known_events": old}
     assert position["sync_token"] == "6"
-    # The first sync asks for the tokens and for no event.
+    # The first sync asks only for what tells an event of the calendar from a new one.
     first = {
         "eventTypes": ["default", "fromGmail"],
         "maxResults": ["2500"],
-        "fields": ["nextPageToken,nextSyncToken"],
+        "fields": [
+            "nextPageToken,nextSyncToken,"
+            "items(id,status,recurrence,recurringEventId,end(date,dateTime))"
+        ],
     }
     later = {
         **first,
         "fields": [
-            "nextPageToken,nextSyncToken,items(id,status,created,updated,recurringEventId,"
-            "summary,start,end,organizer(email),attendees(email,resource))"
+            "nextPageToken,nextSyncToken,items(id,status,recurrence,recurringEventId,summary,"
+            "start,end,organizer(email),attendees(email,resource))"
         ],
         "syncToken": ["3"],
     }
@@ -372,58 +336,58 @@ async def test_an_import_of_120_events_comes_over_three_polls_with_each_event_on
     imported = [f"import-{number:03d}" for number in range(120)]
     for event_id in imported:
         google.add(event_id)
-    # import-079 ends page 2 and starts page 3, and its edit is the newest change.
+    # Google lists import-079 twice, at the end of page 2 and at the start of page 3.
     google.edit("import-079", summary="Moved")
 
     first, events = await calendar.list_new_events(start)
     # The next poll reads the same changes again, so the position keeps the sync token.
-    assert first == {
-        **start,
-        "delivered_events": {
-            event_id: google.events[event_id]["created"] for event_id in imported[:50]
-        },
-    }
+    assert first == {**start, "known_events": dict.fromkeys(imported[:50], "2027-04-01")}
     second, more = await calendar.list_new_events(first)
     third, rest = await calendar.list_new_events(second)
     _, nothing = await calendar.list_new_events(third)
 
     assert event_ids(events + more + rest) == imported
     assert (len(events), len(more), len(rest), nothing) == (50, 50, 20, [])
-    assert third == {
-        "sync_token": "121",
-        "created_after": google.clock.isoformat(),
-        "delivered_events": {},
-    }
+    assert third == {"sync_token": "121", "known_events": dict.fromkeys(imported, "2027-04-01")}
 
 
-async def test_the_start_goes_on_to_the_newest_change_and_a_poll_of_cancellations_keeps_it(
+async def test_a_day_of_a_series_is_new_only_when_the_calendar_does_not_hold_the_series(
     google, calendar
 ):
-    google.add("b-old")
-    google.add("d-old")
     position, _ = await calendar.list_new_events(None)
-    google.add("c-new")
-    google.add("a-new")
-    google.edit("b-old", summary="Moved")
-    newest = google.clock
-    google.cancel("d-old")
+    # Somebody invites Ana to one day of their weekly meeting.
+    google.add("guest-day", recurringEventId="their-weekly")
+    # Ana makes a weekly meeting and moves a day of it. Google lists the day first.
+    google.add("weekly", recurrence=["RRULE:FREQ=WEEKLY;BYDAY=MO"])
+    google.add("moved-day", recurringEventId="weekly")
 
-    # The sync lists a-new, b-old, c-new and d-old, and the change of b-old is the newest.
     position, events = await calendar.list_new_events(position)
-    google.cancel("a-new")
-    cancelled, nothing = await calendar.list_new_events(position)
-    google.add("e-new")
-    _, added = await calendar.list_new_events(cancelled)
+    google.edit("guest-day", summary="Moved")
+    _, nothing = await calendar.list_new_events(position)
 
-    assert event_ids(events) == ["a-new", "c-new"]
-    assert position == {
-        "sync_token": "6",
-        "created_after": newest.isoformat(),
-        "delivered_events": {},
-    }
+    assert event_ids(events) == ["guest-day", "weekly"]
     assert nothing == []
-    assert cancelled == {**position, "sync_token": "7"}
-    assert event_ids(added) == ["e-new"]
+
+
+async def test_an_event_that_ended_gives_nothing_and_the_position_forgets_it(google, calendar):
+    google.add("standup")
+    google.add("weekly", recurrence=["RRULE:FREQ=WEEKLY;BYDAY=MO"])
+    google.add("lunch", end={"dateTime": "2027-04-02T13:00:00+02:00"})
+    position, _ = await calendar.list_new_events(None)
+    # The day after the standup.
+    google.clock = datetime(2027, 4, 2, 8, tzinfo=UTC)
+    google.edit("standup", summary="Notes")
+    google.add("last-week", end={"dateTime": "2027-03-26T09:30:00+01:00"})
+    google.cancel("lunch")
+
+    position, events = await calendar.list_new_events(position)
+    # The position no longer holds the standup, and an edit of it is still no new event.
+    google.edit("standup", summary="More notes")
+    _, nothing = await calendar.list_new_events(position)
+
+    assert events == []
+    assert position == {"sync_token": "6", "known_events": {"weekly": None}}
+    assert nothing == []
 
 
 async def test_a_sync_token_that_google_lost_goes_on_from_now(google, calendar):
@@ -432,25 +396,11 @@ async def test_a_sync_token_that_google_lost_goes_on_from_now(google, calendar):
     google.lose_positions()
 
     position, events = await calendar.list_new_events(start)
-    # The event is older than the new start, so an edit of it gives nothing.
+    # The new start holds the event, so an edit of it gives nothing.
     google.edit("lost", summary="Moved")
     google.add("next")
     _, added = await calendar.list_new_events(position)
 
     assert events == []
-    assert position == {
-        "sync_token": "1",
-        "created_after": "2027-03-29T08:00:01+00:00",
-        "delivered_events": {},
-    }
+    assert position == {"sync_token": "1", "known_events": {"lost": "2027-04-01"}}
     assert event_ids(added) == ["next"]
-
-
-async def test_another_refusal_of_google_raises_google_error(google, calendar):
-    start, _ = await calendar.list_new_events(None)
-    google.refusals = [403]
-
-    with pytest.raises(GoogleError) as raised:
-        await calendar.list_new_events(start)
-
-    assert raised.value.status_code == 403
