@@ -172,6 +172,9 @@ def pytest_load_initial_conftests(early_config, parser, args) -> None:
     # database and Redis that the fixtures own.
     os.environ["DRUKS_DATABASE_URL"] = TEST_DATABASE_URL
     os.environ["DRUKS_REDIS_URL"] = TEST_REDIS_URL
+    # Each xdist worker can launch its own DBOS, and together the default pools pass the
+    # 100 connections that Postgres allows by default.
+    os.environ["DRUKS_DBOS_POOL_SIZE"] = "5"
     settings = Settings()  # pyright: ignore[reportCallIssue]
     configure_settings(settings)
     # App commits become savepoints inside the fixture's outer transaction, which

@@ -4,7 +4,7 @@ from importlib.metadata import EntryPoint
 from pathlib import Path
 
 import pytest
-from conftest import snapshot_apps
+from conftest import snapshot_apps, snapshot_webhooks
 from druks.apps import installed as installed_apps
 from druks.apps import loader
 from druks.apps.exceptions import (
@@ -113,16 +113,15 @@ def external_app(tmp_path_factory):
     metadata, signal receivers) so the suite stays clean."""
     from blinker import signal
     from druks.models import Base
-    from druks.registry import service_registry, webhook_registry
+    from druks.registry import service_registry
 
     root = tmp_path_factory.mktemp("external")
     _write_package(root, _PACKAGE, _FILES)
     sys.path.insert(0, str(root))
 
     tables = set(Base.metadata.tables)
-    registries = {
-        registry: dict(registry._items) for registry in (service_registry, webhook_registry)
-    }
+    services = dict(service_registry._items)
+    restore_webhooks = snapshot_webhooks()
     restore_apps = snapshot_apps()
     finished = signal("workflow.finished")
     receivers = dict(finished.receivers)
@@ -132,8 +131,8 @@ def external_app(tmp_path_factory):
         sys.path.remove(str(root))
         for name in set(Base.metadata.tables) - tables:
             Base.metadata.remove(Base.metadata.tables[name])
-        for registry, snapshot in registries.items():
-            registry._items = snapshot
+        service_registry._items = services
+        restore_webhooks()
         restore_apps()
         finished.receivers = receivers
         for name in [m for m in sys.modules if m == _PACKAGE or m.startswith(f"{_PACKAGE}.")]:

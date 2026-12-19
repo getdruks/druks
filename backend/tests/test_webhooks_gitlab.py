@@ -9,7 +9,7 @@ from unittest.mock import AsyncMock
 
 import pytest
 from druks.manifests.check import check_manifests
-from druks.registry import event_registry, service_registry, webhook_registry
+from druks.registry import service_registry
 from druks.testing import make_settings
 from fastapi import HTTPException
 
@@ -119,10 +119,6 @@ def webhooks(declared_services, monkeypatch):
     # No app of the suite uses GitLab, so only these tests declare it.
     service_registry.register(import_module("druks.services.gitlab").Gitlab)
     module = import_module("druks.services.gitlab.webhooks")
-    # Manifest tests can restore the registries while Python keeps the module cached.
-    webhook_registry.register(module.GitlabEvents)
-    for event in (module.IssueChanged, module.MergeRequestChanged, module.PipelineChanged):
-        monkeypatch.setitem(event_registry, event.name, event)
     card = SimpleNamespace(
         identity={"username": "project_42_bot_8b1f5a"},
         secrets={"api_key": "glpat-secret-gitlab-token", "webhook_secret": SIGNING_TOKEN},

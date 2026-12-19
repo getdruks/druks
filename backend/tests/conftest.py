@@ -33,6 +33,7 @@ from druks.registry import (
     event_registry,
     instruction_registry,
     service_registry,
+    webhook_registry,
     workflow_registry,
 )
 from druks.sandbox.datastructures import AgentResult
@@ -305,6 +306,24 @@ def snapshot_apps() -> Callable[[], None]:
         _app_classes.update(classes)
         _app_packages.clear()
         _app_packages.update(packages)
+
+    return restore
+
+
+def snapshot_webhooks() -> Callable[[], None]:
+    # A webhook and its events file themselves when Python first imports their module. Python
+    # keeps the module of a service, so the returned function drops only what a test declares.
+    webhooks, events = dict(webhook_registry._items), dict(event_registry)
+
+    def restore() -> None:
+        for items, found in ((webhook_registry._items, webhooks), (event_registry, events)):
+            of_services = {
+                name: declared
+                for name, declared in items.items()
+                if declared.__module__.startswith("druks.services.")
+            }
+            items.clear()
+            items.update(found | of_services)
 
     return restore
 

@@ -4,10 +4,9 @@ import traceback
 
 import httpx
 import pytest
-from conftest import bind_ambient_session, connect_service
+from conftest import bind_ambient_session, connect_service, snapshot_webhooks
 from druks.accounts.models import Account
 from druks.chat.channels.whatsapp.services import Waha
-from druks.registry import webhook_registry
 from druks.secrets.datastructures import Audience
 from druks.secrets.models import VaultSecret
 from druks.services import Service, auth
@@ -30,10 +29,9 @@ services = ["github"]
 
 @pytest.fixture
 def declared_webhooks():
-    saved = dict(webhook_registry._items)
+    restore = snapshot_webhooks()
     yield
-    webhook_registry._items.clear()
-    webhook_registry._items.update(saved)
+    restore()
 
 
 @pytest.fixture
