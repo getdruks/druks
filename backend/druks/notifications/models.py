@@ -271,6 +271,14 @@ class Notification(Base, Uuid7Pk):
             return await session.get(Account, conversation.account_id)
         return await session.get(Account, self.account_id)
 
+    async def get_posted_status(self, session: AsyncSession) -> "Notification | None":
+        """The status of the run that asks this question, when the reader of the question has
+        its message. None for a notification that asks no question of a run."""
+        if self.run_parked_at:
+            status = await self.get_status(session, self.run_id)
+            if status and status.message_id and status.account_id == self.account_id:
+                return status
+
     def get_action(self, action_id: str) -> dict:
         """The offered choice that a click on ``action_id`` picks."""
         for action in self.actions:
