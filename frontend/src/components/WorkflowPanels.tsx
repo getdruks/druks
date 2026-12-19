@@ -213,10 +213,16 @@ function Start(props: PanelProps & { events: WorkflowEvents, timezone?: string }
         <legend className="druks-control-label">Event</legend>
         <div className="wf-events">
           {choices.filter(([, item]) => item.service === service).map(([key, item]) => {
-            const suffix = [` in ${item.service}`, ` to ${item.service}`].find((words) => item.label?.endsWith(words))
+            const label = item.label ?? key
+            // The service shows above, so a choice leaves out an end " in X" or " to X", where X is
+            // the title of the service or its first words, such as "Outlook" of "Outlook Mail".
+            const words = item.service.split(' ')
+            const end = words
+              .flatMap((_, index) => [' in ', ' to '].map((word) => word + words.slice(0, index + 1).join(' ')))
+              .find((each) => label.endsWith(each))
             return <label key={key}>
               <input type="radio" name="event" checked={key === eventNames[0]} onChange={() => change('onEvent', key)} />
-              {suffix ? item.label!.slice(0, -suffix.length) : item.label ?? key}
+              {end ? label.slice(0, -end.length) : label}
             </label>
           })}
         </div>

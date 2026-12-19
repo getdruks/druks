@@ -1,12 +1,19 @@
 import json
+import threading
+from collections import defaultdict
+from datetime import UTC, datetime, timedelta
+from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from importlib import import_module
-from urllib.parse import parse_qsl, urlparse
+from types import SimpleNamespace
+from unittest.mock import AsyncMock, Mock
+from urllib.parse import parse_qs, parse_qsl, urlparse
 
 import httpx
 import pytest
 from conftest import connect_service
 from druks.accounts.models import Account
 from druks.db import db_session
+from druks.manifests.check import check_manifests
 from druks.registry import service_registry
 from druks.secrets.datastructures import Audience
 from druks.secrets.models import VaultSecret
@@ -186,17 +193,34 @@ async def test_a_next_link_that_leaves_graph_gets_no_request(mail, microsoft, ne
 
 
 @pytest.mark.parametrize(
-    ("answer", "message"),
+    ("answer", "message", "code"),
     [
         (
             httpx.Response(404, json={"error": {"code": "ErrorItemNotFound", "message": "Gone."}}),
             "HTTP 404: ErrorItemNotFound: Gone.",
+            "ErrorItemNotFound",
         ),
-        (httpx.Response(502, text="<html>Bad Gateway</html>"), "HTTP 502: Bad Gateway"),
+        (
+            httpx.Response(
+                400,
+                json={
+                    "error": {
+                        "code": "BadRequest",
+                        "message": "No sync state.",
+                        "innerError": {"code": "SyncStateNotFound"},
+                    }
+                },
+            ),
+            "HTTP 400: BadRequest: No sync state.",
+            "SyncStateNotFound",
+        ),
+        (httpx.Response(502, text="<html>Bad Gateway</html>"), "HTTP 502: Bad Gateway", ""),
     ],
-    ids=["graph error", "html page"],
+    ids=["graph error", "code in innerError", "html page"],
 )
-async def test_a_refused_request_raises_the_message_of_graph(mail, microsoft, answer, message):
+async def test_a_refused_request_raises_the_message_of_graph(
+    mail, microsoft, answer, message, code
+):
     microsoft.answers = [answer]
 
     with pytest.raises(MicrosoftError) as raised:
@@ -206,3 +230,302 @@ async def test_a_refused_request_raises_the_message_of_graph(mail, microsoft, an
         f"Microsoft answered GET https://graph.microsoft.com/v1.0/me/messages/message-1 "
         f"with {message}"
     )
+    assert (raised.value.status_code, raised.value.code) == (answer.status_code, code)
+
+
+def test_the_packaged_watcher_passes_the_check_against_the_client(outlook_mail):
+    assert "outlook-mail-new-emails.yaml" in [path.name for path in check_manifests([])]
+
+
+OLD = datetime(2020, 1, 2, 8, tzinfo=UTC)
+
+
+def message(message_id, received):
+    """A message of Graph, which Graph received at ``received``."""
+    return {
+        "id": message_id,
+        "receivedDateTime": f"{received:%Y-%m-%dT%H:%M:%SZ}",
+        "conversationId": f"conversation-{message_id}",
+        "from": {"emailAddress": {"name": "Ana Lima", "address": f"{message_id}@contoso.example"}},
+        "subject": f"Subject {message_id}",
+        "bodyPreview": f"Preview {message_id}",
+    }
+
+
+class Mailbox:
+    """The folders of a mailbox at Graph, and the clock of Graph, which the client reads too.
+    The delta of a folder lists its changes in their order, and a link names the index of
+    the next change. Each request moves the clock on by ``seconds_per_request``. Each item
+    of ``refusals`` answers one request in turn: a status and an error code refuse it, and
+    None lets Graph answer it."""
+
+    def __init__(self):
+        self.now = datetime(2027, 3, 29, 8, tzinfo=UTC)
+        self.seconds_per_request = 0
+        self.changes = defaultdict(list)
+        self.page_size = 10
+        self.refusals = []
+
+    def record(self, *changes, folder="Inbox"):
+        self.changes[folder].extend(changes)
+
+    def deliver(self, *message_ids, folder="Inbox"):
+        """Put a message in ``folder`` for each of ``message_ids``, received now."""
+        messages = [message(message_id, self.now) for message_id in message_ids]
+        self.record(*messages, folder=folder)
+        return messages
+
+    def answer(self, link, query):
+        self.now += timedelta(seconds=self.seconds_per_request)
+        refused = self.refusals.pop(0) if self.refusals else None
+        if refused:
+            status, code = refused
+            return status, {"error": {"code": code, "message": "Refused."}}
+        [token] = query.get("$skiptoken") or query.get("$deltatoken") or ["0"]
+        start = int(token)
+        changes = self.changes[link.split("/")[-3]]
+        end = start + self.page_size
+        if end < len(changes):
+            return 200, {"value": changes[start:end], "@odata.nextLink": f"{link}?$skiptoken={end}"}
+        delta_link = f"{link}?$deltatoken={len(changes)}"
+        return 200, {"value": changes[start:], "@odata.deltaLink": delta_link}
+
+
+class GraphApi(BaseHTTPRequestHandler):
+    def do_GET(self) -> None:
+        url = urlparse(self.path)
+        query = parse_qs(url.query)
+        self.server.requests.append(query)
+        link = f"http://127.0.0.1:{self.server.server_port}{url.path}"
+        status, answer = self.server.mailbox.answer(link, query)
+        body = json.dumps(answer).encode()
+        self.send_response(status)
+        self.send_header("Content-Type", "application/json")
+        self.send_header("Content-Length", str(len(body)))
+        self.end_headers()
+        self.wfile.write(body)
+
+    def log_message(self, *args) -> None:
+        pass
+
+
+@pytest.fixture
+def mailbox():
+    return Mailbox()
+
+
+@pytest.fixture
+def graph_api(mailbox):
+    server = ThreadingHTTPServer(("127.0.0.1", 0), GraphApi)
+    server.mailbox = mailbox
+    server.requests = []
+    # shutdown() waits up to one poll interval.
+    threading.Thread(target=server.serve_forever, args=(0.01,), daemon=True).start()
+    yield server
+    server.shutdown()
+    server.server_close()
+
+
+@pytest.fixture
+async def outlook(outlook_mail, mailbox, graph_api, monkeypatch):
+    """The mail calls of a sign-in, at the fake Graph and on its clock."""
+    monkeypatch.setattr(Connection, "get_access_token", AsyncMock(return_value="at-graph"))
+    clock = Mock(wraps=datetime)
+    clock.now.side_effect = lambda timezone: mailbox.now.astimezone(timezone)
+    monkeypatch.setattr("druks.services.outlook_mail.client.datetime", clock)
+    monkeypatch.setattr(
+        "druks.services.outlook_mail.client.time",
+        SimpleNamespace(monotonic=lambda: mailbox.now.timestamp()),
+    )
+    client = await outlook_mail.get_client(
+        Connection(outlook_mail, SimpleNamespace(id="sign-in-1"))
+    )
+    client.url = f"http://127.0.0.1:{graph_api.server_port}"
+    return client
+
+
+async def list_message_ids(outlook, position, **values):
+    position, mails = await outlook.list_new_messages(position, **values)
+    return position, [mail["message_id"] for mail in mails]
+
+
+async def test_the_first_poll_gives_the_position_of_now_and_no_old_mail(
+    mailbox, graph_api, outlook
+):
+    mailbox.page_size = 1
+    mailbox.record(message("old-1", OLD), message("old-2", OLD))
+    # Graph received this mail in the second of the first poll, before the poll.
+    [a] = mailbox.deliver("a")
+
+    position, mails = await outlook.list_new_messages(None)
+    # A later round lists the read flag of the mail as the mail.
+    mailbox.record(a)
+    mailbox.deliver("new")
+    _, new = await list_message_ids(outlook, position)
+
+    assert (mails, new) == ([], ["new"])
+    assert graph_api.requests[0]["$filter"] == ["receivedDateTime ge 2027-03-29T08:00:00Z"]
+
+
+async def test_each_poll_reads_every_page_of_the_mails_after_its_position(mailbox, outlook):
+    mailbox.page_size = 2
+    position, _ = await outlook.list_new_messages(None)
+    mailbox.deliver("a", "b", "c")
+    position, first = await list_message_ids(outlook, position)
+    mailbox.deliver("d")
+    position, second = await list_message_ids(outlook, position)
+    _, third = await list_message_ids(outlook, position)
+
+    assert (first, second, third) == (["a", "b", "c"], ["d"], [])
+
+
+async def test_a_burst_over_the_limit_comes_in_whole_pages_over_two_polls(mailbox, outlook):
+    mailbox.page_size = 7
+    position, _ = await outlook.list_new_messages(None)
+    burst = [f"mail-{number}" for number in range(60)]
+    delivered = mailbox.deliver(*burst)
+    # Graph can list a mail twice in a round.
+    mailbox.record(delivered[3])
+
+    position, first = await list_message_ids(outlook, position)
+    _, second = await list_message_ids(outlook, position)
+    # When a call fails, the watcher calls again with the same position.
+    _, again = await list_message_ids(outlook, position)
+
+    assert (first, second, again) == (burst[:56], burst[56:], burst[56:])
+
+
+async def test_a_poll_reads_pages_for_40_seconds_and_the_next_poll_goes_on(mailbox, outlook):
+    mailbox.page_size = 1
+    position, _ = await outlook.list_new_messages(None)
+    mailbox.deliver("a", "b", "c")
+    # A request takes 20 seconds, so a poll reads two pages in its 40 seconds.
+    mailbox.seconds_per_request = 20
+
+    position, first = await list_message_ids(outlook, position)
+    _, second = await list_message_ids(outlook, position)
+
+    assert (first, second) == (["a", "b"], ["c"])
+
+
+async def test_read_flags_deletions_and_mail_again_give_no_mail(mailbox, outlook):
+    mailbox.record(message("old", OLD))
+    position, _ = await outlook.list_new_messages(None)
+    a, _ = mailbox.deliver("a", "b")
+    position, first = await list_message_ids(outlook, position)
+    # Despite changeType, Graph lists the read flag of a mail as the whole mail, also of
+    # older mail, a read flag as the changed property alone, and a deletion.
+    mailbox.record(
+        a,
+        message("old", OLD),
+        {"id": "b", "isRead": True},
+        {"id": "b", "@removed": {"reason": "deleted"}},
+    )
+    mailbox.deliver("c")
+    _, second = await list_message_ids(outlook, position)
+
+    assert (first, second) == (["a", "b"], ["c"])
+
+
+async def test_a_mail_gives_nothing_again_after_the_position_forgets_it(mailbox, outlook):
+    position, _ = await outlook.list_new_messages(None)
+    [a] = mailbox.deliver("a")
+    position, first = await list_message_ids(outlook, position)
+    # Each poll ends a round of the delta, ten minutes after the poll before it.
+    for _ in range(2):
+        mailbox.now += timedelta(minutes=10)
+        position, _ = await list_message_ids(outlook, position)
+    mailbox.record(a)
+    position, later = await list_message_ids(outlook, position)
+
+    assert (first, later) == (["a"], [])
+    assert position["arrivals"] == {}
+
+
+@pytest.mark.parametrize(
+    ("status", "code"),
+    [(410, "resyncRequired"), (404, "syncStateNotFound"), (400, "SyncStateNotFound")],
+    ids=["gone", "code of the docs", "code of Exchange"],
+)
+async def test_a_position_that_graph_no_longer_has_goes_on_from_now(
+    mailbox, graph_api, outlook, status, code
+):
+    mailbox.page_size = 1
+    position, _ = await outlook.list_new_messages(None)
+    mailbox.deliver("a", "missed")
+    mailbox.now += timedelta(hours=1)
+    # Graph answers the first page of the round, and then no longer has the link of the next.
+    mailbox.refusals = [None, (status, code)]
+
+    position, first = await list_message_ids(outlook, position)
+    mailbox.deliver("new")
+    _, second = await list_message_ids(outlook, position)
+
+    assert (first, second) == (["a"], ["new"])
+    assert [query["$filter"] for query in graph_api.requests if "$filter" in query] == [
+        ["receivedDateTime ge 2027-03-29T08:00:00Z"],
+        ["receivedDateTime ge 2027-03-29T09:00:00Z"],
+    ]
+
+
+async def test_another_refusal_raises_and_leaves_the_position_to_read_again(mailbox, outlook):
+    position, _ = await outlook.list_new_messages(None)
+    mailbox.deliver("a")
+    # A 404 as for an expired position, with the code of a folder that Graph does not find.
+    mailbox.refusals = [(404, "ErrorItemNotFound")]
+
+    with pytest.raises(MicrosoftError):
+        await outlook.list_new_messages(position)
+    _, mails = await list_message_ids(outlook, position)
+
+    assert mails == ["a"]
+
+
+async def test_folder_names_the_folder_that_the_polls_read(mailbox, outlook):
+    position, _ = await outlook.list_new_messages(None, folder="Archive")
+    mailbox.deliver("inbox")
+    mailbox.deliver("archived", folder="Archive")
+
+    _, mails = await list_message_ids(outlook, position, folder="Archive")
+
+    assert mails == ["archived"]
+
+
+async def test_a_mail_holds_only_the_address_of_its_sender_in_lower_case(mailbox, outlook):
+    position, _ = await outlook.list_new_messages(None)
+    a, b, c = (message(message_id, mailbox.now) for message_id in "abc")
+    mailbox.record(
+        {
+            **a,
+            "from": {"emailAddress": {"name": "Ana Lima", "address": "Ana.Lima@Contoso.Example"}},
+        },
+        # Exchange can name a sender by its directory path in place of an address.
+        {**b, "from": {"emailAddress": {"name": "Bo", "address": "/O=CONTOSO/CN=BO"}}},
+        {**c, "from": None},
+    )
+
+    _, mails = await outlook.list_new_messages(position)
+
+    assert mails == [
+        {
+            "message_id": "a",
+            "conversation_id": "conversation-a",
+            "sender": "ana.lima@contoso.example",
+            "subject": "Subject a",
+            "snippet": "Preview a",
+        },
+        {
+            "message_id": "b",
+            "conversation_id": "conversation-b",
+            "sender": None,
+            "subject": "Subject b",
+            "snippet": "Preview b",
+        },
+        {
+            "message_id": "c",
+            "conversation_id": "conversation-c",
+            "sender": None,
+            "subject": "Subject c",
+            "snippet": "Preview c",
+        },
+    ]

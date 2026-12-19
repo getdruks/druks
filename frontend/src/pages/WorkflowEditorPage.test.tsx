@@ -15,6 +15,8 @@ function renderEditor(editor: ReactElement, path = '/workflows/new') {
   vi.spyOn(api, 'listWorkflowEvents').mockResolvedValue({
     'mail.arrived': { label: 'Mail arrives in Mail', service: 'Mail', inputs: [{ name: 'address', type: 'text', optional: true, many: false }], signIn: null, schedule: '*/5 * * * *', packagedWatcher: null },
     'google_drive.file_created': { label: 'A new file is added to Google Drive', service: 'Google Drive', inputs: [], signIn: { slug: 'google_drive', access: ['read', 'files'] }, schedule: '*/5 * * * *', packagedWatcher: null },
+    'outlook_mail.email_received': { label: 'A new email arrives in Outlook', service: 'Outlook Mail', inputs: [], signIn: null, schedule: '*/5 * * * *', packagedWatcher: null },
+    'outlook_mail.junk_received': { label: 'A new email arrives in Junk Email', service: 'Outlook Mail', inputs: [], signIn: null, schedule: '*/5 * * * *', packagedWatcher: null },
   })
   const queryClient = new QueryClient({ defaultOptions: { queries: { retry: false } } })
   const location = memoryLocation({ path, record: true })
@@ -215,6 +217,19 @@ describe('WorkflowEditorPage', () => {
 
     fireEvent.click(await screen.findByText('When a new file is added to Google Drive'))
     expect(screen.getByRole<HTMLInputElement>('radio', { name: 'A new file is added' }).checked).toBe(true)
+    fireEvent.change(screen.getByLabelText('Service'), { target: { value: 'Mail' } })
+    expect(screen.getByRole('radio', { name: 'Mail arrives' })).toBeTruthy()
+  })
+
+  it('offers an event under its service without the end that names the service, and keeps it in the summary', async () => {
+    vi.spyOn(api, 'readWorkflowFile').mockResolvedValue({ ...SAVED, text: `${SAMPLE}runs:\n  onEvent:\n    outlook_mail.email_received: {}\n` })
+    vi.spyOn(api, 'checkWorkflowFile').mockResolvedValue(VALID)
+    renderEditor(<WorkflowEditPage />, '/workflows/edit?file=scan.yaml')
+
+    fireEvent.click(await screen.findByText('When a new email arrives in Outlook'))
+
+    expect(screen.getByRole<HTMLInputElement>('radio', { name: 'A new email arrives' }).checked).toBe(true)
+    expect(screen.getByRole('radio', { name: 'A new email arrives in Junk Email' })).toBeTruthy()
     fireEvent.change(screen.getByLabelText('Service'), { target: { value: 'Mail' } })
     expect(screen.getByRole('radio', { name: 'Mail arrives' })).toBeTruthy()
   })
