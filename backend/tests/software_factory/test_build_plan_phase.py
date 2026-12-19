@@ -887,7 +887,6 @@ async def test_a_round_without_green_ci_parks_saying_so(monkeypatch, conclusion,
     [
         # A person's approval stands over red CI.
         ("human", "red", ["clear_draft", "merge"]),
-        ("none", "red", ["merge"]),
         # With no gate, the review of a head with green CI requested no changes.
         ("none", "green", ["clear_draft", "merge"]),
     ],
@@ -921,6 +920,30 @@ async def test_an_approved_or_ready_pr_leaves_draft_before_a_merge(
 
     assert await flow._work_gate() is True
     assert recorded == calls
+
+
+@pytest.mark.parametrize("on_approval", ["none", "merge"])
+async def test_a_pr_that_is_not_ready_parks_even_with_no_approval_gate(monkeypatch, on_approval):
+    """A build that used all its revisions reaches the gate with red CI. Its PR stays a
+    draft until a person answers."""
+    flow = Build()
+    flow._policy = RepoPolicy(on_approval=on_approval, gates={"implementation_approval": "none"})
+    flow.input = Build._run_input_model()
+    flow.subject = SimpleNamespace(repo="org/repo")
+    flow.journal = BuildJournal()
+    flow.journal.add(CiReport(head_sha="0f3a2c1d", conclusion="red"))
+    flow.journal.add(ReviewReport(decision="approve", summary="", findings=[], context_repos=[]))
+    monkeypatch.setattr(Build, "pr_number", property(lambda self: 42))
+    monkeypatch.setattr(flow, "_clear_draft", AsyncMock())
+    monkeypatch.setattr(flow, "declare_merge_intent", AsyncMock(return_value=True))
+    wait = AsyncMock(return_value=ReviewWork(action="merged"))
+    monkeypatch.setattr(ReviewWork, "wait", wait)
+
+    assert await flow._work_gate() is True
+
+    wait.assert_awaited_once()
+    flow._clear_draft.assert_not_awaited()
+    flow.declare_merge_intent.assert_not_awaited()
 
 
 async def test_needs_clarification_delivery_stops_the_run(monkeypatch):
