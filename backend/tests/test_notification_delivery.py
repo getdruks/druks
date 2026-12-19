@@ -57,6 +57,8 @@ from druks.notifications.services import (
     get_rendered_ask,
     respond_to_notification,
 )
+from druks.secrets.datastructures import Audience
+from druks.secrets.models import VaultSecret
 from druks.services.slack.client import SlackClient
 from druks.services.slack.webhooks import replace_buttons
 from druks.teams.models import Team
@@ -1699,6 +1701,58 @@ async def _approval(druks_db, *, is_in_a_chat: bool = False, **ask) -> Notificat
         druks_db, run, {"type": "note", "id": 1}, **destination
     )
     return await druks_db.get(Notification, notification_id)
+
+
+async def _post_status(druks_db, approval: Notification, *, message_id: str) -> None:
+    """The status of the approval's run, in the message ``message_id``, for an account that
+    linked the Slack user U42."""
+    await VaultSecret.connect(
+        druks_db,
+        Audience.service("slack"),
+        account_id=approval.account_id,
+        refresh_token="",
+        scopes=["users:read"],
+        identity={"authority": "https://slack.com/T1", "subject": "U42"},
+    )
+    status = await Notification.create(
+        druks_db,
+        account_id=approval.account_id,
+        reason="run.status",
+        body="The gist is written.",
+        run_id=approval.run_id,
+    )
+    status.message_id = message_id
+    await druks_db.flush()
+
+
+@pytest.mark.parametrize(
+    ("room", "is_mentioned"),
+    [("D9", False), ("C7", True)],
+    ids=["dm", "channel"],
+)
+async def test_an_approval_goes_in_the_thread_of_the_status_of_its_run(
+    druks_db, slack, room, is_mentioned
+):
+    approval = await _approval(druks_db)
+    await _post_status(druks_db, approval, message_id=f"{room}:5.0")
+
+    await SlackChannel.post_buttons(druks_db, None, approval)
+
+    (post,) = slack.posts
+    assert (post["channel"], post["thread_ts"]) == (room, "5.0")
+    assert ("<@U42>" in str(post["blocks"])) == is_mentioned
+
+
+async def test_an_approval_whose_thread_refuses_the_bot_is_a_message_of_its_own(druks_db, slack):
+    approval = await _approval(druks_db)
+    await _post_status(druks_db, approval, message_id="C7:5.0")
+    slack.refusals = ["is_archived"]
+
+    await SlackChannel.post_buttons(druks_db, None, approval)
+
+    refused, posted = slack.posts
+    assert (refused["channel"], refused["thread_ts"]) == ("C7", "5.0")
+    assert (posted["channel"], "thread_ts" in posted) == ("U42", False)
 
 
 async def test_an_approval_shows_its_inputs_above_every_control_until_its_answer(druks_db, slack):

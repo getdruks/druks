@@ -459,7 +459,10 @@ class SlackChannel(Channel):
         of its buttons and inputs. Without a conversation, post the notification for its
         account in the channel that the person chose. When the bot cannot post there, post
         it in the bot's DM with their Slack user. An account with neither gets no
-        message."""
+        message.
+
+        The question of a run goes first to the thread of the run's status, when the same
+        person has that status."""
         return await cls._post(
             session,
             conversation=conversation,
@@ -479,13 +482,13 @@ class SlackChannel(Channel):
     ) -> str | None:
         """Post ``body`` and ``blocks`` as the message of the notification, where
         ``post_buttons`` says. A status gives its content as its message draws it."""
-        thread_ts, sender = "", {}
+        sender = {}
         fields, actions = await notification.get_inputs(session)
         outcome = ""
         account = await notification.get_account(session)
         if conversation:
-            room, _, thread_ts = conversation.thread_id.partition(":")
-            rooms = [room or conversation.user_id]
+            user_id = conversation.user_id
+            thread_ids = [conversation.thread_id or user_id]
             sender = await cls.get_sender(conversation)
             if notification.is_acknowledged:
                 actions, fields, outcome = None, None, CLOSED_MESSAGE
@@ -495,13 +498,21 @@ class SlackChannel(Channel):
                 audience=Audience.service(Slack.slug),
                 account_id=notification.account_id,
             )
-            rooms = []
-            if account.notification_channel_id:
-                rooms.append(account.notification_channel_id)
-            if sign_ins:
-                rooms.append(sign_ins[0].identity["subject"])
-            if not rooms:
+            user_id = sign_ins[0].identity["subject"] if sign_ins else None
+            thread_ids = [room for room in (account.notification_channel_id, user_id) if room]
+            if not thread_ids:
                 return
+        # A chat in a thread has the status in that thread already.
+        if notification.run_parked_at and user_id and ":" not in thread_ids[0]:
+            status = await Notification.get_status(session, notification.run_id)
+            if status and status.message_id and status.account_id == notification.account_id:
+                thread_ids.insert(0, status.message_id)
+                # Slack tells a person of each reply in their DM, whose id starts with D. In a
+                # channel it tells only a person that the reply mentions.
+                if not status.message_id.startswith("D"):
+                    first, *rest = blocks
+                    head = ui.Stack([ui.Markdown(f"<@{user_id}>"), first])
+                    blocks = [head.model_dump(mode="json", by_alias=True), *rest]
         post = partial(
             deliver_notification,
             SlackClient(token=await Slack.get_bot_token()),
@@ -509,7 +520,6 @@ class SlackChannel(Channel):
             session=session,
             account=account,
             blocks=blocks,
-            thread_ts=thread_ts,
             actions=actions,
             fields=fields,
             token=notification.correlation_token,
@@ -518,14 +528,16 @@ class SlackChannel(Channel):
             question_offset=notification.question_offset,
             **sender,
         )
-        try:
-            posted = await post(rooms[0])
-        except ChannelUnavailableError:
-            # The next room takes a notification that the first one refuses.
-            if not rooms[1:]:
-                raise
-            posted = await post(rooms[1])
-        return f"{posted['channel']}:{posted['ts']}"
+        for thread_id in thread_ids:
+            room, _, thread_ts = thread_id.partition(":")
+            try:
+                posted = await post(room, thread_ts=thread_ts)
+            except ChannelUnavailableError:
+                # The next room takes a notification that this one refuses.
+                if thread_id == thread_ids[-1]:
+                    raise
+            else:
+                return f"{posted['channel']}:{posted['ts']}"
 
     @classmethod
     async def remove_buttons(
