@@ -1034,35 +1034,21 @@ async def test_an_error_inside_the_block_of_an_open_answer_stays_as_it_is(orders
     assert raised.value is failure
 
 
-@pytest.mark.parametrize(
-    ("card", "refusal"),
-    [
-        # An admin connected the card before the file named the partner token.
-        (
-            {"api_key": "AKs8/r+Q2w=="},
-            "The card of acme_orders has no 'partner_token', which its Service file names. "
-            "Paste it on the card in Settings → Connections → Services.",
-        ),
-        # A paste from a document can end with a curly quote.
-        (
-            {**CARD, "api_key": "AKs8/r+Q2w==\u2019"},
-            "The 'api_key' of the card of acme_orders holds a character that is not ASCII, "
-            "such as a curly quote, and an HTTP header takes only ASCII. Paste it again on "
-            "the card in Settings → Connections → Services.",
-        ),
-    ],
-)
-async def test_a_card_that_cannot_fill_a_header_gives_no_client_and_says_what_to_paste(
-    manifests, declared_services, druks_db, card, refusal
+async def test_a_card_that_lacks_a_secret_of_a_header_gives_no_client_and_says_what_to_paste(
+    manifests, declared_services, druks_db
 ):
     (manifests / "acme-orders.yaml").write_text(ORDERS_FILE)
     loader.load_installed_apps()
-    await connect_service("acme_orders", identity={}, secrets=card)
+    # An admin connected the card before the file named the partner token.
+    await connect_service("acme_orders", identity={}, secrets={"api_key": "AKs8/r+Q2w=="})
 
     with pytest.raises(ServiceNotConnectedError) as refused:
         await service_registry.get("acme_orders").get_client()
 
-    assert str(refused.value) == refusal
+    assert str(refused.value) == (
+        "The card of acme_orders has no 'partner_token', which its Service file names. "
+        "Paste it on the card in Settings → Connections → Services."
+    )
 
 
 async def test_a_request_that_does_not_reach_the_api_names_only_the_kind_of_the_error(

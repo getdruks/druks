@@ -274,10 +274,10 @@ def declare_watcher(manifest: spec.Watcher) -> None:
 class ServiceFileClient(ServiceClient):
     """The client of the service of a Service file. It sends its requests to
     ``https://<host>``, with each secret of the card that names a header alone in that
-    header. ``ServiceNotConnectedError`` when the card has no such secret, or has one that
-    no header can carry. Its errors show no secret as the client sent it:
-    ``get_error_message`` hides each secret that the API quotes, and ``stream`` names
-    only the kind of the error of a request that got no answer."""
+    header. ``ServiceNotConnectedError`` when the card has no such secret. Its errors show
+    no secret as the client sent it: ``get_error_message`` hides each secret that the API
+    quotes, and ``stream`` names only the kind of the error of a request that got no
+    answer."""
 
     error = ServiceFileError
 
@@ -293,14 +293,6 @@ class ServiceFileClient(ServiceClient):
                         self.name,
                         f"The card of {self.name} has no '{secret.name}', which its Service "
                         "file names. Paste it on the card in Settings → Connections → "
-                        "Services.",
-                    )
-                if not card[secret.name].isascii():
-                    raise ServiceNotConnectedError(
-                        self.name,
-                        f"The '{secret.name}' of the card of {self.name} holds a character "
-                        "that is not ASCII, such as a curly quote, and an HTTP header takes "
-                        "only ASCII. Paste it again on the card in Settings → Connections → "
                         "Services.",
                     )
                 self.headers[secret.header] = card[secret.name]

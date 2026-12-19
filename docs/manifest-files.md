@@ -630,9 +630,9 @@ of the secret.
 
 The service has a client, which `get_client()` makes from the card. The client
 sends its requests to `https://<host>`, with each secret that names a header in
-that header. When the card lacks such a secret, or the secret holds a character
-that is not ASCII, `get_client()` raises an error that says what to paste. A
-card lacks a secret that the file got after an admin connected the card.
+that header. When the card lacks such a secret, `get_client()` raises an error
+that says what to paste. A card lacks a secret that the file got after an admin
+connected the card.
 
 `request` gives the JSON of the answer, `send` gives the answer, and `stream`
 keeps the answer open for the caller. When the API refuses a request, the
