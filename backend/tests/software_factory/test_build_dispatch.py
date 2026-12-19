@@ -581,6 +581,7 @@ async def _a_branch_that_follows_a_blockers_pr(monkeypatch, *, blocker: dict, pr
         get_pull_request=AsyncMock(side_effect=lambda repo, number: pull_requests[number]),
         get_repository=AsyncMock(return_value={"default_branch": "main"}),
         update_pull_request_base=AsyncMock(),
+        has_commit=AsyncMock(return_value=False),
         rebase_branch=AsyncMock(return_value="new-tip"),
     )
     monkeypatch.setattr(
@@ -592,7 +593,12 @@ async def _a_branch_that_follows_a_blockers_pr(monkeypatch, *, blocker: dict, pr
 
 
 _OPEN_BLOCKER = {"state": "open", "merged": False, "head": {"ref": "agent/ACME-80"}}
-_MERGED_BLOCKER = {"state": "closed", "merged": True, "head": {"ref": "agent/ACME-80"}}
+_MERGED_BLOCKER = {
+    "state": "closed",
+    "merged": True,
+    "merge_commit_sha": "merge-sha",
+    "head": {"ref": "agent/ACME-80"},
+}
 
 
 async def test_a_branch_moves_onto_the_new_tip_of_its_open_blocker_from_the_commit_it_sits_on(
@@ -638,6 +644,25 @@ async def test_a_branch_moves_onto_the_default_branch_after_its_blocker_merged(
         "o/r", "agent/ACME-82", onto="main", since="old-tip"
     )
     assert (item.base_pr_number, item.base_sha) == (None, None)
+
+
+async def test_a_branch_that_its_implementer_moved_onto_the_merge_stays_and_its_build_goes_on(
+    druks_db, monkeypatch
+) -> None:
+    item, github = await _a_branch_that_follows_a_blockers_pr(
+        monkeypatch, blocker=_MERGED_BLOCKER, pr_base="main"
+    )
+    github.has_commit.return_value = True
+    github.rebase_branch.side_effect = GitHubRebaseError("agent/ACME-82 does not sit on old-tip")
+    run = await seed_build_run(druks_db, work_item_id=item.id, state="running")
+
+    await follow_blocker._function(work_item_id=item.id)
+
+    github.has_commit.assert_awaited_once_with("o/r", "agent/ACME-82", "merge-sha")
+    await druks_db.refresh(run)
+    assert not run.failure
+    assert (item.base_pr_number, item.base_sha) == (None, None)
+    Build.answer.assert_awaited_once_with(item, "pr.changed", action="moved")
 
 
 async def test_a_change_that_cannot_apply_stops_the_build_with_the_reason(

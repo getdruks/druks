@@ -401,15 +401,12 @@ class GitHubClient:
         ``onto``. The branch merges into it. GitHub answers a real conflict with 409."""
         owner, name = repo.split("/", 1)
         git = self._github.rest.git
-        compare = self._github.rest.repos.async_compare_commits
         onto_tip = (await git.async_get_ref(owner, name, f"heads/{onto}")).parsed_data.object_.sha
-        comparison = await compare(owner, name, basehead=f"{onto_tip}...{branch}")
-        # Behind by nothing: the branch holds the tip already.
-        if not comparison.parsed_data.behind_by:
+        if await self.has_commit(repo, branch, onto_tip):
             return onto_tip
         # A merge from a commit that the branch does not hold takes the changes of others as
         # the branch's own.
-        if (await compare(owner, name, basehead=f"{since}...{branch}")).parsed_data.behind_by:
+        if not await self.has_commit(repo, branch, since):
             raise GitHubRebaseError(f"{branch} does not sit on {since[:7]}")
         tip = (await git.async_get_ref(owner, name, f"heads/{branch}")).parsed_data.object_.sha
         onto_tree = (await git.async_get_commit(owner, name, onto_tip)).parsed_data.tree.sha
@@ -523,6 +520,13 @@ class GitHubClient:
             raise
 
         return True
+
+    async def has_commit(self, repo: str, branch: str, sha: str) -> bool:
+        owner, name = repo.split("/", 1)
+        comparison = await self._github.rest.repos.async_compare_commits(
+            owner, name, basehead=f"{sha}...{branch}"
+        )
+        return comparison.parsed_data.behind_by == 0
 
     async def update_pull_request_base(self, repo: str, pr_number: int, *, base: str) -> None:
         owner, name = repo.split("/", 1)

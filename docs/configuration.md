@@ -1007,10 +1007,11 @@ When the blocker's branch changes, Druks force-pushes the branch of each pull
 request that is built on it. That folds the commits of the branch into one and
 keeps the last message. When the blocker merges, Druks makes the default branch
 the base of each such pull request and moves its branch there in the same way.
-If a change cannot apply, that ticket's build stops, and its branch stays as it
-is. When a blocker's pull request closes without a merge, the builds on its
-branch stop. A change below a pull request starts no second agent review of it:
-GitHub runs its checks again.
+A branch that already holds the blocker's merge stays as it is. If a change
+cannot apply, that ticket's build stops, and its branch stays as it is. When a
+blocker's pull request closes without a merge, the builds on its branch stop. A
+change below a pull request starts no second agent review of it: GitHub runs its
+checks again.
 
 With `on_approval: merge`, Druks merges an approved pull request only after the
 one below it. It waits for the blocker to merge, then for the checks to finish
