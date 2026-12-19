@@ -1769,7 +1769,9 @@ Druks sends these notifications:
   on a gate. For a gate that you answer in Druks, the notification has buttons
   and a link to the run. A run that a chat started asks in that chat. A question
   that names an [approver](writing-an-app.md#wait-for-input) notifies the approver
-  instead, also when another account's chat started the run. A notification that
+  instead, also when another account's chat started the run. A run that reports
+  its status asks in the thread of that message. See
+  [Waits and the end](writing-an-app.md#waits-and-the-end). A notification that
   Druks cannot deliver does not end the wait or fail the run.
 - **Status.** A workflow that no chat started, and that reports its status, keeps
   it in one message that Druks edits as the work continues. See
