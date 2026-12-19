@@ -499,11 +499,14 @@ class Service:
             previous = await VaultSecret.lookup(session, cls.secret_kind, audience)
             stored = previous.identity if previous else {}
             # A field that the stored card lacks holds its default, so a release that adds a
-            # field with a default keeps the connections.
+            # field with a default keeps the connections. A stored card holds every required
+            # field it had, so one that it lacks came after it, and its first value keeps
+            # them too.
             changed = {
                 name
                 for name, field in cls.settings_model.model_fields.items()
                 if field_kind(field) != "secret"
+                and not (previous and field.is_required() and name not in stored)
                 and identity.get(name) != stored.get(name, field.get_default() or None)
             }
             if changed:

@@ -1449,6 +1449,43 @@ async def test_a_druks_toml_table_that_changes_a_plain_field_ends_the_sign_ins(
     assert (sign_in.revoked_at is not None, sign_in.revoked_reason) == (bool(reason), reason)
 
 
+async def test_the_first_value_of_a_required_field_that_the_card_lacks_keeps_the_sign_ins(
+    tmp_path, declared_services, druks_db
+):
+    class Desk(Service):
+        class Authentication(auth.Authentication):
+            sign_in = auth.SignIn(
+                authorization_endpoint="https://desk.test/authorize",
+                token_endpoint="https://desk.test/token",
+            )
+
+        class Settings(BaseModel):
+            # A field that came after the card was stored, and that has no default.
+            workspace: str
+
+    await connect_service(
+        "desk", identity={"client_id": "id-1"}, secrets={"client_secret": "secret-1"}
+    )
+    await Account.get_or_create(druks_db, "op@example.com")
+    ana = await Account.get_or_create(druks_db, "ana@example.com")
+    sign_in = await VaultSecret.connect(
+        db_session(), Audience.service("desk"), account_id=ana.id, refresh_token="rt", scopes=[]
+    )
+    card = {"client_id": "id-1", "client_secret": "secret-1"}
+
+    with TestClient(configure_app_for_test(settings=make_settings(tmp_path))) as client:
+        assert client.post("/api/services/desk", json=card | {"workspace": "demo"}).is_success
+        db_session().expunge_all()
+        kept = await db_session().get(VaultSecret, sign_in.id)
+        assert kept.revoked_at is None
+
+        # Once the card holds the field, another value is a change like any other.
+        assert client.post("/api/services/desk", json=card | {"workspace": "acme"}).is_success
+        db_session().expunge_all()
+        ended = await db_session().get(VaultSecret, sign_in.id)
+        assert (ended.revoked_at is not None, ended.revoked_reason) == (True, "card_changed")
+
+
 async def test_a_person_sets_the_apps_that_run_on_a_sign_in_of_theirs(
     tmp_path, acme, druks_db, oauth_events
 ):
