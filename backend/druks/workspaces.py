@@ -49,6 +49,8 @@ class Workspace:
         # What the run is about. It is None for a workflow about nothing.
         self.subject = subject
         self._host: Host | None = None
+        # Core sets it once the box is prepared. A second clone would discard the agent's work.
+        self.is_ready = False
 
     @classmethod
     async def get_skills(cls, subject) -> tuple[str, ...]:
@@ -253,7 +255,7 @@ class Workspace:
 
 class RepoWorkspace(Workspace):
     """A VM with the subject's ``repo`` cloned at its ``ref``, or at the default branch when
-    the ref is None. Druks clones it again before every agent call. Drukbox points git and
+    the ref is None. Druks clones it again when it prepares the box. Drukbox points git and
     ``gh`` at the placeholder that the box holds in ``GH_TOKEN``. The Druks issuer answers
     with the token of the GitHub identity that this workspace names."""
 
@@ -345,7 +347,8 @@ class RepoWorkspace(Workspace):
     async def exec(
         self, command: list[str], *, timeout: float, stdin: str = ""
     ) -> subprocess.CompletedProcess[str]:
-        await self.clone()
+        if not self.is_ready:
+            await self.clone()
         return await self.host.exec(command, cwd=self.repo_path, timeout=timeout, stdin=stdin)
 
     async def get_diff(self, *, binary: bool = False) -> str:
@@ -372,7 +375,7 @@ class RepoWorkspace(Workspace):
     async def set_git_identity(self) -> None:
         """Make the operator's bot user the author of the repo's commits. A
         prepare-commit-msg hook credits the GitHub user of the dispatcher's first sign-in.
-        Druks writes both again before every agent call. A reused warm host then follows the
+        Druks writes both again when it prepares the box. A reused warm host then follows the
         dispatcher of the current run. A system dispatch, or a dispatcher with no GitHub
         sign-in, gets no hook and credits nobody."""
         author = await self.github.get_bot_git_author()

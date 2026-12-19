@@ -119,6 +119,23 @@ async def test_repo_workspace_prepares_the_clone_and_the_identity(
     ]
 
 
+async def test_repo_workspace_exec_leaves_the_checkout_of_a_ready_box_as_it_is(
+    monkeypatch: pytest.MonkeyPatch,
+):
+    ensure = AsyncMock()
+    monkeypatch.setattr(workspace_mod.checkout, "ensure", ensure)
+    host = SimpleNamespace(ssh_username="exedev", exec=AsyncMock())
+    workspace = RepoWorkspace(SimpleNamespace(repo="acme/widgets", ref="feature"))
+    workspace.host = host  # type: ignore[assignment]
+
+    await workspace.exec(["make", "test"], timeout=5)
+    ensure.assert_awaited_once()
+
+    workspace.is_ready = True
+    await workspace.exec(["make", "test"], timeout=5)
+    ensure.assert_awaited_once()
+
+
 async def test_repo_workspace_diff_holds_commits_edits_and_untracked_files(tmp_path: Path):
     def git(*args: str, cwd: Path = tmp_path) -> str:
         identity = ("-c", "user.name=dev", "-c", "user.email=dev@example.com")

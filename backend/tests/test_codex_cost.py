@@ -40,7 +40,7 @@ def test_read_from_jsonl_handles_event_msg_payload_wrapper(tmp_path: Path) -> No
     # 39,613 uncached x $1.25 + 2,432 cached x $0.125 + 738 output x $10, per million.
     # The 263 reasoning tokens are part of the 738 output tokens, so they bill once.
     assert cost == 0.0572
-    assert metadata is not None
+    assert metadata
     assert metadata["input_tokens"] == 42045
     assert metadata["output_tokens"] == 738
     assert metadata["reasoning_output_tokens"] == 263
@@ -76,7 +76,7 @@ def test_dated_mini_variant_uses_mini_rates_not_generic_gpt5(tmp_path: Path) -> 
 
     cost, metadata = read_codex_cost_from_jsonl(path, model=None)
 
-    assert metadata is not None
+    assert metadata
     assert metadata["input_per_million_usd"] == 0.25
     assert metadata["cached_input_per_million_usd"] == 0.025
     assert metadata["output_per_million_usd"] == 2.0
@@ -94,7 +94,7 @@ def test_dated_nano_variant_uses_nano_rates_not_generic_gpt5(tmp_path: Path) -> 
 
     cost, metadata = read_codex_cost_from_jsonl(path, model=None)
 
-    assert metadata is not None
+    assert metadata
     assert metadata["input_per_million_usd"] == 0.05
     assert metadata["cached_input_per_million_usd"] == 0.005
     assert metadata["output_per_million_usd"] == 0.40
@@ -270,6 +270,19 @@ def test_parse_adds_a_subagent_when_stdout_lost_its_first_event(tmp_path: Path) 
     assert cost["metadata"]["input_tokens"] == 2_000_000
 
 
+def _run_wrapper(args: tuple[str, ...], call_dir: Path, home: Path, fake_codex: Path) -> None:
+    """Run the wrapper as the sandbox does, with its stdout in the directory of the call."""
+    call_dir.mkdir(parents=True, exist_ok=True)
+    with (call_dir / "stdout.jsonl").open("wb") as stdout:
+        subprocess.run(
+            args,
+            input=b"",
+            stdout=stdout,
+            env={"HOME": str(home), "PATH": f"{fake_codex.parent}:/usr/bin:/bin"},
+            check=True,
+        )
+
+
 async def test_the_wrapper_sends_subagent_usage_beside_the_session(
     tmp_path: Path, monkeypatch
 ) -> None:
@@ -291,6 +304,9 @@ async def test_the_wrapper_sends_subagent_usage_beside_the_session(
         f"mkdir -p {sessions}\n"
         f"cat > {sessions}/rollout-main.jsonl <<'EOF'\n" + "\n".join(main) + "\nEOF\n"
         f"cat > {sessions}/rollout-child.jsonl <<'EOF'\n" + "\n".join(child) + "\nEOF\n"
+        # The session of a call from an after-agent hook, in the same box.
+        f"echo '{{}}' > {sessions}/rollout-nested.jsonl\n"
+        """echo '{"type":"thread.started","thread_id":"main"}'\n"""
     )
     fake_codex.chmod(0o755)
     invocation = await CodexHarness(
@@ -303,14 +319,9 @@ async def test_the_wrapper_sends_subagent_usage_beside_the_session(
         ssh_username="exedev",
     )
 
-    subprocess.run(
-        invocation.args,
-        input=b"",
-        env={"HOME": str(tmp_path / "home"), "PATH": f"{fake_codex.parent}:/usr/bin:/bin"},
-        check=True,
-    )
-
     call_dir = tmp_path / "runs" / "call"
+    _run_wrapper(invocation.args, call_dir, tmp_path / "home", fake_codex)
+
     assert (call_dir / "codex-session.jsonl").read_text().splitlines() == main
     assert (call_dir / "subagents.jsonl").read_text().splitlines() == [
         child[0],
@@ -369,6 +380,7 @@ async def _run_continued_call(tmp_path: Path, monkeypatch) -> tuple[list[str], l
         f"printf '%s\\n' \"$@\" > {tmp_path}/args\n"
         f"rollout=$(find \"$HOME/.codex/sessions\" -name '*-{_SESSION_ID}.jsonl')\n"
         f"echo '{_NEXT_TURN}' >> \"$rollout\"\n"
+        f"""echo '{{"type":"thread.started","thread_id":"{_SESSION_ID}"}}'\n"""
     )
     fake_codex.chmod(0o755)
     invocation = await CodexHarness(
@@ -385,14 +397,10 @@ async def _run_continued_call(tmp_path: Path, monkeypatch) -> tuple[list[str], l
     (home / copy.path).parent.mkdir(parents=True)
     shutil.copy(saved, home / copy.path)
 
-    subprocess.run(
-        invocation.args,
-        input=b"",
-        env={"HOME": str(home), "PATH": f"{fake_codex.parent}:/usr/bin:/bin"},
-        check=True,
-    )
+    call_dir = home / "work" / "runs" / "call"
+    _run_wrapper(invocation.args, call_dir, home, fake_codex)
 
-    session = home / "work" / "runs" / "call" / "codex-session.jsonl"
+    session = call_dir / "codex-session.jsonl"
     return (tmp_path / "args").read_text().splitlines(), session.read_text().splitlines()
 
 

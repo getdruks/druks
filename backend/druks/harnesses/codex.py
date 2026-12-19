@@ -91,11 +91,7 @@ def read_codex_cost_from_jsonl(
     if not path.exists():
         return None, None
 
-    # The wide-open window makes the events-in-window filter accept every
-    # event; the downloaded file is by construction the right one.
-    epoch = datetime.min.replace(tzinfo=UTC)
-    horizon = datetime.max.replace(tzinfo=UTC)
-    events = list(_parse_token_count_events(path, epoch, horizon))
+    events = list(_parse_token_count_events(path))
     if not events:
         return None, None
 
@@ -254,11 +250,7 @@ def _auth_file(identity: dict) -> str:
     )
 
 
-def _parse_token_count_events(
-    path: Path,
-    window_start: datetime,
-    window_end: datetime,
-) -> Iterator[dict[str, Any]]:
+def _parse_token_count_events(path: Path) -> Iterator[dict[str, Any]]:
     try:
         handle = path.open("r", encoding="utf-8", errors="replace")
     except OSError:
@@ -276,10 +268,8 @@ def _parse_token_count_events(
             if not isinstance(timestamp_raw, str):
                 continue
             try:
-                ts = datetime.fromisoformat(timestamp_raw.replace("Z", "+00:00"))
+                timestamp = datetime.fromisoformat(timestamp_raw.replace("Z", "+00:00"))
             except ValueError:
-                continue
-            if not (window_start <= ts <= window_end):
                 continue
 
             # Newer codex CLIs wrap events as
@@ -295,7 +285,7 @@ def _parse_token_count_events(
             usage = _normalize_usage(usage_raw)
             model = info.get("model") or info.get("model_name")
             yield {
-                "timestamp": ts,
+                "timestamp": timestamp,
                 "usage": usage,
                 "model": model if isinstance(model, str) else None,
             }
@@ -527,6 +517,7 @@ class CodexHarness(Harness):
         in_vm_output = f"{in_vm_run_dir}/output.json"
         in_vm_marker = f"{in_vm_run_dir}/session.marker"
         in_vm_session = f"{in_vm_run_dir}/{self.session_filename}"
+        in_vm_stdout = f"{in_vm_run_dir}/stdout.jsonl"
         in_vm_subagents = f"{in_vm_run_dir}/subagents.jsonl"
         write_hook = ""
         if "after_agent" in hooks:
@@ -587,9 +578,10 @@ class CodexHarness(Harness):
             in_vm_output,
             *prompt_args,
         ]
-        codex_cmdline = " ".join(shlex.quote(a) for a in codex_argv)
+        codex_cmdline = shlex.join(codex_argv)
         marker_q = shlex.quote(in_vm_marker)
         session_q = shlex.quote(in_vm_session)
+        stdout_q = shlex.quote(in_vm_stdout)
         subagents_q = shlex.quote(in_vm_subagents)
         # A subscription run writes its login before the command. Drukbox hands
         # the placeholder to the box only, so the box fills the file itself.
@@ -603,12 +595,12 @@ class CodexHarness(Harness):
             )
         # Codex runs against its real ``~/.codex`` because CODEX_HOME re-homes
         # all home-resolved state: auth, skills, and future features. A marker
-        # file plus ``-newer`` identifies the session JSONL. A subagent writes
-        # its own session file, so the wrapper sends only its first line, its
-        # last turn_context (the model) and its last token totals; parse keeps
-        # the ones this call spawned.
-        # More than one other match warns on stderr and copies nothing rather
-        # than mis-attributing cost.
+        # file plus ``-newer`` finds the session files that Codex wrote since the
+        # call began. A call from an after-agent hook writes one there too, so the
+        # thread that Codex names on stdout, and in the name of its file, picks
+        # the session of this call. A subagent writes its own session file, so the
+        # wrapper sends only its first line, its last turn_context (the model) and
+        # its last token totals; parse keeps the ones this call spawned.
         wrapper = (
             f"mkdir -p {shlex.quote(in_vm_run_dir)} && "
             f"printf %s {shlex.quote(schema_body)} > {shlex.quote(in_vm_schema)} && "
@@ -622,19 +614,16 @@ class CodexHarness(Harness):
             "trap : TERM && "
             f"{codex_cmdline}; "
             "ec=$?; "
-            "count=0; "
+            f"thread=$(grep -m 1 '\"thread.started\"' {stdout_q} | "
+            'sed \'s/.*"thread_id":"\\([^"]*\\)".*/\\1/\'); '
             "for f in $(find \"$HOME/.codex/sessions\" -type f -name '*.jsonl' "
             f"-newer {marker_q} 2>/dev/null); do "
             'if head -n 1 "$f" | grep -q \'"thread_spawn":{\'; then '
             'head -n 1 "$f"; '
             'grep \'"type":"turn_context"\' "$f" | tail -n 1; '
             'grep \'"type":"token_count"\' "$f" | tail -n 1; '
-            "else session=$f; count=$((count + 1)); fi; "
+            f'else case "$f" in *-"$thread".jsonl) cp "$f" {session_q};; esac; fi; '
             f"done > {subagents_q}; "
-            f'if [ "$count" -eq 1 ]; then cp "$session" {session_q}; '
-            'elif [ "$count" -gt 1 ]; then '
-            'echo "codex wrapper: $count session files newer than the marker;'
-            ' refusing to guess which belongs to this run" >&2; fi; '
             "exit $ec"
         )
 

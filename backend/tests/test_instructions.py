@@ -843,9 +843,13 @@ def test_get_loads_the_owning_app_before_it_reads_the_registry(monkeypatch, decl
         workflows.Instruction.get("later.reader")
 
 
-async def test_after_agent_hooks_answer_the_turn_from_a_box_of_their_own(
+async def test_after_agent_hooks_answer_the_turn_and_their_call_runs_in_the_box_of_the_agent(
     druks_db, tmp_path, monkeypatch, current_run
 ):
+    class CheckoutWorkspace(Workspace):
+        prepare = AsyncMock()
+
+    monkeypatch.setattr(current_run, "workspace_class", CheckoutWorkspace)
     hooked = declare(prompt="dummy/agent.md", contract=DummyOutput)
     seen = []
 
@@ -867,25 +871,21 @@ async def test_after_agent_hooks_answer_the_turn_from_a_box_of_their_own(
     warm.record.id = "warm-host"
     answers = []
 
-    async def run_hooked(_harness, _manifest, **kwargs):
-        answers.append(await kwargs["hooks"]["after_agent"]())
-        return make_agent_result({"ok": True}, agent=hooked.id)
+    async def run_agent(_harness, _manifest, *, agent, hooks, **_kwargs):
+        if hooks:
+            answers.append(await hooks["after_agent"]())
+        return make_agent_result({"ok": True}, agent=agent)
 
-    warm.run_agent = AsyncMock(side_effect=run_hooked)
+    warm.run_agent = AsyncMock(side_effect=run_agent)
 
     @asynccontextmanager
     async def attach(*, host_id):
         yield warm
 
     monkeypatch.setattr(sandbox_client, "attach", attach)
+    monkeypatch.setattr(sandbox_client, "ephemeral", MagicMock(side_effect=AssertionError))
     lease = AsyncMock(return_value="warm-host")
     monkeypatch.setattr(current_run, "_lease_host", lease)
-    nested_box = MagicMock()
-    nested_box.id = "nested-host"
-    nested_box.run_agent = AsyncMock(
-        return_value=make_agent_result({"ok": True}, agent=DUMMY_INSTRUCTION.id)
-    )
-    _patch_ephemeral(monkeypatch, nested_box)
 
     await hooked._run(workflow_id="wf-9")
 
@@ -894,7 +894,38 @@ async def test_after_agent_hooks_answer_the_turn_from_a_box_of_their_own(
     ]
     assert seen == [("PROMPT:dummy/agent.md:repo=None", "warm-host")]
     lease.assert_awaited_once()
-    nested_box.run_agent.assert_awaited_once()
+    calls = await AgentCall.list_for_run(db_session(), "wf-9")
+    assert {(call.agent, call.sandbox_host_id) for call in calls} == {
+        (hooked.id, "warm-host"),
+        (DUMMY_INSTRUCTION.id, "warm-host"),
+    }
+    # Another clone would discard the changes of the hooked agent.
+    CheckoutWorkspace.prepare.assert_awaited_once()
+
+
+async def test_a_hook_whose_call_needs_a_secret_that_the_box_lacks_fails(
+    druks_db, tmp_path, monkeypatch, current_run
+):
+    await installation_key()
+    await SettingsOverride.set_agent_billing(druks_db, name=DUMMY_INSTRUCTION.id, billing="api_key")
+    hooked = declare(prompt="dummy/agent.md", contract=DummyOutput)
+
+    @hooked.after_agent
+    async def check(*, prompt, workspace):
+        await DUMMY_INSTRUCTION()
+
+    box = _patch_runtime(monkeypatch, tmp_path, {"ok": True})
+
+    async def run_hooked(_harness, _manifest, *, hooks, **_kwargs):
+        await hooks["after_agent"]()
+
+    box.run_agent = AsyncMock(side_effect=run_hooked)
+    _patch_ephemeral(monkeypatch, box)
+
+    with pytest.raises(WorkflowError, match="that sandbox lacks a secret of the call"):
+        await hooked._run(workflow_id="wf-9")
+
+    box.run_agent.assert_awaited_once()
 
 
 async def test_ephemeral_acquisition_keys_idempotency_to_workflow_step(
@@ -990,6 +1021,43 @@ async def test_a_recovered_call_resumes_the_agent_its_box_still_runs(
         assert calls.pop("call-left") == "abandoned"
         assert list(calls.values()) == ["succeeded"]
         sandbox.resume_agent.assert_not_awaited()
+
+
+async def test_a_hook_of_a_resumed_agent_leaves_its_checkout_alone(
+    druks_db, tmp_path, monkeypatch, current_run
+):
+    prepare = AsyncMock()
+    monkeypatch.setattr(Workspace, "prepare", prepare)
+    hooked = declare(prompt="dummy/agent.md", contract=DummyOutput)
+
+    @hooked.after_agent
+    async def check(*, prompt, workspace):
+        await DUMMY_INSTRUCTION()
+
+    sandbox = _patch_runtime(monkeypatch, tmp_path, {"ok": True})
+
+    async def resume_agent(_harness, *, agent, hooks, **_kwargs):
+        await hooks["after_agent"]()
+        return make_agent_result({"ok": True}, agent=agent)
+
+    sandbox.resume_agent = AsyncMock(side_effect=resume_agent)
+    _patch_ephemeral(monkeypatch, sandbox)
+    config = await get_config(db_session(), agent_name=hooked.id, account_id=current_run.account_id)
+    await AgentCall.start(
+        _step_engine(),
+        call_id="call-left",
+        run_id="wf-9",
+        model=config.model,
+        agent=hooked.id,
+        host_id="host-test",
+        subscription_id=config.subscription.id,
+        api_key_id=None,
+    )
+
+    await hooked._run(workflow_id="wf-9")
+
+    sandbox.run_agent.assert_awaited_once()
+    prepare.assert_not_awaited()
 
 
 @pytest.mark.parametrize("has_session", [True, False])

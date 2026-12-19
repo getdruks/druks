@@ -160,7 +160,6 @@ async def test_codex_build_invocation_carries_every_flag():
         "trap : TERM",
         "-newer /home/exedev/work/runs/run-1/session.marker",
         "codex-session.jsonl",
-        "refusing to guess",
     ):
         assert token in wrapper, f"missing from codex argv: {token}"
     assert "secret" not in wrapper

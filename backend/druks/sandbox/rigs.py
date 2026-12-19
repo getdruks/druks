@@ -90,8 +90,10 @@ class AgentRig:
         try:
             yield server, secret, rig
         finally:
-            # From here on the tool refuses the key.
-            await get_client().delete(rig.record_key)
+            # Only a call with ``allow_rig`` writes this record, so only that call deletes it. A
+            # hook's call ends while the hooked agent still needs it.
+            if is_allowed:
+                await get_client().delete(rig.record_key)
 
     @classmethod
     async def get_for_key(cls, key_prefix: str) -> "AgentRig":

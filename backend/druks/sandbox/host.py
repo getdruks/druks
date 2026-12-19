@@ -86,6 +86,9 @@ class Host:
         record: SandboxHostRecord,
     ) -> None:
         self.record = record
+        # The secrets that the box holds. Drukbox binds them at its creation.
+        self.secrets_hash = ""
+        self.secret_ref_keys: set[tuple] = set()
         self._conn: asyncssh.SSHClientConnection | None = None
         # Concurrent first-callers can both observe ``self._conn is
         # None`` and race to create two connections, leaking one.
@@ -744,7 +747,7 @@ class Host:
     ) -> subprocess.CompletedProcess[str]:
         """Run the command on the host. The command reads ``stdin`` to its end."""
         conn = await self._ensure_conn()
-        joined = " ".join(shlex.quote(part) for part in cmd)
+        joined = shlex.join(cmd)
         if cwd:
             joined = f"cd {shlex.quote(cwd)} && {joined}"
         # asyncssh sends a text in `input` and then closes stdin. With no text it keeps stdin
