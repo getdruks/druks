@@ -90,22 +90,28 @@ function findPanel(file: WorkflowDraft, { panel, name }: Selection) {
   return index < 0 ? panel : index
 }
 
-export function WorkflowEditorPage({ file }: { file?: string }) {
+export function WorkflowEditorPage({ file, watcher }: { file?: string, watcher?: string }) {
   const search = new URLSearchParams(useSearch())
-  const source = file ?? search.get('duplicate') ?? search.get('example')
-  return <Editor key={source} file={file} />
+  const source = file ?? watcher ?? search.get('duplicate') ?? search.get('copy') ?? search.get('example')
+  return <Editor key={source} file={file} watcher={watcher} />
 }
 
-function Editor({ file }: { file?: string }) {
+/** The editor of the file ``file`` of the folder, or of a new file. ``watcher`` names a watcher
+ * that comes with a service, whose file it shows for reading only. */
+function Editor({ file, watcher }: { file?: string, watcher?: string }) {
   const queryClient = useQueryClient()
   const [location, navigate] = useLocation()
   const search = new URLSearchParams(useSearch())
   const duplicate = file ? null : search.get('duplicate')
-  const example = EXAMPLES.find(({ title }) => !file && !duplicate && title === search.get('example'))
+  const copy = file || watcher ? null : search.get('copy')
+  const watcherName = watcher ?? copy
+  const example = EXAMPLES.find(({ title }) => !file && !duplicate && !watcherName && title === search.get('example'))
   const saved = useQuery({
-    queryKey: ['page', '', 'workflow-text', file || duplicate, Boolean(duplicate)],
-    queryFn: () => duplicate ? api.readWorkflowFile(duplicate, true) : api.readWorkflowFile(file!),
-    enabled: Boolean(file || duplicate),
+    // A saved copy can replace the watcher of the service, and the server then gives no file for it.
+    // So the save does not read this file again with the queries of the page.
+    queryKey: watcherName ? ['watcher', watcherName] : ['page', '', 'workflow-text', file || duplicate, Boolean(duplicate)],
+    queryFn: () => watcherName ? api.readWatcher(watcherName) : duplicate ? api.readWorkflowFile(duplicate, true) : api.readWorkflowFile(file!),
+    enabled: Boolean(file || duplicate || watcherName),
     gcTime: 0,
   })
   // ``changedAt`` is of the text that the edit began from: a refetch can bring a newer one.
@@ -119,11 +125,12 @@ function Editor({ file }: { file?: string }) {
   const slug = preview?.kind === 'Workflow' ? preview.agent : null
   const agents = useQuery({ queryKey: ['agents'], queryFn: api.agents, enabled: !saved.data?.kind || saved.data.kind === 'Workflow' || Boolean(example || slug) })
   const agent = slug && (agents.data?.find((one) => one.slug === slug)?.name ?? workflowLabel(slug))
-  const isReady = file || duplicate ? Boolean(saved.data) : !example || !agents.isPending
+  const isReady = file || duplicate || watcherName ? Boolean(saved.data) : !example || !agents.isPending
   const publicAgent = agents.data?.find((one) => !one.isPrivate)
   const exampleText = example?.file.replace(/^agent: .*\n/m, publicAgent ? `agent: ${publicAgent.slug}\n` : '')
   const text = edited?.text ?? saved.data?.text ?? exampleText ?? BLANK
   const check = checked?.text === text ? checked.result : undefined
+  const hasScript = check?.manifest?.kind === 'Watcher' && Boolean(check.manifest.run)
   const problems = check?.problems ?? []
   const lineCount = text.split('\n').length
   // The last marks stay at their lines while a person types, so the text does not jump.
@@ -131,11 +138,11 @@ function Editor({ file }: { file?: string }) {
   const general = marks.filter(({ line }) => !line || line > lineCount)
   const badLines = new Set(problems.map(({ line }) => line))
   const kind = saved.data?.kind ?? preview?.kind ?? 'Workflow'
-  const readOnly = kind !== 'Workflow' && kind !== 'Step'
+  const readOnly = Boolean(watcher) || (Boolean(file) && kind !== 'Workflow' && kind !== 'Step')
   const isStep = kind === 'Step'
   const kept = saved.data?.name
   const base = isStep ? '/workflows/steps' : '/workflows'
-  const hasTabs = !readOnly && !isStep
+  const hasTabs = !readOnly && kind === 'Workflow'
   const events = useQuery({ ...workflowEventsQuery, enabled: hasTabs })
   const map = useQuery({ ...workflowMapQuery, enabled: hasTabs })
   const draft = hasTabs ? readWorkflow(text) : null
@@ -209,7 +216,7 @@ function Editor({ file }: { file?: string }) {
         if (!isCurrent) return
         setChecked({ text, result })
         if (result.manifest) setValid(result)
-      }, (caught: Error) => isCurrent && setChecked({ text, result: { problems: [{ line: null, path: null, message: caught.message }], manifest: null, stepFiles: [] } }))
+      }, (caught: Error) => isCurrent && setChecked({ text, result: { problems: [{ line: null, path: null, message: caught.message }], manifest: null, stepFiles: [], replacedWatchers: [] } }))
     }, 400)
     return () => {
       isCurrent = false
@@ -224,7 +231,10 @@ function Editor({ file }: { file?: string }) {
       if (file) await api.updateWorkflowFile(file, text, (edited ?? saved.data!).changedAt!)
       else await api.createWorkflowFile(text)
       await queryClient.invalidateQueries({ queryKey: ['page', ''] })
-      navigate(`${base}/${check!.manifest!.name}`)
+      if (check!.manifest!.kind === 'Watcher') {
+        await queryClient.invalidateQueries({ queryKey: workflowEventsQuery.queryKey })
+        navigate('/workflows')
+      } else navigate(`${base}/${check!.manifest!.name}`)
     } catch (caught) {
       setFailure(caught instanceof Error ? caught.message : String(caught))
     } finally {
@@ -238,20 +248,23 @@ function Editor({ file }: { file?: string }) {
       <>
       <Link className="agents-crumb" href="/workflows"><ArrowLeft size={16} aria-hidden="true" />Workflows</Link>
       <PageHeading
-        title={readOnly ? file! : !file ? 'New workflow' : isStep ? `Edit ${kept ? workflowLabel(kept) : 'step'}` : kept ? workflowLabel(kept) : file}
-        description={file ? draft?.description : 'A workflow does the same steps each time. For work that changes each time, make an agent and talk to it.'}
+        title={readOnly ? file ?? workflowLabel(watcher!) : copy ? 'New watcher' : !file ? 'New workflow' : isStep ? `Edit ${kept ? workflowLabel(kept) : 'step'}` : kept ? workflowLabel(kept) : file}
+        description={file ? draft?.description : watcherName
+          ? 'This watcher comes with its service, so it does not change here. A copy is a new file of the manifests folder.'
+          : 'A workflow does the same steps each time. For work that changes each time, make an agent and talk to it.'}
         icon={isStep ? <Puzzle aria-hidden="true" /> : undefined}
+        actions={watcher && saved.data && <Link className="druks-button druks-button--primary druks-button--compact" href={`/workflows/new?copy=${encodeURIComponent(watcher)}`}>Copy</Link>}
       />
       </>
     }>
-      {!file && !duplicate && <><p className="wf-examples-title">Start from an example</p><ExampleCards current={example?.title} onSelect={() => {
+      {!file && !duplicate && !watcherName && <><p className="wf-examples-title">Start from an example</p><ExampleCards current={example?.title} onSelect={() => {
         setEdited(null)
         setUndo(null)
         setFailure(null)
         setSelection(null)
         setOpen(false)
       }} /></>}
-      {(file || duplicate) && saved.isPending && <p role="status">Loading the file…</p>}
+      {(file || duplicate || watcherName) && saved.isPending && <p role="status">Loading the file…</p>}
       {saved.isError && !saved.data && <p className="mcp-error" role="alert">{saved.error.message}</p>}
       {isReady && readOnly && <div className="wf-file"><FileText text={text} /></div>}
       {isReady && hasTabs && <nav className="druks-tabs wf-tabs" aria-label="Workflow editor">
@@ -298,7 +311,7 @@ function Editor({ file }: { file?: string }) {
               <h3>Agent</h3>
               <span className="wf-person"><span className="druks-avatar druks-avatar--small" aria-hidden="true">{initials(agent)}</span>{agent}</span>
             </section>}
-            {!isStep && <section>
+            {kind === 'Workflow' && <section>
               <h3>When it runs</h3>
               {preview?.kind === 'Workflow' && <StartWhen manifest={preview} schedule={preview.runs?.onSchedule ?? null} isPaused={false} isAdmin />}
               {events.isError && <p role="alert">{events.error.message}</p>}
@@ -336,19 +349,30 @@ function Editor({ file }: { file?: string }) {
             : <p className="wf-note wf-feedback">{!check ? 'Checking the file…' : problems.length
             ? `${problems.length === 1 ? '1 problem' : `${problems.length} problems`}${lineWords.length ? `, at ${lineWords.join(' and ')}` : ''}. Fix ${problems.length === 1 ? 'it' : 'them'} to save the file.`
             : isStep ? 'The file is valid. At its next start, Druks uses the change and cancels the live runs of workflows that use this step.'
+            : check.manifest!.kind === 'Watcher' ? <>
+              {hasScript ? <CircleAlert className="wf-bad" size={16} aria-hidden="true" /> : <CircleCheck size={16} aria-hidden="true" />}
+              {hasScript ? "Druks cannot save a watcher with a script here. Write the watcher with 'call', or install it on the server." : 'Ready to save. Druks uses the file after its next start.'}
+              {' '}{check.replacedWatchers.length
+                ? `It replaces the ${check.replacedWatchers.length === 1 ? 'watcher' : 'watchers'} ${new Intl.ListFormat('en-GB').format(check.replacedWatchers.map(workflowLabel))} of the service, because it has the same name or event.`
+                : 'It runs next to the other watchers, when a workflow or a record takes its event.'}
+            </>
             : <><CircleCheck size={16} aria-hidden="true" />Ready to save. {file ? STATE_NOTES.changed : STATE_NOTES.new}</>}</p>}
           <div>
             <Button onClick={() => navigate(file && kept ? `${base}/${kept}` : '/workflows')} disabled={busy}>Cancel</Button>
-            <Button variant="primary" onClick={() => void save()} disabled={busy || !check?.manifest || Boolean(problems.length)}>Save</Button>
+            <Button variant="primary" onClick={() => void save()} disabled={busy || !check?.manifest || Boolean(problems.length) || hasScript}>Save</Button>
           </div>
         </footer>
     )}
   </>)
 }
 
-/** The editor of the workflow whose file the address names in ``file``. The name is an
+/** The editor of the workflow whose file the address names in ``file``, or the file of the
+ * watcher of a service that the address names in ``watcher``. The name is an
  * argument of the address, because a path does not hold each character of a file name. */
 export function WorkflowEditPage() {
-  const file = new URLSearchParams(useSearch()).get('file') ?? ''
+  const search = new URLSearchParams(useSearch())
+  const watcher = search.get('watcher')
+  if (watcher) return <WorkflowEditorPage key={watcher} watcher={watcher} />
+  const file = search.get('file') ?? ''
   return <WorkflowEditorPage key={file} file={file} />
 }

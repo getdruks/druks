@@ -25,7 +25,7 @@ FOLDER_LOCK = "manifests"
 
 
 def read_folder() -> tuple[dict[str, spec.Manifest], dict[str, int]]:
-    """Local manifests by file name and packaged watchers by absolute path. Then the
+    """Local manifests by file name and the watchers of services by absolute path. Then the
     number of problems of each invalid file, by file name. A file with the right shape is
     invalid too when a name in it is taken or points to nothing. A file that is no UTF-8
     text is in neither, because no editor holds it."""
@@ -44,7 +44,7 @@ def read_folder() -> tuple[dict[str, spec.Manifest], dict[str, int]]:
             problems[path.name] = 1
         except UnicodeDecodeError:
             continue
-    manifests.update(check.read_packaged_watchers(manifests))
+    manifests.update(check.read_service_watchers(manifests))
     if manifests:
         installation = check.Installation(manifests, lint=False)
         for refusal in installation.list_refusals():
@@ -134,6 +134,28 @@ def get_file(file_name: str) -> Path:
     raise ObjectNotFound("Manifest file", {"name": file_name})
 
 
+def get_watcher_file(name: str) -> Path:
+    """The path of the file of the watcher ``name`` that comes with a service. ``read_folder``
+    lists such a watcher while its service is on and no file of the folder replaces it.
+    The name comes from a browser, so it only picks a watcher of that list."""
+    manifests, _ = read_folder()
+    for file_name, manifest in manifests.items():
+        if Path(file_name).is_absolute() and manifest.name == name:
+            return Path(file_name)
+    raise ObjectNotFound("Watcher", {"name": name})
+
+
+def list_replaced_watchers(manifest: spec.Manifest) -> list[str]:
+    """The name of each watcher of a service that ``manifest`` replaces as a file of the
+    folder. ``check.read_service_watchers`` decides, as when Druks starts."""
+    kept_watchers = check.read_service_watchers({Path(f"{manifest.name}.yaml"): manifest})
+    return [
+        watcher.name
+        for path, watcher in check.read_service_watchers({}).items()
+        if path not in kept_watchers
+    ]
+
+
 def list_step_files(workflow: spec.Workflow) -> list[str]:
     """The name of each Step file that ``workflow`` uses. Its other ``uses`` steps name a
     Workflow file."""
@@ -146,10 +168,14 @@ def get_changed_at(file_name: str) -> datetime:
     return datetime.fromtimestamp(get_file(file_name).stat().st_mtime, UTC)
 
 
-async def check_workflow(text: str, file_name: str | None = None) -> spec.Workflow | spec.Step:
+async def check_workflow(
+    text: str, file_name: str | None = None
+) -> spec.Workflow | spec.Step | spec.Watcher:
     """The manifest that ``text`` declares, when ``text`` passes the check as the file
-    ``file_name`` of the folder, or as a new file with no ``file_name``. The check is
-    ``druks check manifest`` with no lint, on ``text`` together with the other files.
+    ``file_name`` of the folder, or as a new file with no ``file_name``. A new file can be
+    a Watcher file too, such as the copy of a watcher that comes with a service. The check is
+    ``druks check manifest`` with no lint, on ``text`` together with the other files. It
+    parses a script and runs none.
 
     Raise ``ManifestError`` with one line for each refusal. A line of ``text`` starts
     with its key, and a line of another file starts with the path of that file. The text
@@ -170,9 +196,10 @@ async def check_workflow(text: str, file_name: str | None = None) -> spec.Workfl
         except ManifestError as error:
             raise ManifestError(str(error).replace(f"{given}: ", "")) from error
     manifest = checked[given]
-    if manifest.kind not in ("Workflow", "Step"):
+    kinds = ("Workflow", "Step") if file_name else ("Workflow", "Step", "Watcher")
+    if manifest.kind not in kinds:
         raise ManifestError(
-            "kind: Write a Workflow or Step file. Install other files on the server."
+            f"kind: Write a {' or '.join(kinds)} file. Install other files on the server."
         )
     if kind and manifest.kind != kind:
         raise ManifestError(f"kind: The file {file_name} has the kind '{kind}'. Keep this kind.")
@@ -255,10 +282,17 @@ def write_file(target: Path, text: str) -> None:
 async def create_file(text: str) -> str:
     """Put ``text`` in the folder as the new file ``<name>.yaml``, when it passes
     ``check_workflow``, and return the name of the file. Raise ``ManifestError`` also when
-    the folder has a file of that name."""
+    the file is a watcher with a ``run`` script, or when the folder has a file of that
+    name. A script runs on the app server as the user of Druks, so only an operator
+    installs it."""
     folder = get_settings().manifests_dir
     async with lock(FOLDER_LOCK):
         manifest = await check_workflow(text)
+        if manifest.kind == "Watcher" and manifest.run:
+            raise ManifestError(
+                "run: Druks cannot save a watcher with a script here. Write the watcher with "
+                "'call', or install it on the server."
+            )
         target = folder / f"{manifest.name}.yaml"
         if target.exists():
             raise ManifestError(

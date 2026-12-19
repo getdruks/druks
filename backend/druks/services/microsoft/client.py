@@ -21,8 +21,19 @@ class MicrosoftClient(ServiceClient):
         error = response.json()["error"]
         return f"{error['code']}: {error['message']}"
 
+    def get_error(self, response: httpx.Response, message: str) -> MicrosoftError:
+        try:
+            error = response.json()["error"]
+            # Graph can give a more specific code in innerError, such as SyncStateNotFound in
+            # BadRequest, and its docs tell a client to use the most specific code.
+            code = error.get("innerError", {}).get("code") or error["code"]
+        except (ValueError, KeyError):
+            code = ""
+        return MicrosoftError(message, status_code=response.status_code, code=code)
+
     async def get_next_page(self, next_link: str) -> dict:
-        """The page that ``next_link``, the ``@odata.nextLink`` of a page, names."""
+        """The page that ``next_link`` names: the ``@odata.nextLink`` of a page, or the
+        ``@odata.deltaLink`` of the last page of a delta."""
         # The token of the sign-in goes only to Graph.
         if not next_link.startswith(f"{self.url}/"):
             raise MicrosoftError(f"The next link {next_link} does not lead to {self.url}")

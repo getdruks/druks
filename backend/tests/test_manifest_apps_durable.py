@@ -8,6 +8,7 @@ import sys
 import textwrap
 from contextlib import asynccontextmanager
 from datetime import UTC, datetime, timedelta
+from decimal import Decimal
 from pathlib import Path
 from types import SimpleNamespace
 from typing import Any
@@ -83,6 +84,7 @@ from druks.secrets.datastructures import Audience
 from druks.secrets.enums import IdentityStatus
 from druks.secrets.models import VaultSecret
 from druks.services import Connection, Service, auth
+from druks.services.exceptions import OauthRefreshError, ServiceNotConnectedError
 from druks.services.github import Github
 from druks.services.github.client import GitHubAppClient, GitHubClient
 from druks.services.github.exceptions import RepositoryNotFoundError
@@ -1090,6 +1092,66 @@ emits:
   name: mailgun.idled
 run: echo
 """
+LIST_WATCHER_FILE = """
+apiVersion: druks/v1
+kind: Watcher
+name: mailhost-list-new-mail
+watches: mailhost
+access: [mailhost.labels]
+runs:
+  onSchedule: "0 0 1 1 *"
+emits:
+  name: mailhost.mail_listed
+  fields: [sender, sent, price, note]
+call: mailhost.list_new_mail
+with:
+  folder: Billing
+"""
+CARD_LIST_WATCHER_FILE = """
+apiVersion: druks/v1
+kind: Watcher
+name: postbox-list-new-mail
+watches: postbox
+runs:
+  onSchedule: "0 0 1 1 *"
+emits:
+  name: postbox.mail_listed
+  fields: [sender]
+call: postbox.list_new_mail
+with:
+  folder: Billing
+"""
+BILLS_APP_FILE = """
+apiVersion: druks/v1
+kind: App
+name: file_bills
+workflows:
+  - name: file_mail
+    runs:
+      onEvent:
+        mailhost.mail_listed: {}
+    inputs:
+      - {name: account, type: mailhost}
+    steps:
+      - {name: file, run: file}
+  - name: file_card_mail
+    runs:
+      onEvent:
+        postbox.mail_listed: {}
+    steps:
+      - {name: file, run: file}
+"""
+
+
+class MailClient:
+    """The client of mailhost and of postbox, with the token of a sign-in or the key of
+    a card. ``list_new_mail`` is its watcher call, and a test gives its answer."""
+
+    def __init__(self, credential: str):
+        self.credential = credential
+
+    async def list_new_mail(self, position, folder, limit=50):
+        return position, []
 
 
 @pytest.fixture(scope="module", autouse=True)
@@ -1147,6 +1209,9 @@ async def runtime(tmp_path_factory):
     )
     (data_dir / "manifests" / "keep-bounces.yaml").write_text(BOUNCE_APP_FILE)
     (data_dir / "manifests" / "mailgun-watch-idle.yaml").write_text(IDLE_WATCHER_FILE)
+    (data_dir / "manifests" / "mailhost-list-new-mail.yaml").write_text(LIST_WATCHER_FILE)
+    (data_dir / "manifests" / "postbox-list-new-mail.yaml").write_text(CARD_LIST_WATCHER_FILE)
+    (data_dir / "manifests" / "file-bills.yaml").write_text(BILLS_APP_FILE)
     shutil.copy(Path(__file__).parent / "vendor-review.yaml", data_dir / "manifests")
     shutil.copy(Path(__file__).parent / "mailgun.yaml", data_dir / "manifests")
     webhooks = dict(webhook_registry._items)
@@ -1241,6 +1306,20 @@ async def runtime(tmp_path_factory):
                     "compose": ("mail.compose",),
                 },
             )
+
+        @classmethod
+        async def get_client(cls, connection) -> MailClient:
+            return MailClient(await connection.get_access_token())
+
+    class Postbox(Service):
+        """A service that people do not sign in to, and whose card makes its client."""
+
+        class Authentication(auth.Authentication):
+            api_key = auth.ApiKey()
+
+        @classmethod
+        async def get_client(cls) -> MailClient:
+            return MailClient((await cls.get()).secrets["api_key"])
 
     configure_settings(Settings(database_url=URL, data_dir=data_dir))  # pyright: ignore[reportCallIssue]
     loader.load_installed_apps()
@@ -4756,6 +4835,8 @@ def test_an_app_file_asks_for_the_scopes_of_its_steps_and_of_the_watcher_that_it
     assert get_app("lead_desk").mailhost.scopes == ("mail.compose",)
     # An app asks for the access of the watcher whose event a record saves too.
     assert get_app("meeting_notes").mailhost.scopes == ("mail.compose", "mail.read")
+    # And for the access of a watcher that calls a client.
+    assert get_app("file_bills").mailhost.scopes == ("mail.labels", "mail.threads")
     assert set(service_registry.get("mailhost").scopes()) == {
         "mail.compose",
         "mail.labels",
@@ -5040,10 +5121,10 @@ async def get_position(runtime, secret_id, name=WATCH) -> WatcherPosition | None
         return await session.get(WatcherPosition, (name, secret_id))
 
 
-async def add_position(runtime, secret_id, position, run_id="seed"):
+async def add_position(runtime, secret_id, position, run_id="seed", name=WATCH):
     async with get_session(runtime.engine) as session:
         session.add(
-            WatcherPosition(name=WATCH, secret_id=secret_id, position=position, run_id=run_id)
+            WatcherPosition(name=name, secret_id=secret_id, position=position, run_id=run_id)
         )
         await session.commit()
 
@@ -5463,6 +5544,267 @@ async def test_the_schedules_page_lists_no_watcher(runtime):
         answered = await list_current_schedules(request, session, HTTPResponse(), account)
 
     assert WATCH not in {row.kind for row in answered.rows}
+
+
+LIST = "mailhost-list-new-mail"
+CARD_LIST = "postbox-list-new-mail"
+FILE_MAIL = "file_bills.file_mail"
+FILE_CARD_MAIL = "file_bills.file_card_mail"
+
+
+def answering_calls(monkeypatch, answer) -> list[tuple]:
+    """Make the watcher call of ``MailClient`` answer as a mock with the side effect
+    ``answer``: each item of a list in turn, a value or an error, or what a function
+    gives for the credential of the client and the position. Return the calls as they
+    come, each with the credential, the position and the folder."""
+    calls = []
+    mock = AsyncMock(side_effect=answer)
+
+    async def list_new_mail(self, position, folder, limit=50):
+        calls.append((self.credential, position, folder))
+        return await mock(self.credential, position)
+
+    monkeypatch.setattr(MailClient, "list_new_mail", list_new_mail)
+    return calls
+
+
+@pytest.fixture
+def published():
+    """The fields of each event that the watcher that calls mailhost publishes."""
+    events = []
+
+    async def take(name, **fields):
+        events.append(fields)
+
+    signal("mailhost.mail_listed").connect(take)
+    yield events
+    signal("mailhost.mail_listed").disconnect(take)
+
+
+async def poll_once(runtime, account, sign_in) -> Run:
+    """Start one run of the watcher that calls mailhost on the sign-in ``sign_in`` as its
+    owner ``account``, and give the run once it ended. The sign-in lists no app, so an
+    event that the run publishes starts nothing."""
+    async with session_scope(runtime.engine) as session:
+        row = await session.get(VaultSecret, sign_in)
+        subject = Connection(service_registry.get("mailhost"), row)
+    started = await get_workflow(LIST).start(subject=subject, account_id=account.id)
+    return await wait_for_the_end(runtime.engine, started)
+
+
+async def test_a_tick_calls_the_client_of_each_sign_in_with_its_position_and_the_same_with(
+    runtime, inboxes, monkeypatch
+):
+    ana, ana_sign_in = await sign_in_to(runtime, "mailhost", "ana-calls@example.com")
+    ben, ben_sign_in = await sign_in_to(runtime, "mailhost", "ben-calls@example.com")
+    async with session_scope(runtime.engine) as session:
+        for sign_in in (ana_sign_in, ben_sign_in):
+            (await session.get(VaultSecret, sign_in)).apps = ["file_bills"]
+
+    async def list_new_mail(credential, position):
+        # The first poll finds one mail, and the next one finds none.
+        return (position or 0) + 1, [] if position else [{"sender": credential}]
+
+    calls = answering_calls(monkeypatch, list_new_mail)
+    ana_token, ben_token = f"token-{ana_sign_in}", f"token-{ben_sign_in}"
+    before = await list_run_ids(runtime, FILE_MAIL)
+
+    runs = await tick_runs(runtime, LIST)
+
+    assert sorted((run.state, run.account_id) for run in runs) == sorted(
+        [(RunState.FINISHED, ana.id), (RunState.FINISHED, ben.id)]
+    )
+    # Each client has the token of its own sign-in, and each call gets the same 'with'.
+    assert sorted(calls) == sorted([(ana_token, None, "Billing"), (ben_token, None, "Billing")])
+    # The mail of each sign-in starts the workflow on that sign-in, as its owner.
+    filed = await list_new_runs(runtime, FILE_MAIL, before)
+    assert sorted((run.state, run.subject_key, run.account_id) for run in filed) == sorted(
+        [
+            (RunState.FINISHED, ana_sign_in, ana.id),
+            (RunState.FINISHED, ben_sign_in, ben.id),
+        ]
+    )
+
+    calls.clear()
+    await tick_runs(runtime, LIST)
+
+    assert sorted(calls) == sorted([(ana_token, 1, "Billing"), (ben_token, 1, "Billing")])
+    assert (await get_position(runtime, ana_sign_in, LIST)).position == 2
+
+
+async def test_a_watcher_on_a_card_calls_the_client_of_the_card_as_the_default_account(
+    runtime, box, monkeypatch
+):
+    async with session_scope(runtime.engine):
+        card = await connect_service("postbox", identity={}, secrets={"api_key": "box-key"})
+    answering_scripts(box)
+    calls = answering_calls(monkeypatch, [("1", [{"sender": "a@example.com"}])])
+    before = await list_run_ids(runtime, FILE_CARD_MAIL)
+
+    [run] = await tick_runs(runtime, CARD_LIST)
+
+    assert (run.state, run.account_id) == (
+        RunState.FINISHED,
+        await get_default_account_id(runtime.engine),
+    )
+    assert calls == [("box-key", None, "Billing")]
+    assert (await get_position(runtime, card.id, CARD_LIST)).position == "1"
+    [filed] = await list_new_runs(runtime, FILE_CARD_MAIL, before)
+    assert filed.state == RunState.FINISHED
+
+
+async def test_a_call_publishes_the_fields_of_emits_as_json_and_saves_its_position_as_given(
+    runtime, inboxes, monkeypatch, published
+):
+    ana, sign_in = await sign_in_to(runtime, "mailhost", "ana-answers@example.com")
+    position = {"cursor": 7, "seen": ["a", "b"], "done": False, "rate": 0.5}
+    first = {
+        "sender": "a@example.com",
+        "sent": datetime(2026, 1, 2, 9, 30, tzinfo=UTC),
+        "price": Decimal("9.99"),
+        "note": None,
+        "folder": "Billing",
+    }
+    answering_calls(monkeypatch, [(position, [first, {"sender": "b@example.com"}])])
+
+    run = await poll_once(runtime, ana, sign_in)
+
+    assert run.state == RunState.FINISHED
+    # An item drops a key that 'emits' does not name, and a field that it lacks stays out.
+    assert published == [
+        {
+            "sender": "a@example.com",
+            "sent": "2026-01-02T09:30:00Z",
+            "price": "9.99",
+            "note": None,
+            "sign_in": sign_in,
+        },
+        {"sender": "b@example.com", "sign_in": sign_in},
+    ]
+    assert (await get_position(runtime, sign_in, LIST)).position == position
+
+
+@pytest.mark.parametrize(
+    "error",
+    [
+        ServiceNotConnectedError("mailhost"),
+        OauthRefreshError("mailhost", "the provider refused the refresh token"),
+    ],
+)
+async def test_a_client_that_druks_cannot_make_fails_the_run_at_once_and_keeps_the_position(
+    runtime, inboxes, monkeypatch, published, error
+):
+    ana, sign_in = await sign_in_to(runtime, "mailhost", f"cy-{uuid4()}@example.com")
+    await add_position(runtime, sign_in, "old", name=LIST)
+    make = AsyncMock(side_effect=error)
+    monkeypatch.setattr(service_registry.get("mailhost"), "get_client", make)
+
+    run = await poll_once(runtime, ana, sign_in)
+
+    assert (run.state, run.failure) == (
+        RunState.FAILED,
+        f"The watcher '{LIST}' did not run: {error}",
+    )
+    make.assert_awaited_once()
+    saved = await get_position(runtime, sign_in, LIST)
+    assert (saved.position, saved.run_id) == ("old", "seed")
+    assert published == []
+
+
+async def sleep_past_the_limit(credential, position):
+    await asyncio.sleep(30)
+
+
+@pytest.mark.parametrize(
+    ("answer", "failure"),
+    [
+        (
+            [None],
+            "got an answer from mailhost.list_new_mail that does not fit: cannot unpack "
+            "non-iterable NoneType object.",
+        ),
+        (
+            [(datetime(2026, 1, 2, tzinfo=UTC), [])],
+            "got an answer from mailhost.list_new_mail that does not fit: position: input was "
+            "not a valid JSON value. Make the call return a pair: a position that is JSON, and "
+            "a list of objects whose values become JSON.",
+        ),
+        (
+            [(1, ["a@example.com"])],
+            "got an answer from mailhost.list_new_mail that does not fit: events.0: Input "
+            "should be a valid dictionary or instance of mailhost.mail_listed.",
+        ),
+        (
+            [(1, [{"sender": object()}])],
+            "got an answer from mailhost.list_new_mail that does not fit: Unable to serialize "
+            "unknown type: <class 'object'>.",
+        ),
+        (
+            [(1, [{"sender": b"\xff"}])],
+            "got an answer from mailhost.list_new_mail that does not fit: 'utf-8' codec can't "
+            "decode byte 0xff in position 0: invalid utf-8.",
+        ),
+        (sleep_past_the_limit, "ran longer than 1 seconds, so Druks stopped it."),
+    ],
+)
+async def test_a_call_that_cannot_succeed_fails_the_run_at_once_and_publishes_nothing(
+    runtime, inboxes, monkeypatch, published, answer, failure
+):
+    monkeypatch.setattr(constants, "TIME_LIMIT", 1)
+    ana, sign_in = await sign_in_to(runtime, "mailhost", f"dee-{uuid4()}@example.com")
+    await add_position(runtime, sign_in, "old", name=LIST)
+    calls = answering_calls(monkeypatch, answer)
+
+    run = await poll_once(runtime, ana, sign_in)
+
+    assert run.state == RunState.FAILED
+    assert run.failure.startswith(f"The watcher '{LIST}' {failure}")
+    assert calls == [(f"token-{sign_in}", "old", "Billing")]
+    saved = await get_position(runtime, sign_in, LIST)
+    assert (saved.position, saved.run_id) == ("old", "seed")
+    assert published == []
+
+
+async def test_a_call_runs_again_with_the_saved_position_and_with_after_it_changed_them(
+    runtime, inboxes, monkeypatch
+):
+    ana, sign_in = await sign_in_to(runtime, "mailhost", "gus-changes@example.com")
+    await add_position(runtime, sign_in, {"page": 1}, name=LIST)
+    monkeypatch.setitem(get_workflow(LIST).watcher.arguments, "folder", ["Billing"])
+    given = []
+
+    async def list_new_mail(self, position, folder, limit=50):
+        given.append(({**position}, [*folder]))
+        # The call moves on before the service fails.
+        position["page"] += 1
+        folder.append("Archive")
+        if len(given) == 1:
+            raise RuntimeError("the service is down")
+        return position, []
+
+    monkeypatch.setattr(MailClient, "list_new_mail", list_new_mail)
+
+    run = await poll_once(runtime, ana, sign_in)
+
+    assert run.state == RunState.FINISHED
+    assert given == [({"page": 1}, ["Billing"])] * 2
+    assert (await get_position(runtime, sign_in, LIST)).position == {"page": 2}
+
+
+async def test_a_call_that_fails_three_times_fails_the_run_with_the_last_error(
+    runtime, inboxes, monkeypatch, published
+):
+    ana, sign_in = await sign_in_to(runtime, "mailhost", "fay-down@example.com")
+    await add_position(runtime, sign_in, "old", name=LIST)
+    calls = answering_calls(monkeypatch, [RuntimeError(f"down {each}") for each in (1, 2, 3)])
+
+    run = await poll_once(runtime, ana, sign_in)
+
+    assert (run.state, run.failure) == (RunState.FAILED, "down 3")
+    assert calls == [(f"token-{sign_in}", "old", "Billing")] * 3
+    saved = await get_position(runtime, sign_in, LIST)
+    assert (saved.position, saved.run_id) == ("old", "seed")
+    assert published == []
 
 
 async def check_step(name, sample=None, username="op@example.com", file="run-peers.yaml"):

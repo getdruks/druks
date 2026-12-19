@@ -1,7 +1,7 @@
 """The Workflows page for each account, and the manifest files for an admin."""
 
 import asyncio
-from datetime import datetime
+from datetime import UTC, datetime
 from typing import Annotated
 
 from fastapi import APIRouter, Body, Depends, Query
@@ -66,6 +66,7 @@ async def check_workflow_file(
             "manifest": manifest.model_dump(by_alias=True, exclude_defaults=True),
             "step_files": step_files,
             "timezone": get_settings().timezone,
+            "replaced_watchers": await asyncio.to_thread(folder.list_replaced_watchers, manifest),
         }
     )
 
@@ -102,6 +103,15 @@ async def update_workflow_file(
 @router.delete("/files/{file_name}", status_code=204, dependencies=[Depends(current_admin_account)])
 async def delete_workflow_file(file_name: str) -> None:
     await folder.remove_file(file_name)
+
+
+@router.get("/watchers/{name}", dependencies=[Depends(current_admin_account)])
+async def read_watcher(name: str) -> schemas.WorkflowFile:
+    """The file of a watcher that comes with a service, which an admin reads and copies."""
+    path = await asyncio.to_thread(folder.get_watcher_file, name)
+    changed_at = datetime.fromtimestamp(path.stat().st_mtime, UTC)
+    text = path.read_bytes().decode("utf-8")
+    return schemas.WorkflowFile(text=text, kind="Watcher", name=name, changed_at=changed_at)
 
 
 @router.get("/{name}/runs")

@@ -155,8 +155,11 @@ app, a service that `druks.toml` enables or a Service file.
   of its record, because a finished run can leave any value empty. Make the
   input optional, and name it in `needs` when the workflow cannot run without
   it.
-- The `watches` of a Watcher is a service that people sign in to, or a service
-  with a host and a pasted secret, such as a Service file.
+- A Watcher has `run` or `call`, never both. The `watches` of a Watcher with
+  `run` is a service that people sign in to, or a service with a host and a
+  pasted secret, such as a Service file. The `call` of a Watcher names a call of
+  the client of the service in `watches`. The check refuses a call that Druks
+  cannot make: see [A watcher that calls a client](#a-watcher-that-calls-a-client).
 - The `emits.name` of a Watcher is no event that a webhook of Druks publishes,
   and no event of another Watcher file. Each name in `emits.fields` is a slug,
   and none is `sign_in`. The check refuses a name that a pydantic model cannot
@@ -360,8 +363,9 @@ app, a service that `druks.toml` enables or a Service file.
   file makes the tables of the app. It refuses a `manifest` module, because
   Druks makes that module.
 
-A `run` step, a Step file and a Watcher each hold a script in `run`. `shell`
-says whether it is `python` or `bash`. A script with no `shell` is bash.
+A `run` step, a Step file and a Watcher with no `call` each hold a script in
+`run`. `shell` says whether it is `python` or `bash`. A script with no `shell` is
+bash.
 
 - The check refuses a script that does not parse. It parses Python with
   `compile()` and bash with `bash -n`, on the machine that runs the check. The
@@ -509,8 +513,14 @@ An admin can switch between **List** and **Map**. The map shows how apps,
 workflows, agents, shared steps, watchers and services connect. Select a part
 to see who uses it, also through other parts. **Open** goes to the part.
 **Close** or Escape clears the selection. **Needs attention** also lists
-local watchers whose events nothing takes. The map omits unused packaged
-watchers. For a packaged watcher, **Open** goes to **Services**.
+local watchers whose events nothing takes. The map omits a watcher that comes
+with a service while nothing takes its event. **Watchers**, below the list,
+shows each watcher by the label of its event, also when nothing takes the
+event. A watcher is editable when its file is in the manifests folder. For a
+watcher that comes with a service, **Open** in the list or on the map shows
+its file for reading only.
+**Copy** on that file starts a new Watcher file, as
+[A Watcher file](#a-watcher-file) says.
 
 A shared step at `/workflows/steps/<name>` shows its inputs, outputs, services,
 file and the workflows that use it. After you edit a Step file, the next start
@@ -531,8 +541,9 @@ Druks checks the text with the installed files as you write, as
 off until the check passes. Druks checks again before it writes the file. It
 refuses the save when the file changed after you opened it.
 
-The page saves only Workflow and Step files. Local App, Service and Watcher
-files open for reading only. Druks gives a new file the name `<name>.yaml`. Druks
+The page saves Workflow and Step files, and a new Watcher file with `call` and
+no `run` script. Local App, Service and Watcher files open for reading only: the
+page does not change or delete them. Druks gives a new file the name `<name>.yaml`. Druks
 makes the folder when it starts. An edit keeps the `kind` and the `name`, because each
 run has the name as its kind. A workflow with another name is a new workflow.
 Druks replaces the file in one step, so the folder never holds a part of a file.
@@ -2245,22 +2256,24 @@ Know these things when you write `onEvent`:
 ### A Watcher file
 
 A Watcher file polls a service on a cron and publishes one event for each new
-item. Druks runs it only when something takes its event: the `saves` of a
+item. It polls with a script in `run`, or with a call of the client of the
+service in `call`, as [A watcher that calls a client](#a-watcher-that-calls-a-client)
+says. Druks runs it only when something takes its event: the `saves` of a
 record, the `onEvent` of a workflow, or a Python subscriber. Druks logs each
 unused watcher when it starts.
 
-A service can ship a watcher. When Druks loads the service, an admin can
+A watcher can come with a service. When Druks loads the service, an admin can
 select its event in **New workflow** before anyone signs in. You need no
 local file for that watcher. If you disable the service, Druks omits its
-packaged watchers.
+watchers.
 
 To change the script or schedule, put a local Watcher file in
 `<DRUKS_DATA_DIR>/manifests/` and restart Druks. A local file with the same
-YAML `name` or the same `emits.name` replaces the packaged watcher. The file
+YAML `name` or the same `emits.name` replaces the watcher of the service. The file
 name alone has no effect. Two local files cannot share a name or emit the
 same event. A watcher cannot emit the event of a webhook.
 
-This local example replaces the [packaged watcher](/services/google#start-a-workflow-when-an-email-arrives)
+This local example replaces the [watcher of Gmail](/services/google#start-a-workflow-when-an-email-arrives)
 because both emit `gmail.email_received`.
 
 ```yaml
@@ -2283,6 +2296,21 @@ run: |
   ...
   print(json.dumps({"position": newest_id, "events": [{"sender": ..., "subject": ..., "snippet": ...}]}))
 ```
+
+On the page Workflows, an admin can start a local Watcher file from a watcher
+that comes with a service. **Open** shows its file for reading only, and
+**Copy** opens a new Watcher file with the same text. A copy that keeps the
+`name` or the `emits.name` replaces the watcher of the service. A copy with a
+name and an event of its own is a second watcher, and it runs only when
+something takes its event. Before you save, the page says if the copy replaces
+the watcher of the service or runs next to it. The script of a watcher runs on the app server as the user of
+Druks, so the page saves a copy only when it polls with `call`, as
+[A watcher that calls a client](#a-watcher-that-calls-a-client) says. An
+operator installs a Watcher file with a `run` script on the server. Druks uses
+a saved copy at its next start. The page does not change or delete a local
+Watcher file. To correct a copy, or to remove a copy that replaces the packaged
+watcher by mistake, change or delete its file in `<DRUKS_DATA_DIR>/manifests/`
+on the server and restart Druks.
 
 Each tick of the cron starts one run of the watcher for each vault row that it
 polls:
@@ -2316,8 +2344,8 @@ exactly two keys:
 At the first tick, answer the position of now and no events, unless the old
 items must arrive too. Druks saves the new position, and then publishes
 `emits.name` once for each item, in the order of the list. A run whose script
-fails saves no position and publishes nothing, so the next tick gets the old
-position and sends the same items again. When a Python subscriber raises, the
+or call fails saves no position and publishes nothing, so the next tick gets the
+old position and sends the same items again. When a Python subscriber raises, the
 watcher fails with the new position saved. The next tick does not send those
 items again. A retry of the failed watcher publishes each of its events again,
 so an item can arrive more than once, as the delivery of a webhook can.
@@ -2359,6 +2387,71 @@ takes the parameter `sign_in`. The event of a watcher on a card has no
 the event of a webhook. Druks drops an item that has `author_is_bot: true`,
 `author_can_write: false` or `is_fork: true`, as it drops such an event of a
 webhook.
+
+#### A watcher that calls a client
+
+A Watcher file can call the client of the service that it watches, in place of
+a script. `call` names the call, and `with` gives the other arguments of the
+call by name. The file then has no `run` and no `shell`:
+
+```yaml
+call: <service>.<call>
+with:
+  <argument>: <value>
+```
+
+`call` is the slug of the service in `watches`, a dot, and the name of a
+watcher call of its client. A watcher call is an async method of the client
+whose first argument is `position`. It returns a pair: the new position and a
+list of items. They are the `position` and the `events` of the answer of a
+script. Each value in `with` is a JSON value of the installation, so each
+sign-in that the file polls gets the same values. Each call gets its own copy
+of `with` and of the position, so a call that changes them changes nothing that
+Druks keeps.
+
+The client is what the `get_client` of the service makes. For a service that
+people sign in to, Druks makes it with `get_client(connection)` from the sign-in
+of the run. For a service that people do not sign in to, Druks makes it with
+`get_client()` from the card. The check reads the client from the return
+annotation of `get_client`, and it makes no client. The check refuses the file
+when:
+
+- The service has no `get_client`. A Service file has none.
+- People sign in to the service and its `get_client` takes another argument than
+  `connection`, or takes `connection` only as a keyword argument. People do not
+  sign in to the service and its `get_client` takes an argument.
+- An annotation of `get_client` names something that its module does not have
+  when it runs, such as a name that it imports only for type checking.
+- The client has no watcher call with that name. The refusal lists the watcher
+  calls of the client.
+- `with` does not give an argument that the call requires, or it gives an
+  argument that the call does not take.
+
+The run makes the client and calls it in `web`, on the app server, with no box.
+The client has the token that `get_client(connection)` gets, and that token can
+permit each thing that the sign-in grants. `access` does not make it smaller.
+The check checks `access` as it does for a script, and the app or the Workflow
+file that takes the event asks the person for it, as
+[The access of a step](#the-access-of-a-step) says. A call gets no stdin and
+prints no stdout. It gets no variables, and the limit of 1 MiB is only for the
+stdout of a script.
+
+Druks keeps the position as the call returns it, so it must be a JSON value.
+Each item must be an object. Druks drops a key of an item that `emits.fields`
+does not name. A name that an item does not have is not in the event, and a
+null value stays null. A time and an amount become text, such as
+`2026-01-02T09:30:00Z` and `9.99`.
+
+The run fails, keeps the old position and publishes nothing when druks.toml
+turns off the service, when the sign-in is gone, and when Druks cannot make the
+client: the sign-in is revoked, its refresh fails, or the card holds no key. It
+fails the same way when the call returns no pair, when the position is not a
+JSON value, when an item is not an object or has a value with no JSON form, and
+when the call runs longer than 60 seconds. Druks can stop a call only while the
+call waits, for example for an answer of the service. A call that fails for
+another reason, such as an error of the service, runs again with the saved
+position, up to two more times. When the third call fails too, the run fails
+with the error of the third call and keeps the old position.
 
 #### A workflow on a sign-in
 
@@ -2418,7 +2511,7 @@ Know these things when you write a Watcher file:
 - Druks keeps one position for each YAML name and vault row. A replacement
   with the same name must read that position. To start from null, give the
   watcher a new YAML name. When you remove the local file and restart Druks,
-  the packaged watcher resumes from its own saved position.
+  the watcher of the service resumes from its own saved position.
 - The time limit is 60 seconds, and no key of the file changes it.
 - Druks has no limit for the number of items of one tick.
 

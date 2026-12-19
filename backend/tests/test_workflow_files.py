@@ -1,8 +1,12 @@
 import sys
 from contextlib import asynccontextmanager
+from pathlib import Path
 from types import SimpleNamespace
 from unittest.mock import AsyncMock
+from urllib.parse import quote
 
+import druks
+import pytest
 from conftest import IDENTITY_HEADER, header_app
 from dbos import DBOS
 from druks.accounts.context import current_account_id
@@ -12,7 +16,7 @@ from druks.apps import App, loader
 from druks.manifests.routes import router
 from druks.manifests.workflow_map import get_workflow_map
 from druks.manifests.workflow_pages import list_texts
-from druks.registry import app_registry, event_registry, get_workflow
+from druks.registry import app_registry, event_registry, get_workflow, service_registry
 from druks.services import Service, auth
 from druks.services.github.webhooks import PullRequestOpened
 from druks.settings import ensure_data_dirs, get_settings
@@ -67,6 +71,33 @@ emits:
   fields: [address]
 run: echo
 """
+BILLING = """\
+apiVersion: druks/v1
+kind: Watcher
+name: acme-billing-mail
+watches: gmail
+access: [gmail.read]
+runs:
+  onSchedule: "*/5 * * * *"
+emits:
+  name: acme.billing_mail_received
+  fields: [sender, subject]
+run: echo
+"""
+MAIL_DESK = """\
+apiVersion: druks/v1
+kind: App
+name: mail_desk
+records:
+  - name: Mail
+    fields:
+      - {name: sender, type: text, key: true}
+      - {name: reader, type: user}
+    saves:
+      onEvent:
+        gmail.email_received: {}
+"""
+GMAIL_WATCHERS = Path(druks.__file__).parent / "services" / "gmail" / "watchers"
 ADMIN = {IDENTITY_HEADER: "admin@example.com"}
 
 
@@ -163,34 +194,47 @@ async def test_each_event_of_a_webhook_or_a_watcher_has_its_label(
         "inputs": [{"name": "address", "type": "markdown", "many": False, "optional": True}],
         "signIn": None,
         "schedule": "0 0 1 1 *",
+        "watcher": {
+            "name": "mailgun-watch-bounces",
+            "file": "mailgun-watch-bounces.yaml",
+            "isEditable": True,
+        },
     }
 
 
+@pytest.mark.parametrize(
+    ("slug", "event", "watcher"),
+    [
+        ("gmail", "gmail.email_received", "gmail-inbox-arrivals"),
+        ("google_drive", "google_drive.file_created", "google-drive-new-files"),
+    ],
+)
 async def test_the_editor_offers_an_enabled_service_event_before_the_first_file_or_sign_in(
-    manifests, declared_services, druks_db, monkeypatch
+    manifests, declared_services, druks_db, monkeypatch, slug, event, watcher
 ):
     admin = await Account.get_or_create(druks_db, "admin@example.com")
     manifests.rmdir()
-    for module in ("druks.services.gmail", "druks.services.gmail.services"):
+    for module in (f"druks.services.{slug}", f"druks.services.{slug}.services"):
         monkeypatch.delitem(sys.modules, module, raising=False)
     services = get_settings().services
-    monkeypatch.setitem(services, "gmail", {"enabled": True})
+    monkeypatch.setitem(services, slug, {"enabled": True})
     loader.load_installed_apps()
 
-    assert "gmail.email_received" in event_registry
+    assert event in event_registry
     async with read_page_as(admin) as client:
         events = (await client.get("/api/workflows/events")).json()
         parts = (await client.get("/api/workflows/map")).json()
-        assert events["gmail.email_received"]["signIn"]["slug"] == "gmail"
-        assert "Watcher:gmail-inbox-arrivals" not in parts
-        assert "Service:gmail" not in parts
+        assert events[event]["signIn"]["slug"] == slug
+        assert events[event]["watcher"] == {"name": watcher, "file": None, "isEditable": False}
+        assert f"Watcher:{watcher}" not in parts
+        assert f"Service:{slug}" not in parts
 
-        monkeypatch.setitem(services, "gmail", {"enabled": False})
+        monkeypatch.setitem(services, slug, {"enabled": False})
         loader.load_installed_apps()
-        assert "gmail.email_received" not in (await client.get("/api/workflows/events")).json()
+        assert event not in (await client.get("/api/workflows/events")).json()
 
 
-async def test_a_local_watcher_replaces_the_packaged_watcher_of_the_same_event(
+async def test_a_local_watcher_replaces_the_watcher_of_the_service_for_the_same_event(
     manifests, declared_services, druks_db, monkeypatch
 ):
     admin = await Account.get_or_create(druks_db, "admin@example.com")
@@ -224,8 +268,176 @@ run: echo
         parts = (await client.get("/api/workflows/map")).json()
 
     assert events["gmail.email_received"]["schedule"] == "0 * * * *"
+    assert events["gmail.email_received"]["watcher"] == {
+        "name": "local-inbox-arrivals",
+        "file": "local.yaml",
+        "isEditable": True,
+    }
     assert "Watcher:gmail-inbox-arrivals" not in parts
     assert parts["Watcher:local-inbox-arrivals"]["file"] == "local.yaml"
+
+
+async def test_an_admin_reads_the_watcher_of_a_service_by_its_name_while_druks_lists_it(
+    manifests, declared_services, druks_db, monkeypatch, tmp_path
+):
+    await Account.get_or_create(druks_db, "admin@example.com")
+    for module in ("druks.services.gmail", "druks.services.gmail.services"):
+        monkeypatch.delitem(sys.modules, module, raising=False)
+    loader.register_enabled_services({"gmail"})
+    [service_file] = GMAIL_WATCHERS.glob("*.yaml")
+    address = "/api/workflows/watchers/gmail-inbox-arrivals"
+
+    async with asgi_client(header_app(tmp_path)) as client:
+        read = await client.get(address, headers=ADMIN)
+        # A browser cannot read the file of a service by its file name or by its path.
+        answers = [
+            await client.get(f"/api/workflows/watchers/{name}", headers=ADMIN)
+            for name in (service_file.name, quote(str(service_file), safe=""))
+        ]
+        answers.append(await client.get(f"/api/workflows/files/{service_file.name}", headers=ADMIN))
+        (manifests / "local.yaml").write_text(
+            BILLING.replace("acme-billing-mail", "gmail-inbox-arrivals")
+        )
+        answers.append(await client.get(address, headers=ADMIN))
+        (manifests / "local.yaml").unlink()
+        monkeypatch.setitem(get_settings().services, "gmail", {"enabled": False})
+        answers.append(await client.get(address, headers=ADMIN))
+
+    assert (read.status_code, read.json()["text"]) == (200, service_file.read_text())
+    assert (read.json()["kind"], read.json()["name"]) == ("Watcher", "gmail-inbox-arrivals")
+    assert [answer.status_code for answer in answers] == [404] * 5
+
+
+async def test_the_check_names_the_watcher_of_a_service_that_a_new_watcher_replaces(
+    manifests, declared_services, druks_db, monkeypatch
+):
+    admin = await Account.get_or_create(druks_db, "admin@example.com")
+    for module in ("druks.services.gmail", "druks.services.gmail.services"):
+        monkeypatch.delitem(sys.modules, module, raising=False)
+    loader.register_enabled_services({"gmail"})
+
+    async with read_page_as(admin) as client:
+        checks = {}
+        for name in ("acme-billing-mail", "gmail-inbox-arrivals"):
+            for event in ("acme.billing_mail_received", "gmail.email_received"):
+                text = BILLING.replace("acme-billing-mail", name)
+                text = text.replace("acme.billing_mail_received", event)
+                checked = (
+                    await client.post("/api/workflows/files/check", json={"text": text})
+                ).json()
+                checks[name, event] = (checked["problems"], checked["replacedWatchers"])
+
+    assert checks == {
+        ("acme-billing-mail", "acme.billing_mail_received"): ([], []),
+        ("acme-billing-mail", "gmail.email_received"): ([], ["gmail-inbox-arrivals"]),
+        ("gmail-inbox-arrivals", "acme.billing_mail_received"): ([], ["gmail-inbox-arrivals"]),
+        ("gmail-inbox-arrivals", "gmail.email_received"): ([], ["gmail-inbox-arrivals"]),
+    }
+
+
+async def test_a_watcher_with_a_script_passes_the_check_and_no_save_installs_it(
+    manifests, declared_services, druks_db, monkeypatch, tmp_path
+):
+    await Account.get_or_create(druks_db, "admin@example.com")
+    for module in ("druks.services.gmail", "druks.services.gmail.services"):
+        monkeypatch.delitem(sys.modules, module, raising=False)
+    loader.register_enabled_services({"gmail"})
+    [service_file] = GMAIL_WATCHERS.glob("*.yaml")
+    service_bytes = service_file.read_bytes()
+    marker = tmp_path / "ran"
+    scripts = [
+        BILLING.replace("run: echo", f"shell: python\nrun: open({str(marker)!r}, 'w')"),
+        BILLING.replace("run: echo", f"run: touch {marker}"),
+    ]
+
+    async with asgi_client(header_app(tmp_path)) as client:
+        for text in scripts:
+            checked = await client.post(
+                "/api/workflows/files/check", json={"text": text}, headers=ADMIN
+            )
+            refused = await client.post("/api/workflows/files", json={"text": text}, headers=ADMIN)
+            assert checked.json()["problems"] == []
+            assert (refused.status_code, refused.json()["detail"]) == (
+                422,
+                "run: Druks cannot save a watcher with a script here. Write the watcher with "
+                "'call', or install it on the server.",
+            )
+
+    assert not marker.exists()
+    assert list(manifests.iterdir()) == []
+    assert service_file.read_bytes() == service_bytes
+
+
+class MailClient:
+    async def list_new_messages(self, position, label):
+        return position, []
+
+
+async def get_mail_client(cls, connection) -> MailClient:
+    return MailClient()
+
+
+async def test_a_copy_that_calls_the_client_saves_as_a_new_file_and_leaves_the_file_of_the_service(
+    manifests, declared_services, druks_db, monkeypatch, tmp_path
+):
+    await Account.get_or_create(druks_db, "admin@example.com")
+    for module in ("druks.services.gmail", "druks.services.gmail.services"):
+        monkeypatch.delitem(sys.modules, module, raising=False)
+    loader.register_enabled_services({"gmail"})
+    gmail = service_registry.get("gmail")
+    monkeypatch.setattr(gmail, "get_client", classmethod(get_mail_client), raising=False)
+    [service_file] = GMAIL_WATCHERS.glob("*.yaml")
+    service_bytes = service_file.read_bytes()
+    calls = BILLING.replace("run: echo", "call: gmail.list_new_messages\nwith: {label: Billing}")
+    # The copy keeps the name and the event of the watcher of the service, so it replaces it.
+    copy = calls.replace("acme-billing-mail", "gmail-inbox-arrivals")
+    copy = copy.replace("acme.billing_mail_received", "gmail.email_received")
+
+    async with asgi_client(header_app(tmp_path)) as client:
+        saved = await client.post("/api/workflows/files", json={"text": copy}, headers=ADMIN)
+        # The saved copy emits the event now, so a second watcher cannot.
+        taken = calls.replace("acme.billing_mail_received", "gmail.email_received")
+        refused = await client.post("/api/workflows/files", json={"text": taken}, headers=ADMIN)
+        beside = await client.post("/api/workflows/files", json={"text": calls}, headers=ADMIN)
+
+    assert (saved.status_code, saved.json()) == (201, {"file": "gmail-inbox-arrivals.yaml"})
+    assert (refused.status_code, refused.json()["detail"]) == (
+        422,
+        "emits.name: The Watcher file 'gmail-inbox-arrivals' emits the event "
+        "'gmail.email_received' too. Give the event of this watcher another name.",
+    )
+    assert (beside.status_code, beside.json()) == (201, {"file": "acme-billing-mail.yaml"})
+    assert {path.name: path.read_text() for path in manifests.iterdir()} == {
+        "gmail-inbox-arrivals.yaml": copy,
+        "acme-billing-mail.yaml": calls,
+    }
+    assert service_file.read_bytes() == service_bytes
+
+
+async def test_a_save_refuses_a_copy_that_takes_away_the_event_that_an_app_saves(
+    manifests, declared_services, druks_db, monkeypatch, tmp_path
+):
+    await Account.get_or_create(druks_db, "admin@example.com")
+    for module in ("druks.services.gmail", "druks.services.gmail.services"):
+        monkeypatch.delitem(sys.modules, module, raising=False)
+    monkeypatch.setitem(get_settings().services, "gmail", {"enabled": True})
+    (manifests / "mail-desk.yaml").write_text(MAIL_DESK)
+    # Druks runs the watcher of the service, so its event is in the registry.
+    loader.load_installed_apps()
+    monkeypatch.setattr(
+        service_registry.get("gmail"), "get_client", classmethod(get_mail_client), raising=False
+    )
+    # The copy takes the name of the watcher of the service and emits another event, so after the
+    # next start no watcher emits the event that the app saves.
+    copy = BILLING.replace("acme-billing-mail", "gmail-inbox-arrivals")
+    copy = copy.replace("run: echo", "call: gmail.list_new_messages\nwith: {label: Billing}")
+
+    async with asgi_client(header_app(tmp_path)) as client:
+        refused = await client.post("/api/workflows/files", json={"text": copy}, headers=ADMIN)
+
+    assert refused.status_code == 422
+    assert "'gmail.email_received' names no event" in refused.json()["detail"]
+    assert [path.name for path in manifests.iterdir()] == ["mail-desk.yaml"]
 
 
 async def test_an_event_lists_the_values_that_an_input_takes_and_its_sign_in(
@@ -714,9 +926,15 @@ async def test_a_save_refuses_a_file_of_another_kind(manifests, druks_db, tmp_pa
             file.write_text(text)
             address = "/api/workflows/files/read-only.yaml"
             opened = await client.get(address, headers=ADMIN)
-            refused = await save_file(client, "read-only.yaml", HELLO)
+            refused = await save_file(client, "read-only.yaml", f"{text}# An edit\n")
+            kept = await client.delete(address, headers=ADMIN)
             assert opened.json()["text"] == text
-            assert refused.status_code == 422
+            assert (refused.status_code, refused.json()["detail"]) == (
+                422,
+                f"kind: Druks cannot edit a {opened.json()['kind']} file here. Change it on the "
+                "server.",
+            )
+            assert kept.status_code == 422
             assert file.read_text() == text
             file.unlink()
         refused = await client.post("/api/workflows/files", json={"text": MAILGUN}, headers=ADMIN)
@@ -803,9 +1021,10 @@ async def test_a_member_is_refused_on_each_route_of_the_workflow_files(
             ),
             await client.delete("/api/workflows/files/osv-scan-deps.yaml", headers=headers),
             await client.post("/api/workflows/files/check", json={"text": SCAN}, headers=headers),
+            await client.get("/api/workflows/watchers/gmail-inbox-arrivals", headers=headers),
         ]
 
-    assert [answer.status_code for answer in answers] == [403] * 7
+    assert [answer.status_code for answer in answers] == [403] * 8
     assert (manifests / "osv-scan-deps.yaml").read_text() == SCAN
 
 

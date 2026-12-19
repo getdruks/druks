@@ -1,4 +1,5 @@
 from datetime import datetime
+from pathlib import Path
 
 from druks import registry
 from druks.services import Service
@@ -52,7 +53,8 @@ def list_event_values(event: type[WebhookEvent]) -> list[dict]:
 
 
 def list_events(manifests: dict[str, spec.Manifest]) -> dict[str, WorkflowEventChoice]:
-    """Each event that can start a workflow, by its name."""
+    """Each event that can start a workflow, by its name. ``manifests`` holds each watcher
+    that comes with a service by its absolute path, as ``folder.read_folder`` gives it."""
     events = {}
     for name, event in list_webhook_events().items():
         service = get_event_service(event)
@@ -62,9 +64,10 @@ def list_events(manifests: dict[str, spec.Manifest]) -> dict[str, WorkflowEventC
             "inputs": list_event_values(event),
             "sign_in": None,
             "schedule": None,
+            "watcher": None,
         }
     services = {service.slug: service for service in registry.service_registry.declared()}
-    for manifest in manifests.values():
+    for file_name, manifest in manifests.items():
         if manifest.kind == "Watcher":
             service = services.get(manifest.watches)
             sign_in = None
@@ -80,5 +83,9 @@ def list_events(manifests: dict[str, spec.Manifest]) -> dict[str, WorkflowEventC
                 ],
                 "sign_in": sign_in,
                 "schedule": manifest.runs.on_schedule,
+                "watcher": {
+                    "name": manifest.name,
+                    "file": None if Path(file_name).is_absolute() else str(file_name),
+                },
             }
     return {name: WorkflowEventChoice.model_validate(event) for name, event in events.items()}

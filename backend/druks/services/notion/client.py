@@ -1,4 +1,7 @@
 from collections.abc import Sequence
+from datetime import UTC, datetime, timedelta
+from operator import itemgetter
+from uuid import UUID
 
 import httpx
 
@@ -8,11 +11,14 @@ from .exceptions import NotionError
 
 NOTION_VERSION = "2026-12-01"
 PAGE_SIZE = 100
+MAX_NEW_PAGES = 50
 
 
 class NotionClient(ServiceClient):
     """Notion's API, as one connection. Each call sends Notion's JSON as it is, and returns
-    Notion's answer. A list call returns the results of each page of the list, in order."""
+    Notion's answer. A list call returns the results of each page of the list, in order.
+    ``list_new_pages``, the call of a watcher, returns a position and the fields of each new
+    page."""
 
     name = "Notion"
     error = NotionError
@@ -83,6 +89,85 @@ class NotionClient(ServiceClient):
             params=[("filter_properties", name) for name in filter_properties],
             json=body or {},
         )
+
+    async def list_new_pages(
+        self, position: dict | None, *, database: str | None = None
+    ) -> tuple[dict, list[dict]]:
+        """The new pages of the databases of the connection since ``position``, in the
+        order of their creation, and the position after them. A call gives at most
+        ``MAX_NEW_PAGES`` pages, and the next call gives the rest. With no position, the
+        call gives the position of now and no page. With ``database``, the call queries
+        only the data sources of the database with that ID. It queries each data source
+        that Search finds, so it never gives a page that is not in a database.
+
+        Notion keeps the time of creation to the minute. So the position holds a minute,
+        and the IDs of the pages of that minute or later that a call gave or found. The
+        next call reads from that minute and leaves those pages out. When a call gives
+        each new page that it finds, the minute becomes the minute before the call. So a
+        database that the workspace shares later gives only the pages that someone adds
+        after that. The minute before, and not the minute of the call, keeps a page that
+        a query shows a moment late, or that a clock a little ahead of Notion's puts
+        before the call."""
+        # The form of Notion's created_time, so that a minute and a created_time compare as text.
+        minute_before = f"{datetime.now(UTC) - timedelta(minutes=1):%Y-%m-%dT%H:%M:00.000Z}"
+        minute = position["minute"] if position else minute_before
+        data_sources = await self.search({"filter": {"property": "object", "value": "data_source"}})
+        # ast-grep-ignore: rule-2 -- An empty ID fails as a wrong one does, not as no ID.
+        if database is not None:
+            # The URL of a database holds its ID without dashes, and the API gives it with them.
+            database = str(UUID(database))
+            data_sources = [
+                data_source
+                for data_source in data_sources
+                if data_source["parent"]["database_id"] == database
+            ]
+        query = {
+            "filter": {"timestamp": "created_time", "created_time": {"on_or_after": minute}},
+            "sorts": [{"timestamp": "created_time", "direction": "ascending"}],
+            # A wiki gives the data sources of its databases too.
+            "result_type": "page",
+        }
+        pages = []
+        for data_source in data_sources:
+            pages += await self.query_data_source(data_source["id"], query)
+        # A page that moves to another data source during the call comes in both queries.
+        pages = sorted(
+            {page["id"]: page for page in pages}.values(), key=itemgetter("created_time")
+        )
+        seen = set(position["seen"]) if position else {page["id"] for page in pages}
+        unseen = [page for page in pages if page["id"] not in seen]
+        new_pages = unseen[:MAX_NEW_PAGES]
+        seen.update(page["id"] for page in new_pages)
+        if len(unseen) > MAX_NEW_PAGES:
+            minute = new_pages[-1]["created_time"]
+        else:
+            minute = max(minute, minute_before)
+        position = {
+            "minute": minute,
+            "seen": [
+                page["id"]
+                for page in pages
+                if page["id"] in seen and page["created_time"] >= minute
+            ],
+        }
+        items = [
+            {
+                "page_id": page["id"],
+                "database_id": page["parent"]["database_id"],
+                # Each data source gives its title property a name of its own.
+                "title": "".join(
+                    text["plain_text"]
+                    for value in page["properties"].values()
+                    if value["type"] == "title"
+                    for text in value["title"]
+                ),
+                "url": page["url"],
+                "created_by": page["created_by"]["id"],
+                "created_at": page["created_time"],
+            }
+            for page in new_pages
+        ]
+        return position, items
 
     async def create_page(self, body: dict) -> dict:
         """``POST /v1/pages``. A create that runs again makes a second page."""

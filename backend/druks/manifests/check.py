@@ -185,8 +185,8 @@ def check_template(text, key, records, uses):
 
 class Installation:
     """The manifests that one Druks holds together, and what a name in them can point
-    to: a Step file, a Workflow file, a service with its secret fields, and an event
-    with its fields."""
+    to: a Step file, a Workflow file, a service with its secret fields and its client, and
+    an event with its fields."""
 
     def __init__(self, manifests: dict[Path, spec.Manifest], lint: bool) -> None:
         self.manifests = manifests
@@ -208,6 +208,11 @@ class Installation:
             | ({"access_token"} if service.Authentication.oauth else set())
             for service in registry.service_registry.declared()
             if not service.__module__.startswith("druks_manifest_")
+        }
+        self.client_factories = {
+            service.slug: service.get_client
+            for service in registry.service_registry.declared()
+            if hasattr(service, "get_client")
         }
         # A box sends a secret to one host, and it holds no key that issues tokens.
         self.services_no_box_holds = {
@@ -233,11 +238,14 @@ class Installation:
             for manifest in manifests.values()
             if manifest.kind == "Service"
         } | self.python_services
-        # The type of each field of each event that Druks publishes, and of the event of
-        # each Watcher file, whose fields take any value.
+        # The type of each field of each event that a webhook publishes, and of the event of
+        # each Watcher file, whose fields take any value. A loaded Watcher file has its event
+        # in the registry too. The check counts that event only from the file, as the next
+        # start does.
         self.events = {
             name: {field: info.annotation for field, info in model.model_fields.items()}
             for name, model in registry.event_registry.items()
+            if issubclass(model, WebhookEvent)
         } | {
             manifest.emits.name: dict.fromkeys(manifest.emits.fields, object)
             for manifest in manifests.values()
@@ -1911,7 +1919,8 @@ class Installation:
                 f"'{watcher.watches}' names no service. Name a service of Druks or a Service file.",
             )
         elif (
-            watcher.watches not in self.sign_in_services
+            watcher.run
+            and watcher.watches not in self.sign_in_services
             and watcher.watches in self.services_no_box_holds
         ):
             yield (
@@ -1928,7 +1937,7 @@ class Installation:
                     yield (
                         "access",
                         f"'{entry}' names the service '{slug}', and the file watches "
-                        f"'{watcher.watches}'. The script gets only the sign-in that the "
+                        f"'{watcher.watches}'. The watcher gets only the sign-in that the "
                         f"file polls. Name '{watcher.watches}', or remove the entry.",
                     )
                 else:
@@ -1964,10 +1973,87 @@ class Installation:
                 f"'{watcher.runs.on_schedule}' never comes due. Write a date that exists, "
                 "such as '0 9 28 2 *'.",
             )
-        yield from self.check_script(watcher.run, watcher.shell, "run")
+        if watcher.run:
+            yield from self.check_script(watcher.run, watcher.shell, "run")
+        elif watcher.watches in self.secret_fields:
+            yield from self.check_call(watcher)
+
+    def check_call(self, watcher):
+        """Yield a refusal when Druks cannot make the client of the service that
+        ``watcher`` watches, or when the client has no call that the file can name with
+        its ``with``. Druks makes the client of a sign-in with ``get_client(connection)``,
+        and the client of a card with ``get_client()``. The class of the client is the
+        return annotation of ``get_client``, so the check makes no client."""
+        slug, _, name = watcher.call.partition(".")
+        # A script reaches a service that people sign in to, or a host with a pasted secret.
+        fix = "Write the watcher with 'run'."
+        if slug not in self.sign_in_services and slug in self.services_no_box_holds:
+            fix = f"A script cannot reach '{slug}' either. Watch another service."
+        get_client = self.client_factories.get(slug)
+        if not get_client:
+            yield (
+                "call",
+                f"The service '{slug}' has no client, so a watcher cannot call it. {fix}",
+            )
+            return
+        try:
+            signature = inspect.signature(get_client, eval_str=True)
+        except NameError as error:
+            yield (
+                "call",
+                f"Druks cannot read the annotations of the get_client of '{slug}': {error}. "
+                "Import each name that they use at run time, not only for type checking.",
+            )
+            return
+        # Druks gives get_client the sign-in as its first argument, not by its name.
+        taken = [
+            f"{parameter.name} only as a keyword argument"
+            if parameter.kind == parameter.KEYWORD_ONLY
+            else parameter.name
+            for parameter in signature.parameters.values()
+        ]
+        if slug in self.sign_in_services and taken != ["connection"]:
+            yield (
+                "call",
+                f"People sign in to '{slug}', so Druks polls each sign-in with the client "
+                f"that get_client(connection) makes. The get_client of '{slug}' takes "
+                f"{', '.join(taken) or 'nothing'}. {fix}",
+            )
+            return
+        if slug not in self.sign_in_services and taken:
+            yield (
+                "call",
+                f"People do not sign in to '{slug}', so Druks polls its card with the client "
+                f"that get_client() makes. The get_client of '{slug}' takes "
+                f"{', '.join(taken)}. {fix}",
+            )
+            return
+        client = signature.return_annotation
+        calls = [
+            each
+            for each, method in inspect.getmembers(client, inspect.iscoroutinefunction)
+            if list(inspect.signature(method).parameters)[1:2] == ["position"]
+        ]
+        if name not in calls:
+            yield (
+                "call",
+                f"The client of '{slug}' has no watcher call '{name}'. A watcher call is an "
+                "async method whose first argument is position. Its watcher calls are: "
+                f"{', '.join(calls) or 'none'}.",
+            )
+            return
+        try:
+            # The client and the position come before the arguments of ``with``.
+            inspect.signature(getattr(client, name)).bind(None, None, **watcher.arguments)
+        except TypeError as error:
+            yield (
+                "with",
+                f"'with' does not fit {watcher.call}: {error}. Give each argument that the "
+                "call requires, and no argument that it does not take.",
+            )
 
 
-def read_packaged_watchers(manifests: dict[Path, spec.Manifest]) -> dict[Path, spec.Watcher]:
+def read_service_watchers(manifests: dict[Path, spec.Manifest]) -> dict[Path, spec.Watcher]:
     """Read each service's watchers unless a local file takes the name or event."""
     names = {part.name for part in manifests.values()}
     events = {part.emits.name for part in manifests.values() if part.kind == "Watcher"}
@@ -2032,7 +2118,7 @@ def check_manifests(
                     )
                 refusals.append(": ".join(filter(None, [str(path), key, reason])))
     if not refusals:
-        manifests.update(read_packaged_watchers(manifests))
+        manifests.update(read_service_watchers(manifests))
         refusals = Installation(manifests, lint=lint).list_refusals()
     if refusals:
         raise ManifestError("\n".join(refusals))

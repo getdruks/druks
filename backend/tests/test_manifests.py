@@ -1,3 +1,4 @@
+import importlib
 import os
 import shutil
 import sys
@@ -201,6 +202,35 @@ emits:
 run: |
   echo '{"position": null, "events": []}'
 """,
+    "acme-list-new-items.yaml": """
+apiVersion: druks/v1
+kind: Watcher
+name: acme-list-new-items
+watches: acme
+access: [acme.read]
+runs:
+  onSchedule: "*/5 * * * *"
+emits:
+  name: acme.item_added
+  fields: [title]
+call: acme.list_new_items
+with:
+  folder: Billing
+""",
+    "ledger-list-new-items.yaml": """
+apiVersion: druks/v1
+kind: Watcher
+name: ledger-list-new-items
+watches: ledger
+runs:
+  onSchedule: "*/5 * * * *"
+emits:
+  name: ledger.item_added
+  fields: [title]
+call: ledger.list_new_items
+with:
+  folder: Billing
+""",
     "osv-scan-dependencies.yaml": """
 apiVersion: druks/v1
 kind: Workflow
@@ -212,6 +242,20 @@ steps:
     run: osv-scanner .
 """,
 }
+
+
+class ItemsClient:
+    """The client of acme and of ledger. Only ``list_new_items`` is a watcher call:
+    ``get_item`` takes no position first, and ``list_cached_items`` is not async."""
+
+    async def list_new_items(self, position, folder, limit=20):
+        return position, []
+
+    async def get_item(self, item_id):
+        return {}
+
+    def list_cached_items(self, position):
+        return position, []
 
 
 @pytest.fixture(autouse=True)
@@ -248,6 +292,33 @@ def services(declared_services):
                     "modify": ("https://www.googleapis.com/auth/gmail.modify",),
                 },
             )
+
+    class Acme(Service):
+        """A service that people sign in to, whose client a watcher calls."""
+
+        class Authentication(auth.Authentication):
+            sign_in = auth.SignIn(
+                authorization_endpoint="https://login.acme.example/authorize",
+                token_endpoint="https://login.acme.example/token",
+                identity_endpoint="https://login.acme.example/me",
+                identity_key="email",
+                access={"read": ("items.read",)},
+            )
+
+        @classmethod
+        async def get_client(cls, connection) -> ItemsClient:
+            return ItemsClient()
+
+    class Ledger(Service):
+        """A service that people do not sign in to and that has no host, whose client a
+        watcher calls."""
+
+        class Authentication(auth.Authentication):
+            api_key = auth.ApiKey()
+
+        @classmethod
+        async def get_client(cls) -> ItemsClient:
+            return ItemsClient()
 
 
 def write_manifest(folder, name, change=None):
@@ -535,6 +606,51 @@ def fields(manifest):
             "The workflow 'compare_peer' has the field 'repo' and the input 'home', each of the "
             "type 'repository'. A run works in one repository.",
         ),
+        (
+            "gmail-watch-inbox.yaml",
+            lambda manifest: manifest.update(call="gmail.list_new_mail"),
+            "",
+            "A Watcher file has one of 'run' and 'call'. Keep exactly one of them.",
+        ),
+        (
+            "acme-list-new-items.yaml",
+            lambda manifest: manifest.pop("call"),
+            "",
+            "A Watcher file has one of 'run' and 'call'. Keep exactly one of them.",
+        ),
+        (
+            "acme-list-new-items.yaml",
+            lambda manifest: manifest.update(call="acme"),
+            "",
+            "'acme' is not a call. Write the slug of the service, a dot and the name of a call "
+            "of its client.",
+        ),
+        (
+            "acme-list-new-items.yaml",
+            lambda manifest: manifest.update(call="ledger.list_new_items"),
+            "",
+            "'call' names a call of 'ledger', and the file watches 'acme'. Druks calls the "
+            "client of the watched service. Name a call of 'acme'.",
+        ),
+        (
+            "acme-list-new-items.yaml",
+            lambda manifest: manifest.update({"with": ["Billing"]}),
+            "with",
+            "Input should be a valid dictionary",
+        ),
+        (
+            "gmail-watch-inbox.yaml",
+            lambda manifest: manifest.update({"with": {"folder": "Billing"}}),
+            "",
+            "The watcher has 'with' and no 'call'. 'with' gives the arguments of a call. Add "
+            "'call', or remove 'with'.",
+        ),
+        (
+            "acme-list-new-items.yaml",
+            lambda manifest: manifest.update(shell="python"),
+            "",
+            "The watcher has 'shell' and no 'run'. Add 'run', or remove 'shell'.",
+        ),
     ],
 )
 def test_the_check_refuses_a_broken_copy_with_its_file_and_key(tmp_path, name, change, key, reason):
@@ -799,7 +915,7 @@ def misspell_a_value_of_a_prompt_that_two_steps_use(manifest):
             "gmail-watch-inbox.yaml",
             lambda manifest: manifest.update(access=["gmail.read", "github"]),
             "access",
-            "'github' names the service 'github', and the file watches 'gmail'. The script "
+            "'github' names the service 'github', and the file watches 'gmail'. The watcher "
             "gets only the sign-in that the file polls. Name 'gmail', or remove the entry.",
         ),
         (
@@ -1169,6 +1285,50 @@ def misspell_a_value_of_a_prompt_that_two_steps_use(manifest):
             "The workflow has the agent 'release-manager', and the instruction 'compare' has "
             "'skills'. The agent brings the skills",
         ),
+        (
+            "acme-list-new-items.yaml",
+            lambda manifest: manifest.update(call="acme.get_item"),
+            "call",
+            "The client of 'acme' has no watcher call 'get_item'. A watcher call is an async "
+            "method whose first argument is position. Its watcher calls are: list_new_items.",
+        ),
+        (
+            "acme-list-new-items.yaml",
+            lambda manifest: manifest["with"].update(colour="red"),
+            "with",
+            "'with' does not fit acme.list_new_items: got an unexpected keyword argument "
+            "'colour'. Give each argument that the call requires, and no argument that it does "
+            "not take.",
+        ),
+        (
+            "acme-list-new-items.yaml",
+            lambda manifest: manifest.pop("with"),
+            "with",
+            "'with' does not fit acme.list_new_items: missing a required argument: 'folder'. "
+            "Give each argument that the call requires, and no argument that it does not take.",
+        ),
+        (
+            "ledger-list-new-items.yaml",
+            lambda manifest: manifest.update(watches="mailgun", call="mailgun.list_new_items"),
+            "call",
+            "The service 'mailgun' has no client, so a watcher cannot call it. Write the "
+            "watcher with 'run'.",
+        ),
+        (
+            "ledger-list-new-items.yaml",
+            lambda manifest: manifest.update(
+                watches="cloudflare", call="cloudflare.list_new_items"
+            ),
+            "call",
+            "The service 'cloudflare' has no client, so a watcher cannot call it. Write the "
+            "watcher with 'run'.",
+        ),
+        (
+            "acme-list-new-items.yaml",
+            lambda manifest: manifest.update(access=["acme.write"]),
+            "access",
+            "The service 'acme' has no access named 'write'. Its names are: read.",
+        ),
     ],
 )
 def test_the_check_refuses_a_name_that_nothing_gives(tmp_path, name, change, key, reason):
@@ -1179,6 +1339,80 @@ def test_the_check_refuses_a_name_that_nothing_gives(tmp_path, name, change, key
 
     assert str(refused.value).startswith(f"{tmp_path / name}: {key}: {reason}")
     assert len(str(refused.value).splitlines()) == 1
+
+
+async def make_a_client_from_nothing(cls) -> ItemsClient:
+    return ItemsClient()
+
+
+async def make_a_client_from_a_sign_in_and_a_session(cls, connection, session) -> ItemsClient:
+    return ItemsClient()
+
+
+async def make_a_client_from_a_sign_in(cls, connection) -> ItemsClient:
+    return ItemsClient()
+
+
+async def make_a_client_from_a_sign_in_by_keyword(cls, *, connection) -> ItemsClient:
+    return ItemsClient()
+
+
+async def make_a_client_with_a_name_that_its_module_lacks(
+    cls,
+    connection: "Connection",  # noqa: F821
+) -> ItemsClient:
+    """A module that imports Connection only for type checking has none when it runs."""
+    return ItemsClient()
+
+
+@pytest.mark.parametrize(
+    ("watches", "make_a_client", "reason"),
+    [
+        (
+            "acme",
+            make_a_client_from_nothing,
+            "People sign in to 'acme', so Druks polls each sign-in with the client that "
+            "get_client(connection) makes. The get_client of 'acme' takes nothing. Write the "
+            "watcher with 'run'.",
+        ),
+        (
+            "acme",
+            make_a_client_from_a_sign_in_and_a_session,
+            "People sign in to 'acme', so Druks polls each sign-in with the client that "
+            "get_client(connection) makes. The get_client of 'acme' takes connection, session. "
+            "Write the watcher with 'run'.",
+        ),
+        (
+            "acme",
+            make_a_client_from_a_sign_in_by_keyword,
+            "People sign in to 'acme', so Druks polls each sign-in with the client that "
+            "get_client(connection) makes. The get_client of 'acme' takes connection only as a "
+            "keyword argument. Write the watcher with 'run'.",
+        ),
+        (
+            "acme",
+            make_a_client_with_a_name_that_its_module_lacks,
+            "Druks cannot read the annotations of the get_client of 'acme': name 'Connection' is "
+            "not defined. Import each name that they use at run time, not only for type checking.",
+        ),
+        (
+            "ledger",
+            make_a_client_from_a_sign_in,
+            "People do not sign in to 'ledger', so Druks polls its card with the client that "
+            "get_client() makes. The get_client of 'ledger' takes connection. A script cannot "
+            "reach 'ledger' either. Watch another service.",
+        ),
+    ],
+)
+def test_the_check_refuses_a_call_of_a_client_that_druks_cannot_make(
+    tmp_path, monkeypatch, watches, make_a_client, reason
+):
+    monkeypatch.setattr(service_registry.get(watches), "get_client", classmethod(make_a_client))
+
+    with pytest.raises(ManifestError) as refused:
+        check_manifests(write_installation(tmp_path))
+
+    assert str(refused.value) == f"{tmp_path / f'{watches}-list-new-items.yaml'}: call: {reason}"
 
 
 def use_a_step_file_as_a_user(manifest):
@@ -2596,7 +2830,7 @@ def test_the_command_prints_ok_for_each_file_and_exits_non_zero_on_a_refusal(
     monkeypatch.setattr(sys, "argv", ["druks", "check", "manifest", str(bad)])
     with pytest.raises(SystemExit) as exited:
         cli.main()
-    assert f"{bad}: run: Field required" in str(exited.value.code)
+    assert f"{bad}: A Watcher file has one of 'run' and 'call'" in str(exited.value.code)
 
     installation = tmp_path / "manifests"
     installation.mkdir()
@@ -2779,7 +3013,7 @@ def test_a_file_that_the_check_refuses_runs_no_step(tmp_path, monkeypatch, insta
     with pytest.raises(SystemExit) as exited:
         run_step(monkeypatch, bad, "--step", "look.at", "--account", "ana")
 
-    assert f"{bad}: run: Field required" in str(exited.value.code)
+    assert f"{bad}: A Watcher file has one of 'run' and 'call'" in str(exited.value.code)
     assert install.calls == []
 
 
@@ -2810,3 +3044,23 @@ def test_a_prompt_with_no_box_prints_each_read_of_the_workspace():
     template = get_template_from_text("Open {{ workspace.repo_path }} in {{ workspace }}.")
 
     assert template.render(workspace=NoBox()) == "Open <workspace.repo_path> in <workspace>."
+
+
+@pytest.mark.parametrize(
+    ("slug", "service", "file_name"),
+    [
+        ("google_drive", "GoogleDrive", "google-drive-new-files.yaml"),
+        ("notion", "Notion", "notion-new-pages.yaml"),
+        ("outlook_calendar", "OutlookCalendar", "outlook-calendar-new-events.yaml"),
+        ("outlook_mail", "OutlookMail", "outlook-mail-new-emails.yaml"),
+        ("sentry", "Sentry", "sentry-new-issues.yaml"),
+        ("zendesk", "Zendesk", "zendesk-new-tickets.yaml"),
+    ],
+)
+def test_the_watcher_of_a_service_passes_the_check(declared_services, slug, service, file_name):
+    # No app of the suite uses these services, so the test declares each one. Gmail is
+    # declared already, and the events of the workflow editor hold its watcher.
+    module = importlib.import_module(f"druks.services.{slug}")
+    service_registry.register(getattr(module, service))
+
+    assert file_name in [path.name for path in check_manifests([])]

@@ -773,6 +773,9 @@ export interface WorkflowEventChoice {
   inputs: WorkflowValue[]
   signIn: { slug: string, access: string[] } | null
   schedule: string | null
+  // The watcher that emits the event. Only a file of the manifests folder is editable: another
+  // watcher comes with its service and has no ``file``.
+  watcher: { name: string, file: string | null, isEditable: boolean } | null
 }
 
 export type WorkflowEvents = Record<string, WorkflowEventChoice>
@@ -817,10 +820,15 @@ export interface WorkflowFile {
 
 export interface WorkflowCheck {
   problems: { path: string | null, line: number | null, message: string }[]
-  manifest: (WorkflowManifest & { kind: 'Workflow' }) | { kind: 'Step', name: string, description?: string } | null
+  manifest: (WorkflowManifest & { kind: 'Workflow' })
+    | { kind: 'Step', name: string, description?: string }
+    | { kind: 'Watcher', name: string, description?: string, run?: string }
+    | null
   stepFiles: string[]
   // The installation timezone, in which a schedule of the file runs. Only a valid file has it.
   timezone?: string
+  // Each watcher of a service that the file replaces, because it has its name or its event.
+  replacedWatchers: string[]
 }
 
 // The open gate of a parked run. ``parkedAt`` names the exact question. The answer

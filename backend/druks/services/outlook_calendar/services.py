@@ -29,5 +29,8 @@ class OutlookCalendar(MicrosoftOauth):
 
     @classmethod
     async def get_client(cls, connection) -> OutlookCalendarClient:
-        """The calendar calls of the sign-in ``connection``, with a token of the whole grant."""
-        return OutlookCalendarClient(cls.host, await connection.get_access_token())
+        """The calendar calls of the sign-in ``connection``, with a token of the whole grant
+        and the address of the person who signed in."""
+        return OutlookCalendarClient(
+            cls.host, await connection.get_access_token(), connection.row.identity["email"]
+        )

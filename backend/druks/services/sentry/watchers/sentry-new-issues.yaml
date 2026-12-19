@@ -1,0 +1,11 @@
+apiVersion: druks/v1
+kind: Watcher
+name: sentry-new-issues
+watches: sentry
+runs:
+  onSchedule: "*/5 * * * *"
+emits:
+  name: sentry.issue_created
+  label: A new issue appears in Sentry
+  fields: [issue_id, short_id, title, culprit, level, project, url, first_seen]
+call: sentry.list_new_issues

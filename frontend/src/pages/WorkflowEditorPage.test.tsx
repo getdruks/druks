@@ -6,13 +6,17 @@ import { Router } from 'wouter'
 import { memoryLocation } from 'wouter/memory-location'
 
 import { ApiError, api } from '../api/client'
+import type { WorkflowCheck } from '../api/types'
 import { WorkflowEditPage, WorkflowEditorPage } from './WorkflowEditorPage'
 
 function renderEditor(editor: ReactElement, path = '/workflows/new') {
   vi.spyOn(api, 'readWorkflowMap').mockResolvedValue({})
   if (!vi.isMockFunction(api.agents)) vi.spyOn(api, 'agents').mockResolvedValue([])
   vi.spyOn(api, 'listWorkflowEvents').mockResolvedValue({
-    'mail.arrived': { label: 'Mail arrives in Mail', service: 'Mail', inputs: [{ name: 'address', type: 'text', optional: true, many: false }], signIn: null, schedule: '*/5 * * * *' },
+    'mail.arrived': { label: 'Mail arrives in Mail', service: 'Mail', inputs: [{ name: 'address', type: 'text', optional: true, many: false }], signIn: null, schedule: '*/5 * * * *', watcher: null },
+    'google_drive.file_created': { label: 'A new file is added to Google Drive', service: 'Google Drive', inputs: [], signIn: { slug: 'google_drive', access: ['read', 'files'] }, schedule: '*/5 * * * *', watcher: null },
+    'outlook_mail.email_received': { label: 'A new email arrives in Outlook', service: 'Outlook Mail', inputs: [], signIn: null, schedule: '*/5 * * * *', watcher: null },
+    'outlook_mail.junk_received': { label: 'A new email arrives in Junk Email', service: 'Outlook Mail', inputs: [], signIn: null, schedule: '*/5 * * * *', watcher: null },
   })
   const queryClient = new QueryClient({ defaultOptions: { queries: { retry: false } } })
   const location = memoryLocation({ path, record: true })
@@ -37,7 +41,33 @@ steps:
   - {name: print, run: date}
 `
 const SAVED = { kind: 'Workflow' as const, name: 'osv-scan-deps', changedAt: '2026-12-10T00:00:00Z' }
-const VALID = { problems: [], manifest: { kind: 'Workflow' as const, name: 'osv-scan-deps', steps: [] }, stepFiles: [] }
+const WATCHES = `apiVersion: druks/v1
+kind: Watcher
+name: gmail-inbox-arrivals
+watches: gmail
+access: [gmail.read]
+runs:
+  onSchedule: "*/5 * * * *"
+emits:
+  name: gmail.email_received
+  label: A new email arrives in Gmail
+  fields: [message_id, thread_id, sender, subject, snippet]
+`
+const GMAIL_WATCHER = {
+  kind: 'Watcher' as const,
+  name: 'gmail-inbox-arrivals',
+  changedAt: '2026-12-10T00:00:00Z',
+  text: `${WATCHES}shell: python
+run: |
+  # Reads the new emails of the inbox.
+  print('{"position": null, "events": []}')
+`,
+}
+const CALL = `${WATCHES}call: gmail.list_new_messages\n`
+const WATCHER = { kind: 'Watcher' as const, name: 'gmail-inbox-arrivals' }
+const REPLACES = 'It replaces the watcher Gmail inbox arrivals of the service, because it has the same name or event.'
+const NEXT_TO = 'It runs next to the other watchers, when a workflow or a record takes its event.'
+const VALID = { problems: [], manifest: { kind: 'Workflow' as const, name: 'osv-scan-deps', steps: [] }, stepFiles: [], replacedWatchers: [] }
 
 async function clickSave() {
   const save = screen.getByRole<HTMLButtonElement>('button', { name: 'Save' })
@@ -66,7 +96,7 @@ describe('WorkflowEditorPage', () => {
     vi.spyOn(api, 'readWorkflowFile').mockResolvedValue({ ...SAVED, text: SAMPLE })
     vi.spyOn(api, 'checkWorkflowFile').mockResolvedValue({
       problems: [{ path: 'steps.1.run', line: 6, message: 'steps.1.run: Fix the command.' }],
-      manifest: null, stepFiles: [],
+      manifest: null, stepFiles: [], replacedWatchers: [],
     })
     renderEditor(<WorkflowEditorPage file="scan.yaml" />)
     const reason = await screen.findByText('Fix the command.')
@@ -126,6 +156,7 @@ describe('WorkflowEditorPage', () => {
       problems: [{ path: 'stops', line: 6, message: "stops: The format has no key 'stops' here." }],
       manifest: null,
       stepFiles: [],
+      replacedWatchers: [],
     })
 
     renderEditor(<WorkflowEditorPage />, '/workflows/new?tab=yaml')
@@ -177,6 +208,30 @@ describe('WorkflowEditorPage', () => {
     expect(await screen.findByText('Every day at 11:45 (UTC)')).toBeTruthy()
     fireEvent.click(screen.getByText('Every day at 11:45 (UTC)'))
     expect(await screen.findByText('It runs in UTC, the installation timezone.')).toBeTruthy()
+  })
+
+  it('offers an event without the name of its service, and starts the workflow on its whole label', async () => {
+    vi.spyOn(api, 'readWorkflowFile').mockResolvedValue({ ...SAVED, text: `${SAMPLE}runs:\n  onEvent:\n    google_drive.file_created: {}\n` })
+    vi.spyOn(api, 'checkWorkflowFile').mockResolvedValue(VALID)
+    renderEditor(<WorkflowEditPage />, '/workflows/edit?file=scan.yaml')
+
+    fireEvent.click(await screen.findByText('When a new file is added to Google Drive'))
+    expect(screen.getByRole<HTMLInputElement>('radio', { name: 'A new file is added' }).checked).toBe(true)
+    fireEvent.change(screen.getByLabelText('Service'), { target: { value: 'Mail' } })
+    expect(screen.getByRole('radio', { name: 'Mail arrives' })).toBeTruthy()
+  })
+
+  it('offers an event under its service without the end that names the service, and keeps it in the summary', async () => {
+    vi.spyOn(api, 'readWorkflowFile').mockResolvedValue({ ...SAVED, text: `${SAMPLE}runs:\n  onEvent:\n    outlook_mail.email_received: {}\n` })
+    vi.spyOn(api, 'checkWorkflowFile').mockResolvedValue(VALID)
+    renderEditor(<WorkflowEditPage />, '/workflows/edit?file=scan.yaml')
+
+    fireEvent.click(await screen.findByText('When a new email arrives in Outlook'))
+
+    expect(screen.getByRole<HTMLInputElement>('radio', { name: 'A new email arrives' }).checked).toBe(true)
+    expect(screen.getByRole('radio', { name: 'A new email arrives in Junk Email' })).toBeTruthy()
+    fireEvent.change(screen.getByLabelText('Service'), { target: { value: 'Mail' } })
+    expect(screen.getByRole('radio', { name: 'Mail arrives' })).toBeTruthy()
   })
 
   it('removes the second of two steps with one name, and saves over the text that it opened', async () => {
@@ -240,5 +295,91 @@ describe('WorkflowEditorPage', () => {
     const editor = await screen.findByLabelText<HTMLTextAreaElement>('Workflow')
     expect(editor.value).toContain('name: check-blog-post')
     expect(editor.value).toContain('agent: proofreader\n')
+  })
+
+  it('shows the watcher of a service for reading only, with a way to copy it', async () => {
+    const read = vi.spyOn(api, 'readWatcher').mockResolvedValue(GMAIL_WATCHER)
+    const check = vi.spyOn(api, 'checkWorkflowFile')
+    renderEditor(<WorkflowEditPage />, '/workflows/edit?watcher=gmail-inbox-arrivals')
+    // While the file loads, the page already names the watcher and reads no events.
+    expect(screen.getByRole('heading', { name: 'Gmail inbox arrivals' })).toBeTruthy()
+
+    const copy = await screen.findByRole('link', { name: 'Copy' })
+    expect(api.listWorkflowEvents).not.toHaveBeenCalled()
+    expect(copy.getAttribute('href')).toBe('/workflows/new?copy=gmail-inbox-arrivals')
+    expect(read).toHaveBeenCalledWith('gmail-inbox-arrivals')
+    expect(screen.getByText(/A new email arrives in Gmail/)).toBeTruthy()
+    expect(screen.queryByRole('textbox')).toBeNull()
+    expect(screen.queryByRole('button', { name: 'Save' })).toBeNull()
+    expect(check).not.toHaveBeenCalled()
+  })
+
+  it('copies the watcher of a service as it is, and saves no watcher with a script', async () => {
+    vi.spyOn(api, 'readWatcher').mockResolvedValue(GMAIL_WATCHER)
+    vi.spyOn(api, 'checkWorkflowFile').mockResolvedValue({
+      problems: [], manifest: { ...WATCHER, run: 'print()' }, stepFiles: [], replacedWatchers: ['gmail-inbox-arrivals'],
+    })
+    const create = vi.spyOn(api, 'createWorkflowFile')
+    const update = vi.spyOn(api, 'updateWorkflowFile')
+    renderEditor(<WorkflowEditorPage />, '/workflows/new?copy=gmail-inbox-arrivals')
+
+    expect((await screen.findByLabelText<HTMLTextAreaElement>('Watcher')).value).toBe(GMAIL_WATCHER.text)
+    expect(await screen.findByText(`Druks cannot save a watcher with a script here. Write the watcher with 'call', or install it on the server. ${REPLACES}`)).toBeTruthy()
+    expect(screen.getByRole<HTMLButtonElement>('button', { name: 'Save' }).disabled).toBe(true)
+    expect(create).not.toHaveBeenCalled()
+    expect(update).not.toHaveBeenCalled()
+  })
+
+  it('says what a copy replaces only from the check of its current text', async () => {
+    vi.spyOn(api, 'readWatcher').mockResolvedValue({ ...GMAIL_WATCHER, text: CALL })
+    const answers: ((check: WorkflowCheck) => void)[] = []
+    const check = vi.spyOn(api, 'checkWorkflowFile').mockImplementation(() => new Promise((resolve) => answers.push(resolve)))
+    renderEditor(<WorkflowEditorPage />, '/workflows/new?copy=gmail-inbox-arrivals')
+    const editor = await screen.findByLabelText<HTMLTextAreaElement>('Watcher')
+    const save = screen.getByRole<HTMLButtonElement>('button', { name: 'Save' })
+    const ready = 'Ready to save. Druks uses the file after its next start.'
+
+    await waitFor(() => expect(check).toHaveBeenCalledTimes(1))
+    expect(screen.getByText('Checking the file…')).toBeTruthy()
+    expect(save.disabled).toBe(true)
+    act(() => answers[0]!({ problems: [], manifest: WATCHER, stepFiles: [], replacedWatchers: ['gmail-inbox-arrivals'] }))
+    expect(await screen.findByText(`${ready} ${REPLACES}`)).toBeTruthy()
+    expect(save.disabled).toBe(false)
+
+    const renamed = CALL.replace('name: gmail-inbox-arrivals', 'name: acme-billing-mail').replace('gmail.email_received', 'acme.billing_mail')
+    fireEvent.change(editor, { target: { value: renamed } })
+    expect(screen.queryByText(`${ready} ${REPLACES}`)).toBeNull()
+    expect(save.disabled).toBe(true)
+    await waitFor(() => expect(check).toHaveBeenCalledTimes(2))
+    act(() => answers[1]!({ problems: [], manifest: { ...WATCHER, name: 'acme-billing-mail' }, stepFiles: [], replacedWatchers: [] }))
+    expect(await screen.findByText(`${ready} ${NEXT_TO}`)).toBeTruthy()
+    expect(save.disabled).toBe(false)
+
+    fireEvent.change(editor, { target: { value: renamed.replace('watches:', 'whatches:') } })
+    await waitFor(() => expect(check).toHaveBeenCalledTimes(3))
+    act(() => answers[2]!({
+      problems: [{ path: 'whatches', line: 4, message: "whatches: The format has no key 'whatches' here." }],
+      manifest: null, stepFiles: [], replacedWatchers: [],
+    }))
+    expect(await screen.findByText('1 problem, at line 4. Fix it to save the file.')).toBeTruthy()
+    expect(screen.queryByText(`${ready} ${NEXT_TO}`)).toBeNull()
+    expect(save.disabled).toBe(true)
+  })
+
+  it('saves a copy with no script as a new file, and returns to Workflows with fresh lists', async () => {
+    const read = vi.spyOn(api, 'readWatcher').mockResolvedValue({ ...GMAIL_WATCHER, text: CALL })
+    vi.spyOn(api, 'checkWorkflowFile').mockResolvedValue({ problems: [], manifest: WATCHER, stepFiles: [], replacedWatchers: ['gmail-inbox-arrivals'] })
+    const create = vi.spyOn(api, 'createWorkflowFile').mockResolvedValue({ file: 'gmail-inbox-arrivals.yaml' })
+    const { location, queryClient } = renderEditor(<WorkflowEditorPage />, '/workflows/new?copy=gmail-inbox-arrivals')
+    const refresh = vi.spyOn(queryClient, 'invalidateQueries')
+
+    await screen.findByLabelText('Watcher')
+    await clickSave()
+
+    await waitFor(() => expect(location.history.at(-1)).toBe('/workflows'))
+    expect(create).toHaveBeenCalledWith(CALL)
+    expect(refresh.mock.calls.map(([filters]) => filters?.queryKey)).toEqual([['page', ''], ['workflowEvents']])
+    // The saved copy replaces the watcher of the service, whose file the server then no longer gives.
+    expect(read).toHaveBeenCalledTimes(1)
   })
 })
