@@ -47,7 +47,7 @@ for the project.
 
 ## Start a workflow when an email arrives
 
-Druks ships the watcher `gmail-inbox-arrivals`. A new `druks.toml` from
+Gmail comes with the watcher `gmail-new-emails`. A new `druks.toml` from
 `druks setup` enables Gmail. On an existing installation, add this table if
 no app loads Gmail, then restart Druks.
 
@@ -69,8 +69,8 @@ Gmail card.
    subject and snippet.
 5. Save the workflow and restart Druks.
 6. As the mailbox owner, sign in to Gmail under **Settings → Connections →
-   Services**. If your sign-in lacks `gmail.readonly`, reconnect it. Druks
-   checks for this exact scope even if you granted `gmail.modify`.
+   Services**. If your sign-in lacks `gmail.read`, the scope `gmail.readonly`,
+   reconnect it.
 7. Allow the workflow on that sign-in.
 
 The editor adds the `account` input of type `gmail` for the sign-in. For each
@@ -80,9 +80,13 @@ field of `gmail.email_received` that a step reads, it adds an optional input.
 | --- | --- |
 | `message_id` | Gmail message ID |
 | `thread_id` | Gmail thread ID |
-| `sender` | Lowercase address from the first From header, without the display name, or null |
-| `subject` | First 2,000 characters of the first Subject header, or null |
+| `sender` | Lowercase address of the From header, without the display name, or null |
+| `subject` | The whole Subject header, or null |
 | `snippet` | Plain text after Druks decodes HTML entities once, or null |
+
+A subject can be longer than an input of type `text` holds, so the editor
+reads `subject` with an input of type `markdown`. In a Workflow file that you
+write by hand, give `subject` the type `markdown` too.
 
 Any new message in the Inbox can start a run, including a newsletter.
 A label change alone, such as a move from Spam to Inbox, starts no run.
@@ -104,21 +108,25 @@ watcher runs in 24 hours.
 
 All workflows on the sign-in share one position. With no saved position,
 the first successful poll records the current point in Gmail history.
-Mail that arrives between approval and that poll starts no run. Each
-later poll reads up to 50 messages. Druks keeps the remaining IDs in order.
+Mail that arrives between approval and that poll starts no run. Each later
+poll reads the history of the Inbox after the saved position. It stops after
+about 50 changes, and the next poll goes on from there. A poll reads each
+record of Gmail's history whole, so it can give more than 50 mails.
 
-If all workflows and apps stop taking the event, the next poll can recover
-mail from the break while Gmail keeps the history. If Gmail drops that
-history, the watcher starts from now and still reads the IDs it kept.
+If all workflows and apps stop taking the event, the next poll goes on from
+the break while Gmail keeps the history, for about a week. When Gmail no
+longer has the position, the poll still gives the mail that it read before
+that answer, and the watcher goes on from now. The other mail of the break
+starts no run.
 If another workflow or app keeps the watcher active, a workflow that you
 turned off misses the events that Druks publishes while it is off. When Google
 ends a sign-in, the watcher stops until the mailbox owner signs in again.
 
-A break with tens of thousands of new emails can exceed the limits of one
-tick, so the watcher can fail until Gmail drops that history and the watcher
-continues from now.
+When a poll fails, for example because Google refuses a request, it runs
+again with the saved position, up to two more times. When the third try fails
+too, the next poll tries again from the saved position. See
+[A watcher that calls a client](/manifest-files#a-watcher-that-calls-a-client).
 
-If the script fails, the next poll tries again from the saved position.
 Druks saves the new position before it publishes events. If a subscriber
 fails, the next poll skips those events. A manual retry can repeat them.
 See [A Watcher file](/manifest-files#a-watcher-file).

@@ -86,26 +86,26 @@ describe('WorkflowsPage', () => {
 
   it('lists each watcher by the label of its event, and opens the file of one that is editable', async () => {
     vi.spyOn(api, 'listWorkflowEvents').mockResolvedValue({
-      'gmail.email_received': { label: 'A new email arrives in Gmail', service: 'Gmail', inputs: [], signIn: { slug: 'gmail', access: ['read'] }, schedule: '*/5 * * * *', watcher: { name: 'gmail-inbox-arrivals', file: null, isEditable: false } },
+      'gmail.email_received': { label: 'A new email arrives in Gmail', service: 'Gmail', inputs: [], signIn: { slug: 'gmail', access: ['read'] }, schedule: '*/5 * * * *', watcher: { name: 'gmail-new-emails', file: null, isEditable: false } },
       'mail.bounced': { label: 'An email bounces in Mail', service: 'Mail', inputs: [], signIn: null, schedule: '0 * * * *', watcher: { name: 'mail-bounces', file: 'bounces.yaml', isEditable: true } },
     })
     renderPage({ workflows: [], invalid: [] })
 
     const watchers = within(await screen.findByRole('region', { name: /^Watchers/ }))
     expect(watchers.getAllByRole('listitem').map((item) => item.querySelector('strong')!.textContent)).toEqual(['A new email arrives in Gmail', 'An email bounces in Mail'])
-    expect(watchers.getAllByRole('link', { name: 'Open' }).map((link) => link.getAttribute('href'))).toEqual(['/workflows/edit?watcher=gmail-inbox-arrivals', '/workflows/edit?file=bounces.yaml'])
+    expect(watchers.getAllByRole('link', { name: 'Open' }).map((link) => link.getAttribute('href'))).toEqual(['/workflows/edit?watcher=gmail-new-emails', '/workflows/edit?file=bounces.yaml'])
   })
 
   it('opens the file of a watcher from the map, and the watcher of a service where the list opens it', async () => {
     const part: WorkflowMapPart = {
-      kind: 'Watcher', name: 'gmail-inbox-arrivals', title: 'Gmail inbox arrivals', file: null, description: null,
+      kind: 'Watcher', name: 'gmail-new-emails', title: 'Gmail new emails', file: null, description: null,
       uses: [], workflows: [], records: {}, problems: 0, agentId: null, inputs: [], outputs: [],
       event: 'gmail.email_received', live: 0, isIdle: false, hasSignIn: false, isConnected: false,
     }
     vi.spyOn(api, 'listWorkflowEvents').mockResolvedValue({})
     vi.spyOn(api, 'listWorkflows').mockResolvedValue({ workflows: [], invalid: [] })
     vi.spyOn(api, 'readWorkflowMap').mockResolvedValue({
-      'Watcher:gmail-inbox-arrivals': part,
+      'Watcher:gmail-new-emails': part,
       'Watcher:acme-billing-mail': { ...part, name: 'acme-billing-mail', title: 'Acme billing mail', file: 'acme-billing-mail.yaml', event: 'acme.billing_mail' },
     })
     const location = memoryLocation({ path: '/workflows?tab=map' })
@@ -113,9 +113,9 @@ describe('WorkflowsPage', () => {
       <Router hook={location.hook}><WorkflowsPage isAdmin /></Router>
     </QueryClientProvider>)
 
-    fireEvent.click(await screen.findByRole('button', { name: /Gmail inbox arrivals/ }))
-    const servicePart = within(screen.getByRole('region', { name: 'Gmail inbox arrivals' }))
-    expect(servicePart.getByRole('link', { name: 'Open' }).getAttribute('href')).toBe('/workflows/edit?watcher=gmail-inbox-arrivals')
+    fireEvent.click(await screen.findByRole('button', { name: /Gmail new emails/ }))
+    const servicePart = within(screen.getByRole('region', { name: 'Gmail new emails' }))
+    expect(servicePart.getByRole('link', { name: 'Open' }).getAttribute('href')).toBe('/workflows/edit?watcher=gmail-new-emails')
     fireEvent.click(screen.getByRole('button', { name: /Acme billing mail/ }))
     const localPart = within(screen.getByRole('region', { name: 'Acme billing mail' }))
     expect(localPart.getByRole('link', { name: 'Open' }).getAttribute('href')).toBe('/workflows/edit?file=acme-billing-mail.yaml')
