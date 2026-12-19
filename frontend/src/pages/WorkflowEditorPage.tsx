@@ -130,7 +130,7 @@ function Editor({ file, watcher }: { file?: string, watcher?: string }) {
   const exampleText = example?.file.replace(/^agent: .*\n/m, publicAgent ? `agent: ${publicAgent.slug}\n` : '')
   const text = edited?.text ?? saved.data?.text ?? exampleText ?? BLANK
   const check = checked?.text === text ? checked.result : undefined
-  const hasScript = check?.manifest?.kind === 'Watcher' && Boolean(check.manifest.run)
+  const hasRun = check?.manifest?.kind === 'Watcher' && Boolean(check.manifest.run)
   const problems = check?.problems ?? []
   const lineCount = text.split('\n').length
   // The last marks stay at their lines while a person types, so the text does not jump.
@@ -350,8 +350,8 @@ function Editor({ file, watcher }: { file?: string, watcher?: string }) {
             ? `${problems.length === 1 ? '1 problem' : `${problems.length} problems`}${lineWords.length ? `, at ${lineWords.join(' and ')}` : ''}. Fix ${problems.length === 1 ? 'it' : 'them'} to save the file.`
             : isStep ? 'The file is valid. At its next start, Druks uses the change and cancels the live runs of workflows that use this step.'
             : check.manifest!.kind === 'Watcher' ? <>
-              {hasScript ? <CircleAlert className="wf-bad" size={16} aria-hidden="true" /> : <CircleCheck size={16} aria-hidden="true" />}
-              {hasScript ? "Druks cannot save a watcher with a script here. Write the watcher with 'call', or install it on the server." : 'Ready to save. Druks uses the file after its next start.'}
+              {hasRun ? <CircleAlert className="wf-bad" size={16} aria-hidden="true" /> : <CircleCheck size={16} aria-hidden="true" />}
+              {hasRun ? "Druks cannot save a watcher with 'run' here. Write the watcher with 'call', or install it on the server." : 'Ready to save. Druks uses the file after its next start.'}
               {' '}{check.replacedWatchers.length
                 ? `It replaces the ${check.replacedWatchers.length === 1 ? 'watcher' : 'watchers'} ${new Intl.ListFormat('en-GB').format(check.replacedWatchers.map(workflowLabel))} of the service, because it has the same name or event.`
                 : 'It runs next to the other watchers, when a workflow or a record takes its event.'}
@@ -359,7 +359,7 @@ function Editor({ file, watcher }: { file?: string, watcher?: string }) {
             : <><CircleCheck size={16} aria-hidden="true" />Ready to save. {file ? STATE_NOTES.changed : STATE_NOTES.new}</>}</p>}
           <div>
             <Button onClick={() => navigate(file && kept ? `${base}/${kept}` : '/workflows')} disabled={busy}>Cancel</Button>
-            <Button variant="primary" onClick={() => void save()} disabled={busy || !check?.manifest || Boolean(problems.length) || hasScript}>Save</Button>
+            <Button variant="primary" onClick={() => void save()} disabled={busy || !check?.manifest || Boolean(problems.length) || hasRun}>Save</Button>
           </div>
         </footer>
     )}

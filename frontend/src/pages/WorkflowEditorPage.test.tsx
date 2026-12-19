@@ -55,14 +55,9 @@ emits:
 `
 const CALL = `${WATCHES}call: gmail.list_new_messages\n`
 const GMAIL_WATCHER = { kind: 'Watcher' as const, name: 'gmail-new-emails', changedAt: '2026-12-10T00:00:00Z', text: CALL }
-const SCRIPTED_WATCHER = {
-  ...GMAIL_WATCHER,
-  text: `${WATCHES}shell: python
-run: |
-  # Reads the new emails of the inbox.
-  print('{"position": null, "events": []}')
-`,
-}
+// A copy whose poll comes from a package on the server.
+const POLL = 'from acme_orders.watchers import poll\n'
+const RUN = `${WATCHES}run: ${POLL}`
 const WATCHER = { kind: 'Watcher' as const, name: 'gmail-new-emails' }
 const REPLACES = 'It replaces the watcher Gmail new emails of the service, because it has the same name or event.'
 const NEXT_TO = 'It runs next to the other watchers, when a workflow or a record takes its event.'
@@ -313,17 +308,17 @@ describe('WorkflowEditorPage', () => {
     expect(check).not.toHaveBeenCalled()
   })
 
-  it('copies the watcher of a service as it is, and saves no watcher with a script', async () => {
-    vi.spyOn(api, 'readWatcher').mockResolvedValue(SCRIPTED_WATCHER)
-    vi.spyOn(api, 'checkWorkflowFile').mockResolvedValue({
-      problems: [], manifest: { ...WATCHER, run: 'print()' }, stepFiles: [], replacedWatchers: ['gmail-new-emails'],
-    })
+  it('saves no copy that an author gives a run, and says to install it on the server', async () => {
+    vi.spyOn(api, 'readWatcher').mockResolvedValue(GMAIL_WATCHER)
+    vi.spyOn(api, 'checkWorkflowFile').mockImplementation(async (text) => ({
+      problems: [], manifest: text === RUN ? { ...WATCHER, run: POLL } : WATCHER, stepFiles: [], replacedWatchers: ['gmail-new-emails'],
+    }))
     const create = vi.spyOn(api, 'createWorkflowFile')
     const update = vi.spyOn(api, 'updateWorkflowFile')
     renderEditor(<WorkflowEditorPage />, '/workflows/new?copy=gmail-new-emails')
 
-    expect((await screen.findByLabelText<HTMLTextAreaElement>('Watcher')).value).toBe(SCRIPTED_WATCHER.text)
-    expect(await screen.findByText(`Druks cannot save a watcher with a script here. Write the watcher with 'call', or install it on the server. ${REPLACES}`)).toBeTruthy()
+    fireEvent.change(await screen.findByLabelText<HTMLTextAreaElement>('Watcher'), { target: { value: RUN } })
+    expect(await screen.findByText(`Druks cannot save a watcher with 'run' here. Write the watcher with 'call', or install it on the server. ${REPLACES}`)).toBeTruthy()
     expect(screen.getByRole<HTMLButtonElement>('button', { name: 'Save' }).disabled).toBe(true)
     expect(create).not.toHaveBeenCalled()
     expect(update).not.toHaveBeenCalled()
@@ -365,7 +360,7 @@ describe('WorkflowEditorPage', () => {
     expect(save.disabled).toBe(true)
   })
 
-  it('saves a copy with no script as a new file, and returns to Workflows with fresh lists', async () => {
+  it('saves a copy that calls the client as a new file, and returns to Workflows with fresh lists', async () => {
     const read = vi.spyOn(api, 'readWatcher').mockResolvedValue(GMAIL_WATCHER)
     vi.spyOn(api, 'checkWorkflowFile').mockResolvedValue({ problems: [], manifest: WATCHER, stepFiles: [], replacedWatchers: ['gmail-new-emails'] })
     const create = vi.spyOn(api, 'createWorkflowFile').mockResolvedValue({ file: 'gmail-new-emails.yaml' })

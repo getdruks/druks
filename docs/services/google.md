@@ -99,6 +99,43 @@ runs:
       sender: billing@example.com
 ```
 
+### Watch one label
+
+The watcher of Gmail gives the new mail of the Inbox. To start a run for each
+mail that gets a label, also a mail that arrived before, put this Watcher file
+in `<DRUKS_DATA_DIR>/manifests/` on the server and restart Druks. It has a name
+and an event of its own, so it runs next to the watcher of Gmail. `label` is the
+name of a label or its ID.
+
+```yaml
+apiVersion: druks/v1
+kind: Watcher
+name: acme-billing-mail
+watches: gmail
+access: [gmail.read]
+runs:
+  onSchedule: "*/5 * * * *"
+emits:
+  name: acme.billing_mail
+  label: A mail gets the label Billing in Gmail
+  fields: [message_id, thread_id, sender, subject, snippet]
+run: |
+  async def poll(gmail, position, label):
+      label_id = await gmail.get_label_id(label)
+      position, changes = await gmail.list_changes(position, kind="labelAdded", label=label)
+      # Gmail also lists each other label that such a mail gets, such as a star.
+      ids = [change["message"]["id"] for change in changes if label_id in change["labelIds"]]
+      mails = [await gmail.get_message(message_id) for message_id in dict.fromkeys(ids)]
+      return position, [mail for mail in mails if mail]
+with:
+  label: Billing
+```
+
+`poll` gets the client of the sign-in, so one file serves each person. A mail
+that is under Billing already and gets a star starts no run. The page Workflows
+does not save a watcher with `run`, so an operator installs it on the server.
+See [A watcher that calls a client](/manifest-files#a-watcher-that-calls-a-client).
+
 ### When the watcher delivers mail
 
 Druks polls a live sign-in every five minutes while its owner allows at

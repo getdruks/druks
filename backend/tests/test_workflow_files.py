@@ -69,8 +69,11 @@ emits:
   name: mailgun.bounced
   label: An email bounces in Mailgun
   fields: [address]
-run: echo
+run: |
+  async def poll(mailgun, position):
+      return position, []
 """
+# The example of the docs of Gmail: the mail that gets the label Billing.
 BILLING = """\
 apiVersion: druks/v1
 kind: Watcher
@@ -82,7 +85,16 @@ runs:
 emits:
   name: acme.billing_mail_received
   fields: [sender, subject]
-run: echo
+run: |
+  async def poll(gmail, position, label):
+      label_id = await gmail.get_label_id(label)
+      position, changes = await gmail.list_changes(position, kind="labelAdded", label=label)
+      # Gmail also lists each other label that such a mail gets, such as a star.
+      ids = [change["message"]["id"] for change in changes if label_id in change["labelIds"]]
+      mails = [await gmail.get_message(message_id) for message_id in dict.fromkeys(ids)]
+      return position, [mail for mail in mails if mail]
+with:
+  label: Billing
 """
 MAIL_DESK = """\
 apiVersion: druks/v1
@@ -115,6 +127,19 @@ async def read_page_as(account):
             yield client
     finally:
         current_account_id.reset(token)
+
+
+@pytest.fixture
+def mailgun(declared_services):
+    """Mailgun as a service of Python whose card makes the client that a watcher polls."""
+
+    class Mailgun(Service):
+        class Authentication(auth.Authentication):
+            api_key = auth.ApiKey()
+
+        @classmethod
+        async def get_client(cls):
+            return SimpleNamespace()
 
 
 async def save_file(client, name, text):
@@ -174,11 +199,10 @@ async def test_an_invalid_file_keeps_the_workflow_that_druks_runs(manifests, dru
 
 
 async def test_each_event_of_a_webhook_or_a_watcher_has_its_label(
-    manifests, declared_services, druks_db, monkeypatch
+    manifests, mailgun, druks_db, monkeypatch
 ):
     admin = await Account.get_or_create(druks_db, "admin@example.com")
     monkeypatch.setitem(event_registry, PullRequestOpened.name, PullRequestOpened)
-    (manifests / "mailgun.yaml").write_text(MAILGUN)
     # Nothing takes the event, and a new workflow can name it.
     (manifests / "mailgun-watch-bounces.yaml").write_text(BOUNCES)
     loader.load_installed_apps()
@@ -261,7 +285,9 @@ watches: gmail
 access: [gmail.read]
 runs: {onSchedule: "0 * * * *"}
 emits: {name: gmail.email_received}
-run: echo
+run: |
+  async def poll(gmail, position):
+      return position, []
 """
         )
         events = (await client.get("/api/workflows/events")).json()
@@ -335,7 +361,7 @@ async def test_the_check_names_the_watcher_of_a_service_that_a_new_watcher_repla
     }
 
 
-async def test_a_watcher_with_a_script_passes_the_check_and_no_save_installs_it(
+async def test_a_watcher_with_run_passes_the_check_and_no_save_installs_it(
     manifests, declared_services, druks_db, monkeypatch, tmp_path
 ):
     await Account.get_or_create(druks_db, "admin@example.com")
@@ -345,13 +371,18 @@ async def test_a_watcher_with_a_script_passes_the_check_and_no_save_installs_it(
     [service_file] = GMAIL_WATCHERS.glob("*.yaml")
     service_bytes = service_file.read_bytes()
     marker = tmp_path / "ran"
-    scripts = [
-        BILLING.replace("run: echo", f"shell: python\nrun: open({str(marker)!r}, 'w')"),
-        BILLING.replace("run: echo", f"run: touch {marker}"),
+    head = BILLING.partition("run:")[0]
+    runs = [
+        BILLING,
+        # The top level of the code runs at each poll, and the check runs none of it.
+        f"{head}run: |\n  open({str(marker)!r}, 'w').close()\n\n\n"
+        "  async def poll(gmail, position):\n      return position, []\n",
+        # The package is on the server only.
+        f"{head}run: from acme_orders.watchers import poll\n",
     ]
 
     async with asgi_client(header_app(tmp_path)) as client:
-        for text in scripts:
+        for text in runs:
             checked = await client.post(
                 "/api/workflows/files/check", json={"text": text}, headers=ADMIN
             )
@@ -359,7 +390,7 @@ async def test_a_watcher_with_a_script_passes_the_check_and_no_save_installs_it(
             assert checked.json()["problems"] == []
             assert (refused.status_code, refused.json()["detail"]) == (
                 422,
-                "run: Druks cannot save a watcher with a script here. Write the watcher with "
+                "run: Druks cannot save a watcher with 'run' here. Write the watcher with "
                 "'call', or install it on the server.",
             )
 
@@ -415,8 +446,8 @@ async def test_a_save_refuses_a_copy_that_takes_away_the_event_that_an_app_saves
     loader.load_installed_apps()
     # The copy takes the name of the watcher of the service and emits another event, so after the
     # next start no watcher emits the event that the app saves.
-    copy = BILLING.replace("acme-billing-mail", "gmail-new-emails")
-    copy = copy.replace("run: echo", "call: gmail.list_new_messages\nwith: {label: Billing}")
+    copy = BILLING.replace("acme-billing-mail", "gmail-new-emails").partition("run:")[0]
+    copy += "call: gmail.list_new_messages\nwith: {label: Billing}\n"
 
     async with asgi_client(header_app(tmp_path)) as client:
         refused = await client.post("/api/workflows/files", json={"text": copy}, headers=ADMIN)
@@ -467,11 +498,8 @@ async def test_an_event_lists_the_values_that_an_input_takes_and_its_sign_in(
     assert events["postbox.bounced"]["signIn"] == {"slug": "postbox", "access": ["read", "send"]}
 
 
-async def test_the_map_links_a_workflow_to_its_step_and_watcher(
-    manifests, declared_services, druks_db
-):
+async def test_the_map_links_a_workflow_to_its_step_and_watcher(manifests, mailgun, druks_db):
     admin = await Account.get_or_create(druks_db, "admin@example.com")
-    (manifests / "service.yaml").write_text(MAILGUN)
     (manifests / "watch.yaml").write_text(BOUNCES)
     (manifests / "step.yaml").write_text(
         HELLO + "outputs: [{name: names, type: text, many: true}]\n"
@@ -501,10 +529,9 @@ async def test_the_map_links_a_workflow_to_its_step_and_watcher(
 
 
 async def test_the_map_links_an_app_to_the_watcher_whose_event_its_subscriber_takes(
-    manifests, declared_services, druks_db
+    manifests, mailgun, druks_db
 ):
     admin = await Account.get_or_create(druks_db, "admin@example.com")
-    (manifests / "service.yaml").write_text(MAILGUN)
     # Python keeps the subscribers of each test, so these two events are in no other test.
     (manifests / "watch.yaml").write_text(
         BOUNCES.replace("watch-bounces", "watch-opens").replace("bounced", "opened")

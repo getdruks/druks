@@ -282,15 +282,15 @@ def write_file(target: Path, text: str) -> None:
 async def create_file(text: str) -> str:
     """Put ``text`` in the folder as the new file ``<name>.yaml``, when it passes
     ``check_workflow``, and return the name of the file. Raise ``ManifestError`` also when
-    the file is a watcher with a ``run`` script, or when the folder has a file of that
-    name. A script runs on the app server as the user of Druks, so only an operator
-    installs it."""
+    the file is a watcher with ``run``, or when the folder has a file of that name. The
+    code of ``run`` runs inside Druks, where it can reach the database and the vault, so
+    only an operator installs it."""
     folder = get_settings().manifests_dir
     async with lock(FOLDER_LOCK):
         manifest = await check_workflow(text)
         if manifest.kind == "Watcher" and manifest.run:
             raise ManifestError(
-                "run: Druks cannot save a watcher with a script here. Write the watcher with "
+                "run: Druks cannot save a watcher with 'run' here. Write the watcher with "
                 "'call', or install it on the server."
             )
         target = folder / f"{manifest.name}.yaml"

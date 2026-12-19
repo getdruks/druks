@@ -12,10 +12,10 @@ from druks.models import Base
 
 
 class WatcherPosition(Base):
-    """Where the script of a Watcher file stopped for one vault row: a sign-in that it
-    polls, or the card of the service that it polls. The script decides what a position
-    is, and Druks only gives it back at the next tick. ``run_id`` names the run that wrote
-    the position, so a run writes only over the position that it read."""
+    """Where a Watcher file stopped for one vault row: a sign-in that it polls, or the
+    card of the service that it polls. The call or the poll of the file decides what a
+    position is, and Druks only gives it back at the next tick. ``run_id`` names the run
+    that wrote the position, so a run writes only over the position that it read."""
 
     __tablename__ = "watcher_positions"
 

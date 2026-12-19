@@ -2,23 +2,19 @@
 vault row that it polls: each sign-in of the service that something listens to, or the
 card of a service that people do not sign in to. A run reads the position of its vault
 row in ``<kind>.watcher.read``, polls in ``<kind>.watcher.run``, and saves the new
-position in ``<kind>.watcher.save``. To poll, it runs the script of the file as a process
-on the app server, or it calls the client of the service. Its body then publishes the
-event of each new item."""
+position in ``<kind>.watcher.save``. To poll, it makes the client of the service, and it
+calls the ``call`` of the file or the ``poll`` that the Python of ``run`` defines. Its body
+then publishes the event of each new item."""
 
 import asyncio
-import contextlib
 import copy
+import functools
 import logging
-import os
-import signal
-import tempfile
 from collections.abc import Callable
 
 from blinker import signal as event_signal
 from dbos import error as dbos_error
 from pydantic import ConfigDict, JsonValue, ValidationError, create_model
-from pydantic_core import to_json
 from sqlalchemy import update
 from sqlalchemy.dialects.postgresql import insert
 
@@ -131,38 +127,12 @@ def declare_body(manifest: spec.Watcher, service: type[Service]) -> dict[str, Ca
             "run_id": saved.run_id if saved else None,
         }
 
-    async def run(self: Workflow, position: JsonValue) -> dict:
-        """Run the script with ``position`` and the secrets of the subject of the run,
-        and return its answer. A sign-in is the variable of the slug of its service in
-        upper case, with a token for the ``access`` of the file that lasts the time limit.
-        The secrets stay in this step."""
-        try:
-            async with step_session():
-                subject = await get_subject(self)
-                if is_sign_in:
-                    token = await subject.get_access_token(
-                        service.Authentication.get_client().get_scopes(manifest.access),
-                        min_ttl_seconds=constants.TIME_LIMIT,
-                    )
-                    secrets = {service.slug.upper(): token}
-                else:
-                    secrets = await subject.get_secrets()
-        except (ServiceNotConnectedError, OauthRefreshError) as error:
-            raise FatalError(f"{failure} did not run: {error}") from error
-        command = [constants.COMMANDS[manifest.shell or "bash"], "-c", manifest.run]
-        stdout = await run_script(
-            command,
-            to_json({"position": position}),
-            {"PATH": os.environ["PATH"], **secrets},
-            failure=failure,
-        )
-        return read_answer(stdout, manifest, failure=failure)
-
     async def poll(self: Workflow, position: JsonValue) -> dict:
-        """Call the client of the subject of the run with ``position`` and the ``with`` of
+        """Poll the client of the subject of the run with ``position`` and the ``with`` of
         the file, and return its answer. A sign-in makes its client with
-        ``get_client(connection)``, and a card with ``get_client()``. The client and its
-        credentials stay in this step."""
+        ``get_client(connection)``, and a card with ``get_client()``. The file calls the
+        client in ``call``, or the ``poll`` of ``run`` gets the client as its first
+        argument. The client and its credentials stay in this step."""
         try:
             async with step_session():
                 subject = await get_subject(self)
@@ -172,11 +142,26 @@ def declare_body(manifest: spec.Watcher, service: type[Service]) -> dict[str, Ca
                     client = await service.get_client()
         except (ServiceNotConnectedError, OauthRefreshError) as error:
             raise FatalError(f"{failure} did not run: {error}") from error
-        call = getattr(client, manifest.call.partition(".")[2])
+        if manifest.run:
+            # Each attempt runs the code in a new namespace, so no global of one poll stays
+            # for the next. An error of the code names the file as its source.
+            names = {}
+            try:
+                exec(compile(manifest.run, manifest.name, "exec"), names)
+            # The code runs inside Druks, where an exit stops the server. No new try gives
+            # another answer, so the error ends the step.
+            except (Exception, SystemExit) as error:
+                raise FatalError(
+                    f"{failure} did not run: its code raised {type(error).__name__}: {error}. "
+                    "Correct the code of 'run', or install the package that it imports."
+                ) from error
+            call = functools.partial(names["poll"], client)
+        else:
+            call = getattr(client, manifest.call.partition(".")[2])
         try:
             async with asyncio.timeout(constants.TIME_LIMIT) as limit:
-                # A client can change the values that it gets. Each attempt gets copies, so
-                # a retry gets the saved position and each sign-in the 'with' of the file.
+                # A poll can change the values that it gets. Each attempt gets copies, so a
+                # retry gets the saved position and each sign-in the 'with' of the file.
                 answer = await call(copy.deepcopy(position), **copy.deepcopy(manifest.arguments))
         except TimeoutError as error:
             # A client can raise a TimeoutError of its own, which DBOS tries again.
@@ -186,6 +171,10 @@ def declare_body(manifest: spec.Watcher, service: type[Service]) -> dict[str, Ca
                     "stopped it."
                 ) from error
             raise
+        except SystemExit as error:
+            raise FatalError(
+                f"{failure} raised SystemExit, which stops Druks. Raise an error to fail a poll."
+            ) from error
         return read_answer(answer, manifest, failure=failure)
 
     async def save(self: Workflow, read: dict, answer: dict) -> bool:
@@ -245,114 +234,38 @@ def declare_body(manifest: spec.Watcher, service: type[Service]) -> dict[str, Ca
     return {
         "watcher.tick": step(tick),
         "watcher.read": step(read),
-        "watcher.run": step(poll, retries=2) if manifest.call else step(run),
+        "watcher.run": step(poll, retries=2),
         "watcher.save": step(save),
         "dispatch": classmethod(dispatch),
         "run_multistep": run_multistep,
     }
 
 
-async def run_script(
-    command: list[str], stdin: bytes, env: dict[str, str], *, failure: str
-) -> bytes:
-    """Run ``command`` in a new empty folder and a session of its own, with ``stdin`` and
-    only the variables ``env``, and return its stdout. Stop its process group after
-    ``TIME_LIMIT`` seconds or ``MAX_STDOUT`` bytes of stdout. A stop and an exit code
-    that is not 0 raise ``FatalError``, whose message starts with ``failure``."""
-    with tempfile.TemporaryDirectory() as folder:
-        process = await asyncio.create_subprocess_exec(
-            *command,
-            stdin=asyncio.subprocess.PIPE,
-            stdout=asyncio.subprocess.PIPE,
-            stderr=asyncio.subprocess.PIPE,
-            cwd=folder,
-            env=env,
-            start_new_session=True,
-        )
-
-        async def feed() -> None:
-            # A script that does not read its stdin closes it.
-            with contextlib.suppress(BrokenPipeError, ConnectionResetError):
-                process.stdin.write(stdin)
-                await process.stdin.drain()
-                process.stdin.close()
-
-        async def read_stdout() -> bytes:
-            stdout = b""
-            while chunk := await process.stdout.read(64 * 1024):
-                stdout += chunk
-                if len(stdout) > constants.MAX_STDOUT:
-                    raise FatalError(
-                        f"{failure} printed more than {constants.MAX_STDOUT} bytes. Print one JSON "
-                        "object with the keys position and events, and fewer items."
-                    )
-            return stdout
-
-        try:
-            async with asyncio.timeout(constants.TIME_LIMIT):
-                _, stdout, stderr = await asyncio.gather(
-                    feed(), read_stdout(), process.stderr.read()
-                )
-                code = await process.wait()
-        except TimeoutError as error:
-            raise FatalError(
-                f"{failure} ran longer than {constants.TIME_LIMIT} seconds, so Druks stopped it."
-            ) from error
-        finally:
-            # ast-grep-ignore: rule-2 -- None means that the process still runs.
-            if process.returncode is None:
-                with contextlib.suppress(ProcessLookupError):
-                    os.killpg(process.pid, signal.SIGKILL)
-                await process.wait()
-    if code:
-        end = stderr.decode(errors="replace")[-constants.STDERR_END :]
-        raise FatalError(
-            f"{failure} exited with the code {code}."
-            + (f" The end of its stderr:\n{end}" if end else "")
-        )
-    return stdout
-
-
-def read_answer(answer: bytes | tuple, manifest: spec.Watcher, *, failure: str) -> dict:
-    """The answer of the watcher ``manifest``: an object with the keys ``position`` and
-    ``events``, where each event is an object of fields that ``emits`` names. A script
-    prints it as JSON on stdout, and another key fails the run. A call returns a pair: its
-    position and its items. The position stays as the call gave it, an item drops another
-    key, and a time or an amount in an item becomes text. Raise ``FatalError`` that starts
-    with ``failure`` and gives the reasons."""
-    fields = manifest.emits.field_names
+def read_answer(answer: tuple, manifest: spec.Watcher, *, failure: str) -> dict:
+    """The answer of the watcher ``manifest`` as an object with the keys ``position`` and
+    ``events``. A call and a poll give a pair: the position and the items. The position
+    stays as they gave it. An item drops a key that ``emits`` does not name, and a time or
+    an amount in an item becomes text. Raise ``FatalError`` that starts with ``failure``
+    and gives the reasons."""
     event = create_model(
         manifest.emits.name,
-        __config__=ConfigDict(extra="ignore" if manifest.call else "forbid"),
-        **dict.fromkeys(fields, (object, None)),
+        __config__=ConfigDict(extra="ignore"),
+        **dict.fromkeys(manifest.emits.field_names, (object, None)),
     )
-    shape = create_model(
-        manifest.name,
-        __config__=ConfigDict(extra="forbid"),
-        position=(JsonValue, ...),
-        events=(list[event], ...),
-    )
+    shape = create_model(manifest.name, position=(JsonValue, ...), events=(list[event], ...))
     try:
-        if manifest.call:
-            position, events = answer
-            checked = shape.model_validate({"position": position, "events": events})
-        else:
-            checked = shape.model_validate_json(answer)
+        position, events = answer
+        checked = shape.model_validate({"position": position, "events": events})
         return checked.model_dump(mode="json", exclude_unset=True)
     except ValidationError as error:
         reasons = steps.get_reasons(error)
-    # A call can return no pair, and pydantic finds a value with no JSON form only when it
+    # An answer can be no pair, and pydantic finds a value with no JSON form only when it
     # writes the answer.
     except (TypeError, ValueError) as error:
         reasons = str(error)
-    if manifest.call:
-        raise FatalError(
-            f"{failure} got an answer from {manifest.call} that does not fit: {reasons}. Make "
-            "the call return a pair: a position that is JSON, and a list of objects whose "
-            "values become JSON."
-        )
+    polled = manifest.call or "poll"
     raise FatalError(
-        f"{failure} printed an answer that does not fit: {reasons}. Print one JSON object such "
-        'as {"position": "42", "events": [{...}]}, and write each other line to stderr. The '
-        f"fields of 'emits' are: {', '.join(fields) or 'none'}."
+        f"{failure} got an answer from {polled} that does not fit: {reasons}. Make {polled} "
+        "return a pair: a position that is JSON, and a list of objects whose values become "
+        "JSON."
     )

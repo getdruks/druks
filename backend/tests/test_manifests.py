@@ -11,6 +11,7 @@ import pytest
 import yaml
 from druks import cli
 from druks.durable import FatalError
+from druks.manifests import constants
 from druks.manifests.check import check_manifests
 from druks.manifests.datastructures import NoBox
 from druks.manifests.exceptions import ManifestError
@@ -187,7 +188,8 @@ emits:
   name: gmail.email_received
   fields: [sender, subject, snippet]
 run: |
-  echo '[]'
+  async def poll(gmail, position):
+      return position, []
 """,
     "cloudflare-watch-deploys.yaml": """
 apiVersion: druks/v1
@@ -199,8 +201,7 @@ runs:
 emits:
   name: cloudflare.deployed
   fields: [sender, subject]
-run: |
-  echo '{"position": null, "events": []}'
+run: from acme_deploys.watchers import poll
 """,
     "acme-list-new-items.yaml": """
 apiVersion: druks/v1
@@ -245,8 +246,9 @@ steps:
 
 
 class ItemsClient:
-    """The client of acme and of ledger. Only ``list_new_items`` is a watcher call:
-    ``get_item`` takes no position first, and ``list_cached_items`` is not async."""
+    """The client of each service of the examples that a watcher polls. Only
+    ``list_new_items`` is a watcher call: ``get_item`` takes no position first, and
+    ``list_cached_items`` is not async."""
 
     async def list_new_items(self, position, folder, limit=20):
         return position, []
@@ -271,6 +273,10 @@ def services(declared_services):
             api_token: SecretStr
             account_id: str
 
+        @classmethod
+        async def get_client(cls) -> ItemsClient:
+            return ItemsClient()
+
     class Notary(Service):
         """A service that people do not sign in to, and that has no host."""
 
@@ -292,6 +298,10 @@ def services(declared_services):
                     "modify": ("https://www.googleapis.com/auth/gmail.modify",),
                 },
             )
+
+        @classmethod
+        async def get_client(cls, connection) -> ItemsClient:
+            return ItemsClient()
 
     class Acme(Service):
         """A service that people sign in to, whose client a watcher calls."""
@@ -637,19 +647,6 @@ def fields(manifest):
             lambda manifest: manifest.update({"with": ["Billing"]}),
             "with",
             "Input should be a valid dictionary",
-        ),
-        (
-            "gmail-watch-inbox.yaml",
-            lambda manifest: manifest.update({"with": {"folder": "Billing"}}),
-            "",
-            "The watcher has 'with' and no 'call'. 'with' gives the arguments of a call. Add "
-            "'call', or remove 'with'.",
-        ),
-        (
-            "acme-list-new-items.yaml",
-            lambda manifest: manifest.update(shell="python"),
-            "",
-            "The watcher has 'shell' and no 'run'. Add 'run', or remove 'shell'.",
         ),
     ],
 )
@@ -1243,10 +1240,11 @@ def misspell_a_value_of_a_prompt_that_two_steps_use(manifest):
             "box the sign-in to github.",
         ),
         (
-            "gmail-watch-inbox.yaml",
-            lambda manifest: manifest.update(watches="notary"),
+            "cloudflare-watch-deploys.yaml",
+            lambda manifest: manifest.update(watches="mailgun"),
             "watches",
-            "People do not sign in to 'notary', and it has no host with a pasted secret",
+            "The service 'mailgun' has no client, so a watcher cannot poll it. Watch another "
+            "service.",
         ),
         (
             "gmail-watch-inbox.yaml",
@@ -1309,19 +1307,10 @@ def misspell_a_value_of_a_prompt_that_two_steps_use(manifest):
         ),
         (
             "ledger-list-new-items.yaml",
-            lambda manifest: manifest.update(watches="mailgun", call="mailgun.list_new_items"),
-            "call",
-            "The service 'mailgun' has no client, so a watcher cannot call it. Write the "
-            "watcher with 'run'.",
-        ),
-        (
-            "ledger-list-new-items.yaml",
-            lambda manifest: manifest.update(
-                watches="cloudflare", call="cloudflare.list_new_items"
-            ),
-            "call",
-            "The service 'cloudflare' has no client, so a watcher cannot call it. Write the "
-            "watcher with 'run'.",
+            lambda manifest: manifest.update(watches="notary", call="notary.list_new_items"),
+            "watches",
+            "The service 'notary' has no client, so a watcher cannot poll it. Watch another "
+            "service.",
         ),
         (
             "acme-list-new-items.yaml",
@@ -1365,54 +1354,173 @@ async def make_a_client_with_a_name_that_its_module_lacks(
     return ItemsClient()
 
 
+def poll_with_a_package(manifest):
+    """The watcher polls with a function of a package in place of its call."""
+    del manifest["call"]
+    manifest["run"] = "from acme_items.watchers import poll\n"
+
+
 @pytest.mark.parametrize(
-    ("watches", "make_a_client", "reason"),
+    ("watches", "make_a_client", "change", "reason"),
     [
         (
             "acme",
             make_a_client_from_nothing,
+            None,
             "People sign in to 'acme', so Druks polls each sign-in with the client that "
-            "get_client(connection) makes. The get_client of 'acme' takes nothing. Write the "
-            "watcher with 'run'.",
+            "get_client(connection) makes. The get_client of 'acme' takes nothing. Watch "
+            "another service.",
+        ),
+        (
+            "acme",
+            make_a_client_from_nothing,
+            poll_with_a_package,
+            "People sign in to 'acme', so Druks polls each sign-in with the client that "
+            "get_client(connection) makes. The get_client of 'acme' takes nothing. Watch "
+            "another service.",
         ),
         (
             "acme",
             make_a_client_from_a_sign_in_and_a_session,
+            None,
             "People sign in to 'acme', so Druks polls each sign-in with the client that "
             "get_client(connection) makes. The get_client of 'acme' takes connection, session. "
-            "Write the watcher with 'run'.",
+            "Watch another service.",
         ),
         (
             "acme",
             make_a_client_from_a_sign_in_by_keyword,
+            None,
             "People sign in to 'acme', so Druks polls each sign-in with the client that "
             "get_client(connection) makes. The get_client of 'acme' takes connection only as a "
-            "keyword argument. Write the watcher with 'run'.",
+            "keyword argument. Watch another service.",
         ),
         (
             "acme",
             make_a_client_with_a_name_that_its_module_lacks,
+            None,
             "Druks cannot read the annotations of the get_client of 'acme': name 'Connection' is "
             "not defined. Import each name that they use at run time, not only for type checking.",
         ),
         (
             "ledger",
             make_a_client_from_a_sign_in,
+            None,
             "People do not sign in to 'ledger', so Druks polls its card with the client that "
-            "get_client() makes. The get_client of 'ledger' takes connection. A script cannot "
-            "reach 'ledger' either. Watch another service.",
+            "get_client() makes. The get_client of 'ledger' takes connection. Watch another "
+            "service.",
+        ),
+        (
+            "ledger",
+            make_a_client_from_a_sign_in,
+            poll_with_a_package,
+            "People do not sign in to 'ledger', so Druks polls its card with the client that "
+            "get_client() makes. The get_client of 'ledger' takes connection. Watch another "
+            "service.",
         ),
     ],
 )
-def test_the_check_refuses_a_call_of_a_client_that_druks_cannot_make(
-    tmp_path, monkeypatch, watches, make_a_client, reason
+def test_the_check_refuses_a_watcher_of_a_client_that_druks_cannot_make(
+    tmp_path, monkeypatch, watches, make_a_client, change, reason
 ):
     monkeypatch.setattr(service_registry.get(watches), "get_client", classmethod(make_a_client))
+    name = f"{watches}-list-new-items.yaml"
 
     with pytest.raises(ManifestError) as refused:
-        check_manifests(write_installation(tmp_path))
+        check_manifests(write_installation(tmp_path, name, change))
 
-    assert str(refused.value) == f"{tmp_path / f'{watches}-list-new-items.yaml'}: call: {reason}"
+    assert str(refused.value) == f"{tmp_path / name}: watches: {reason}"
+
+
+def test_the_check_reads_the_annotations_of_get_client_only_for_a_call(tmp_path, monkeypatch):
+    monkeypatch.setattr(
+        service_registry.get("acme"),
+        "get_client",
+        classmethod(make_a_client_with_a_name_that_its_module_lacks),
+    )
+
+    check_manifests(write_installation(tmp_path, "acme-list-new-items.yaml", poll_with_a_package))
+
+
+# The script of a watcher, which printed its answer on stdout.
+SCRIPT = """echo '{"position": null, "events": []}'\n"""
+# The parser of Python stops at this many levels.
+DEEP_CODE = "rows = " + "not " * 20_000 + "1\n"
+
+
+def test_the_start_refuses_an_installed_watcher_that_keeps_its_shell(tmp_path):
+    installation = tmp_path / "manifests"
+    installation.mkdir()
+    path = write_manifest(
+        installation,
+        "gmail-watch-inbox.yaml",
+        lambda manifest: manifest.update(shell="bash", run=SCRIPT),
+    )
+
+    with pytest.raises(ManifestError) as refused:
+        check_manifests([], installation=installation)
+
+    assert str(refused.value) == (
+        f"{path}: shell: The format has no key 'shell' here. Remove the key, or correct its name."
+    )
+
+
+@pytest.mark.parametrize(
+    ("run", "reason"),
+    [
+        (SCRIPT, "Line 1 is not Python: invalid syntax."),
+        (
+            "async def list_mail(gmail, position):\n    return position, []\n",
+            "The code defines no poll at its top level.",
+        ),
+        (
+            "def poll(gmail, position):\n    return position, []\n",
+            "Line 1 defines poll with no async, and Druks awaits poll.",
+        ),
+        (
+            DEEP_CODE,
+            "The code holds too many expressions inside each other for Python to read.",
+        ),
+    ],
+)
+def test_the_command_says_to_write_poll_for_a_watcher_with_no_async_poll(
+    tmp_path, monkeypatch, run, reason
+):
+    path = write_manifest(
+        tmp_path, "gmail-watch-inbox.yaml", lambda manifest: manifest.update(run=run)
+    )
+    monkeypatch.setattr(sys, "argv", ["druks", "check", "manifest", str(path)])
+
+    with pytest.raises(SystemExit) as exited:
+        cli.main()
+
+    assert str(exited.value.code) == (
+        f"druks check manifest:\n{path}: run: {reason} Write Python that defines async def "
+        "poll(client, position)."
+    )
+
+
+@pytest.mark.parametrize("name", ["poll", "list_orders as poll"])
+def test_the_command_counts_only_the_import_of_poll_as_used(tmp_path, monkeypatch, capsys, name):
+    # No package acme_orders is installed, and the command imports none.
+    imported = f"from acme_orders.watchers import {name}\n"
+    path = write_manifest(
+        tmp_path, "gmail-watch-inbox.yaml", lambda manifest: manifest.update(run=imported)
+    )
+    monkeypatch.setattr(sys, "argv", ["druks", "check", "manifest", str(path)])
+    cli.main()
+    assert capsys.readouterr().out == f"{path}: ok\n"
+
+    write_manifest(
+        tmp_path,
+        "gmail-watch-inbox.yaml",
+        lambda manifest: manifest.update(run=f"import os\n\n{imported}"),
+    )
+    with pytest.raises(SystemExit) as exited:
+        cli.main()
+
+    [refusal] = str(exited.value.code).splitlines()[1:]
+    assert refusal.startswith(f"{path}: run: Line 1: ruff F401: `os` imported but unused")
 
 
 def use_a_step_file_as_a_user(manifest):
@@ -2878,6 +2986,12 @@ def write_script(folder, script, shell):
             "run",
             "Line 3 is not bash: syntax error",
         ),
+        (
+            "peer-tracker.yaml",
+            lambda manifest: step(manifest, "tabulate").update(run=DEEP_CODE),
+            "workflows.0.steps.1.run",
+            "The code holds too many expressions inside each other for Python to read. Correct it.",
+        ),
     ],
 )
 def test_the_check_refuses_a_script_that_does_not_parse(tmp_path, name, change, key, reason):
@@ -2935,6 +3049,23 @@ def test_the_command_names_the_linter_that_is_not_installed(tmp_path, monkeypatc
         "druks check manifest:\nshellcheck is not installed, and 'druks check manifest' "
         "lints each bash script with it. Install shellcheck, or pass --no-lint."
     )
+
+
+def test_the_command_says_that_the_linter_stopped_with_an_error(tmp_path, monkeypatch):
+    path = write_script(tmp_path, "print('{}')\n", "python")
+    # An older ruff refuses an option that it does not know, and prints no finding.
+    monkeypatch.setattr(constants, "RUFF", [*constants.RUFF, "--no-such-option"])
+    monkeypatch.setattr(sys, "argv", ["druks", "check", "manifest", str(path)])
+
+    with pytest.raises(SystemExit) as exited:
+        cli.main()
+
+    refusal = str(exited.value.code)
+    assert refusal.startswith(
+        "druks check manifest:\nruff did not lint the script of 'run': error: unexpected "
+        "argument '--no-such-option'"
+    )
+    assert refusal.endswith("Install a newer ruff, or pass --no-lint.")
 
 
 @pytest.fixture

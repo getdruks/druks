@@ -1249,9 +1249,7 @@ a delivery that Zoom signed more than five minutes before. It publishes
 
 Zoom keeps the file of a recording on another host than `api.zoom.us`. A
 sandbox sends the sign-in only to `api.zoom.us`, so a step lists the recordings
-and cannot download a file. A
-[Watcher file](manifest-files.md#a-watcher-file) runs on the app server and
-downloads the file with the same sign-in.
+and cannot download a file.
 
 ## Calls
 

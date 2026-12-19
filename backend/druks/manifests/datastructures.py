@@ -32,17 +32,6 @@ class WatchedCard(Subject):
     def service(self) -> type[Service]:
         return registry.service_registry.get(self.id)
 
-    async def get_secrets(self) -> dict[str, str]:
-        """Each secret field and each fact of the card as the variable
-        ``<SLUG>_<FIELD>``, as a step gets them."""
-        card = await self.service.get()
-        values = {}
-        for field in vars(self.service.fields).values():
-            value = (card.secrets if field.is_secret else card.identity).get(field.name)
-            if value:
-                values[field.secret_name.upper()] = value
-        return values
-
 
 class NoBox:
     """The ``workspace`` of a prompt that ``try_step`` renders with no box. A read of it

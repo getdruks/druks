@@ -41,7 +41,5 @@ MAX_HOPS = 10
 TIMER_WORKFLOW = "druks.manifest_timer"
 # Where a person connects a sign-in and allows an app on it.
 SIGN_INS_URL = "/settings/connections?tab=services"
-# How long the script of a watcher runs before Druks stops it, in seconds.
+# How long a poll of a watcher waits before Druks stops it, in seconds.
 TIME_LIMIT = 60
-# How much a script can print on stdout, in bytes.
-MAX_STDOUT = 1024 * 1024

@@ -233,7 +233,8 @@ def declare_watcher(manifest: spec.Watcher) -> None:
     card of a service that people do not sign in to. The class keeps the file as
     ``watcher``: ``steps.start_on_event`` reads the ``manifest`` of each workflow."""
     name = manifest.emits.name
-    # A script prints the values of the fields, so they have no type.
+    # A call or a poll gives each field any value that becomes JSON, so the fields have no
+    # type.
     event = pydantic.create_model(name, **dict.fromkeys(manifest.emits.field_names, (object, None)))
     event.event_label = manifest.emits.label or ""
     registry.event_registry[name] = event

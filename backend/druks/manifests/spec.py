@@ -970,19 +970,20 @@ class Emits(Part):
 
 
 class Watcher(Manifest):
-    """A Watcher file polls with a script in ``run``, or with a call of the client of the
-    watched service in ``call``, whose other arguments ``with`` gives by name."""
+    """A Watcher file polls with the client of the watched service: with a call of the
+    client in ``call``, or with the function ``poll`` that the Python of ``run`` defines.
+    ``with`` gives the other arguments of either by name."""
 
     kind: Literal["Watcher"]
     name: PoolName
     description: str | None = None
     watches: str
-    # What the token of the polled sign-in can do, as the ``access`` of a step.
+    # What the watcher needs of the polled sign-in, written as the ``access`` of a step.
+    # The token of the client is the token of the whole sign-in.
     access: list[str] = []
     runs: WatcherRuns
     emits: Emits
     run: str | None = None
-    shell: Shell | None = None
     call: str | None = None
     arguments: dict[str, JsonValue] = pydantic.Field({}, alias="with")
 
@@ -992,17 +993,6 @@ class Watcher(Manifest):
             raise PydanticCustomError(
                 "watcher_ways",
                 "A Watcher file has one of 'run' and 'call'. Keep exactly one of them.",
-            )
-        if self.shell and not self.run:
-            raise PydanticCustomError(
-                "shell_without_run",
-                "The watcher has 'shell' and no 'run'. Add 'run', or remove 'shell'.",
-            )
-        if self.arguments and not self.call:
-            raise PydanticCustomError(
-                "with_without_call",
-                "The watcher has 'with' and no 'call'. 'with' gives the arguments of a call. "
-                "Add 'call', or remove 'with'.",
             )
         if self.call:
             service, _, name = self.call.partition(".")

@@ -5,7 +5,6 @@ import os
 import shutil
 import subprocess
 import sys
-import textwrap
 from contextlib import asynccontextmanager
 from datetime import UTC, datetime, timedelta
 from decimal import Decimal
@@ -43,7 +42,7 @@ from druks.apps import loader
 from druks.chat.enums import ConversationSource
 from druks.chat.models import Conversation
 from druks.database import configure_session, get_session, session_scope
-from druks.durable import AgentCall, Run, RunState, WorkflowError
+from druks.durable import AgentCall, FatalError, Run, RunState, WorkflowError
 from druks.durable.constants import FILE_CHANGED_FAILURE
 from druks.durable.dbos_state import workflow_status
 from druks.durable.engine import (
@@ -954,7 +953,8 @@ records:
       onEvent:
         issue.saved: {}
 """
-# A watcher runs the Python file that SCRIPT names, which a test writes.
+# A watcher imports its poll as from a package of the server. MODULE names this module,
+# whose function poll stands in for the package.
 MAIL_WATCHER_FILE = """
 apiVersion: druks/v1
 kind: Watcher
@@ -966,9 +966,9 @@ runs:
 emits:
   name: mailhost.mail_received
   fields: [sender, subject, name]
-shell: python
-run: |
-  exec(open("SCRIPT").read())
+run: from MODULE import poll
+with:
+  folder: Inbox
 """
 TRIAGE_APP_FILE = """
 apiVersion: druks/v1
@@ -1049,15 +1049,17 @@ workflows:
 BOUNCE_WATCHER_FILE = """
 apiVersion: druks/v1
 kind: Watcher
-name: mailgun-watch-bounces
-watches: mailgun
+name: postbox-watch-bounces
+watches: postbox
 runs:
   onSchedule: "0 0 1 1 *"
 emits:
-  name: mailgun.bounced
+  name: postbox.bounced
   fields: [address, reason]
 run: |
-  python3 SCRIPT
+  async def poll(postbox, position):
+      bounce = {"address": "a@example.com", "reason": "full"}
+      return postbox.credential, [bounce]
 """
 BOUNCE_APP_FILE = """
 apiVersion: druks/v1
@@ -1070,12 +1072,12 @@ records:
       - {name: reason, type: text}
     saves:
       onEvent:
-        mailgun.bounced: {}
+        postbox.bounced: {}
 workflows:
   - name: note_bounce
     runs:
       onEvent:
-        mailgun.bounced: {}
+        postbox.bounced: {}
     inputs:
       - {name: address, type: text}
     steps:
@@ -1084,13 +1086,15 @@ workflows:
 IDLE_WATCHER_FILE = """
 apiVersion: druks/v1
 kind: Watcher
-name: mailgun-watch-idle
-watches: mailgun
+name: postbox-watch-idle
+watches: postbox
 runs:
   onSchedule: "0 0 1 1 *"
 emits:
-  name: mailgun.idled
-run: echo
+  name: postbox.idled
+call: postbox.list_new_mail
+with:
+  folder: Billing
 """
 LIST_WATCHER_FILE = """
 apiVersion: druks/v1
@@ -1121,6 +1125,29 @@ call: postbox.list_new_mail
 with:
   folder: Billing
 """
+# The example of the docs of Gmail, on mailhost: a poll that takes the mail that gets a label.
+BILLING_WATCHER_FILE = """
+apiVersion: druks/v1
+kind: Watcher
+name: mailhost-watch-billing
+watches: mailhost
+access: [mailhost.labels]
+runs:
+  onSchedule: "0 0 1 1 *"
+emits:
+  name: mailhost.billing_mail
+  fields: [message_id, sender]
+run: |
+  async def poll(gmail, position, label):
+      label_id = await gmail.get_label_id(label)
+      position, changes = await gmail.list_changes(position, kind="labelAdded", label=label)
+      # Gmail also lists each other label that such a mail gets, such as a star.
+      ids = [change["message"]["id"] for change in changes if label_id in change["labelIds"]]
+      mails = [await gmail.get_message(message_id) for message_id in dict.fromkeys(ids)]
+      return position, [mail for mail in mails if mail]
+with:
+  label: Billing
+"""
 BILLS_APP_FILE = """
 apiVersion: druks/v1
 kind: App
@@ -1140,18 +1167,44 @@ workflows:
         postbox.mail_listed: {}
     steps:
       - {name: file, run: file}
+  - name: file_bill
+    runs:
+      onEvent:
+        mailhost.billing_mail: {}
+    inputs:
+      - {name: account, type: mailhost}
+      - {name: message_id, type: text}
+    steps:
+      - {name: file, run: file}
 """
 
 
 class MailClient:
     """The client of mailhost and of postbox, with the token of a sign-in or the key of
-    a card. ``list_new_mail`` is its watcher call, and a test gives its answer."""
+    a card. ``list_new_mail`` is its watcher call, and a test gives its answer. The other
+    methods read a mailbox as the client of Gmail does. Its one label is Billing, and a
+    test gives its changes."""
 
     def __init__(self, credential: str):
         self.credential = credential
 
     async def list_new_mail(self, position, folder, limit=50):
         return position, []
+
+    async def get_label_id(self, label):
+        return {"Billing": "Label_7"}.get(label)
+
+    async def list_changes(self, position, *, kind, label=None, limit=50):
+        return position, []
+
+    async def get_message(self, message_id):
+        return {"message_id": message_id, "sender": f"{message_id}@example.com"}
+
+
+async def poll(mailhost, position, folder):
+    """The poll that the Watcher file mailhost-watch-inbox imports. It lists the new mail
+    of ``folder`` with the client of the sign-in."""
+    return await mailhost.list_new_mail(position, folder)
 
 
 @pytest.fixture(scope="module", autouse=True)
@@ -1195,22 +1248,20 @@ async def runtime(tmp_path_factory):
     (data_dir / "manifests" / "hear-pushes.yaml").write_text(EVENT_APP_FILE)
     (data_dir / "manifests" / "save-issues.yaml").write_text(SAVE_APP_FILE)
     (data_dir / "manifests" / "log-issues.yaml").write_text(LOG_APP_FILE)
-    scripts = tmp_path_factory.mktemp("scripts")
     (data_dir / "manifests" / "mailhost-watch-inbox.yaml").write_text(
-        MAIL_WATCHER_FILE.replace("SCRIPT", str(scripts / "mailhost.py"))
+        MAIL_WATCHER_FILE.replace("MODULE", __name__)
     )
     (data_dir / "manifests" / "triage-mail.yaml").write_text(TRIAGE_APP_FILE)
     (data_dir / "manifests" / "sort-new-mail.yaml").write_text(SORT_WORKFLOW_FILE)
     (data_dir / "manifests" / "reply-mail.yaml").write_text(REPLY_APP_FILE)
     (data_dir / "manifests" / "review-a-reply.yaml").write_text(REVIEW_WORKFLOW_FILE)
     (data_dir / "manifests" / "meeting-notes.yaml").write_text(MEETING_APP_FILE)
-    (data_dir / "manifests" / "mailgun-watch-bounces.yaml").write_text(
-        BOUNCE_WATCHER_FILE.replace("SCRIPT", str(scripts / "mailgun.py"))
-    )
+    (data_dir / "manifests" / "postbox-watch-bounces.yaml").write_text(BOUNCE_WATCHER_FILE)
     (data_dir / "manifests" / "keep-bounces.yaml").write_text(BOUNCE_APP_FILE)
-    (data_dir / "manifests" / "mailgun-watch-idle.yaml").write_text(IDLE_WATCHER_FILE)
+    (data_dir / "manifests" / "postbox-watch-idle.yaml").write_text(IDLE_WATCHER_FILE)
     (data_dir / "manifests" / "mailhost-list-new-mail.yaml").write_text(LIST_WATCHER_FILE)
     (data_dir / "manifests" / "postbox-list-new-mail.yaml").write_text(CARD_LIST_WATCHER_FILE)
+    (data_dir / "manifests" / "mailhost-watch-billing.yaml").write_text(BILLING_WATCHER_FILE)
     (data_dir / "manifests" / "file-bills.yaml").write_text(BILLS_APP_FILE)
     shutil.copy(Path(__file__).parent / "vendor-review.yaml", data_dir / "manifests")
     shutil.copy(Path(__file__).parent / "mailgun.yaml", data_dir / "manifests")
@@ -1401,7 +1452,6 @@ async def runtime(tmp_path_factory):
             ask_again=AskAgain,
             relay=Relay,
             peer=peer,
-            scripts=scripts,
         )
     finally:
         shutdown()
@@ -5052,17 +5102,7 @@ def test_a_service_lists_the_app_of_a_step_with_an_actor_for_a_sign_in(runtime):
 
 WATCH = "mailhost-watch-inbox"
 TRIAGE_MAIL = "triage_mail.triage"
-BOUNCES = "mailgun-watch-bounces"
-
-
-def watching(runtime, service, script):
-    """The watcher on ``service`` runs the Python ``script``."""
-    (runtime.scripts / f"{service}.py").write_text(textwrap.dedent(script))
-
-
-def prints(answer) -> str:
-    """A script that prints ``answer`` as JSON."""
-    return f"print({json.dumps(json.dumps(answer))})\n"
+BOUNCES = "postbox-watch-bounces"
 
 
 @pytest.fixture
@@ -5132,20 +5172,15 @@ async def add_position(runtime, secret_id, position, run_id="seed", name=WATCH):
 
 
 async def test_a_tick_polls_each_sign_in_that_lists_the_app_as_its_owner_and_keeps_its_position(
-    runtime, inboxes
+    runtime, inboxes, monkeypatch
 ):
     ana, ana_sign_in = await let_triage(runtime, "ana-watch@example.com")
     ben, ben_sign_in = await sign_in_to(runtime, "mailhost", "ben-watch@example.com", ["mail.read"])
-    watching(
-        runtime,
-        "mailhost",
-        """
-        import json, os, sys
-        given = json.load(sys.stdin)["position"]
-        seen = {"given": given, "env": sorted(os.environ), "token": os.environ["MAILHOST"]}
-        print(json.dumps({"position": seen, "events": []}))
-        """,
-    )
+
+    async def list_new_mail(credential, position):
+        return {"given": position, "token": credential}, []
+
+    calls = answering_calls(monkeypatch, list_new_mail)
 
     [first] = await tick_runs(runtime, WATCH)
 
@@ -5154,12 +5189,11 @@ async def test_a_tick_polls_each_sign_in_that_lists_the_app_as_its_owner_and_kee
     assert (first.is_hidden_from(ana.id), first.is_hidden_from(ben.id)) == (False, True)
     # The email is the identity key of mailhost, so the sign-in has no login to show.
     assert first.subject_key == ana_sign_in
+    # The imported poll gets the client of the sign-in, the position and the 'with' of the file.
+    assert calls == [(f"token-{ana_sign_in}", None, "Inbox")]
     saved = await get_position(runtime, ana_sign_in)
-    # Python sets LC_CTYPE itself when it starts in the C locale.
-    assert set(saved.position["env"]) - {"LC_CTYPE"} == {"MAILHOST", "PATH"}
-    assert (saved.position["given"], saved.position["token"], saved.run_id) == (
-        None,
-        f"token-{ana_sign_in}",
+    assert (saved.position, saved.run_id) == (
+        {"given": None, "token": f"token-{ana_sign_in}"},
         first.id,
     )
 
@@ -5173,7 +5207,7 @@ async def test_a_tick_polls_each_sign_in_that_lists_the_app_as_its_owner_and_kee
 
 
 async def test_each_item_starts_the_workflow_on_its_sign_in_in_order_with_the_sign_in_in_its_box(
-    runtime, box, inboxes
+    runtime, box, inboxes, monkeypatch
 ):
     ana, ana_sign_in = await let_triage(runtime, "ana-items@example.com")
     ben, ben_sign_in = await let_triage(runtime, "ben-items@example.com")
@@ -5181,7 +5215,7 @@ async def test_each_item_starts_the_workflow_on_its_sign_in_in_order_with_the_si
         {"sender": "a@example.com", "name": "first"},
         {"sender": "b@example.com", "name": "second"},
     ]
-    watching(runtime, "mailhost", prints({"position": "42", "events": items}))
+    answering_calls(monkeypatch, [("42", items)] * 2)
 
     await tick_runs(runtime, WATCH)
 
@@ -5203,7 +5237,7 @@ async def test_each_item_starts_the_workflow_on_its_sign_in_in_order_with_the_si
 
 
 async def test_a_workflow_file_runs_on_the_sign_in_of_each_person_who_lets_it(
-    runtime, box, inboxes
+    runtime, box, inboxes, monkeypatch
 ):
     scopes = ["mail.labels", "mail.read", "mail.threads"]
     ana, sign_in = await sign_in_to(runtime, "mailhost", "ana-sorts@example.com", scopes)
@@ -5211,7 +5245,7 @@ async def test_a_workflow_file_runs_on_the_sign_in_of_each_person_who_lets_it(
     assert "sort-new-mail" in service_registry.get("mailhost").list_sign_in_apps()
     async with session_scope(runtime.engine) as session:
         (await session.get(VaultSecret, sign_in)).apps = ["sort-new-mail"]
-    watching(runtime, "mailhost", prints({"position": "1", "events": [{"sender": "a"}]}))
+    answering_calls(monkeypatch, [("1", [{"sender": "a"}])])
     before = await list_run_ids(runtime, "sort-new-mail")
 
     [polled] = await tick_runs(runtime, WATCH)
@@ -5313,14 +5347,14 @@ async def test_an_ask_of_a_workflow_file_parks_for_the_account_of_the_run_alone_
 
 
 async def test_an_event_of_a_sign_in_adds_a_row_with_its_person_whose_sign_in_a_step_acts_with(
-    runtime, box, inboxes
+    runtime, box, inboxes, monkeypatch
 ):
     ana, sign_in = await sign_in_to(
         runtime, "mailhost", "ana-meeting@example.com", ["mail.read", "mail.compose"]
     )
     async with session_scope(runtime.engine) as session:
         (await session.get(VaultSecret, sign_in)).apps = ["meeting_notes"]
-    watching(runtime, "mailhost", prints({"position": "1", "events": [{"sender": "call-1"}]}))
+    answering_calls(monkeypatch, [("1", [{"sender": "call-1"}])])
     before = await list_run_ids(runtime, SEND_MINUTES)
 
     # The watcher polls a sign-in that lists an app whose record saves its event.
@@ -5377,9 +5411,9 @@ def test_a_service_shows_the_app_whose_record_saves_the_items_of_a_sign_in_as_sh
     assert shown.shared_apps == ["meeting_notes"]
 
 
-async def test_a_python_subscriber_alone_makes_no_sign_in_polled(runtime, inboxes):
+async def test_a_python_subscriber_alone_makes_no_sign_in_polled(runtime, inboxes, monkeypatch):
     await sign_in_to(runtime, "mailhost", "cy-subscriber@example.com")
-    watching(runtime, "mailhost", prints({"position": 1, "events": [{"subject": "Hi"}]}))
+    answering_calls(monkeypatch, [(1, [{"subject": "Hi"}])])
 
     async def take(name, **published):
         pass
@@ -5393,66 +5427,11 @@ async def test_a_python_subscriber_alone_makes_no_sign_in_polled(runtime, inboxe
     assert runs == []
 
 
-async def test_a_script_that_runs_too_long_is_stopped_and_the_run_fails(
-    runtime, inboxes, monkeypatch
-):
-    monkeypatch.setattr(constants, "TIME_LIMIT", 1)
-    _, sign_in = await let_triage(runtime, "fay-hang@example.com")
-    watching(runtime, "mailhost", "import time\ntime.sleep(30)\n")
-
-    [run] = await tick_runs(runtime, WATCH)
-
-    assert (run.state, run.failure) == (
-        RunState.FAILED,
-        f"The watcher '{WATCH}' ran longer than 1 seconds, so Druks stopped it.",
-    )
-    assert not await get_position(runtime, sign_in)
-
-
-@pytest.mark.parametrize(
-    ("script", "failure"),
-    [
-        (
-            "import sys\nsys.stderr.write('down')\nsys.exit(3)\n",
-            f"The watcher '{WATCH}' exited with the code 3. The end of its stderr:\ndown",
-        ),
-        (
-            prints({"position": 2, "events": [{"sender": "a"}, {"from": "b"}]}),
-            f"The watcher '{WATCH}' printed an answer that does not fit: events.1.from: Extra "
-            "inputs are not permitted.",
-        ),
-        ("print('x' * 1048577)\n", f"The watcher '{WATCH}' printed more than 1048576 bytes."),
-    ],
-)
-async def test_a_wrong_answer_fails_the_run_keeps_the_position_and_publishes_nothing(
-    runtime, inboxes, script, failure
-):
-    _, sign_in = await let_triage(runtime, f"gil-{uuid4()}@example.com")
-    await add_position(runtime, sign_in, "old")
-    watching(runtime, "mailhost", script)
-
-    [run] = await tick_runs(runtime, WATCH)
-
-    assert run.state == RunState.FAILED
-    assert run.failure.startswith(failure)
-    saved = await get_position(runtime, sign_in)
-    assert (saved.position, saved.run_id) == ("old", "seed")
-    assert await list_triage_runs(runtime, sign_in) == []
-
-
 async def test_a_revoked_sign_in_fails_its_run_gets_no_tick_and_goes_on_from_its_position(
     runtime, inboxes
 ):
     ana, sign_in = await let_triage(runtime, "hal-revoked@example.com")
     await add_position(runtime, sign_in, "kept")
-    watching(
-        runtime,
-        "mailhost",
-        """
-        import json, sys
-        print(json.dumps({"position": json.load(sys.stdin)["position"], "events": []}))
-        """,
-    )
     async with session_scope(runtime.engine) as session:
         row = await session.get(VaultSecret, sign_in)
         await row.revoke()
@@ -5478,32 +5457,44 @@ async def test_a_revoked_sign_in_fails_its_run_gets_no_tick_and_goes_on_from_its
 
 
 async def test_a_watcher_that_fails_again_and_again_sends_one_notification_until_a_tick_passes(
-    runtime, inboxes
+    runtime, inboxes, monkeypatch
 ):
     await let_triage(runtime, "jo-down@example.com")
-    failing = "import sys\nsys.exit(1)\n"
+    # A FatalError fails the run with no retry.
+    failing = FatalError("the service is down")
+    answering_calls(monkeypatch, [failing, failing, (1, []), failing])
     sent = []
-    for script in (failing, failing, prints({"position": 1, "events": []}), failing):
-        watching(runtime, "mailhost", script)
+    for _ in range(4):
         [run] = await tick_runs(runtime, WATCH)
         sent.append(len(await list_failure_notifications(runtime.engine, run.id)))
 
     assert sent == [1, 0, 0, 1]
 
 
-async def test_a_watcher_on_a_card_runs_once_as_the_default_account_and_saves_and_starts(
-    runtime, box, mailgun_card
+async def test_code_that_fails_before_poll_fails_the_run_with_the_error_and_the_fix(
+    runtime, inboxes, monkeypatch
 ):
-    answering_scripts(box)
-    watching(
-        runtime,
-        "mailgun",
-        """
-        import json, os
-        bounce = {"address": "a@example.com", "reason": "full"}
-        print(json.dumps({"position": os.environ["MAILGUN_API_KEY"], "events": [bounce]}))
-        """,
+    await let_triage(runtime, "kim-import@example.com")
+    # The file imports poll from this module.
+    monkeypatch.delattr(sys.modules[__name__], "poll")
+
+    [run] = await tick_runs(runtime, WATCH)
+
+    assert run.state == RunState.FAILED
+    assert run.failure.startswith(
+        f"The watcher '{WATCH}' did not run: its code raised ImportError: cannot import name 'poll'"
     )
+    assert run.failure.endswith(
+        "Correct the code of 'run', or install the package that it imports."
+    )
+
+
+async def test_a_watcher_on_a_card_runs_once_as_the_default_account_and_saves_and_starts(
+    runtime, box
+):
+    async with session_scope(runtime.engine):
+        card = await connect_service("postbox", identity={}, secrets={"api_key": "box-key"})
+    answering_scripts(box)
     bounces = get_workflow("keep_bounces.note_bounce")
     before = await list_run_ids(runtime, bounces.kind)
 
@@ -5514,11 +5505,11 @@ async def test_a_watcher_on_a_card_runs_once_as_the_default_account_and_saves_an
         await get_default_account_id(runtime.engine),
     )
     async with session_scope(runtime.engine) as session:
-        card = await service_registry.get("mailgun").get()
         model = sys.modules["druks_manifest_keep_bounces.manifest"].Bounce
         table = model.__table__
         saved = (await session.execute(select(table.c.address, table.c.reason))).all()
-    assert (await get_position(runtime, card.id, BOUNCES)).position == "re-key"
+    # The poll in the file gives the key of the client of the card as its position.
+    assert (await get_position(runtime, card.id, BOUNCES)).position == "box-key"
     assert saved == [("a@example.com", "full")]
     [noted] = await list_new_runs(runtime, bounces.kind, before)
     assert noted.state == RunState.FINISHED
@@ -5532,9 +5523,9 @@ async def test_a_watcher_whose_event_nothing_takes_is_not_declared_and_logs_one_
     with caplog.at_level(logging.INFO, logger="druks.manifests.loader"):
         manifest_loader.declare_watcher(manifest)
 
-    assert not get_workflow("mailgun-watch-idle")
+    assert not get_workflow("postbox-watch-idle")
     assert caplog.messages == [
-        "Nothing takes the event mailgun.idled of the watcher mailgun-watch-idle, so Druks "
+        "Nothing takes the event postbox.idled of the watcher postbox-watch-idle, so Druks "
         "does not run it."
     ]
 
@@ -5552,12 +5543,15 @@ LIST = "mailhost-list-new-mail"
 CARD_LIST = "postbox-list-new-mail"
 FILE_MAIL = "file_bills.file_mail"
 FILE_CARD_MAIL = "file_bills.file_card_mail"
+BILLING = "mailhost-watch-billing"
+FILE_BILL = "file_bills.file_bill"
 
 
 def answering_calls(monkeypatch, answer) -> list[tuple]:
-    """Make the watcher call of ``MailClient`` answer as a mock with the side effect
+    """Make ``list_new_mail`` of ``MailClient`` answer as a mock with the side effect
     ``answer``: each item of a list in turn, a value or an error, or what a function
-    gives for the credential of the client and the position. Return the calls as they
+    gives for the credential of the client and the position. The watcher that calls it
+    and the poll that the inbox watcher imports both reach it. Return the calls as they
     come, each with the credential, the position and the folder."""
     calls = []
     mock = AsyncMock(side_effect=answer)
@@ -5655,6 +5649,38 @@ async def test_a_watcher_on_a_card_calls_the_client_of_the_card_as_the_default_a
     assert filed.state == RunState.FINISHED
 
 
+async def test_the_poll_in_a_file_starts_the_workflow_only_for_a_mail_that_gets_the_label(
+    runtime, box, inboxes, monkeypatch
+):
+    ana, sign_in = await sign_in_to(runtime, "mailhost", "ana-billing@example.com")
+    async with session_scope(runtime.engine) as session:
+        (await session.get(VaultSecret, sign_in)).apps = ["file_bills"]
+    given = []
+
+    async def list_changes(self, position, *, kind, label=None, limit=50):
+        given.append((self.credential, position, kind, label))
+        # The first mail gets Billing. The second mail is under Billing already and gets a
+        # star.
+        changes = [
+            {"message": {"id": "m1"}, "labelIds": ["Label_7"]},
+            {"message": {"id": "m2"}, "labelIds": ["STARRED"]},
+        ]
+        return "8", changes
+
+    monkeypatch.setattr(MailClient, "list_changes", list_changes)
+    before = await list_run_ids(runtime, FILE_BILL)
+
+    [polled] = await tick_runs(runtime, BILLING)
+
+    assert (polled.state, polled.account_id) == (RunState.FINISHED, ana.id)
+    # The poll gets the client of the sign-in, the position and the label of 'with'.
+    assert given == [(f"token-{sign_in}", None, "labelAdded", "Billing")]
+    assert (await get_position(runtime, sign_in, BILLING)).position == "8"
+    [filed] = await list_new_runs(runtime, FILE_BILL, before)
+    assert (filed.state, filed.account_id) == (RunState.FINISHED, ana.id)
+    assert [each["workflow"]["message_id"] for each in list_stdins(box, "file")] == ["m1"]
+
+
 async def test_a_call_publishes_the_fields_of_emits_as_json_and_saves_its_position_as_given(
     runtime, inboxes, monkeypatch, published
 ):
@@ -5728,8 +5754,8 @@ async def sleep_past_the_limit(credential, position):
         (
             [(datetime(2026, 1, 2, tzinfo=UTC), [])],
             "got an answer from mailhost.list_new_mail that does not fit: position: input was "
-            "not a valid JSON value. Make the call return a pair: a position that is JSON, and "
-            "a list of objects whose values become JSON.",
+            "not a valid JSON value. Make mailhost.list_new_mail return a pair: a position "
+            "that is JSON, and a list of objects whose values become JSON.",
         ),
         (
             [(1, ["a@example.com"])],
@@ -5747,6 +5773,10 @@ async def sleep_past_the_limit(credential, position):
             "decode byte 0xff in position 0: invalid utf-8.",
         ),
         (sleep_past_the_limit, "ran longer than 1 seconds, so Druks stopped it."),
+        (
+            [SystemExit(1)],
+            "raised SystemExit, which stops Druks. Raise an error to fail a poll.",
+        ),
     ],
 )
 async def test_a_call_that_cannot_succeed_fails_the_run_at_once_and_publishes_nothing(
