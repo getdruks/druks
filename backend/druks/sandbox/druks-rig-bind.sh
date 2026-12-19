@@ -50,18 +50,28 @@ case "${1:-}" in
         jq -er .listenAddr "$dir/rig.json"
         ;;
     connect)
+        # A connection that is still open goes to the rig of an earlier binding.
+        ssh -O exit rig 2> /dev/null || true
         mkdir -p "$HOME/.ssh"
         chmod 700 "$HOME/.ssh"
         # The tunnel checks the rig's key, which the address holds. SSH's own check of the
         # host key adds nothing. A tunnel that drops closes no session. Without the keepalive,
-        # `ssh rig` then waits forever.
+        # `ssh rig` then waits forever. The keepalive starts after the rig's first answer, and
+        # ConnectTimeout limits the wait for that answer.
+        #
+        # All commands share one connection. With a tunnel for each command, the tunnel of a
+        # second command stalls the first one, because both have the same key.
         cat > "$dir/rig_ssh_config" << EOF
 Host rig
   ProxyCommand $dir/tailcat --key=$dir/rig.private.json $2 22
   StrictHostKeyChecking no
   UserKnownHostsFile /dev/null
   LogLevel ERROR
+  ConnectTimeout 30
   ServerAliveInterval 30
+  ControlMaster auto
+  ControlPath $dir/rig.sock
+  ControlPersist yes
 EOF
         include="Include $dir/rig_ssh_config"
         config=$HOME/.ssh/config
@@ -71,6 +81,9 @@ EOF
             mv "$config.new" "$config"
             chmod 600 "$config"
         fi
+        # Open the shared connection now. Two first commands at the same time would open a
+        # tunnel each.
+        ssh rig true
         ;;
     door)
         # tailcat runs the door for each SSH session, with the command in
