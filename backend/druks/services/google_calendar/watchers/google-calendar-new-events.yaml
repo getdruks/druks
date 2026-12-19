@@ -1,0 +1,19 @@
+apiVersion: druks/v1
+kind: Watcher
+name: google-calendar-new-events
+watches: google_calendar
+access: [google_calendar.read]
+runs:
+  onSchedule: "*/5 * * * *"
+emits:
+  name: google_calendar.event_created
+  label: A new event is added to Google Calendar
+  fields:
+    - event_id
+    - title
+    - starts_at
+    - ends_at
+    - organizer
+    - {name: attendees, type: text, many: true}
+    - {name: has_outside_guests, type: boolean}
+call: google_calendar.list_new_events

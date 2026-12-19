@@ -23,7 +23,7 @@ workflows:
     ("slug", "name", "access"),
     [
         ("google_analytics", "GoogleAnalytics", "google_analytics.read"),
-        ("google_calendar", "GoogleCalendar", "google_calendar.events"),
+        ("google_calendar", "GoogleCalendar", "google_calendar.events, google_calendar.read"),
         ("google_sheets", "GoogleSheets", "google_sheets.read, google_sheets.write"),
         ("google_docs", "GoogleDocs", "google_docs.read, google_docs.write"),
         ("google_drive", "GoogleDrive", "google_drive.read, google_drive.files"),
