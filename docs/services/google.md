@@ -295,14 +295,17 @@ optional input.
 | `attendees` | List of the lowercase addresses of the guests, without the rooms |
 | `has_outside_guests` | `true` when the organizer or a guest has another mail domain than the address of the sign-in |
 
-A new event is an event that Google created after the start of the watcher,
-by Google's `created`. An event that the person makes is new, and so is an
-event that Gmail makes from a mail, such as a flight. An event that Google
-created before the start is not new. An edit, an answer to an invitation and
-a deletion start no run. A recurring meeting starts one run, with the times of
-its first day. A changed or cancelled day of it starts no run. The watcher
-asks Google only for ordinary events and for the events that Gmail makes, so a
-birthday, focus time, out of office and a working location start no run.
+A new event is an event that the primary calendar did not hold at the last
+poll. An event that the person makes is new, and so is an invitation, also to
+an event that somebody made long before. An event that Gmail makes from a
+mail, such as a flight, is new too. An edit, an answer to an invitation and a
+deletion start no run. A recurring meeting starts one run, with the times of
+its first day. A changed or cancelled day of it starts no run. An invitation
+to only one day of a recurring meeting of somebody else is a new event. An
+event that ended before today starts no run, so an event that the person adds
+for a day in the past starts none. The watcher asks Google only for ordinary
+events and for the events that Gmail makes, so a birthday, focus time, out of
+office and a working location start no run.
 
 A room is no guest, so it is not in `attendees` and does not make an outside
 guest. Druks reads an address in the domain `calendar.google.com` or under it,
@@ -328,27 +331,24 @@ calendar of the sign-in. The other calendars of the person, and the calendars
 that other people share with the person, start no run.
 
 All workflows on the sign-in share one position. With no saved position, the
-first successful poll takes the time when it starts as the start. Google gives
-the token of the next
+first poll reads each page of the calendar, keeps which events it holds, and
+starts no run. Google gives the token of the next
 [sync](https://developers.google.com/workspace/calendar/api/guides/sync) only
-on the last page, so the first poll reads each page of the calendar, and
-starts no run. A first poll that runs longer than 60 seconds fails, as
+on the last page. A first poll that runs longer than 60 seconds fails, as
 [A watcher that calls a client](/manifest-files#a-watcher-that-calls-a-client)
 says, and the next poll starts again with no position.
 
 Each later poll reads each change after the position, and gives up to 50 new
-events. The next poll reads the same changes again, and gives the rest. A poll
-that gives each new event of its changes moves the start on to the time of the
-newest change. Google lists the changes in no order, so the newest change is
-not always the last one. A deletion and a cancelled day have no time, so they
-do not move the start. Druks gives each event once.
+events. The next poll reads the same changes again, and gives the rest. Druks
+gives each event once. The position keeps each recurring meeting of the
+calendar, and each other event until the day that it ends is over, in UTC. An
+event that had ended and that someone moves to today or later is new again.
 
 If all workflows and apps stop taking the event, the next poll goes on from
-the break, and gives the events that Google created during the break, 50 at a
-time. If Google refuses the position as gone, with HTTP 410, the watcher goes
-on from now, as a first poll does. It misses the events that Google created in
-between, also when someone edits them later. Any other refusal fails the poll
-after three tries, as
+the break, and gives the events that came to the calendar during the break,
+50 at a time. If Google refuses the position as gone, with HTTP 410, the
+watcher goes on from now, as a first poll does. It misses the events that came
+in between. Any other refusal fails the poll after three tries, as
 [A watcher that calls a client](/manifest-files#a-watcher-that-calls-a-client)
 says, and the next poll tries again from the saved position. When Google ends
 a sign-in, the watcher stops until the owner signs in again.

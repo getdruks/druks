@@ -3049,6 +3049,7 @@ def test_a_prompt_with_no_box_prints_each_read_of_the_workspace():
 @pytest.mark.parametrize(
     ("slug", "service", "file_name"),
     [
+        ("google_calendar", "GoogleCalendar", "google-calendar-new-events.yaml"),
         ("google_drive", "GoogleDrive", "google-drive-new-files.yaml"),
         ("notion", "Notion", "notion-new-pages.yaml"),
         ("outlook_calendar", "OutlookCalendar", "outlook-calendar-new-events.yaml"),
