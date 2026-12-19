@@ -15,6 +15,7 @@ from druks.accounts.context import (
 from druks.accounts.models import Account
 from druks.apps import App
 from druks.chat.channels.slack import channel as slack_channel
+from druks.chat.channels.slack.delivery import get_blocks
 from druks.chat.enums import ConversationSource, MessageRole, MessageState
 from druks.chat.forms import parse_fields
 from druks.chat.models import Conversation, Message
@@ -223,8 +224,9 @@ async def runtime():
             steps = [
                 ui.ProgressStep(label="Read", status=ui.StatusValue("read", tone="success")),
                 ui.ProgressStep(label="Gist", status=ui.StatusValue("writing", tone="active")),
+                ui.ProgressStep(label="Post", status=ui.StatusValue("to do")),
             ]
-            await self.report([ui.Progress("Summary", steps=steps)])
+            await self.report([ui.Card(title="Work", blocks=[ui.Progress("Summary", steps=steps)])])
             await self.wait(_NEXT, label="Waiting for the test", ttl_seconds=120)
 
     class ReviewedFlow(Workflow):
@@ -1552,7 +1554,9 @@ async def test_a_status_post_that_fails_once_is_tried_again(runtime, deliver_spy
     assert (await _run_snapshot(runtime, workflow_id)).state == RunState.RUNNING
 
 
-async def test_a_cancel_edits_the_status_once_more(runtime, deliver_spy, status_delay):
+async def test_a_cancel_before_the_last_step_marks_the_status_card_cancelled(
+    runtime, deliver_spy, status_delay
+):
     await _set_notification_channel(runtime, "C-status-cancel")
     workflow_id = await runtime.EndingFlow.start(subject=NotificationProbe(id=9114))
     await _wait_deliveries(deliver_spy, lambda calls: len(calls) == 1)
@@ -1560,12 +1564,21 @@ async def test_a_cancel_edits_the_status_once_more(runtime, deliver_spy, status_
     await _cancel(runtime, workflow_id, failure="Wrong note")
 
     await _wait_deliveries(deliver_spy, lambda calls: len(calls) == 2)
-    posted, ended = deliver_spy.calls
-    assert (ended["channel"], ended["message_ts"], ended["body"]) == (
-        "C-status-cancel",
-        "1700000000.000001",
-        "Summary\n\n- Read: read\n- Gist: cancelled\n\n> Cancelled.",
+    _, ended = deliver_spy.calls
+    assert (ended["channel"], ended["message_ts"]) == ("C-status-cancel", "1700000000.000001")
+    assert ended["body"] == (
+        "### Work\n\nSummary\n\n- Read: read\n- Gist: cancelled\n- Post: to do\n\n> Cancelled."
     )
+    (card,) = get_blocks(ended["body"], blocks=ui.Stack(ended["blocks"]).blocks)
+    assert card["rich_text_title"]["elements"][0]["elements"][-1] == {
+        "type": "tag",
+        "text": "Cancelled",
+        "color": "yellow",
+    }
+    assert card["child_blocks"][-1] == {
+        "type": "context",
+        "elements": [{"type": "mrkdwn", "text": "Cancelled."}],
+    }
 
 
 async def test_an_approval_is_a_message_of_its_own_and_its_answer_leaves_the_status_alone(

@@ -2,7 +2,9 @@ from types import SimpleNamespace
 from unittest.mock import AsyncMock, call
 
 import pytest
+from conftest import set_endpoint
 from druks import ui
+from druks.chat.channels.slack.delivery import get_blocks
 from druks.contrib.software_factory.app import SoftwareFactory
 from druks.contrib.software_factory.constants import (
     BLOCKER_POLL_SECONDS,
@@ -1535,11 +1537,12 @@ async def test_the_plan_phase_reports_its_start_its_wait_and_the_requested_chang
 
     requested_changes = ["Which cache? Redis", "Add a rollback section."]
     assert reports == [
-        {"step": "Plan", "message": "Druks writes the plan.", "requested_changes": []},
+        {"step": "Plan", "status": "writing the plan", "message": "", "requested_changes": []},
         {"step": "Plan", "requested_changes": []},
         {
             "step": "Plan",
-            "message": "Druks returns with the revised plan.",
+            "status": "revising the plan",
+            "message": "No action needed right now. Druks returns with the revised plan.",
             "requested_changes": requested_changes,
         },
         {"step": "Plan", "requested_changes": requested_changes},
@@ -1566,20 +1569,20 @@ async def test_the_implement_phase_reports_each_step_and_the_requested_changes(m
     await flow._implement_phase()
 
     after_the_push = [
-        {"step": "Draft pull request", "message": "Druks waits for CI on the pull request."},
-        {"step": "Review", "message": "Druks reviews the pull request."},
+        {"step": "Draft pull request", "status": "waiting for CI"},
+        {"step": "Review", "status": "reviewing the pull request"},
         {"step": "Review"},
     ]
     assert reports == [
         {
             "step": "Implement",
-            "message": "Druks implements the plan and opens a draft pull request.",
+            "status": "implementing the plan",
             "requested_changes": [],
         },
         *after_the_push,
         {
             "step": "Implement",
-            "message": "Druks changes the pull request.",
+            "status": "changing the pull request",
             "requested_changes": ["Rename the flag."],
         },
         *after_the_push,
@@ -1607,29 +1610,33 @@ async def test_a_build_status_shows_the_ticket_the_steps_the_changes_and_the_lin
 
     await flow._report_step(
         "Draft pull request",
-        message="Druks waits for CI on the pull request.",
+        status="waiting for CI",
         requested_changes=["Rename the flag."],
     )
 
     done = ui.StatusValue("done", tone="success")
     assert reported == [
-        ui.Text("ENG-1 Add the endpoint"),
-        ui.Progress(
-            "Build",
-            steps=[
-                ui.ProgressStep(label="Plan", status=done),
-                ui.ProgressStep(label="Implement", status=done),
-                ui.ProgressStep(
-                    label="Draft pull request",
-                    status=ui.StatusValue("in progress", tone="active"),
+        ui.Card(
+            title="ENG-1",
+            description="Add the endpoint",
+            link=ui.Link(url="https://linear.app/acme/issue/ENG-1"),
+            blocks=[
+                ui.Progress(
+                    "Build",
+                    steps=[
+                        ui.ProgressStep(label="Plan", status=done),
+                        ui.ProgressStep(label="Implement", status=done),
+                        ui.ProgressStep(
+                            label="Draft pull request",
+                            status=ui.StatusValue("waiting for CI", tone="active"),
+                        ),
+                        ui.ProgressStep(label="Review", status=ui.StatusValue("to do")),
+                    ],
                 ),
-                ui.ProgressStep(label="Review", status=ui.StatusValue("to do")),
+                ui.List(["Rename the flag."], title="Requested changes"),
             ],
+            controls=[ui.Link("Pull request #42", url="https://github.com/acme/api/pull/42")],
         ),
-        ui.List(["Rename the flag."], title="Requested changes"),
-        ui.Callout("Druks waits for CI on the pull request."),
-        ui.Link("Pull request #42", url="https://github.com/acme/api/pull/42"),
-        ui.Link("Ticket", url="https://linear.app/acme/issue/ENG-1"),
     ]
 
 
@@ -1638,13 +1645,88 @@ async def test_the_status_of_a_split_shows_only_the_plan_step_and_the_new_ticket
 
     await flow._report_step("Plan", new_tickets=["ENG-2 Add the route"])
 
+    plan = ui.ProgressStep(label="Plan", status=ui.StatusValue("in progress", tone="active"))
     assert reported == [
-        ui.Text("ENG-1 Add the endpoint"),
-        ui.Progress(
-            "Build",
-            steps=[
-                ui.ProgressStep(label="Plan", status=ui.StatusValue("in progress", tone="active"))
+        ui.Card(
+            title="ENG-1",
+            description="Add the endpoint",
+            blocks=[
+                ui.Progress("Build", steps=[plan]),
+                ui.List(["ENG-2 Add the route"], title="New tickets"),
             ],
         ),
-        ui.List(["ENG-2 Add the route"], title="New tickets"),
+    ]
+
+
+async def test_slack_shows_the_whole_build_report_in_one_container(monkeypatch):
+    set_endpoint("https://druks.example")
+    ticket = "https://linear.app/acme/issue/ENG-1"
+    page = "https://druks.example/runs/run-1"
+    message = "No action needed right now. Druks returns with the revised plan."
+    flow, reported = _reporting_build(ticket_url=ticket)
+    monkeypatch.setattr(Build, "pr_number", property(lambda self: 42))
+
+    await flow._report_step(
+        "Plan", status="revising the plan", message=message, requested_changes=["Use Redis."]
+    )
+
+    title = [
+        {"type": "link", "url": ticket, "text": "ENG-1", "style": {"bold": True}},
+        {"type": "text", "text": "  "},
+        {"type": "tag", "text": "Revising the plan", "color": "orange"},
+    ]
+    arrow = {"type": "text", "text": "  →  "}
+    steps = [
+        {"type": "tag", "text": "Plan", "color": "orange"},
+        arrow,
+        {"type": "tag", "text": "Implement", "color": "gray"},
+        arrow,
+        {"type": "tag", "text": "Draft pull request", "color": "gray"},
+        arrow,
+        {"type": "tag", "text": "Review", "color": "gray"},
+    ]
+    heading = {"type": "text", "text": "Requested changes", "style": {"bold": True}}
+    change = {"type": "rich_text_section", "elements": [{"type": "text", "text": "Use Redis."}]}
+    assert get_blocks("text", blocks=reported, deep_link=page) == [
+        {
+            "type": "container",
+            "title": {"type": "plain_text", "text": "ENG-1"},
+            "rich_text_title": {
+                "type": "rich_text",
+                "elements": [{"type": "rich_text_section", "elements": title}],
+            },
+            "subtitle": {"type": "plain_text", "text": "Add the endpoint"},
+            "has_header_divider": True,
+            "child_blocks": [
+                {
+                    "type": "rich_text",
+                    "elements": [{"type": "rich_text_section", "elements": steps}],
+                },
+                {
+                    "type": "rich_text",
+                    "elements": [
+                        {"type": "rich_text_section", "elements": [heading]},
+                        {"type": "rich_text_list", "style": "bullet", "elements": [change]},
+                    ],
+                },
+                {"type": "context", "elements": [{"type": "mrkdwn", "text": message}]},
+                {
+                    "type": "actions",
+                    "elements": [
+                        {
+                            "type": "button",
+                            "text": {"type": "plain_text", "text": "Pull request #42"},
+                            "url": "https://github.com/acme/api/pull/42",
+                            "action_id": "link",
+                        },
+                        {
+                            "type": "button",
+                            "text": {"type": "plain_text", "text": "Open in Druks"},
+                            "url": page,
+                            "action_id": "link:1",
+                        },
+                    ],
+                },
+            ],
+        }
     ]

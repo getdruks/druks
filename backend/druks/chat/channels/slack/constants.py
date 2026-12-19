@@ -53,6 +53,14 @@ CAROUSEL_CARDS_LIMIT = 10
 # Slack takes this many characters in the title and in the subtitle of a container.
 CONTAINER_TITLE_LIMIT = 150
 CONTAINER_BLOCKS_LIMIT = 10
+# The color of a tag for the tone of a status.
+TAG_COLORS = {
+    "active": "orange",
+    "success": "green",
+    "warning": "yellow",
+    "danger": "red",
+    "neutral": "gray",
+}
 LAYOUT_ITEMS_LIMIT = 3
 # Slack puts a container or a layout in another one 2 levels deep at most.
 NESTING_LIMIT = 2
@@ -64,7 +72,7 @@ LAYOUT_LABEL = "Columns"
 TABLE_ROWS_LIMIT = 200
 TABLE_COLUMNS_LIMIT = 20
 MESSAGE_CELL_TEXT_LIMIT = 20_000
-# Slack takes no empty cell or label. An empty one in a data table or a chart shows this.
+# Slack takes no empty cell, label, or tag. An empty one shows this.
 EMPTY_CELL_TEXT = "—"
 # Slack's limits for a chart, from the Block Kit reference.
 MESSAGE_CHARTS_LIMIT = 2

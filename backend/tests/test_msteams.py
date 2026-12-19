@@ -1198,6 +1198,30 @@ async def test_only_the_clicked_actions_fields_reach_its_route(
     assert inputs == ["1.notify", "1.sites", "1.body", "question:plan", "question:when", "note"]
 
 
+@pytest.mark.parametrize(
+    ("page", "label"),
+    [
+        ("https://druks.example/runs/run-1", "Open in Druks"),
+        ("https://acme.example/pull/7", "https://acme.example/pull/7"),
+    ],
+    ids=["druks", "outside"],
+)
+async def test_only_a_link_to_druks_says_open_in_druks(thread, druks_db, teams, page, label):
+    set_endpoint("https://druks.example")
+    notice = await Notification.create(
+        druks_db,
+        conversation_id=thread.id,
+        reason="gate.parked",
+        body="Waiting for a review.",
+        blocks=[ui.Text("Waiting for a review.").model_dump(mode="json", by_alias=True)],
+        deep_link=page,
+    )
+
+    await post_notice(druks_db, thread, notice)
+
+    assert card_body(teams[0])[-1]["text"] == f"[{label}]({page})"
+
+
 async def test_an_unlinked_clicker_gets_the_connect_link_only_in_their_personal_chat(
     thread, druks_db, druks_client, teams, delivery
 ):

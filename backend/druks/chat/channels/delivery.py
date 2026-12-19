@@ -56,6 +56,13 @@ def cut_markdown(text: str, limit: int) -> str:
     return text[:room] + TRUNCATION_MARKER
 
 
+def is_druks_page(address: str) -> bool:
+    """Whether ``address`` opens a page of this installation. The link of a message can open
+    another site, when a gate waits for an answer that a person gives there."""
+    endpoint = get_settings().urls.endpoint.rstrip("/")
+    return bool(endpoint) and address.startswith(f"{endpoint}/")
+
+
 async def get_image_files(
     session: AsyncSession, blocks: Sequence[ui.Block], account: Account, *, limit: int
 ) -> dict[str, FileRecord]:
