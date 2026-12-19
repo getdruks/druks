@@ -1,0 +1,12 @@
+apiVersion: druks/v1
+kind: Watcher
+name: outlook-calendar-new-events
+watches: outlook_calendar
+access: [outlook_calendar.read]
+runs:
+  onSchedule: "*/5 * * * *"
+emits:
+  name: outlook_calendar.event_created
+  label: A new event is added to Outlook Calendar
+  fields: [event_id, title, starts_at, ends_at, organizer, attendees, has_outside_guests]
+call: outlook_calendar.list_new_events

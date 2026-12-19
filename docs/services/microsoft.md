@@ -207,7 +207,15 @@ stays in the OneDrive of the person.
 
 When Graph refuses a request, the client of each service raises
 `MicrosoftError`, from `druks.services.microsoft`. Its message names the
-request, and Graph's status, error code, and message.
+request, and Graph's status, error code, and message. Its `status_code` holds
+the HTTP status of Graph's answer, such as 410, and its `code` holds Graph's
+error code, such as `ErrorItemNotFound`. When the error holds a more specific
+code in `innerError`, `code` holds that code. `code` is empty when the answer
+holds no error code.
+
+A client also raises `MicrosoftError` when it refuses a next link that leads
+elsewhere than Graph, before it sends a request. That error has no status, and
+its `status_code` is `None`.
 
 ## Outlook Mail in a Python app
 
@@ -239,7 +247,8 @@ check Sent Items before you send again.
 gives the client of a sign-in. It makes these calls of the
 [Graph calendar API](https://learn.microsoft.com/en-us/graph/api/resources/calendar-overview)
 on the calendars of the signed-in person. A call names a calendar and an event
-by their ids. Each call sends Graph's JSON as it is, and returns Graph's answer:
+by their ids. Each call but `list_new_events` sends Graph's JSON as it is, and
+returns Graph's answer:
 
 - `list_calendars()`. The calendar where Outlook makes new events has
   `isDefaultCalendar` set to `true`.
@@ -250,15 +259,25 @@ by their ids. Each call sends Graph's JSON as it is, and returns Graph's answer:
   `2027-03-29T09:00:00+02:00`. Graph reads a time with no offset as UTC.
   `params` holds Graph's query parameters, such as `{"$top": 100}`.
 - `get_next_page(next_link)`, which reads the next page, as for
-  [Outlook Mail](#outlook-mail-in-a-python-app)
+  [Outlook Mail](#outlook-mail-in-a-python-app), or the `@odata.deltaLink` of
+  the last page of a delta
 - `get_schedule(body)`, which reads the free and busy times of the people, the
   distribution lists, and the rooms that `body` names in `schedules`
 - `create_event(calendar_id, body, transaction_id=...)`
 - `update_event(event_id, body)`, where `body` holds only the properties to
   change
+- `get_event(event_id, params)`, where `params` holds Graph's query parameters,
+  such as `{"$select": "subject,start,end"}`
+- `list_event_changes()`, which reads the first page of a sync of the events of
+  the default calendar, through the
+  [event delta](https://learn.microsoft.com/en-us/graph/api/event-delta?view=graph-rest-beta)
+  of Graph's beta
+- `list_new_events(position)`, the call of the
+  [watcher](#start-a-workflow-when-an-event-is-added-to-outlook-calendar). It
+  returns the next position and the new events, with the fields of the watcher.
 
 The client sends no time zone preference, so Graph gives each time of
-`list_events` and `get_schedule` in UTC.
+`list_events`, `get_schedule`, and `get_event` in UTC.
 
 [Create event](https://learn.microsoft.com/en-us/graph/api/calendar-post-events)
 sends an invitation to each attendee of the event. `create_event` puts
@@ -267,6 +286,104 @@ avoid a second event when the same create comes again. So give the same
 `transaction_id` each time that a step makes the same event, such as one made
 from the id of the record that the event is for. An update sets the same values
 each time that it runs, so a step that runs it again leaves the same event.
+
+## Start a workflow when an event is added to Outlook Calendar
+
+Druks ships the watcher `outlook-calendar-new-events`. A new `druks.toml` from
+`druks setup` enables Outlook Calendar. On an existing installation, add this
+table if no app loads Outlook Calendar, then restart Druks.
+
+```toml
+[services.outlook_calendar]
+enabled = true
+```
+
+An admin can select the event before anyone connects the Outlook Calendar card
+or signs in. To start runs,
+[connect the app registration](#connect-a-microsoft-entra-app-registration) on
+the Outlook Calendar card.
+
+1. As an admin, open **Workflows → New workflow**. Give the workflow a name in
+   **Setup**.
+2. In **Start → How it starts**, select **When something happens in a service**.
+3. Select **Outlook Calendar**, then **A new event is added to Outlook
+   Calendar**.
+4. Add a step. For example, ask an agent to prepare a brief for a meeting with
+   outside guests.
+5. Save the workflow and restart Druks.
+6. As the owner of the calendar, sign in to Outlook Calendar under **Settings →
+   Connections → Services**.
+7. Allow the workflow on that sign-in.
+
+The editor adds the `account` input of type `outlook_calendar` for the sign-in.
+For each field of `outlook_calendar.event_created` that a step reads, it adds an
+optional input.
+
+| Field | Value |
+| --- | --- |
+| `event_id` | Graph's ID of the event |
+| `title` | Subject of the event, or null |
+| `starts_at` | Start in UTC as ISO 8601, such as `2027-04-01T09:00:00+00:00`. For an all-day event, the date of the first day, such as `2027-04-01` |
+| `ends_at` | End in UTC as ISO 8601. For an all-day event, the date of the day after the last day |
+| `organizer` | Lowercase address of the organizer, or null |
+| `attendees` | List of the lowercase addresses of the attendees, rooms included |
+| `has_outside_guests` | `true` when the organizer or an attendee has another mail domain than the address of the sign-in |
+
+Druks leaves out an address that has no domain, such as an address in the form
+of Exchange. Such an address does not make an outside guest. To start runs only
+for meetings with outside guests, use the **YAML** tab:
+
+```yaml
+runs:
+  onEvent:
+    outlook_calendar.event_created:
+      has_outside_guests: true
+```
+
+The editor gives each input that it adds the type `markdown`. Such an input
+does not take the list of `attendees`, or the `true` or `false` of
+`has_outside_guests`, and Druks then starts no run. To read one of these fields
+in a step, change the type of its input in the **YAML** tab: `type: text` with
+`many: true` for `attendees`, and `type: boolean` for `has_outside_guests`.
+
+### When the watcher publishes an event
+
+The watcher polls the default calendar of each sign-in every five minutes, as
+[A Watcher file](/manifest-files#a-watcher-file) says. It calls
+`list_new_events` of the [client](#outlook-calendar-in-a-python-app), which
+reads Graph with `list_event_changes`, `get_next_page`, and `get_event`.
+
+- With no saved position, the first poll syncs the calendar as it is now, and
+  publishes no event. A large calendar can take more than one poll. An event
+  that a person adds during this first sync does not always start a run.
+- Each later poll publishes one event for each new event of the calendar, such
+  as a meeting that the person makes or an invitation that arrives. An event
+  that a person changes before the poll still publishes one event. A change, a
+  deletion, and a cancelled event publish nothing. A recurring meeting
+  publishes one event for its series, not one for each occurrence.
+- Graph can list an event in the delta some time after it was added, and its
+  docs give no limit to that
+  [delay](https://learn.microsoft.com/en-us/graph/delta-query-overview#processing-delays).
+  The watcher allows five minutes for it, so an event that the delta lists
+  about five minutes or more after it was added can start no run.
+- A poll publishes at most 50 events, and it starts no request after 40
+  seconds. The next poll goes on from where it stopped.
+- The other calendars of the person, and the calendars that other people
+  share, publish nothing.
+- When Graph no longer has the position, it answers HTTP 410 or the error code
+  `syncStateNotFound`. The watcher then syncs the calendar again from now, as at
+  the first poll, so it can miss an event that a person added after the last
+  poll. When Graph refuses a request for another reason, the call raises
+  `MicrosoftError`. The next call goes on from the old position, as
+  [A watcher that calls a client](/manifest-files#a-watcher-that-calls-a-client)
+  says.
+
+The watcher reads the
+[event delta of Graph's beta](https://learn.microsoft.com/en-us/graph/api/event-delta?view=graph-rest-beta),
+a preview. Microsoft can change an API of the beta, and does not support its use
+in production apps. The delta of Graph v1.0 reads only the events between two
+dates, and it gives each occurrence of a recurring meeting as an event of its
+own.
 
 ## Microsoft Excel in a Python app
 
