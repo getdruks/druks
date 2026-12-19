@@ -513,10 +513,12 @@ An admin can switch between **List** and **Map**. The map shows how apps,
 workflows, agents, shared steps, watchers and services connect. Select a part
 to see who uses it, also through other parts. **Open** goes to the part.
 **Close** or Escape clears the selection. **Needs attention** also lists
-local watchers whose events nothing takes. The map omits unused packaged
-watchers. **Shipped watchers**, below the list, shows each packaged watcher by
-the label of its event, also when nothing takes the event. For a packaged
-watcher, **Open** in the list or on the map shows its file for reading only.
+local watchers whose events nothing takes. The map omits a watcher that comes
+with a service while nothing takes its event. **Watchers**, below the list,
+shows each watcher by the label of its event, also when nothing takes the
+event. A watcher is editable when its file is in the manifests folder. For a
+watcher that comes with a service, **Open** in the list or on the map shows
+its file for reading only.
 **Copy** on that file starts a new Watcher file, as
 [A Watcher file](#a-watcher-file) says.
 
@@ -2260,18 +2262,18 @@ says. Druks runs it only when something takes its event: the `saves` of a
 record, the `onEvent` of a workflow, or a Python subscriber. Druks logs each
 unused watcher when it starts.
 
-A service can ship a watcher. When Druks loads the service, an admin can
+A watcher can come with a service. When Druks loads the service, an admin can
 select its event in **New workflow** before anyone signs in. You need no
 local file for that watcher. If you disable the service, Druks omits its
-packaged watchers.
+watchers.
 
 To change the script or schedule, put a local Watcher file in
 `<DRUKS_DATA_DIR>/manifests/` and restart Druks. A local file with the same
-YAML `name` or the same `emits.name` replaces the packaged watcher. The file
+YAML `name` or the same `emits.name` replaces the watcher of the service. The file
 name alone has no effect. Two local files cannot share a name or emit the
 same event. A watcher cannot emit the event of a webhook.
 
-This local example replaces the [packaged watcher](/services/google#start-a-workflow-when-an-email-arrives)
+This local example replaces the [watcher of Gmail](/services/google#start-a-workflow-when-an-email-arrives)
 because both emit `gmail.email_received`.
 
 ```yaml
@@ -2295,13 +2297,13 @@ run: |
   print(json.dumps({"position": newest_id, "events": [{"sender": ..., "subject": ..., "snippet": ...}]}))
 ```
 
-On the page Workflows, an admin can start a local Watcher file from a packaged
-watcher. **Open** shows the packaged file for reading only, and **Copy** opens
-a new Watcher file with the same text. A copy that keeps the `name` or the
-`emits.name` replaces the packaged watcher. A copy with a name and an event of
-its own is a second watcher, and it runs only when something takes its event.
-Before you save, the page says if the copy replaces the packaged watcher or
-runs next to it. The script of a watcher runs on the app server as the user of
+On the page Workflows, an admin can start a local Watcher file from a watcher
+that comes with a service. **Open** shows its file for reading only, and
+**Copy** opens a new Watcher file with the same text. A copy that keeps the
+`name` or the `emits.name` replaces the watcher of the service. A copy with a
+name and an event of its own is a second watcher, and it runs only when
+something takes its event. Before you save, the page says if the copy replaces
+the watcher of the service or runs next to it. The script of a watcher runs on the app server as the user of
 Druks, so the page saves a copy only when it polls with `call`, as
 [A watcher that calls a client](#a-watcher-that-calls-a-client) says. An
 operator installs a Watcher file with a `run` script on the server. Druks uses
@@ -2509,7 +2511,7 @@ Know these things when you write a Watcher file:
 - Druks keeps one position for each YAML name and vault row. A replacement
   with the same name must read that position. To start from null, give the
   watcher a new YAML name. When you remove the local file and restart Druks,
-  the packaged watcher resumes from its own saved position.
+  the watcher of the service resumes from its own saved position.
 - The time limit is 60 seconds, and no key of the file changes it.
 - Druks has no limit for the number of items of one tick.
 

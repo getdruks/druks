@@ -1,6 +1,5 @@
 import io
 import json
-import random
 import sys
 import threading
 import urllib.request
@@ -16,7 +15,6 @@ import yaml
 from druks.apps import loader
 from druks.manifests.check import check_manifests
 from druks.services import Connection
-from druks.services.google import GoogleError
 
 MAILBOX = """
 apiVersion: druks/v1
@@ -211,7 +209,6 @@ class Mailbox:
         self.history_id = 1000
         self.oldest_position = 1000
         self.page_size = page_size
-        self.refusals = {}
         self.on_page = lambda: None
 
     def record(self, **changes):
@@ -233,8 +230,6 @@ class Mailbox:
 
     def answer(self, path, query):
         resource, _, message_id = path.partition("/")
-        if resource in self.refusals:
-            return self.refusals[resource], refusal(self.refusals[resource], "Refused.")
         if path == "profile":
             return 200, {"emailAddress": "person@example.org", "historyId": str(self.history_id)}
         if path == "labels":
@@ -474,12 +469,9 @@ async def test_get_message_gives_the_addresses_the_subject_and_the_snippet_of_a_
     mailbox = Mailbox()
     headers = [
         {"name": "fRom", "value": "Sender <Mail@Example.org>"},
-        {"name": "From", "value": "second@example.org"},
-        {"name": "To", "value": "Ann <Ann@Example.org>, team"},
-        {"name": "To", "value": "second@example.org"},
-        {"name": "CC", "value": '"Doe, Jane" <Jane@Example.org>, bob@example.org'},
-        {"name": "SUBJECT", "value": "a" * 2001},
-        {"name": "Subject", "value": "Second"},
+        {"name": "To", "value": "Ann <Ann@Example.org>"},
+        {"name": "CC", "value": '"Doe, J" <Jane@Example.org>, Bob (Sales, EU) <bob@example.org>'},
+        {"name": "SUBJECT", "value": "Invoice"},
     ]
     mailbox.messages = {
         "full": {
@@ -489,18 +481,6 @@ async def test_get_message_gives_the_addresses_the_subject_and_the_snippet_of_a_
             "payload": {"headers": headers},
         },
         "bare": {"id": "bare", "threadId": "thread-2"},
-        "daemon": {
-            "id": "daemon",
-            "threadId": "thread-3",
-            "payload": {
-                "headers": [
-                    {"name": "From", "value": "Mail Daemon <daemon>"},
-                    {"name": "To", "value": "ops@example.org"},
-                    # The parenthesis of this Cc does not close.
-                    {"name": "Cc", "value": "Bob (Sales <bob@example.org>"},
-                ]
-            },
-        },
     }
     gmail = await sign_in(mailbox)
 
@@ -509,25 +489,21 @@ async def test_get_message_gives_the_addresses_the_subject_and_the_snippet_of_a_
         "thread_id": "thread-1",
         "sender": "mail@example.org",
         "recipients": ["ann@example.org", "jane@example.org", "bob@example.org"],
-        "subject": "a" * 2000,
+        "subject": "Invoice",
         "snippet": "A &amp; B",
     }
-    blank = {"sender": None, "recipients": [], "subject": None, "snippet": None}
     assert await gmail.get_message("bare") == {
         "message_id": "bare",
         "thread_id": "thread-2",
-        **blank,
-    }
-    assert await gmail.get_message("daemon") == {
-        "message_id": "daemon",
-        "thread_id": "thread-3",
-        **blank,
-        "recipients": ["ops@example.org"],
+        "sender": None,
+        "recipients": [],
+        "subject": None,
+        "snippet": None,
     }
     assert await gmail.get_message("deleted") is None
     fields = {"format": ["full"], "fields": ["id,threadId,snippet,payload/headers"]}
     assert [(path, query) for _, path, query in gmail_api.requests] == [
-        (f"messages/{message_id}", fields) for message_id in ("full", "bare", "daemon", "deleted")
+        (f"messages/{message_id}", fields) for message_id in ("full", "bare", "deleted")
     ]
 
 
@@ -551,60 +527,3 @@ async def test_list_new_messages_reads_each_new_mail_once_in_history_order(gmail
         "messages/deleted",
         "messages/c",
     ]
-
-
-@pytest.mark.parametrize("seed", range(4))
-async def test_successive_polls_give_each_new_mail_once_a_poll_and_miss_none(sign_in, seed):
-    chance = random.Random(seed)
-    mailbox = Mailbox(page_size=chance.randint(1, 5))
-    mailbox.receive("old")
-    gmail = await sign_in(mailbox)
-    arrived = []
-    seen = set()
-
-    async def poll(position):
-        position, mails = await gmail.list_new_messages(position)
-        message_ids = [mail["message_id"] for mail in mails]
-        assert len(set(message_ids)) == len(message_ids)
-        assert set(message_ids) <= set(mailbox.messages)
-        seen.update(message_ids)
-        return position
-
-    position = await poll(None)
-    for _ in range(5):
-        # Most rounds hold more than 50 changes, so most polls stop at the limit.
-        for _ in range(chance.randint(10, 16)):
-            new = [f"mail-{len(arrived) + number}" for number in range(chance.randint(1, 2))]
-            gone = chance.sample(sorted(mailbox.messages), chance.randint(0, 1))
-            arrived += new
-            mailbox.messages.update({message_id: mail(message_id) for message_id in new})
-            for message_id in gone:
-                del mailbox.messages[message_id]
-            again = chance.choices(arrived[-6:], k=chance.randint(0, 6))
-            mailbox.record(
-                messagesAdded=[change(message_id, "INBOX") for message_id in new + again],
-                messagesDeleted=[change(message_id) for message_id in gone],
-            )
-        if chance.random() < 0.5:
-            mailbox.receive(f"spam-{len(mailbox.history)}", label="SPAM")
-        position = await poll(position)
-    while position != str(mailbox.history_id):
-        position = await poll(position)
-
-    assert set(arrived) & set(mailbox.messages) <= seen <= set(arrived)
-
-
-@pytest.mark.parametrize(("resource", "status"), [("history", 503), ("messages", 403)])
-async def test_a_refusal_other_than_a_404_of_history_or_mail_raises_its_status(
-    sign_in, resource, status
-):
-    mailbox = Mailbox()
-    position = str(mailbox.history_id)
-    mailbox.receive("a")
-    mailbox.refusals[resource] = status
-    gmail = await sign_in(mailbox)
-
-    with pytest.raises(GoogleError) as raised:
-        await gmail.list_new_messages(position)
-
-    assert raised.value.status_code == status

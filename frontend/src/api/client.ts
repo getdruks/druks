@@ -316,7 +316,7 @@ export const api = {
   deleteWorkflowFile: (file: string) => deleteRequest(`/api/workflows/files/${encodeURIComponent(file)}`),
   readWorkflowFile: (file: string, duplicate = false) =>
     getJSON<WorkflowFile>(`/api/workflows/files/${encodeURIComponent(file)}${duplicate ? '?duplicate=true' : ''}`),
-  readPackagedWatcher: (name: string) => getJSON<WorkflowFile>(`/api/workflows/watchers/${encodeURIComponent(name)}`),
+  readWatcher: (name: string) => getJSON<WorkflowFile>(`/api/workflows/watchers/${encodeURIComponent(name)}`),
   createWorkflowFile: (text: string) => postJSON<{ file: string }>('/api/workflows/files', { text }),
   updateWorkflowFile: (file: string, text: string, changedAt: string) =>
     postJSON<{ file: string }>(`/api/workflows/files/${encodeURIComponent(file)}`, { text, changedAt }, 'PUT'),

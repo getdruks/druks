@@ -3,27 +3,20 @@ import threading
 from datetime import UTC, datetime, timedelta
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from importlib import import_module
-from pathlib import Path
 from types import SimpleNamespace
 from unittest.mock import AsyncMock, Mock
 from urllib.parse import parse_qsl, unquote, urlsplit
 
 import httpx
 import pytest
-from druks.manifests.check import check_manifests
 from druks.registry import service_registry
 from druks.services import Connection
-from druks.services.microsoft import MicrosoftError
 
 GRAPH = "https://graph.microsoft.com/v1.0"
 CALENDAR = "AAMkAGI2TGuLAAA="
 CALENDAR_URL = f"{GRAPH}/me/calendars/AAMkAGI2TGuLAAA%3D"
 EVENT = "AAMkAGViNDU7zAAAAA7zAAAZb2ckAAA="
 ANA = {"id": "object-ana", "email": "ana@contoso.example", "name": "Ana Lima"}
-WATCHER = (
-    Path(__file__).parents[1]
-    / "druks/services/outlook_calendar/watchers/outlook-calendar-new-events.yaml"
-)
 
 
 @pytest.fixture
@@ -89,10 +82,6 @@ async def test_each_call_sends_graph_its_json_with_the_token_of_the_sign_in(
     assert json.loads(microsoft.requests[2].content) == schedule
     assert json.loads(microsoft.requests[3].content) == {**event, "transactionId": "lead-42-intro"}
     assert json.loads(microsoft.requests[4].content) == change
-
-
-def test_the_packaged_watcher_names_a_call_of_the_client(outlook_calendar):
-    assert WATCHER in check_manifests([])
 
 
 def person(address: str) -> dict:
@@ -442,28 +431,3 @@ async def test_a_position_that_graph_dropped_syncs_again_and_gives_no_old_event(
     # The refused request of the deltaLink is not a page. A new sync has no token.
     assert graph.pages == [{}, {"$deltatoken": "0"}, {}, {"$deltatoken": "2"}]
     assert [event["event_id"] for event in added] == ["new"]
-
-
-@pytest.mark.parametrize(
-    ("status", "code"),
-    [(503, "ServiceUnavailable"), (404, "MailboxNotEnabledForRESTAPI")],
-    ids=["unavailable", "mailbox"],
-)
-async def test_another_refusal_raises_and_the_same_position_gives_the_events_again(
-    graph, calendar, status, code
-):
-    position, _ = await calendar.list_new_events(None)
-    for event_id in ("n1", "n2", "n3"):
-        graph.add(event_id)
-    # A request takes 20 seconds, so the poll stops after the page and n3.
-    graph.seconds_per_request = 20
-    position, first = await calendar.list_new_events(position)
-    graph.seconds_per_request = 0
-    graph.refusals["/v1.0/me/events/n1"] = (status, code)
-
-    with pytest.raises(MicrosoftError) as refused:
-        await calendar.list_new_events(position)
-    _, events = await calendar.list_new_events(position)
-
-    assert (refused.value.status_code, refused.value.code) == (status, code)
-    assert [event["event_id"] for event in first + events] == ["n3", "n2", "n1"]

@@ -106,9 +106,9 @@ async def delete_workflow_file(file_name: str) -> None:
 
 
 @router.get("/watchers/{name}", dependencies=[Depends(current_admin_account)])
-async def read_packaged_watcher(name: str) -> schemas.WorkflowFile:
-    """The file of a watcher that a service ships, which an admin reads and copies."""
-    path = await asyncio.to_thread(folder.get_packaged_file, name)
+async def read_watcher(name: str) -> schemas.WorkflowFile:
+    """The file of a watcher that comes with a service, which an admin reads and copies."""
+    path = await asyncio.to_thread(folder.get_watcher_file, name)
     changed_at = datetime.fromtimestamp(path.stat().st_mtime, UTC)
     text = path.read_bytes().decode("utf-8")
     return schemas.WorkflowFile(text=text, kind="Watcher", name=name, changed_at=changed_at)

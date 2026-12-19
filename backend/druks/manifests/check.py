@@ -209,7 +209,7 @@ class Installation:
             for service in registry.service_registry.declared()
             if not service.__module__.startswith("druks_manifest_")
         }
-        self.client_makers = {
+        self.client_factories = {
             service.slug: service.get_client
             for service in registry.service_registry.declared()
             if hasattr(service, "get_client")
@@ -1989,7 +1989,7 @@ class Installation:
         fix = "Write the watcher with 'run'."
         if slug not in self.sign_in_services and slug in self.services_no_box_holds:
             fix = f"A script cannot reach '{slug}' either. Watch another service."
-        get_client = self.client_makers.get(slug)
+        get_client = self.client_factories.get(slug)
         if not get_client:
             yield (
                 "call",
@@ -2053,7 +2053,7 @@ class Installation:
             )
 
 
-def read_packaged_watchers(manifests: dict[Path, spec.Manifest]) -> dict[Path, spec.Watcher]:
+def read_service_watchers(manifests: dict[Path, spec.Manifest]) -> dict[Path, spec.Watcher]:
     """Read each service's watchers unless a local file takes the name or event."""
     names = {part.name for part in manifests.values()}
     events = {part.emits.name for part in manifests.values() if part.kind == "Watcher"}
@@ -2118,7 +2118,7 @@ def check_manifests(
                     )
                 refusals.append(": ".join(filter(None, [str(path), key, reason])))
     if not refusals:
-        manifests.update(read_packaged_watchers(manifests))
+        manifests.update(read_service_watchers(manifests))
         refusals = Installation(manifests, lint=lint).list_refusals()
     if refusals:
         raise ManifestError("\n".join(refusals))

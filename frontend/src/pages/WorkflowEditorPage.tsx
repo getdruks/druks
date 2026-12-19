@@ -97,21 +97,21 @@ export function WorkflowEditorPage({ file, watcher }: { file?: string, watcher?:
 }
 
 /** The editor of the file ``file`` of the folder, or of a new file. ``watcher`` names a watcher
- * that a service ships, whose file it shows for reading only. */
+ * that comes with a service, whose file it shows for reading only. */
 function Editor({ file, watcher }: { file?: string, watcher?: string }) {
   const queryClient = useQueryClient()
   const [location, navigate] = useLocation()
   const search = new URLSearchParams(useSearch())
   const duplicate = file ? null : search.get('duplicate')
   const copy = file || watcher ? null : search.get('copy')
-  const packagedWatcher = watcher ?? copy
-  const example = EXAMPLES.find(({ title }) => !file && !duplicate && !packagedWatcher && title === search.get('example'))
+  const watcherName = watcher ?? copy
+  const example = EXAMPLES.find(({ title }) => !file && !duplicate && !watcherName && title === search.get('example'))
   const saved = useQuery({
-    // A saved copy can replace the shipped watcher, and the server then gives no file for it.
+    // A saved copy can replace the watcher of the service, and the server then gives no file for it.
     // So the save does not read this file again with the queries of the page.
-    queryKey: packagedWatcher ? ['packaged-watcher', packagedWatcher] : ['page', '', 'workflow-text', file || duplicate, Boolean(duplicate)],
-    queryFn: () => packagedWatcher ? api.readPackagedWatcher(packagedWatcher) : duplicate ? api.readWorkflowFile(duplicate, true) : api.readWorkflowFile(file!),
-    enabled: Boolean(file || duplicate || packagedWatcher),
+    queryKey: watcherName ? ['watcher', watcherName] : ['page', '', 'workflow-text', file || duplicate, Boolean(duplicate)],
+    queryFn: () => watcherName ? api.readWatcher(watcherName) : duplicate ? api.readWorkflowFile(duplicate, true) : api.readWorkflowFile(file!),
+    enabled: Boolean(file || duplicate || watcherName),
     gcTime: 0,
   })
   // ``changedAt`` is of the text that the edit began from: a refetch can bring a newer one.
@@ -125,7 +125,7 @@ function Editor({ file, watcher }: { file?: string, watcher?: string }) {
   const slug = preview?.kind === 'Workflow' ? preview.agent : null
   const agents = useQuery({ queryKey: ['agents'], queryFn: api.agents, enabled: !saved.data?.kind || saved.data.kind === 'Workflow' || Boolean(example || slug) })
   const agent = slug && (agents.data?.find((one) => one.slug === slug)?.name ?? workflowLabel(slug))
-  const isReady = file || duplicate || packagedWatcher ? Boolean(saved.data) : !example || !agents.isPending
+  const isReady = file || duplicate || watcherName ? Boolean(saved.data) : !example || !agents.isPending
   const publicAgent = agents.data?.find((one) => !one.isPrivate)
   const exampleText = example?.file.replace(/^agent: .*\n/m, publicAgent ? `agent: ${publicAgent.slug}\n` : '')
   const text = edited?.text ?? saved.data?.text ?? exampleText ?? BLANK
@@ -249,22 +249,22 @@ function Editor({ file, watcher }: { file?: string, watcher?: string }) {
       <Link className="agents-crumb" href="/workflows"><ArrowLeft size={16} aria-hidden="true" />Workflows</Link>
       <PageHeading
         title={readOnly ? file ?? workflowLabel(watcher!) : copy ? 'New watcher' : !file ? 'New workflow' : isStep ? `Edit ${kept ? workflowLabel(kept) : 'step'}` : kept ? workflowLabel(kept) : file}
-        description={file ? draft?.description : packagedWatcher
-          ? 'A service ships this watcher. A copy is a new file of the manifests folder, and the shipped file stays as it is.'
+        description={file ? draft?.description : watcherName
+          ? 'This watcher comes with its service, so it does not change here. A copy is a new file of the manifests folder.'
           : 'A workflow does the same steps each time. For work that changes each time, make an agent and talk to it.'}
         icon={isStep ? <Puzzle aria-hidden="true" /> : undefined}
         actions={watcher && saved.data && <Link className="druks-button druks-button--primary druks-button--compact" href={`/workflows/new?copy=${encodeURIComponent(watcher)}`}>Copy</Link>}
       />
       </>
     }>
-      {!file && !duplicate && !packagedWatcher && <><p className="wf-examples-title">Start from an example</p><ExampleCards current={example?.title} onSelect={() => {
+      {!file && !duplicate && !watcherName && <><p className="wf-examples-title">Start from an example</p><ExampleCards current={example?.title} onSelect={() => {
         setEdited(null)
         setUndo(null)
         setFailure(null)
         setSelection(null)
         setOpen(false)
       }} /></>}
-      {(file || duplicate || packagedWatcher) && saved.isPending && <p role="status">Loading the file…</p>}
+      {(file || duplicate || watcherName) && saved.isPending && <p role="status">Loading the file…</p>}
       {saved.isError && !saved.data && <p className="mcp-error" role="alert">{saved.error.message}</p>}
       {isReady && readOnly && <div className="wf-file"><FileText text={text} /></div>}
       {isReady && hasTabs && <nav className="druks-tabs wf-tabs" aria-label="Workflow editor">
@@ -353,8 +353,8 @@ function Editor({ file, watcher }: { file?: string, watcher?: string }) {
               {hasScript ? <CircleAlert className="wf-bad" size={16} aria-hidden="true" /> : <CircleCheck size={16} aria-hidden="true" />}
               {hasScript ? "Druks cannot save a watcher with a script here. Write the watcher with 'call', or install it on the server." : 'Ready to save. Druks uses the file after its next start.'}
               {' '}{check.replacedWatchers.length
-                ? `It replaces the shipped ${check.replacedWatchers.length === 1 ? 'watcher' : 'watchers'} ${new Intl.ListFormat('en-GB').format(check.replacedWatchers.map(workflowLabel))}, because it has the same name or event.`
-                : 'It runs next to the shipped watchers, when a workflow or a record takes its event.'}
+                ? `It replaces the ${check.replacedWatchers.length === 1 ? 'watcher' : 'watchers'} ${new Intl.ListFormat('en-GB').format(check.replacedWatchers.map(workflowLabel))} of the service, because it has the same name or event.`
+                : 'It runs next to the other watchers, when a workflow or a record takes its event.'}
             </>
             : <><CircleCheck size={16} aria-hidden="true" />Ready to save. {file ? STATE_NOTES.changed : STATE_NOTES.new}</>}</p>}
           <div>
@@ -367,7 +367,7 @@ function Editor({ file, watcher }: { file?: string, watcher?: string }) {
 }
 
 /** The editor of the workflow whose file the address names in ``file``, or the file of the
- * watcher that a service ships and that the address names in ``watcher``. The name is an
+ * watcher of a service that the address names in ``watcher``. The name is an
  * argument of the address, because a path does not hold each character of a file name. */
 export function WorkflowEditPage() {
   const search = new URLSearchParams(useSearch())

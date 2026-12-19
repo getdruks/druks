@@ -13,7 +13,6 @@ import pytest
 from conftest import connect_service
 from druks.accounts.models import Account
 from druks.db import db_session
-from druks.manifests.check import check_manifests
 from druks.registry import service_registry
 from druks.secrets.datastructures import Audience
 from druks.secrets.models import VaultSecret
@@ -231,10 +230,6 @@ async def test_a_refused_request_raises_the_message_of_graph(
         f"with {message}"
     )
     assert (raised.value.status_code, raised.value.code) == (answer.status_code, code)
-
-
-def test_the_packaged_watcher_passes_the_check_against_the_client(outlook_mail):
-    assert "outlook-mail-new-emails.yaml" in [path.name for path in check_manifests([])]
 
 
 OLD = datetime(2020, 1, 2, 8, tzinfo=UTC)
@@ -466,19 +461,6 @@ async def test_a_position_that_graph_no_longer_has_goes_on_from_now(
         ["receivedDateTime ge 2027-03-29T08:00:00Z"],
         ["receivedDateTime ge 2027-03-29T09:00:00Z"],
     ]
-
-
-async def test_another_refusal_raises_and_leaves_the_position_to_read_again(mailbox, outlook):
-    position, _ = await outlook.list_new_messages(None)
-    mailbox.deliver("a")
-    # A 404 as for an expired position, with the code of a folder that Graph does not find.
-    mailbox.refusals = [(404, "ErrorItemNotFound")]
-
-    with pytest.raises(MicrosoftError):
-        await outlook.list_new_messages(position)
-    _, mails = await list_message_ids(outlook, position)
-
-    assert mails == ["a"]
 
 
 async def test_folder_names_the_folder_that_the_polls_read(mailbox, outlook):

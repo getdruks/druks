@@ -128,8 +128,8 @@ class WorkflowProblem(Schema):
 class WorkflowCheck(Schema):
     """``step_files`` names the Step files that the steps of ``manifest`` use. ``timezone``
     is the installation timezone, in which a schedule of the file runs.
-    ``replaced_watchers`` names each watcher that a service ships and that the file
-    replaces, because the file has its name or its event. A file that is not valid has
+    ``replaced_watchers`` names each watcher of a service that the file replaces,
+    because the file has its name or its event. A file that is not valid has
     none of them."""
 
     problems: list[WorkflowProblem]
@@ -140,7 +140,7 @@ class WorkflowCheck(Schema):
 
 
 class WorkflowFile(Schema):
-    """A file of the manifests folder, or the file of a watcher that a service ships.
+    """A file of the manifests folder, or the file of a watcher that comes with a service.
     ``kind`` and ``name`` are ``None`` when the text does not give them."""
 
     text: str
@@ -169,19 +169,31 @@ class WorkflowSignIn(Schema):
     access: list[str]
 
 
+class WorkflowWatcher(Schema):
+    """The watcher that emits an event. ``file`` is its file of the manifests folder, or
+    ``None`` when the watcher comes with its service. Only a file of the folder changes."""
+
+    name: str
+    file: str | None
+
+    @pydantic.computed_field
+    @property
+    def is_editable(self) -> bool:
+        return bool(self.file)
+
+
 class WorkflowEventChoice(Schema):
     """An event that can start a workflow. ``service`` is the title of the service that it
     happens in. ``inputs`` are the values that it gives. ``sign_in`` is ``None`` when the
     event is not about one sign-in. ``schedule`` is the cron of its watcher, or ``None``
-    when a webhook publishes it. ``packaged_watcher`` is the name of the watcher that a
-    service ships and that emits the event, or ``None`` for another event."""
+    when a webhook publishes it, and ``watcher`` is then ``None`` too."""
 
     service: str
     label: str | None
     inputs: list[WorkflowValue]
     sign_in: WorkflowSignIn | None
     schedule: str | None
-    packaged_watcher: str | None
+    watcher: WorkflowWatcher | None
 
 
 class MappedWorkflow(Schema):

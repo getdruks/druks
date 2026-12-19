@@ -773,8 +773,9 @@ export interface WorkflowEventChoice {
   inputs: WorkflowValue[]
   signIn: { slug: string, access: string[] } | null
   schedule: string | null
-  // The name of the watcher that a service ships and that emits the event.
-  packagedWatcher: string | null
+  // The watcher that emits the event. Only a file of the manifests folder is editable: another
+  // watcher comes with its service and has no ``file``.
+  watcher: { name: string, file: string | null, isEditable: boolean } | null
 }
 
 export type WorkflowEvents = Record<string, WorkflowEventChoice>
@@ -826,7 +827,7 @@ export interface WorkflowCheck {
   stepFiles: string[]
   // The installation timezone, in which a schedule of the file runs. Only a valid file has it.
   timezone?: string
-  // Each watcher that a service ships and that the file replaces, because it has its name or its event.
+  // Each watcher of a service that the file replaces, because it has its name or its event.
   replacedWatchers: string[]
 }
 

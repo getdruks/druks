@@ -72,21 +72,18 @@ class GmailClient(GoogleClient):
             if error.status_code == 404:
                 return None
             raise
-        headers = {}
-        for header in message.get("payload", {}).get("headers", []):
-            headers.setdefault(header["name"].lower(), header["value"])
-        sender = parseaddr(headers.get("from", ""))[1].lower()
-        # When one of its values does not parse, getaddresses gives no address at all.
-        recipients = getaddresses([headers.get("to", "")]) + getaddresses([headers.get("cc", "")])
-        subject = headers.get("subject")
-        snippet = message.get("snippet")
+        headers = {
+            header["name"].lower(): header["value"]
+            for header in message.get("payload", {}).get("headers", [])
+        }
+        recipients = getaddresses([headers.get("to", ""), headers.get("cc", "")], strict=False)
         return {
             "message_id": message["id"],
             "thread_id": message["threadId"],
-            "sender": sender if "@" in sender else None,
-            "recipients": [address.lower() for _, address in recipients if "@" in address],
-            "subject": subject[:2000] if subject else None,
-            "snippet": html.unescape(snippet) if snippet else None,
+            "sender": parseaddr(headers.get("from", ""))[1].lower() or None,
+            "recipients": [address.lower() for _, address in recipients if address],
+            "subject": headers.get("subject"),
+            "snippet": html.unescape(message.get("snippet", "")) or None,
         }
 
     async def get_label_id(self, label: str) -> str | None:

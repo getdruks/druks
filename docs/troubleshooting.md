@@ -408,7 +408,7 @@ See [The sign-in in a box](manifest-files.md#the-sign-in-in-a-box) and
 ### A watcher is not on the Schedules page
 
 The Schedules page omits all watchers. Open **Workflows → Map** as an admin.
-The map shows a packaged watcher only when something takes its event. It marks
+The map shows a watcher that comes with a service only when something takes its event. It marks
 an unused local watcher **Starts nothing**. Name the event in the `saves` of a
 record or the `onEvent` of a workflow, or subscribe in Python. Restart Druks.
 See [A Watcher file](manifest-files.md#a-watcher-file).

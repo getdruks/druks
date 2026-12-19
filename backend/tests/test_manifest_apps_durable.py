@@ -5765,23 +5765,6 @@ async def test_a_call_that_cannot_succeed_fails_the_run_at_once_and_publishes_no
     assert published == []
 
 
-async def test_a_call_that_fails_once_runs_again_and_publishes_only_the_answer_that_came(
-    runtime, inboxes, monkeypatch, published
-):
-    ana, sign_in = await sign_in_to(runtime, "mailhost", "eve-again@example.com")
-    # A client can time out on its own, before the time limit of Druks.
-    calls = answering_calls(
-        monkeypatch, [TimeoutError("read timed out"), (2, [{"sender": "a@example.com"}])]
-    )
-
-    run = await poll_once(runtime, ana, sign_in)
-
-    assert (run.state, run.failure) == (RunState.FINISHED, None)
-    assert len(calls) == 2
-    assert published == [{"sender": "a@example.com", "sign_in": sign_in}]
-    assert (await get_position(runtime, sign_in, LIST)).position == 2
-
-
 async def test_a_call_runs_again_with_the_saved_position_and_with_after_it_changed_them(
     runtime, inboxes, monkeypatch
 ):

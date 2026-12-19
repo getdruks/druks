@@ -27,8 +27,8 @@ export function WorkflowsPage({ isAdmin }: { isAdmin: boolean }) {
   const parts = isAdmin ? Object.values(map.data ?? {}) : []
   const [search, setSearch] = useState('')
   const workflows = listed.data?.workflows ?? []
-  const packagedWatchers = Object.entries(events.data ?? {}).filter(([name, event]) =>
-    event.packagedWatcher && `${event.label ?? name} ${event.service}`.toLowerCase().includes(search.toLowerCase()))
+  const watchers = Object.entries(events.data ?? {}).filter(([name, event]) =>
+    event.watcher && `${event.label ?? name} ${event.service}`.toLowerCase().includes(search.toLowerCase()))
   const invalid = new Set([...(listed.data?.invalid ?? []),
     ...workflows.filter((row) => row.state === 'invalid').map((row) => row.file!),
     ...parts.filter((part) => part.problems).map((part) => part.file!),
@@ -124,15 +124,15 @@ export function WorkflowsPage({ isAdmin }: { isAdmin: boolean }) {
       ) : (
         <StartWorkflows rows={shown} />
       ))}
-      {packagedWatchers.length > 0 && (
-        <section className="wf-group" aria-labelledby="packaged">
-          <header className="wf-group-head"><h2 id="packaged">Shipped watchers <span>{packagedWatchers.length}</span></h2></header>
+      {watchers.length > 0 && (
+        <section className="wf-group" aria-labelledby="watchers">
+          <header className="wf-group-head"><h2 id="watchers">Watchers <span>{watchers.length}</span></h2></header>
           <ul className="wf-attention">
-            {packagedWatchers.map(([name, event]) => (
+            {watchers.map(([name, event]) => (
               <li key={name}>
                 <span className="wf-mark" aria-hidden="true"><Radar size={18} /></span>
                 <div><strong>{event.label ?? name}</strong><p className="wf-what">{event.service} · {cronWords(event.schedule!)}</p></div>
-                <Link className="druks-button druks-button--compact" href={watcherPath(event.packagedWatcher!)}>Open</Link>
+                <Link className="druks-button druks-button--compact" href={event.watcher!.isEditable ? editPath(event.watcher!.file!) : watcherPath(event.watcher!.name)}>Open</Link>
               </li>
             ))}
           </ul>

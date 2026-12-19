@@ -151,8 +151,8 @@ it in that time can start no run.
 
 To watch one database for the whole installation, put this Watcher file in
 `<DRUKS_DATA_DIR>/manifests/` and restart Druks. It emits the same event, so it
-replaces the packaged watcher. It has the name of the packaged watcher, so it
-goes on from the saved position.
+replaces the watcher of Notion. It has the name of that watcher, so it goes on
+from the saved position.
 
 ```yaml
 apiVersion: druks/v1

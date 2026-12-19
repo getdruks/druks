@@ -343,16 +343,10 @@ its attachments. It returns a dict with these keys:
 | --- | --- |
 | `message_id` | Gmail message ID |
 | `thread_id` | Gmail thread ID |
-| `sender` | Lowercase address from the first From header, without the display name, or `None` |
-| `recipients` | Lowercase addresses from the first To and Cc headers, without the display names |
-| `subject` | First 2,000 characters of the first Subject header, or `None` |
+| `sender` | Lowercase address of the From header, without the display name, or `None` |
+| `recipients` | Lowercase addresses of the To and Cc headers, without the display names |
+| `subject` | Subject header, or `None` |
 | `snippet` | Plain text after Druks decodes HTML entities once, or `None` |
-
-An address without `@` counts as no address. `sender`, `subject`, and
-`snippet` hold the same values as the fields of `gmail.email_received`.
-Druks reads the To and Cc headers with Python's `email.utils.getaddresses`,
-one header at a time. When it cannot parse a header, such as a Cc with a comma
-in a comment, `recipients` has no address of that header.
 
 The client sends each request once, and does not try it again. When Google
 refuses a request, a call raises `GoogleError`. See

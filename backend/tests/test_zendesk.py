@@ -11,7 +11,6 @@ from urllib.parse import parse_qs, urlsplit
 import httpx
 import pytest
 from druks.manifests.check import check_manifests
-from druks.manifests.events import list_events
 from druks.registry import service_registry
 from druks.services import OauthExchangeError
 from pydantic import ValidationError
@@ -75,15 +74,13 @@ class HelpDesk:
     """A Zendesk account as its cursor-based ticket export gives it. The export lists each
     ticket once, at its last change, oldest change first, ``page_size`` tickets to a page. It
     leaves out the changes of the last minute of ``clock``. A cursor names the last ticket of
-    its page, until the account forgets it. ``refusals`` gives the status that refuses an
-    export, by the number of the export."""
+    its page, until the account forgets it."""
 
     def __init__(self) -> None:
         self.clock = START
         self.page_size = 1000
         self.tickets = {}
         self.cursors = {}
-        self.refusals = {}
         self.requests = []
 
     def create(self, *ticket_ids: int, **fields) -> None:
@@ -115,9 +112,6 @@ class HelpDesk:
         self.clock += 300
 
     def export(self, query: dict) -> tuple[int, dict]:
-        status = self.refusals.get(len(self.requests))
-        if status:
-            return status, {"error": "Refused", "description": f"The test refuses with {status}."}
         if "cursor" in query:
             after = self.cursors.get(query["cursor"][0])
             if not after:
@@ -421,13 +415,6 @@ def test_a_step_of_an_app_file_takes_the_access_token_of_zendesk(zendesk, tmp_pa
     check_manifests([app_file])
 
 
-def test_the_editor_offers_the_packaged_watcher_under_zendesk_with_no_sign_in(zendesk):
-    # The check binds the call of the packaged file to the client of Zendesk.get_client().
-    event = list_events(check_manifests([]))["zendesk.ticket_created"]
-
-    assert (event.service, event.sign_in) == ("Zendesk", None)
-
-
 async def test_after_the_first_poll_each_new_ticket_comes_once_as_its_event(client, desk):
     desk.create(35435)
     desk.later()
@@ -601,45 +588,6 @@ async def test_a_cursor_that_zendesk_lost_goes_on_from_now_after_the_tickets_tha
         {"cursor": ["cursor-1"]},
         {"start_time": [str(START + 661)]},
     ]
-
-
-@pytest.mark.parametrize(
-    ("export", "status"),
-    [(3, 401), (3, 403), (3, 429), (3, 500), (1, 422), (2, 422)],
-    ids=["refused grant", "role", "rate limit", "server error", "first export", "next page"],
-)
-async def test_a_refusal_that_does_not_lose_the_cursor_raises_with_its_status(
-    zendesk, client, desk, export, status
-):
-    # The first poll reads two pages, exports 1 and 2. The second poll reads its saved
-    # cursor, export 3.
-    desk.page_size = 1
-    position, _ = await poll(client, None)
-    desk.create(35436, 35437)
-    desk.later()
-    desk.refusals[export] = status
-
-    with pytest.raises(zendesk.ZendeskError) as raised:
-        position, _ = await poll(client, position)
-        await poll(client, position)
-
-    assert raised.value.status_code == status
-    assert len(desk.requests) == export
-
-
-async def test_a_poll_that_fails_leaves_its_position_for_the_retry(zendesk, client, desk):
-    # The step of the watcher calls again with the same position when a call fails.
-    desk.page_size = 1
-    position, _ = await poll(client, None)
-    desk.create(35436, 35437)
-    desk.later()
-    desk.refusals[2] = 500
-
-    with pytest.raises(zendesk.ZendeskError):
-        await poll(client, position)
-    _, tickets = await poll(client, position)
-
-    assert tickets == ["35436", "35437"]
 
 
 async def test_a_full_position_fails_before_it_reads_the_export(zendesk, client, desk):

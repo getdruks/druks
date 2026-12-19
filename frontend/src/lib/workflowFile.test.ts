@@ -99,11 +99,11 @@ steps: [
   it('declares a sign-in at the start and an event field at its first use', () => {
     const events = {
       'box.changed': {
-        service: 'Box', label: null, schedule: '* * * * *', signIn: { slug: 'box', access: ['read'] }, packagedWatcher: null,
+        service: 'Box', label: null, schedule: '* * * * *', signIn: { slug: 'box', access: ['read'] }, watcher: null,
         inputs: [{ name: 'items', type: 'number', many: true, optional: true }],
       },
-      'shop.sold': { service: 'Shop', label: null, schedule: null, signIn: null, packagedWatcher: null, inputs: [{ name: 'items', type: 'text', many: false, optional: true }] },
-      'shop.returned': { service: 'Shop', label: null, schedule: null, signIn: null, packagedWatcher: null, inputs: [{ name: 'items', type: 'text', many: false, optional: true }] },
+      'shop.sold': { service: 'Shop', label: null, schedule: null, signIn: null, watcher: null, inputs: [{ name: 'items', type: 'text', many: false, optional: true }] },
+      'shop.returned': { service: 'Shop', label: null, schedule: null, signIn: null, watcher: null, inputs: [{ name: 'items', type: 'text', many: false, optional: true }] },
     }
     const steps = (text: string) => workflowSteps(readWorkflow(text)!, events, {})
     const start = 'kind: Workflow\nruns: {onDemand: true}\nsteps: [{name: print, run: date}]\n'

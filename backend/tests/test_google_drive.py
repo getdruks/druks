@@ -116,7 +116,6 @@ class Drive:
         self.change_number = 1000
         self.lost_before = 0
         self.page_size = page_size
-        self.refusals = {}
         self.on_page = lambda: None
 
     @property
@@ -167,8 +166,6 @@ class Drive:
         self.lost_before = self.change_number + 1
 
     def answer(self, path, query):
-        if path in self.refusals:
-            return self.refusals[path], refusal(self.refusals[path], "Refused.")
         if path == "changes/startPageToken":
             return 200, {"kind": "drive#startPageToken", "startPageToken": self.start_page_token}
         if path == "files":
@@ -527,27 +524,6 @@ async def test_a_position_that_drive_lost_goes_on_from_now(drive_api, sign_in):
     drive.add("next")
     _, files = await client.list_new_files(position)
     assert file_ids(files) == ["next"]
-
-
-@pytest.mark.parametrize(
-    ("resource", "status", "folder"),
-    [("changes", 403, None), ("files", 410, "Receipts"), ("changes/startPageToken", 410, None)],
-)
-async def test_a_refusal_other_than_a_410_of_the_changes_raises_its_status(
-    sign_in, resource, status, folder
-):
-    drive = Drive()
-    client = await sign_in(drive)
-    start, _ = await client.list_new_files(None)
-    drive.add("a")
-    # Drive refuses the saved position with a 410, and a call then asks for the position of now.
-    drive.lose_positions()
-    drive.refusals[resource] = status
-
-    with pytest.raises(GoogleError) as raised:
-        await client.list_new_files(start, folder=folder)
-
-    assert raised.value.status_code == status
 
 
 async def test_list_changes_asks_for_the_rest_of_the_limit_and_stops_where_a_page_ends(

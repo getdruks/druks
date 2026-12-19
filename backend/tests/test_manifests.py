@@ -1,3 +1,4 @@
+import importlib
 import os
 import shutil
 import sys
@@ -3043,3 +3044,23 @@ def test_a_prompt_with_no_box_prints_each_read_of_the_workspace():
     template = get_template_from_text("Open {{ workspace.repo_path }} in {{ workspace }}.")
 
     assert template.render(workspace=NoBox()) == "Open <workspace.repo_path> in <workspace>."
+
+
+@pytest.mark.parametrize(
+    ("slug", "service", "file_name"),
+    [
+        ("gmail", "Gmail", "gmail-inbox-arrivals.yaml"),
+        ("google_drive", "GoogleDrive", "google-drive-new-files.yaml"),
+        ("notion", "Notion", "notion-new-pages.yaml"),
+        ("outlook_calendar", "OutlookCalendar", "outlook-calendar-new-events.yaml"),
+        ("outlook_mail", "OutlookMail", "outlook-mail-new-emails.yaml"),
+        ("sentry", "Sentry", "sentry-new-issues.yaml"),
+        ("zendesk", "Zendesk", "zendesk-new-tickets.yaml"),
+    ],
+)
+def test_the_watcher_of_a_service_passes_the_check(declared_services, slug, service, file_name):
+    # No app of the suite uses these services, so the test declares each one.
+    module = importlib.import_module(f"druks.services.{slug}")
+    service_registry.register(getattr(module, service))
+
+    assert file_name in [path.name for path in check_manifests([])]
