@@ -52,6 +52,7 @@ Services**. A service is in an installation when an enabled app uses it or
 | [Intercom](/services/intercom) | `intercom` | An access token | `api.intercom.io` |
 | [Jira](/configuration#ticketing-integrations) | `jira` | An API key | |
 | [Linear](/configuration#ticketing-integrations) | `linear` | An API key or an OAuth app | |
+| [LinkedIn](/services/linkedin) | `linkedin` | An OAuth client | |
 | [Mailchimp](/services/mailchimp) | `mailchimp` | An API key | `api.mailchimp.com` |
 | [Microsoft Excel](/services/microsoft) | `microsoft_excel` | People sign in | `graph.microsoft.com` |
 | [Microsoft Teams](/services/microsoft#set-up-the-microsoft-teams-bot) | `microsoft_teams` | People sign in, and the Druks bot | `graph.microsoft.com` |

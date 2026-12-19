@@ -114,6 +114,7 @@
               "services/hubspot",
               "services/hunter",
               "services/intercom",
+              "services/linkedin",
               "services/mailchimp",
               "services/meta",
               "services/microsoft",
