@@ -627,7 +627,8 @@ call continues the session of the refused call when it can. Druks tells the agen
 to return a result that fits the outputs and not to repeat work that is still in
 place.
 
-Druks prepares the workspace before every call. Keep work that must stay in a
+Druks prepares the workspace before every call, except a call from an
+[`after_agent` hook](#give-an-agent-one-more-turn). Keep work that must stay in a
 place that the preparation does not reset, such as a pushed branch. Write the
 prompt so that it holds for every round and for a call that cannot continue.
 Claude Code, Codex, and OpenCode keep a session. With another CLI, every call
@@ -862,8 +863,10 @@ name an instruction of an app that Druks did not load yet. An unknown id
 raises `ObjectNotFound`.
 
 A hook runs inside the step of the hooked call. An instruction that a hook
-calls records its own call and artifact. It gets its own sandbox, because the
-hooked agent still holds its sandbox.
+calls records its own call and artifact. It always runs in the sandbox of the
+hooked agent, on the checkout as that agent left it. It can thus use only the
+secrets of that sandbox: give both instructions the same provider and billing.
+A call that needs another secret raises `WorkflowError`.
 
 Recovery reuses a completed hooked call.
 An interrupted one runs again with its hooks. A hook that raises makes the
@@ -1028,9 +1031,9 @@ class Check(StoredSubject):
         return self.head_sha
 ```
 
-Before every agent call, Druks clones that ref into `workspace.repo_path`.
-Prompts read `{{ workspace.repo_path }}`. The sandbox holds a placeholder for
-its GitHub token in `GH_TOKEN`.
+When Druks prepares the sandbox for an agent call, it clones that ref into
+`workspace.repo_path`. Prompts read `{{ workspace.repo_path }}`. The sandbox
+holds a placeholder for its GitHub token in `GH_TOKEN`.
 
 Drukbox configures git and `gh` to use it. The Drukbox secrets proxy replaces the
 placeholder with a token that Druks mints on demand. A long run then never

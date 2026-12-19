@@ -253,7 +253,8 @@ _ANSWER_LENGTH = 80
 # provider or account arrives on it.
 _QUOTA_TOPIC = "agents.quota"
 
-_in_after_agent: ContextVar[bool] = ContextVar("_in_after_agent", default=False)
+# The workspace of the hooked agent, while its after-agent hooks run.
+_hooked_workspace: ContextVar[Workspace | None] = ContextVar("_hooked_workspace", default=None)
 
 # Identity travels with the durable arguments, separate from the body's parameters.
 # A body parameter must not use these reserved names.
@@ -1399,8 +1400,6 @@ class Workflow:
         self.conversation_id: str | None = None
         self.journal = self.journal_class()
         self._host: Host | None = None
-        self._host_secrets_hash = ""
-        self._host_refs = set()
         # The run's rig, once a call of this process used it. A replay holds none and never
         # releases a rig that a later call of the run made.
         self._rig: AgentRig | None = None
@@ -1620,6 +1619,8 @@ class Workflow:
                 # The box work commits each operation on its own. A read in prepare() or in
                 # a hook then holds no connection through the run.
                 async with vm as box, sandbox_client.lease(host_id=box.id), autocommit_session():
+                    box.secrets_hash = secrets_hash
+                    box.secret_ref_keys = {ref.key for ref in refs}
                     workspace.host = box
                     yield workspace
             except HostGone as error:
@@ -1683,11 +1684,12 @@ class Workflow:
                     )
                     if identity:
                         self._host = await sandbox_client.reattach(host_id=identity.host_id)
-                        self._host_secrets_hash = identity.secrets_hash
-                        self._host_refs = {ref.key for ref in identity.secret_refs}
+                        self._host.secrets_hash = identity.secrets_hash
+                        self._host.secret_ref_keys = {ref.key for ref in identity.secret_refs}
                 wanted = {ref.key for ref in refs}
                 if self._host and (
-                    self._host_secrets_hash != config.secrets_hash or self._host_refs != wanted
+                    self._host.secrets_hash != config.secrets_hash
+                    or self._host.secret_ref_keys != wanted
                 ):
                     # Drukbox binds the entries and the secrets of a box at creation. The
                     # rig holds none of them, so it stays.
@@ -1723,8 +1725,8 @@ class Workflow:
                         lease_seconds=WORKFLOW_HOST_LEASE_SECONDS,
                         env=env or None,
                     )
-                    self._host_secrets_hash = config.secrets_hash
-                    self._host_refs = wanted
+                    self._host.secrets_hash = config.secrets_hash
+                    self._host.secret_ref_keys = wanted
             return self._host.id
 
     async def _reap_run(self) -> None:
@@ -2665,16 +2667,16 @@ class Instruction:
             )
             # A later call of the instruction in a run is the next round of the same task.
             # It continues the session of the last call that succeeded, when the harness can
-            # continue that session with the credential of this call. A browser call and a
-            # call from an after-agent hook run on a box of their own. They start a session
-            # there.
+            # continue that session with the credential of this call. A browser call runs on
+            # a box of its own, and a call from an after-agent hook is no next round. Each
+            # starts a session.
             continued_session = None
             # The call that a usage limit stopped, when this call continues its session.
             stopped_call = None
             retry_prompt = RETRY_PROMPT
             session_filename = config.harness_class.session_filename
             can_continue_session = (
-                bool(session_filename) and not self.browser and not _in_after_agent.get()
+                bool(session_filename) and not self.browser and not _hooked_workspace.get()
             )
             if can_continue_session:
                 # Count the calls that succeeded or failed: a call that a stopped process left
@@ -2860,30 +2862,46 @@ class Instruction:
                 manifest = await harness.get_manifest(
                     session, mcp_servers=mcp_servers, skills=skills
                 )
-            # An agent browser's box holds the call's key. The box then belongs to the call.
-            # It is never the warm box. No other attempt resumes it. This is also true for a
-            # call from an after-agent hook. The hooked agent holds that box.
-            scope = self.id
-            host_id = None
-            if self.browser or _in_after_agent.get():
-                scope = call_id
+            if hooked_workspace := _hooked_workspace.get():
+                # The hooked agent holds its box until the hook answers, so a call from the hook
+                # runs there. Agents that all wait for one more box never free one.
+                hooked_host = hooked_workspace.host
+                if (
+                    config.secrets_hash != hooked_host.secrets_hash
+                    or not {ref.key for ref in refs} <= hooked_host.secret_ref_keys
+                ):
+                    raise WorkflowError(
+                        f"instruction {self.id!r} runs in the sandbox of the agent that its hook "
+                        "follows, and that sandbox lacks a secret of the call. Give both "
+                        "instructions the same provider and billing. The call can use no browser, "
+                        "service, or secret that the hooked agent does not have."
+                    )
+                box = nullcontext(hooked_workspace)
             else:
-                host_id = await workflow._lease_host(config, refs, env)
+                # An agent browser's box holds the call's key. The box then belongs to the
+                # call. It is never the warm box. No other attempt resumes it.
+                scope = self.id
+                host_id = None
+                if self.browser:
+                    scope = call_id
+                else:
+                    host_id = await workflow._lease_host(config, refs, env)
+                box = workflow._workspace(
+                    host_id=host_id,
+                    step=scope,
+                    refs=refs,
+                    workspace=workspace,
+                    secrets=config.secrets,
+                    secrets_hash=config.secrets_hash,
+                    env=env,
+                )
 
             # When the call has a host to run on, record it as RUNNING, so that the live step
             # shows while the agent runs. The id of the call names its transcript directory
             # on disk. Then finish the call. If the run raised after the call started, fail the
             # call instead. A provisioning failure happens before this point and records no
             # call.
-            async with workflow._workspace(
-                host_id=host_id,
-                step=scope,
-                refs=refs,
-                workspace=workspace,
-                secrets=config.secrets,
-                secrets_hash=config.secrets_hash,
-                env=env,
-            ) as runner:
+            async with box as runner:
                 # The running call's box is this box when its identity found it again. This
                 # attempt then continues that call, under its id. It does not start a
                 # second agent beside it. When the box does not exist, the call starts again on a
@@ -2891,6 +2909,7 @@ class Instruction:
                 if running_call and running_call.sandbox_host_id == runner.host_id:
                     call_id = running_call.id
                     resume_from = running_call
+                    runner.is_ready = True
                 else:
                     resume_from = None
                     # The files of the stopped call come back before prepare(). It then finds
@@ -2941,9 +2960,11 @@ class Instruction:
                         hooks=hooks,
                     )
                 else:
-                    await runner.prepare()
-                    for connection in connections:
-                        await connection.service.prepare_sandbox(runner.host, connection)
+                    if not runner.is_ready:
+                        await runner.prepare()
+                        for connection in connections:
+                            await connection.service.prepare_sandbox(runner.host, connection)
+                        runner.is_ready = True
                     await set_run_phase("agent_running")
                     await AgentCall.start(
                         engine,
@@ -3134,13 +3155,13 @@ class Instruction:
         # The hooks run inside the hooked call's step. An agent call in a hook then replays
         # with that step. It takes no checkpoint of its own.
         step_token = _in_step.set(True)
-        after_agent_token = _in_after_agent.set(True)
+        workspace_token = _hooked_workspace.set(workspace)
         try:
             # The hooks run in the box work, through its session.
             texts = [await hook(prompt=prompt, workspace=workspace) for hook in self._after_agent]
         finally:
             _in_step.reset(step_token)
-            _in_after_agent.reset(after_agent_token)
+            _hooked_workspace.reset(workspace_token)
         return harness.get_after_agent_reply("\n\n".join(text for text in texts if text))
 
 

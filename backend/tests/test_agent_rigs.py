@@ -155,6 +155,18 @@ async def test_the_tool_makes_one_rig_for_the_run_and_binds_the_call_s_box(
     assert drukbox.bound == [("box-1", "rig-1"), ("box-1", "rig-1")]
 
 
+async def test_a_call_from_a_hook_leaves_the_tool_to_the_hooked_agent(
+    druks_db, drukbox, account, wire
+):
+    async with lend(account) as (_, secret, rig):
+        await rig.save("box-1")
+        async with lend(account, is_allowed=False):
+            pass
+        answer = await wire.post("/api/rig/provision", headers=await bearer_of(druks_db, secret))
+
+    assert answer.status_code == 200
+
+
 @pytest.mark.parametrize(
     ("sandbox", "machine"),
     [
