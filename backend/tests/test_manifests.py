@@ -176,6 +176,16 @@ secrets:
   - name: api_key
     label: API key
 """,
+    "acme-orders.yaml": """
+apiVersion: druks/v1
+kind: Service
+name: acme_orders
+host: orders.acme.example
+secrets:
+  - name: api_key
+    label: API key
+    header: X-Api-Key
+""",
     "gmail-watch-inbox.yaml": """
 apiVersion: druks/v1
 kind: Watcher
@@ -231,6 +241,23 @@ emits:
 call: ledger.list_new_items
 with:
   folder: Billing
+""",
+    "acme-new-orders.yaml": """
+apiVersion: druks/v1
+kind: Watcher
+name: acme-new-orders
+watches: acme_orders
+runs:
+  onSchedule: "*/5 * * * *"
+emits:
+  name: acme_orders.order_created
+  label: A new order arrives
+  fields: [order_id, customer, url]
+run: |
+  async def poll(orders, position):
+      # With no "after", this API gives the cursor of now and no orders.
+      page = await orders.request("GET", "/orders", params={"after": position} if position else {})
+      return page["cursor"], page["orders"]
 """,
     "osv-scan-dependencies.yaml": """
 apiVersion: druks/v1
@@ -453,6 +480,32 @@ def fields(manifest):
             lambda manifest: manifest.update(host="https://api.mailgun.net"),
             "host",
             "'https://api.mailgun.net' is not a host",
+        ),
+        (
+            "acme-orders.yaml",
+            lambda manifest: manifest["secrets"].append({"name": "token", "header": "x-api-key"}),
+            "secrets",
+            "Two secrets name the header 'X-Api-Key'. A header carries one secret, and the case "
+            "of its letters does not count. Give one of the two another header.",
+        ),
+        (
+            "acme-orders.yaml",
+            lambda manifest: manifest.update(facts=[{"name": "account", "header": "X-Account"}]),
+            "facts.0.header",
+            "The format has no key 'header' here. Remove the key, or correct its name.",
+        ),
+        (
+            "acme-orders.yaml",
+            lambda manifest: manifest["secrets"][0].update(header="X-Api-Key:"),
+            "secrets.0.header",
+            "'X-Api-Key:' is not the name of an HTTP header. Give a name with no space and no "
+            "colon, such as X-Api-Key.",
+        ),
+        (
+            "acme-orders.yaml",
+            lambda manifest: manifest["secrets"][0].update(header=""),
+            "secrets.0.header",
+            "'' is not the name of an HTTP header.",
         ),
         (
             "gmail-watch-inbox.yaml",
@@ -817,7 +870,7 @@ def misspell_a_value_of_a_prompt_that_two_steps_use(manifest):
             "gmail-watch-inbox.yaml",
             lambda manifest: manifest.update(watches="gmial"),
             "watches",
-            "'gmial' names no service",
+            "'gmial' names no service. Name a service of Druks or a Service file.",
         ),
         (
             "wrangler-deploy-repo.yaml",
@@ -1240,11 +1293,11 @@ def misspell_a_value_of_a_prompt_that_two_steps_use(manifest):
             "box the sign-in to github.",
         ),
         (
-            "cloudflare-watch-deploys.yaml",
-            lambda manifest: manifest.update(watches="mailgun"),
-            "watches",
-            "The service 'mailgun' has no client, so a watcher cannot poll it. Watch another "
-            "service.",
+            "acme-new-orders.yaml",
+            lambda manifest: (manifest.pop("run"), manifest.update(call="acme_orders.list_orders")),
+            "call",
+            "The client of the Service file 'acme_orders' has no watcher call. Remove 'call', and "
+            "in 'run' write Python that defines async def poll(client, position).",
         ),
         (
             "gmail-watch-inbox.yaml",

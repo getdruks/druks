@@ -239,6 +239,9 @@ class Installation:
             for manifest in manifests.values()
             if manifest.kind == "Service"
         } | self.python_services
+        self.service_files = {
+            manifest.name for manifest in manifests.values() if manifest.kind == "Service"
+        }
         # The type of each field of each event that a webhook publishes, and of the event of
         # each Watcher file, whose fields take any value. A loaded Watcher file has its event
         # in the registry too. The check counts that event only from the file, as the next
@@ -1938,7 +1941,7 @@ class Installation:
         if watcher.watches not in self.secret_fields:
             yield (
                 "watches",
-                f"'{watcher.watches}' names no service. Name a service of Druks.",
+                f"'{watcher.watches}' names no service. Name a service of Druks or a Service file.",
             )
         elif watcher.watches in self.sign_in_services:
             # A file with no ``access`` asks as one that names only the service.
@@ -2031,8 +2034,19 @@ class Installation:
         ``get_client(connection)``, and the client of a card with ``get_client()``. A
         ``call`` and a ``poll`` get the same client. The class of the client is the return
         annotation of ``get_client``, so the check makes no client. Only a ``call`` needs
-        that class, so the check reads the annotations only for a ``call``."""
+        that class, so the check reads the annotations only for a ``call``. The client of
+        a Service file has no watcher call, so the check refuses a ``call`` on a Service
+        file of the check, loaded or not."""
         slug = watcher.watches
+        if slug in self.service_files:
+            if watcher.call:
+                yield (
+                    "call",
+                    f"The client of the Service file '{slug}' has no watcher call. Remove "
+                    "'call', and in 'run' write Python that defines async def "
+                    "poll(client, position).",
+                )
+            return
         get_client = self.client_factories.get(slug)
         if not get_client:
             yield (

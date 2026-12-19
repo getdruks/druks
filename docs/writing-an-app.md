@@ -2615,7 +2615,9 @@ async def issue_token(
 A resource recipe answers when `resources` names one. Otherwise the default
 answers in this order. When `name` is the service slug and the field name, it
 answers that pasted field. Under any other name, it answers the installed app's
-access token. Without an installed app, it answers the one secret of the row.
+access token. Without an installed app, it raises `MissingSecretError` for a
+field that the row lacks, and under any other name it answers the one secret of
+the row.
 
 When the row holds a credential that no sandbox must get, override
 `issue_token`. Return the token and its expiry. When the row cannot give a token until a
