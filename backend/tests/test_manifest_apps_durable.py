@@ -1523,6 +1523,49 @@ async def test_an_answer_named_like_a_many_field_saves_its_rows_by_key(runtime, 
     ]
 
 
+async def test_a_listed_row_keeps_each_field_that_the_answer_leaves_out(runtime, box):
+    review = get_workflow("vendor_review.review_buyer")
+    plan_class = sys.modules[review.__module__].Plan
+    buyer = await add_row(runtime.engine, review.subject, name="partial")
+    team = await add_row(runtime.engine, plan_class, code="team", tier="free", _buyer_id=buyer.id)
+
+    async def summarize_meanwhile(*_args, **_kwargs):
+        # Another run writes the summary while the box of this step runs.
+        table = plan_class.__table__
+        async with get_session(runtime.engine) as session:
+            await session.execute(
+                update(table).where(table.c.id == team.id).values(summary="Written meanwhile")
+            )
+            await session.commit()
+        return printing({"plans": [{"code": "team", "tier": "team"}, {"code": "solo"}]})
+
+    box.script = AsyncMock(side_effect=summarize_meanwhile)
+
+    run = await wait_for_the_end(runtime.engine, await review.start(subject=buyer))
+
+    assert (run.state, run.failure) == (RunState.FINISHED, None)
+    columns = ("code", "summary", "tier")
+    assert await list_rows(runtime.engine, plan_class, *columns, _buyer_id=buyer.id) == [
+        ("team", "Written meanwhile", "team"),
+        ("solo", None, None),
+    ]
+
+
+async def test_a_listed_row_that_leaves_out_its_key_fails_the_run(runtime, box):
+    review = get_workflow("vendor_review.review_buyer")
+    buyer = await add_row(runtime.engine, review.subject, name="keyless")
+    box.script = AsyncMock(return_value=printing({"plans": [{"tier": "team"}]}))
+
+    run = await wait_for_the_end(runtime.engine, await review.start(subject=buyer))
+
+    assert (run.state, run.failure) == (
+        RunState.FAILED,
+        "The step 'read' of the workflow 'vendor_review.review_buyer' printed an answer that "
+        "does not fit its outputs: plans.0.code: Field required. Print one JSON object with "
+        "the outputs of the step, and write each other line to stderr.",
+    )
+
+
 async def test_an_answer_replaces_the_rows_of_a_listed_record_with_no_key(runtime, box):
     read = get_workflow("run_peers.read_product")
     sighting_class = sys.modules[read.__module__].Sighting

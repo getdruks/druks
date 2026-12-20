@@ -732,7 +732,7 @@ def declare_step(
         )
     for output in outputs:
         declaration = spec.find_declaration(output, givers)
-        python_type = python_types.value_type(declaration, records, is_answer=True)
+        python_type = python_types.value_type(declaration, records, is_answer=True, is_partial=True)
         typed = (python_type | None, None) if output.optional else (python_type, ...)
         if declaration.type == "file":
             file_outputs.add(output.name)
@@ -2277,12 +2277,15 @@ async def save_rows(
     """Save ``rows`` as rows that the row of ``owner`` with the id ``owner_id`` lists in
     ``field``, and give how many rows each change touched, by the name of the change.
 
-    A row whose key the owner row lists already takes each value of the new row. A row
-    with a new key is added, and each other row stays. When the listed record has no
-    key, ``rows`` replace the rows of the owner row, unless they hold the same values in
-    the same order. A row that lists rows itself saves them by the same rule, and a null
-    there changes no row. A kept row counts as updated when one of its values differs,
-    or when a row that it lists changes, as ``actions.is_changed`` says. A link gives the
+    A row whose key the owner row lists already takes each value that the new row holds,
+    and keeps each field that the new row leaves out. So a step that writes one field of
+    a row does not write back what it read of the other fields. A row with a new key is
+    added, and each other row stays. When the listed record has no key, ``rows`` replace
+    the rows of the owner row, unless they hold the same values in the same order. A
+    field that an added row leaves out is empty. A row that lists rows itself saves them
+    by the same rule, and a list that is null or left out changes no row. A kept row
+    counts as updated when one of its values differs, or when a row that it lists
+    changes, as ``actions.is_changed`` says. A link gives the
     key of a row, a ``user`` field gives a username, and a ``file`` field gives a file as
     ``actions.get_file_columns`` takes it. Druks sets the
     timers of each row that it adds or updates, as ``actions.set_timers`` says. A key
@@ -2366,7 +2369,7 @@ async def save_rows(
             for each in lists:
                 # An empty list is an answer: it removes the rows of a record with no key.
                 # ast-grep-ignore: rule-2
-                if row[each.name] is not None:
+                if row.get(each.name) is not None:
                     saved = await save_rows(
                         session,
                         module,
