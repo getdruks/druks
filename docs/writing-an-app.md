@@ -2696,7 +2696,8 @@ card. Druks acts with the grant that the install returns. `get_grant()` and
 `install_params` join the
 install request. `Authentication.get_install_endpoint()` names where the
 install starts. `Authentication.complete_install(tokens)` records what the
-install proves.
+install proves. When the grant keeps other secrets than the access token of
+`tokens`, it returns them.
 
 `extra_authorize_params` declares special consent-query values for the
 provider. The platform adds them to every sign-in that it starts for the service.

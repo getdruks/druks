@@ -628,20 +628,23 @@ class Service:
     async def install(cls, session: AsyncSession, tokens: dict[str, Any]) -> None:
         """Record what the install proves. With an ``oauth`` way, keep its grant as the
         service's own in place of the previous one, and drop a pasted key: a service holds
-        one way at a time."""
-        await cls.Authentication.complete_install(tokens)
+        one way at a time. The grant keeps the secrets that ``complete_install`` returns, or
+        else the refresh token or the access token of ``tokens``."""
+        secrets = await cls.Authentication.complete_install(tokens)
         if cls.Authentication.oauth:
             audience = Audience.service(cls.slug)
             if previous := await VaultSecret.get_service_grant(session, audience):
                 await previous.revoke("reinstalled")
             refresh_token = tokens.get("refresh_token", "")
+            if not secrets and not refresh_token:
+                secrets = {"access_token": tokens["access_token"]}
             await VaultSecret.connect(
                 session,
                 audience,
                 account_id=None,
                 refresh_token=refresh_token,
                 scopes=tokens.get("scope", "").replace(",", " ").split(),
-                secrets={} if refresh_token else {"access_token": tokens["access_token"]},
+                secrets=secrets,
             )
             row = await cls.get()
             keys = {

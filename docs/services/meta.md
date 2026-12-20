@@ -1,15 +1,23 @@
 ---
 title: "Meta"
-description: "Connect a business phone number of the WhatsApp Cloud API, and see what its access token reaches."
+description: "Connect a business phone number of the WhatsApp Cloud API or the Instagram accounts of your Facebook Pages, and see what each grant reaches."
 ---
 
-Druks has one Meta service: `whatsapp_cloud`. It sends WhatsApp messages from
-one business phone number through Meta's official
-[WhatsApp Cloud API](https://developers.facebook.com/documentation/business-messaging/whatsapp/about-the-platform).
-It receives the messages to that number and the statuses of the messages that
-the number sent. It acts with the access token of a system user of your
-business portfolio. It is in an installation when an enabled app uses it or
-`[services.whatsapp_cloud]` in `druks.toml` turns it on. See
+Druks has two Meta services:
+
+- `whatsapp_cloud` sends WhatsApp messages from one business phone number
+  through Meta's official
+  [WhatsApp Cloud API](https://developers.facebook.com/documentation/business-messaging/whatsapp/about-the-platform).
+  It receives the messages to that number and the statuses of the messages that
+  the number sent. It acts with the access token of a system user of your
+  business portfolio.
+- `instagram` receives the comments and the messages of the Instagram
+  professional accounts of your Facebook Pages, and a workflow answers them. It
+  acts with the access token of the Page of each account. See
+  [Instagram](#instagram).
+
+A service is in an installation when an enabled app uses it or
+`[services.<slug>]` in `druks.toml` turns it on. See
 [Services of Druks](/configuration#services-of-druks).
 
 `whatsapp_cloud` is not the WhatsApp of [Chat](/chat#whatsapp). Chat links a
@@ -118,8 +126,9 @@ the id of the message in `messages`.
 
 Meta reports an error of a send in its answer, in a later `failed` status of
 the message, or in both. When Meta refuses a request, the client raises
-`WhatsappCloudError`, from `druks.services.whatsapp_cloud`. Its message names
-the request, and Meta's status, message, and details. See the
+`WhatsappCloudError`, from `druks.services.whatsapp_cloud`. It is a `MetaError`,
+from `druks.services.meta`. Its message names the request, and Meta's status,
+message, and details. See the
 [error codes](https://developers.facebook.com/documentation/business-messaging/whatsapp/support/error-codes).
 
 Meta takes no idempotency key. A send that runs again sends the message again.
@@ -134,3 +143,155 @@ the number of people that it can message outside a customer service window in
 24 hours.
 
 The client calls version `v27.0` of the Graph API.
+
+## Instagram
+
+`instagram` covers the Instagram professional accounts that are linked to the
+Facebook Pages of one person. Druks receives their comments and their messages,
+and a workflow answers a comment in public or in a private message. The grant
+belongs to the installation, not to a person, so nobody signs in for a run.
+
+### Connect the Instagram accounts
+
+1. Link each Instagram professional account to a Facebook Page. See Meta's
+   [Instagram API with Facebook Login](https://developers.facebook.com/documentation/instagram-platform/instagram-api-with-facebook-login).
+   An account with no Page cannot connect.
+2. In your Meta app, add the redirect URL of Facebook Login: the address of the
+   dashboard, then `/api/oauth/callback`.
+3. On the Instagram card in **Settings → Connections → Services**, paste the
+   **App ID** of the app as the client ID, its **App secret** from **App
+   settings → Basic** as the client secret, and a **Verify token**: a string of
+   your choice.
+4. Click **Install**. Sign in to Facebook as a person who manages each Page. In
+   the window of Meta, pick the Pages and the Instagram accounts, and allow the
+   access.
+
+The install asks for these permissions:
+
+- `instagram_basic` reads the account.
+- `instagram_manage_comments` receives and reads the comments, and answers
+  them in public and in private.
+- `instagram_manage_messages` receives the messages.
+- `pages_show_list` lists the Pages of the person.
+- `pages_read_engagement` reads the content of each Page. Meta needs it for the
+  comments and for the answers.
+- `pages_manage_metadata` subscribes the Meta app to each Page.
+
+After the sign-in, Druks lists the
+[Pages of the person](https://developers.facebook.com/docs/graph-api/reference/user/accounts/),
+with the tasks of the person on each Page. It keeps each Page on which the
+person has the task `MANAGE` and that has a linked Instagram account. Meta also
+lists a Page whose insights alone the person reads, and Druks skips that Page.
+Druks then subscribes the Meta app to each Page that it keeps, with
+[`POST /<page ID>/subscribed_apps`](https://developers.facebook.com/documentation/instagram-platform/webhooks/setup)
+and the token of the Page. Without the subscription, Meta sends nothing. When
+no Page is left, or Meta refuses a subscription, the install fails, and Druks
+keeps no grant.
+
+The card shows the ID of each Instagram account that it covers. A new install
+replaces them. **Disconnect** on the card ends the grant in Druks, not in Meta.
+
+### What the Instagram grant permits
+
+The grant is the access token of the Page of each account of the card. A token
+reaches its own Page and the Instagram account that is linked to it, with the
+permissions above. It does not end. Druks does not keep the token of the person
+who installed, which reaches each Page that the person granted to the Meta app.
+See
+[Long-lived access tokens](https://developers.facebook.com/docs/facebook-login/guides/access-tokens/get-long-lived).
+
+### Receive comments and messages
+
+In the App Dashboard, set the callback URL
+`https://<webhook-host>/_external/instagram/events/` for the object
+**Instagram**, with the verify token of the card. Meta checks the callback URL
+when you save it, and Druks answers the check only for the verify token of the
+card. Subscribe to the fields **comments** and **messages**.
+
+Druks checks the `X-Hub-Signature-256` signature of each delivery with the
+client secret of the card, and refuses a delivery without a valid one with
+HTTP 401. The delivery ID is the first 16 hex characters of the SHA-256 of the
+body. Druks drops a body that it got in the last 24 hours, so a delivery that
+Meta sends again publishes nothing. One delivery can hold the events of each
+account of the Meta app. Druks ignores the events of an account that the card
+does not cover.
+
+Druks publishes `instagram.message_received` for each comment and each message
+of the account:
+
+| Field | Value |
+| --- | --- |
+| `conversation_key` | `instagram:<account>:<person>` |
+| `message_id` | The ID that Meta gives the comment or the message |
+| `network` | `instagram` |
+| `account` | The ID of the Instagram account |
+| `person` | The ID of the other person |
+| `direction` | `in`, or `out` for a message that the account sent |
+| `kind` | `comment` or `dm` |
+| `text` | The text of the comment or the message |
+| `sent_at` | The time of the comment or the message |
+| `live_post` | `instagram:` and the ID of the post of a comment, such as `instagram:17918195224117851`. Empty for a message. |
+| `comment_id` | The ID of the comment, to answer it. Empty for a message. |
+
+Meta's notification of a comment has no time of the comment, so Druks reads the
+`timestamp` of the comment from Meta. A comment that the account wrote
+publishes nothing. Meta also sends each message that the account sends. Druks
+publishes it with the direction `out`, and `person` is the person who gets it.
+A comment or a message with no text, such as a GIF or a photo alone, publishes
+nothing. See the
+[webhooks of Instagram](https://developers.facebook.com/documentation/instagram-platform/webhooks).
+A workflow starts on the event with `onEvent`. See
+[A start by an event](/manifest-files#a-start-by-an-event).
+
+### Answer a comment from a step
+
+A step of a workflow answers a comment with a call of the client, with the grant
+of the install. It needs no box and no sign-in:
+
+```yaml
+apiVersion: druks/v1
+kind: Workflow
+name: answer-a-comment
+runs:
+  onEvent:
+    instagram.message_received: {}
+inputs:
+  - {name: account, type: text, optional: true}
+  - {name: comment_id, type: text, optional: true}
+steps:
+  - name: send_private
+    needs: [comment_id]
+    call: instagram.send_private_reply
+    with:
+      account: "{{ workflow.account }}"
+      comment_id: "{{ workflow.comment_id }}"
+      text: "Thanks! We sent you the prices in a message."
+    outputs:
+      - {name: message_id, type: text}
+```
+
+- `send_private_reply(account, comment_id, text)` sends `text` in a message to
+  the person who wrote the comment, as a
+  [private reply](https://developers.facebook.com/documentation/instagram-platform/private-replies).
+- `reply_to_comment(account, comment_id, text)` answers the comment with the
+  comment `text`, as a
+  [reply](https://developers.facebook.com/documentation/instagram-platform/comment-moderation).
+
+Each call gives the ID that Meta gives the message or the reply as
+`message_id`. `account` must be an account of the card. Else the run fails
+before Druks sends a request. When Meta refuses the answer, for example because
+the comment is older than seven days, the run fails with the reason of Meta.
+Druks does not check Meta's rules itself. See
+[A step that calls a client](/manifest-files#a-step-that-calls-a-client).
+
+### Instagram in a Python app
+
+`Instagram.get_client()`, from `druks.services.instagram`, gives the client of
+the accounts of the card, with the grant of the install. Its calls are
+`send_private_reply` and `reply_to_comment`, as above. When Meta refuses a
+request, or the account is not an account of the card, the client raises
+`MetaError`, from `druks.services.meta`. Its message names the request, and
+Meta's status, message, and details.
+
+Meta takes no idempotency key. An answer that runs again sends it again. The
+client calls version `v27.0` of the Graph API.

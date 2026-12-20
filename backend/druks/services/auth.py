@@ -218,8 +218,9 @@ class Authentication:
         return cls.oauth.authorization_endpoint if cls.oauth else ""
 
     @classmethod
-    async def complete_install(cls, tokens: dict[str, Any]) -> None:
-        """Record what the install proves. The default records nothing."""
+    async def complete_install(cls, tokens: dict[str, Any]) -> dict[str, Any] | None:
+        """Record what the install proves. When the grant keeps other secrets than the access
+        token of ``tokens``, return them. The default records nothing."""
 
     @classmethod
     async def issue_token(
