@@ -174,6 +174,109 @@ with:
 the ID is the 32 characters before `?v=`. Druks takes the ID with or without
 dashes. Remove the file and restart Druks to watch each database again.
 
+## Start a workflow when a page in a database is edited
+
+Druks ships the watcher `notion-edited-pages` too. Turn on Notion and build the
+workflow as in
+[Start a workflow when a page is added to a database](#start-a-workflow-when-a-page-is-added-to-a-database),
+but select **A page in a Notion database is edited**. The connection needs
+**Read content**.
+
+For each field of `notion.page_edited` that a step reads, the editor adds an
+optional input.
+
+| Field | Value |
+| --- | --- |
+| `page_id` | ID of the page |
+| `database_id` | ID of the database of the page, with dashes |
+| `title` | Plain text of the title property at the poll, whatever its name, or an empty text |
+| `url` | URL of the page in Notion |
+| `edited_by` | ID of the Notion user or bot that made the last edit |
+| `edited_at` | Time of the last edit in UTC, to the minute, such as `2026-12-18T10:31:00.000Z` |
+
+Notion counts the creation of a page as an edit. So a new page gives
+`notion.page_edited` as well as `notion.page_created`. As for a new page, a
+page that is not in a database starts no run, and the event holds no other
+property of the page. To take only the pages of one database, filter on
+`database_id`.
+
+A step that writes to its page, for example with `update_page`, edits the
+page. A later poll then gives `notion.page_edited` for that page again, and the
+workflow runs again. Write to the page only when it needs the change, so that
+the workflow does not start itself again and again. Such an event has the ID of
+the bot of the connection in `edited_by`, so a step can tell it from the edit of
+a person.
+
+### When the watcher delivers edits
+
+Druks polls every five minutes, as for new pages. With no saved position, the
+first successful poll saves a position and gives no page. The next poll gives
+the edits from the minute before the first poll on.
+
+Notion keeps the time of an edit to the minute. So each poll reads the edits
+from the minute of the saved position up to the minute before the poll, and
+that minute becomes the new position. The poll leaves the edits of the minute
+before it, and of its own minute, to the next poll. This margin keeps an edit
+that a query shows a moment late, or that a clock a little ahead of Notion's
+puts before the poll. So the first or the second poll after an edit gives it.
+
+A poll gives each edited page once, in the order of the last edits. It gives
+every page that it reads, also when many pages share a minute. Two edits of a
+page in one minute give one event with the last text. A page that nobody edits
+again gives no more events. Each new edit gives one more event.
+
+A failed poll, its retries, and the saved position work as for new pages. See
+[When the watcher delivers pages](#when-the-watcher-delivers-pages). A poll
+reads every page that someone edited in its minutes. When an import or a bulk
+edit changes thousands of rows, a poll can take more than 60 seconds and fail
+again and again. The watcher then stays at its old position.
+[A query gives at most 10,000 pages](https://developers.notion.com/guides/data-apis/query-large-data-sources).
+When someone edits more than 10,000 pages of one data source in the minutes of
+one poll, the watcher skips the edits after the first 10,000.
+
+### Watch one database, or the pages that exist
+
+The `with` of a Watcher file for `notion.list_edited_pages` takes two
+arguments:
+
+- `database` is the ID of the one database to watch, as in
+  [Watch one database](#watch-one-database).
+- `include_existing: true` makes the first poll give each page of the watched
+  databases once, from the oldest edit up to the minute before the poll. Later
+  polls go on from the saved position. With the default, `false`, the first
+  poll gives no page.
+
+```yaml
+apiVersion: druks/v1
+kind: Watcher
+name: notion-edited-leads
+watches: notion
+runs:
+  onSchedule: "*/5 * * * *"
+emits:
+  name: notion.page_edited
+  label: A page in a Notion database is edited
+  fields:
+    - page_id
+    - database_id
+    - title
+    - url
+    - edited_by
+    - {name: edited_at, type: time}
+call: notion.list_edited_pages
+with:
+  database: 8e2b6f0a4c1d4a5e9b3f2d7c1e6a9f40
+  include_existing: true
+```
+
+Put the file in `<DRUKS_DATA_DIR>/manifests/` and restart Druks. It emits the
+same event, so it replaces the watcher of Notion. `include_existing` acts only
+while the watcher has no saved position. This file has a name of its own, so
+its first poll has no position and gives the existing pages. With the name
+`notion-edited-pages`, the file goes on from the saved position of the watcher
+of Notion. The first poll reads each page of the databases, so it is subject to
+the 60 seconds and the 10,000 pages above.
+
 ## Notion in a Python app
 
 `Notion.get_client()`, from `druks.services.notion`, gives the client of the
