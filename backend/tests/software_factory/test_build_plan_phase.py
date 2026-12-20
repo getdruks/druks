@@ -1,3 +1,5 @@
+import time
+from datetime import UTC, datetime
 from types import SimpleNamespace
 from unittest.mock import AsyncMock, call
 
@@ -1220,6 +1222,24 @@ async def test_the_ci_wait_says_when_a_repo_with_no_checks_goes_on(monkeypatch):
         "label": "Waiting for CI. With no checks, it goes on after 3 minutes.",
         "until": "check.completed",
     }
+
+
+async def test_an_old_push_gives_checks_no_more_time_to_register(monkeypatch):
+    flow = Build()
+    flow.subject = SimpleNamespace(repo="org/repo")
+    suite = {"created_at": datetime(2026, 12, 1, tzinfo=UTC), "latest_check_runs_count": 0}
+    github = SimpleNamespace(
+        list_check_suites=AsyncMock(return_value=[suite]),
+        list_commit_statuses=AsyncMock(return_value=[]),
+    )
+    monkeypatch.setattr(
+        "druks.contrib.software_factory.workflows.Github.get_client",
+        AsyncMock(return_value=github),
+    )
+
+    ci_report = await Build._read_ci.__wrapped__(flow, "abc", time.time())
+
+    assert ci_report.conclusion == "green"
 
 
 @pytest.mark.parametrize(

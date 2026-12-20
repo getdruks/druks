@@ -540,11 +540,14 @@ class Build(Workflow):
         """CI's verdict on ``head_sha``, or None while it can still change."""
         repo = (await self.subject).repo
         github = await Github.get_client(repo)
+        suites = await github.list_check_suites(repo, head_sha)
+        # GitHub creates the first suites of a commit at its push.
+        pushed_at = min((suite["created_at"].timestamp() for suite in suites), default=started_at)
         return CiReport.judge(
             head_sha,
-            await github.list_check_suites(repo, head_sha),
+            suites,
             await github.list_commit_statuses(repo, head_sha),
-            waited=time.time() - started_at,
+            waited=time.time() - pushed_at,
         )
 
     async def _review_work(self) -> ReviewReport:
