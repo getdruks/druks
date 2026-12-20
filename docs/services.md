@@ -81,6 +81,7 @@ Services**. A service is in an installation when an enabled app uses it or
 | [Tally](/services/tally) | `tally` | An API key | `api.tally.so` |
 | [Tavily](/services/tavily) | `tavily` | An API key | `api.tavily.com` |
 | [Telegram](/services/telegram) | `telegram` | A bot token | |
+| [TikTok](/services/tiktok) | `tiktok` | An OAuth client | |
 | [Twilio](/configuration#calls) | `twilio` | An auth token | |
 | [Typeform](/services/typeform) | `typeform` | A personal access token | `<API host>` |
 | [Umami](/services/umami) | `umami` | An API key | |
