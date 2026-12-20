@@ -49,6 +49,7 @@ Services**. A service is in an installation when an enabled app uses it or
 | [Google Slides](/services/google) | `google_slides` | People sign in | `slides.googleapis.com` |
 | [HubSpot](/services/hubspot) | `hubspot` | A service key | `api.hubapi.com` |
 | [Hunter](/services/hunter) | `hunter` | An API key | `api.hunter.io` |
+| [Instagram](/services/meta#instagram) | `instagram` | A Meta app, installed with Facebook Login | |
 | [Intercom](/services/intercom) | `intercom` | An access token | `api.intercom.io` |
 | [Jira](/configuration#ticketing-integrations) | `jira` | An API key | |
 | [Linear](/configuration#ticketing-integrations) | `linear` | An API key or an OAuth app | |

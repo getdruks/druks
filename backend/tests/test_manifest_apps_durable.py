@@ -924,6 +924,30 @@ steps:
           - {name: integration, type: text}
 """
 
+# A workflow that answers a comment on Instagram with the call CALL of the client.
+REPLY_WORKFLOW_FILE = """
+apiVersion: druks/v1
+kind: Workflow
+name: NAME
+runs:
+  onDemand: true
+inputs:
+  - {name: account, type: text}
+  - {name: comment_id, type: text}
+  - {name: text, type: text}
+outputs:
+  - {name: message_id}
+steps:
+  - name: reply
+    call: instagram.CALL
+    with:
+      account: "{{ workflow.account }}"
+      comment_id: "{{ workflow.comment_id }}"
+      text: "{{ workflow.text }}"
+    outputs:
+      - {name: message_id, type: text}
+"""
+
 
 # ``cut`` needs both files, ``look`` needs none, and ``follow`` runs on each change.
 CREATIVE_APP_FILE = """
@@ -1068,6 +1092,13 @@ async def runtime(tmp_path_factory):
     (data_dir / "manifests" / "read-new-mail.yaml").write_text(READ_WORKFLOW_FILE)
     (data_dir / "manifests" / "publish-a-post.yaml").write_text(PUBLISH_WORKFLOW_FILE)
     (data_dir / "manifests" / "post-creatives.yaml").write_text(CREATIVE_APP_FILE)
+    for name, call in (
+        (REPLY_IN_PRIVATE, "send_private_reply"),
+        (REPLY_IN_PUBLIC, "reply_to_comment"),
+    ):
+        (data_dir / "manifests" / f"{name}.yaml").write_text(
+            REPLY_WORKFLOW_FILE.replace("NAME", name).replace("CALL", call)
+        )
     shutil.copy(Path(__file__).parent / "vendor-review.yaml", data_dir / "manifests")
     shutil.copy(Path(__file__).parent / "mailgun.yaml", data_dir / "manifests")
     restore_webhooks = snapshot_webhooks()
@@ -1152,8 +1183,9 @@ async def runtime(tmp_path_factory):
         async def get_client(cls, connection) -> MailClient:
             return MailClient(await connection.get_access_token())
 
-    # A step of the files calls Postiz, which no app of the suite loads.
+    # Steps of the files call Postiz and Instagram, which no app of the suite loads.
     service_registry.register(import_module("druks.services.postiz").Postiz)
+    service_registry.register(import_module("druks.services.instagram").Instagram)
     configure_settings(Settings(database_url=URL, data_dir=data_dir))  # pyright: ignore[reportCallIssue]
     loader.load_installed_apps()
     workflow = get_workflow("run_peers.score_peer")
@@ -4074,3 +4106,107 @@ async def test_an_ask_shows_each_file_that_the_start_gives_and_a_listener_reads_
     assert (await read_asset(runtime, module.Creative, creative.id)).id == upload.id
     # The listener starts with the id of the file, and its run reads what the file is.
     assert [read["workflow"]["proof"] for read in list_stdins(box, "keep")] == [read_stored(proof)]
+
+
+REPLY_IN_PRIVATE = "reply-in-private"
+REPLY_IN_PUBLIC = "reply-in-public"
+REPLIED = {"account": "ig-1", "comment_id": "17865799348089039", "text": "Thanks!"}
+
+
+@pytest.fixture
+async def instagram_api(runtime, monkeypatch):
+    """Meta, for the Instagram account ``ig-1`` of the install, whose grant holds the token
+    of its Page. Each request takes the next of ``answers``."""
+    async with session_scope(runtime.engine) as session:
+        await connect_service(
+            "instagram",
+            identity={"client_id": "meta-app", "accounts": ["ig-1"]},
+            secrets={"client_secret": "meta-secret"},
+        )
+        await VaultSecret.connect(
+            session,
+            Audience.service("instagram"),
+            account_id=None,
+            refresh_token="",
+            scopes=[],
+            secrets={"access_tokens": {"ig-1": "page-token"}},
+        )
+    fake = SimpleNamespace(requests=[], answers=[])
+    send = httpx.AsyncHTTPTransport.handle_async_request
+
+    def handle(request: httpx.Request) -> httpx.Response:
+        fake.requests.append(request)
+        return fake.answers.pop(0)
+
+    async def handle_async_request(self, request):
+        if request.url.host != "graph.facebook.com":
+            return await send(self, request)
+        return await httpx.MockTransport(handle).handle_async_request(request)
+
+    monkeypatch.setattr(httpx.AsyncHTTPTransport, "handle_async_request", handle_async_request)
+    yield fake
+    async with session_scope(runtime.engine) as session:
+        await service_registry.get("instagram").disconnect(session)
+
+
+@pytest.mark.parametrize(
+    ("workflow", "answer", "path", "message_id"),
+    [
+        (
+            REPLY_IN_PRIVATE,
+            {"recipient_id": "526401", "message_id": "aWdfZAG1"},
+            "/ig-1/messages",
+            "aWdfZAG1",
+        ),
+        (
+            REPLY_IN_PUBLIC,
+            {"id": "17873440459141029"},
+            "/17865799348089039/replies",
+            "17873440459141029",
+        ),
+    ],
+)
+async def test_a_call_of_instagram_replies_as_the_page_and_gives_the_id_that_meta_gives(
+    runtime, box, instagram_api, workflow, answer, path, message_id
+):
+    instagram_api.answers.append(httpx.Response(200, json=answer))
+
+    run_id = await get_workflow(workflow).start(REPLIED, subject=None)
+
+    assert await (await get_dbos_client().retrieve_workflow_async(run_id)).get_result() == {
+        "message_id": message_id
+    }
+    [reply] = instagram_api.requests
+    assert (str(reply.url), reply.headers["Authorization"]) == (
+        f"https://graph.facebook.com/v27.0{path}",
+        "Bearer page-token",
+    )
+
+
+async def test_a_reply_that_meta_refuses_fails_the_run_with_the_reason_of_meta(
+    runtime, box, instagram_api
+):
+    instagram_api.answers.append(
+        httpx.Response(
+            400,
+            json={
+                "error": {
+                    "message": "(#10) This message is sent outside of allowed window.",
+                    "type": "OAuthException",
+                    "code": 10,
+                    "error_subcode": 2534022,
+                }
+            },
+        )
+    )
+
+    run_id = await get_workflow(REPLY_IN_PRIVATE).start(REPLIED, subject=None)
+
+    run = await wait_for_the_end(runtime.engine, run_id)
+    assert (run.state, run.failure) == (
+        RunState.FAILED,
+        f"The step 'reply' of the workflow '{REPLY_IN_PRIVATE}' called "
+        "instagram.send_private_reply, and Instagram refused it: Instagram answered POST "
+        "https://graph.facebook.com/v27.0/ig-1/messages with HTTP 400: (#10) This message is "
+        "sent outside of allowed window.",
+    )

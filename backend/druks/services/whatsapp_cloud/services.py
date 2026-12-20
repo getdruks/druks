@@ -54,9 +54,7 @@ class WhatsappCloud(Service):
     async def verify(cls, settings: BaseModel) -> dict:
         """The display number and the verified name of the phone number, from
         ``GET /<phone-number-id>``."""
-        client = WhatsappCloudClient(
-            cls.host, settings.api_key.get_secret_value(), settings.phone_number_id
-        )
+        client = WhatsappCloudClient(settings.api_key.get_secret_value(), settings.phone_number_id)
         with client.connecting():
             phone_number = await client.request(
                 "GET", "", params={"fields": "display_phone_number,verified_name"}
@@ -70,6 +68,4 @@ class WhatsappCloud(Service):
     async def get_client(cls) -> WhatsappCloudClient:
         """The calls of the phone number of the card, with its access token."""
         row = await cls.get()
-        return WhatsappCloudClient(
-            cls.host, row.secrets["api_key"], row.identity["phone_number_id"]
-        )
+        return WhatsappCloudClient(row.secrets["api_key"], row.identity["phone_number_id"])

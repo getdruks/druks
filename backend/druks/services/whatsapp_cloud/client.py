@@ -1,32 +1,20 @@
 from urllib.parse import quote
 
-import httpx
-
-from druks.services.client import ServiceClient
+from druks.services.meta import MetaClient
 
 from .exceptions import WhatsappCloudError
 
-GRAPH_VERSION = "v27.0"
 
-
-class WhatsappCloudClient(ServiceClient):
+class WhatsappCloudClient(MetaClient):
     """The WhatsApp Cloud API of Meta, as one business phone number. Each call sends Meta's JSON
     as it is, and returns Meta's answer."""
 
     name = "WhatsApp Cloud"
     error = WhatsappCloudError
 
-    def __init__(self, host: str, api_key: str, phone_number_id: str) -> None:
-        self.url = f"https://{host}/{GRAPH_VERSION}/{quote(phone_number_id, safe='')}"
-        self.headers = {"Authorization": f"Bearer {api_key}"}
-
-    def get_error_message(self, response: httpx.Response) -> str:
-        error = response.json()["error"]
-        # Meta's message holds the code and the title of the error, its details the cause.
-        message = error["message"]
-        if details := error.get("error_data", {}).get("details"):
-            message = f"{message}: {details}"
-        return message
+    def __init__(self, api_key: str, phone_number_id: str) -> None:
+        super().__init__(api_key)
+        self.url = f"{self.url}/{quote(phone_number_id, safe='')}"
 
     async def send_message(self, body: dict) -> dict:
         """Send the message ``body``, such as a text or a template, from the phone number, and
