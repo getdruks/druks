@@ -90,6 +90,9 @@ steps: [
     ['another name in a script that also has the words',
       renameValue('kind: Workflow\ninputs: [{name: note}]\nsteps: [{name: a, run: echo workflow.note .workflow.note}]\n', ['inputs', 0], 'memo', { isShared: false }),
       'kind: Workflow\ninputs: [{name: memo}]\nsteps: [{name: a, run: echo workflow.note .workflow.memo}]\n'],
+    ['another name in the arguments of a call',
+      renameValue('kind: Workflow\ninputs: [{name: note}]\nsteps:\n  - name: send\n    call: shop.send\n    with:\n      to: ["{{ workflow.note }}", 3]\n      text: {body: "Dear {{ workflow.note }}"}\n', ['inputs', 0], 'memo', { isShared: false }),
+      'kind: Workflow\ninputs: [{name: memo}]\nsteps:\n  - name: send\n    call: shop.send\n    with:\n      to: ["{{ workflow.memo }}", 3]\n      text: {body: "Dear {{ workflow.memo }}"}\n'],
     ['an event in place of none', changeStart('kind: Workflow\nruns: {onEvent: {}}\nsteps: []\n', 'onEvent', 'shop.sold'),
       'kind: Workflow\nruns: {onEvent: {shop.sold: {}}}\nsteps: []\n'],
     ['flow lines', writeValue('steps: [{name: read, run: date}]', ['steps', 0, 'run'], 'date\npwd'),
@@ -122,6 +125,9 @@ steps: [
     expect(declareInputs(hiddenDaily, steps(hidden), steps(hiddenDaily))).toContain('{name: items')
     expect(possibleReaders(steps(hidden), 'items')).toEqual(['Print'])
     expect(possibleReaders(steps(hidden), 'items', 0)).toEqual(['Print'])
+
+    const called = event.replace('run: date', 'call: shop.send, with: {post: {to: ["{{ workflow.items }}"]}}')
+    expect(declareInputs(called, steps(event), steps(called))).toBe(called + '  - {name: items, type: number, many: true, optional: true}\n')
 
     const sold = 'kind: Workflow\nruns: {onEvent: {shop.sold: {items: tea, note: gift}}}\nsteps: [{name: print, outputs: [{name: items, value: tea}]}, {name: read, run: echo .workflow.items}]\n'
     expect(changeStart(sold, 'onEvent', 'shop.returned', events['shop.returned'])).toBe(sold.replace('sold: {items: tea, note: gift}', 'returned: {items: tea}'))

@@ -1,5 +1,5 @@
 import { useQuery } from '@tanstack/react-query'
-import { Bot, CircleDashed, CircleHelp, CircleSlash, Clock, Play, Puzzle, Terminal, Workflow, Zap } from 'lucide-react'
+import { Bot, CircleDashed, CircleHelp, CircleSlash, Clock, Play, Plug, Puzzle, Terminal, Workflow, Zap } from 'lucide-react'
 import { Link } from 'wouter'
 
 import type { RunState, WorkflowEvents, WorkflowManifest, WorkflowRun } from '../api/types'
@@ -61,7 +61,7 @@ export function StartWhen({ manifest, schedule, isPaused, isAdmin }: { manifest:
   )
 }
 
-/** Each step of the workflow: a script, an agent with its prompt, a question, a shared step, or another workflow. */
+/** Each step of the workflow: a script, an agent with its prompt, a question, a call of a service, a shared step, or another workflow. */
 export function StepList({ manifest, stepFiles }: { manifest: WorkflowManifest; stepFiles: string[] }) {
   const prompts = Object.fromEntries((manifest.instructions ?? []).map((one) => [one.name, one.prompt ?? '']))
   return (
@@ -73,11 +73,13 @@ export function StepList({ manifest, stepFiles }: { manifest: WorkflowManifest; 
             ? [Bot, 'Agent', prompts[step.instruction]]
             : step.ask
               ? [CircleHelp, 'Question', 'Waits for your answer before it goes on.']
-              : !step.uses
-                ? [CircleSlash, 'Results', 'Gives the results in the file.']
-                : stepFiles.includes(step.uses)
-                  ? [Puzzle, 'Shared step', `Runs ${workflowLabel(step.uses)}.`]
-                  : [Workflow, 'Workflow', `Runs ${workflowLabel(step.uses)}.`]
+              : step.call
+                ? [Plug, 'Service', <code key="call">{step.call}</code>]
+                : !step.uses
+                  ? [CircleSlash, 'Results', 'Gives the results in the file.']
+                  : stepFiles.includes(step.uses)
+                    ? [Puzzle, 'Shared step', `Runs ${workflowLabel(step.uses)}.`]
+                    : [Workflow, 'Workflow', `Runs ${workflowLabel(step.uses)}.`]
         return (
           <li key={step.name}>
             <span className="wf-mark" aria-hidden="true"><Icon size={16} /></span>

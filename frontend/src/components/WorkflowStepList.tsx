@@ -13,6 +13,7 @@ function summary({ step, kind, prompt, used }: StepRow) {
     case 'script': return step.run?.split('\n')[0]
     case 'question': return `Shows ${step.ask!.map(workflowLabel).join(' and ')}, then waits for your answer.`
     case 'shared': return used ? `Runs ${used.title}.` : step.uses
+    case 'call': return step.call
     case 'values': return step.outputs?.map((entry) => workflowLabel(entry.name)).join(', ')
   }
 }

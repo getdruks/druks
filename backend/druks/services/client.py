@@ -1,6 +1,7 @@
 import logging
 from collections.abc import AsyncIterator, Iterator
 from contextlib import asynccontextmanager, contextmanager
+from typing import ClassVar
 
 import httpx
 
@@ -14,13 +15,18 @@ logger = logging.getLogger(__name__)
 class ServiceClient:
     """The requests of the client of one service. A client names its provider in ``name`` and
     the error of a refusal in ``error``, and sets ``url`` and ``headers`` when it is made. It
-    reads the provider's error body in ``get_error_message``."""
+    reads the provider's error body in ``get_error_message``.
+
+    ``calls`` names each method that a file can name in ``call``. A Watcher file calls a
+    method whose first argument is ``position``, and a step calls each other one. A file
+    calls no other method."""
 
     name: str
     error: type[DruksError]
     url: str
     headers: dict[str, str]
     timeout = httpx.Timeout(30.0, connect=5.0)
+    calls: ClassVar[tuple[str, ...]] = ()
 
     async def send(self, method: str, path: str, **values) -> httpx.Response:
         """The provider's answer to one request, such as the bytes of a file. A refusal raises

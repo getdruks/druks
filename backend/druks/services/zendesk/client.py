@@ -45,6 +45,7 @@ class ZendeskClient(ServiceClient):
 
     name = "Zendesk"
     error = ZendeskError
+    calls = ("list_new_tickets",)
 
     def __init__(self, subdomain: str, access_token: str) -> None:
         self.url = f"https://{subdomain}.zendesk.com"

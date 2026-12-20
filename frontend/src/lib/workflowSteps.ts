@@ -1,7 +1,7 @@
-import { Bot, FileText, MessageCircleQuestionMark, Terminal, Workflow } from 'lucide-react'
+import { Bot, FileText, MessageCircleQuestionMark, Plug, Terminal, Workflow } from 'lucide-react'
 
 import type { WorkflowCheck, WorkflowEvents, WorkflowMap, WorkflowValue } from '../api/types'
-import { hasUnclearRead, insertItem, readWorkflow, RUN_VALUES, scriptReads, templateReads, writeValue, type FileStep, type StartKind, type WorkflowDraft } from './workflowFile'
+import { hasUnclearRead, insertItem, listTexts, readWorkflow, RUN_VALUES, scriptReads, templateReads, writeValue, type FileStep, type StartKind, type WorkflowDraft } from './workflowFile'
 import { workflowLabel } from './workflows'
 
 export type Panel = 'setup' | 'start' | `add-${number}` | number
@@ -27,6 +27,7 @@ export const STEP_KINDS = {
   script: { Icon: Terminal, label: 'Script', help: 'It runs a command, with no AI.' },
   question: { Icon: MessageCircleQuestionMark, label: 'Question', help: 'It waits until you answer.' },
   shared: { Icon: Workflow, label: 'Shared step or workflow', help: 'It runs something that you made before.' },
+  call: { Icon: Plug, label: 'Service', help: null },
   values: { Icon: FileText, label: 'Results', help: null },
 }
 
@@ -35,6 +36,7 @@ function stepKind(step: FileStep): keyof typeof STEP_KINDS {
   if (step.run !== undefined) return 'script'
   if (step.ask) return 'question'
   if (step.uses !== undefined) return 'shared'
+  if (step.call !== undefined) return 'call'
   return 'values'
 }
 
@@ -75,6 +77,7 @@ export function workflowSteps(file: WorkflowDraft, events: WorkflowEvents, map: 
     const prompt = instruction?.prompt ?? ''
     reads.prompt = templateReads(prompt)
     reads.run = scriptReads(step.run ?? '')
+    reads.with = listTexts(step.with).flatMap(([, value]) => templateReads(value))
     const answers = instruction?.outputs ?? []
     const results = [...(step.outputs ?? []), ...answers]
     reads.outputs = [

@@ -19,6 +19,8 @@ class OutlookMailClient(MicrosoftClient):
     """The mail calls of Microsoft Graph. Each call but ``list_new_messages`` sends Graph's
     JSON as it is, and returns Graph's answer. Nothing sends mail but ``send_draft``."""
 
+    calls = ("list_new_messages",)
+
     async def list_messages(self, folder: str, params: dict | None = None) -> dict:
         """One page of the messages of ``folder``: its id, or a name that Graph knows, such
         as ``inbox``. ``params`` are Graph's query parameters, such as ``{"$top": 25}``."""
