@@ -50,6 +50,9 @@ class Tracker(ABC):
         """The tickets that this one blocks, each in the shape of ``get_ticket``."""
         return []
 
+    async def is_at_trigger(self, key: str) -> bool:
+        return await self.get_status_name(key) == self._status_names[TicketStatus.TRIGGER]
+
     async def release(self, key: str) -> None:
         """Put a ticket the build still holds at the resting status.
 

@@ -13,7 +13,7 @@ from druks.contrib.software_factory.exceptions import (
     TicketBlocked,
     TicketRepoMismatch,
 )
-from druks.contrib.software_factory.models import Project, ProjectRepo, Ticket
+from druks.contrib.software_factory.models import Project, ProjectRepo, Ticket, WorkItem
 from druks.contrib.software_factory.tasks import follow_blocker
 from druks.contrib.software_factory.ticketing.base import Tracker
 from druks.contrib.software_factory.workflows import Build
@@ -379,6 +379,39 @@ async def test_a_waiting_board_ticket_starts_when_an_edit_removes_its_open_block
     await ticket.replace_blockers([])
 
     assert started == [ticket.identifier]
+
+
+async def test_a_waiting_board_ticket_that_leaves_ready_for_agent_cancels_its_work_item(
+    druks_db, started
+) -> None:
+    await _connect_github()
+    await SoftwareFactory.override_setting("tracker", "druks")
+    project = await Project.create(name="Acme")
+    project_repo = await ProjectRepo.create(project_id=project.id, full_name="acme/api")
+    blocker = await Ticket.create(project_repo=project_repo, title="Define the contract")
+    ticket = await Ticket.create(project_repo=project_repo, title="Use the contract")
+    ticket.blocked_by = [blocker]
+    await ticket.transition(Status.READY_FOR_AGENT)
+
+    await ticket.transition(Status.BACKLOG)
+
+    item = await WorkItem.get_for_ticket_key(source="druks", ticket_key=ticket.identifier)
+    assert item.resolution == Resolution.CANCELLED
+
+
+async def test_a_started_build_keeps_its_work_item_when_the_ticket_moves(druks_db) -> None:
+    await SoftwareFactory.override_setting("tracker", "druks")
+    project = await Project.create(name="Acme")
+    project_repo = await ProjectRepo.create(project_id=project.id, full_name="acme/api")
+    ticket = await Ticket.create(project_repo=project_repo, title="Use the contract")
+    item = await make_test_work_item(
+        repo="acme/api", title="t", ticket_key=ticket.identifier, source="druks"
+    )
+    await seed_build_run(druks_db, work_item_id=item.id)
+
+    await ticket.transition(Status.IN_PROGRESS)
+
+    assert not item.resolution
 
 
 async def test_dispatch_passes_the_done_blockers_to_the_build(druks_db, monkeypatch) -> None:
