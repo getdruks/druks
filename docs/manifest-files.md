@@ -836,15 +836,29 @@ file in the box, as [A file in a row](#a-file-in-a-row) says. The feed of the ro
 names of the fields, such as `score: stars`.
 
 An answer named like a `many` field that lists a record saves its rows by the
-key of the listed record. A row with a known key takes each value of the new
-row. A row with a new key is added. Each other row stays, so no answer removes
-one row. A key names a row only among the rows of one owner row: the plan
-`team` of one Vendor and the plan `team` of another Vendor are two rows. A key
-twice in one answer fails the workflow. When the listed record has no key, the
-answer replaces the rows of the owner row. A row that lists rows itself saves
-them by the same rule, and a null there changes no row. The step saves its
-fields and its rows together, or none of them. The feed line gives the count
-of each change, such as `research: plans (1 added, 1 updated)`.
+key of the listed record. A row holds its key, and it can leave out each other
+field. A row with a known key takes each value that the new row holds, and
+keeps each field that the new row leaves out. A null empties a field. A row
+with a new key is added, and each field that it leaves out is empty. Each other
+row stays, so no answer removes one row. A key names a row only among the rows
+of one owner row: the plan `team` of one Vendor and the plan `team` of another
+Vendor are two rows. A key twice in one answer fails the workflow. When the
+listed record has no key, the answer replaces the rows of the owner row, and a
+field that a row leaves out is empty. A row that lists rows itself saves them
+by the same rule, and a list that is null or left out changes no row. The step
+saves its fields and its rows together, or none of them. The feed line gives
+the count of each change, such as `research: plans (1 added, 1 updated)`.
+
+Druks reads the row before the script starts, and saves the answer after it
+ends. Another run can change a listed row in between, and a field that the
+answer holds replaces that change. So print only the key and the fields that
+the step changes:
+
+```json
+{"plans": [{"code": "team", "tier": "enterprise"}]}
+```
+
+An agent answers each field of each row, so its answer replaces each field.
 
 The workflow fails, and the failure names the step, when the script exits with an
 error, or when a step with `outputs` prints no JSON or an answer that does not

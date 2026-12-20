@@ -35,29 +35,36 @@ def create_model(
     )
 
 
-def value_type(entry: spec.Entry, records: dict[str, spec.Record], *, is_answer: bool = False):
+def value_type(
+    entry: spec.Entry,
+    records: dict[str, spec.Record],
+    *,
+    is_answer: bool = False,
+    is_partial: bool = False,
+):
     """The type of a value of a field, an input or an output, with its choices and
     its limits. A ``many`` entry typed with a record holds rows of it, and each other
     entry typed with a record holds the key of one row. A body and an input give a file
     by its id. ``is_answer`` types the value as a step or an agent answers it: a file is
     the path of a new file in the box, the value of a stored file that the step read, or
-    null, which empties the field."""
+    null, which empties the field. ``is_partial`` types a row of a ``many`` entry as a
+    step prints it: the row holds its key, and each other field only when the step
+    writes it. The contract of an agent has no default, so an agent answers each field."""
     fields = entry.fields
-    if entry.many and entry.type in records:
+    is_listed = entry.many and entry.type in records
+    if is_listed:
         fields = records[entry.type].fields
     if fields:
-        columns = {field.name: value_type(field, records, is_answer=is_answer) for field in fields}
-        python_type = create_model(
-            entry.name,
-            {
-                field.name: (
-                    columns[field.name] if field.is_required else columns[field.name] | None,
-                    ...,
-                )
-                for field in fields
-            },
-            ManifestOutput,
-        )
+        values = {}
+        for field in fields:
+            column = value_type(field, records, is_answer=is_answer, is_partial=is_partial)
+            if field.is_required:
+                values[field.name] = (column, ...)
+            elif is_listed and is_partial:
+                values[field.name] = (column | None, None)
+            else:
+                values[field.name] = (column | None, ...)
+        python_type = create_model(entry.name, values, ManifestOutput)
     elif entry.choices:
         python_type = Literal[tuple(entry.choices)]
     elif entry.type == "number":
