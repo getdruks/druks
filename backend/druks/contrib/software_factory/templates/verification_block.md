@@ -17,7 +17,7 @@ This repo has no lint, typecheck, test, or smoke commands. Take the verification
 {% endfor -%}
 {% endif -%}
 {% if rig -%}
-**Rig:** this repository has a rig, a second and bigger machine for its test commands. If you have the `provision_rig` tool, call it. Then run the test commands above there with `~/rig run '<command>'`. It copies your latest work to the rig first.
+**Rig:** this repository has a rig, a second and bigger machine for its test commands. If you have the `provision_rig` tool, call it. Then run your tests there with `~/rig run '<command>'`. It copies your latest work to the rig first.
 {% if rig.start -%}
 After each call of `provision_rig`, run `~/rig run 'sh {{ rig.start }}'`, which gets the rig ready for the tests.
 {% endif -%}

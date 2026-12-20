@@ -7,7 +7,7 @@ verification:
   typecheck_commands:
     - npm --prefix frontend run build
   test_commands:
-    - uv run pytest backend/ -n auto --maxprocesses=8
+    - uv run pytest backend/ -n auto --maxprocesses=8 --dist worksteal
     - npm --prefix frontend test
     - cd druks-calls && uv run --locked pytest
 rig:

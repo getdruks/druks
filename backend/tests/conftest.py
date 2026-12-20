@@ -22,6 +22,7 @@ from druks.apps import App
 from druks.database import create_engine_from_url
 from druks.db import db_session
 from druks.durable.dbos_state import DBOS_SYSTEM_SCHEMA, workflow_status
+from druks.durable.engine import _QUEUES
 from druks.durable.enums import AgentCallStatus
 from druks.harnesses.providers import AnthropicProvider
 from druks.mcp.catalog import mcp_server_registry
@@ -62,6 +63,11 @@ from opentelemetry.sdk.trace import ReadableSpan
 from opentelemetry.sdk.trace.export.in_memory_span_exporter import InMemorySpanExporter
 from opentelemetry.test.globals_test import reset_trace_globals
 from sqlalchemy import update
+
+# DBOS looks at a queue once a second by default, and each run that a test starts waits for
+# the next look.
+for _options in _QUEUES.values():
+    _options["polling_interval_sec"] = 0.05
 
 # What a process propagates before tracing sets its own.
 _TEXTMAP = get_global_textmap()

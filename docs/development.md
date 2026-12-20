@@ -136,7 +136,7 @@ Backend checks:
 uv pip install -e backend/tests/druks-field_notes   # once per environment
 uv run ruff check backend druks-calls
 uv run ruff format --check backend druks-calls
-uv run pytest backend/ -n auto --maxprocesses=8
+uv run pytest backend/ -n auto --maxprocesses=8 --dist worksteal
 ```
 
 The suite builds its subjects from `field_notes`, the proof app. This standalone
@@ -144,7 +144,8 @@ distribution depends on Druks. It installs like an author app, not as a Druks
 dependency. Install it one time for the full suite.
 
 `-n auto --maxprocesses=8` runs the suite under pytest-xdist, one worker per CPU up to
-eight. Each worker creates and uses its own database, named `druks_test_gw0`,
+eight. `--dist worksteal` gives an idle worker tests that a busy one has not started.
+Each worker creates and uses its own database, named `druks_test_gw0`,
 `druks_test_gw1`, and so on after the one `DRUKS_TEST_DATABASE_URL` names. The
 databases stay after the run, and the next run resets them. A worker also uses its own
 Redis index, counting down from the one `DRUKS_TEST_REDIS_URL` names, and it never
