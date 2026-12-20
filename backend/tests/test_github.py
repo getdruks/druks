@@ -84,6 +84,16 @@ async def test_create_review_omits_empty_comments() -> None:
     }
 
 
+async def test_get_merge_commit_reads_the_sha_of_the_merge() -> None:
+    answer = {"repository": {"pullRequest": {"mergeCommit": {"oid": "merge-sha"}}}}
+    github = SimpleNamespace(async_graphql=AsyncMock(return_value=answer))
+
+    assert await _TestGitHubClient(github).get_merge_commit("o/r", 81) == "merge-sha"
+
+    _, variables = github.async_graphql.await_args.args
+    assert variables == {"owner": "o", "name": "r", "number": 81}
+
+
 async def test_enable_auto_merge_uses_squash_mutation() -> None:
     github = SimpleNamespace(async_graphql=AsyncMock())
     client = _TestGitHubClient(github)
