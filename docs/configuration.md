@@ -996,7 +996,8 @@ the done status, Druks reads each ticket that it blocks. A ticket at the trigger
 status with no other open blocker starts its build. On the board, a ticket at
 the trigger status also starts its build when an edit of **Blocked by** leaves
 it no open blocker. No person starts that build. It uses the account of the
-ticket assignee.
+ticket assignee. A ticket that waits on a blocker and leaves the trigger status
+does not build. Druks cancels its work item.
 
 A build that starts on a blocker's open pull request works on the branch of
 that pull request and opens its pull request against that branch. If the

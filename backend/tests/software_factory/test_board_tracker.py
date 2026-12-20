@@ -71,12 +71,13 @@ async def test_the_tracker_raises_for_a_ticket_it_does_not_hold():
         await DruksTracker().set_status("NOPE-1", TicketStatus.IN_PROGRESS)
 
 
-async def test_a_work_item_writes_its_status_through_to_the_ticket(monkeypatch):
+async def test_a_work_item_writes_its_status_through_to_the_ticket(druks_db, monkeypatch):
     _pin_tracker(monkeypatch)
     ticket = await _open_ticket()
     item = await make_test_work_item(
         repo="acme/widget", source="druks", ticket_key=ticket.identifier, title="one"
     )
+    await seed_build_run(druks_db, work_item_id=item.id)
 
     await item.set_ticket_status(TicketStatus.IN_REVIEW)
 

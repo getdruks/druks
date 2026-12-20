@@ -256,6 +256,30 @@ async def done_ticket_starts_the_tickets_it_blocks(
         await _start_tickets_blocked_by(source, identifier)
 
 
+@subscribe("ticket.transitioned")
+async def ticket_leaving_the_trigger_cancels_its_waiting_item(
+    *, source: str, identifier: str, status: str, **_: object
+) -> None:
+    """A waiting ticket that leaves the trigger status never builds. The tracker reads the
+    status again, because every GitHub label publishes a transition."""
+    settings = await SoftwareFactory.settings()
+    trigger = settings.trigger_status
+    # The board has a fixed trigger. The hidden setting can keep a value of another tracker.
+    if settings.tracker == "druks":
+        trigger = Status.READY_FOR_AGENT.label
+    if (
+        status != trigger
+        and (item := await WorkItem.get_for_ticket_key(source=source, ticket_key=identifier))
+        and not item.resolution
+        and not (await item.get_status(workflow=Build)).run
+        and (tracker := await SoftwareFactory.get_tracker(source))
+    ):
+        async with tracker:
+            is_at_trigger = await tracker.is_at_trigger(identifier)
+        if not is_at_trigger:
+            await item.resolve(Resolution.CANCELLED, at=Base.utc_now())
+
+
 async def _start_tickets_blocked_by(source: str, key: str) -> None:
     """Send each ticket that this one blocks through the funnel again."""
     if tracker := await SoftwareFactory.get_tracker(source):
