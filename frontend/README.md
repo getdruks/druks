@@ -244,7 +244,8 @@ An app's `subjectPath(subject, target?)` returns its own destination. For
 the Dashboard, `target` carries `run` and, for a decision, `parkedAt`. Build the
 query with `targetQuery` from the registry. The owner selects that run and
 passes `parkedAt` to `GateControls`. If the current round is different,
-`GateControls` shows a stale-link message.
+`GateControls` shows a stale-link message. After an answer, `GateControls` removes
+`parkedAt` from the URL.
 
 If the app has no destination, return `undefined`. The Dashboard then opens the run
 page of the card. External requests open only their

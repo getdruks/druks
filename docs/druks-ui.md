@@ -116,8 +116,8 @@ An app can declare one decision page for each subject type.
 The dashboard keeps the requested run and decision round in the URL. The page
 shows controls only for that run. A decision that changed or does not exist shows
 an unavailable message. When the operator answers on the page, the page removes
-the run and round from the URL. Ordinary subject links still open the platform
-subject page.
+the round from the URL. Ordinary subject links still open the platform subject
+page.
 
 Each page has a label. Druks derives the label from the name. Underscores
 become spaces. `peer_history` becomes "peer history". Pass `label=` to

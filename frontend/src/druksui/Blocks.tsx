@@ -90,7 +90,7 @@ export function Blocks({ blocks }: { blocks: Block[] }) {
 
 function BlockContent({ block }: { block: Block }) {
   const enclosingRegion = useContext(RegionContext)
-  const { target, clearTarget } = useContext(PagesContext)
+  const { target } = useContext(PagesContext)
   const hasTextForm = useContext(HasTextFormContext)
 
   switch (block.block) {
@@ -121,13 +121,7 @@ function BlockContent({ block }: { block: Block }) {
     case 'gate_controls':
       if (!block.status.gate || !block.status.run) return null
       if (target && target.run !== block.status.run) return null
-      return (
-        <GateControls
-          run={block.status.run}
-          expected={target?.parkedAt}
-          onAnswer={target && clearTarget}
-        />
-      )
+      return <GateControls run={block.status.run} expected={target?.parkedAt} />
     case 'timeline':
       return <Timeline title={block.title} items={block.items} />
     case 'progress':

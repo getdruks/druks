@@ -1755,6 +1755,7 @@ it('closes a model menu on surrounding scroll or resize, but keeps internal scro
   fireEvent.scroll(screen.getByRole('main'))
   expect(model!.getAttribute('aria-expanded')).toBe('false')
   fireEvent.click(model!)
+  expect(model!.getAttribute('aria-expanded')).toBe('true')
   fireEvent(window, new Event('resize'))
   expect(model!.getAttribute('aria-expanded')).toBe('false')
 })

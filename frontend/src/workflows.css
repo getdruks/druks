@@ -146,7 +146,7 @@ a.druks-choice-card, a.druks-choice-card:hover { color: var(--druks-color-text-p
 .wf-map-alerts a:first-child { margin-right: 8px; }
 .wf-map-alerts a + a { margin-left: 8px; }
 .wf-map-scroll { width: 100%; min-width: 0; max-width: 100%; overflow-x: auto; }
-.wf-map { position: relative; width: 1156px; margin: 22px 0 12px; }
+.wf-map { display: flow-root; position: relative; width: 1156px; margin: 22px 0 12px; }
 .wf-map > svg { position: absolute; inset: 0; overflow: visible; pointer-events: none; }
 .wf-map > svg path { fill: none; stroke: var(--druks-color-text-tertiary); stroke-width: 1.25; opacity: .55; }
 .wf-map > svg path.strong { stroke: var(--druks-color-accent); stroke-width: 2; opacity: 1; }
@@ -162,7 +162,8 @@ a.druks-choice-card, a.druks-choice-card:hover { color: var(--druks-color-text-p
 .wf-part[data-idle] { border-style: dashed; }
 .wf-part[data-faded] { opacity: .28; }
 .wf-part:is(:hover, :focus-visible, [aria-pressed=true]) { border-color: var(--druks-color-accent); box-shadow: 0 0 0 1px var(--druks-color-accent); opacity: 1; }
-.wf-pick { position: absolute; z-index: 2; width: 286px; padding: 14px 16px; background: var(--druks-color-surface); box-shadow: var(--druks-shadow-dialog); font-size: 13px; line-height: 19px; overflow-wrap: anywhere; }
+/* The card takes part in the layout, so that the map grows to hold it. */
+.wf-pick { position: relative; z-index: 2; width: 286px; margin-bottom: 24px; padding: 14px 16px; scroll-margin-bottom: 24px; background: var(--druks-color-surface); box-shadow: var(--druks-shadow-dialog); font-size: 13px; line-height: 19px; overflow-wrap: anywhere; }
 .wf-pick header { display: flex; align-items: baseline; justify-content: space-between; gap: 8px; color: var(--druks-color-text-tertiary); font-size: 12.5px; }
 .wf-pick strong { color: var(--druks-color-text-primary); font-size: 15px; font-weight: 500; }
 .wf-pick p { margin: 10px 0 0; }
