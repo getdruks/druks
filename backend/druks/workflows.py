@@ -546,12 +546,12 @@ async def _park(
             operations = get_app(workflow.app).operations() if workflow.app else {}
             for app_action in iter_parts(stack.blocks, Action):
                 app_action.check_operation(workflow.app, operations)
-            for field in iter_parts(stack.blocks, PageField):
-                if type(field).__name__ in REFUSED_FIELDS:
+            for page_field in iter_parts(stack.blocks, PageField):
+                if type(page_field).__name__ in REFUSED_FIELDS:
                     raise ValueError(
-                        f"review takes no {type(field).__name__} in its context. Field "
-                        f"{field.name!r} is one. A chat message that shows the review holds no "
-                        "secret input and no file input. Remove the field from the review. Ask "
+                        f"review takes no {type(page_field).__name__} in its context. Field "
+                        f"{page_field.name!r} is one. A chat message that shows the review holds "
+                        "no secret input and no file input. Remove the field from the review. Ask "
                         "for it on a page of the app."
                     )
             # Each action of the context gets the page where a person runs it.
@@ -994,8 +994,8 @@ async def _emit_run_event(
                 await run.close_park_notifications()
                 left_gate = (run.input_gate, run.input_requested_at)
             if facts:
-                for field, value in facts.items():
-                    setattr(run, field, value)
+                for fact, value in facts.items():
+                    setattr(run, fact, value)
                 await session.flush()
             # The status changes inside this step. A replay then does not change it again.
             if status := await Notification.get_status(session, workflow_id):
