@@ -1784,6 +1784,80 @@ def act_as_a_user_with_no_record(manifest):
         ),
         (
             "lead-desk.yaml",
+            lambda manifest: fields(manifest).append(
+                {"name": "asset", "type": "file", "many": True}
+            ),
+            "records.0.fields.3",
+            "'asset' has the type 'file' and 'many'. A value of the type 'file' holds one "
+            "file. Remove 'many'.",
+        ),
+        (
+            "lead-desk.yaml",
+            lambda manifest: (
+                fields(manifest)[0].pop("key"),
+                fields(manifest).append({"name": "asset", "type": "file", "key": True}),
+            ),
+            "records.0.fields.3",
+            "The field 'asset' has 'key' and the type 'file'. A key names the row in a text, "
+            "and a file is no text. Remove 'key', and give the record a key of another type.",
+        ),
+        # The field gives the type of an output with only a name.
+        (
+            "lead-desk.yaml",
+            lambda manifest: (
+                fields(manifest).append({"name": "asset", "type": "file"}),
+                step(manifest, "send").update(outputs=[{"name": "asset", "value": "out.png"}]),
+            ),
+            "workflows.0.steps.2",
+            "The output 'asset' is a file and has a 'value'. A step gets a file only from a "
+            "script or an agent, which gives the path of a file in its box. Remove the 'value'.",
+        ),
+        (
+            "lead-desk.yaml",
+            lambda manifest: (
+                fields(manifest).append({"name": "asset", "type": "file"}),
+                manifest["workflows"][0]["steps"].append(
+                    {
+                        "name": "fetch",
+                        "call": "ledger.get_item",
+                        "with": {"item_id": "x"},
+                        "outputs": [{"name": "asset"}],
+                    }
+                ),
+            ),
+            "workflows.0.steps.3",
+            "The output 'asset' is a file, and the step has 'call'. A step gets a file only "
+            "from a script or an agent, which gives the path of a file in its box. Remove the "
+            "output, or write the step with 'run'.",
+        ),
+        (
+            "osv-scan-dependencies.yaml",
+            lambda manifest: manifest.update(inputs=[{"name": "report", "type": "file"}]),
+            "inputs.0.type",
+            "'report' has the type 'file', and a Workflow file holds no file. Druks stores each "
+            "file for an app, and a Workflow file belongs to none. Give 'report' another type, "
+            "or move it to a workflow of an App file.",
+        ),
+        (
+            "osv-scan-dependencies.yaml",
+            lambda manifest: manifest["steps"][0].update(
+                outputs=[{"name": "findings", "fields": [{"name": "report", "type": "file"}]}]
+            ),
+            "steps.0.outputs.0.fields.0.type",
+            "'report' has the type 'file', and a Workflow file holds no file. Druks stores each "
+            "file for an app, and a Workflow file belongs to none. Give 'report' another type, "
+            "or move it to a workflow of an App file.",
+        ),
+        (
+            "wrangler-deploy-repo.yaml",
+            lambda manifest: manifest["outputs"][0].update(type="file"),
+            "outputs.0.type",
+            "'url' has the type 'file', and a Step file holds no file. Druks stores each file "
+            "for an app, and a Step file belongs to none. Give 'url' another type, or move it "
+            "to a workflow of an App file.",
+        ),
+        (
+            "lead-desk.yaml",
             lambda manifest: manifest["records"][0].update(name="User"),
             "records.0.name",
             "A record cannot take the name 'User'. Druks keeps the name for a user of Druks, "
@@ -1800,6 +1874,25 @@ def test_the_check_refuses_a_user_or_an_actor_that_the_format_does_not_take(
         check_manifests([path])
 
     assert str(refused.value) == f"{path}: {key}: {reason}"
+
+
+def test_the_check_accepts_an_ask_that_names_a_file_and_the_file_of_a_linked_row(tmp_path):
+    def ask_for_files(manifest):
+        fields(manifest).extend(
+            [{"name": "asset", "type": "file"}, {"name": "brand", "type": "Brand"}]
+        )
+        manifest["records"].append(
+            {
+                "name": "Brand",
+                "fields": [
+                    {"name": "name", "type": "slug", "key": True},
+                    {"name": "logo", "type": "file"},
+                ],
+            }
+        )
+        step(manifest, "review").update(ask=["reply", "asset", "brand.logo"])
+
+    check_manifests(write_installation(tmp_path, "lead-desk.yaml", ask_for_files))
 
 
 def test_the_check_lets_a_box_hold_the_token_of_the_app_that_a_service_installed(tmp_path):

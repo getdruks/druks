@@ -19,6 +19,7 @@ from sqlalchemy.orm import Mapped, column_property, mapped_column, relationship
 
 from druks import models, registry
 from druks.apps import App
+from druks.files import File, FileField
 from druks.secrets.models import VaultSecret
 from druks.services import Connection, Service, auth
 from druks.services.base import ScopedService
@@ -380,7 +381,8 @@ def declare_records(app: type[App], manifest: spec.App) -> None:
     in the column ``_<owner>_id``, a name that no field can take. A record that a
     workflow with ``skipUnchanged`` works on gets the column ``_versions``: for each
     such workflow, by its kind, the value of the field that changes and its version, as
-    the last finished run of the workflow saved them."""
+    the last finished run of the workflow saved them. A ``file`` field is a ``FileField``,
+    which links a file of Druks."""
     name = f"{app.package}.manifest"
     module = sys.modules[name] = importlib.util.module_from_spec(ModuleSpec(name, None))
     records = {record.name for record in manifest.records}
@@ -413,6 +415,11 @@ def declare_records(app: type[App], manifest: spec.App) -> None:
             if field.many and field.type in records:
                 continue
             attribute = f"value_{position}"
+            if field.type == "file":
+                # The check refuses a file as a key, so a file column is never unique.
+                annotations[attribute] = Mapped[File | None]
+                attributes[attribute] = FileField(field.name)
+                continue
             column_type = []
             python_type = plain_types.get(field.type, str)
             if field.many:
@@ -508,7 +515,7 @@ def declare_instructions(
             declaration = spec.list_declarations(
                 output, instruction, workflows, records, named, step_files, workflow_files
             )[0]
-            python_type = python_types.value_type(declaration, records)
+            python_type = python_types.value_type(declaration, records, is_answer=True)
             answers[output.name] = (python_type | None if output.optional else python_type, ...)
             if declaration.type == "markdown" and not declaration.many:
                 document = (output.name, output.label or output.name)

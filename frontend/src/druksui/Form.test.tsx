@@ -1447,6 +1447,19 @@ describe('an upload field', () => {
     })
   })
 
+  it('leaves out an upload with no file, so an edit keeps the file that it holds', async () => {
+    const { container } = renderBlocks([form([REQUIRED_BODY, PHOTO])])
+    fireEvent.change(screen.getByLabelText(/Note/), { target: { value: 'Fan noise.' } })
+
+    fireEvent.submit(container.querySelector('form')!)
+
+    await waitFor(() => expect(callOperation).toHaveBeenCalled())
+    expect(upload).not.toHaveBeenCalled()
+    expect(callOperation).toHaveBeenCalledWith('POST', '/api/field_notes/notes', {
+      body: 'Fan noise.',
+    })
+  })
+
   it('has no selected file after a successful submit', async () => {
     upload.mockResolvedValue({
       id: 'file-7',

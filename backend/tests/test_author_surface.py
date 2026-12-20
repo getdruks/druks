@@ -113,6 +113,7 @@ AUTHOR_SURFACE = {
         "TimelineItem",
         "UploadField",
         "Value",
+        "Video",
         "page",
     },
     "druks.signals": {"subscribe"},

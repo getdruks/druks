@@ -97,6 +97,11 @@
       "caption": ""
     },
     {
+      "block": "video",
+      "url": "/api/files/example",
+      "title": "A worked example."
+    },
+    {
       "block": "image_gallery",
       "title": "",
       "images": [

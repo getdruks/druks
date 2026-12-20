@@ -51,12 +51,15 @@ First the check decides what one file can decide by itself:
 - The check converts no value. It refuses `key: "yes"`, because `key` takes
   `true` or `false`.
 - A type is `text`, `markdown`, `number`, `boolean`, `time`, `slug`,
-  `repository`, `user` or a name. A field of a record has a `type` or
+  `repository`, `user`, `file` or a name. A field of a record has a `type` or
   `choices`. A field with `choices` and no `type` holds text. Each choice is a
-  text, so a `number`, a `boolean`, a `time` and a `user` have no `choices`.
+  text, so a `number`, a `boolean`, a `time`, a `user` and a `file` have no
+  `choices`.
 - A `user` holds one user of Druks, so it has no `many`, and it is not the
   `key` of a record. See
   [A step that acts as a user](#a-step-that-acts-as-a-user).
+- A `file` holds one file, so it has no `many`, and it is not the `key` of a
+  record. See [A file in a row](#a-file-in-a-row).
 - No field of a record is named `id`, `key`, `status`, `created_at` or
   `updated_at`, because Druks keeps these names for its own values of a
   record. No field is named `started_at`, `since` or `answers`, because Druks
@@ -670,6 +673,7 @@ answers with one value for each output of the instruction that has no
 | `boolean` | True or false. |
 | `time` | A time. A time with no offset is UTC. |
 | `user` | Text: the username of one user who can use the app. |
+| `file` | Text: the path of a file that the agent wrote in its box. Or the file that the step read, which keeps that file. See [A file in a row](#a-file-in-a-row). |
 | `choices` | One of the choices. |
 | A record | Text: the key of one row. |
 | `many` with a plain type | A list of at most `maxItems` values. |
@@ -813,7 +817,8 @@ next. The script reads one JSON object on stdin:
 - `record` holds the fields of the row by name. It is `null` when the workflow
   has no record. A link holds the fields of the linked row. A `many` field that
   lists a record holds its rows. A link inside a linked or a listed row holds
-  the id of that row.
+  the id of that row. A `file` field holds what the file is, as
+  [A file in a row](#a-file-in-a-row) says.
 - `workflow` holds the inputs of the workflow and the answers of the steps above it,
   by name.
 
@@ -825,7 +830,8 @@ output is `optional`. A step with no `outputs` can print nothing. Each answer
 stays in the workflow, and a later step reads it as `workflow.<name>`.
 
 An answer named like a field of the record goes to that field when the step
-ends. A link field takes the key of a row. The feed of the row shows one
+ends. A link field takes the key of a row. A `file` field takes the path of a
+file in the box, as [A file in a row](#a-file-in-a-row) says. The feed of the row shows one
 "Fields written" line for each step that wrote fields, with the step and the
 names of the fields, such as `score: stars`.
 
@@ -978,8 +984,9 @@ steps:
 
 Each item of a `many` text that `ask` names is one question with a text box.
 Each other value is context above the questions: Druks shows a `markdown` as
-`ui.Markdown`, a `text` as `ui.Text`, and rows as a `ui.Table` with one column
-for each plain field. An empty value shows nothing. Druks reads each name as a
+`ui.Markdown`, a `text` as `ui.Text`, a `file` as the page of a row shows it,
+and rows as a `ui.Table` with one column for each plain field. An empty value
+shows nothing. Druks reads each name as a
 `needs` name: a value of the workflow, or else a field of the record. The workflow waits
 on the page of the record, and Druks tells the account of the workflow, as for each
 run that waits. A workflow with no record, in an App file or a Workflow file, waits
@@ -1040,6 +1047,7 @@ table of the class, such as `insert(Peer.__table__).values(repo=...)`:
 | `boolean` | True or false. |
 | `time` | A time in UTC. |
 | `user` | The id of one account, which links the account. An action and a step read and write the username. |
+| `file` | The id of one stored file, which links the file. See [A file in a row](#a-file-in-a-row). |
 | A record | The id of one row of that record. |
 | A service | The id of one sign-in to that service, which links the sign-in. See [A row that holds a sign-in](#a-row-that-holds-a-sign-in). |
 | `many` with a plain type | One JSON column that holds the list. A list of times holds each time as its text in UTC, and Python reads each one back as a time. |
@@ -1343,6 +1351,7 @@ name and the id of the row, such as "peer 3". Each cell shows its field:
 | `boolean` | "Yes" or "No". |
 | `time` | The time. |
 | `user` | The username. |
+| `file` | The name of the file, which opens it. "The file is gone." when someone deleted the file. |
 | The key | The key, which opens [the page of the row](#the-page-of-a-row). |
 | A record | The key of the linked row. It opens the page of that row when a workflow works on its record. |
 | `many` with a record | The number of rows that the field lists. |
@@ -1372,6 +1381,7 @@ field of its type:
 | `time` | A date and a time, in the time zone of the person. |
 | `choices` | A select of the choices. |
 | `user` | A select of the usernames of the users who can use the app. |
+| `file` | An upload of one file of at most 25 MB. The field starts empty. |
 | A record | A select of the keys of the rows of that record. |
 | `many` with a plain type or `choices` | A text box with one value on each line. |
 | A service | A select of your own sign-ins to the service. |
@@ -1420,7 +1430,9 @@ The page shows the work of the row in one part that updates while runs move:
 - Where the work on the row stands, as the status cell of the home page shows
   it, and then each field of the row with its cell, in the order of the file. A
   link opens the page of the linked row. A `markdown` field shows as formatted
-  text under its label.
+  text under its label. A `file` field shows under its label: an image, an MP4
+  video that plays in the page, or else a link that opens the file. A file that
+  someone deleted shows "The file is gone."
 - The question of an `ask` step that waits on the row, with its answer.
 - For each `many` field that lists a record, a table of the rows that it lists,
   in the `columns` of the listed record. A row of a record that no workflow
@@ -1431,7 +1443,9 @@ The page shows the work of the row in one part that updates while runs move:
 
 Under it, a form edits the row when the record has an `editable` field. It has
 one field for each value of the edit, as the add form has, and each field
-starts with the value of the row. Under that, each workflow of the record that
+starts with the value of the row. An upload starts empty, and an edit that
+leaves it empty keeps the file of the row. A button under the form removes the
+file of each `file` field that holds one. Under that, each workflow of the record that
 runs `onDemand` has a form that starts it on the row. Its button is the
 `label` of the workflow, or "Start" and its name. Each input starts with its
 `default`. An input named like a field starts empty, and a start that leaves
@@ -1441,6 +1455,78 @@ go, and opens the home page.
 
 When the `python` package of the file declares a page with `subject=` for a
 record, that page is the page of its rows instead.
+
+### A file in a row
+
+A field of the type `file` holds one file, such as an image, a video or a PDF:
+
+```yaml
+records:
+  - name: Creative
+    fields:
+      - {name: title, type: text, key: true}
+      - {name: asset, type: file, editable: true}
+workflows:
+  - name: stamp_creative
+    record: Creative
+    runs:
+      onRecordAdd: true
+    inputs:
+      - {name: asset, optional: true}
+    steps:
+      - name: stamp
+        needs: [asset]
+        shell: python
+        run: |
+          import json
+          import shutil
+          import sys
+
+          asset = json.load(sys.stdin)["record"]["asset"]
+          shutil.copy(asset["path"], "approved-" + asset["name"])
+          print(json.dumps({"asset": "approved-" + asset["name"]}))
+        outputs:
+          - {name: asset}
+```
+
+The add form and the edit form of the row have an upload for `asset`, because
+the input of the `onRecordAdd` workflow is named like the field, and the field
+is `editable`. The browser uploads at most 25 MB. A larger file comes from a
+step. The add and the edit take the id of a file that a person uploaded to the
+app, or that a step of the app saved. A file of another app, a file that someone
+deleted, or an id that names no file, is a 422 that names the field. A start gives an input named like the
+field, and an input of the type `file`, the id of such a file too, and refuses
+any other id.
+
+A prompt, a `value` and the JSON of a script read `record.asset`, and
+`workflow.asset` of such an input, as what the file is: its `id`, `name`,
+`size` and `content_type`. A `run` step that names the field in `needs`, also
+through one link, such as `creative.asset`, gets the file in its box. `path`
+then says where the file is. Each other step gets no file in its box, an
+`instruction` step too.
+
+An output named like the field takes the path of a file that the script or the
+agent wrote in its box, and so does a `file` field of a row that an answer
+saves in a `many` field. A script gives the path from the directory that it
+runs in, or the whole path. Druks stores the file before the box goes, as it
+stores a file of an agent: see
+[Receive a file from an agent](files.md#receive-a-file-from-an-agent). The
+browser limit does not apply. An answer can also give back a file as the step
+read it, which keeps that file. A null empties the field. A script that prints
+a path that names no file of its box fails its step, and the run says why.
+
+Only a script or an agent gives a file, so the check refuses a `file` output
+with a `value`, and a `file` output of a step with `call`. Druks stores each file for an app, so the check refuses the type
+`file` in a Workflow file and in a Step file, which belong to no app.
+
+A stored file never changes. Another file has another id, so a new file starts
+each workflow with `onRecordChange` on the record, and an answer that gives back
+the same file starts none. A replay stores no second file, because the
+checkpoint of the step holds the id of the file.
+
+The address of the file is `/api/files/<id>`. Each person who can use the app
+opens the file there, and nobody else. A cell and the page of a row whose file
+someone deleted say "The file is gone."
 
 ### A row that holds a sign-in
 
@@ -2193,8 +2279,8 @@ A field with another name keeps its value: above, an event never touches
 `stage`. A name that the delivery does not have is left out, because a Watcher
 file can leave out a field of its event. A value that the delivery has is written, also null, an
 empty text and an empty list, so an event can empty a field. A link field takes
-the key of the linked row, as the add does. A `many` field that lists a record
-and a `user` field take nothing from an event. Druks reads each value as the type of its field
+the key of the linked row, as the add does. A `many` field that lists a record,
+a `user` field and a `file` field take nothing from an event. Druks reads each value as the type of its field
 before it compares it, so a time that arrives as a text equals the time that the
 row holds. A time with no offset is UTC. Druks writes only the values that differ, and an event that gives
 the values of the row changes nothing.

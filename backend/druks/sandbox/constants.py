@@ -3,6 +3,8 @@ import re
 MAX_AGENT_TIMEOUT_SECONDS = 120 * 60  # A build's test-and-fix loop can pass an hour.
 SANDBOX_HOST_LEASE_SECONDS = 270 * 60
 WORKFLOW_HOST_LEASE_SECONDS = 30 * 60
+# How long a command of ``Workflow.exec`` runs before Druks stops it.
+EXEC_TIMEOUT_SECONDS = 600.0
 WORKFLOW_HOST_RENEW_SECONDS = 5 * 60
 
 # The per-connection rotation gate in Redis. ROTATING_PREFIX keys the flag that shuts the

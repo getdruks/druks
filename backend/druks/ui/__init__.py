@@ -41,6 +41,7 @@ from .blocks import (
     TimelineItem,
     TimeValue,
     Value,
+    Video,
 )
 from .fields import (
     CheckboxField,
@@ -119,5 +120,6 @@ __all__ = [
     "TimelineItem",
     "UploadField",
     "Value",
+    "Video",
     "page",
 ]

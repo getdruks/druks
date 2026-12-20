@@ -1,6 +1,7 @@
 import asyncio
 import json
 import logging
+import mimetypes
 import os
 import shutil
 import subprocess
@@ -28,6 +29,7 @@ from conftest import (
     snapshot_webhooks,
 )
 from dbos import DBOS
+from druks import ui
 from druks.accounts.context import current_account_id
 from druks.accounts.dependencies import current_account
 from druks.accounts.enums import Role
@@ -52,6 +54,9 @@ from druks.durable.engine import (
 from druks.durable.enums import AgentCallStatus
 from druks.events.models import Event
 from druks.exceptions import PermissionDenied
+from druks.files import File
+from druks.files.constants import MAX_UPLOAD_BYTES
+from druks.files.models import FileRecord
 from druks.harnesses.providers import AnthropicProvider
 from druks.manifests import actions, constants, steps
 from druks.manifests.check import check_manifests
@@ -62,8 +67,9 @@ from druks.notifications.exceptions import AnswerNotAllowedError
 from druks.notifications.models import Notification
 from druks.notifications.services import get_rendered_ask, validate_in_app_answer
 from druks.registry import app_registry, get_workflow, service_registry
+from druks.sandbox.exceptions import SandboxDownloadError
 from druks.sandbox.host import Host
-from druks.sandbox.layout import get_repo_root
+from druks.sandbox.layout import get_files_root, get_repo_root, get_work_root
 from druks.sandbox.models import SandboxIdentity, SecretRef
 from druks.secrets.datastructures import Audience
 from druks.secrets.enums import IdentityStatus
@@ -919,6 +925,74 @@ steps:
 """
 
 
+# ``cut`` needs both files, ``look`` needs none, and ``follow`` runs on each change.
+CREATIVE_APP_FILE = """
+apiVersion: druks/v1
+kind: App
+name: post_creatives
+instructions:
+  - name: design
+    prompt: Design {{ record.title }}.
+    outputs:
+      - {name: asset, type: file, optional: true}
+records:
+  - name: Studio
+    fields:
+      - {name: name, type: text, key: true}
+      - {name: logo, type: file}
+  - name: Creative
+    fields:
+      - {name: title, type: text, key: true}
+      - {name: asset, type: file, editable: true}
+      - {name: studio, type: Studio}
+      - {name: variants, type: Variant, many: true}
+  - name: Variant
+    fields:
+      - {name: size, type: text, key: true}
+      - {name: asset, type: file}
+workflows:
+  - name: render
+    record: Creative
+    steps:
+      - name: cut
+        run: cut
+        needs: [asset, studio.logo]
+        outputs:
+          - {name: asset, optional: true}
+          - {name: variants, optional: true}
+      - {name: look, run: look}
+  - name: design_creative
+    record: Creative
+    steps:
+      - {name: design, instruction: design}
+      - {name: look, run: look}
+  - name: approve
+    record: Creative
+    steps:
+      - {name: approve, ask: [asset, studio.logo]}
+  - name: follow
+    record: Creative
+    runs:
+      onRecordChange: [Creative]
+    steps:
+      - {name: note, run: note}
+  - name: check_upload
+    record: Creative
+    inputs:
+      - {name: asset, optional: true}
+      - {name: proof, type: file, optional: true}
+    steps:
+      - {name: check, ask: [asset, proof]}
+  - name: file_proof
+    runs:
+      onWorkflowFinished: [check_upload]
+    inputs:
+      - {name: proof, type: file, optional: true}
+    steps:
+      - {name: keep, run: keep}
+"""
+
+
 class MailClient:
     """The client of mailhost, with the token of a sign-in. ``list_new_mail`` is its watcher
     call, ``get_mail`` its step call, and a test gives the answer of each."""
@@ -993,6 +1067,7 @@ async def runtime(tmp_path_factory):
     (data_dir / "manifests" / "read-letters.yaml").write_text(LETTERS_APP_FILE)
     (data_dir / "manifests" / "read-new-mail.yaml").write_text(READ_WORKFLOW_FILE)
     (data_dir / "manifests" / "publish-a-post.yaml").write_text(PUBLISH_WORKFLOW_FILE)
+    (data_dir / "manifests" / "post-creatives.yaml").write_text(CREATIVE_APP_FILE)
     shutil.copy(Path(__file__).parent / "vendor-review.yaml", data_dir / "manifests")
     shutil.copy(Path(__file__).parent / "mailgun.yaml", data_dir / "manifests")
     restore_webhooks = snapshot_webhooks()
@@ -1171,10 +1246,12 @@ async def wait_for_the_state(engine, run_id, state):
 async def box(runtime, monkeypatch):
     """The fake boxes of a run. A test gives it what its scripts, as ``script``, and its
     agent answer. Each box that a run asks for is a new one, ``host-1`` and up. ``log``
-    holds when each box started, ran an agent and was released. ``secrets`` holds the
-    entries that each box started with. ``checkouts`` holds each git command of a clone,
-    with its box."""
-    host = SimpleNamespace(log=[], secrets=[], checkouts=[])
+    holds when each box started, ran an agent, gave Druks a file and was released.
+    ``secrets`` holds the entries that each box started with. ``checkouts`` holds each git
+    command of a clone, with its box. ``uploads`` holds each file that Druks put in a box,
+    with its box and its path there, and a test gives in ``outputs`` the bytes of each
+    file that a box holds, by its path. Each other path names no file of the box."""
+    host = SimpleNamespace(log=[], secrets=[], checkouts=[], uploads=[], outputs={})
 
     @asynccontextmanager
     async def ephemeral(self, *, idempotency_key=None, secrets=None, **_kwargs):
@@ -1199,8 +1276,20 @@ async def box(runtime, monkeypatch):
             host.log.append(("agent", each.id))
             return await host.run_agent(*args, **kwargs)
 
+        async def upload_file(*, local, remote, mode=0o600):
+            host.uploads.append((each.id, remote, local.read_bytes()))
+
+        async def download(*, remote, local, workspace_root="", max_bytes=0):
+            host.log.append(("download", each.id))
+            if remote not in host.outputs:
+                raise SandboxDownloadError(f"druks-sandbox: reported file is missing: {remote}")
+            local.parent.mkdir(parents=True, exist_ok=True)
+            local.write_bytes(host.outputs[remote])
+
         each.exec = exec
         each.run_agent = run_agent
+        each.upload_file = upload_file
+        each.download = download
         host.log.append(("start", each.id))
         try:
             yield each
@@ -3695,3 +3784,293 @@ async def test_a_refusal_and_an_answer_that_druks_cannot_read_fail_the_run_with_
         f"The step 'publish' of the workflow '{PUBLISH_POST}' called postiz.create_post, and "
         f"{failure}",
     )
+
+
+async def store_file(runtime, name, content=b"bytes"):
+    """A file of the app ``post_creatives`` that a person uploaded."""
+    async with session_scope(runtime.engine):
+        return await File.create(
+            name=name,
+            content_type=mimetypes.guess_type(name)[0],
+            content=content,
+            app="post_creatives",
+            uploaded_by=None,
+        )
+
+
+async def add_creative(runtime, title, asset="asset.png", logo="logo.png"):
+    """Add a Creative that holds the stored file ``asset``, of a Studio that holds the stored
+    file ``logo``. Give the row and both files."""
+    module = sys.modules["druks_manifest_post_creatives.manifest"]
+    asset_file = await store_file(runtime, asset, b"asset")
+    logo_file = await store_file(runtime, logo, b"logo")
+    studio = await add_row(runtime.engine, module.Studio, name=title, logo=logo_file)
+    creative = await add_row(
+        runtime.engine, module.Creative, title=title, asset=asset_file, studio=studio.id
+    )
+    return creative, asset_file, logo_file
+
+
+def read_stored(file) -> dict:
+    """What a step reads of ``file``."""
+    return {"id": file.id, "name": file.name, "size": file.size, "content_type": file.content_type}
+
+
+async def read_asset(runtime, model, row_id):
+    table = model.__table__
+    async with get_session(runtime.engine) as session:
+        return await session.scalar(select(table.c.asset).where(table.c.id == row_id))
+
+
+async def count_files(runtime) -> int:
+    async with get_session(runtime.engine) as session:
+        return await session.scalar(
+            select(func.count()).select_from(FileRecord).where(FileRecord.app == "post_creatives")
+        )
+
+
+async def render(runtime, creative):
+    """Run ``render`` on ``creative`` to its end, and give its id."""
+    run_id = await get_workflow("post_creatives.render").start(subject=creative)
+    run = await wait_for_the_end(runtime.engine, run_id)
+    assert (run.state, run.failure) == (RunState.FINISHED, None)
+    return run_id
+
+
+async def test_a_run_step_that_needs_a_file_gets_it_in_its_box_and_another_step_gets_none(
+    runtime, box
+):
+    creative, asset, logo = await add_creative(runtime, "staged")
+    answering_scripts(box)
+
+    await render(runtime, creative)
+
+    cut, look = box.script.await_args_list
+    read = json.loads(cut.kwargs["stdin"])["record"]
+    [(asset_box, asset_path, asset_bytes), (logo_box, logo_path, logo_bytes)] = box.uploads
+    folder = asset_path.removeprefix(f"{get_files_root('root')}/").split("/")[0]
+    assert read["asset"] == read_stored(asset) | {"path": asset_path}
+    assert read["studio"]["logo"] == read_stored(logo) | {"path": logo_path}
+    # The files of one script are in a folder of their own.
+    assert asset_path == f"{get_files_root('root')}/{folder}/{asset.id}/asset.png"
+    assert logo_path == f"{get_files_root('root')}/{folder}/{logo.id}/logo.png"
+    assert (asset_box, asset_bytes, logo_box, logo_bytes) == ("host-1", b"asset", "host-1", b"logo")
+    # A step that names no file in its needs reads what the file is, and its box gets none.
+    assert json.loads(look.kwargs["stdin"])["record"]["asset"] == read_stored(asset)
+
+
+async def test_a_path_that_a_script_prints_becomes_a_file_of_the_app_before_its_box_goes(
+    runtime, box
+):
+    module = sys.modules["druks_manifest_post_creatives.manifest"]
+    creative, _, _ = await add_creative(runtime, "printed")
+    # A step stores a file larger than a person can upload in a browser.
+    poster = b"p" * (MAX_UPLOAD_BYTES + 1)
+    # A script names a file from the directory that it ran in, or by its whole path.
+    work = get_work_root("root")
+    box.outputs = {f"{work}/out/poster.mp4": poster, f"{work}/out/square.png": b"square"}
+    answering_scripts(
+        box,
+        cut={
+            "asset": "out/poster.mp4",
+            "variants": [{"size": "square", "asset": f"{work}/out/square.png"}],
+        },
+    )
+
+    await render(runtime, creative)
+    # The new file starts follow, whose box opens before or after the box of the step 'look'.
+    await list_ended_runs(runtime, "post_creatives.follow", creative)
+
+    asset = await read_asset(runtime, module.Creative, creative.id)
+    variants = module.Variant.__table__
+    async with get_session(runtime.engine) as session:
+        square = await session.scalar(select(variants.c.asset).where(variants.c.size == "square"))
+        stored = await session.get(FileRecord, asset.id)
+    assert (asset.name, asset.size, asset.content_type) == ("poster.mp4", len(poster), "video/mp4")
+    assert (stored.app, stored.uploaded_by, stored.agent_call_id) == ("post_creatives", None, None)
+    async with session_scope(runtime.engine):
+        assert await asset.read_bytes() == poster
+        assert await square.read_bytes() == b"square"
+    # A later step reads the new file.
+    assert [read["record"]["asset"] for read in list_stdins(box, "look")] == [read_stored(asset)]
+    assert box.log[:4] == [
+        ("start", "host-1"),
+        ("download", "host-1"),
+        ("download", "host-1"),
+        ("release", "host-1"),
+    ]
+    assert sorted(box.log[4:]) == [
+        ("release", "host-2"),
+        ("release", "host-3"),
+        ("start", "host-2"),
+        ("start", "host-3"),
+    ]
+
+
+async def test_a_printed_path_that_names_no_file_of_the_box_fails_the_step_and_stores_none(
+    runtime, box
+):
+    module = sys.modules["druks_manifest_post_creatives.manifest"]
+    creative, asset, _ = await add_creative(runtime, "missing")
+    files = await count_files(runtime)
+    answering_scripts(box, cut={"asset": "out/missing.png"})
+
+    run_id = await get_workflow("post_creatives.render").start(subject=creative)
+    run = await wait_for_the_end(runtime.engine, run_id)
+
+    assert (run.state, run.failure) == (
+        RunState.FAILED,
+        "The step 'cut' of the workflow 'post_creatives.render' printed a file that Druks "
+        f"cannot store: druks-sandbox: reported file is missing: {get_work_root('root')}"
+        "/out/missing.png. Print the path of a file that the script wrote in its box.",
+    )
+    assert (await read_asset(runtime, module.Creative, creative.id)).id == asset.id
+    assert await count_files(runtime) == files
+    assert box.log == [("start", "host-1"), ("download", "host-1"), ("release", "host-1")]
+
+
+async def test_a_printed_echo_of_each_file_keeps_it_and_starts_no_run_and_null_empties_the_field(
+    runtime, box
+):
+    module = sys.modules["druks_manifest_post_creatives.manifest"]
+    creative, asset, _ = await add_creative(runtime, "echoed")
+    square = await store_file(runtime, "square.png")
+    await add_row(
+        runtime.engine, module.Variant, size="echoed", asset=square, _creative_id=creative.id
+    )
+    files = await count_files(runtime)
+
+    async def echo(command, **kwargs):
+        if command[2] != "cut":
+            return printing({})
+        # The script prints the file as it read it, with its path in the box.
+        read = json.loads(kwargs["stdin"])["record"]
+        return printing(
+            {"asset": read["asset"], "variants": [{"size": "echoed", "asset": read_stored(square)}]}
+        )
+
+    box.script = AsyncMock(side_effect=echo)
+    await render(runtime, creative)
+    kept = await read_asset(runtime, module.Creative, creative.id)
+    answering_scripts(box, cut={"asset": None})
+    await render(runtime, creative)
+
+    assert kept.id == asset.id
+    assert await count_files(runtime) == files
+    assert await read_asset(runtime, module.Creative, creative.id) is None
+    # Only the null changed the row.
+    assert len(await list_ended_runs(runtime, "post_creatives.follow", creative)) == 1
+
+
+async def test_a_new_file_starts_on_record_change_once_and_a_replay_stores_no_second_file(
+    runtime, box
+):
+    module = sys.modules["druks_manifest_post_creatives.manifest"]
+    creative, asset, _ = await add_creative(runtime, "replayed")
+    box.outputs = {f"{get_work_root('root')}/out/new.png": b"new"}
+    files = await count_files(runtime)
+    release = asyncio.Event()
+
+    async def script(command, **kwargs):
+        if command[2] == "look":
+            await release.wait()
+        return printing({"asset": "out/new.png"} if command[2] == "cut" else {})
+
+    box.script = AsyncMock(side_effect=script)
+    run_id = await get_workflow("post_creatives.render").start(subject=creative)
+    deadline = asyncio.get_event_loop().time() + 15
+    while not await list_ended_runs(runtime, "post_creatives.follow", creative):
+        assert asyncio.get_event_loop().time() < deadline
+        await asyncio.sleep(0.1)
+
+    await replay(run_id)
+    release.set()
+
+    assert (await wait_for_the_end(runtime.engine, run_id)).state == RunState.FINISHED
+    new = await read_asset(runtime, module.Creative, creative.id)
+    assert (new.id != asset.id, new.name) == (True, "new.png")
+    assert await count_files(runtime) == files + 1
+    assert box.log.count(("download", "host-1")) == 1
+    assert len(await list_ended_runs(runtime, "post_creatives.follow", creative)) == 1
+
+
+async def test_an_agent_answers_a_file_by_its_path_and_an_echo_keeps_it_with_no_file_in_its_box(
+    runtime, box
+):
+    module = sys.modules["druks_manifest_post_creatives.manifest"]
+    creative, asset, _ = await add_creative(runtime, "designed")
+    box.outputs = {"out/design.png": b"design"}
+    box.script = AsyncMock(return_value=printing({}))
+    workflow = get_workflow("post_creatives.design_creative")
+    # The first agent saves a new file, and the second gives back the file that it read.
+    box.run_agent = answering(
+        {"asset": "out/design.png"},
+        {"asset": None},
+        agent="post_creatives.design",
+    )
+
+    first = await workflow.start(subject=creative)
+    assert (await wait_for_the_end(runtime.engine, first)).state == RunState.FINISHED
+    designed = await read_asset(runtime, module.Creative, creative.id)
+    box.run_agent = answering({"asset": read_stored(designed)}, agent="post_creatives.design")
+    files = await count_files(runtime)
+    second = await workflow.start(subject=creative)
+    assert (await wait_for_the_end(runtime.engine, second)).state == RunState.FINISHED
+
+    async with get_session(runtime.engine) as session:
+        stored = await session.get(FileRecord, designed.id)
+        [call] = (await session.scalars(select(AgentCall).where(AgentCall.run_id == first))).all()
+    assert designed.id != asset.id
+    assert (designed.name, stored.app, stored.agent_call_id) == (
+        "design.png",
+        "post_creatives",
+        call.id,
+    )
+    assert (await read_asset(runtime, module.Creative, creative.id)).id == designed.id
+    assert await count_files(runtime) == files
+    # An agent reads what the file is. Druks puts no file of a row in its box.
+    assert box.uploads == []
+    assert len(await list_ended_runs(runtime, "post_creatives.follow", creative)) == 1
+
+
+async def test_an_ask_plays_the_mp4_of_the_row_and_shows_the_image_of_its_linked_row(runtime, box):
+    creative, asset, logo = await add_creative(runtime, "asked", asset="clip.mp4")
+    run_id = await get_workflow("post_creatives.approve").start(subject=creative)
+
+    _, ask = await wait_for_the_ask(runtime.engine, run_id)
+
+    assert ask["context"] == [
+        ui.Video(url=asset.url, title="clip.mp4").model_dump(by_alias=True),
+        ui.Image(url=logo.url, alternative_text="logo.png").model_dump(by_alias=True),
+    ]
+    await answer_the_ask(runtime.engine, run_id, "stop", {})
+    await wait_for_the_end(runtime.engine, run_id)
+
+
+async def test_an_ask_shows_each_file_that_the_start_gives_and_a_listener_reads_it_as_the_file(
+    runtime, box
+):
+    module = sys.modules["druks_manifest_post_creatives.manifest"]
+    creative, _, _ = await add_creative(runtime, "uploaded")
+    upload = await store_file(runtime, "upload.mp4")
+    proof = await store_file(runtime, "proof.png")
+    answering_scripts(box)
+    filings = await list_run_ids(runtime, "post_creatives.file_proof")
+    run_id = await get_workflow("post_creatives.check_upload").start(
+        {"asset": upload.id, "proof": proof.id}, subject=creative
+    )
+
+    _, ask = await wait_for_the_ask(runtime.engine, run_id)
+    await answer_the_ask(runtime.engine, run_id, "continue", {})
+    run = await wait_for_the_end(runtime.engine, run_id)
+    [filing] = await list_new_runs(runtime, "post_creatives.file_proof", filings)
+
+    # The input named like the field and the input of the type file show as the row shows them.
+    assert ask["context"] == [
+        ui.Video(url=upload.url, title="upload.mp4").model_dump(by_alias=True),
+        ui.Image(url=proof.url, alternative_text="proof.png").model_dump(by_alias=True),
+    ]
+    assert (run.state, filing.state) == (RunState.FINISHED, RunState.FINISHED)
+    assert (await read_asset(runtime, module.Creative, creative.id)).id == upload.id
+    # The listener starts with the id of the file, and its run reads what the file is.
+    assert [read["workflow"]["proof"] for read in list_stdins(box, "keep")] == [read_stored(proof)]

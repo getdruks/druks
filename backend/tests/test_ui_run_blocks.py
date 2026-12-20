@@ -12,6 +12,7 @@ from druks.ui import (
     StatusValue,
     Timeline,
     TimelineItem,
+    Video,
 )
 
 AT = datetime(2026, 8, 29, 9, 14, 2, tzinfo=UTC)
@@ -74,6 +75,18 @@ def test_an_image_carries_its_alternative_text():
         "alternativeText": "Flat at 40 ms.",
         "caption": "Latency",
     }
+
+
+def test_a_video_carries_its_address_and_its_title():
+    (block,) = wire(Video(url="/api/files/a", title="The launch."))
+
+    assert block == {"block": "video", "url": "/api/files/a", "title": "The launch."}
+
+
+@pytest.mark.parametrize("blank", ["", "   "])
+def test_a_video_rejects_a_title_that_says_nothing(blank):
+    with pytest.raises(ValueError):
+        Video(url="/api/files/a", title=blank)
 
 
 def test_files_take_the_files_primitive():

@@ -1350,6 +1350,23 @@ class Installation:
         yield from self.check_workflow(
             workflow, "", None, {}, workflow.instructions, {}, workflow.name
         )
+        yield from self.check_no_file(
+            [
+                *((f"inputs.{index}", entry) for index, entry in enumerate(workflow.inputs)),
+                *((f"outputs.{index}", entry) for index, entry in enumerate(workflow.outputs)),
+                *(
+                    (f"steps.{number}.outputs.{index}", output)
+                    for number, step in enumerate(workflow.steps)
+                    for index, output in enumerate(step.outputs)
+                ),
+                *(
+                    (f"instructions.{number}.outputs.{index}", output)
+                    for number, instruction in enumerate(workflow.instructions)
+                    for index, output in enumerate(instruction.outputs)
+                ),
+            ],
+            "a Workflow file",
+        )
         yield from self.check_finished(workflow, "", None, {}, {})
         yield from self.check_events_of_people(workflow, "", None, {})
         yield from self.check_instructions(workflow.instructions, [workflow], {})
@@ -1721,8 +1738,8 @@ class Installation:
                     yield (
                         f"{key}.ask",
                         f"'{name}' holds a value that an 'ask' step cannot show. An 'ask' "
-                        "step shows a text, a markdown, rows, and each item of a 'many' "
-                        "text as a question. Name a value of one of these types.",
+                        "step shows a text, a markdown, a file, rows, and each item of a "
+                        "'many' text as a question. Name a value of one of these types.",
                     )
             for secret in step.secrets:
                 yield from self.check_secret(secret, f"{key}.secrets")
@@ -1742,7 +1759,25 @@ class Installation:
             for answer in self.list_answers(step, instructions):
                 yield from self.check_sign_in_answer(answer, key, sign_ins)
                 field = fields.get(answer.name)
-                # An output with only a name or only a 'value' takes the type of the field.
+                is_file = answer.type == "file"
+                if field and not answer.type:
+                    # An output with only a name or only a 'value' takes the type of the field.
+                    is_file = field.type == "file"
+                if is_file and answer.value:
+                    yield (
+                        key,
+                        f"The output '{answer.name}' is a file and has a 'value'. A step "
+                        "gets a file only from a script or an agent, which gives the path "
+                        "of a file in its box. Remove the 'value'.",
+                    )
+                elif is_file and step.call:
+                    yield (
+                        key,
+                        f"The output '{answer.name}' is a file, and the step has 'call'. A "
+                        "step gets a file only from a script or an agent, which gives the "
+                        "path of a file in its box. Remove the output, or write the step "
+                        "with 'run'.",
+                    )
                 if (
                     field
                     and (answer.type or answer.choices or answer.fields)
@@ -2008,12 +2043,29 @@ class Installation:
                     "'needs' names values, never steps. Give the step another name.",
                 )
 
+    def check_no_file(self, entries, holder):
+        """No value of ``entries``, by their keys, is a file. Druks stores each file for an
+        app, and ``holder``, a Workflow file or a Step file, belongs to none."""
+        for key, entry in entries:
+            if entry.type == "file":
+                yield (
+                    f"{key}.type",
+                    f"'{entry.name}' has the type 'file', and {holder} holds no file. Druks "
+                    f"stores each file for an app, and {holder} belongs to none. Give "
+                    f"'{entry.name}' another type, or move it to a workflow of an App file.",
+                )
+            yield from self.check_no_file(
+                [(f"{key}.fields.{index}", field) for index, field in enumerate(entry.fields)],
+                holder,
+            )
+
     def check_step(self, step):
         values = constants.FACTS | {entry.name for entry in step.inputs}
         entries = [
             *((f"inputs.{index}", entry) for index, entry in enumerate(step.inputs)),
             *((f"outputs.{index}", entry) for index, entry in enumerate(step.outputs)),
         ]
+        yield from self.check_no_file(entries, "a Step file")
         for key, entry in entries:
             yield from self.check_value(entry, key, {})
             if not entry.is_typed:

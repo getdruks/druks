@@ -255,6 +255,10 @@ def test_a_subject_status_read_without_a_status_writes_nothing():
             "[The shopfront.](https://druks.example/api/files/shot)",
         ),
         (
+            ui.Video(url="/api/files/clip", title="The launch."),
+            "[The launch.](https://druks.example/api/files/clip)",
+        ),
+        (
             ui.Files([ui.FileSummary(id="f1", name="sweep.csv", content_type="text/csv", size=1)]),
             "- [sweep.csv](https://druks.example/api/files/f1)",
         ),
@@ -276,6 +280,7 @@ def test_a_subject_status_read_without_a_status_writes_nothing():
         "words and an address that would end the link",
         "dashboard address",
         "image",
+        "video",
         "file",
         "gallery",
         "missing route argument",

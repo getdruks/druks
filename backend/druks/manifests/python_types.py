@@ -7,10 +7,11 @@ from typing import Annotated, Literal
 import pydantic
 
 from druks.core.utils.time import ensure_utc
+from druks.files import File
 from druks.services.github import Github
 
 from . import constants, spec
-from .contracts import ManifestOutput
+from .contracts import ManifestOutput, StoredFile
 
 # How a value of each type tells that nothing changed since the version that a run of it
 # saved when it finished. A repository changed when its head is another commit.
@@ -34,15 +35,18 @@ def create_model(
     )
 
 
-def value_type(entry: spec.Entry, records: dict[str, spec.Record]):
+def value_type(entry: spec.Entry, records: dict[str, spec.Record], *, is_answer: bool = False):
     """The type of a value of a field, an input or an output, with its choices and
     its limits. A ``many`` entry typed with a record holds rows of it, and each other
-    entry typed with a record holds the key of one row."""
+    entry typed with a record holds the key of one row. A body and an input give a file
+    by its id. ``is_answer`` types the value as a step or an agent answers it: a file is
+    the path of a new file in the box, the value of a stored file that the step read, or
+    null, which empties the field."""
     fields = entry.fields
     if entry.many and entry.type in records:
         fields = records[entry.type].fields
     if fields:
-        columns = {field.name: value_type(field, records) for field in fields}
+        columns = {field.name: value_type(field, records, is_answer=is_answer) for field in fields}
         python_type = create_model(
             entry.name,
             {
@@ -74,6 +78,15 @@ def value_type(entry: spec.Entry, records: dict[str, spec.Record]):
     elif entry.type == "time":
         # A time with no offset is UTC, so it equals the time that a row holds.
         python_type = Annotated[datetime, pydantic.AfterValidator(ensure_utc)]
+    elif entry.type == "file" and is_answer:
+        python_type = (
+            Annotated[
+                File,
+                pydantic.PlainSerializer(lambda file: StoredFile.model_validate(file).model_dump()),
+            ]
+            | StoredFile
+            | None
+        )
     else:
         max_length = entry.max_length or constants.MAX_LENGTHS.get(entry.type)
         python_type = Annotated[str, pydantic.Field(max_length=max_length)]

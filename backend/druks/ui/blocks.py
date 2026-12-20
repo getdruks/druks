@@ -810,6 +810,18 @@ class Image(PageBlock):
         return _link(self.alternative_text, self.url)
 
 
+class Video(PageBlock):
+    """One MP4 video that the reader plays in the page. ``title`` says what the video
+    shows. A reader who gets no video gets a link to it."""
+
+    block: Literal["video"] = "video"
+    url: str
+    title: Annotated[str, StringConstraints(strip_whitespace=True, min_length=1)]
+
+    def to_markdown(self) -> str:
+        return _link(self.title, self.url)
+
+
 class FileSummary(Schema):
     """One file, as the shell shows it. Druks builds the download address from
     the id. A download then always uses the platform's own route and its
@@ -1281,6 +1293,7 @@ Block = Annotated[
     | Timeline
     | Progress
     | Image
+    | Video
     | Files
     | Chart
     | ImageGallery
