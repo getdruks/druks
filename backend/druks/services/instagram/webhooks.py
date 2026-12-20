@@ -2,26 +2,14 @@ from datetime import UTC, datetime
 
 from fastapi.responses import JSONResponse, Response
 
-from druks.services.meta.webhooks import MetaEvents
-from druks.webhooks import WebhookEvent
+from druks.services.meta.webhooks import MessageEvent, MetaEvents
 
 from .services import Instagram
 
 
-class MessageReceived(WebhookEvent):
+class MessageReceived(MessageEvent):
     name = "instagram.message_received"
     event_label = "Somebody comments on a post or writes a message in Instagram"
-    conversation_key: str
-    message_id: str
-    network: str
-    account: str
-    person: str
-    direction: str
-    kind: str
-    text: str
-    sent_at: datetime
-    live_post: str
-    comment_id: str
 
 
 class InstagramEvents(MetaEvents):
@@ -62,30 +50,5 @@ class InstagramEvents(MetaEvents):
                     live_post=f"instagram:{comment['media']['id']}",
                     comment_id=comment["id"],
                 ).publish()
-        messages = [
-            (entry["id"], item)
-            for entry in entries
-            for item in entry.get("messaging", [])
-            if "text" in item.get("message", {})
-        ]
-        for account, item in messages:
-            message = item["message"]
-            # Meta also sends each message that the account sends, as an echo.
-            if message.get("is_echo"):
-                direction, person = "out", item["recipient"]["id"]
-            else:
-                direction, person = "in", item["sender"]["id"]
-            await MessageReceived(
-                conversation_key=f"instagram:{account}:{person}",
-                message_id=message["mid"],
-                network="instagram",
-                account=account,
-                person=person,
-                direction=direction,
-                kind="dm",
-                text=message["text"],
-                sent_at=datetime.fromtimestamp(item["timestamp"] / 1000, UTC),
-                live_post="",
-                comment_id="",
-            ).publish()
+        await self.publish_messages(entries, "instagram", MessageReceived)
         return JSONResponse({"accepted": True})

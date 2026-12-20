@@ -1,15 +1,10 @@
-import logging
 from dataclasses import replace
 
-import httpx
 from pydantic import BaseModel, Field, SecretStr
 
-from druks.services import OauthExchangeError, ServiceNotConnectedError
-from druks.services.meta import MetaClient, MetaError, MetaOauth
+from druks.services.meta import MetaOauth
 
 from .client import InstagramClient
-
-logger = logging.getLogger(__name__)
 
 
 class Instagram(MetaOauth):
@@ -43,48 +38,18 @@ class Instagram(MetaOauth):
                 "pages_show_list,pages_read_engagement,pages_manage_metadata"
             },
         )
+        page_fields = ("instagram_business_account",)
+        subscribed_fields = ("feed",)
+        no_page_reason = (
+            "the person manages no Facebook Page with a linked Instagram account. Link the "
+            "Instagram account to a Page, and install Instagram as a person who manages the Page"
+        )
 
         @classmethod
-        async def complete_install(cls, tokens: dict) -> dict:
-            """Subscribe the Meta app to each Page that the person manages and that has a
-            linked Instagram account. Keep the ID of each account on the card, and return the
-            access token of the Page of each account for the grant. The token of a Page does
-            not end, and the token of the person ends after about 60 days."""
-            try:
-                pages = [
-                    page
-                    for page in await MetaClient(tokens["access_token"]).list_pages()
-                    if "MANAGE" in page.get("tasks", []) and "instagram_business_account" in page
-                ]
-                for page in pages:
-                    await MetaClient(page["access_token"]).subscribe(page["id"])
-            except MetaError as error:
-                raise OauthExchangeError(cls.service.slug, str(error), context={}) from error
-            except httpx.HTTPError as error:
-                # The message of a transport error can quote a header, and so the access token.
-                logger.warning("Druks could not reach Meta: %s", type(error).__name__)
-                raise OauthExchangeError(
-                    cls.service.slug, "Druks could not reach Meta", context={}
-                ) from error
-            if not pages:
-                raise OauthExchangeError(
-                    cls.service.slug,
-                    "the person manages no Facebook Page with a linked Instagram account. Link "
-                    "the Instagram account to a Page, and install Instagram as a person who "
-                    "manages the Page",
-                    context={},
-                )
-            access_tokens = {
-                page["instagram_business_account"]["id"]: page["access_token"] for page in pages
-            }
-            row = await cls.service.get()
-            row.identity = {**row.identity, "accounts": list(access_tokens)}
-            return {"access_tokens": access_tokens}
+        def get_account(cls, page: dict) -> str:
+            return page.get("instagram_business_account", {}).get("id", "")
 
     @classmethod
     async def get_client(cls) -> InstagramClient:
         """The calls of the Instagram accounts of the card, with the grant of its install."""
-        grant = await cls.get_grant()
-        if not grant:
-            raise ServiceNotConnectedError(cls.slug)
-        return InstagramClient(grant.secrets["access_tokens"])
+        return InstagramClient(await cls.get_access_tokens())

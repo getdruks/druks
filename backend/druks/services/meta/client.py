@@ -1,3 +1,5 @@
+from typing import ClassVar
+
 import httpx
 
 from druks.services.client import ServiceClient
@@ -26,12 +28,12 @@ class MetaClient(ServiceClient):
             message = f"{message}: {details}"
         return message
 
-    async def list_pages(self) -> list[dict]:
+    async def list_pages(self, fields: tuple[str, ...]) -> list[dict]:
         """Each Page that the person of the access token granted to the Meta app, with its
-        ``access_token``, the ``tasks`` of the person on it, and its
-        ``instagram_business_account`` when an account is linked to it."""
+        ``access_token``, the ``tasks`` of the person on it, and each other field of
+        ``fields``."""
         pages = []
-        params = {"fields": "id,tasks,access_token,instagram_business_account"}
+        params = {"fields": ",".join(("id", "tasks", "access_token", *fields))}
         while True:
             answer = await self.request("GET", "/me/accounts", params=params)
             pages += answer["data"]
@@ -39,10 +41,42 @@ class MetaClient(ServiceClient):
                 return pages
             params = {**params, "after": answer["paging"]["cursors"]["after"]}
 
-    async def subscribe(self, page_id: str) -> None:
-        """Subscribe the Meta app to the Page ``page_id``, whose access token the client has.
-        Without the subscription, Meta sends no event of the Page, and none of the Instagram
-        account that is linked to it."""
+    async def subscribe(self, page_id: str, fields: tuple[str, ...]) -> None:
+        """Subscribe the Meta app to the fields ``fields`` of the Page ``page_id``, whose access
+        token the client has. Without the subscription, Meta sends no event of the Page, and
+        none of the Instagram account that is linked to it."""
         await self.request(
-            "POST", f"/{page_id}/subscribed_apps", params={"subscribed_fields": "feed"}
+            "POST", f"/{page_id}/subscribed_apps", params={"subscribed_fields": ",".join(fields)}
         )
+
+
+class MetaAccountsClient(MetaClient):
+    """``access_tokens`` holds the token of the Facebook Page of each account. Meta takes a
+    request of an account only with that token."""
+
+    uncovered_account_fix: ClassVar[str]
+
+    def __init__(self, access_tokens: dict[str, str]) -> None:
+        self.access_tokens = access_tokens
+        self.headers = {}
+
+    async def send_private_reply(self, account: str, comment_id: str, text: str) -> dict:
+        """Send ``text`` in a message to the person who wrote the comment ``comment_id`` on a
+        post of the account ``account``: Meta's private reply. Give the ID of the message as
+        ``message_id``."""
+        sent = await self.request(
+            "POST",
+            f"/{account}/messages",
+            headers=self.get_headers(account),
+            json={"recipient": {"comment_id": comment_id}, "message": {"text": text}},
+        )
+        return {"message_id": sent["message_id"]}
+
+    def get_headers(self, account: str) -> dict[str, str]:
+        """The headers of a request of the account ``account``, with the access token of its
+        Page."""
+        if account not in self.access_tokens:
+            raise MetaError(
+                f"{self.name} covers no account {account}. {self.uncovered_account_fix}"
+            )
+        return {"Authorization": f"Bearer {self.access_tokens[account]}"}
