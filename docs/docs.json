@@ -136,6 +136,7 @@
               "services/tavily",
               "services/telegram",
               "services/typeform",
+              "services/umami",
               "services/vercel",
               "services/webflow",
               "services/woocommerce",

@@ -82,7 +82,7 @@ Services**. A service is in an installation when an enabled app uses it or
 | [Telegram](/services/telegram) | `telegram` | A bot token | |
 | [Twilio](/configuration#calls) | `twilio` | An auth token | |
 | [Typeform](/services/typeform) | `typeform` | A personal access token | `<API host>` |
-| Umami | `umami` | An API key | |
+| [Umami](/services/umami) | `umami` | An API key | |
 | [Vercel](/services/vercel) | `vercel` | An access token | `api.vercel.com` |
 | [Voice](/configuration#calls) | `voice` | An API key | |
 | [Webflow](/services/webflow) | `webflow` | A site token | `api.webflow.com` |
