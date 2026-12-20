@@ -4,7 +4,7 @@ import functools
 import hashlib
 import json
 import secrets
-from collections.abc import Callable
+from collections.abc import Awaitable, Callable
 from contextlib import AsyncExitStack
 from datetime import UTC, datetime, timedelta
 from typing import Any
@@ -20,6 +20,7 @@ from druks.durable.engine import step_session
 from druks.exceptions import LockHeldError
 from druks.locks import lock
 from druks.redis import get_client
+from druks.registry import service_registry
 from druks.secrets.constants import REVOKE_GRANT_WORKFLOW, TOKEN_MIN_TTL_SECONDS
 from druks.secrets.datastructures import Audience
 from druks.secrets.models import VaultSecret
@@ -43,16 +44,19 @@ def is_grant_revoked(response: httpx.Response) -> bool:
     return response.status_code != 200 and response.json().get("error") == "invalid_grant"
 
 
-async def _post_token(
+async def post_token(
     http: httpx.AsyncClient,
     token_endpoint: str,
-    data: dict[str, Any],
+    data: dict,
     *,
     client_id: str,
     client_secret: str,
     basic_auth: bool,
     headers: dict[str, str],
 ) -> httpx.Response:
+    """The token endpoint's answer to ``data``, a form of RFC 6749: a code exchange, a
+    refresh, or a revocation. A service overrides ``Authentication.post_token`` for a
+    provider that takes another request."""
     # RFC 6749 answers in JSON, but GitHub answers in form encoding unless asked.
     headers = {"Accept": "application/json", **headers}
     # RFC 6749: HTTP Basic keeps the client credentials out of the form body.
@@ -103,6 +107,8 @@ class OauthClient:
     consent query, for example Google's ``access_type=offline`` and
     ``prompt=consent``. Each ``begin_connect`` asks for its own scopes.
     ``is_grant_revoked`` reads the token endpoint's answer to a refresh.
+    ``post_token`` posts a refresh, for a provider whose token endpoint takes another
+    request than RFC 6749.
     ``supports_narrow_tokens`` False says that the provider puts each scope of the
     grant into each token, as Microsoft does.
 
@@ -131,6 +137,7 @@ class OauthClient:
         mint_wait_interval_seconds: float = OAUTH_MINT_WAIT_INTERVAL_SECONDS,
         mint_wait_attempts: int = OAUTH_MINT_WAIT_ATTEMPTS,
         is_grant_revoked: Callable[[httpx.Response], bool] = is_grant_revoked,
+        post_token: Callable[..., Awaitable[httpx.Response]] = post_token,
         supports_narrow_tokens: bool = True,
     ) -> None:
         self.provider = provider
@@ -148,6 +155,7 @@ class OauthClient:
         self.mint_wait_interval_seconds = mint_wait_interval_seconds
         self.mint_wait_attempts = mint_wait_attempts
         self.is_grant_revoked = is_grant_revoked
+        self.post_token = post_token
         self.supports_narrow_tokens = supports_narrow_tokens
 
     async def begin_connect(
@@ -205,7 +213,10 @@ class OauthClient:
         if scopes:
             query.update(consent_query or {"scope": " ".join(scopes)})
         query.update({**self.extra_authorize_params, **(extra_authorize_params or {})})
-        return f"{authorization_endpoint or self.authorization_endpoint}?{urlencode(query)}"
+        endpoint = authorization_endpoint or self.authorization_endpoint
+        # An endpoint can have a query of its own, as TikTok's names the app in it.
+        separator = "&" if "?" in endpoint else "?"
+        return f"{endpoint}{separator}{urlencode(query)}"
 
     async def get_access_token(
         self,
@@ -294,7 +305,7 @@ class OauthClient:
             data["scope"] = " ".join(requested)
         async with _http() as http:
             try:
-                response = await _post_token(
+                response = await self.post_token(
                     http,
                     self.token_endpoint,
                     data,
@@ -358,7 +369,7 @@ class OauthClient:
         data = {"token": refresh_token, "token_type_hint": "refresh_token"}
         async with _http() as http:
             try:
-                response = await _post_token(
+                response = await post_token(
                     http,
                     self.revocation_endpoint,
                     data,
@@ -390,6 +401,12 @@ async def complete_connect(
         )
     pending = json.loads(raw)
     provider = pending["provider"]
+    # A manager answers as RFC 6749 says, for each provider that it manages.
+    service = service_registry.get(provider)
+    if service and not service.is_managed():
+        post = service.Authentication.post_token
+    else:
+        post = post_token
     data = {
         "grant_type": "authorization_code",
         "code": code,
@@ -401,7 +418,7 @@ async def complete_connect(
         data["installation_id"] = installation_id
     async with _http() as http:
         try:
-            response = await _post_token(
+            response = await post(
                 http,
                 pending["token_endpoint"],
                 data,

@@ -621,6 +621,7 @@ class Service:
             basic_auth=client.basic_auth,
             extra_authorize_params=client.extra_authorize_params,
             is_grant_revoked=cls.Authentication.is_grant_revoked,
+            post_token=cls.Authentication.post_token,
             supports_narrow_tokens=client.supports_narrow_tokens,
         )
 

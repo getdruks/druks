@@ -212,6 +212,31 @@ class Authentication:
         return oauth.is_grant_revoked(response)
 
     @classmethod
+    async def post_token(
+        cls,
+        http: httpx.AsyncClient,
+        token_endpoint: str,
+        data: dict,
+        *,
+        client_id: str,
+        client_secret: str,
+        basic_auth: bool,
+        headers: dict[str, str],
+    ) -> httpx.Response:
+        """The token endpoint's answer to ``data``, the form of a code exchange or of a
+        refresh, as RFC 6749 shapes it. Override for a provider that takes another request
+        or gives another answer."""
+        return await oauth.post_token(
+            http,
+            token_endpoint,
+            data,
+            client_id=client_id,
+            client_secret=client_secret,
+            basic_auth=basic_auth,
+            headers=headers,
+        )
+
+    @classmethod
     async def get_install_endpoint(cls) -> str:
         """Where the install of the service's app starts: its authorize endpoint. Override for
         a provider with an install page of its own."""

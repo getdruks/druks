@@ -152,6 +152,12 @@ async def _start_oauth_service(
     response_class=HTMLResponse,
     dependencies=[Depends(current_session_account)],
 )
+# TikTok takes only a redirect URL that ends with a slash.
+@oauth_router.get(
+    "/callback/",
+    response_class=HTMLResponse,
+    dependencies=[Depends(current_session_account)],
+)
 async def oauth_callback(
     session: SessionDep,
     state: str = "",
