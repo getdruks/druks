@@ -35,7 +35,7 @@ ARG BASE=docker-base
 
 FROM ghcr.io/getdruks/drukbox/sandbox:latest@sha256:c9ae8a63e104806087c71ba629e74a756a0032c25106da3f6f8cb60fbce4419f AS docker-base
 FROM ghcr.io/getdruks/drukbox/sbx-sandbox:latest@sha256:4b090213f6b1a1b52dcf85fd1ac5f2bd761f9a7a9fe2f1789008a68ba3376997 AS sbx-base
-FROM ghcr.io/boldsoftware/exeuntu:latest@sha256:c811379ec041d064427ad40e1d6e606bddf75a848b557ec41f06668341a7ed00 AS exe-base
+FROM ghcr.io/boldsoftware/exeuntu:latest@sha256:8d581feacda88a30b339d914fd6de24c82a205cc5938a2e492fdef4b01cdb872 AS exe-base
 # toolchain.sh keeps a tool that the base carries. Without exeuntu's own agent CLIs, it
 # installs the versions of its lock.
 RUN rm -rf /usr/local/bin/claude /usr/local/bin/codex /usr/local/bin/codex-code-mode-host \
