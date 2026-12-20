@@ -161,7 +161,7 @@ Run the backend gates:
 uv run ruff check backend druks-calls
 uv run ruff format --check backend druks-calls
 uv pip install -e backend/tests/druks-field_notes
-uv run pytest backend/ -n auto --maxprocesses=8
+uv run pytest backend/ -n auto --maxprocesses=8 --dist worksteal
 ```
 
 The suite collects the proof app, so `pytest backend/` fails at collection

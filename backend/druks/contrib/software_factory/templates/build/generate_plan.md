@@ -67,8 +67,8 @@ request to your acceptance criteria. Wrong shape here compounds into every step 
   Leave a part out when you did not find it, and say what you could not confirm.
 - Do not write ACs that require a browser, live API call, visual check, or operator action
   post-merge. If it cannot be code-verified, move it to out-of-scope as a post-merge note.
-- **Keep verification profile checks out of ACs.** The implementer runs the profile on every
-  delivery. Do not restate its lint, test, or type-check commands as ACs. Write
+- **Keep verification profile checks out of ACs.** The implementer runs the profile. Do
+  not restate its lint, test, or type-check commands as ACs. Write
   ACs for the change's behavior and code shape: a diff exists, a function has a signature, a
   migration has a column, or a test covers a new branch.
 - Preserve the source's explicit out-of-scope statements near-verbatim.

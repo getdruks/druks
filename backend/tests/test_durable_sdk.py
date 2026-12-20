@@ -1754,14 +1754,16 @@ async def test_replace_starts_a_new_run_in_place_of_the_active_run(runtime):
             runtime.engine, first, lambda run: run.state == RunState.CANCELLED
         )
         assert cancelled.failure == REPLACED_FAILURE
-        second = SINK[-1].removeprefix("replaced:")
+        # The gate of the new run can write to SINK before this line reads it.
+        replaced = next(entry for entry in reversed(SINK) if entry.startswith("replaced:"))
+        second = replaced.removeprefix("replaced:")
         await _wait_for_run(runtime.engine, second, lambda run: run.state == RunState.PARKED)
 
         # A replay of the body returns the new run, and leaves it running.
         steps = await DBOS.list_workflow_steps_async(parent)
         replay = await DBOS.fork_workflow_async(parent, steps[-1]["function_id"] + 1)
         await replay.get_result()
-        assert SINK[-1] == f"replaced:{second}"
+        assert SINK[-1] == replaced
         assert (await _get_run(runtime.engine, second)).state == RunState.PARKED
     finally:
         await runtime.DoubleGateFlow.cancel(subject)

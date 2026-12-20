@@ -77,7 +77,7 @@ jobs:
           DRUKS_DATA_DIR: ${{ runner.temp }}/druks
           DRUKS_DATABASE_URL: postgresql+psycopg://druks:druks@localhost:5432/druks_migrate
           DRUKS_SECRETS_KEY: MDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDA=
-      - run: uv run pytest backend/ -n auto --maxprocesses=8
+      - run: uv run pytest backend/ -n auto --maxprocesses=8 --dist worksteal
       - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
         with:
           node-version: "22"
