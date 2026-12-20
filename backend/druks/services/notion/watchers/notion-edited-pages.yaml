@@ -1,0 +1,17 @@
+apiVersion: druks/v1
+kind: Watcher
+name: notion-edited-pages
+watches: notion
+runs:
+  onSchedule: "*/5 * * * *"
+emits:
+  name: notion.page_edited
+  label: A page in a Notion database is edited
+  fields:
+    - page_id
+    - database_id
+    - title
+    - url
+    - edited_by
+    - {name: edited_at, type: time}
+call: notion.list_edited_pages

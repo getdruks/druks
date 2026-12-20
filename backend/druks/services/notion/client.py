@@ -17,8 +17,8 @@ MAX_NEW_PAGES = 50
 class NotionClient(ServiceClient):
     """Notion's API, as one connection. Each call sends Notion's JSON as it is, and returns
     Notion's answer. A list call returns the results of each page of the list, in order.
-    ``list_new_pages``, the call of a watcher, returns a position and the fields of each new
-    page."""
+    ``list_new_pages`` and ``list_edited_pages``, the calls of watchers, return a position
+    and the fields of each page that they give."""
 
     name = "Notion"
     error = NotionError
@@ -168,6 +168,65 @@ class NotionClient(ServiceClient):
             for page in new_pages
         ]
         return position, items
+
+    async def list_edited_pages(
+        self,
+        position: dict | None,
+        *,
+        database: str | None = None,
+        include_existing: bool = False,
+    ) -> tuple[dict, list[dict]]:
+        """The pages that someone edited since ``position``, once each, in the order of
+        their last edit, and the next position. With no position, the call gives no page,
+        or each page with ``include_existing``.
+
+        Notion keeps the time of an edit to the minute. A call reads from the saved minute
+        up to the minute before the call, and saves that minute. The margin keeps an edit
+        that a query shows late, or that a clock ahead of Notion's hides."""
+        minute_before = f"{datetime.now(UTC) - timedelta(minutes=1):%Y-%m-%dT%H:%M:00.000Z}"
+        minute = position["minute"] if position else minute_before
+        data_sources = await self.search({"filter": {"property": "object", "value": "data_source"}})
+        # ast-grep-ignore: rule-2 -- An empty ID fails as a wrong one does, not as no ID.
+        if database is not None:
+            database = str(UUID(database))
+            data_sources = [
+                data_source
+                for data_source in data_sources
+                if data_source["parent"]["database_id"] == database
+            ]
+        edits = [{"timestamp": "last_edited_time", "last_edited_time": {"before": minute_before}}]
+        if position or not include_existing:
+            edits.append(
+                {"timestamp": "last_edited_time", "last_edited_time": {"on_or_after": minute}}
+            )
+        query = {
+            "filter": {"and": edits},
+            "sorts": [{"timestamp": "last_edited_time", "direction": "ascending"}],
+            "result_type": "page",
+        }
+        pages = []
+        for data_source in data_sources:
+            pages += await self.query_data_source(data_source["id"], query)
+        pages = sorted(
+            {page["id"]: page for page in pages}.values(), key=itemgetter("last_edited_time")
+        )
+        items = [
+            {
+                "page_id": page["id"],
+                "database_id": page["parent"]["database_id"],
+                "title": "".join(
+                    text["plain_text"]
+                    for value in page["properties"].values()
+                    if value["type"] == "title"
+                    for text in value["title"]
+                ),
+                "url": page["url"],
+                "edited_by": page["last_edited_by"]["id"],
+                "edited_at": page["last_edited_time"],
+            }
+            for page in pages
+        ]
+        return {"minute": max(minute, minute_before)}, items
 
     async def create_page(self, body: dict) -> dict:
         """``POST /v1/pages``. A create that runs again makes a second page."""
