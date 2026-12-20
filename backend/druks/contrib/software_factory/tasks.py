@@ -25,8 +25,9 @@ async def follow_blocker(work_item_id: int) -> None:
                 # GitHub moves the PR itself when the merge deletes the blocker's branch.
                 if pull_request["base"]["ref"] != onto:
                     await github.update_pull_request_base(item.repo, item.pr_number, base=onto)
+                merge_commit = await github.get_merge_commit(item.repo, item.base_pr_number)
                 # An implementer that sees the merge can move the branch before its PR opens.
-                if not await github.has_commit(item.repo, item.branch, blocker["merge_commit_sha"]):
+                if not await github.has_commit(item.repo, item.branch, merge_commit):
                     await github.rebase_branch(
                         item.repo, item.branch, onto=onto, since=item.base_sha
                     )
