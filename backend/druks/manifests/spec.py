@@ -222,13 +222,14 @@ class Entry(Part):
         return self
 
     @model_validator(mode="after")
-    def refuse_many_users(self) -> "Entry":
-        if self.many and self.type == "user":
+    def refuse_many_of_a_single_type(self) -> "Entry":
+        held = {"user": "one user of Druks", "file": "one file"}
+        if self.many and self.type in held:
             raise PydanticCustomError(
-                "many_users",
-                "'{name}' has the type 'user' and 'many'. A value of the type 'user' holds "
-                "one user of Druks. Remove 'many'.",
-                {"name": self.name},
+                "many_of_a_single_type",
+                "'{name}' has the type '{type}' and 'many'. A value of the type '{type}' "
+                "holds {held}. Remove 'many'.",
+                {"name": self.name, "type": self.type, "held": held[self.type]},
             )
         return self
 
@@ -308,6 +309,18 @@ class Field(Entry):
                 "The field '{name}' has 'key' and the type 'user'. A row belongs to each "
                 "person who can use the app, and no user names it. Remove 'key', and give "
                 "the record a key of another type.",
+                {"name": self.name},
+            )
+        return self
+
+    @model_validator(mode="after")
+    def refuse_a_file_as_key(self) -> "Field":
+        if self.key and self.type == "file":
+            raise PydanticCustomError(
+                "key_with_file",
+                "The field '{name}' has 'key' and the type 'file'. A key names the row in "
+                "a text, and a file is no text. Remove 'key', and give the record a key of "
+                "another type.",
                 {"name": self.name},
             )
         return self
@@ -728,7 +741,14 @@ def find_asked(
             ),
             None,
         )
-    record = records.get(workflow.record)
+    return find_field(records.get(workflow.record), records, path)
+
+
+def find_field(
+    record: "Record | None", records: dict[str, "Record"], path: list[str]
+) -> "Field | None":
+    """The field of ``record`` that ``path`` names, also through a link of the record to
+    one row, or None."""
     field = None
     for part in path:
         field = next(
@@ -742,8 +762,8 @@ def find_asked(
 def get_asked_form(declaration: Entry, records: dict[str, "Record"]) -> str:
     """How an ``ask`` step shows a value of the type of ``declaration``. Each item of a
     ``many`` text is one of the ``questions``. Each other value is context: ``rows`` of a
-    record or of ``fields``, a ``markdown`` or a ``text``. It is empty for a type that
-    an ``ask`` step cannot show."""
+    record or of ``fields``, a ``markdown``, a ``file`` or a ``text``. It is empty for a
+    type that an ``ask`` step cannot show."""
     fields = declaration.fields
     # An entry with only ``choices`` holds text.
     holds_text = declaration.type == "text" or not (declaration.type or fields)
@@ -751,8 +771,8 @@ def get_asked_form(declaration: Entry, records: dict[str, "Record"]) -> str:
         if declaration.type in records or fields:
             return "rows"
         return "questions" if holds_text else ""
-    if declaration.type == "markdown":
-        return "markdown"
+    if declaration.type in ("markdown", "file"):
+        return declaration.type
     return "text" if holds_text else ""
 
 

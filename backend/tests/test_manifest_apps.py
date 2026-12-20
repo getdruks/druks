@@ -27,7 +27,10 @@ from druks.apps import loader
 from druks.chat.models import Conversation
 from druks.durable.models import Artifact, Run
 from druks.events.models import Event
-from druks.exceptions import ObjectNotFound
+from druks.exceptions import ObjectNotFound, PermissionDenied
+from druks.files import File
+from druks.files.models import FileRecord
+from druks.files.routes import router as files_router
 from druks.manifests.check import check_manifests
 from druks.manifests.exceptions import (
     ManifestError,
@@ -2239,6 +2242,300 @@ async def test_a_form_and_a_start_take_a_user_by_username_and_refuse_one_who_can
     assert (refused.status_code, refused.json()["detail"]) == (422, refusal)
     assert (taken.status_code, started[-1]) == (202, {"owner": admin.username})
     assert (not_taken.status_code, not_taken.json()["detail"]) == (422, refusal)
+
+
+FILE_COLUMN = """
+records:
+  - name: Creative
+    fields:
+      - {name: title, type: text, key: true}
+workflows:
+  - name: review
+    record: Creative
+    steps:
+      - {name: review, run: "true"}
+"""
+
+
+def read_foreign_keys(sync, table):
+    return {
+        tuple(link["constrained_columns"]): (
+            link["referred_table"],
+            link["referred_columns"],
+            link["options"],
+        )
+        for link in inspect(sync).get_foreign_keys(table)
+    }
+
+
+async def store_file(app, name, content_type, content=b"bytes"):
+    return await File.create(
+        name=name, content_type=content_type, content=content, app=app, uploaded_by=None
+    )
+
+
+async def test_a_file_field_holds_a_link_to_a_file_or_null_and_joins_a_record_that_has_rows(
+    manifests, declared_services, druks_db
+):
+    records = await load_records(manifests, druks_db, "file_column", FILE_COLUMN)
+    await add_row(druks_db, records.Creative, {"title": "Launch"})
+
+    records = await load_records(
+        manifests,
+        druks_db,
+        "file_column",
+        FILE_COLUMN.replace("key: true}\n", "key: true}\n      - {name: asset, type: file}\n"),
+    )
+    poster = await store_file("file_column", "poster.png", "image/png")
+    await add_row(druks_db, records.Creative, {"title": "Teaser", "asset": poster})
+
+    connection = await druks_db.connection()
+    columns = await connection.run_sync(read_columns, "file_column_creative")
+    links = await connection.run_sync(read_foreign_keys, "file_column_creative")
+    rows = await druks_db.execute(text("SELECT title, asset FROM file_column_creative ORDER BY id"))
+    assert columns["asset"] == ("VARCHAR", True)
+    assert links[("asset",)] == ("files", ["id"], {"ondelete": "RESTRICT"})
+    assert rows.all() == [("Launch", None), ("Teaser", poster.id)]
+
+
+FILE_FIELD = """
+records:
+  - name: Creative
+    fields:
+      - {name: title, type: text, key: true}
+      - {name: asset, type: file, editable: true}
+      - {name: note, type: text, editable: true}
+workflows:
+  - name: review
+    record: Creative
+    runs:
+      onRecordAdd: true
+    inputs:
+      - {name: asset, optional: true}
+    steps:
+      - {name: review, run: "true"}
+  - name: stamp
+    record: Creative
+    runs:
+      onDemand: true
+    inputs:
+      - {name: asset, optional: true}
+      - {name: proof, type: file, optional: true}
+    steps:
+      - {name: stamp, run: "true"}
+"""
+
+
+async def test_the_add_form_uploads_a_file_and_an_edit_keeps_it_unless_it_gives_another_or_null(
+    manifests, declared_services, druks_db, monkeypatch
+):
+    await load_records(manifests, druks_db, "file_desk", FILE_FIELD)
+    ana = await Account.get_or_create(druks_db, "ana@example.com")
+    await Team.create(druks_db, name="Desk", member_ids=[ana.id], apps=["file_desk"])
+    started = []
+
+    async def start(inputs, subject=None):
+        started.append(inputs)
+        return "run-1"
+
+    monkeypatch.setattr(get_workflow("file_desk.review"), "start", start)
+    creatives = "/api/file_desk/actions/records/creative"
+
+    def read_asset():
+        return druks_db.scalar(text("SELECT asset FROM file_desk_creative"))
+
+    async with call_as(ana) as client:
+        home = (await client.get("/api/file_desk/pages")).json()
+        uploaded = await client.post(
+            "/api/file_desk/uploads", files={"file": ("launch.png", b"png", "image/png")}
+        )
+        file_id = uploaded.json()["id"]
+        added = await client.post(f"{creatives}/add", json={"title": "Launch", "asset": file_id})
+        creative = added.json()["id"]
+        page = (await client.get(f"/api/file_desk/pages/creative/{creative}")).json()
+        await client.post(f"{creatives}/{creative}/edit", json={"note": "Brighter."})
+        kept = await read_asset()
+        listed = (await client.get(creatives)).json()
+        another = await client.post(
+            "/api/file_desk/uploads", files={"file": ("launch.mp4", b"mp4", "video/mp4")}
+        )
+        await client.post(f"{creatives}/{creative}/edit", json={"asset": another.json()["id"]})
+        replaced = await read_asset()
+        await client.post(f"{creatives}/{creative}/edit", json={"asset": None})
+
+    form = read_form(home, "creative")
+    _, _, forms = read_row_page(page)
+    removals = [block for block in page["blocks"] if block.get("label") == "Remove asset"]
+    edit_fields = {field["name"]: field for field in forms["Edit Creative"]["fields"]}
+    assert [(field["field"], field["name"]) for field in form["fields"]] == [
+        ("text", "title"),
+        ("upload", "asset"),
+    ]
+    assert added.status_code == 201
+    # The input of the run holds the id of the file, as an input of a link holds a key.
+    assert started == [{"title": "Launch", "asset": file_id}]
+    # An upload starts empty, so an edit that leaves it out keeps the file.
+    assert edit_fields["asset"] == {
+        "field": "upload",
+        "name": "asset",
+        "label": "Asset",
+        "helpText": "",
+        "isRequired": False,
+        "accept": "",
+    }
+    # An upload cannot empty the field, so a button of the page sends the null.
+    assert [(removal["operation"], removal["arguments"]) for removal in removals] == [
+        (forms["Edit Creative"]["action"]["operation"], {"row_id": str(creative), "asset": None})
+    ]
+    assert kept == file_id
+    assert [row["fields"] for row in listed["rows"]] == [
+        {
+            "title": "Launch",
+            "asset": {"id": file_id, "name": "launch.png", "size": 3, "content_type": "image/png"},
+            "note": "Brighter.",
+        }
+    ]
+    assert replaced == another.json()["id"]
+    assert await read_asset() is None
+
+
+async def test_an_add_an_edit_and_a_start_refuse_a_file_that_another_app_holds(
+    manifests, declared_services, druks_db, monkeypatch
+):
+    records = await load_records(manifests, druks_db, "file_owner", FILE_FIELD)
+    stamp = AsyncMock(return_value="run-1")
+    monkeypatch.setattr(get_workflow("file_owner.review"), "start", AsyncMock())
+    monkeypatch.setattr(get_workflow("file_owner.stamp"), "start", stamp)
+    own = await store_file("file_owner", "own.png", "image/png")
+    other = await store_file("peer_tracker", "other.png", "image/png")
+    deleted = await store_file("file_owner", "deleted.png", "image/png")
+    await druks_db.execute(
+        update(FileRecord).where(FileRecord.id == deleted.id).values(deleted_at=datetime.now(UTC))
+    )
+    creative = await add_row(druks_db, records.Creative, {"title": "Launch", "asset": own})
+    creatives = "/api/file_owner/actions/records/creative"
+    starts = f"{creatives}/{creative}/workflows"
+
+    async with asgi_client(mount_app_files()) as client:
+        added = await client.post(f"{creatives}/add", json={"title": "Teaser", "asset": other.id})
+        edited = await client.post(f"{creatives}/{creative}/edit", json={"asset": other.id})
+        unknown = await client.post(f"{creatives}/{creative}/edit", json={"asset": "no-file"})
+        gone = await client.post(f"{creatives}/{creative}/edit", json={"asset": deleted.id})
+        named = await client.post(f"{starts}/stamp/start", json={"asset": other.id})
+        typed = await client.post(f"{starts}/stamp/start", json={"proof": other.id})
+        taken = await client.post(f"{starts}/stamp/start", json={"proof": own.id})
+
+    assert (added.status_code, added.json()["detail"]) == (
+        422,
+        f"'asset' gives the file '{other.id}', and the app 'file_owner' has no such file. Give "
+        "a file that a person uploaded to the app, or that a step of the app saved.",
+    )
+    assert [each.status_code for each in (edited, unknown, gone, named)] == [422] * 4
+    assert (typed.status_code, typed.json()["detail"]) == (
+        422,
+        f"'proof' gives the file '{other.id}', and the app 'file_owner' has no such file. Give "
+        "a file that a person uploaded to the app, or that a step of the app saved.",
+    )
+    assert taken.status_code == 202
+    assert [started.args for started in stamp.await_args_list] == [({"proof": own.id},)]
+    rows = await druks_db.execute(text("SELECT title, asset FROM file_owner_creative"))
+    assert rows.all() == [("Launch", own.id)]
+
+
+async def test_who_can_use_the_app_opens_the_file_of_a_row_and_nobody_else(
+    manifests, declared_services, druks_db
+):
+    records = await load_records(manifests, druks_db, "file_gate", FILE_FIELD)
+    ana = await Account.get_or_create(druks_db, "ana@example.com")
+    bo = await Account.get_or_create(druks_db, "bo@example.com")
+    await Team.create(druks_db, name="Desk", member_ids=[ana.id], apps=["file_gate"])
+    poster = await store_file("file_gate", "poster.png", "image/png", b"png")
+    await add_row(druks_db, records.Creative, {"title": "Launch", "asset": poster})
+
+    async def open_the_file(account):
+        """What ``account`` gets at the address that the cell of the file links."""
+        api = mount_app_files(Account(role=Role.ADMIN))
+        api.include_router(files_router)
+        async with asgi_client(api) as client:
+            home = (await client.get("/api/file_gate/pages")).json()
+        table = next(section for section in home["blocks"] if section["name"] == "creative")
+        [[_, (_, address), *_]] = read_cells(table["blocks"][0])
+        api = mount_app_files(account)
+        api.include_router(files_router)
+        async with asgi_client(api) as client:
+            return await client.get(address)
+
+    opened = await open_the_file(ana)
+    with pytest.raises(PermissionDenied) as refused:
+        await open_the_file(bo)
+
+    assert (opened.status_code, opened.content) == (200, b"png")
+    assert str(refused.value) == (
+        "bo@example.com cannot use the app file_gate. Ask an admin to add bo@example.com to a "
+        "team that lists the app."
+    )
+
+
+FILE_PAGE = """
+records:
+  - name: Creative
+    fields:
+      - {name: title, type: text, key: true}
+      - {name: poster, type: file}
+      - {name: clip, type: file}
+      - {name: brief, type: file}
+      - {name: draft, type: file}
+      - {name: sketch, type: file}
+workflows:
+  - name: review
+    record: Creative
+    steps:
+      - {name: review, run: "true"}
+"""
+
+
+async def test_a_row_shows_an_image_plays_an_mp4_links_each_other_file_and_says_one_is_gone(
+    manifests, declared_services, druks_db
+):
+    records = await load_records(manifests, druks_db, "file_page", FILE_PAGE)
+    poster = await store_file("file_page", "poster.png", "image/png")
+    clip = await store_file("file_page", "clip.mp4", "video/mp4")
+    brief = await store_file("file_page", "brief.pdf", "application/pdf")
+    draft = await store_file("file_page", "draft.png", "image/png")
+    await druks_db.execute(
+        update(FileRecord).where(FileRecord.id == draft.id).values(deleted_at=datetime.now(UTC))
+    )
+    creative = await add_row(
+        druks_db,
+        records.Creative,
+        {"title": "Launch", "poster": poster, "clip": clip, "brief": brief, "draft": draft},
+    )
+
+    async with asgi_client(mount_app_files()) as client:
+        home = (await client.get("/api/file_page/pages")).json()
+        page = (await client.get(f"/api/file_page/pages/creative/{creative}")).json()
+
+    _, live, _ = read_row_page(page)
+    [facts] = live["facts"]
+    table = next(section for section in home["blocks"] if section["name"] == "creative")
+    assert [fact["label"] for fact in facts["facts"]] == ["Status", "Title"]
+    # A field with no file shows no card.
+    assert [(card["title"], card["blocks"]) for card in live["card"]] == [
+        (
+            "Poster",
+            [ui.Image(url=poster.url, alternative_text="poster.png").model_dump(by_alias=True)],
+        ),
+        ("Clip", [ui.Video(url=clip.url, title="clip.mp4").model_dump(by_alias=True)]),
+        ("Brief", [ui.Link("brief.pdf", url=brief.url).model_dump(by_alias=True)]),
+        ("Draft", [ui.Text("The file is gone.").model_dump(by_alias=True)]),
+    ]
+    assert read_cells(table["blocks"][0])[0][1:6] == [
+        ("poster.png", f"/api/files/{poster.id}"),
+        ("clip.mp4", f"/api/files/{clip.id}"),
+        ("brief.pdf", f"/api/files/{brief.id}"),
+        "The file is gone.",
+        "",
+    ]
 
 
 async def test_the_home_page_lists_a_row_with_a_sign_in_only_for_its_owner(

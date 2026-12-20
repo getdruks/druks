@@ -23,7 +23,9 @@ the client of the service and holds its answer.
 No checkpoint starts a run. A checkpoint lists what its work starts, as
 ``get_listed_start`` says, and the body starts it, as ``start_listed`` says."""
 
+import copy
 import logging
+import posixpath
 import sys
 from collections.abc import Awaitable, Callable
 from datetime import UTC, datetime
@@ -49,14 +51,18 @@ from druks import models, registry, ui
 from druks.accounts.models import Account
 from druks.agents.models import Agent
 from druks.apps import App
+from druks.core.models import uuid7_str
 from druks.durable import FatalError, Run, RunState
 from druks.durable.engine import bound_session, step_session
 from druks.events.models import Event
 from druks.exceptions import PermissionDenied
+from druks.files import File
+from druks.files.models import FileRecord
 from druks.prompts.resolver import get_template_from_text
 from druks.sandbox import repo as checkout
+from druks.sandbox.constants import EXEC_TIMEOUT_SECONDS
 from druks.sandbox.datastructures import SandboxSecret
-from druks.sandbox.exceptions import CommitNotFoundError
+from druks.sandbox.exceptions import CommitNotFoundError, SandboxDownloadError
 from druks.secrets.datastructures import Audience
 from druks.secrets.models import VaultSecret
 from druks.services.base import Connection, ServiceField
@@ -70,9 +76,9 @@ from druks.services.github.exceptions import GitHubUnavailableError, RepositoryN
 from druks.workflows import AskReply, Workflow, step
 from druks.workspaces import RepoWorkspace
 
-from . import actions, constants, python_types, schemas, spec
+from . import actions, constants, pages, python_types, schemas, spec
 from .check import is_cron
-from .contracts import ManifestOutput
+from .contracts import ManifestOutput, StoredFile
 from .datastructures import NoBox
 from .exceptions import StartRefusedError, StepCheckError, StepStoppedError
 
@@ -227,6 +233,10 @@ def declare_steps(
         for field in columns
         if field.type in records
     }
+    file_names = {field.name for field in columns if field.type == "file"}
+    file_inputs = {
+        entry.name for entry in workflow.inputs if entry.type == "file" or entry.name in file_names
+    }
     asked = {
         workflow_step.name: [
             (name, spec.find_asked(name, workflow, records, givers)) for name in workflow_step.ask
@@ -240,7 +250,8 @@ def declare_steps(
         row, and ``given``, the inputs that the start gave: the value of each input that
         ``given`` leaves out, which is the field, or else its ``default`` when the field is
         empty too, and each input that ``given`` gives with another value than the field.
-        A link gives the key of its row."""
+        A link gives the key of its row. A start gives a file by its id, and the field gives
+        the file as ``read_record`` reads it."""
         taken = {}
         changed = {}
         for entry in field_inputs:
@@ -248,8 +259,11 @@ def declare_steps(
             if entry.name in link_keys:
                 stored = stored[link_keys[entry.name]] if stored else None
             if entry.name in given:
+                held = stored
+                if stored and entry.name in file_names:
+                    held = stored["id"]
                 # Two times with other offsets can be one time.
-                if given[entry.name] != stored:
+                if given[entry.name] != held:
                     changed[entry.name] = given[entry.name]
             elif is_empty(stored) and "default" in entry.model_fields_set:
                 taken[entry.name] = entry.default
@@ -298,6 +312,11 @@ def declare_steps(
                         starts = await list_change_starts(
                             session, module, workflows, records, changed, own=self.kind
                         )
+            # The run reads a file that the start gave as what the file is, as a row holds it.
+            for name in file_inputs & given.keys():
+                values[name] = StoredFile.model_validate(
+                    await session.get(FileRecord, given[name])
+                ).model_dump()
         return {"values": values, "written": list(fields), "starts": starts}
 
     # The run's own repository: a field of its record, or else an input. A list of
@@ -624,10 +643,13 @@ def declare_step(
     A step with ``run``, and a step with only ``value`` outputs, is two methods.
     ``step.<name>`` fills each output that has a ``value`` before a box starts. An empty
     value fills nothing, as an output that a script leaves out. A step with ``run`` then
-    runs its script in a box of its own. The script reads what the step read as JSON on
-    stdin, and prints one JSON object with the outputs that have no ``value``.
-    ``step.<name>.write`` takes the answers and saves them. So a write that runs again
-    saves the answer that the script gave, and runs no script.
+    runs its script in a box of its own. The box gets the file of each ``file`` field
+    that ``needs`` names, also through one link, and the field gives its ``path`` there.
+    The script reads what the step read as JSON on stdin, and prints one JSON object with
+    the outputs that have no ``value``. A ``file`` output that gives a path in the box is
+    a new file, which Druks stores before it releases the box. ``step.<name>.write`` takes
+    the answers and saves them. So a write that runs again saves the answer that the
+    script gave, and runs no script.
 
     A step with ``call`` is two methods too. ``step.<name>`` fills each text of ``with`` as
     the template of a ``text`` output. It then calls the method of the client of the
@@ -643,8 +665,8 @@ def declare_step(
     methods, and the body calls the instruction between them. ``step.<name>.read``
     returns what the step read, for the prompt. ``step.<name>.write`` takes that and the
     answer of the agent. An output that the agent answers with a null is an output that
-    the step leaves out. Druks fills each ``value`` output after the answer, so its
-    template reads the answer as ``workflow.<name>``.
+    the step leaves out, but a null empties a ``file`` field. Druks fills each ``value``
+    output after the answer, so its template reads the answer as ``workflow.<name>``.
 
     A step with ``ask`` is the one method ``step.<name>.read``. The body asks the person
     with what the method returns.
@@ -692,6 +714,7 @@ def declare_step(
     templates = {}
     filled_types = {}
     printed_types = {}
+    file_outputs = set()
     # The file that ``uses`` names. The step gives it its inputs.
     used = step_file or workflow_file
     if used:
@@ -709,8 +732,10 @@ def declare_step(
         )
     for output in outputs:
         declaration = spec.find_declaration(output, givers)
-        python_type = python_types.value_type(declaration, records)
+        python_type = python_types.value_type(declaration, records, is_answer=True)
         typed = (python_type | None, None) if output.optional else (python_type, ...)
+        if declaration.type == "file":
+            file_outputs.add(output.name)
         if output.value:
             templates[output.name] = (
                 output.value,
@@ -737,6 +762,11 @@ def declare_step(
         for field in (record.fields if record else [])
         if field.many and field.type in records
     }
+    file_needs = []
+    for need in workflow_step.needs:
+        field = spec.find_field(record, records, need.split("."))
+        if field and field.type == "file":
+            file_needs.append(need.split("."))
 
     def get_held(given: dict, acting: dict | None) -> dict[str, str]:
         """The id of the sign-in that the step acts with at each service, by its slug: those
@@ -967,26 +997,57 @@ def declare_step(
         checked_answers = await fill(self, given)
         if holder.run:
             command = [constants.COMMANDS[holder.shell or "bash"], "-c", holder.run]
-            completed = await self.exec(
-                command,
-                stdin=to_json(given).decode(),
-                secrets=await get_box_secrets(holder, get_held(given, acting)),
-            )
-            stderr = completed.stderr[-constants.STDERR_END :]
-            stderr_end = f" The end of its stderr:\n{stderr}" if stderr else ""
-            if completed.returncode:
-                raise FatalError(
-                    f"{failure} exited with the code {completed.returncode}.{stderr_end}"
+            async with self._open_box(
+                await get_box_secrets(holder, get_held(given, acting))
+            ) as workspace:
+                staged = copy.deepcopy(given)
+                # The files of one script are in a folder of their own.
+                folder = uuid7_str()
+                for path in file_needs:
+                    value = staged["record"]
+                    for part in path:
+                        # A Step file reads no record, and a link can name no row.
+                        value = (value or {}).get(part)
+                    if value:
+                        value["path"] = await File(id=value["id"], name=value["name"]).upload(
+                            workspace.host, folder
+                        )
+                completed = await workspace.exec(
+                    command, timeout=EXEC_TIMEOUT_SECONDS, stdin=to_json(staged).decode()
                 )
-            if printed_types:
-                try:
-                    checked_answers.append(printed_model.model_validate_json(completed.stdout))
-                except pydantic.ValidationError as error:
+                stderr = completed.stderr[-constants.STDERR_END :]
+                stderr_end = f" The end of its stderr:\n{stderr}" if stderr else ""
+                if completed.returncode:
                     raise FatalError(
-                        f"{failure} printed an answer that does not fit its outputs: "
-                        f"{get_reasons(error)}. Print one JSON object with the outputs of the "
-                        f"step, and write each other line to stderr.{stderr_end}"
-                    ) from error
+                        f"{failure} exited with the code {completed.returncode}.{stderr_end}"
+                    )
+                if printed_types:
+                    new_files = []
+                    try:
+                        printed = printed_model.model_validate_json(
+                            completed.stdout, context={"workspace_files": new_files}
+                        )
+                    except pydantic.ValidationError as error:
+                        raise FatalError(
+                            f"{failure} printed an answer that does not fit its outputs: "
+                            f"{get_reasons(error)}. Print one JSON object with the outputs of "
+                            f"the step, and write each other line to stderr.{stderr_end}"
+                        ) from error
+                    if new_files:
+                        # A script names a file from the directory that it ran in.
+                        for file in new_files:
+                            file.path = posixpath.join(workspace.working_directory, file.path)
+                        # The files are on the box, so Druks stores them before it goes.
+                        try:
+                            async with step_session() as session:
+                                await workspace.host.save_files(session, new_files, app=self.app)
+                        except SandboxDownloadError as error:
+                            raise FatalError(
+                                f"{failure} printed a file that Druks cannot store: {error}. "
+                                "Print the path of a file that the script wrote in its box."
+                                f"{stderr_end}"
+                            ) from error
+                    checked_answers.append(printed)
         if workflow_step.call:
             slug, _, method = workflow_step.call.partition(".")
             service = registry.service_registry.get(slug)
@@ -1075,8 +1136,13 @@ def declare_step(
     async def write_agent_answer(self: Workflow, given: dict, agent_answer: dict) -> dict:
         # The contract of an agent has no default, so the agent answers an optional
         # output that it leaves out with a null. False, 0 and an empty list are answers.
-        # ast-grep-ignore: rule-2
-        answered = {name: value for name, value in agent_answer.items() if value is not None}
+        # A null of a file empties the field.
+        answered = {
+            name: value
+            for name, value in agent_answer.items()
+            # ast-grep-ignore: rule-2
+            if value is not None or name in file_outputs
+        }
         given = {**given, "workflow": given["workflow"] | answered}
         return await write(self, [printed_model.model_validate(answered), *await fill(self, given)])
 
@@ -1453,8 +1519,8 @@ def get_asked(
     read. ``asked`` holds each name of ``ask`` with the part that gives its type. Each
     item of a ``many`` text is one question. Each other value is one block of the
     context, by its type: a ``markdown`` is a ``ui.Markdown``, a ``text`` is a
-    ``ui.Text``, and rows are a ``ui.Table`` with one column for each plain field. An
-    empty value gives nothing."""
+    ``ui.Text``, a ``file`` is what ``pages.get_file_block`` gives, and rows are a
+    ``ui.Table`` with one column for each plain field. An empty value gives nothing."""
     questions = []
     blocks = []
     for name, declaration in asked:
@@ -1468,6 +1534,8 @@ def get_asked(
             blocks.append(ui.Markdown(value))
         elif form == "text":
             blocks.append(ui.Text(value))
+        elif form == "file":
+            blocks.append(pages.get_file_block(ui.FileSummary.model_validate(value)))
         else:
             listed = records.get(declaration.type)
             fields = [
@@ -1685,7 +1753,8 @@ async def list_finish_starts(self: Workflow, held: dict) -> list[dict]:
     starts with no row. A row that is gone lists nothing. ``held`` holds the inputs and
     the outputs of ``self``, by name. Each input of a workflow takes the value of its
     name, when that value is not empty and the input is no field of the record of the
-    workflow: the run reads such an input from the row.
+    workflow: the run reads such an input from the row. A ``file`` input takes the id of
+    the file.
 
     A workflow that cannot start holds why as its ``reason``: a value that does not fit
     an input, or its empty needs."""
@@ -1709,6 +1778,12 @@ async def list_finish_starts(self: Workflow, held: dict) -> list[dict]:
                 and entry.name not in fields
                 and not is_empty(held[entry.name])
             }
+            for entry in manifest.inputs:
+                # A run holds a file as what it is, and a start gives a file by its id.
+                # The value of another workflow can have another type, which the start
+                # refuses.
+                if entry.type == "file" and type(given.get(entry.name)) is dict:
+                    given[entry.name] = given[entry.name]["id"]
             start = get_listed_start(listener, subject, inputs=given, account_id=None)
             # The feed of the run holds the line, and the run is on that row.
             start["label"] = manifest.name
@@ -1884,7 +1959,7 @@ async def save_row(
         for field in record.fields
         if field.name in registry.event_registry[name].model_fields
         and not (field.many and field.type in records)
-        and field.type != "user"
+        and field.type not in ("user", "file")
     ]
     # No JSON value is Ellipsis, so it marks a name that the delivery lacks.
     given = {
@@ -2207,8 +2282,9 @@ async def save_rows(
     key, ``rows`` replace the rows of the owner row, unless they hold the same values in
     the same order. A row that lists rows itself saves them by the same rule, and a null
     there changes no row. A kept row counts as updated when one of its values differs,
-    or when a row that it lists changes. A link gives the key of a row, and a ``user``
-    field gives a username. Druks sets the
+    or when a row that it lists changes, as ``actions.is_changed`` says. A link gives the
+    key of a row, a ``user`` field gives a username, and a ``file`` field gives a file as
+    ``actions.get_file_columns`` takes it. Druks sets the
     timers of each row that it adds or updates, as ``actions.set_timers`` says. A key
     twice in ``rows``, and a row that the record refuses, fail the run, and the reason
     starts with ``failure``."""
@@ -2242,6 +2318,7 @@ async def save_rows(
             {name: value for name, value in row.items() if name in table.c}
             | await actions.get_link_columns(session, module, table, links, records, row)
             | await actions.get_user_columns(session, app, listed, row)
+            | await actions.get_file_columns(session, app, listed, row)
             # A link to the record of the owner writes this column too, and the row
             # belongs to the row that lists it.
             | {owner_link.name: owner_id}
@@ -2254,9 +2331,11 @@ async def save_rows(
             # An insert leaves each column that the row does not give empty.
             columns = [column.name for column in table.c if column.name != "id"]
             kept_rows = [None] * len(rows)
-            if [{name: stored[name] for name in columns} for stored in stored_rows] == [
-                {name: values.get(name) for name in columns} for values in new_rows
-            ]:
+            if len(stored_rows) == len(new_rows) and not any(
+                actions.is_changed(values.get(name), stored[name])
+                for stored, values in zip(stored_rows, new_rows, strict=True)
+                for name in columns
+            ):
                 kept_rows = list(stored_rows)
             else:
                 removed = await session.execute(delete(table).where(owner_link == owner_id))
@@ -2265,7 +2344,11 @@ async def save_rows(
             is_updated = False
             if stored:
                 row_id = stored["id"]
-                differing = {name: value for name, value in values.items() if value != stored[name]}
+                differing = {
+                    name: value
+                    for name, value in values.items()
+                    if actions.is_changed(value, stored[name])
+                }
                 if differing:
                     is_updated = True
                     await session.execute(
@@ -2318,7 +2401,8 @@ async def read_record(
     """The fields of the row of ``record`` with the id ``row_id``, by name. A link holds
     the fields of the linked row, and a ``many`` field that lists a record holds its
     rows. A link inside a linked or listed row holds the id of its row. A ``user`` field
-    holds the username, as ``actions.select_rows`` gives it."""
+    holds the username, as ``actions.select_rows`` gives it, and a ``file`` field holds
+    what ``get_fields`` gives."""
     table = getattr(module, record.name).__table__
     row = (
         (await session.execute(actions.select_rows(record, table).where(table.c.id == row_id)))
@@ -2350,5 +2434,10 @@ async def read_record(
 
 
 def get_fields(record: spec.Record, row) -> dict:
-    """The fields of ``record`` that are columns of ``row``, by name."""
-    return {field.name: row[field.name] for field in record.fields if field.name in row}
+    """The fields of ``record`` that are columns of ``row``, by name. A file gives its id,
+    its name, its size and its content type."""
+    values = {field.name: row[field.name] for field in record.fields if field.name in row}
+    for field in record.fields:
+        if field.type == "file" and values.get(field.name):
+            values[field.name] = StoredFile.model_validate(values[field.name]).model_dump()
+    return values

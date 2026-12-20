@@ -53,7 +53,7 @@ Cards  Callout  Divider  EmptyState
 Stack  Columns
 Link  Action  Form                         controls
 Timeline  TimelineItem  Progress           run and artifact blocks
-ProgressStep  Image  Files
+ProgressStep  Image  Video  Files
 FileSummary  GateControls
 Chart  ChartSeries  ImageGallery           rich data blocks
 Metrics  Metric  Facts  Fact  Table
@@ -476,7 +476,7 @@ channel that draws no blocks sends the text. See how [Slack](#approvals-in-slack
 | `Progress` | A list of its steps with the status of each. Without steps: the share as text, or that it still runs. |
 | `Timeline` | A list of its items, oldest first, with the time of each. |
 | `Link` | A link to the page on the dashboard, or to the outside address. |
-| `Image`, `ImageGallery`, `Files` | A link to each image or file. |
+| `Image`, `Video`, `ImageGallery`, `Files` | A link to each image, video or file. |
 | `EmptyState` | The title and the description. |
 | `TextValue`, `StatusValue` | The words. A value with a link is a link. |
 | `NumberValue` | The number with its unit. |
@@ -950,6 +950,7 @@ Druks sends one Adaptive Card for a reply with blocks or an approval in a
 | `Chart` | A line, bar, or pie chart. An area chart uses lines. Teams groups bars for more than one series. A client that cannot draw the chart can show its numbers in a table. |
 | `Progress`, `Timeline` | A line for each step or event, with the status in words. |
 | `Image`, `ImageGallery` | Images in order, with alternative text and a caption below each image. |
+| `Video` | A link to the video, its [text form](#text-forms). Teams plays no video. |
 | `Card`, `Cards`, `Section`, `Stack`, `Columns` | Cards and sections with titles group their blocks. Cards and stacks read from top to bottom. Columns sit side by side. Groups can contain other groups. |
 | `Action`, `Form` | The [same inputs and buttons as in Slack](#actions-in-slack). A button with `confirm` opens a card with the question and a second button. |
 
@@ -1167,7 +1168,7 @@ refuses a `bool`, because Python counts it as a number and a reader does not.
 Block = Annotated[
     Text | Markdown | Quote | Section | Card | Cards | Callout | Divider
     | EmptyState
-    | Link | Action | Form | Timeline | Progress | Image | Files
+    | Link | Action | Form | Timeline | Progress | Image | Video | Files
     | GateControls | Chart | ImageGallery | Metrics | Facts | Table | List
     | Stack | Columns,
     Discriminator("block"),
@@ -1697,6 +1698,30 @@ An image needs `alternative_text`. Text that is only whitespace is a validation
 error. When the image does not load, the shell shows the alternative text in
 its place.
 
+### Video
+
+```python
+class Video:
+    block: Literal["video"] = "video"
+    url: str
+    title: str
+```
+
+```json
+{
+  "block": "video",
+  "url": "/api/files/018f2c1e-9a3b-7c11-b0f5-2f6a1c9d4e77",
+  "title": "The launch cut, 15 seconds."
+}
+```
+
+One MP4 video. The dashboard plays it in the page with the controls of the
+browser. It loads only the length and the size of the video until the reader
+plays it. A video needs `title`, which says what the video shows to a screen
+reader. Text that is only whitespace is a validation error. A browser that
+plays no video shows a link to it. The text form is a link too, so Slack and
+Teams show the video as a link.
+
 ### Files
 
 ```python
@@ -2138,7 +2163,7 @@ Every field carries a `field` discriminator, `name`, `label`, `help_text`, and
 
 | File field | Selection | Submitted value |
 | --- | --- | --- |
-| `UploadField` | One file | One file id, or `null` when empty |
+| `UploadField` | One file | One file id, or no value when empty |
 | `MultiUploadField` | Several files in one dialog | A list of file ids, or `[]` when empty |
 
 ### TextField
@@ -2372,7 +2397,9 @@ class UploadField:
 ```
 
 The field takes one file and starts empty. Nothing that the server
-sends can fill a file input.
+sends can fill a file input. An empty field sends no value, so an operation
+that edits keeps the file that it holds. Give an optional parameter a default,
+such as `None`.
 
 Druks passes `accept` as it is to the filter of the file picker, in its own syntax,
 such as `"image/*"` or `".csv,.tsv"`. It narrows what the operator can pick. It

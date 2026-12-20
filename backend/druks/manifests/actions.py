@@ -25,11 +25,14 @@ from druks.api.dependencies import SessionDep
 from druks.apps import App
 from druks.durable.constants import TASK_QUEUE
 from druks.durable.engine import enqueue_in_transaction
+from druks.files import File
+from druks.files.models import FileRecord
 from druks.services.github import Github
 from druks.services.github.exceptions import RepositoryNotFoundError
 from druks.workflows import Workflow
 
 from . import constants, python_types, schemas, spec, steps
+from .contracts import StoredFile
 from .datastructures import BodyEntry
 from .exceptions import StartRefusedError
 
@@ -239,6 +242,7 @@ def declare_add(
         row = {name: value for name, value in given.items() if name in fields}
         row |= await get_link_columns(session, module, table, links, records, row)
         row |= await get_user_columns(session, app, record, row)
+        row |= await get_file_columns(session, app, record, row)
         try:
             async with session.begin_nested():
                 row_id = await session.scalar(insert(table).values(row).returning(table.c.id))
@@ -442,8 +446,9 @@ def declare_list(
     is unique only among the rows of one owner row, so a key can give more than one row.
 
     A row holds its ``id``, its ``key``, the ``owner`` row that lists it, and its
-    ``fields`` by name. A link holds the id and the key of the linked row, and a ``user``
-    field holds the username. The rows that
+    ``fields`` by name. A link holds the id and the key of the linked row, a ``user``
+    field holds the username, and a ``file`` field holds the id, the name, the size and
+    the content type of the file. The rows that
     a ``many`` field lists are rows of their own, so the list of their record gives
     them. A markdown field is in a row only for a call with ``key``, because a page of
     long texts would be too long an answer.
@@ -528,6 +533,8 @@ def declare_list(
                     value = own_keys[row["id"]]
                 elif field.type in records:
                     value = value and {"id": value, "key": keys[field.type][value]}
+                elif field.type == "file":
+                    value = value and StoredFile.model_validate(value).model_dump()
                 fields[field.name] = value
             # A listed row belongs to one row of one owner, as loader.declare_records says.
             owner = next(
@@ -675,8 +682,9 @@ async def check_start(
 ) -> None:
     """Raise ``StartRefusedError`` when no run of ``listener``, the workflow of a file, can start
     on ``row`` with the inputs ``given``: a value does not fit its input, a link names no
-    row, a ``user`` input names nobody who can use the app, or a need is empty. Each start
-    of a workflow of a file goes through this check."""
+    row, a ``user`` input names nobody who can use the app, a ``file`` input names no file
+    of the app, or a need is empty. Each start of a workflow of a file goes through this
+    check."""
     manifest = listener.manifest
     fields = listener.records[manifest.record].fields if manifest.record else []
     # A Workflow file has no app.
@@ -684,9 +692,13 @@ async def check_start(
     try:
         values = listener._run_input_model.model_validate(given)
         for entry in manifest.inputs:
-            username = given.get(entry.name)
-            if username and spec.find_declaration(entry, fields).type == "user":
-                await get_user(session, app, entry.name, username)
+            value = given.get(entry.name)
+            if value:
+                kind = spec.find_declaration(entry, fields).type
+                if kind == "user":
+                    await get_user(session, app, entry.name, value)
+                elif kind == "file":
+                    await get_file(session, app, entry.name, value)
         needs = await list_empty_needs(
             session,
             # The class of a workflow of an App file is in the module of the tables of
@@ -779,21 +791,21 @@ async def update_row(
     values: dict,
 ) -> list[tuple[str, int]]:
     """Write ``values``, by the names of the fields of ``record``, to its row with the id
-    ``row_id``. A link gives the key of a row, and a ``user`` field gives a username.
-    Druks writes only the columns whose value
-    differs, and sets the timers of the columns that it writes, as ``set_timers`` says.
+    ``row_id``. A link gives the key of a row, a ``user`` field gives a username, and a
+    ``file`` field gives a file as ``get_file_columns`` takes it. Druks writes only the
+    columns whose value differs, as ``is_changed`` says, and sets the timers of the
+    columns that it writes, as ``set_timers`` says.
     Give the rows that the write changed, each as the name of its record and its id: the
     row when a column differs, and also the rows that listed it before and list it now,
     when a link moves it to the list of another row."""
     table = getattr(module, record.name).__table__
     links = [field for field in record.fields if field.type in records and not field.many]
     columns = values | await get_link_columns(session, module, table, links, records, values)
-    columns |= await get_user_columns(
-        session, registry.get_app_by_module(module.__name__), record, values
-    )
+    app = registry.get_app_by_module(module.__name__)
+    columns |= await get_user_columns(session, app, record, values)
+    columns |= await get_file_columns(session, app, record, values)
     stored = (await session.execute(select(table).where(table.c.id == row_id))).mappings().one()
-    # Python compares two times by their instant, and an int with a float by its value.
-    differing = {name: value for name, value in columns.items() if value != stored[name]}
+    differing = {name: value for name, value in columns.items() if is_changed(value, stored[name])}
     changed = []
     if differing:
         await session.execute(update(table).where(table.c.id == row_id).values(differing))
@@ -1108,6 +1120,20 @@ async def get_user(
     return account
 
 
+async def get_file(session: AsyncSession, app: type[App], name: str, file_id: str) -> FileRecord:
+    """The file ``file_id``, which the ``file`` value ``name`` gives. A file of another app
+    and a file that someone deleted are a 422, so a value names only a file that a person
+    of ``app`` can open."""
+    stored = await session.get(FileRecord, file_id)
+    if not stored or stored.deleted_at or stored.app != app.name:
+        raise HTTPException(
+            status.HTTP_422_UNPROCESSABLE_CONTENT,
+            f"'{name}' gives the file '{file_id}', and the app '{app.name}' has no such file. "
+            "Give a file that a person uploaded to the app, or that a step of the app saved.",
+        )
+    return stored
+
+
 async def get_user_columns(
     session: AsyncSession, app: type[App], record: spec.Record, row: dict
 ) -> dict:
@@ -1122,6 +1148,35 @@ async def get_user_columns(
                 (await get_user(session, app, field.name, username)).id if username else None
             )
     return columns
+
+
+async def get_file_columns(
+    session: AsyncSession, app: type[App], record: spec.Record, row: dict
+) -> dict:
+    """The columns that the ``file`` fields of ``row``, a row of ``record``, write. A body
+    gives the id of a file, and a step gives the file as it reads it, with its id. Each
+    file is one that ``get_file`` finds."""
+    columns = {}
+    for field in record.fields:
+        if field.type == "file" and field.name in row:
+            given = row[field.name]
+            columns[field.name] = None
+            if given:
+                file_id = given
+                if type(given) is dict:
+                    file_id = given["id"]
+                await get_file(session, app, field.name, file_id)
+                columns[field.name] = File(id=file_id)
+    return columns
+
+
+def is_changed(value, stored) -> bool:
+    """Whether a write of ``value`` changes ``stored``, what a column of a row holds.
+    Python compares two times by their instant, and an int with a float by its value. A
+    row reads a file as a new ``File``, so a file is the same when its id is."""
+    if type(value) is File:
+        return not stored or value.id != stored.id
+    return value != stored
 
 
 def select_rows(record: spec.Record, table: Table) -> Select:

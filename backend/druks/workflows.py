@@ -152,7 +152,11 @@ from druks.registry import (
 )
 from druks.sandbox import gate as sandbox_gate
 from druks.sandbox.client import provisioning_key, sandbox_client
-from druks.sandbox.constants import RIG_LEASE_MARGIN_SECONDS, WORKFLOW_HOST_LEASE_SECONDS
+from druks.sandbox.constants import (
+    EXEC_TIMEOUT_SECONDS,
+    RIG_LEASE_MARGIN_SECONDS,
+    WORKFLOW_HOST_LEASE_SECONDS,
+)
 from druks.sandbox.datastructures import Sandbox, SandboxSecret
 from druks.sandbox.exceptions import HostGone
 from druks.sandbox.models import SandboxIdentity, SecretRef
@@ -1635,7 +1639,7 @@ class Workflow:
         self,
         command: list[str],
         *,
-        timeout: float = 600.0,
+        timeout: float = EXEC_TIMEOUT_SECONDS,
         stdin: str = "",
         secrets: "tuple[ServiceField | SandboxSecret, ...]" = (),
     ) -> subprocess.CompletedProcess[str]:
@@ -1646,6 +1650,16 @@ class Workflow:
         ``SandboxSecret``, such as one person's sign-in. Druks checks no owner of a
         ``SandboxSecret``: the caller decides whose sign-in the VM holds. The command
         reads ``stdin`` to its end. Call it from ``run()`` or inside a ``@step``."""
+        async with self._open_box(secrets) as workspace:
+            return await workspace.exec(command, timeout=timeout, stdin=stdin)
+
+    @asynccontextmanager
+    async def _open_box(
+        self, secrets: "tuple[ServiceField | SandboxSecret, ...]"
+    ) -> AsyncIterator[Workspace]:
+        """The workspace of one ``exec``, in a VM that holds ``secrets`` too, as ``exec``
+        says. The caller can move files to and from the VM in the block. Druks releases
+        the VM when the block ends."""
         _check_secrets(secrets)
         async with step_session():
             subject = await self.subject
@@ -1662,7 +1676,7 @@ class Workflow:
             secrets_hash=digest,
             env=env,
         ) as workspace:
-            return await workspace.exec(command, timeout=timeout, stdin=stdin)
+            yield workspace
 
     async def _lease_host(
         self, config: AgentConfig, refs: list[SecretRef], env: dict[str, str]

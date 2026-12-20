@@ -112,10 +112,16 @@ class Workspace:
     ) -> subprocess.CompletedProcess[str]:
         """Run the command in the workspace's working directory. The command reads
         ``stdin`` to its end."""
-        work_root = get_work_root(self.host.ssh_username)
         # A new box has no working directory. The agent path makes it the same way.
-        await self.host.exec(["mkdir", "-p", work_root], timeout=10.0)
-        return await self.host.exec(command, cwd=work_root, timeout=timeout, stdin=stdin)
+        await self.host.exec(["mkdir", "-p", self.working_directory], timeout=10.0)
+        return await self.host.exec(
+            command, cwd=self.working_directory, timeout=timeout, stdin=stdin
+        )
+
+    @property
+    def working_directory(self) -> str:
+        """The directory of the box where ``exec`` runs a command."""
+        return get_work_root(self.host.ssh_username)
 
     async def run_agent(
         self,
@@ -280,6 +286,10 @@ class RepoWorkspace(Workspace):
         return get_repo_root(self.host.ssh_username)
 
     @property
+    def working_directory(self) -> str:
+        return self.repo_path
+
+    @property
     def repo(self) -> str:
         return self.subject.repo
 
@@ -349,7 +359,9 @@ class RepoWorkspace(Workspace):
     ) -> subprocess.CompletedProcess[str]:
         if not self.is_ready:
             await self.clone()
-        return await self.host.exec(command, cwd=self.repo_path, timeout=timeout, stdin=stdin)
+        return await self.host.exec(
+            command, cwd=self.working_directory, timeout=timeout, stdin=stdin
+        )
 
     async def get_diff(self, *, binary: bool = False) -> str:
         """The checkout's changes since it diverged from the default branch, untracked files

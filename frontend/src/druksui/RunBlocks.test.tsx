@@ -213,3 +213,19 @@ describe('Files', () => {
     expect(screen.getByText('900 B')).toBeTruthy()
   })
 })
+
+describe('Video', () => {
+  it('plays the MP4 in the page and links the file for a browser that plays none', () => {
+    const { container } = renderBlocks([
+      { block: 'video', url: '/api/files/clip', title: 'The launch clip' },
+    ])
+
+    const video = container.querySelector('video')!
+    expect(video.getAttribute('src')).toBe('/api/files/clip')
+    expect(video.controls).toBe(true)
+    expect(video.getAttribute('aria-label')).toBe('The launch clip')
+    expect(screen.getByRole('link', { name: 'The launch clip' }).getAttribute('href')).toBe(
+      '/api/files/clip',
+    )
+  })
+})

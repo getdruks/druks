@@ -117,6 +117,18 @@ export function Image({
   )
 }
 
+export function Video({ url, title }: { url: string; title: string }) {
+  return (
+    <figure className="dui-video">
+      <video src={url} controls preload="metadata" aria-label={title}>
+        <a className="dui-link" href={url}>
+          {title}
+        </a>
+      </video>
+    </figure>
+  )
+}
+
 export function Files({ title, files }: { title: string; files: FileSummary[] }) {
   if (!files.length) return null
   return (

@@ -487,6 +487,9 @@ export function useAction(fields: Field[] = [], onSuccess?: (result: unknown) =>
         failures[name] = message(error)
       }
     }
+    for (const field of fields) {
+      if (field.field === 'upload' && values[field.name] === null) delete payload[field.name]
+    }
     return { payload, failures }
   }
 

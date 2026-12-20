@@ -53,6 +53,8 @@ class _FileColumn(TypeDecorator[File]):
             )
 
 
-def FileField() -> Mapped[File]:
+def FileField(name: str | None = None) -> Mapped[File]:
+    """A column that holds a file by its id. ``name`` is the name of the column, when it
+    is not the name of the attribute."""
     # The annotation decides nullability: Mapped[File | None] makes the column optional.
-    return mapped_column(_FileColumn(), ForeignKey("files.id", ondelete="RESTRICT"))
+    return mapped_column(name, _FileColumn(), ForeignKey("files.id", ondelete="RESTRICT"))

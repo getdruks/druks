@@ -7,7 +7,7 @@ import { GateControls } from './GateControls'
 import { Chart, Controls, Facts, ImageGallery, List, Metrics, Table } from './DataBlocks'
 import { ActionButton, Form, useAction } from './Form'
 import { LinkControl } from './LinkControl'
-import { Files, Image, Progress, Timeline } from './RunBlocks'
+import { Files, Image, Progress, Timeline, Video } from './RunBlocks'
 import {
   HasTextFormContext,
   hrefForLink,
@@ -137,6 +137,8 @@ function BlockContent({ block }: { block: Block }) {
       return (
         <Image url={block.url} alternativeText={block.alternativeText} caption={block.caption} />
       )
+    case 'video':
+      return <Video url={block.url} title={block.title} />
     case 'files':
       return <Files title={block.title} files={block.files} />
     case 'chart':

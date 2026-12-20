@@ -1375,6 +1375,8 @@ a.dui-status:hover { text-decoration: underline; }
 .dui-image img { max-width: 100%; height: auto; border-radius: var(--dui-radius-surface); border: 1px solid var(--druks-color-border-default); display: block; }
 .dui-image-missing { font-size: 13px; line-height: 18px; border: 1px solid var(--druks-color-border-default); border-radius: var(--dui-radius-surface); padding: 20px; }
 .dui-image-caption { font-size: 12px; line-height: 16px; margin-top: 8px; }
+.dui-video { margin: 14px 0; }
+.dui-video video { max-width: 100%; height: auto; border-radius: var(--dui-radius-surface); border: 1px solid var(--druks-color-border-default); display: block; }
 
 .dui-file-list { list-style: none; margin: 0; padding: 0; }
 .dui-file { display: flex; align-items: center; gap: 12px; padding: 10px 0; border-bottom: 1px solid var(--druks-color-border-subtle); font-size: 13px; line-height: 18px; }

@@ -15,9 +15,14 @@ from druks.apps import App
 from druks.db import db_session
 from druks.durable import Run
 from druks.exceptions import ObjectNotFound
+from druks.files.constants import INLINE_CONTENT_TYPES
+from druks.files.models import FileRecord
 
 from . import actions, python_types, spec
 from .datastructures import BodyEntry
+
+# What a cell and the page of a row show for a file that someone deleted.
+FILE_GONE = "The file is gone."
 
 
 async def get_home_page(app: type[App], manifest: spec.App) -> ui.Page:
@@ -146,9 +151,9 @@ async def get_form_field(module, entry: BodyEntry, records: dict, services: dict
     start, which starts with the ``default`` of the entry. A link to a row is a select of
     the keys of the rows of its record, a user is a select of the usernames of
     ``actions.list_users``, a sign-in is a select of the sign-ins of the
-    caller, as ``get_sign_in_field`` says, a list holds one value on each line, and a
-    value with ``fields`` is a table of rows, as ``get_rows_field`` says. ``services``
-    gives each declared service by its slug."""
+    caller, as ``get_sign_in_field`` says, a file is an upload, which starts empty, a list
+    holds one value on each line, and a value with ``fields`` is a table of rows, as
+    ``get_rows_field`` says. ``services`` gives each declared service by its slug."""
     declaration = entry.declaration
     default = entry.default
     shared = {
@@ -167,6 +172,8 @@ async def get_form_field(module, entry: BodyEntry, records: dict, services: dict
         users = await actions.list_users(db_session(), app)
         options = [ui.Option(user.username, value=user.username) for user in users]
         return ui.SelectField(**shared, options=options, value=default or "")
+    if declaration.type == "file":
+        return ui.UploadField(**shared)
     if declaration.many:
         values = "\n".join(str(each) for each in default or [])
         return ui.TextAreaField(**shared, is_list=True, value=values)
@@ -305,16 +312,27 @@ async def get_table(
 async def get_lookups(
     module, record: spec.Record, records: dict, subjects: set, columns: list[str], rows: list
 ) -> dict[str, dict]:
-    """For each column of ``rows`` that is typed with a record or with ``user``, what
-    each of its cells shows, by the id of a row or of an account. A link holds the id of
-    the linked row, so its cells show the key of that row, and the subject type of the
-    row when a workflow works on its record. A ``many`` field holds no column, so its
-    cells show the number of rows that name the row in the column ``_<record>_id``. A
-    ``user`` field holds the id of an account, so its cells show the username."""
+    """For each column of ``rows`` that is typed with a record, with ``user`` or with
+    ``file``, what each of its cells shows, by the id of a row, of an account or of a
+    file. A link holds the id of the linked row, so its cells show the key of that row,
+    and the subject type of the row when a workflow works on its record. A ``many`` field
+    holds no column, so its cells show the number of rows that name the row in the column
+    ``_<record>_id``. A ``user`` field holds the id of an account, so its cells show the
+    username. A ``file`` field gives the id of each file that is gone."""
     lookups = {}
     session = db_session()
     model = getattr(module, record.name)
     for field in record.fields:
+        if field.name in columns and field.type == "file":
+            ids = [file.id for row in rows if (file := read_value(model, field.name, row))]
+            lookups[field.name] = set(
+                await session.scalars(
+                    select(FileRecord.id).where(
+                        FileRecord.id.in_(ids), FileRecord.deleted_at.is_not(None)
+                    )
+                )
+            )
+            continue
         if field.name in columns and field.type == "user":
             ids = [read_value(model, field.name, row) for row in rows]
             usernames = await session.execute(
@@ -386,6 +404,14 @@ def get_cells(
             cells.append(get_link_cell(lookups[name], read_value(model, name, row)))
         elif field.type == "user":
             cells.append(ui.TextValue(lookups[name].get(read_value(model, name, row), "")))
+        elif field.type == "file":
+            file = read_value(model, name, row)
+            if not file:
+                cells.append(ui.TextValue(""))
+            elif file.id in lookups[name]:
+                cells.append(ui.TextValue(FILE_GONE))
+            else:
+                cells.append(ui.TextValue(file.name, link=ui.Link(url=file.url)))
         else:
             cells.append(get_value_cell(field, read_value(model, name, row)))
     return cells
@@ -400,6 +426,17 @@ def get_link_cell(lookup: dict, row_id: int | None) -> ui.TextValue:
         return ui.TextValue(key)
     linked = ui.Follows(subject_type=subject_type, subject_id=str(row_id))
     return ui.TextValue(key, link=ui.Link(subject=linked))
+
+
+def get_file_block(file: ui.FileSummary) -> ui.Image | ui.Video | ui.Link:
+    """How the page of a row and an ask show a file: an image, an MP4 video, or else a
+    link that opens it. The address is the route of the file, so only a person who can
+    use its app opens it."""
+    if file.content_type.startswith("image/") and file.content_type in INLINE_CONTENT_TYPES:
+        return ui.Image(url=file.url, alternative_text=file.name)
+    if file.content_type == "video/mp4":
+        return ui.Video(url=file.url, title=file.name)
+    return ui.Link(file.name, url=file.url)
 
 
 def get_value_cell(field: spec.Field, value):
@@ -460,10 +497,11 @@ async def get_record_page(
 ) -> ui.Page:
     """The page of the row ``row_id`` of ``record``, for the caller. A row with a sign-in
     of another person is a row that does not exist. One section follows the row: where
-    its work stands, its fields, the question of an ``ask`` step, a table for each
-    ``many`` field typed with a record, and its latest runs. Under it are the forms that
-    edit the row and start each ``onDemand`` workflow on it, as ``get_edit_blocks`` and
-    ``get_start_blocks`` say, and the page has Remove."""
+    its work stands, its fields, a card for each markdown and each file, the question of
+    an ``ask`` step, a table for each ``many`` field typed with a record, and its latest
+    runs. A file shows as ``get_file_block`` says, or as ``FILE_GONE``. Under the section
+    are the forms that edit the row and start each ``onDemand`` workflow on it, as
+    ``get_edit_blocks`` and ``get_start_blocks`` say, and the page has Remove."""
     module = sys.modules[f"{app.package}.manifest"]
     model = getattr(module, record.name)
     row = await model.get_or_none(id=row_id)
@@ -478,9 +516,10 @@ async def get_record_page(
     shown = [
         field.name
         for field in record.fields
-        if field.type != "markdown" and not (field.many and field.type in records)
+        if field.type not in ("markdown", "file") and not (field.many and field.type in records)
     ]
-    lookups = await get_lookups(module, record, records, subjects, shown, [row])
+    files = [field.name for field in record.fields if field.type == "file"]
+    lookups = await get_lookups(module, record, records, subjects, [*shown, *files], [row])
     cells = get_cells(model, record, records, subjects, shown, lookups, row)
     fields = {field.name: field for field in record.fields}
     facts = [ui.Fact("Status", ui.SubjectStatus(subject))]
@@ -488,9 +527,16 @@ async def get_record_page(
         facts.append(ui.Fact(fields[name].get_label(), cell))
     live = [ui.Facts(facts)]
     for field in record.fields:
-        value = read_value(model, field.name, row) if field.type == "markdown" else None
-        if value:
+        value = None
+        if field.type in ("markdown", "file"):
+            value = read_value(model, field.name, row)
+        if value and field.type == "markdown":
             live.append(ui.Card(title=field.get_label(), blocks=[ui.Markdown(value)]))
+        elif value:
+            shown_file = ui.Text(FILE_GONE)
+            if value.id not in lookups[field.name]:
+                shown_file = get_file_block(ui.FileSummary.model_validate(value))
+            live.append(ui.Card(title=field.get_label(), blocks=[shown_file]))
     live.append(ui.GateControls(subject))
     for field in record.fields:
         if field.many and field.type in records:
@@ -562,14 +608,16 @@ async def get_edit_blocks(module, record: spec.Record, records: dict, lookups: d
     """The form that edits ``row``, with a field for each value of the body of the edit
     that starts with the value of the row, as ``get_form_field`` says. A link starts
     with the key of the linked row and a user with the username, found in ``lookups`` by
-    their ids, and a sign-in with the name of the row. A record with no ``editable``
-    field has no edit."""
+    their ids, and a sign-in with the name of the row. An upload cannot empty a field,
+    so each ``file`` field that holds a file has a button that removes it. A record
+    with no ``editable`` field has no edit."""
     entries = actions.list_edit_entries(record, records)
     if not entries:
         return []
     model = getattr(module, record.name)
     services = {service.slug: service for service in registry.service_registry.declared()}
     fields = []
+    operation = actions.get_record_operation("edit", record)
     for entry in entries:
         value = read_value(model, entry.name, row)
         if entry.declaration.type in services:
@@ -579,8 +627,22 @@ async def get_edit_blocks(module, record: spec.Record, records: dict, lookups: d
             value = lookups[entry.name][value][0] if value in lookups[entry.name] else ""
         elif entry.declaration.type == "user":
             value = lookups[entry.name].get(value, "")
+        elif entry.declaration.type == "file":
+            # An upload starts empty, and an edit that leaves it out keeps the file.
+            value = None
         starting = dataclasses.replace(entry, default=pydantic_core.to_jsonable_python(value))
         fields.append(await get_form_field(module, starting, records, services))
+    removals = [
+        ui.Action(
+            label=f"Remove {entry.label.lower()}",
+            operation=operation,
+            arguments={"row_id": str(row.id), entry.name: None},
+            tone="danger",
+            confirm=f"Remove {file.name} from {row.key}?",
+        )
+        for entry in entries
+        if entry.declaration.type == "file" and (file := read_value(model, entry.name, row))
+    ]
     label = spec.make_label(record.name)
     return [
         ui.Form(
@@ -588,10 +650,11 @@ async def get_edit_blocks(module, record: spec.Record, records: dict, lookups: d
             fields=fields,
             action=ui.Action(
                 label="Save",
-                operation=actions.get_record_operation("edit", record),
+                operation=operation,
                 arguments={"row_id": str(row.id)},
             ),
-        )
+        ),
+        *removals,
     ]
 
 

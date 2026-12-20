@@ -493,6 +493,12 @@ export interface ImageBlock {
   caption: string
 }
 
+export interface VideoBlock {
+  block: 'video'
+  url: string
+  title: string
+}
+
 export interface FileSummary {
   id: string
   name: string
@@ -603,6 +609,7 @@ export type Block =
       steps: ProgressStep[]
     }
   | ImageBlock
+  | VideoBlock
   | { block: 'files'; title: string; files: FileSummary[] }
   | {
       block: 'chart'
