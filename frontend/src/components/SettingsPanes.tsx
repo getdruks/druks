@@ -176,7 +176,7 @@ export function ModelChooser({
         disabled={disabled}
         onClick={(event) => {
           onOpenChange?.(!anchor)
-          setAnchor((current) => (current ? null : event.currentTarget))
+          setAnchor(anchor ? null : event.currentTarget)
         }}
       >
         <span className="cell-val druks-picker-trigger__value">

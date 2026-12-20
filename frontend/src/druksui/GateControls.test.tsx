@@ -114,6 +114,15 @@ describe('GateControls', () => {
     expect(answerGate).not.toHaveBeenCalled()
   })
 
+  it('drops an answered round from the address', async () => {
+    getGate.mockResolvedValue(GATE)
+    answerGate.mockResolvedValue({ run: GATE.run, parkedAt: GATE.parkedAt, result: 'answered' })
+    window.history.replaceState(null, '', `/?run=${GATE.run}&parkedAt=${GATE.parkedAt}`)
+    renderControls(GATE.parkedAt)
+    fireEvent.click(await screen.findByText('Approve'))
+    await waitFor(() => expect(window.location.search).toBe(`?run=${GATE.run}`))
+  })
+
   it('waits for a current read before it exposes a cached request', async () => {
     const queryClient = new QueryClient({ defaultOptions: { queries: { retry: false } } })
     queryClient.setQueryData(['gate', GATE.run], GATE)

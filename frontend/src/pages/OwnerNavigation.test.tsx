@@ -230,6 +230,14 @@ describe('owner navigation', () => {
     },
   )
 
+  it('keeps the work item view when an answer drops the round from the address', async () => {
+    const path = '/software_factory/work-items/7?run=newer'
+    const location = mount('work', `${path}&parkedAt=round`)
+    const gate = await screen.findByTestId('gate')
+    await act(() => location.navigate(path))
+    expect(screen.getByTestId('gate')).toBe(gate)
+  })
+
   it('restores the URL run after manual selection and query-only Back navigation', async () => {
     const path = '/software_factory/work-items/7'
     const first = `${path}?run=older`

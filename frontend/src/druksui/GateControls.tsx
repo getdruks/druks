@@ -1,15 +1,19 @@
 import { useQuery, useQueryClient } from '@tanstack/react-query'
 import { useState } from 'react'
+import { useLocation } from 'wouter'
 
 import { api, ApiError } from '../api/client'
 import { EmptyState } from '../components/EmptyState'
 import { InAppReview } from '../components/RunControls'
+import { useRawLocation } from '../lib/useRawLocation'
 
 /** The operator's answer to a parked run. The answer echoes the gate's ``parkedAt``,
  * so the server rejects one for a round that has since changed. ``expected`` is the
  * round an owner link named; a different current round is shown, not answered. */
 export function GateControls({ run, expected, onAnswer }: { run: string; expected?: string; onAnswer?: () => void }) {
   const queryClient = useQueryClient()
+  const { path, base } = useRawLocation()
+  const [, navigate] = useLocation()
   const [answeredAt, setAnsweredAt] = useState<string | null>(null)
   const gate = useQuery({
     queryKey: ['gate', run],
@@ -60,6 +64,13 @@ export function GateControls({ run, expected, onAnswer }: { run: string; expecte
         send={async (answer) => {
           await api.answerGate(run, { parkedAt, ...answer })
           setAnsweredAt(parkedAt)
+          // The address must not name an answered round, because a reload asks for it again.
+          // This reads the live address, because the person can be on another page by now.
+          const query = new URLSearchParams(window.location.search)
+          if (query.get('parkedAt') === expected) {
+            query.delete('parkedAt')
+            navigate(`${path.slice(base.length)}?${query}`, { replace: true })
+          }
           onAnswer?.()
           await queryClient.invalidateQueries({ queryKey: ['gate', run] })
         }}

@@ -9,6 +9,8 @@ import { api } from '../api/client'
 import type { WorkflowList, WorkflowMapPart, WorkflowRow, WorkflowRun } from '../api/types'
 import { WorkflowsPage } from './WorkflowsPage'
 
+Element.prototype.scrollIntoView = vi.fn()
+
 afterEach(() => {
   cleanup()
   vi.restoreAllMocks()

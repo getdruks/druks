@@ -9,7 +9,6 @@ import type { Block, Follows, Link, Operation, PageEntry, PageSnapshot } from '.
 export const PagesContext = createContext<{
   app: string
   target?: SubjectTarget
-  clearTarget?: () => void
   pages: PageEntry[]
   operations: Operation[]
   /** The path of the page, when the browser's address is not the page's own. */

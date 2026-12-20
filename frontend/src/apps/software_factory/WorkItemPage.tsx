@@ -78,7 +78,8 @@ export function WorkItemPage({ workItemId }: Props) {
       </Page>
     )
 
-  return <WorkItemView key={search} data={query.data!} />
+  // The view starts over for another run, not when an answer drops its round from the address.
+  return <WorkItemView key={new URLSearchParams(search).get('run')} data={query.data!} />
 }
 
 const STATE_GLYPH: Record<string, string> = {

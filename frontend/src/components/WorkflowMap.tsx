@@ -33,6 +33,7 @@ function pathBetween(a: Position, b: Position) {
 export function WorkflowMap({ parts, search }: { parts: Parts, search: string }) {
   const [picked, setPicked] = useState<string | null>(null)
   const button = useRef<HTMLButtonElement>(null)
+  const card = useRef<HTMLElement>(null)
   const events = useQuery(workflowEventsQuery)
   const entries = Object.entries(parts)
   const invalid = entries.filter(([, part]) => part.problems)
@@ -79,6 +80,10 @@ export function WorkflowMap({ parts, search }: { parts: Parts, search: string })
     window.addEventListener('keydown', escape)
     return () => window.removeEventListener('keydown', escape)
   }, [picked])
+  useEffect(() => {
+    // The card of a part near the bottom can open below the window.
+    card.current?.scrollIntoView({ block: 'nearest' })
+  }, [picked])
 
   const match = search.trim().toLowerCase()
   function subtitle(key: string, part: WorkflowMapPart) {
@@ -103,7 +108,7 @@ export function WorkflowMap({ parts, search }: { parts: Parts, search: string })
       </p>
     )}
     <div className="wf-map-scroll">
-      <div className="wf-map" style={{ height }}>
+      <div className="wf-map" style={{ minHeight: height }}>
         {headings}
         <svg width="1156" height={height} aria-hidden="true">
           {entries.flatMap(([id, part]) => part.uses.map((key) => (
@@ -128,8 +133,8 @@ export function WorkflowMap({ parts, search }: { parts: Parts, search: string })
               <span><strong className="wf-line">{part.title}</strong><span className="wf-line">{subtitle(id, part)}</span></span>
             </button>
             {selected && (
-              <section id="map-selection" className="wf-pick druks-panel" aria-label={part.title} aria-live="polite"
-                style={{ left: Math.min(position.left, 870), top: position.top + 56 }}>
+              <section id="map-selection" className="wf-pick druks-panel" aria-label={part.title} aria-live="polite" ref={card}
+                style={{ marginLeft: Math.min(position.left, 870), marginTop: position.top + 56 }}>
                 <header><strong>{part.title}</strong>{part.kind === 'Step' ? 'Shared step' : part.kind}</header>
                 <p className="wf-note">{part.description}</p>
                 {part.uses.length > 0 && <p className="wf-hidden">Uses {part.uses.map((key) => parts[key]!.title).join(', ')}.</p>}
