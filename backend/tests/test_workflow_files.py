@@ -1,5 +1,6 @@
 import sys
 from contextlib import asynccontextmanager
+from importlib import import_module
 from pathlib import Path
 from types import SimpleNamespace
 from unittest.mock import AsyncMock
@@ -16,7 +17,7 @@ from druks.apps import App, loader
 from druks.manifests.routes import router
 from druks.manifests.workflow_map import get_workflow_map
 from druks.manifests.workflow_pages import list_texts
-from druks.registry import app_registry, event_registry, get_workflow
+from druks.registry import app_registry, event_registry, get_workflow, service_registry
 from druks.services import Service, auth
 from druks.services.github.webhooks import PullRequestOpened
 from druks.settings import ensure_data_dirs, get_settings
@@ -91,7 +92,11 @@ run: |
       position, changes = await gmail.list_changes(position, kind="labelAdded", label=label)
       # Gmail also lists each other label that such a mail gets, such as a star.
       ids = [change["message"]["id"] for change in changes if label_id in change["labelIds"]]
-      mails = [await gmail.get_message(message_id) for message_id in dict.fromkeys(ids)]
+      # The event takes no body, so Gmail sends the headers alone.
+      mails = [
+          await gmail.get_message(message_id, has_body=False)
+          for message_id in dict.fromkeys(ids)
+      ]
       return position, [mail for mail in mails if mail]
 with:
   label: Billing
@@ -211,7 +216,7 @@ async def test_each_event_of_a_webhook_or_a_watcher_has_its_label(
         labels = (await client.get("/api/workflows/events")).json()
 
     assert labels["github.pr_opened"]["label"] == "A pull request opens in GitHub"
-    assert labels["github.pr_opened"]["schedule"] is None
+    assert not labels["github.pr_opened"]["schedule"]
     assert labels["mailgun.bounced"] == {
         "label": "An email bounces in Mailgun",
         "service": "Mailgun",
@@ -276,7 +281,7 @@ steps: [{name: read, run: "true"}]
     )
     async with read_page_as(admin) as client:
         parts = (await client.get("/api/workflows/map")).json()
-        assert parts["Watcher:gmail-new-emails"]["file"] is None
+        assert not parts["Watcher:gmail-new-emails"]["file"]
         (manifests / "local.yaml").write_text(
             """apiVersion: druks/v1
 kind: Watcher
@@ -526,6 +531,26 @@ async def test_the_map_links_a_workflow_to_its_step_and_watcher(manifests, mailg
     watcher = parts["Watcher:mailgun-watch-bounces"]
     assert not watcher["isIdle"]
     assert watcher["uses"] == ["Service:mailgun"]
+
+
+async def test_the_map_links_a_workflow_to_the_service_whose_client_a_step_calls(
+    manifests, declared_services, druks_db
+):
+    admin = await Account.get_or_create(druks_db, "admin@example.com")
+    # No app of the suite uses Postiz, and a card of Postiz needs no sign-in.
+    service_registry.register(import_module("druks.services.postiz").Postiz)
+    (manifests / "publish.yaml").write_text(
+        SCAN.replace("osv-scan-deps", "publish-a-post").replace(
+            '{name: scan, run: "true"}',
+            "{name: publish, call: postiz.create_post, with: {post: {type: now, posts: []}}}",
+        )
+    )
+    loader.load_installed_apps()
+
+    async with read_page_as(admin) as client:
+        parts = (await client.get("/api/workflows/map")).json()
+
+    assert parts["Workflow:publish-a-post"]["uses"] == ["Service:postiz"]
 
 
 async def test_the_map_links_an_app_to_the_watcher_whose_event_its_subscriber_takes(
@@ -831,8 +856,8 @@ async def test_the_check_gives_each_problem_at_its_line_or_the_workflow(manifest
     assert (valid["problems"], valid["manifest"]["name"]) == ([], "osv-scan-deps")
     # A schedule of the file runs in the installation timezone.
     assert valid["timezone"] == get_settings().timezone
-    assert refused["manifest"] is None
-    assert refused["timezone"] is None
+    assert not refused["manifest"]
+    assert not refused["timezone"]
     assert [problem["line"] for problem in refused["problems"]] == [None, 7]
     [problem] = broken["problems"]
     assert problem["line"] == 2

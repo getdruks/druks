@@ -22,6 +22,7 @@ class NotionClient(ServiceClient):
 
     name = "Notion"
     error = NotionError
+    calls = ("list_new_pages", "list_edited_pages")
 
     def __init__(self, host: str, api_key: str) -> None:
         self.url = f"https://{host}"

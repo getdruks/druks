@@ -273,23 +273,22 @@ steps:
 
 
 class ItemsClient:
-    """The client of each service of the examples that a watcher polls. Only
-    ``list_new_items`` is a watcher call: ``get_item`` takes no position first, and
-    ``list_cached_items`` is not async."""
+    """The client of each service of the examples that a watcher polls. It names
+    ``list_new_items``, a watcher call, and ``get_item``, a step call, which takes no
+    position first."""
+
+    calls = ("list_new_items", "get_item")
 
     async def list_new_items(self, position, folder, limit=20):
         return position, []
 
-    async def get_item(self, item_id):
+    async def get_item(self, item_id, query=None):
         return {}
-
-    def list_cached_items(self, position):
-        return position, []
 
 
 @pytest.fixture(autouse=True)
 def services(declared_services):
-    # The examples name two services that an app declares in Python. Druks has a
+    # The examples name services that an app declares in Python. Druks has a
     # cloudflare service of its own, which the one of the examples replaces here.
     service_registry._items.pop("cloudflare", None)
 
@@ -626,7 +625,7 @@ def fields(manifest):
             "peer-tracker.yaml",
             lambda manifest: step(manifest, "publish").update(access=["gmail.read"]),
             "workflows.0.steps.3",
-            "The step has 'access' and no box of its own",
+            "The step has 'access' and no box or call of its own",
         ),
         (
             "gmail-watch-inbox.yaml",
@@ -684,7 +683,7 @@ def fields(manifest):
         (
             "acme-list-new-items.yaml",
             lambda manifest: manifest.update(call="acme"),
-            "",
+            "call",
             "'acme' is not a call. Write the slug of the service, a dot and the name of a call "
             "of its client.",
         ),
@@ -700,6 +699,27 @@ def fields(manifest):
             lambda manifest: manifest.update({"with": ["Billing"]}),
             "with",
             "Input should be a valid dictionary",
+        ),
+        (
+            "osv-scan-dependencies.yaml",
+            lambda manifest: manifest["steps"][0].update(call="ledger.get_item"),
+            "steps.0",
+            "The step has 'run' and 'call'. A step has one of 'run', 'instruction', 'ask', "
+            "'uses' and 'call'. Keep one of them.",
+        ),
+        (
+            "osv-scan-dependencies.yaml",
+            lambda manifest: manifest["steps"][0].update({"with": {"item_id": "x"}}),
+            "steps.0",
+            "The step has 'with' and no 'call'. 'with' gives the arguments of a call. Add "
+            "'call', or remove 'with'.",
+        ),
+        (
+            "osv-scan-dependencies.yaml",
+            lambda manifest: manifest.update(steps=[{"name": "scan", "call": "ledger"}]),
+            "steps.0.call",
+            "'ledger' is not a call. Write the slug of the service, a dot and the name of a "
+            "call of its client.",
         ),
     ],
 )
@@ -789,6 +809,11 @@ def answer_and_count(manifest, counted):
 def misspell_a_value_of_a_prompt_that_two_steps_use(manifest):
     manifest["instructions"][0].update(prompt="Use {{ workflow.breif }}.")
     manifest["workflows"][0]["steps"].append({"name": "compare_again", "instruction": "compare"})
+
+
+def call(manifest, name, **arguments):
+    """The Workflow file calls ``name`` in its one step, with ``arguments`` in ``with``."""
+    manifest["steps"] = [{"name": "scan", "call": name, "with": arguments}]
 
 
 @pytest.mark.parametrize(
@@ -1340,16 +1365,8 @@ def misspell_a_value_of_a_prompt_that_two_steps_use(manifest):
             "acme-list-new-items.yaml",
             lambda manifest: manifest.update(call="acme.get_item"),
             "call",
-            "The client of 'acme' has no watcher call 'get_item'. A watcher call is an async "
-            "method whose first argument is position. Its watcher calls are: list_new_items.",
-        ),
-        (
-            "acme-list-new-items.yaml",
-            lambda manifest: manifest["with"].update(colour="red"),
-            "with",
-            "'with' does not fit acme.list_new_items: got an unexpected keyword argument "
-            "'colour'. Give each argument that the call requires, and no argument that it does "
-            "not take.",
+            "The client of 'acme' has no watcher call 'get_item'. A client names each call "
+            "that a file can make. Its watcher calls are: list_new_items.",
         ),
         (
             "acme-list-new-items.yaml",
@@ -1370,6 +1387,95 @@ def misspell_a_value_of_a_prompt_that_two_steps_use(manifest):
             lambda manifest: manifest.update(access=["acme.write"]),
             "access",
             "The service 'acme' has no access named 'write'. Its names are: read.",
+        ),
+        (
+            "osv-scan-dependencies.yaml",
+            lambda manifest: call(manifest, "notary.get_item", item_id="x"),
+            "steps.0.call",
+            "'notary' names no service with a client. Name a service of Druks whose client a "
+            "step can call.",
+        ),
+        (
+            "osv-scan-dependencies.yaml",
+            lambda manifest: call(manifest, "ledger.list_new_items", folder="x"),
+            "steps.0.call",
+            "The client of 'ledger' has no step call 'list_new_items'. A client names each "
+            "call that a file can make. Its step calls are: get_item.",
+        ),
+        (
+            "osv-scan-dependencies.yaml",
+            lambda manifest: call(manifest, "ledger.get_item"),
+            "steps.0.with",
+            "'with' does not fit ledger.get_item: missing a required argument: 'item_id'. Give "
+            "each argument that the call requires, and no argument that it does not take.",
+        ),
+        (
+            "osv-scan-dependencies.yaml",
+            lambda manifest: call(
+                manifest,
+                "ledger.get_item",
+                item_id="x",
+                query={"labels": [3, "{{ workflow.label }}"]},
+            ),
+            "steps.0.with.query.labels.1",
+            "'workflow.label' names a value that no input, field or earlier output gives.",
+        ),
+        (
+            "mailbox.yaml",
+            lambda manifest: manifest["workflows"][0].update(
+                steps=[{"name": "sort", "call": "gmail.get_item", "with": {"item_id": "x"}}]
+            ),
+            "workflows.0.steps.0.access",
+            "People sign in to 'gmail', and the step has no 'access'. The call acts with a "
+            "sign-in, and 'access' names what the call needs of it. Add 'access' with one of: "
+            "gmail.compose, gmail.modify, gmail.read.",
+        ),
+        (
+            "mailbox.yaml",
+            lambda manifest: manifest["workflows"][0].update(
+                steps=[
+                    {
+                        "name": "sort",
+                        "call": "gmail.get_item",
+                        "access": ["acme.read"],
+                        "with": {"item_id": "x"},
+                    }
+                ]
+            ),
+            "workflows.0.steps.0.access",
+            "'acme.read' names the service 'acme', and the step calls 'gmail'. The call gets "
+            "only the sign-in to 'gmail'. Name 'gmail', or remove the entry.",
+        ),
+        (
+            "peer-tracker.yaml",
+            lambda manifest: manifest["workflows"][1]["steps"].append(
+                {
+                    "name": "read",
+                    "call": "gmail.get_item",
+                    "access": ["gmail.read"],
+                    "with": {"item_id": "x"},
+                }
+            ),
+            "workflows.1.steps.1.call",
+            "People sign in to 'gmail', and nothing gives the step a sign-in. The step gets one "
+            "from its 'actor', from the key of the record, or from the input of a workflow on a "
+            "sign-in. Add 'actor'.",
+        ),
+        (
+            "osv-scan-dependencies.yaml",
+            lambda manifest: manifest.update(
+                steps=[
+                    {
+                        "name": "scan",
+                        "call": "ledger.get_item",
+                        "access": ["ledger"],
+                        "with": {"item_id": "x"},
+                    }
+                ]
+            ),
+            "steps.0.access",
+            "People do not sign in to 'ledger', so Druks makes the call with the client of its "
+            "card. Remove 'access'.",
         ),
     ],
 )
@@ -1414,20 +1520,12 @@ def poll_with_a_package(manifest):
 
 
 @pytest.mark.parametrize(
-    ("watches", "make_a_client", "change", "reason"),
+    ("watches", "make_a_client", "key", "reason"),
     [
         (
             "acme",
             make_a_client_from_nothing,
-            None,
-            "People sign in to 'acme', so Druks polls each sign-in with the client that "
-            "get_client(connection) makes. The get_client of 'acme' takes nothing. Watch "
-            "another service.",
-        ),
-        (
-            "acme",
-            make_a_client_from_nothing,
-            poll_with_a_package,
+            "watches",
             "People sign in to 'acme', so Druks polls each sign-in with the client that "
             "get_client(connection) makes. The get_client of 'acme' takes nothing. Watch "
             "another service.",
@@ -1435,7 +1533,7 @@ def poll_with_a_package(manifest):
         (
             "acme",
             make_a_client_from_a_sign_in_and_a_session,
-            None,
+            "watches",
             "People sign in to 'acme', so Druks polls each sign-in with the client that "
             "get_client(connection) makes. The get_client of 'acme' takes connection, session. "
             "Watch another service.",
@@ -1443,7 +1541,7 @@ def poll_with_a_package(manifest):
         (
             "acme",
             make_a_client_from_a_sign_in_by_keyword,
-            None,
+            "watches",
             "People sign in to 'acme', so Druks polls each sign-in with the client that "
             "get_client(connection) makes. The get_client of 'acme' takes connection only as a "
             "keyword argument. Watch another service.",
@@ -1451,22 +1549,14 @@ def poll_with_a_package(manifest):
         (
             "acme",
             make_a_client_with_a_name_that_its_module_lacks,
-            None,
+            "call",
             "Druks cannot read the annotations of the get_client of 'acme': name 'Connection' is "
             "not defined. Import each name that they use at run time, not only for type checking.",
         ),
         (
             "ledger",
             make_a_client_from_a_sign_in,
-            None,
-            "People do not sign in to 'ledger', so Druks polls its card with the client that "
-            "get_client() makes. The get_client of 'ledger' takes connection. Watch another "
-            "service.",
-        ),
-        (
-            "ledger",
-            make_a_client_from_a_sign_in,
-            poll_with_a_package,
+            "watches",
             "People do not sign in to 'ledger', so Druks polls its card with the client that "
             "get_client() makes. The get_client of 'ledger' takes connection. Watch another "
             "service.",
@@ -1474,15 +1564,31 @@ def poll_with_a_package(manifest):
     ],
 )
 def test_the_check_refuses_a_watcher_of_a_client_that_druks_cannot_make(
-    tmp_path, monkeypatch, watches, make_a_client, change, reason
+    tmp_path, monkeypatch, watches, make_a_client, key, reason
 ):
     monkeypatch.setattr(service_registry.get(watches), "get_client", classmethod(make_a_client))
     name = f"{watches}-list-new-items.yaml"
 
     with pytest.raises(ManifestError) as refused:
-        check_manifests(write_installation(tmp_path, name, change))
+        check_manifests(write_installation(tmp_path))
 
-    assert str(refused.value) == f"{tmp_path / name}: watches: {reason}"
+    assert str(refused.value) == f"{tmp_path / name}: {key}: {reason}"
+
+
+def test_the_check_refuses_a_step_call_of_a_client_that_druks_cannot_make(tmp_path, monkeypatch):
+    get_client = classmethod(make_a_client_from_a_sign_in)
+    monkeypatch.setattr(service_registry.get("ledger"), "get_client", get_client)
+    name = "osv-scan-dependencies.yaml"
+    path = write_manifest(tmp_path, name, lambda manifest: call(manifest, "ledger.get_item"))
+
+    with pytest.raises(ManifestError) as refused:
+        check_manifests([path])
+
+    assert str(refused.value) == (
+        f"{path}: steps.0.call: People do not sign in to 'ledger', so Druks makes the call "
+        "with the client that get_client() makes. The get_client of 'ledger' takes connection. "
+        "Call another service."
+    )
 
 
 def test_the_check_reads_the_annotations_of_get_client_only_for_a_call(tmp_path, monkeypatch):
@@ -1623,8 +1729,8 @@ def act_as_a_user_with_no_record(manifest):
             use_a_step_file_as_a_user,
             "workflows.0.steps.0",
             "The step has 'actor' and 'uses'. The file that 'uses' names runs in a box of its "
-            "own, and only a step with 'run' or 'instruction' acts as a user. Remove 'actor', "
-            "or write the step with 'run' or 'instruction'.",
+            "own. Only a step with 'run', 'instruction' or 'call' acts as a user. Remove "
+            "'actor', or write the step with 'run', 'instruction' or 'call'.",
         ),
         (
             "wrangler-deploy-repo.yaml",

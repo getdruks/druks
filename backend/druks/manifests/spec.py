@@ -128,6 +128,13 @@ AgentSlug = Annotated[
         "between them, such as release-manager.",
     ),
 ]
+ServiceCall = Annotated[
+    str,
+    named(
+        r"[^.]+\..+",
+        "is not a call. Write the slug of the service, a dot and the name of a call of its client.",
+    ),
+]
 
 
 def refuse_a_value_of_the_run(name: str) -> str:
@@ -450,11 +457,15 @@ class WorkflowStep(Part):
     instruction: str | None = None
     ask: list[str] = []
     uses: str | None = None
-    # Each service whose sign-in the box gets, with a dot and a name of what its token
-    # can do when the service gives such names: ``gmail.read``, or ``github``.
+    # A call of the client of a service, ``<service>.<call>``, and its arguments by name in
+    # ``with``.
+    call: ServiceCall | None = None
+    arguments: dict[str, JsonValue] = pydantic.Field({}, alias="with")
+    # Each service whose sign-in the box or the call gets, with a dot and a name of what
+    # its token can do when the service gives such names: ``gmail.read``, or ``github``.
     access: list[str] = []
     # The field of the record, or the input, that holds the user whose sign-in to each
-    # service of ``access`` the box gets.
+    # service of ``access`` the step acts with.
     actor: str | None = None
     secrets: list[str] = []
     needs: list[str] = []
@@ -467,20 +478,27 @@ class WorkflowStep(Part):
             "instruction": self.instruction,
             "ask": self.ask,
             "uses": self.uses,
+            "call": self.call,
         }
         ways = [way for way, value in given.items() if value]
         if len(ways) > 1:
             raise PydanticCustomError(
                 "step_ways",
-                "The step has {ways}. A step has one of 'run', 'instruction', 'ask' and "
-                "'uses'. Keep one of them.",
+                "The step has {ways}. A step has one of 'run', 'instruction', 'ask', 'uses' "
+                "and 'call'. Keep one of them.",
                 {"ways": " and ".join(f"'{way}'" for way in ways)},
             )
         if not ways and not (self.outputs and all(output.value for output in self.outputs)):
             raise PydanticCustomError(
                 "step_ways",
-                "The step has none of 'run', 'instruction', 'ask' and 'uses'. Add one "
-                "of them, or give each output of the step a 'value'.",
+                "The step has none of 'run', 'instruction', 'ask', 'uses' and 'call'. Add "
+                "one of them, or give each output of the step a 'value'.",
+            )
+        if self.arguments and not self.call:
+            raise PydanticCustomError(
+                "with_without_call",
+                "The step has 'with' and no 'call'. 'with' gives the arguments of a call. "
+                "Add 'call', or remove 'with'.",
             )
         if self.ask and self.outputs:
             raise PydanticCustomError(
@@ -507,11 +525,11 @@ class WorkflowStep(Part):
                 "The step has 'secrets' and no box of its own. Only a step with 'run' or "
                 "'instruction' takes 'secrets'. Remove 'secrets'.",
             )
-        if self.access and not (self.run or self.instruction):
+        if self.access and not (self.run or self.instruction or self.call):
             raise PydanticCustomError(
-                "access_without_box",
-                "The step has 'access' and no box of its own. Only a step with 'run' or "
-                "'instruction' takes 'access'. Remove 'access'.",
+                "access_without_box_or_call",
+                "The step has 'access' and no box or call of its own. Only a step with 'run', "
+                "'instruction' or 'call' takes 'access'. Remove 'access'.",
             )
         if self.actor and self.ask:
             raise PydanticCustomError(
@@ -523,8 +541,8 @@ class WorkflowStep(Part):
             raise PydanticCustomError(
                 "actor_with_uses",
                 "The step has 'actor' and 'uses'. The file that 'uses' names runs in a box "
-                "of its own, and only a step with 'run' or 'instruction' acts as a user. "
-                "Remove 'actor', or write the step with 'run' or 'instruction'.",
+                "of its own. Only a step with 'run', 'instruction' or 'call' acts as a user. "
+                "Remove 'actor', or write the step with 'run', 'instruction' or 'call'.",
             )
         if self.actor and not self.access:
             raise PydanticCustomError(
@@ -1018,7 +1036,7 @@ class Watcher(Manifest):
     runs: WatcherRuns
     emits: Emits
     run: str | None = None
-    call: str | None = None
+    call: ServiceCall | None = None
     arguments: dict[str, JsonValue] = pydantic.Field({}, alias="with")
 
     @model_validator(mode="after")
@@ -1029,14 +1047,7 @@ class Watcher(Manifest):
                 "A Watcher file has one of 'run' and 'call'. Keep exactly one of them.",
             )
         if self.call:
-            service, _, name = self.call.partition(".")
-            if not name:
-                raise PydanticCustomError(
-                    "call_name",
-                    "'{call}' is not a call. Write the slug of the service, a dot and the name "
-                    "of a call of its client.",
-                    {"call": self.call},
-                )
+            service = self.call.partition(".")[0]
             if service != self.watches:
                 raise PydanticCustomError(
                     "call_of_another_service",

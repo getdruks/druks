@@ -25,6 +25,7 @@ class PostizClient(ServiceClient):
 
     name = "Postiz"
     error = PostizError
+    calls = ("list_due_results", "create_post")
 
     def __init__(self, api_url: str, api_key: str) -> None:
         self.url = f"{api_url}/public/v1"
@@ -66,15 +67,22 @@ class PostizClient(ServiceClient):
         names the ``id`` and the ``path`` of the answer in its ``image``."""
         return await self.request("POST", "/upload", files={"file": (name, content)})
 
-    async def create_post(self, post: dict) -> list[dict]:
+    async def create_post(self, post: dict) -> dict:
         """Create the posts of ``post``, Postiz's body of ``POST /posts``, such as ``{"type":
         "schedule", "date": "2027-01-04T09:00:00Z", "shortLink": False, "tags": [], "posts":
         [{"integration": {"id": ...}, "value": [{"content": "Hello", "image": []}],
-        "settings": {"__type": "linkedin"}}]}``. Postiz answers with the ``postId`` and the
-        ``integration`` of each post. Postiz counts each call against the hourly limit of the
+        "settings": {"__type": "linkedin"}}]}``. Return each post that Postiz created in
+        ``posts``, in the order of Postiz's answer, with its ``postId`` as ``post_id`` and its
+        ``integration``. Postiz counts each call against the hourly limit of the
         organization, so a request that runs again counts again and creates its posts
         again."""
-        return await self.request("POST", "/posts", json=post)
+        created_posts = await self.request("POST", "/posts", json=post)
+        return {
+            "posts": [
+                {"post_id": created_post["postId"], "integration": created_post["integration"]}
+                for created_post in created_posts
+            ]
+        }
 
     async def list_posts(self, start_date: str, end_date: str) -> list[dict]:
         """The posts from ``start_date`` to ``end_date``, two ISO 8601 times: ``GET

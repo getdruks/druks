@@ -83,9 +83,9 @@ First the check decides what one file can decide by itself:
   `.inf`.
 - A name is in its list once. No two fields of a record have one name, and no
   two inputs, no two outputs and no two `fields` of an input or an output.
-- A step has exactly one of `run`, `instruction`, `ask` and `uses`, or none
-  of them when each of its outputs has a `value`. `shell` needs `run`. A step
-  with `ask` or `uses` has no `outputs`.
+- A step has exactly one of `run`, `instruction`, `ask`, `uses` and `call`,
+  or none of them when each of its outputs has a `value`. `shell` needs `run`,
+  and `with` needs `call`. A step with `ask` or `uses` has no `outputs`.
 - Each output of a step with `instruction` has a `value`. The agent answers
   only the outputs of the instruction.
 - An instruction has a `prompt`, or `skills` and no `prompt`.
@@ -96,9 +96,9 @@ First the check decides what one file can decide by itself:
 - A Workflow file has no record, so it has no `onRecordAdd`. Give the App file
   that owns the record a workflow with that start, and name the Workflow file
   in a `uses` step of it.
-- A step with `actor` has `access`, and `run` or `instruction`. An `ask` step,
-  a `uses` step and a Step file have no `actor`. The workflow has a `record`,
-  so a Workflow file has no step with `actor`.
+- A step with `actor` has `access`, and `run`, `instruction` or `call`. An
+  `ask` step, a `uses` step and a Step file have no `actor`. The workflow has a
+  `record`, so a Workflow file has no step with `actor`.
 - The `name` of a Step, Workflow or Watcher file is at least three lowercase
   words with hyphens between them, such as `wrangler-deploy-repo`. The `name`
   of a Service file is a slug, such as `mailgun`. The `name` of an App file is
@@ -139,7 +139,9 @@ app, a service that `druks.toml` enables or a Service file.
 - The `record` of a workflow and each entry of `onRecordChange` are records of
   the app.
 - The `instruction` of a step is an instruction of the file. The `uses` of a
-  step is a Step file or a Workflow file.
+  step is a Step file or a Workflow file. The `call` of a step is a step call
+  of the client of a service, and `with` fits it. See
+  [A step that calls a client](#a-step-that-calls-a-client).
 - A workflow with `agent` uses no instruction with `skills` and no Step file
   with `skills`, because the agent brings the skills. The check does not look
   for the agent. It has no database, so it also does not look for a skill. See
@@ -186,7 +188,9 @@ app, a service that `druks.toml` enables or a Service file.
   people sign in to, a dot, and a name that the service gives, such as
   `gmail.read`. A service that gives no names is written alone, such as
   `github`. The `access` of a Watcher file takes the same entries, only of the
-  service that it watches, and only when people sign in to that service.
+  service that it watches, and only when people sign in to that service. The
+  `access` of a step with `call` takes them only of the service that it calls,
+  and a call of a service that people sign in to has `access`.
 - `needs` and `ask` name an input, a field of the record, an output of an
   earlier step, `started_at` or `since`. `needs` on a workflow names no
   output. A name can go through a field that is typed with a record:
@@ -440,6 +444,8 @@ filled. A skipped step prints the needs that skipped it.
   its own and reads the sample on stdin, as in a run. A workflow with a
   repository takes the repository from the sample, at the head commit of its
   default branch. An output named like a field is printed, not saved.
+- A step with `call` calls the client, as in a run, and prints the answer as
+  JSON. A call that changes something in the service changes it.
 - A step with `instruction`, and a `uses` step on a Step file with a `prompt`,
   print the prompt that the agent would get, and the JSON schema of the answer
   that the step expects. The command calls no agent. A read of `workspace`,
@@ -1000,22 +1006,24 @@ instead, put `needs` on the `ask` step: a skipped step does not end the workflow
 
 A step with a script, or with only `value` outputs, is two checkpoints of the
 run: `<kind>.step.<name>` holds what the script printed, and
-`<kind>.step.<name>.write` holds what the step wrote. An `ask` step is
-the checkpoint `<kind>.step.<name>.read`, and the workflow then waits on the gate
-`ask`. A step with `actor` starts with one more checkpoint,
-`<kind>.step.<name>.actor`, which holds the sign-ins that the step acts with. An `instruction`
-step, and a `uses` step on a Step file with a `prompt`, is three:
-`<kind>.step.<name>.read` holds what the step read and whether
-its `needs` skipped it, `<kind>.step.<name>` holds the answer of the agent, and
+`<kind>.step.<name>.write` holds what the step wrote. A `call` step is two
+checkpoints too, and `<kind>.step.<name>` holds the answer of the call. An `ask`
+step is the checkpoint `<kind>.step.<name>.read`, and the workflow then waits on
+the gate `ask`. A step with `actor` starts with one more checkpoint,
+`<kind>.step.<name>.actor`, which holds the sign-ins that the step acts with. An
+`instruction` step, and a `uses` step on a Step file with a `prompt`, is three:
+`<kind>.step.<name>.read` holds what the step read and whether its `needs`
+skipped it, `<kind>.step.<name>` holds the answer of the agent, and
 `<kind>.step.<name>.write` holds what the step wrote. A `uses` step on a
 Workflow file is two: `<kind>.step.<name>.read` holds the start of the called
-workflow, and `<kind>.step.<name>.write` holds what the step wrote. A recovered run
-does not run a finished step again, and a step that the workflow skipped stays
-skipped, also when its need has a value by then. So a run that stopped after
-the agent answered does not call the agent again. A step that was running when
-Druks stopped runs again, in a new box, so write a script that can run twice. When the last step ends, the workflow returns the
-`outputs` that it wrote. When a chat started the workflow,
-Druks gives that result to the agent of the chat.
+workflow, and `<kind>.step.<name>.write` holds what the step wrote. A recovered
+run does not run a finished step again, and a step that the workflow skipped
+stays skipped, also when its need has a value by then. So a run that stopped
+after the agent answered does not call the agent again. A step that was running
+when Druks stopped runs again, in a new box, so write a script that can run
+twice. A `call` step that was running calls the service again. When the last
+step ends, the workflow returns the `outputs` that it wrote. When a chat started
+the workflow, Druks gives that result to the agent of the chat.
 
 Druks makes one table class for each record of the file, as a Python app
 writes in `models.py`. The table is `<app>_<record>`, with the record name in
@@ -1728,6 +1736,91 @@ Know these limits:
   The `saves` of each other event leaves the field as it is.
 - `druks check manifest --step` does not run a step with `actor`.
 
+### A step that calls a client
+
+A step can call the client of a service of Druks, with no box. `call` names the
+call, and `with` gives its arguments by name:
+
+```yaml
+steps:
+  - name: <step>
+    call: <service>.<call>
+    with:
+      <argument>: "{{ workflow.<name> }}"
+    outputs:
+      - {name: <output>, type: text}
+```
+
+`call` is the slug of the service, a dot, and the name of a step call of its
+client. A client names in `calls` each call that a file can make, and a file
+calls no other method. A call whose first argument is `position` is a
+[watcher call](#a-watcher-that-calls-a-client), and each other call is a step
+call. The page of the provider of each service lists them: see
+[Services](services.md).
+
+Each text in `with`, also inside an object or a list, is a template. It gives a
+text, as the `value` of a `text` output does, also when the text reads as a
+number: the ID `0042` stays a text. Each other value, such as a number, `false`
+or `[]`, goes to the call as it is.
+
+The call gives an object. Each value of the object goes to the output with its
+name, and the step keeps no value that no output names. Druks checks the answer
+as it checks the answer of a script, and the answer goes where the answer of a
+script goes. A step with no `outputs` keeps nothing of the answer.
+
+The call runs in `web`, on the app server. For a service that people do not
+sign in to, Druks makes the client with `get_client()` from the card. For a
+service that people sign in to, Druks makes it with `get_client(connection)`
+from one sign-in:
+
+- the sign-in of the user that `actor` names, as
+  [A step that acts as a user](#a-step-that-acts-as-a-user) says,
+- the sign-in that the key of the record holds, as
+  [A row that holds a sign-in](#a-row-that-holds-a-sign-in) says,
+- or the sign-in that started a
+  [workflow on a sign-in](#a-workflow-on-a-sign-in), with no `actor`.
+
+For a service that people sign in to, `access` names what the call needs of
+the sign-in, only of that service, as for a box. The page of the provider says
+what each call needs. The App file or the Workflow file asks for that access,
+and Druks reads the sign-in again before the call, as for a box. See
+[The sign-in in a box](#the-sign-in-in-a-box). The client has the token that
+`get_client(connection)` gets, and that token can permit each thing that the
+sign-in grants.
+
+The run fails, and the step writes nothing, when:
+
+- The service refuses the call. The failure holds the reason of the service.
+- Druks gets no answer of the service that it can read, for example because
+  the connection broke. The failure says that the service may have done what
+  the step asked.
+- The call gives nothing, for example for an item that a person deleted. The
+  failure names the arguments of the call.
+- The answer does not fit the outputs of the step.
+
+Druks does not try a failed call again. After each of these failures, a retry
+of the run calls the service again, so look in the service before you retry a
+call that writes there. A call that was running when Druks stopped runs again
+when Druks starts.
+
+The check reads the client from the return annotation of `get_client`, as for
+[a watcher that calls a client](#a-watcher-that-calls-a-client), and it makes
+no client. The check refuses the step when:
+
+- The service has no client, or the client has no step call with the name in
+  `call`. The refusal lists the step calls of the client.
+- Druks cannot make the client with `get_client`, or cannot read its
+  annotations, as for a watcher.
+- `with` does not give an argument that the call requires, or it gives an
+  argument that the call does not take.
+- A text in `with` is a template that the check refuses.
+- People sign in to the service, and the step has no `access`, or its
+  `access` names another service.
+- People sign in to the service, and the step has no sign-in: no `actor`, no
+  key of the record typed with the service, and no input of a workflow on a
+  sign-in.
+- People do not sign in to the service, and the step has `access`.
+
 ### A workflow that a saved agent does
 
 A workflow with `agent` is the work of one saved agent. `agent` holds the slug
@@ -2437,9 +2530,10 @@ with:
 ```
 
 `call` is the slug of the service in `watches`, a dot, and the name of a
-watcher call of its client. A watcher call is an async method of the client
-whose first argument is `position`. It returns a pair: the new position and a
-list of items.
+watcher call of its client. A client names its calls, as for
+[a step that calls a client](#a-step-that-calls-a-client), and a watcher call is
+a call whose first argument is `position`. It returns a pair: the new position
+and a list of items.
 
 `run` holds Python that defines `async def poll(client, position, ...)` at its
 top level, with an `async def` or with an import, as the example in

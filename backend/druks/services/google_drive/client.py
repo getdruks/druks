@@ -30,6 +30,8 @@ class GoogleDriveClient(GoogleClient):
     that follow the changes in the Drive of one person. A file call sends Google's JSON as it
     is, and returns Google's answer or the content of a file."""
 
+    calls = ("list_changes", "list_new_files")
+
     async def list_files(self, params: dict | None = None) -> list[dict]:
         """The files of each page of the list that ``params``, Google's query parameters,
         select, such as ``{"q": "'<folder-id>' in parents"}``."""

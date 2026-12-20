@@ -178,6 +178,15 @@ describe('WorkflowEditorPage', () => {
     expect(within(scan).getByText('Workflow')).toBeTruthy()
   })
 
+  it('shows a call step as a call of its service', async () => {
+    const steps = [{ name: 'publish', call: 'postiz.create_post' }]
+    vi.spyOn(api, 'checkWorkflowFile').mockResolvedValue({ ...VALID, manifest: { ...VALID.manifest, steps } })
+    renderEditor(<WorkflowEditorPage />, '/workflows/new?tab=yaml')
+
+    const publish = (await screen.findByText('postiz.create_post')).closest('li')!
+    expect(within(publish).getByText('Service')).toBeTruthy()
+  })
+
   it('opens the text of a workflow, says what a save does, and saves it under its file', async () => {
     vi.spyOn(api, 'readWorkflowFile').mockResolvedValue({ ...SAVED, text: 'name: osv-scan-deps' })
     vi.spyOn(api, 'checkWorkflowFile').mockResolvedValue(VALID)

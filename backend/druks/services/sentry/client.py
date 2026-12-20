@@ -24,6 +24,7 @@ class SentryClient(ServiceClient):
 
     name = "Sentry"
     error = SentryError
+    calls = ("list_new_issues",)
 
     def __init__(self, host: str, api_key: str) -> None:
         self.url = f"https://{host}/api/0"

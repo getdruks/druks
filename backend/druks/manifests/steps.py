@@ -16,7 +16,9 @@ lists the start of the workflow of that file, and ``<kind>.step.<name>.write``, 
 saves its outputs. Between them the body starts that workflow and waits for it. A step
 with an ``actor`` starts with one more checkpoint, ``<kind>.step.<name>.actor``, which
 finds the sign-ins of that user, as ``find_user_sign_ins`` says. While the user has none
-that allows the app, the run waits on the gate ``ask`` and then reads them again.
+that allows the app, the run waits on the gate ``ask`` and then reads them again. A
+``call`` step is two checkpoints, as a step with a script: ``<kind>.step.<name>`` calls
+the client of the service and holds its answer.
 
 No checkpoint starts a run. A checkpoint lists what its work starts, as
 ``get_listed_start`` says, and the body starts it, as ``start_listed`` says."""
@@ -58,7 +60,11 @@ from druks.sandbox.exceptions import CommitNotFoundError
 from druks.secrets.datastructures import Audience
 from druks.secrets.models import VaultSecret
 from druks.services.base import Connection, ServiceField
-from druks.services.exceptions import ServiceDisabledError, ServiceNotConnectedError
+from druks.services.exceptions import (
+    OauthRefreshError,
+    ServiceDisabledError,
+    ServiceNotConnectedError,
+)
 from druks.services.github import Github
 from druks.services.github.exceptions import GitHubUnavailableError, RepositoryNotFoundError
 from druks.workflows import AskReply, Workflow, step
@@ -99,16 +105,16 @@ class PinnedWorkspace(RepoWorkspace):
     @classmethod
     async def get_secrets(cls, subject) -> list[SandboxSecret]:
         pin = druks.workflows.current_workflow.get().pin
-        if not pin["covered"]:
-            return []
-        return [
-            SandboxSecret(
-                name=cls.github.slug,
-                secret_id=(await cls.github.get()).id,
-                resources=(pin["repo"],),
-                host=cls.github.host,
-            )
-        ]
+        if pin["covered"]:
+            return [
+                SandboxSecret(
+                    name=cls.github.slug,
+                    secret_id=(await cls.github.get()).id,
+                    resources=(pin["repo"],),
+                    host=cls.github.host,
+                )
+            ]
+        return []
 
     async def clone(self) -> None:
         try:
@@ -605,7 +611,7 @@ def declare_step(
     becomes a ``@step``, so it returns plain JSON, because DBOS keeps a step result with
     pickle. ``holder`` is the part that holds the ``run``, the ``prompt`` and the
     ``secrets`` of the step: ``step_file``, or else the step itself. ``holders`` gives
-    the type of each value that can hold the sign-in of a box: each field of the record,
+    the type of each value that can hold the sign-in of a step: each field of the record,
     or else each input of a workflow with no record. ``outputs`` are the
     outputs of the step, of its instruction and of its Step file or its Workflow file.
 
@@ -622,6 +628,16 @@ def declare_step(
     stdin, and prints one JSON object with the outputs that have no ``value``.
     ``step.<name>.write`` takes the answers and saves them. So a write that runs again
     saves the answer that the script gave, and runs no script.
+
+    A step with ``call`` is two methods too. ``step.<name>`` fills each text of ``with`` as
+    the template of a ``text`` output. It then calls the method of the client of the
+    service, with no box. For a service that people sign in to, the client acts with the
+    sign-in that the step gets for its ``access``, as a box gets one. For another service,
+    the client acts with the card. Each value of the object that the call gives fills the
+    output of the step with its name. A refusal of the service fails the run with its
+    reason. Each other error of the call fails the run and says that the service may have
+    done the call. ``step.<name>.write`` saves the answer, so a write that runs again calls
+    nothing.
 
     A step with ``instruction``, the instruction of the file that it names, is two
     methods, and the body calls the instruction between them. ``step.<name>.read``
@@ -655,7 +671,8 @@ def declare_step(
     as ``find_user_sign_ins`` says, before each other method of the step. While the user
     has no sign-in that allows the app, the body waits on the gate ``ask``, which only
     that user answers, and then calls the method again. ``stop`` raises
-    ``StepStoppedError``. The box gets the sign-ins that the method found.
+    ``StepStoppedError``. The box, or the client of a ``call``, gets the sign-ins that the
+    method found.
 
     Druks checks the values and the answer against the outputs, and writes each one
     named like one of ``columns`` to that field of the row. An answer named like a
@@ -722,8 +739,9 @@ def declare_step(
     }
 
     def get_held(given: dict, acting: dict | None) -> dict[str, str]:
-        """The id of the sign-in that the box gets to each service, by its slug: those of
-        the user of ``actor``, or else those that the row or the inputs of ``given`` hold."""
+        """The id of the sign-in that the step acts with at each service, by its slug: those
+        of the user of ``actor``, or else those that the row or the inputs of ``given``
+        hold."""
         if actor:
             return acting["sign_ins"]
         # A Step file and a workflow on a sign-in read no record, and their input holds
@@ -819,7 +837,7 @@ def declare_step(
         held = get_held(given, acting)
         if held:
             # A sign-in can change while a run waits, so each step reads it again before
-            # its box starts.
+            # it uses it.
             # The app, or the workflow of a Workflow file, declares the service.
             declarer = registry.get_app(self.app) if self.app else type(self)
             owner = acting["username"] if actor else "this row"
@@ -969,12 +987,71 @@ def declare_step(
                         f"{get_reasons(error)}. Print one JSON object with the outputs of the "
                         f"step, and write each other line to stderr.{stderr_end}"
                     ) from error
+        if workflow_step.call:
+            slug, _, method = workflow_step.call.partition(".")
+            service = registry.service_registry.get(slug)
+            if not service:
+                raise FatalError(f"{failure} did not run: {ServiceDisabledError(slug)}")
+            try:
+                arguments = await fill_arguments(workflow_step.arguments, given)
+            except jinja2.TemplateError as error:
+                raise FatalError(
+                    f"{failure} did not fill its 'with': {error}. Correct 'with'."
+                ) from error
+            try:
+                async with step_session():
+                    if service.Authentication.has_sign_in():
+                        # ``shape`` checked the sign-in in this checkpoint.
+                        connection = await Connection.get_or_none(get_held(given, acting)[slug])
+                        client = await service.get_client(connection)
+                    else:
+                        client = await service.get_client()
+            except (ServiceNotConnectedError, OauthRefreshError) as error:
+                raise FatalError(f"{failure} did not run: {error}") from error
+            called = f"{failure} called {workflow_step.call}"
+            try:
+                service_answer = await getattr(client, method)(**arguments)
+            except client.error as error:
+                raise FatalError(f"{called}, and {service.title} refused it: {error}") from error
+            except Exception as error:
+                # Each other error can come after the service did the call: a lost answer, or
+                # an answer that the client cannot read. The message of a transport error can
+                # quote a header, and so the credential.
+                raise FatalError(
+                    f"{called}, and Druks got no answer of {service.title} that it could read: "
+                    f"{type(error).__name__}. {service.title} may have done what the step "
+                    f"asked. Look in {service.title} before you retry the run, because a "
+                    "retry calls it again."
+                ) from error
+            if not service_answer:
+                raise FatalError(
+                    f"{called} with {to_json(arguments).decode()}, and {service.title} "
+                    "has nothing for it, for example because a person deleted it."
+                )
+            if printed_types:
+                try:
+                    checked_answers.append(
+                        printed_model.model_validate(
+                            {
+                                name: value
+                                for name, value in service_answer.items()
+                                if name in printed_types
+                            }
+                        )
+                    )
+                except pydantic.ValidationError as error:
+                    raise FatalError(
+                        f"{called}, and its answer does not fit the outputs of the step: "
+                        f"{get_reasons(error)}. Name each output as a value of the answer, "
+                        "with its type, and make each value that the answer can leave out "
+                        "optional."
+                    ) from error
         return checked_answers
 
     # The models of what ``answer`` gives, in its order.
     answer_models = [
         *([filled_model] if templates else []),
-        *([printed_model] if holder.run and printed_types else []),
+        *([printed_model] if (holder.run or workflow_step.call) and printed_types else []),
     ]
 
     async def answer_step(self: Workflow, values: dict, acting: dict | None = None) -> dict | None:
@@ -1108,7 +1185,7 @@ def declare_step(
         }
 
     # The one place that tells what runs a step: a workflow of its own, an agent, a
-    # person or a script. Each other kind of step is one more case here.
+    # person, or ``answer``, which runs a script or calls a client.
     if workflow_file:
         methods = {f"{attribute}.read": read_call, f"{attribute}.write": write_called_outputs}
         return methods, run_called, shape, try_called
@@ -1130,10 +1207,9 @@ async def get_pin(repo: str | None) -> dict | None:
     answers them now, and whether the GitHub App covers the repository. None when there
     is no repository. A repository that GitHub does not find, or that holds no commit,
     fails the run at once: a new read would find none either."""
-    if not repo:
-        return
-    commit, covered = await read_head_commit(repo)
-    return {"repo": repo, "commit": commit, "covered": covered}
+    if repo:
+        commit, covered = await read_head_commit(repo)
+        return {"repo": repo, "commit": commit, "covered": covered}
 
 
 async def check_step(
@@ -1165,12 +1241,13 @@ async def check_step(
         )
     workflow_name, _, step_name = name.partition(".")
     kind, workflow = workflows[workflow_name]
-    if next(entry for entry in workflow.steps if entry.name == step_name).ask:
+    workflow_step = next(entry for entry in workflow.steps if entry.name == step_name)
+    if workflow_step.ask:
         raise StepCheckError(
             f"The step '{name}' asks a person, and nobody answers it at a command line. "
-            "Name a step with 'run', 'instruction' or 'uses'."
+            "Name a step with 'run', 'instruction', 'uses' or 'call'."
         )
-    if next(entry for entry in workflow.steps if entry.name == step_name).actor:
+    if workflow_step.actor:
         raise StepCheckError(
             f"The step '{name}' acts as a user, and a check holds the sign-in of no other "
             "person. Name a step with no 'actor'."
@@ -1332,6 +1409,19 @@ async def get_box_secrets(
             )
         )
     return tuple(secrets)
+
+
+async def fill_arguments(value, given: dict):
+    """``value``, a JSON value of a ``with``, with each text in it filled from ``given`` as
+    the template of a ``text`` output is filled. Each other value keeps its type."""
+    match value:
+        case str():
+            return await get_template_from_text(value).render_async(**given)
+        case dict():
+            return {name: await fill_arguments(inner, given) for name, inner in value.items()}
+        case list():
+            return [await fill_arguments(inner, given) for inner in value]
+    return value
 
 
 def read_value(name: str, given: dict, link_names: set[str]):

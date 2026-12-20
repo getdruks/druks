@@ -184,6 +184,20 @@ def check_template(text, key, records, uses):
             )
 
 
+def list_templates(value, key):
+    """Each text inside the JSON ``value`` at ``key``, each a template, with the key of its
+    place, such as ``with.post.posts.0.content``."""
+    match value:
+        case str():
+            yield key, value
+        case dict():
+            for name, inner_value in value.items():
+                yield from list_templates(inner_value, f"{key}.{name}")
+        case list():
+            for index, inner_value in enumerate(value):
+                yield from list_templates(inner_value, f"{key}.{index}")
+
+
 class Installation:
     """The manifests that one Druks holds together, and what a name in them can point
     to: a Step file, a Workflow file, a service with its secret fields and its client, and
@@ -1387,8 +1401,8 @@ class Installation:
             elif (
                 entry.is_typed
                 and entry.name in fields
-                and (entry.type or "text", bool(entry.many))
-                != (fields[entry.name].type or "text", bool(fields[entry.name].many))
+                and (entry.type or "text", entry.many)
+                != (fields[entry.name].type or "text", fields[entry.name].many)
             ):
                 yield (
                     f"{place}inputs.{index}",
@@ -1529,8 +1543,8 @@ class Installation:
 
     def check_repositories(self, workflow, place, fields, sign_ins):
         """A run works in one repository, and its box already holds the token for it."""
-        # Local, as in the app loader: the service imports FastAPI through accounts,
-        # and the loader imports this module, so the loader stays importable headlessly.
+        # The service imports FastAPI through accounts, and the loader imports this
+        # module, so the loader stays importable headlessly.
         from druks.services.github import Github  # noqa: PLC0415
 
         # An input named like a field is that field.
@@ -1715,9 +1729,14 @@ class Installation:
             held = sign_ins
             if step.actor:
                 yield from self.check_actor(step, f"{key}.actor", workflow, record, records)
-                # The user gives the box a sign-in to each service that people sign in to.
+                # The user gives the step a sign-in to each service that people sign in to.
                 held = {slug: slug for slug in self.sign_in_services}
-            yield from self.check_access(step.access, f"{key}.access", held)
+            if step.call:
+                yield from self.check_call(step, key, held)
+            else:
+                yield from self.check_access(step.access, f"{key}.access", held)
+            for text_key, text in list_templates(step.arguments, f"{key}.with"):
+                yield from check_template(text, text_key, records, [(record, values)])
             if step.run:
                 yield from self.check_script(step.run, step.shell, f"{key}.run")
             for answer in self.list_answers(step, instructions):
@@ -1797,6 +1816,103 @@ class Installation:
                 f"The step has 'actor', and the key of '{record.name}' is a sign-in. A run "
                 "on such a row acts as the person who signed in already. Remove 'actor', "
                 "or use another record.",
+            )
+
+    def check_call(self, step, key, sign_ins):
+        """Yield the refusals of the ``call`` of ``step`` and of its ``access``. A call of a
+        service that people sign in to acts with one of ``sign_ins``, the sign-ins that the
+        step can act with, by name, and ``access`` names what it needs of that sign-in
+        alone. A call of another service acts with the client of its card, and takes no
+        ``access``. Druks makes the client as ``check_client_factory`` says."""
+        slug = step.call.partition(".")[0]
+        get_client = self.client_factories.get(slug)
+        if not get_client:
+            yield (
+                f"{key}.call",
+                f"'{slug}' names no service with a client. Name a service of Druks whose "
+                "client a step can call.",
+            )
+            return
+        refusals = list(self.check_client_factory(slug, get_client, f"{key}.call"))
+        if refusals:
+            yield from refusals
+            return
+        yield from self.check_client_call(get_client, step.call, step.arguments, f"{key}.")
+        if slug in self.sign_in_services:
+            if not step.access:
+                names = sorted(f"{slug}.{name}" for name in self.access_names[slug]) or [slug]
+                yield (
+                    f"{key}.access",
+                    f"People sign in to '{slug}', and the step has no 'access'. The call acts "
+                    "with a sign-in, and 'access' names what the call needs of it. Add "
+                    f"'access' with one of: {', '.join(names)}.",
+                )
+            for entry in step.access:
+                named, _, name = entry.partition(".")
+                if named != slug:
+                    yield (
+                        f"{key}.access",
+                        f"'{entry}' names the service '{named}', and the step calls '{slug}'. "
+                        f"The call gets only the sign-in to '{slug}'. Name '{slug}', or "
+                        "remove the entry.",
+                    )
+                else:
+                    yield from self.check_access_name(slug, name, f"{key}.access")
+            if slug not in sign_ins.values():
+                yield (
+                    f"{key}.call",
+                    f"People sign in to '{slug}', and nothing gives the step a sign-in. The "
+                    "step gets one from its 'actor', from the key of the record, or from the "
+                    "input of a workflow on a sign-in. Add 'actor'.",
+                )
+        elif step.access:
+            yield (
+                f"{key}.access",
+                f"People do not sign in to '{slug}', so Druks makes the call with the client "
+                "of its card. Remove 'access'.",
+            )
+
+    def check_client_call(self, get_client, call, arguments, place, is_watcher=False):
+        """Yield a refusal when the client that ``get_client`` makes names in ``calls`` no
+        ``call`` that the file can make, or when ``arguments``, the ``with`` of the file, do
+        not fit the call. The class of the client is the return annotation of
+        ``get_client``, so the check makes no client. A Watcher file makes a call whose
+        first argument is ``position``, and a step each other call. ``place`` starts the
+        key of a refusal."""
+        kind = "watcher" if is_watcher else "step"
+        slug, _, name = call.partition(".")
+        try:
+            client = inspect.signature(get_client, eval_str=True).return_annotation
+        except NameError as error:
+            yield (
+                f"{place}call",
+                f"Druks cannot read the annotations of the get_client of '{slug}': {error}. "
+                "Import each name that they use at run time, not only for type checking.",
+            )
+            return
+        calls = []
+        # A client of a library is no ServiceClient, and it names no call.
+        for each in sorted(getattr(client, "calls", ())):
+            # The client comes first, and then the position of a watcher call.
+            first = list(inspect.signature(getattr(client, each)).parameters)[1:2]
+            if (first == ["position"]) == is_watcher:
+                calls.append(each)
+        if name not in calls:
+            yield (
+                f"{place}call",
+                f"The client of '{slug}' has no {kind} call '{name}'. A client names each call "
+                f"that a file can make. Its {kind} calls are: {', '.join(calls) or 'none'}.",
+            )
+            return
+        # The client, and the position of a watcher, come before the arguments of ``with``.
+        given = [None, None] if is_watcher else [None]
+        try:
+            inspect.signature(getattr(client, name)).bind(*given, **arguments)
+        except TypeError as error:
+            yield (
+                f"{place}with",
+                f"'with' does not fit {call}: {error}. Give each argument that the call "
+                "requires, and no argument that it does not take.",
             )
 
     def check_uses(self, step, key, record, records, values, sign_ins):
@@ -2029,14 +2145,10 @@ class Installation:
 
     def check_client(self, watcher):
         """Yield a refusal when Druks cannot make the client of the service that
-        ``watcher`` watches, or when the client has no call that the ``call`` of the file
-        can name with its ``with``. Druks makes the client of a sign-in with
-        ``get_client(connection)``, and the client of a card with ``get_client()``. A
-        ``call`` and a ``poll`` get the same client. The class of the client is the return
-        annotation of ``get_client``, so the check makes no client. Only a ``call`` needs
-        that class, so the check reads the annotations only for a ``call``. The client of
-        a Service file has no watcher call, so the check refuses a ``call`` on a Service
-        file of the check, loaded or not."""
+        ``watcher`` watches, as ``check_client_factory`` says, or when the ``call`` of the
+        file and its ``with`` do not fit the client. A ``call`` and a ``poll`` get the
+        same client. The client of a Service file has no watcher call, so the check
+        refuses a ``call`` on a Service file of the check, loaded or not."""
         slug = watcher.watches
         if slug in self.service_files:
             if watcher.call:
@@ -2055,61 +2167,43 @@ class Installation:
                 "another service.",
             )
             return
-        try:
-            signature = inspect.signature(get_client, eval_str=bool(watcher.call))
-        except NameError as error:
-            yield (
-                "watches",
-                f"Druks cannot read the annotations of the get_client of '{slug}': {error}. "
-                "Import each name that they use at run time, not only for type checking.",
+        refusals = list(self.check_client_factory(slug, get_client, "watches", is_watcher=True))
+        if refusals:
+            yield from refusals
+        elif watcher.call:
+            yield from self.check_client_call(
+                get_client, watcher.call, watcher.arguments, "", is_watcher=True
             )
-            return
+
+    def check_client_factory(self, slug, get_client, key, is_watcher=False):
+        """Yield a refusal at ``key`` when Druks cannot make the client of the service
+        ``slug`` with ``get_client``. Druks makes the client of a sign-in with
+        ``get_client(connection)``, and the client of a card with ``get_client()``. A
+        Watcher file polls with the client, and a step makes a call with it."""
         # Druks gives get_client the sign-in as its first argument, not by its name.
         taken = [
             f"{parameter.name} only as a keyword argument"
             if parameter.kind == parameter.KEYWORD_ONLY
             else parameter.name
-            for parameter in signature.parameters.values()
+            for parameter in inspect.signature(get_client).parameters.values()
         ]
+        advice = "Watch another service." if is_watcher else "Call another service."
         if slug in self.sign_in_services and taken != ["connection"]:
+            does = "polls each sign-in" if is_watcher else "makes the call"
             yield (
-                "watches",
-                f"People sign in to '{slug}', so Druks polls each sign-in with the client "
-                f"that get_client(connection) makes. The get_client of '{slug}' takes "
-                f"{', '.join(taken) or 'nothing'}. Watch another service.",
+                key,
+                f"People sign in to '{slug}', so Druks {does} with the client that "
+                f"get_client(connection) makes. The get_client of '{slug}' takes "
+                f"{', '.join(taken) or 'nothing'}. {advice}",
             )
         elif slug not in self.sign_in_services and taken:
+            does = "polls its card" if is_watcher else "makes the call"
             yield (
-                "watches",
-                f"People do not sign in to '{slug}', so Druks polls its card with the client "
-                f"that get_client() makes. The get_client of '{slug}' takes "
-                f"{', '.join(taken)}. Watch another service.",
+                key,
+                f"People do not sign in to '{slug}', so Druks {does} with the client that "
+                f"get_client() makes. The get_client of '{slug}' takes "
+                f"{', '.join(taken)}. {advice}",
             )
-        elif watcher.call:
-            client = signature.return_annotation
-            name = watcher.call.partition(".")[2]
-            calls = [
-                each
-                for each, method in inspect.getmembers(client, inspect.iscoroutinefunction)
-                if list(inspect.signature(method).parameters)[1:2] == ["position"]
-            ]
-            if name not in calls:
-                yield (
-                    "call",
-                    f"The client of '{slug}' has no watcher call '{name}'. A watcher call is "
-                    "an async method whose first argument is position. Its watcher calls are: "
-                    f"{', '.join(calls) or 'none'}.",
-                )
-                return
-            try:
-                # The client and the position come before the arguments of ``with``.
-                inspect.signature(getattr(client, name)).bind(None, None, **watcher.arguments)
-            except TypeError as error:
-                yield (
-                    "with",
-                    f"'with' does not fit {watcher.call}: {error}. Give each argument that the "
-                    "call requires, and no argument that it does not take.",
-                )
 
 
 def read_service_watchers(manifests: dict[Path, spec.Manifest]) -> dict[Path, spec.Watcher]:

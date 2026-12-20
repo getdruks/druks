@@ -60,6 +60,8 @@ class GoogleCalendarClient(GoogleClient):
     """The calls that follow the events of the primary calendar of the signed-in person, whose
     address is ``email``."""
 
+    calls = ("list_changes", "list_new_events")
+
     def __init__(self, host: str, access_token: str, email: str) -> None:
         super().__init__(host, access_token)
         self.email = email

@@ -696,7 +696,7 @@ export interface WorkflowManifest {
   }
   inputs?: { name: string, label?: string, type?: string, optional?: boolean }[]
   instructions?: { name: string, prompt?: string }[]
-  steps: { name: string, run?: string, instruction?: string, ask?: string[], uses?: string }[]
+  steps: { name: string, run?: string, instruction?: string, ask?: string[], uses?: string, call?: string }[]
 }
 
 export interface WorkflowRun {

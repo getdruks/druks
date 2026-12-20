@@ -7,6 +7,7 @@ import subprocess
 import sys
 from contextlib import asynccontextmanager
 from datetime import UTC, datetime, timedelta
+from importlib import import_module
 from pathlib import Path
 from types import SimpleNamespace
 from unittest.mock import AsyncMock
@@ -838,17 +839,100 @@ inputs:
 steps:
   - {name: confirm, run: confirm, secrets: [acme_orders.api_key]}
 """
+# A step that calls the client of mailhost acts as the reader of the row.
+LETTERS_APP_FILE = """
+apiVersion: druks/v1
+kind: App
+name: read_letters
+records:
+  - name: Letter
+    fields:
+      - {name: mail_id, type: text, key: true}
+      - {name: reader, type: user}
+      - {name: body, type: markdown}
+workflows:
+  - name: read_letter
+    record: Letter
+    inputs:
+      - {name: folder, type: text, optional: true}
+    steps:
+      - name: read
+        actor: reader
+        call: mailhost.get_mail
+        access: [mailhost.read]
+        with:
+          mail_id: "{{ record.mail_id }}"
+          query: {folder: "{{ workflow.folder }}", limit: 5, labels: ["{{ record.mail_id }}", true]}
+        outputs:
+          - {name: body}
+      - {name: file, run: file}
+"""
+READ_WORKFLOW_FILE = """
+apiVersion: druks/v1
+kind: Workflow
+name: read-new-mail
+runs:
+  onEvent:
+    mailhost.mail_received: {}
+inputs:
+  - {name: account, type: mailhost}
+  - {name: sender, type: text, optional: true}
+steps:
+  - name: read
+    call: mailhost.get_mail
+    access: [mailhost.read]
+    with:
+      mail_id: "{{ workflow.sender }}"
+"""
+# The example of the docs of Postiz.
+PUBLISH_WORKFLOW_FILE = """
+apiVersion: druks/v1
+kind: Workflow
+name: publish-a-post
+runs:
+  onDemand: true
+inputs:
+  - {name: channel, type: text}
+  - {name: text, type: text}
+  - {name: date, type: text}
+outputs:
+  - {name: posts}
+steps:
+  - name: publish
+    call: postiz.create_post
+    with:
+      post:
+        type: schedule
+        date: "{{ workflow.date }}"
+        shortLink: false
+        tags: []
+        posts:
+          - integration: {id: "{{ workflow.channel }}"}
+            value: [{content: "{{ workflow.text }}", image: []}]
+            settings: {__type: linkedin}
+    outputs:
+      - name: posts
+        many: true
+        fields:
+          - {name: post_id, type: text}
+          - {name: integration, type: text}
+"""
 
 
 class MailClient:
     """The client of mailhost, with the token of a sign-in. ``list_new_mail`` is its watcher
-    call, and a test gives its answer."""
+    call, ``get_mail`` its step call, and a test gives the answer of each."""
+
+    calls = ("list_new_mail", "get_mail")
 
     def __init__(self, credential: str):
         self.credential = credential
 
     async def list_new_mail(self, position, folder, limit=50):
         return position, []
+
+    async def get_mail(self, mail_id, query=None):
+        return {}
 
 
 async def poll(mailhost, position, folder):
@@ -906,6 +990,9 @@ async def runtime(tmp_path_factory):
     (data_dir / "manifests" / "acme-orders.yaml").write_text(ORDERS_SERVICE_FILE)
     (data_dir / "manifests" / "acme-new-orders.yaml").write_text(ORDERS_WATCHER_FILE)
     (data_dir / "manifests" / "confirm-new-orders.yaml").write_text(CONFIRM_WORKFLOW_FILE)
+    (data_dir / "manifests" / "read-letters.yaml").write_text(LETTERS_APP_FILE)
+    (data_dir / "manifests" / "read-new-mail.yaml").write_text(READ_WORKFLOW_FILE)
+    (data_dir / "manifests" / "publish-a-post.yaml").write_text(PUBLISH_WORKFLOW_FILE)
     shutil.copy(Path(__file__).parent / "vendor-review.yaml", data_dir / "manifests")
     shutil.copy(Path(__file__).parent / "mailgun.yaml", data_dir / "manifests")
     restore_webhooks = snapshot_webhooks()
@@ -990,6 +1077,8 @@ async def runtime(tmp_path_factory):
         async def get_client(cls, connection) -> MailClient:
             return MailClient(await connection.get_access_token())
 
+    # A step of the files calls Postiz, which no app of the suite loads.
+    service_registry.register(import_module("druks.services.postiz").Postiz)
     configure_settings(Settings(database_url=URL, data_dir=data_dir))  # pyright: ignore[reportCallIssue]
     loader.load_installed_apps()
     workflow = get_workflow("run_peers.score_peer")
@@ -1527,7 +1616,7 @@ async def test_two_steps_on_one_instruction_are_two_checkpoints_in_one_session_a
         "run_peers.review_peer.step.close.write",
     ]
     first, second = box.run_agent.await_args_list
-    assert first.args[0].continued_session is None
+    assert not first.args[0].continued_session
     assert second.args[0].continued_session == (
         first.kwargs["artifact_dir"] / first.kwargs["call_id"] / first.args[0].session_filename
     )
@@ -1592,7 +1681,7 @@ async def test_a_call_whose_box_is_gone_after_a_stop_starts_again_in_a_new_box(
     ]
     assert [host for event, host in box.log if event == "agent"] == ["host-1", "host-2", "host-3"]
     # The call that starts again does not go on in the session of the call that died.
-    assert box.run_agent.await_args_list[1].args[0].continued_session is None
+    assert not box.run_agent.await_args_list[1].args[0].continued_session
 
 
 @pytest.fixture
@@ -2132,16 +2221,6 @@ async def add_rival(runtime, repo, brand=None, **fields):
     )
 
 
-async def list_started(runtime, answer: dict) -> list[tuple[str, str]]:
-    """Wait for the end of each run that an action names in ``started``, and give each
-    workflow with the key of the row of its run."""
-    started = []
-    for entry in answer["started"]:
-        run = await wait_for_the_end(runtime.engine, entry["run"])
-        started.append((entry["workflow"], run.subject_key))
-    return sorted(started)
-
-
 async def test_an_edit_that_moves_a_rival_starts_the_listeners_of_both_brands_and_of_the_rival_once(
     runtime, box
 ):
@@ -2156,7 +2235,11 @@ async def test_an_edit_that_moves_a_rival_starts_the_listeners_of_both_brands_an
             json={"brand": "move-new"},
         )
 
-    assert await list_started(runtime, edited.json()) == [
+    started = []
+    for entry in edited.json()["started"]:
+        run = await wait_for_the_end(runtime.engine, entry["run"])
+        started.append((entry["workflow"], run.subject_key))
+    assert sorted(started) == [
         ("compare_rival", "getdruks/move"),
         ("sum_up_brand", "move-new"),
         ("sum_up_brand", "move-old"),
@@ -2387,7 +2470,7 @@ async def test_a_finished_workflow_file_starts_listeners_with_no_row_and_a_retry
     async with asgi_client(api) as client:
         shown = await client.get(f"/api/runs/{filing.id}")
         retried = await client.post(f"/api/runs/{filing.id}/retry")
-    assert shown.json()["subject"] is None
+    assert not shown.json()["subject"]
     retry = await wait_for_the_end(runtime.engine, retried.json()["run"])
     assert retry.state == RunState.FINISHED
     async with get_session(runtime.engine) as session:
@@ -2748,7 +2831,7 @@ async def test_a_subscriber_that_raises_rolls_the_save_and_its_runs_back(runtime
     rolled_back = await get_issue(runtime, url)
     await deliver("issue.saved", url=url, title="T", brief="b")
 
-    assert rolled_back is None
+    assert not rolled_back
     issue = await get_issue(runtime, url)
     [triaged] = await list_ended_runs(runtime, TRIAGE, issue)
     assert triaged.state == RunState.FINISHED
@@ -2962,7 +3045,7 @@ TRIAGE_MAIL = "triage_mail.triage"
 @pytest.fixture
 async def inboxes(runtime, box, monkeypatch):
     """No position of a watcher, and no sign-in that lists an app. A sign-in to mailhost
-    gets the token ``token-<its id>``, and each step of ``triage`` ends well."""
+    gets the token ``token-<its id>``, and each script ends well."""
 
     async def get_oauth_client(cls):
         return OauthClient(provider=cls.slug)
@@ -3400,3 +3483,215 @@ async def test_check_step_gives_a_box_the_card_secret_and_saves_no_run(runtime, 
             select(SandboxIdentity).order_by(SandboxIdentity.id.desc()).limit(1)
         )
     assert (identity.scoped_to, identity.run_id) == ("exec", None)
+
+
+READ_LETTER = "read_letters.read_letter"
+
+
+def answering_mail(monkeypatch, answer) -> list[tuple]:
+    """Make ``get_mail`` of ``MailClient`` give ``answer``. Return the calls as they come,
+    each with the credential of the client, the mail and the query."""
+    calls = []
+
+    async def get_mail(self, mail_id, query=None):
+        calls.append((self.credential, mail_id, query))
+        return answer
+
+    monkeypatch.setattr(MailClient, "get_mail", get_mail)
+    return calls
+
+
+async def read_letter(runtime, username, scopes=("mail.read",), **inputs):
+    """A Letter that ``username`` reads, with a sign-in of that person to mailhost that
+    allows the app, and its run of ``read_letter`` once it ended. The mail of the Letter
+    is the name of the person."""
+    account, sign_in = await sign_in_to(runtime, "mailhost", username, scopes)
+    async with session_scope(runtime.engine) as session:
+        (await session.get(VaultSecret, sign_in)).apps = ["read_letters"]
+    workflow = get_workflow(READ_LETTER)
+    letter = await add_row(runtime.engine, workflow.subject, mail_id=username, reader=account.id)
+    run = await wait_for_the_end(runtime.engine, await workflow.start(inputs, subject=letter))
+    return letter, sign_in, run
+
+
+async def test_a_call_step_calls_as_its_actor_with_no_box_and_its_answer_goes_to_its_output(
+    runtime, box, inboxes, monkeypatch
+):
+    calls = answering_mail(monkeypatch, {"body": "# Hi", "subject": "Hi"})
+
+    username = f"ann-{uuid4()}@example.com"
+
+    letter, sign_in, run = await read_letter(runtime, username, folder="Inbox")
+
+    assert (run.state, run.failure) == (RunState.FINISHED, None)
+    # Each text of 'with' is a template, and each other value keeps its type.
+    assert calls == [
+        (
+            f"token-{sign_in}",
+            username,
+            {"folder": "Inbox", "limit": 5, "labels": [username, True]},
+        )
+    ]
+    table = letter.__table__
+    async with get_session(runtime.engine) as session:
+        assert await session.scalar(select(table.c.body).where(table.c.id == letter.id)) == "# Hi"
+    # The one box is the box of ``file``, which reads the answer of the call.
+    assert [event for event, _ in box.log] == ["start", "release"]
+    [stdin] = list_stdins(box, "file")
+    assert stdin["workflow"]["body"] == "# Hi"
+
+
+@pytest.mark.parametrize(
+    ("answer", "failure"),
+    [
+        (
+            None,
+            'called mailhost.get_mail with {{"mail_id":"{mail}","query":{{"folder":"Inbox",'
+            '"limit":5,"labels":["{mail}",true]}}}}, and Mailhost has nothing for it, for '
+            "example because a person deleted it.",
+        ),
+        (
+            {"subject": "Hi"},
+            "called mailhost.get_mail, and its answer does not fit the outputs of the step: "
+            "body: Field required.",
+        ),
+    ],
+)
+async def test_a_call_answer_without_the_outputs_of_the_step_fails_the_run(
+    runtime, box, inboxes, monkeypatch, answer, failure
+):
+    answering_mail(monkeypatch, answer)
+
+    username = f"cy-{uuid4()}@example.com"
+
+    _, _, run = await read_letter(runtime, username, folder="Inbox")
+
+    assert run.state == RunState.FAILED
+    failure = failure.format(mail=username)
+    assert run.failure.startswith(f"The step 'read' of the workflow '{READ_LETTER}' {failure}")
+
+
+async def test_a_call_step_fails_before_the_call_when_the_sign_in_lacks_its_access(
+    runtime, box, inboxes, monkeypatch
+):
+    calls = answering_mail(monkeypatch, {"body": "# Hi"})
+    username = f"di-{uuid4()}@example.com"
+
+    _, _, run = await read_letter(runtime, username, scopes=(), folder="Inbox")
+
+    assert (run.state, run.failure) == (
+        RunState.FAILED,
+        f"The step 'read' of the workflow '{READ_LETTER}' did not run. The sign-in to "
+        f"mailhost of {username} does not grant mailhost.read. Connect it again in "
+        "Settings, then start the workflow again.",
+    )
+    assert calls == []
+
+
+async def test_a_call_step_of_a_workflow_on_a_sign_in_calls_with_that_sign_in(
+    runtime, box, inboxes, monkeypatch
+):
+    calls = answering_mail(monkeypatch, {"body": "# Hi"})
+    _, sign_in = await sign_in_to(runtime, "mailhost", f"eve-{uuid4()}@example.com", ["mail.read"])
+    async with session_scope(runtime.engine) as session:
+        (await session.get(VaultSecret, sign_in)).apps = ["read-new-mail"]
+    before = await list_run_ids(runtime, "read-new-mail")
+
+    async with session_scope(runtime.engine):
+        await publish("mailhost.mail_received", sign_in=sign_in, sender="m-7")
+
+    [run] = await list_new_runs(runtime, "read-new-mail", before)
+    assert (run.state, run.failure) == (RunState.FINISHED, None)
+    assert calls == [(f"token-{sign_in}", "m-7", None)]
+
+
+PUBLISH_POST = "publish-a-post"
+POSTED = {"channel": "li-1", "text": "Hello", "date": "2027-01-04T09:00:00Z"}
+CREATED_POSTS = [
+    {"postId": "cm4post1", "integration": "li-1"},
+    {"postId": "cm4post2", "integration": "x-1"},
+]
+
+
+@pytest.fixture
+async def postiz_api(runtime, monkeypatch):
+    """The API of the Postiz of the card, with the key ``pz-key``. Each request takes the
+    next of ``answers``."""
+    async with session_scope(runtime.engine):
+        await connect_service(
+            "postiz",
+            identity={"api_url": "https://postiz.example.com/api"},
+            secrets={"api_key": "pz-key"},
+        )
+    fake = SimpleNamespace(requests=[], answers=[])
+    send = httpx.AsyncHTTPTransport.handle_async_request
+
+    def handle(request: httpx.Request) -> httpx.Response:
+        fake.requests.append(request)
+        return fake.answers.pop(0)
+
+    async def handle_async_request(self, request):
+        # Druks sends other requests of its own while a run goes, such as a read of the
+        # usage of a provider.
+        if request.url.host != "postiz.example.com":
+            return await send(self, request)
+        return await httpx.MockTransport(handle).handle_async_request(request)
+
+    monkeypatch.setattr(httpx.AsyncHTTPTransport, "handle_async_request", handle_async_request)
+    yield fake
+    async with session_scope(runtime.engine) as session:
+        await service_registry.get("postiz").disconnect(session)
+
+
+async def test_a_call_of_postiz_posts_with_the_key_of_the_card_and_gives_each_post(
+    runtime, box, postiz_api
+):
+    postiz_api.answers = [httpx.Response(201, json=CREATED_POSTS)]
+
+    run_id = await get_workflow(PUBLISH_POST).start(POSTED, subject=None)
+
+    # A run with no record writes no event, so DBOS alone holds its result.
+    assert await (await get_dbos_client().retrieve_workflow_async(run_id)).get_result() == {
+        "posts": [
+            {"post_id": "cm4post1", "integration": "li-1"},
+            {"post_id": "cm4post2", "integration": "x-1"},
+        ]
+    }
+    [request] = postiz_api.requests
+    assert (str(request.url), request.headers["Authorization"]) == (
+        "https://postiz.example.com/api/public/v1/posts",
+        "pz-key",
+    )
+
+
+@pytest.mark.parametrize(
+    ("answer", "failure"),
+    [
+        (
+            httpx.Response(400, json={"name": "linkedin", "message": "The post is too long"}),
+            "Postiz refused it: Postiz answered POST "
+            "https://postiz.example.com/api/public/v1/posts with HTTP 400: linkedin: The post "
+            "is too long",
+        ),
+        # Postiz created the post, and its answer is no JSON.
+        (
+            httpx.Response(201, text="<html>Created</html>"),
+            "Druks got no answer of Postiz that it could read: JSONDecodeError. Postiz may "
+            "have done what the step asked. Look in Postiz before you retry the run, because "
+            "a retry calls it again.",
+        ),
+    ],
+)
+async def test_a_refusal_and_an_answer_that_druks_cannot_read_fail_the_run_with_their_reasons(
+    runtime, box, postiz_api, answer, failure
+):
+    postiz_api.answers = [answer]
+
+    run_id = await get_workflow(PUBLISH_POST).start(POSTED, subject=None)
+
+    run = await wait_for_the_end(runtime.engine, run_id)
+    assert (run.state, run.failure) == (
+        RunState.FAILED,
+        f"The step 'publish' of the workflow '{PUBLISH_POST}' called postiz.create_post, and "
+        f"{failure}",
+    )

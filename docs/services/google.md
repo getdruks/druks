@@ -125,7 +125,11 @@ run: |
       position, changes = await gmail.list_changes(position, kind="labelAdded", label=label)
       # Gmail also lists each other label that such a mail gets, such as a star.
       ids = [change["message"]["id"] for change in changes if label_id in change["labelIds"]]
-      mails = [await gmail.get_message(message_id) for message_id in dict.fromkeys(ids)]
+      # The event takes no body, so Gmail sends the headers alone.
+      mails = [
+          await gmail.get_message(message_id, has_body=False)
+          for message_id in dict.fromkeys(ids)
+      ]
       return position, [mail for mail in mails if mail]
 with:
   label: Billing
@@ -167,6 +171,41 @@ too, the next poll tries again from the saved position. See
 Druks saves the new position before it publishes events. If a subscriber
 fails, the next poll skips those events. A manual retry can repeat them.
 See [A Watcher file](/manifest-files#a-watcher-file).
+
+### Read the body of a mail in a step
+
+The event gives the snippet of a mail, not its body. A step reads the body with
+`get_message` of the client, on the sign-in of the run:
+
+```yaml
+apiVersion: druks/v1
+kind: Workflow
+name: read-invoice-mail
+runs:
+  onEvent:
+    gmail.email_received: {}
+inputs:
+  - {name: account, type: gmail}
+  - {name: message_id, type: text, optional: true}
+steps:
+  - name: read
+    needs: [message_id]
+    call: gmail.get_message
+    access: [gmail.read]
+    with:
+      message_id: "{{ workflow.message_id }}"
+    outputs:
+      - {name: body, type: markdown, optional: true}
+```
+
+A later step reads the body as `workflow.body`. `get_message` needs
+`gmail.read`, so the step names it in `access`, and the workflow asks for it.
+The step can take each key of the mail as an output with its name, as
+[Gmail in a Python app](#gmail-in-a-python-app) lists them. `body` is the
+plain text of the mail, or else the text that its HTML shows, or null. When a
+person deleted the mail before the step, the run fails, and the failure names
+the mail. See
+[A step that calls a client](/manifest-files#a-step-that-calls-a-client).
 
 ## Start a workflow when a file is added to Google Drive
 
@@ -461,8 +500,11 @@ of a sign-in. It follows the mailbox of the sign-in with these calls of the
   changes of mail under that label count.
 - `list_new_messages(position, label="INBOX")`, which returns
   `(position, mails)`: the mail that arrived under `label` after `position`,
-  each as `get_message` gives it, and the position after it
-- `get_message(message_id)`, one mail, or `None` when a person deleted it
+  each as `get_message(message_id, has_body=False)` gives it, and the position
+  after it
+- `get_message(message_id, *, has_body=True)`, one mail, or `None` when a
+  person deleted it. It is the step call of the client: see
+  [Read the body of a mail in a step](#read-the-body-of-a-mail-in-a-step)
 - `get_label_id(label)`, Gmail's ID of the label that the mailbox shows under
   the name `label`, or `None` when the mailbox has no such label
 
@@ -487,8 +529,9 @@ the position of now and no change.
 and leaves out the mail that a person deleted since. Gmail can list a mail
 again later, so a later call can return the same mail again.
 
-`get_message` reads the headers and the snippet of a mail, not its body or
-its attachments. It returns a dict with these keys:
+`get_message` reads the headers, the snippet and the text of a mail, not its
+attachments. With `has_body=False`, Gmail sends only the headers and the
+snippet, and the dict has no `body`. It returns a dict with these keys:
 
 | Key | Value |
 | --- | --- |
@@ -498,6 +541,7 @@ its attachments. It returns a dict with these keys:
 | `recipients` | Lowercase addresses of the To and Cc headers, without the display names |
 | `subject` | Subject header, or `None` |
 | `snippet` | Plain text after Druks decodes HTML entities once, or `None` |
+| `body` | The `text/plain` part of the mail, or else the text that its `text/html` part shows, or `None` |
 
 The client sends each request once, and does not try it again. When Google
 refuses a request, a call raises `GoogleError`. See

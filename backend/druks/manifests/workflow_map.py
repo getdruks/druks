@@ -28,8 +28,8 @@ def list_value_links(entries: Sequence[spec.Entry]) -> set[str]:
     return links
 
 
-def list_access_links(names: list[str]) -> set[str]:
-    """The service of each name of ``access`` or ``secrets``."""
+def list_service_links(names: list[str]) -> set[str]:
+    """The part of the service that each name starts with: ``gmail`` of ``gmail.read``."""
     return {f"Service:{name.partition('.')[0]}" for name in names}
 
 
@@ -44,7 +44,9 @@ def list_workflow_links(
     links |= {f"Workflow:{name}" for name in workflow.runs.on_workflow_finished}
     links |= {events[name] for name in workflow.runs.on_event if name in events}
     for step in workflow.steps:
-        links |= list_access_links([*step.access, *step.secrets])
+        links |= list_service_links([*step.access, *step.secrets])
+        if step.call:
+            links |= list_service_links([step.call])
         if step.uses in files:
             links.add(files[step.uses])
     return links
@@ -77,11 +79,11 @@ def list_file_parts(
         match manifest.kind:
             case "Step":
                 part["uses"] |= list_value_links(manifest.inputs)
-                part["uses"] |= list_access_links([*manifest.access, *manifest.secrets])
+                part["uses"] |= list_service_links([*manifest.access, *manifest.secrets])
                 part["inputs"] = manifest.inputs
                 part["outputs"] = manifest.outputs
             case "Watcher":
-                part["uses"] |= list_access_links([manifest.watches, *manifest.access])
+                part["uses"] |= list_service_links([manifest.watches, *manifest.access])
                 part["event"] = manifest.emits.name
                 part["live"] = live.get(manifest.name, 0)
             case "Workflow":

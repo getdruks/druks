@@ -1,3 +1,4 @@
+import base64
 import json
 import sys
 import threading
@@ -362,6 +363,7 @@ async def test_get_message_gives_the_addresses_the_subject_and_the_snippet_of_a_
         "recipients": ["ann@example.org", "jane@example.org", "bob@example.org"],
         "subject": "Invoice",
         "snippet": "A &amp; B",
+        "body": None,
     }
     assert await gmail.get_message("bare") == {
         "message_id": "bare",
@@ -370,12 +372,64 @@ async def test_get_message_gives_the_addresses_the_subject_and_the_snippet_of_a_
         "recipients": [],
         "subject": None,
         "snippet": None,
+        "body": None,
     }
-    assert await gmail.get_message("deleted") is None
-    fields = {"format": ["full"], "fields": ["id,threadId,snippet,payload/headers"]}
+    assert not await gmail.get_message("deleted")
+    fields = {"format": ["full"], "fields": ["id,threadId,snippet,payload"]}
     assert [(path, query) for _, path, query in gmail_api.requests] == [
         (f"messages/{message_id}", fields) for message_id in ("full", "bare", "deleted")
     ]
+
+
+def part(mime_type, text, charset="utf-8", **fields):
+    """A part of a mail, with its content as Gmail encodes it, with no padding."""
+    return {
+        "mimeType": mime_type,
+        "headers": [{"name": "Content-Type", "value": f'{mime_type}; charset="{charset}"'}],
+        "body": {"data": base64.urlsafe_b64encode(text.encode(charset)).decode().rstrip("=")},
+        **fields,
+    }
+
+
+def parts(mime_type, *inner_parts):
+    return {"mimeType": mime_type, "body": {"size": 0}, "parts": list(inner_parts)}
+
+
+HTML = """<html><head><style>p {color: red}</style></head><body>
+<p>Hello <b>Ann</b>,</p><div>The invoice
+  is   paid.</div>Thanks &amp; bye<br>Bo<script>track()</script></body></html>"""
+
+
+@pytest.mark.parametrize(
+    ("payload", "body"),
+    [
+        (part("text/plain", "Grüße, Ann", charset="iso-8859-1"), "Grüße, Ann"),
+        (
+            parts(
+                "multipart/alternative",
+                part("text/plain", "Hello Ann"),
+                part("text/html", "<p>Hello <b>Ann</b></p>"),
+            ),
+            "Hello Ann",
+        ),
+        (
+            parts(
+                "multipart/mixed",
+                parts("multipart/related", part("text/html", HTML)),
+                part("text/plain", "An attachment", filename="notes.txt"),
+            ),
+            "Hello Ann,\nThe invoice is paid.\nThanks & bye\nBo",
+        ),
+    ],
+)
+async def test_get_message_gives_the_plain_text_of_a_mail_or_else_the_text_of_its_html(
+    sign_in, payload, body
+):
+    mailbox = Mailbox()
+    mailbox.messages = {"m": {"id": "m", "threadId": "thread-1", "payload": payload}}
+    gmail = await sign_in(mailbox)
+
+    assert (await gmail.get_message("m"))["body"] == body
 
 
 async def test_list_new_messages_reads_each_new_mail_once_in_history_order(gmail_api, sign_in):
@@ -392,9 +446,8 @@ async def test_list_new_messages_reads_each_new_mail_once_in_history_order(gmail
 
     assert position == str(mailbox.history_id)
     assert [mail["message_id"] for mail in mails] == ["b", "a", "c"]
-    assert [path for _, path, _ in gmail_api.requests if path.startswith("messages/")] == [
-        "messages/b",
-        "messages/a",
-        "messages/deleted",
-        "messages/c",
-    ]
+    assert all("body" not in mail for mail in mails)
+    fields = {"format": ["full"], "fields": ["id,threadId,snippet,payload/headers"]}
+    assert [
+        (path, query) for _, path, query in gmail_api.requests if path.startswith("messages/")
+    ] == [(f"messages/{message_id}", fields) for message_id in ("b", "a", "deleted", "c")]

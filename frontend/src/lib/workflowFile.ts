@@ -6,6 +6,7 @@ export type FilePath = (string | number)[]
 export type StartKind = 'onEvent' | 'onSchedule' | 'onWorkflowFinished' | 'onDemand'
 type Instruction = { name: string, prompt?: string, outputs?: WorkflowValue[], skills?: string[] }
 export type FileStep = WorkflowManifest['steps'][number] & {
+  with?: Record<string, unknown>
   outputs?: WorkflowValue[]
   needs?: string[]
   access?: string[]
@@ -68,8 +69,9 @@ function isInstruction(value: unknown) {
 
 function isStep(value: unknown) {
   return isMapping(value)
-    && hasOnly(value, ['name', 'instruction', 'run', 'uses'], isText)
+    && hasOnly(value, ['name', 'instruction', 'run', 'uses', 'call'], isText)
     && hasOnly(value, ['ask', 'access', 'needs'], isTextList)
+    && hasOnly(value, ['with'], isMapping)
     && hasOnly(value, ['outputs'], isValueList)
 }
 
@@ -400,6 +402,14 @@ export function templateReads(text: string) {
   return (text.match(TEMPLATE) ?? []).flatMap((part) => Array.from(part.matchAll(VALUE_READ), (match) => match[1]!))
 }
 
+/** Each text inside ``value``, the ``with`` of a step or a part of it, with its path from ``path``.
+ * Each one is a template. */
+export function listTexts(value: unknown, path: FilePath = []): [FilePath, string][] {
+  if (typeof value === 'string') return [[path, value]]
+  if (Array.isArray(value)) return value.flatMap((item, index) => listTexts(item, [...path, index]))
+  return isMapping(value) ? Object.entries(value).flatMap(([key, item]) => listTexts(item, [...path, key])) : []
+}
+
 export function scriptReads(script: string) {
   return Array.from(script.matchAll(SCRIPT_READ), (match) => match[1]!)
 }
@@ -458,6 +468,7 @@ export function renameValue(text: string, path: FilePath, name: string, { giver,
     updateReads([...path, 'needs'], step.needs)
     updateReads([...path, 'ask'], step.ask)
     updateText([...path, 'run'], step.run)
+    listTexts(step.with, [...path, 'with']).forEach(([place, value]) => updateText(place, value))
     updateOutputs(path, step.outputs)
     const instruction = instructions.findIndex((item) => item.name === step.instruction)
     if (instruction >= 0) {

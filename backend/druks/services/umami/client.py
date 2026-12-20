@@ -22,6 +22,7 @@ def website_path(website_id: str) -> str:
 class UmamiClient(ServiceClient):
     name = "Umami"
     error = UmamiError
+    calls = ("list_daily_visits",)
 
     def __init__(self, url: str, api_key: str) -> None:
         self.url = url

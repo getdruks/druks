@@ -137,6 +137,54 @@ reference of Postiz describes the figures. For the retries of a poll, its time
 limit, and what a failed poll keeps, see
 [A watcher that calls a client](/manifest-files#a-watcher-that-calls-a-client).
 
+## Publish a post from a step
+
+A step of a workflow calls `create_post` of the client, with the key of the
+card. It needs no box and no secret:
+
+```yaml
+apiVersion: druks/v1
+kind: Workflow
+name: publish-a-post
+runs:
+  onDemand: true
+inputs:
+  - {name: channel, type: text}
+  - {name: text, type: text}
+  - {name: date, type: text}
+outputs:
+  - {name: posts}
+steps:
+  - name: publish
+    call: postiz.create_post
+    with:
+      post:
+        type: schedule
+        date: "{{ workflow.date }}"
+        shortLink: false
+        tags: []
+        posts:
+          - integration: {id: "{{ workflow.channel }}"}
+            value: [{content: "{{ workflow.text }}", image: []}]
+            settings: {__type: linkedin}
+    outputs:
+      - name: posts
+        many: true
+        fields:
+          - {name: post_id, type: text}
+          - {name: integration, type: text}
+```
+
+`post` is Postiz's body of `POST /posts`. `channel` is the `id` of a channel, as
+`list_integrations()` gives it, and `date` is an ISO 8601 time, such as
+`2027-01-04T09:00:00Z`. The step gets `posts`: each post that Postiz created,
+with its `postId` as `post_id` and the `id` of its channel as `integration`.
+
+When Postiz refuses the post, the run fails with the reason of Postiz. When
+Druks gets no answer of Postiz that it can read, Postiz may have created the
+post, so look in Postiz before you retry the run. See
+[A step that calls a client](/manifest-files#a-step-that-calls-a-client).
+
 ## What the API key permits
 
 The key acts as the whole organization: it reads and connects its channels,
@@ -169,7 +217,10 @@ own JSON.
 - `upload(name, content)`: stores a picture or a video in the media of the
   organization. A post names the `id` and the `path` of the answer in `image`
 - `create_post(post)`: creates the posts of `post`, Postiz's body of
-  `POST /posts`, and returns the `postId` and the `integration` of each one
+  `POST /posts`. It returns `posts`: each post of Postiz's answer, with its
+  `postId` as `post_id` and its `integration`. It is the step call of the
+  client: see
+  [Publish a post from a step](#publish-a-post-from-a-step)
 - `list_posts(start_date, end_date)`: the posts between two ISO 8601 times
 - `delete_post(post_id)`: deletes the post with each post of its group
 - `get_post_analytics(post_id)`: the figures of the post with the Postiz `id`

@@ -190,7 +190,10 @@ async def test_the_card_refuses_a_key_when_postiz_gives_no_answer(
 
 async def test_each_call_sends_postiz_its_request_with_the_key(postiz, card, postiz_api):
     connect = {"url": "https://postiz.example.com/integrations/connect/7f3a"}
-    created = [{"postId": "cm4post", "integration": LINKEDIN["id"]}]
+    created = [
+        {"postId": "cm4post", "integration": LINKEDIN["id"]},
+        {"postId": "cm4post2", "integration": "x-1"},
+    ]
     analytics = [series("Likes", ("2027-01-05", "150"), ("2027-01-06", "175"))]
     postiz_api.answers = [
         httpx.Response(200, json=[LINKEDIN]),
@@ -208,7 +211,12 @@ async def test_each_call_sends_postiz_its_request_with_the_key(postiz, card, pos
         await client.create_connect_link("linkedin", "https://acme.example/done") == connect["url"]
     )
     assert await client.upload("launch.png", b"\x89PNG") == MEDIA
-    assert await client.create_post(POST) == created
+    assert await client.create_post(POST) == {
+        "posts": [
+            {"post_id": "cm4post", "integration": LINKEDIN["id"]},
+            {"post_id": "cm4post2", "integration": "x-1"},
+        ]
+    }
     assert await client.list_posts("2027-01-04T00:00:00Z", "2027-01-11T00:00:00Z") == [
         {"id": "cm4post", "group": "g1"}
     ]

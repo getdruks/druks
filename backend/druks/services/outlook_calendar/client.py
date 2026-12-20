@@ -59,6 +59,8 @@ class OutlookCalendarClient(MicrosoftClient):
     returns Graph's answer. The client sends no time zone preference, so Graph gives the times
     of a calendar view, of a schedule and of an event in UTC."""
 
+    calls = ("list_new_events",)
+
     def __init__(self, host: str, access_token: str, email: str) -> None:
         super().__init__(host, access_token)
         self.email = email
