@@ -348,6 +348,22 @@ class GitHubClient:
         response = await self._github.rest.pulls.async_get(owner, name, pr_number)
         return response.parsed_data.model_dump()
 
+    async def get_merge_commit(self, repo: str, pr_number: int) -> str:
+        """The sha of the commit that merged the pull request. GitHub's REST answer for a
+        pull request does not have it."""
+        owner, name = repo.split("/", 1)
+        answer = await self._github.async_graphql(
+            """
+            query MergeCommit($owner: String!, $name: String!, $number: Int!) {
+              repository(owner: $owner, name: $name) {
+                pullRequest(number: $number) { mergeCommit { oid } }
+              }
+            }
+            """,
+            {"owner": owner, "name": name, "number": pr_number},
+        )
+        return answer["repository"]["pullRequest"]["mergeCommit"]["oid"]
+
     async def squash_merge_pull_request(self, repo: str, pr_number: int) -> bool:
         # No commit_title: GitHub then titles the squash commit from the PR title.
         owner, name = repo.split("/", 1)

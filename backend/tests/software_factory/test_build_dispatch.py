@@ -579,6 +579,7 @@ async def _a_branch_that_follows_a_blockers_pr(monkeypatch, *, blocker: dict, pr
     pull_requests = {81: blocker, 83: {"base": {"ref": pr_base}}}
     github = SimpleNamespace(
         get_pull_request=AsyncMock(side_effect=lambda repo, number: pull_requests[number]),
+        get_merge_commit=AsyncMock(return_value="merge-sha"),
         get_repository=AsyncMock(return_value={"default_branch": "main"}),
         update_pull_request_base=AsyncMock(),
         has_commit=AsyncMock(return_value=False),
@@ -593,12 +594,7 @@ async def _a_branch_that_follows_a_blockers_pr(monkeypatch, *, blocker: dict, pr
 
 
 _OPEN_BLOCKER = {"state": "open", "merged": False, "head": {"ref": "agent/ACME-80"}}
-_MERGED_BLOCKER = {
-    "state": "closed",
-    "merged": True,
-    "merge_commit_sha": "merge-sha",
-    "head": {"ref": "agent/ACME-80"},
-}
+_MERGED_BLOCKER = {"state": "closed", "merged": True, "head": {"ref": "agent/ACME-80"}}
 
 
 async def test_a_branch_moves_onto_the_new_tip_of_its_open_blocker_from_the_commit_it_sits_on(
@@ -658,6 +654,7 @@ async def test_a_branch_that_its_implementer_moved_onto_the_merge_stays_and_its_
 
     await follow_blocker._function(work_item_id=item.id)
 
+    github.get_merge_commit.assert_awaited_once_with("o/r", 81)
     github.has_commit.assert_awaited_once_with("o/r", "agent/ACME-82", "merge-sha")
     await druks_db.refresh(run)
     assert not run.failure
