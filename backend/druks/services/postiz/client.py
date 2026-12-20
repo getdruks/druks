@@ -1,3 +1,7 @@
+from collections.abc import Sequence
+from contextlib import suppress
+from datetime import UTC, datetime, timedelta
+from operator import itemgetter
 from urllib.parse import quote
 
 import httpx
@@ -5,6 +9,15 @@ import httpx
 from druks.services.client import ServiceClient
 
 from .exceptions import PostizError
+
+RESULTS_PER_POLL = 10
+# Each figure of a result, and the labels that the networks give it in Postiz.
+FIGURES = {
+    "views": ("Views", "Impressions"),
+    "likes": ("Likes", "Reactions"),
+    "comments": ("Comments", "Replies"),
+    "shares": ("Shares", "Retweets"),
+}
 
 
 class PostizClient(ServiceClient):
@@ -72,3 +85,92 @@ class PostizClient(ServiceClient):
     async def delete_post(self, post_id: str) -> None:
         """Delete the post ``post_id`` with each post of its group: ``DELETE /posts/{id}``."""
         await self.request("DELETE", f"/posts/{quote(post_id, safe='')}")
+
+    async def get_post_analytics(self, post_id: str) -> list[dict] | dict:
+        """The figures of the post ``post_id``, the ``id`` of the post in Postiz, over the last
+        seven days: ``GET /analytics/post/{id}``. Each figure has a ``label``, such as
+        ``Likes``, and in ``data`` a ``total`` for each ``date``. Postiz answers an empty list
+        when the network did not give the figures, and ``{"missing": True}`` in place of a
+        list for a post with the ``releaseId`` ``missing``."""
+        return await self.request(
+            "GET", f"/analytics/post/{quote(post_id, safe='')}", params={"date": 7}
+        )
+
+    async def list_due_results(
+        self, position: dict | None, *, hours: Sequence[float] = (48, 168)
+    ) -> tuple[dict, list[dict]]:
+        """The results of the published posts that reached an age in ``hours`` after
+        ``position``, and the position after them. An age counts from the ``publishDate`` of
+        the post. A post with no ``releaseId``, or with the ``releaseId`` ``missing``, gives no
+        result. Neither does a post that repeats: Postiz lists it once for each time that it
+        repeats, each with the same ``id`` and the ``releaseId`` of the last time, so no age
+        of it has figures of its own. A post that reached more than one age gives one result,
+        for the newest age, because Postiz has only the figures of now. A poll reads the
+        figures of at most ``RESULTS_PER_POLL`` posts, the posts that became due first, and
+        the rest come with the next position. Without a position, the position of now and no
+        result, so a post gives no result for an age that it reached before.
+
+        The position holds ``since``: each age that a post reached before it is done. It is
+        the time of the poll when no post waits, and else the time when the first waiting
+        post became due. It also holds ``done``, the newest age done of each post that the
+        search of the poll found, so that no poll gives an age twice."""
+        now = datetime.now(UTC)
+        if not position:
+            return {"since": now.isoformat(), "done": {}}, []
+        ages = sorted(hours)
+        since = datetime.fromisoformat(position["since"])
+        posts = await self.list_posts(
+            (since - timedelta(hours=ages[-1])).isoformat(),
+            (now - timedelta(hours=ages[0])).isoformat(),
+        )
+        due = []
+        for post in posts:
+            published = datetime.fromisoformat(post["publishDate"])
+            reached = [
+                age
+                for age in ages
+                if age > position["done"].get(post["id"], 0)
+                and since <= published + timedelta(hours=age) <= now
+            ]
+            if (
+                reached
+                and post["state"] == "PUBLISHED"
+                and post.get("releaseId")
+                and post["releaseId"] != "missing"
+                and not post.get("intervalInDays")
+            ):
+                due_at = published + timedelta(hours=reached[0])
+                due.append({"post": post, "hours": reached[-1], "due_at": due_at})
+        due.sort(key=itemgetter("due_at"))
+        sent, waiting = due[:RESULTS_PER_POLL], due[RESULTS_PER_POLL:]
+        results = []
+        for each in sent:
+            post = each["post"]
+            network = post["integration"]["providerIdentifier"].partition("-")[0]
+            live_id = post["releaseId"]
+            if network == "facebook":
+                # Facebook gives a post of a page the ID <page ID>_<post ID>.
+                live_id = live_id.rpartition("_")[2]
+            totals = {}
+            for series in await self.get_post_analytics(post["id"]):
+                for point in sorted(series["data"], key=itemgetter("date")):
+                    with suppress(TypeError, ValueError):
+                        totals[series["label"]] = float(point["total"])
+            results.append(
+                {
+                    "live_post": f"{network}:{live_id}",
+                    "hours": each["hours"],
+                    "observed_at": datetime.now(UTC),
+                    **{
+                        figure: next((totals[label] for label in labels if label in totals), None)
+                        for figure, labels in FIGURES.items()
+                    },
+                }
+            )
+        done = {**position["done"], **{each["post"]["id"]: each["hours"] for each in sent}}
+        found = {post["id"] for post in posts}
+        position = {
+            "since": (waiting[0]["due_at"] if waiting else now).isoformat(),
+            "done": {post_id: age for post_id, age in done.items() if post_id in found},
+        }
+        return position, results

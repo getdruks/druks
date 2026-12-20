@@ -1,0 +1,18 @@
+apiVersion: druks/v1
+kind: Watcher
+name: postiz-post-results
+watches: postiz
+runs:
+  onSchedule: "0 * * * *"
+emits:
+  name: postiz.result_due
+  label: The figures of a published Postiz post are due
+  fields:
+    - live_post
+    - {name: hours, type: number}
+    - {name: observed_at, type: time}
+    - {name: views, type: number}
+    - {name: likes, type: number}
+    - {name: comments, type: number}
+    - {name: shares, type: number}
+call: postiz.list_due_results
