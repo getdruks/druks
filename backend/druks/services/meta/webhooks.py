@@ -1,12 +1,29 @@
 import hashlib
 import hmac
+from datetime import UTC, datetime
 from typing import ClassVar
 
 from fastapi import HTTPException, status
 from fastapi.responses import PlainTextResponse, Response
 
 from druks.services import Service, ServiceNotConnectedError
-from druks.webhooks import Webhook, verify_hmac_sha256
+from druks.webhooks import Webhook, WebhookEvent, verify_hmac_sha256
+
+
+class MessageEvent(WebhookEvent):
+    """One shape on each network, so that an app answers each network with one workflow."""
+
+    conversation_key: str
+    message_id: str
+    network: str
+    account: str
+    person: str
+    direction: str
+    kind: str
+    text: str
+    sent_at: datetime
+    live_post: str
+    comment_id: str
 
 
 class MetaEvents(Webhook):
@@ -44,6 +61,39 @@ class MetaEvents(Webhook):
 
     def get_action(self) -> str:
         return self.data["object"]
+
+    async def publish_messages(
+        self, entries: list[dict], network: str, event: type[MessageEvent]
+    ) -> None:
+        """Publish ``event`` for each message with a text in ``entries``, the entries of the
+        accounts of the card. Meta sends the messages of Messenger and of Instagram in one
+        shape."""
+        messages = [
+            (entry["id"], item)
+            for entry in entries
+            for item in entry.get("messaging", [])
+            if "text" in item.get("message", {})
+        ]
+        for account, item in messages:
+            message = item["message"]
+            # Meta also sends each message that the account sends, as an echo.
+            if message.get("is_echo"):
+                direction, person = "out", item["recipient"]["id"]
+            else:
+                direction, person = "in", item["sender"]["id"]
+            await event(
+                conversation_key=f"{network}:{account}:{person}",
+                message_id=message["mid"],
+                network=network,
+                account=account,
+                person=person,
+                direction=direction,
+                kind="dm",
+                text=message["text"],
+                sent_at=datetime.fromtimestamp(item["timestamp"] / 1000, UTC),
+                live_post="",
+                comment_id="",
+            ).publish()
 
     async def _get_secret(self, name: str) -> str:
         try:

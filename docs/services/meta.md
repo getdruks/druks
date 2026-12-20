@@ -1,9 +1,9 @@
 ---
 title: "Meta"
-description: "Connect a business phone number of the WhatsApp Cloud API or the Instagram accounts of your Facebook Pages, and see what each grant reaches."
+description: "Connect a business phone number of the WhatsApp Cloud API, your Facebook Pages, or the Instagram accounts of your Pages, and see what each grant reaches."
 ---
 
-Druks has two Meta services:
+Druks has three Meta services:
 
 - `whatsapp_cloud` sends WhatsApp messages from one business phone number
   through Meta's official
@@ -15,6 +15,9 @@ Druks has two Meta services:
   professional accounts of your Facebook Pages, and a workflow answers them. It
   acts with the access token of the Page of each account. See
   [Instagram](#instagram).
+- `facebook_pages` receives the comments on the posts of your Facebook Pages
+  and their messages in Messenger, and a workflow answers them. It acts with
+  the access token of each Page. See [Facebook Pages](#facebook-pages).
 
 A service is in an installation when an enabled app uses it or
 `[services.<slug>]` in `druks.toml` turns it on. See
@@ -295,3 +298,106 @@ Meta's status, message, and details.
 
 Meta takes no idempotency key. An answer that runs again sends it again. The
 client calls version `v27.0` of the Graph API.
+
+## Facebook Pages
+
+`facebook_pages` covers the Facebook Pages of one person. Druks receives the
+comments on their posts and their messages in Messenger, and a workflow answers
+a comment in public or in a private message. It does not need an Instagram
+account or the `instagram` card. The grant belongs to the installation, not to
+a person, so nobody signs in for a run.
+
+### Connect the Pages
+
+1. In your Meta app, add the redirect URL of Facebook Login: the address of the
+   dashboard, then `/api/oauth/callback`.
+2. On the Facebook Pages card in **Settings → Connections → Services**, paste
+   the **App ID** of the app as the client ID, its **App secret** from **App
+   settings → Basic** as the client secret, and a **Verify token**: a string of
+   your choice.
+3. Click **Install**. Sign in to Facebook as a person who manages each Page. In
+   the window of Meta, pick the Pages, and allow the access.
+
+The install asks for these permissions:
+
+- `pages_show_list` lists the Pages of the person.
+- `pages_manage_metadata` subscribes the Meta app to each Page.
+- `pages_read_engagement` reads the content of each Page.
+- `pages_read_user_content` reads the comments of other people on the posts of
+  each Page.
+- `pages_manage_engagement` answers the comments in public.
+- `pages_messaging` receives the messages in Messenger, and answers a comment
+  in a private message.
+
+After the sign-in, Druks lists the
+[Pages of the person](https://developers.facebook.com/docs/graph-api/reference/user/accounts/),
+and keeps each Page on which the person has the task `MANAGE`. Druks then
+subscribes the Meta app to the fields `feed`, `messages`, and `message_echoes`
+of each Page that it keeps, with
+[`POST /<page ID>/subscribed_apps`](https://developers.facebook.com/docs/graph-api/webhooks/getting-started/webhooks-for-pages/)
+and the token of the Page. Without the subscription, Meta sends nothing. When
+no Page is left, or Meta refuses a subscription, the install fails, and Druks
+keeps no grant.
+
+The card shows the ID of each Page that it covers. A new install replaces them.
+**Disconnect** on the card ends the grant in Druks, not in Meta.
+
+### What the Facebook Pages grant permits
+
+The grant is the access token of each Page of the card. A token reaches its own
+Page with the permissions above, and does not end. Druks does not keep the
+token of the person who installed.
+
+### Receive Page comments and messages
+
+In the App Dashboard, set the callback URL
+`https://<webhook-host>/_external/facebook_pages/events/` for the object
+**Page**, with the verify token of the card, and subscribe to the fields
+**feed**, **messages**, and **message_echoes**. Druks checks each delivery as
+it does for [Instagram](#receive-comments-and-messages), with the client secret
+of the Facebook Pages card. It ignores the events of a Page that the card does
+not cover.
+
+Druks publishes `facebook_pages.message_received` for each new comment and each
+message of the Page. The event has the fields of `instagram.message_received`,
+with these values:
+
+- `network` is `facebook`, and `account` is the ID of the Page.
+  `conversation_key` is `facebook:<page ID>:<person>`.
+- For a comment, `message_id` and `comment_id` are both the ID of the comment,
+  and `sent_at` is the time of the comment. Meta gives the post as
+  `<page ID>_<post ID>`, and `live_post` is `facebook:<post ID>`.
+- For a message, `kind` is `dm`, and `live_post` and `comment_id` are empty.
+  Meta also sends each message that the Page sends. Druks publishes it with the
+  direction `out`, and `person` is the person who gets it.
+
+Of the changes of `feed`, only a new comment publishes: the `item` `comment`
+with the `verb` `add`. A comment that the Page wrote publishes nothing. A
+comment or a message with no text, such as a photo or a sticker alone,
+publishes nothing. See the
+[webhooks of Pages](https://developers.facebook.com/docs/graph-api/webhooks/getting-started/webhooks-for-pages/).
+
+### Answer a Page comment from a step
+
+A step calls the client of `facebook_pages` as it calls the client of
+`instagram`: see [Answer a comment from a step](#answer-a-comment-from-a-step).
+`account` is the ID of a Page of the card.
+
+- `send_private_reply(account, comment_id, text)` sends `text` in a message in
+  Messenger to the person who wrote the comment, as a
+  [private reply](https://developers.facebook.com/docs/messenger-platform/discovery/private-replies).
+- `reply_to_comment(account, comment_id, text)` answers the comment with the
+  comment `text`, on the
+  [comments](https://developers.facebook.com/docs/graph-api/reference/object/comments/)
+  of the comment.
+
+Each call gives the ID that Meta gives the message or the reply as
+`message_id`, and fails as the calls of Instagram do.
+
+### Facebook Pages in a Python app
+
+`FacebookPages.get_client()`, from `druks.services.facebook_pages`, gives the
+client of the Pages of the card, with the grant of the install. Its calls are
+`send_private_reply` and `reply_to_comment`, as above. When Meta refuses a
+request, or the Page is not a Page of the card, the client raises `MetaError`,
+from `druks.services.meta`.

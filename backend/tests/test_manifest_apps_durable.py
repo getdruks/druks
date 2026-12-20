@@ -924,7 +924,7 @@ steps:
           - {name: integration, type: text}
 """
 
-# A workflow that answers a comment on Instagram with the call CALL of the client.
+# A workflow that answers a comment with the call CALL of the client of a Meta service.
 REPLY_WORKFLOW_FILE = """
 apiVersion: druks/v1
 kind: Workflow
@@ -939,7 +939,7 @@ outputs:
   - {name: message_id}
 steps:
   - name: reply
-    call: instagram.CALL
+    call: CALL
     with:
       account: "{{ workflow.account }}"
       comment_id: "{{ workflow.comment_id }}"
@@ -1093,8 +1093,10 @@ async def runtime(tmp_path_factory):
     (data_dir / "manifests" / "publish-a-post.yaml").write_text(PUBLISH_WORKFLOW_FILE)
     (data_dir / "manifests" / "post-creatives.yaml").write_text(CREATIVE_APP_FILE)
     for name, call in (
-        (REPLY_IN_PRIVATE, "send_private_reply"),
-        (REPLY_IN_PUBLIC, "reply_to_comment"),
+        (REPLY_IN_PRIVATE, "instagram.send_private_reply"),
+        (REPLY_IN_PUBLIC, "instagram.reply_to_comment"),
+        (FACEBOOK_REPLY_IN_PRIVATE, "facebook_pages.send_private_reply"),
+        (FACEBOOK_REPLY_IN_PUBLIC, "facebook_pages.reply_to_comment"),
     ):
         (data_dir / "manifests" / f"{name}.yaml").write_text(
             REPLY_WORKFLOW_FILE.replace("NAME", name).replace("CALL", call)
@@ -1183,9 +1185,11 @@ async def runtime(tmp_path_factory):
         async def get_client(cls, connection) -> MailClient:
             return MailClient(await connection.get_access_token())
 
-    # Steps of the files call Postiz and Instagram, which no app of the suite loads.
+    # Steps of the files call Postiz, Instagram and Facebook Pages, which no app of the suite
+    # loads.
     service_registry.register(import_module("druks.services.postiz").Postiz)
     service_registry.register(import_module("druks.services.instagram").Instagram)
+    service_registry.register(import_module("druks.services.facebook_pages").FacebookPages)
     configure_settings(Settings(database_url=URL, data_dir=data_dir))  # pyright: ignore[reportCallIssue]
     loader.load_installed_apps()
     workflow = get_workflow("run_peers.score_peer")
@@ -4110,27 +4114,32 @@ async def test_an_ask_shows_each_file_that_the_start_gives_and_a_listener_reads_
 
 REPLY_IN_PRIVATE = "reply-in-private"
 REPLY_IN_PUBLIC = "reply-in-public"
+FACEBOOK_REPLY_IN_PRIVATE = "reply-on-facebook-in-private"
+FACEBOOK_REPLY_IN_PUBLIC = "reply-on-facebook-in-public"
 REPLIED = {"account": "ig-1", "comment_id": "17865799348089039", "text": "Thanks!"}
+META_ACCOUNTS = {"instagram": "ig-1", "facebook_pages": "page-1"}
 
 
 @pytest.fixture
-async def instagram_api(runtime, monkeypatch):
-    """Meta, for the Instagram account ``ig-1`` of the install, whose grant holds the token
-    of its Page. Each request takes the next of ``answers``."""
+async def meta_api(runtime, monkeypatch):
+    """Meta, for the Instagram account ``ig-1`` and the Facebook Page ``page-1`` of the
+    installs, whose grants hold the token of their Page. Each request takes the next of
+    ``answers``."""
     async with session_scope(runtime.engine) as session:
-        await connect_service(
-            "instagram",
-            identity={"client_id": "meta-app", "accounts": ["ig-1"]},
-            secrets={"client_secret": "meta-secret"},
-        )
-        await VaultSecret.connect(
-            session,
-            Audience.service("instagram"),
-            account_id=None,
-            refresh_token="",
-            scopes=[],
-            secrets={"access_tokens": {"ig-1": "page-token"}},
-        )
+        for slug, account in META_ACCOUNTS.items():
+            await connect_service(
+                slug,
+                identity={"client_id": "meta-app", "accounts": [account]},
+                secrets={"client_secret": "meta-secret"},
+            )
+            await VaultSecret.connect(
+                session,
+                Audience.service(slug),
+                account_id=None,
+                refresh_token="",
+                scopes=[],
+                secrets={"access_tokens": {account: "page-token"}},
+            )
     fake = SimpleNamespace(requests=[], answers=[])
     send = httpx.AsyncHTTPTransport.handle_async_request
 
@@ -4146,37 +4155,54 @@ async def instagram_api(runtime, monkeypatch):
     monkeypatch.setattr(httpx.AsyncHTTPTransport, "handle_async_request", handle_async_request)
     yield fake
     async with session_scope(runtime.engine) as session:
-        await service_registry.get("instagram").disconnect(session)
+        for slug in META_ACCOUNTS:
+            await service_registry.get(slug).disconnect(session)
 
 
 @pytest.mark.parametrize(
-    ("workflow", "answer", "path", "message_id"),
+    ("workflow", "account", "answer", "path", "message_id"),
     [
         (
             REPLY_IN_PRIVATE,
+            "ig-1",
             {"recipient_id": "526401", "message_id": "aWdfZAG1"},
             "/ig-1/messages",
             "aWdfZAG1",
         ),
         (
             REPLY_IN_PUBLIC,
+            "ig-1",
             {"id": "17873440459141029"},
             "/17865799348089039/replies",
             "17873440459141029",
         ),
+        (
+            FACEBOOK_REPLY_IN_PRIVATE,
+            "page-1",
+            {"recipient_id": "526401", "message_id": "m_Wd4Nq0aR"},
+            "/page-1/messages",
+            "m_Wd4Nq0aR",
+        ),
+        (
+            FACEBOOK_REPLY_IN_PUBLIC,
+            "page-1",
+            {"id": "122101736312345678_1294852117843171"},
+            "/17865799348089039/comments",
+            "122101736312345678_1294852117843171",
+        ),
     ],
 )
-async def test_a_call_of_instagram_replies_as_the_page_and_gives_the_id_that_meta_gives(
-    runtime, box, instagram_api, workflow, answer, path, message_id
+async def test_a_call_of_meta_replies_as_the_page_and_gives_the_id_that_meta_gives(
+    runtime, box, meta_api, workflow, account, answer, path, message_id
 ):
-    instagram_api.answers.append(httpx.Response(200, json=answer))
+    meta_api.answers.append(httpx.Response(200, json=answer))
 
-    run_id = await get_workflow(workflow).start(REPLIED, subject=None)
+    run_id = await get_workflow(workflow).start({**REPLIED, "account": account}, subject=None)
 
     assert await (await get_dbos_client().retrieve_workflow_async(run_id)).get_result() == {
         "message_id": message_id
     }
-    [reply] = instagram_api.requests
+    [reply] = meta_api.requests
     assert (str(reply.url), reply.headers["Authorization"]) == (
         f"https://graph.facebook.com/v27.0{path}",
         "Bearer page-token",
@@ -4184,9 +4210,9 @@ async def test_a_call_of_instagram_replies_as_the_page_and_gives_the_id_that_met
 
 
 async def test_a_reply_that_meta_refuses_fails_the_run_with_the_reason_of_meta(
-    runtime, box, instagram_api
+    runtime, box, meta_api
 ):
-    instagram_api.answers.append(
+    meta_api.answers.append(
         httpx.Response(
             400,
             json={

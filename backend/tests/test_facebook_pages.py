@@ -1,0 +1,517 @@
+import hashlib
+import hmac
+import json
+import time
+from datetime import UTC, datetime
+from importlib import import_module
+from types import SimpleNamespace
+from urllib.parse import parse_qsl, urlparse
+
+import httpx
+import jwt as pyjwt
+import pytest
+from conftest import MANAGER_KEY, bind_ambient_session, connect_service
+from cryptography.hazmat.primitives.asymmetric import rsa
+from druks.db import db_session
+from druks.registry import service_registry
+from druks.secrets.datastructures import Audience
+from druks.secrets.models import VaultSecret
+from druks.services import OauthExchangeError, Service
+from druks.services.meta import MetaError
+from druks.settings import configure_settings
+from druks.testing import asgi_client, configure_app_for_test, make_settings
+
+INSTANCE_ID = "0b6e8a52-4c1d-4f0e-9a37-5d2c8e1f7b90"
+AUDIENCE = f"druks:{INSTANCE_ID}"
+MANAGER = "https://manager.test"
+PORTAL = f"{MANAGER}/facebook_pages"
+MANAGER_TOKEN = "manager-secret"
+CLIENT_ID = "1234567890123456"
+APP_SECRET = "0f9a8b7c6d5e4f3a2b1c0d9e8f7a6b5c"
+GRAPH = "https://graph.facebook.com/v27.0"
+USER_TOKEN = "EAAuser"
+PAGE = "104735068921432"
+OTHER_PAGE = "109842381203385"
+PERSON = "6893720454003318"
+POST = "122101736312345678"
+COMMENT = f"{POST}_1294852117843170"
+MESSAGE = "m_Wd4Nq0aRb2tPMWn9n4Q2eQ"
+EVENTS = "/_external/facebook_pages/events/"
+CONFIGURATION = f"""[manager]
+name = "Manager"
+jwks_url = "{MANAGER}/.well-known/jwks.json"
+issuer = "{MANAGER}"
+audience = "{AUDIENCE}"
+services = ["facebook_pages"]
+
+[urls]
+endpoint = "https://instance.test"
+
+[services.facebook_pages]
+url = "{PORTAL}"
+client_id = "{CLIENT_ID}"
+"""
+FACTS = {"url": PORTAL, "client_id": CLIENT_ID}
+TOKENS = {PAGE: f"token-{PAGE}", OTHER_PAGE: f"token-{OTHER_PAGE}"}
+SUBSCRIBED = httpx.Response(200, json={"success": True})
+# 2026-12-18T09:05:02.431Z, in milliseconds.
+SENT = 1797584702431
+
+
+def page(page_id: str, tasks: tuple[str, ...] = ("MANAGE",)) -> dict:
+    return {"id": page_id, "access_token": f"token-{page_id}", "tasks": list(tasks)}
+
+
+def pages(*listed: dict, after: str = "") -> httpx.Response:
+    paging = {"cursors": {"before": "QVFIUa", "after": after or "QVFIUz"}}
+    if after:
+        paging["next"] = f"{GRAPH}/me/accounts?after={after}"
+    return httpx.Response(200, json={"data": list(listed), "paging": paging})
+
+
+def refused(status: int, **error) -> httpx.Response:
+    return httpx.Response(
+        status, json={"error": {"type": "OAuthException", "fbtrace_id": "Az8or2yhqkZ", **error}}
+    )
+
+
+def forwarded(page_id: str = PAGE, **entry) -> bytes:
+    """The body in which the manager forwards one entry of an event of Meta: the entry of the
+    Page, with no ``time``."""
+    return json.dumps({"object": "page", "entry": [{"id": page_id, **entry}]}).encode()
+
+
+def commented(
+    page_id: str = PAGE,
+    author: str = PERSON,
+    message: str = "How much is it?",
+    field: str = "feed",
+    **change,
+) -> bytes:
+    value = {
+        "from": {"id": author, "name": "Ana Lima"},
+        "post_id": f"{PAGE}_{POST}",
+        "comment_id": COMMENT,
+        "parent_id": f"{PAGE}_{POST}",
+        "created_time": 1797584702,
+        "item": "comment",
+        "verb": "add",
+        **change,
+    }
+    if message:
+        value["message"] = message
+    return forwarded(page_id, changes=[{"field": field, "value": value}])
+
+
+def messaged(sender: str, recipient: str, **message) -> bytes:
+    item = {
+        "sender": {"id": sender},
+        "recipient": {"id": recipient},
+        "timestamp": SENT,
+        "message": {"mid": MESSAGE, "text": "Is it in stock?", **message},
+    }
+    return forwarded(messaging=[item])
+
+
+def signed(body: bytes, *, key=MANAGER_KEY) -> dict[str, str]:
+    issued_at = int(time.time())
+    signature = pyjwt.encode(
+        {
+            "iss": MANAGER,
+            "aud": AUDIENCE,
+            "sub": f"facebook_pages:{hashlib.sha256(body).hexdigest()[:16]}",
+            "body_sha256": hashlib.sha256(body).hexdigest(),
+            "iat": issued_at,
+            "exp": issued_at + 300,
+        },
+        key,
+        algorithm="RS256",
+        headers={"kid": "manager-1"},
+    )
+    return {"Content-Type": "application/json", "X-Druks-Signature": signature}
+
+
+async def get_entry(client: httpx.AsyncClient) -> dict:
+    entries = (await client.get("/api/services")).json()
+    return next(entry for entry in entries if entry["slug"] == "facebook_pages")
+
+
+@pytest.fixture
+def facebook_pages(declared_services, druks_db):
+    # No app of the suite uses Facebook Pages, so only these tests declare it.
+    service = import_module("druks.services.facebook_pages").FacebookPages
+    service_registry.register(service)
+    import_module("druks.services.facebook_pages.webhooks")
+    return service
+
+
+@pytest.fixture
+async def managed(facebook_pages, tmp_path, monkeypatch, druks_db):
+    (tmp_path / "druks.toml").write_text(CONFIGURATION)
+    secrets = tmp_path / "secrets"
+    secrets.mkdir()
+    (secrets / "manager.token").write_text(MANAGER_TOKEN)
+    monkeypatch.setenv("DRUKS_CONFIG", str(tmp_path / "druks.toml"))
+    monkeypatch.setenv("DRUKS_SECRETS_DIR", str(secrets))
+    settings = make_settings(tmp_path)
+    configure_settings(settings)
+    bind_ambient_session(druks_db)
+    await Service.sync_configuration(druks_db)
+    return settings
+
+
+@pytest.fixture
+async def installed(managed):
+    await connect_service(
+        "facebook_pages", identity={**FACTS, "accounts": list(TOKENS)}, secrets={}
+    )
+    await VaultSecret.connect(
+        db_session(),
+        Audience.service("facebook_pages"),
+        account_id=None,
+        refresh_token="",
+        scopes=[],
+        secrets={"access_tokens": TOKENS},
+    )
+    return managed
+
+
+@pytest.fixture
+def meta(monkeypatch):
+    """The manager and Meta: each request takes the next of ``answers``."""
+    fake = SimpleNamespace(requests=[], answers=[])
+
+    def handle(request: httpx.Request) -> httpx.Response:
+        fake.requests.append(request)
+        return fake.answers.pop(0)
+
+    async def handle_async_request(self, request):
+        return await httpx.MockTransport(handle).handle_async_request(request)
+
+    monkeypatch.setattr(httpx.AsyncHTTPTransport, "handle_async_request", handle_async_request)
+    return fake
+
+
+@pytest.fixture
+def published(monkeypatch):
+    events = []
+
+    async def publish(name, **facts):
+        events.append((name, facts))
+
+    monkeypatch.setattr("druks.signals.publish", publish)
+    return events
+
+
+async def test_an_admin_installs_facebook_pages_for_each_page_that_the_person_manages(
+    managed, meta
+):
+    meta.answers = [
+        httpx.Response(
+            200, json={"access_token": USER_TOKEN, "token_type": "bearer", "expires_in": 5183944}
+        ),
+        pages(
+            page(PAGE, tasks=("ANALYZE", "MANAGE")),
+            page("101", tasks=("ANALYZE",)),
+            after="QVFIUn",
+        ),
+        pages(page(OTHER_PAGE)),
+        SUBSCRIBED,
+        SUBSCRIBED,
+    ]
+
+    async with asgi_client(configure_app_for_test(settings=managed)) as client:
+        waiting = await get_entry(client)
+        consent = urlparse((await client.get(waiting["installUrl"])).headers["location"])
+        query = dict(parse_qsl(consent.query))
+        await client.get("/api/oauth/callback", params={"state": query["state"], "code": "c-1"})
+        entry = await get_entry(client)
+
+    assert query["scope"].split(",") == [
+        "pages_show_list",
+        "pages_manage_metadata",
+        "pages_read_engagement",
+        "pages_read_user_content",
+        "pages_manage_engagement",
+        "pages_messaging",
+    ]
+    _, _, listed_next, *subscriptions = meta.requests
+    assert listed_next.url.params["after"] == "QVFIUn"
+    assert [
+        (request.method, str(request.url), request.headers["Authorization"])
+        for request in subscriptions
+    ] == [
+        (
+            "POST",
+            f"{GRAPH}/{page_id}/subscribed_apps?subscribed_fields=feed%2Cmessages%2Cmessage_echoes",
+            f"Bearer token-{page_id}",
+        )
+        for page_id in (PAGE, OTHER_PAGE)
+    ]
+    assert entry["facts"] == {**FACTS, "accounts": [PAGE, OTHER_PAGE]}
+    db_session().expunge_all()
+    [grant] = await VaultSecret.list_connections(db_session(), Audience.service("facebook_pages"))
+    assert grant.secrets == {"access_tokens": TOKENS, "refresh_token": ""}
+
+
+@pytest.mark.parametrize(
+    ("answers", "reason"),
+    [
+        (
+            [pages(page(PAGE, tasks=("ANALYZE",)))],
+            "the person manages no Facebook Page. Install Facebook Pages as a person who "
+            "manages the Page",
+        ),
+        (
+            [
+                pages(page(PAGE), page(OTHER_PAGE)),
+                SUBSCRIBED,
+                refused(
+                    403,
+                    message="(#200) Requires pages_messaging permission to manage the object",
+                    code=200,
+                ),
+            ],
+            f"Meta answered POST {GRAPH}/{OTHER_PAGE}/subscribed_apps with HTTP 403: (#200) "
+            "Requires pages_messaging permission to manage the object",
+        ),
+    ],
+    ids=["no page that the person manages", "a refused subscription"],
+)
+async def test_an_install_that_subscribes_no_page_or_not_each_page_fails_and_keeps_nothing(
+    managed, facebook_pages, meta, druks_db, answers, reason
+):
+    meta.answers = answers
+
+    with pytest.raises(OauthExchangeError) as raised:
+        await facebook_pages.install(druks_db, {"access_token": USER_TOKEN})
+
+    assert raised.value.reason == reason
+    assert (await facebook_pages.get()).identity == FACTS
+    assert not await facebook_pages.get_grant()
+
+
+@pytest.mark.parametrize(
+    ("call", "answer", "path", "body", "message_id"),
+    [
+        (
+            "send_private_reply",
+            {"recipient_id": PERSON, "message_id": MESSAGE},
+            f"/{OTHER_PAGE}/messages",
+            {"recipient": {"comment_id": COMMENT}, "message": {"text": "Check your DMs"}},
+            MESSAGE,
+        ),
+        (
+            "reply_to_comment",
+            {"id": f"{POST}_1294852117843171"},
+            f"/{COMMENT}/comments",
+            {"message": "Check your DMs"},
+            f"{POST}_1294852117843171",
+        ),
+    ],
+)
+async def test_a_reply_goes_with_the_token_of_its_page(
+    installed, facebook_pages, meta, call, answer, path, body, message_id
+):
+    meta.answers = [httpx.Response(200, json=answer)]
+    client = await facebook_pages.get_client()
+
+    sent = await getattr(client, call)(OTHER_PAGE, COMMENT, "Check your DMs")
+
+    assert sent == {"message_id": message_id}
+    [reply] = meta.requests
+    assert (reply.method, str(reply.url), reply.headers["Authorization"]) == (
+        "POST",
+        f"{GRAPH}{path}",
+        f"Bearer token-{OTHER_PAGE}",
+    )
+    assert json.loads(reply.content) == body
+
+
+@pytest.mark.parametrize(
+    ("account", "answers", "message"),
+    [
+        (
+            "100000000000001",
+            [],
+            "Facebook Pages covers no account 100000000000001. Install Facebook Pages again as "
+            "a person who manages the Page.",
+        ),
+        (
+            PAGE,
+            [refused(400, message="(#100) The comment does not exist", code=100)],
+            f"Facebook Pages answered POST {GRAPH}/{COMMENT}/comments with HTTP 400: (#100) The "
+            "comment does not exist",
+        ),
+    ],
+    ids=["a page that the card does not cover", "a refusal of meta"],
+)
+async def test_a_reply_that_facebook_pages_cannot_send_raises_the_reason(
+    installed, facebook_pages, meta, account, answers, message
+):
+    meta.answers = list(answers)
+    client = await facebook_pages.get_client()
+
+    with pytest.raises(MetaError) as raised:
+        await client.reply_to_comment(account, COMMENT, "Thanks")
+
+    assert str(raised.value) == message
+    assert len(meta.requests) == len(answers)
+
+
+@pytest.mark.usefixtures("manager_keys")
+async def test_the_events_refuse_a_body_that_the_manager_did_not_sign(installed, published):
+    body = messaged(PERSON, PAGE)
+    headers = signed(body, key=rsa.generate_private_key(public_exponent=65537, key_size=2048))
+
+    async with asgi_client(configure_app_for_test(settings=installed)) as client:
+        response = await client.post(EVENTS, content=body, headers=headers)
+
+    assert response.status_code == 401
+    assert published == []
+
+
+async def test_a_delivery_of_meta_publishes_the_entries_of_the_pages_of_the_card(
+    facebook_pages, tmp_path, published
+):
+    await connect_service(
+        "facebook_pages",
+        identity={"client_id": CLIENT_ID, "accounts": [PAGE]},
+        secrets={"client_secret": APP_SECRET, "verify_token": "a-verify-token"},
+    )
+    await VaultSecret.connect(
+        db_session(),
+        Audience.service("facebook_pages"),
+        account_id=None,
+        refresh_token="",
+        scopes=[],
+        secrets={"access_tokens": {PAGE: f"token-{PAGE}"}},
+    )
+    item = {
+        "sender": {"id": PERSON},
+        "timestamp": SENT,
+        "message": {"mid": MESSAGE, "text": "Is it in stock?"},
+    }
+    # Meta sends the entries of each Page of the Meta app in one body, each with its time.
+    entries = [
+        {"id": OTHER_PAGE, "time": 1797584702, "messaging": [item]},
+        {"id": PAGE, "time": 1797584702, "messaging": [item]},
+    ]
+    body = json.dumps({"object": "page", "entry": entries}).encode()
+    signature = hmac.new(APP_SECRET.encode(), body, hashlib.sha256).hexdigest()
+
+    async with asgi_client(configure_app_for_test(settings=make_settings(tmp_path))) as client:
+        response = await client.post(
+            EVENTS, content=body, headers={"X-Hub-Signature-256": f"sha256={signature}"}
+        )
+
+    assert response.json() == {"accepted": True}
+    assert [facts["account"] for _, facts in published] == [PAGE]
+
+
+@pytest.mark.usefixtures("manager_keys")
+async def test_a_body_that_the_manager_forwards_twice_publishes_once(installed, published):
+    body = messaged(PERSON, PAGE)
+
+    async with asgi_client(configure_app_for_test(settings=installed)) as client:
+        responses = [
+            await client.post(EVENTS, content=body, headers=signed(body)) for _ in range(2)
+        ]
+
+    assert [(response.status_code, response.json()) for response in responses] == [
+        (200, {"accepted": True}),
+        (200, {"accepted": False, "duplicate": True}),
+    ]
+    assert len(published) == 1
+
+
+@pytest.mark.usefixtures("manager_keys")
+async def test_a_new_comment_publishes_with_its_post_and_its_time(installed, published):
+    body = commented()
+
+    async with asgi_client(configure_app_for_test(settings=installed)) as client:
+        await client.post(EVENTS, content=body, headers=signed(body))
+
+    assert published == [
+        (
+            "facebook_pages.message_received",
+            {
+                "conversation_key": f"facebook:{PAGE}:{PERSON}",
+                "message_id": COMMENT,
+                "network": "facebook",
+                "account": PAGE,
+                "person": PERSON,
+                "direction": "in",
+                "kind": "comment",
+                "text": "How much is it?",
+                "sent_at": datetime(2026, 12, 18, 9, 5, 2, tzinfo=UTC),
+                "live_post": f"facebook:{POST}",
+                "comment_id": COMMENT,
+            },
+        )
+    ]
+
+
+@pytest.mark.usefixtures("manager_keys")
+@pytest.mark.parametrize(
+    "body",
+    [
+        commented(field="mention"),
+        commented(item="reaction"),
+        commented(verb="edited"),
+        commented(author=PAGE),
+        commented(message=""),
+        commented(page_id="100000000000001"),
+    ],
+    ids=[
+        "another field",
+        "another item",
+        "another verb",
+        "of the page",
+        "with no text",
+        "on a page that the card does not cover",
+    ],
+)
+async def test_a_change_that_is_no_new_comment_of_a_person_publishes_nothing(
+    installed, published, body
+):
+    async with asgi_client(configure_app_for_test(settings=installed)) as client:
+        response = await client.post(EVENTS, content=body, headers=signed(body))
+
+    assert response.json() == {"accepted": True}
+    assert published == []
+
+
+@pytest.mark.usefixtures("manager_keys")
+@pytest.mark.parametrize(
+    ("body", "direction"),
+    [
+        (messaged(PERSON, PAGE), "in"),
+        (messaged(PAGE, PERSON, is_echo=True), "out"),
+    ],
+    ids=["from the person", "from the page"],
+)
+async def test_a_message_publishes_with_the_other_person_and_its_direction(
+    installed, published, body, direction
+):
+    async with asgi_client(configure_app_for_test(settings=installed)) as client:
+        await client.post(EVENTS, content=body, headers=signed(body))
+
+    assert published == [
+        (
+            "facebook_pages.message_received",
+            {
+                "conversation_key": f"facebook:{PAGE}:{PERSON}",
+                "message_id": MESSAGE,
+                "network": "facebook",
+                "account": PAGE,
+                "person": PERSON,
+                "direction": direction,
+                "kind": "dm",
+                "text": "Is it in stock?",
+                "sent_at": datetime(2026, 12, 18, 9, 5, 2, 431000, tzinfo=UTC),
+                "live_post": "",
+                "comment_id": "",
+            },
+        )
+    ]

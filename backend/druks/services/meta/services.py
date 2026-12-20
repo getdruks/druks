@@ -1,6 +1,16 @@
-from druks.services import Service, auth
+import logging
+from typing import ClassVar
 
+import httpx
+
+from druks.services import Service, auth
+from druks.services.exceptions import OauthExchangeError, ServiceNotConnectedError
+
+from .client import MetaClient
 from .constants import GRAPH_VERSION
+from .exceptions import MetaError
+
+logger = logging.getLogger(__name__)
 
 
 class MetaOauth(Service):
@@ -14,3 +24,51 @@ class MetaOauth(Service):
             authorization_endpoint=f"https://www.facebook.com/{GRAPH_VERSION}/dialog/oauth",
             token_endpoint=f"https://graph.facebook.com/{GRAPH_VERSION}/oauth/access_token",
         )
+        page_fields: ClassVar[tuple[str, ...]] = ()
+        subscribed_fields: ClassVar[tuple[str, ...]]
+        no_page_reason: ClassVar[str]
+
+        @classmethod
+        def get_account(cls, page: dict) -> str:
+            """The account of the Page ``page``, or an empty string when it has none."""
+            raise NotImplementedError
+
+        @classmethod
+        async def complete_install(cls, tokens: dict) -> dict:
+            """Subscribe the Meta app to each Page that the person manages and that gives an
+            account. Keep the ID of each account on the card, and return the access token of
+            the Page of each account for the grant. The token of a Page does not end, and the
+            token of the person ends after about 60 days."""
+            try:
+                pages = [
+                    page
+                    for page in await MetaClient(tokens["access_token"]).list_pages(cls.page_fields)
+                    if "MANAGE" in page.get("tasks", []) and cls.get_account(page)
+                ]
+                for page in pages:
+                    await MetaClient(page["access_token"]).subscribe(
+                        page["id"], cls.subscribed_fields
+                    )
+            except MetaError as error:
+                raise OauthExchangeError(cls.service.slug, str(error), context={}) from error
+            except httpx.HTTPError as error:
+                # The message of a transport error can quote a header, and so the access token.
+                logger.warning("Druks could not reach Meta: %s", type(error).__name__)
+                raise OauthExchangeError(
+                    cls.service.slug, "Druks could not reach Meta", context={}
+                ) from error
+            if not pages:
+                raise OauthExchangeError(cls.service.slug, cls.no_page_reason, context={})
+            access_tokens = {cls.get_account(page): page["access_token"] for page in pages}
+            row = await cls.service.get()
+            row.identity = {**row.identity, "accounts": list(access_tokens)}
+            return {"access_tokens": access_tokens}
+
+    @classmethod
+    async def get_access_tokens(cls) -> dict[str, str]:
+        """The access token of the Page of each account of the card, from the grant of the
+        install."""
+        grant = await cls.get_grant()
+        if not grant:
+            raise ServiceNotConnectedError(cls.slug)
+        return grant.secrets["access_tokens"]
