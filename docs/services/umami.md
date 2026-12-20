@@ -27,7 +27,8 @@ Druks ships the watcher `umami-daily-visits`. Once an hour, it reads from Umami
 how many page views each tag brought to each website on each day that ended. A
 tag is the value of `utm_content` in the address of a link, such as
 `spring-banner` in `https://ada.cafe/?utm_content=spring-banner`. For each tag
-of each website on each ended day, the watcher publishes `umami.day_counted`.
+of each website on each ended day, the watcher publishes
+`umami.daily_views_ready`.
 
 The watcher reads each website of the user of the API key. It needs no
 argument.
@@ -41,17 +42,16 @@ enabled = true
 ```
 
 Druks runs the watcher only when a workflow, an app or a Python subscriber
-takes `umami.day_counted`. Each poll is one run on the card, as the default
-account.
+takes `umami.daily_views_ready`. Each poll is one run on the card, as the
+default account.
 
 | Field | Value |
 | --- | --- |
 | `website_id` | ID of the website in Umami |
 | `domain` | Domain of the website in Umami, such as `ada.cafe` |
-| `placement_id` | Value of `utm_content`, such as `spring-banner` |
-| `day` | Day of the count in `time_zone`, such as `2027-01-04` |
+| `utm_content` | Tag of the link, such as `spring-banner` |
+| `day` | Day of the count, such as `2027-01-04` |
 | `pageviews` | Page views with the tag on that day, a number |
-| `time_zone` | Time zone of the day, such as `Europe/Lisbon` |
 | `observed_at` | Time when the watcher read the count |
 
 `pageviews` counts page views, not people. A person who opens a tagged link
@@ -68,23 +68,17 @@ settings of the website, and in its tracking code as `data-website-id`. See
 ```yaml
 runs:
   onEvent:
-    umami.day_counted:
+    umami.daily_views_ready:
       domain: ada.cafe
 ```
 
-### Set the time zone, or read one website
+### Read one website
 
-The watcher takes two arguments in `with`:
+The watcher takes the argument `website` in `with`: the ID of the only website
+that it reads. Without it, the watcher reads each website. A website that the
+key does not reach gives no count.
 
-- `time_zone`: the time zone of the days, as an IANA name such as
-  `Europe/Lisbon`. A day goes from midnight to midnight in this time zone, so
-  a day on which the clocks change has 23 or 25 hours. The watcher of Umami
-  gives `UTC`.
-- `website`: the ID of the only website that the watcher reads. Without it,
-  the watcher reads each website. A website that the key does not reach gives
-  no count.
-
-To change them, put this Watcher file in `<DRUKS_DATA_DIR>/manifests/` and
+To set it, put this Watcher file in `<DRUKS_DATA_DIR>/manifests/` and
 restart Druks. It has the name of the watcher of Umami, so it replaces that
 watcher and goes on from the saved position.
 
@@ -96,29 +90,29 @@ watches: umami
 runs:
   onSchedule: "30 * * * *"
 emits:
-  name: umami.day_counted
-  label: Umami counts the page views of a day
+  name: umami.daily_views_ready
+  label: The daily views of a link are ready in Umami
   fields:
     - website_id
     - domain
-    - placement_id
+    - utm_content
     - day
     - {name: pageviews, type: number}
-    - time_zone
     - {name: observed_at, type: time}
 call: umami.list_daily_visits
 with:
-  time_zone: Europe/Lisbon
   website: 4f2c0a3e-8b1d-4e6f-9a7c-2d5b8e1f3a60
 ```
 
 ### When the watcher delivers counts
 
-With no saved position, the first poll records the day before today in
-`time_zone` and publishes nothing. So the first day that the watcher counts is
-the day of the first poll, once it ends. No earlier day arrives. A day that has
-not ended in `time_zone` waits for a later poll, and a poll with no ended day
-to read sends Umami no request.
+A day goes from midnight to midnight in the
+[installation timezone](/configuration#personal-and-installation-settings).
+With no saved position, the first poll records the day before today and
+publishes nothing. So the first day that the watcher counts is the day of the
+first poll, once it ends. No earlier day arrives. A day that has not ended
+waits for a later poll, and a poll with no ended day to read sends Umami no
+request.
 
 Each poll reads the ended days after its position, oldest first, and the
 websites of a day in the order of their IDs. It moves the position to the last

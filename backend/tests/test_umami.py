@@ -49,6 +49,11 @@ def _umami(monkeypatch, answer):
 
 @pytest.fixture
 def clock(monkeypatch):
+    """The time that the client reads, in an installation in New York."""
+    monkeypatch.setattr(
+        "druks.services.umami.client.get_settings",
+        lambda: SimpleNamespace(timezone="America/New_York"),
+    )
     clock = SimpleNamespace(now=None)
     umami_datetime = mock.Mock(wraps=datetime)
     umami_datetime.now.side_effect = lambda zone: clock.now.astimezone(zone)
@@ -70,7 +75,7 @@ def _umami_websites(monkeypatch, websites, answer):
 
 async def _list_daily_visits(position, **arguments):
     umami = await Umami.get_client()
-    return await umami.list_daily_visits(position, time_zone="America/New_York", **arguments)
+    return await umami.list_daily_visits(position, **arguments)
 
 
 def _days(visits):
@@ -284,14 +289,13 @@ async def test_each_tag_of_each_website_of_a_day_is_one_visit(monkeypatch, clock
 
     _, visits = await _list_daily_visits({"last_day": "2027-01-03", "last_website": ""})
 
-    seen = {"time_zone": "America/New_York", "observed_at": clock.now}
-    ada_cafe = {"website_id": ADA_CAFE["id"], "domain": "ada.cafe", **seen}
-    grace_bar = {"website_id": GRACE_BAR["id"], "domain": "grace.bar", **seen}
+    ada_cafe = {"website_id": ADA_CAFE["id"], "domain": "ada.cafe", "observed_at": clock.now}
+    grace_bar = {"website_id": GRACE_BAR["id"], "domain": "grace.bar", "observed_at": clock.now}
     assert visits == [
-        {**ada_cafe, "placement_id": "hero", "day": "2027-01-04", "pageviews": 12},
-        {**ada_cafe, "placement_id": "footer", "day": "2027-01-04", "pageviews": 3},
-        {**grace_bar, "placement_id": "hero", "day": "2027-01-04", "pageviews": 7},
-        {**ada_cafe, "placement_id": "hero", "day": "2027-01-05", "pageviews": 5},
+        {**ada_cafe, "utm_content": "hero", "day": "2027-01-04", "pageviews": 12},
+        {**ada_cafe, "utm_content": "footer", "day": "2027-01-04", "pageviews": 3},
+        {**grace_bar, "utm_content": "hero", "day": "2027-01-04", "pageviews": 7},
+        {**ada_cafe, "utm_content": "hero", "day": "2027-01-05", "pageviews": 5},
     ]
 
 

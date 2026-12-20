@@ -5,16 +5,13 @@ watches: umami
 runs:
   onSchedule: "30 * * * *"
 emits:
-  name: umami.day_counted
-  label: Umami counts the page views of a day
+  name: umami.daily_views_ready
+  label: The daily views of a link are ready in Umami
   fields:
     - website_id
     - domain
-    - placement_id
+    - utm_content
     - day
     - {name: pageviews, type: number}
-    - time_zone
     - {name: observed_at, type: time}
 call: umami.list_daily_visits
-with:
-  time_zone: UTC
