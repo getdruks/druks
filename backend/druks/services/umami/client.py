@@ -5,6 +5,7 @@ from zoneinfo import ZoneInfo
 import httpx
 
 from druks.services.client import ServiceClient
+from druks.settings import get_settings
 
 from .exceptions import UmamiError
 
@@ -62,19 +63,19 @@ class UmamiClient(ServiceClient):
         return await self.request("DELETE", website_path(website_id))
 
     async def list_daily_visits(
-        self, position: dict | None, *, time_zone: str, website: str | None = None
+        self, position: dict | None, *, website: str | None = None
     ) -> tuple[dict, list[dict]]:
         """The page views of each ``utm_content`` tag of each website of the user of the key,
-        on each day that ended in ``time_zone`` after the position. With ``website``, the
-        call reads only the website with that ID. With no position, the position is
-        yesterday, so the first day read is today, once it ends.
+        on each day that ended in the installation timezone after the position. With
+        ``website``, the call reads only the website with that ID. With no position, the
+        position is yesterday, so the first day read is today, once it ends.
 
         Each website of each day is one request: the days oldest first, and the websites of
         a day in the order of their IDs. A call makes at most ``REQUESTS_PER_POLL`` of
         them, and the next call makes the rest. So the position holds ``last_day``, the
         last day with each website read, and ``last_website``, the ID of the last website
         read of the day after it, or an empty text."""
-        zone = ZoneInfo(time_zone)
+        zone = ZoneInfo(get_settings().timezone)
         today = datetime.now(zone).date()
         if not position:
             return {"last_day": (today - timedelta(days=1)).isoformat(), "last_website": ""}, []
@@ -114,10 +115,9 @@ class UmamiClient(ServiceClient):
                     {
                         "website_id": website_id,
                         "domain": domains[website_id],
-                        "placement_id": tag["utm"],
+                        "utm_content": tag["utm"],
                         "day": day.isoformat(),
                         "pageviews": tag["views"],
-                        "time_zone": time_zone,
                         "observed_at": observed_at,
                     }
                     for tag in tags
