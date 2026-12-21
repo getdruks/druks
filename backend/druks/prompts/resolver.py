@@ -17,9 +17,17 @@ from druks.apps.fetcher import fetch_file
 from druks.registry import iter_apps
 
 
-class TypedEnvironment(ImmutableSandboxedEnvironment, NativeEnvironment):
-    """The sandbox of the prompts, in the mode of Jinja that keeps the type of an
-    expression: ``{{ workflow.count }}`` gives a number and not its text."""
+class PromptEnvironment(ImmutableSandboxedEnvironment):
+    """A name after a dot reads a field before a method of the dictionary."""
+
+    def getattr(self, obj: object, attribute: str):
+        if type(obj) is dict:
+            return self.getitem(obj, attribute)
+        return super().getattr(obj, attribute)
+
+
+class TypedEnvironment(PromptEnvironment, NativeEnvironment):
+    """Keep the type of an expression such as the number in ``{{ workflow.count }}``."""
 
 
 def _read_null_as_empty(value):
@@ -48,7 +56,7 @@ def _environment(
     # A text that a manifest file writes reads a null as empty, as it reads a value that
     # the call does not give. The typed mode keeps a null.
     is_lenient_text = undefined is Undefined and not is_typed
-    return (TypedEnvironment if is_typed else ImmutableSandboxedEnvironment)(
+    return (TypedEnvironment if is_typed else PromptEnvironment)(
         loader=PrefixLoader(_app_template_roots()),
         autoescape=False,
         undefined=undefined,

@@ -3503,6 +3503,21 @@ def test_a_prompt_with_no_box_prints_each_read_of_the_workspace():
     assert template.render(workspace=NoBox()) == "Open <workspace.repo_path> in <workspace>."
 
 
+async def test_a_prompt_reads_a_field_and_an_output_before_dict_methods():
+    template = get_template_from_text("Change {{ record.copy }} to {{ workflow.update }}.")
+
+    prompt = await template.render_async(record={"copy": "red"}, workflow={"update": "blue"})
+
+    assert prompt == "Change red to blue."
+
+
+@pytest.mark.parametrize(("is_typed", "expected"), [(False, "0"), (True, 0)])
+async def test_a_value_reads_the_field_named_copy(is_typed, expected):
+    template = get_template_from_text("{{ record.copy }}", is_typed=is_typed)
+
+    assert await template.render_async(record={"copy": 0}) == expected
+
+
 @pytest.mark.parametrize(
     ("slug", "service", "file_name"),
     [
