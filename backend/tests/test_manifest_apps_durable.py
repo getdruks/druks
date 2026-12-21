@@ -508,6 +508,7 @@ workflows:
         run: sum
         outputs:
           - {name: summary, optional: true}
+          - {name: rivals, optional: true}
       - {name: tell, run: tell}
 """
 
@@ -792,6 +793,9 @@ records:
           fields:
             number: "{{ event.comment_id }}"
             body: "{{ event.text }}"
+  - name: IndexEntry
+    fields:
+      - {name: comment, type: Comment}
 workflows:
   - name: read_comments
     record: Entry
@@ -799,6 +803,19 @@ workflows:
       onRecordChange: [Entry.comments]
     steps:
       - {name: read, run: read}
+  - name: review_comment
+    record: Comment
+    runs:
+      onRecordChange: [Comment]
+    needs: [body]
+    steps:
+      - {name: review, run: review}
+  - name: index_entry
+    record: IndexEntry
+    runs:
+      onRecordChange: [Comment.body]
+    steps:
+      - {name: index, run: index}
 """
 # A watcher imports its poll as from a package of the server. MODULE names this module,
 # whose function poll stands in for the package.
@@ -2764,6 +2781,52 @@ async def test_an_edit_that_moves_a_rival_starts_the_listeners_of_both_brands_an
     ]
 
 
+async def test_a_step_starts_a_run_only_on_the_listed_row_that_changed(runtime, box):
+    brand = await add_brand(runtime, "profiles", profile="Profile")
+    for repo in ("first", "second"):
+        await add_rival(runtime, repo, _brand_id=brand.id, profile="Old")
+    rivals = [{"repo": "first", "profile": "New"}, {"repo": "second", "profile": "Old"}]
+    answering_scripts(box, sum={"rivals": rivals})
+    before = await list_run_ids(runtime, "track_brands.compare_rival")
+
+    writer = get_workflow("track_brands.sum_up_brand")
+    await wait_for_the_end(runtime.engine, await writer.start(subject=brand))
+
+    [started] = await list_new_runs(runtime, "track_brands.compare_rival", before)
+    assert started.subject_key == "first"
+
+
+async def test_a_step_that_gives_back_the_same_list_starts_no_second_run(runtime, box):
+    brand = await add_brand(runtime, "repeat", profile="Profile")
+    answering_scripts(box, sum={"rivals": [{"repo": "same", "profile": "Same"}]})
+    before = await list_run_ids(runtime, "track_brands.compare_rival")
+    writer = get_workflow("track_brands.sum_up_brand")
+
+    await wait_for_the_end(runtime.engine, await writer.start(subject=brand))
+    [started] = await list_new_runs(runtime, "track_brands.compare_rival", before)
+    run = await wait_for_the_end(runtime.engine, await writer.start(subject=brand))
+
+    assert run.state == RunState.FINISHED
+    assert await list_run_ids(runtime, "track_brands.compare_rival") == before | {started.id}
+
+
+async def test_a_step_starts_once_on_each_row_that_links_to_the_owner_and_each_changed_row(
+    runtime, box
+):
+    brand = await add_brand(runtime, "linked", profile="Profile")
+    await add_rival(runtime, "both", brand)
+    await add_rival(runtime, "owner", brand)
+    rivals = [{"repo": "both", "profile": "New"}, {"repo": "listed"}]
+    answering_scripts(box, sum={"rivals": rivals})
+    before = await list_run_ids(runtime, "track_brands.compare_rival")
+
+    writer = get_workflow("track_brands.sum_up_brand")
+    await wait_for_the_end(runtime.engine, await writer.start(subject=brand))
+
+    started = await list_new_runs(runtime, "track_brands.compare_rival", before)
+    assert sorted(run.subject_key for run in started) == ["both", "listed", "owner"]
+
+
 async def test_a_replay_of_the_run_that_wrote_starts_no_second_run(runtime, box):
     release = asyncio.Event()
 
@@ -3354,6 +3417,44 @@ async def test_lookup_updates_only_the_values_the_delivery_gives_in_the_named_li
     assert await list_rows(runtime.engine, module.Comment, *columns, _entry_id=entry.id) == [
         (2, "Edited", "Ana")
     ]
+
+
+async def test_an_event_starts_a_run_on_a_new_listed_row_and_checks_its_needs(runtime, box):
+    answering_scripts(box)
+    url = "https://issues/review"
+    before = await list_run_ids(runtime, "log_issues.review_comment")
+
+    await deliver("issue.commented", url=url, comment_id=4, author="Ana", visible=True)
+    await deliver("issue.commented", url=url, comment_id=5, text="New", author="Bo", visible=True)
+
+    [review] = await list_new_runs(runtime, "log_issues.review_comment", before)
+    assert review.subject_key == "5"
+    comment = get_workflow("log_issues.review_comment").subject
+    async with get_session(runtime.engine) as session:
+        row = await session.scalar(select(comment).where(comment.__table__.c.number == 4))
+    assert await list_feed_lines(runtime, "workflow.not_started", row) == [
+        f"review_comment on row {row.id}: empty needs body"
+    ]
+
+
+async def test_an_event_starts_a_run_on_a_linked_row_only_for_the_named_field_of_a_listed_row(
+    runtime, box
+):
+    answering_scripts(box)
+    module = sys.modules[get_workflow(READ_COMMENTS).__module__]
+    url = "https://issues/index"
+    entry = await add_row(runtime.engine, module.Entry, url=url)
+    comment = await add_row(
+        runtime.engine, module.Comment, number=6, body="Old", _entry_id=entry.id
+    )
+    index_entry = await add_row(runtime.engine, module.IndexEntry, comment=comment.id)
+
+    await deliver("comment.edited", issue_url=url, comment_id=6, author="Ana", text="Old")
+    assert len(await list_ended_runs(runtime, "log_issues.review_comment", comment)) == 1
+    assert await list_ended_runs(runtime, "log_issues.index_entry", index_entry) == []
+    await deliver("comment.edited", issue_url=url, comment_id=6, text="New")
+
+    assert len(await list_ended_runs(runtime, "log_issues.index_entry", index_entry)) == 1
 
 
 async def test_an_event_without_a_matching_owner_saves_no_row_and_logs_why(runtime, caplog):

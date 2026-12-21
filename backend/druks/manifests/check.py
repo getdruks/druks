@@ -394,8 +394,11 @@ class Installation:
         for app in manifests.values():
             if app.kind == "App":
                 named = {workflow.name for workflow in app.workflows}
+                fields_by_record = {record.name: record.fields for record in app.records}
                 for workflow in app.workflows:
-                    records = {item.partition(".")[0] for item in workflow.runs.on_record_change}
+                    watched = {
+                        change.partition(".")[0] for change in workflow.runs.on_record_change
+                    }
                     callers[f"{app.name}.{workflow.name}"] = workflow
                     starters[f"{app.name}.{workflow.name}"] = {
                         # A name of a workflow of the file means that workflow, and else
@@ -406,10 +409,18 @@ class Installation:
                         ),
                         # A workflow starts the workflows that listen to its record, and
                         # never itself that way.
+                        # Its steps can also change the rows that its record lists.
                         *(
                             f"{app.name}.{other.name}"
                             for other in app.workflows
-                            if other.record in records and other.name != workflow.name
+                            if other.name != workflow.name
+                            and (
+                                other.record in watched
+                                or any(
+                                    field.many and field.type in watched
+                                    for field in fields_by_record.get(other.record, ())
+                                )
+                            )
                         ),
                     }
         for kind, workflow in callers.items():

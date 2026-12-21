@@ -2246,6 +2246,43 @@ def test_the_check_refuses_workflows_that_start_each_other(tmp_path, change):
     )
 
 
+def test_the_check_refuses_a_circle_through_a_listed_record(tmp_path):
+    path = tmp_path / "list-items.yaml"
+    path.write_text("""
+apiVersion: druks/v1
+kind: App
+name: list_items
+records:
+  - name: Owner
+    fields:
+      - {name: name, type: text, key: true}
+      - {name: items, type: Item, many: true}
+      - {name: lead, type: Item}
+  - name: Item
+    fields:
+      - {name: code, type: text, key: true}
+workflows:
+  - name: first
+    record: Owner
+    runs: {onRecordChange: [Item]}
+    steps: [{name: work, run: "true"}]
+  - name: second
+    record: Item
+    runs: {onRecordChange: [Item]}
+    steps: [{name: work, run: "true"}]
+""")
+
+    with pytest.raises(ManifestError) as refused:
+        check_manifests([path])
+
+    assert str(refused.value) == (
+        f"{path}: workflows.0.runs: These workflows start each other with no end: "
+        "'list_items.first' starts 'list_items.second', 'list_items.second' starts "
+        "'list_items.first'. Remove one of these starts from 'onRecordChange' "
+        "or 'onWorkflowFinished', or one of the 'uses' steps that call a Workflow file."
+    )
+
+
 def listen_and_require(manifest, starts):
     """Give the app the workflows of ``starts``, as ``listen`` does, and give the first
     one the required input ``score``, which is no field of a record."""

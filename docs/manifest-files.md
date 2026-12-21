@@ -293,6 +293,8 @@ app, a service that `druks.toml` enables or a Service file.
   `onRecordChange` is not a circle. Two workflows of one record that each
   name that record are a circle, because each one starts the other. The check
   does not see a start through `onEvent`.
+  For `onRecordChange`, the check also counts changes to records that a
+  workflow can write through a `many` field.
 - Each `onEvent`, on a workflow or in the `saves` of a record, names an event
   that exists. An event is one that a webhook of Druks declares as a
   `WebhookEvent` class, or the `emits` of a Watcher file of the installation. A file follows a workflow
@@ -2208,7 +2210,9 @@ another value in one of its fields. The add, the edit and the remove change
 rows as their sections say. A step of a run changes its row when it writes a
 field with another value: an output, or an input named like a field. A step
 that saves rows in a `many` field changes the row that holds the field when one
-of the rows is new, gone or different.
+of the rows is new, gone or different. Each new or changed row in the list
+also counts as a change of its own record. On a new row, each field that gets
+a value changes. The same rules apply when an event saves a row in a list.
 
 Use `<Record>.<field>` to start the workflow only when one of the fields you
 name changes. In this example, a change to `Peer.profile`, `Peer.notes` or any
@@ -2248,9 +2252,10 @@ Know three things when you write `onRecordChange`:
   change.
 - A start by a change on a row where a run waits gives that run, which reads the
   row when it begins. Druks starts no second run.
-- When a step saves rows in a `many` field, only the row that holds the field
-  changes for `onRecordChange`. A workflow on the listed record can name the
-  record of the owner or its list field.
+- When a step saves rows in a `many` field, name the listed record to start
+  a workflow on each new or changed row only. A workflow on the listed record
+  can name the record of the owner or its list field. It then starts on each
+  row that links to that owner, even when only one row in the list changed.
 
 ### A start by a schedule
 
