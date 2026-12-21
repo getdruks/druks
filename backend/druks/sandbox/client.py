@@ -30,6 +30,7 @@ from druks.settings import Machine, get_settings
 from .constants import (
     REFRESH_SANDBOX_SECRETS_WORKFLOW,
     SANDBOX_HOST_LEASE_SECONDS,
+    TEMPLATE_REQUEST_TIMEOUT_SECONDS,
     WORKFLOW_HOST_LEASE_SECONDS,
     WORKFLOW_HOST_RENEW_SECONDS,
 )
@@ -205,6 +206,7 @@ class Client:
         self, *, setup_script: str, provider: str | None, base_image: str | None, label: str
     ):
         api = self._api()
+        api.timeout = TEMPLATE_REQUEST_TIMEOUT_SECONDS
         try:
             return await api.create_template(
                 setup_script=setup_script,

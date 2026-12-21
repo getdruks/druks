@@ -1,13 +1,18 @@
+import asyncio
 import hashlib
 import importlib
+import json
 from contextlib import asynccontextmanager, nullcontext
+from dataclasses import fields
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
 from types import SimpleNamespace
 from unittest.mock import ANY, AsyncMock, call
 
 import druks.workflows as workflow_module
+import httpx
 import pytest
+from drukbox_sdk import SandboxTemplate
 from drukbox_sdk.exceptions import (
     SandboxProvisioningError,
     SandboxResponseError,
@@ -15,6 +20,7 @@ from drukbox_sdk.exceptions import (
 )
 from druks.exceptions import ObjectNotFound
 from druks.harnesses.exceptions import HarnessSandboxProvisioningError, Retry
+from druks.sandbox import client as sandbox_client_module
 from druks.sandbox import datastructures, templates
 from druks.sandbox.client import Client
 from druks.sandbox.constants import WORKFLOW_HOST_LEASE_SECONDS
@@ -687,6 +693,34 @@ async def test_a_transient_drukbox_error_in_a_template_call_is_retried(
 
     assert raised.value.retry is Retry.TRANSIENT
     assert raised.value.__cause__ is sdk_error
+
+
+async def test_a_template_request_waits_longer_than_the_other_drukbox_calls(monkeypatch, tmp_path):
+    # Drukbox downloads the base image before it answers.
+    template = {field.name: "" for field in fields(SandboxTemplate)} | {"status": "building"}
+
+    async def answer_late(reader, writer):
+        await reader.readuntil(b"\r\n\r\n")
+        await asyncio.sleep(0.5)
+        body = json.dumps(template).encode()
+        writer.write(b"HTTP/1.1 202 Accepted\r\nContent-Length: %d\r\n\r\n%s" % (len(body), body))
+        writer.close()
+
+    server = await asyncio.start_server(answer_late, "127.0.0.1", 0)
+    url = f"http://127.0.0.1:{server.sockets[0].getsockname()[1]}"
+    settings = make_settings(
+        tmp_path, sandbox={"service_url": url, "service_token": "token", "timeout": 0.1}
+    )
+    monkeypatch.setattr(sandbox_client_module, "get_settings", lambda: settings)
+
+    async with server:
+        created = await Client().create_template(
+            setup_script="true", provider="exe", base_image=None, label="notes"
+        )
+        assert created.status == "building"
+        with pytest.raises(HarnessSandboxProvisioningError) as raised:
+            await Client().reload_template("template-1")
+        assert isinstance(raised.value.__cause__.__cause__, httpx.ReadTimeout)
 
 
 async def test_a_template_that_drukbox_refuses_to_build_is_unavailable(monkeypatch):

@@ -6,6 +6,9 @@ WORKFLOW_HOST_LEASE_SECONDS = 30 * 60
 # How long a command of ``Workflow.exec`` runs before Druks stops it.
 EXEC_TIMEOUT_SECONDS = 600.0
 WORKFLOW_HOST_RENEW_SECONDS = 5 * 60
+# Drukbox downloads the base image before it answers the request for a template. The
+# image can hold gigabytes.
+TEMPLATE_REQUEST_TIMEOUT_SECONDS = 60 * 60
 
 # The per-connection rotation gate in Redis. ROTATING_PREFIX keys the flag that shuts the
 # gate while a refresh runs. GATE_USERS_PREFIX keys the zset of active users, scored by

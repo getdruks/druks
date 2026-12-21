@@ -372,8 +372,7 @@ each new step of the build, such as the last line of the setup script's output,
 with the seconds since it began waiting. A failed build names the step it failed
 in.
 `druks doctor` reports a template that is still building as pending; runs wait
-for it. Set `[sandbox].timeout` high enough for the base image download and
-store load (180 seconds by default).
+for it. Druks waits up to an hour for the base image download and store load.
 
 Recreating `web` interrupts in-flight execution. DBOS recovers compatible
 workflows from completed checkpoints when the process returns. Changes to
