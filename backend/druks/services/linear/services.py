@@ -22,7 +22,17 @@ class Linear(Service):
     )
     required = False
     mcp_host = "mcp.linear.app"
+    reads_outside_content = True
     agent_facts = {"workspace": "workspace"}
+    outside_items = {
+        "get_issue": "{id}",
+        "list_issues": "{query}",
+        "list_comments": "{issueId}",
+        "get_document": "{id}",
+        "list_documents": "{query}",
+        "get_project": "{query}",
+        "get_attachment": "{id}",
+    }
 
     class Settings(BaseModel):
         webhook_secret: SecretStr = Field(title="Webhook secret")

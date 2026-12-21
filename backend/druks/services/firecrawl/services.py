@@ -16,6 +16,7 @@ class Firecrawl(Service):
         "and crawl spends the credits of the team. Paste the key as the API key here."
     )
     host = "api.firecrawl.dev"
+    reads_outside_content = True
     required = False
 
     class Authentication(auth.Authentication):

@@ -20,6 +20,7 @@ class Hubspot(Service):
         "works too."
     )
     host = "api.hubapi.com"
+    reads_outside_content = True
     required = False
 
     class Authentication(auth.Authentication):

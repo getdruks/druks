@@ -24,6 +24,7 @@ class Salesforce(Service):
         "person can reach."
     )
     host = "{my_domain}.my.salesforce.com"
+    reads_outside_content = True
     required = False
 
     class Settings(BaseModel):

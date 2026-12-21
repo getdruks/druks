@@ -18,6 +18,7 @@ class Asana(Service):
         "name the token. Paste the token as the API key here."
     )
     host = "app.asana.com"
+    reads_outside_content = True
     required = False
 
     class Authentication(auth.Authentication):

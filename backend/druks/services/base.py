@@ -237,6 +237,17 @@ class Service:
     # service, each by the words that the agent reads. The other facts only match or reach
     # the provider, such as a client ID.
     agent_facts: ClassVar[dict[str, str]] = {}
+    # The service reads what people outside the installation can write, such as a mail, a
+    # ticket or a web page. A chat whose agent calls its MCP server, or names its host in a
+    # shell command, flags the lessons that it proposes later.
+    reads_outside_content: ClassVar[bool] = False
+    # What a tool of an MCP server read, as a template that the call's arguments fill, by
+    # the tool's name. A tool with no template names the read by its own name. A service
+    # with no server of its own names the tools of its provider's server here.
+    outside_items: ClassVar[dict[str, str]] = {}
+    # The programs that read the service from a shell, such as gh. A chat whose agent runs
+    # one flags the lessons that it proposes later, as its host does.
+    programs: ClassVar[tuple[str, ...]] = ()
     # The app that the create page registers at the provider. A service with one
     # offers that page on its card; without one, the person pastes credentials.
     manifest: ClassVar[dict[str, Any]] = {}
@@ -400,6 +411,13 @@ class Service:
         if "{" not in cls.host:
             return cls.host
         return cls.host.format(**(await cls.get()).identity)
+
+    @classmethod
+    def get_reader(cls, tool: str | None) -> "type[Service] | None":
+        """The service whose content a tool of this service's MCP server read, or a shell
+        command that names its host (``tool`` None): this service, or None when the server
+        or the host serves more than one and the tool names none."""
+        return cls
 
     @classmethod
     def is_enabled(cls) -> bool:

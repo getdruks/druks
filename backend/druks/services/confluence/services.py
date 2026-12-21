@@ -21,6 +21,14 @@ class Confluence(Atlassian):
         "check the token. The API key is the API token."
     )
     host = "api.atlassian.com"
+    reads_outside_content = True
+    # Confluence has no server of its own. Atlassian's server, which Jira signs in to, reads
+    # its pages too.
+    outside_items = {
+        "getConfluenceContent": "{contentId}",
+        "listConfluenceComments": "{contentId}",
+        "searchConfluence": "{cql}",
+    }
     required = False
 
     class Settings(BaseModel):

@@ -25,6 +25,7 @@ class Resend(Service):
         "[Webhooks](https://resend.com/webhooks) page, and paste its signing secret here."
     )
     host = "api.resend.com"
+    reads_outside_content = True
     required = False
 
     class Settings(BaseModel):

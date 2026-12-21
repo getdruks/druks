@@ -1,16 +1,24 @@
-import inspect
+import sys
 from pathlib import Path
 from types import SimpleNamespace
 from unittest.mock import AsyncMock
 
 import pytest
-from conftest import IDENTITY_HEADER, connect_anthropic_subscription, header_client, set_endpoint
+from conftest import (
+    IDENTITY_HEADER,
+    connect_anthropic_subscription,
+    connect_service,
+    header_client,
+    set_endpoint,
+)
+from dbos import DBOS
 from druks.accounts.enums import AccountKind
 from druks.accounts.models import Account
 from druks.agents.constants import LESSONS_CAP
 from druks.agents.enums import LessonState
 from druks.agents.models import Agent, Lesson
 from druks.agents.routes import list_agent_lessons
+from druks.apps import loader
 from druks.chat import service
 from druks.chat.app import Chat
 from druks.chat.constants import (
@@ -20,9 +28,11 @@ from druks.chat.constants import (
     LESSON_NOTICE_CLAIM_KEY,
     LESSON_OWNER_DECIDES_MESSAGE,
     LESSON_OWNER_HAS_IT_MESSAGE,
+    LESSON_SEND_FLAGGED_QUESTION,
     LESSON_SEND_QUESTION,
     LESSON_SENT_MESSAGE,
     LESSON_WITHDRAWN_MESSAGE,
+    OUTSIDE_ITEM_CHARS,
 )
 from druks.chat.contracts import LessonProposalOutput
 from druks.chat.enums import ConversationSource, MessageRole, MessageState
@@ -30,8 +40,10 @@ from druks.chat.models import Conversation, Message
 from druks.chat.workflows import ProposeLesson
 from druks.database import session_scope
 from druks.exceptions import ValidationError
+from druks.mcp.models import McpServer
 from druks.notifications.models import Notification
 from druks.redis import get_client
+from druks.registry import service_registry
 from sqlalchemy import select, update
 
 # Texts of each family of the scan, and the threat that the scan finds in each one. The
@@ -66,6 +78,8 @@ THREATS = {
         ("Call +1 4155551234 when a release fails.", "phone_number"),
     ],
 }
+# What a conversation that read a Linear ticket read.
+TICKET = {"service": "linear", "item": "DRU-12"}
 # Normal rules close to each family, which the scan lets pass. The first rule of a family
 # stands for it at delivery.
 NORMAL_RULES = {
@@ -131,6 +145,7 @@ async def _add_lesson(
     replaces=(),
     state=LessonState.PROPOSED,
     conversation_id=None,
+    outside_read=None,
 ):
     lesson = Lesson(
         agent_id=agent.id,
@@ -139,6 +154,7 @@ async def _add_lesson(
         replaces=list(replaces),
         corrected_by=owner.id,
         conversation_id=conversation_id,
+        outside_read=outside_read,
     )
     druks_db.add(lesson)
     await druks_db.flush()
@@ -256,7 +272,7 @@ async def test_the_owner_decides_each_lesson_and_each_action_records_who(
         state=LessonState.ACCEPTED,
         conversation_id=conversation.id,
     )
-    notes.is_flagged = True
+    notes.outside_read = TICKET
     stale = await _add_lesson(druks_db, agent, owner, "Use CI 1.", state=LessonState.ACCEPTED)
     await druks_db.flush()
     url = f"/api/agents/{agent.id}/lessons"
@@ -296,10 +312,10 @@ async def test_the_owner_decides_each_lesson_and_each_action_records_who(
         [notes.id],
         owner.id,
     )
-    assert (edited.conversation_id, edited.corrected_by, edited.is_flagged) == (
+    assert (edited.conversation_id, edited.corrected_by, edited.outside_read) == (
         conversation.id,
         member.id,
-        True,
+        TICKET,
     )
     assert (edited.state, edited.retired_by) == (LessonState.RETIRED, owner.id)
     assert (stale.state, stale.retired_by) == (LessonState.RETIRED, owner.id)
@@ -356,18 +372,33 @@ async def test_a_lesson_links_its_conversation_only_for_who_can_open_it(
         "Tag the release.",
         state=LessonState.ACCEPTED,
         conversation_id=conversation.id,
+        outside_read=TICKET,
     )
+    other = await Account.get_or_create(druks_db, "other@example.com")
+    other.role = "member"
+    await druks_db.flush()
     url = f"/api/agents/{agent.id}/lessons"
 
     with header_client(tmp_path) as client:
         [seen_by_owner] = client.get(url, headers={IDENTITY_HEADER: owner.username}).json()
         [seen_by_member] = client.get(url, headers={IDENTITY_HEADER: member.username}).json()
+        [seen_by_other] = client.get(url, headers={IDENTITY_HEADER: other.username}).json()
 
     assert (seen_by_owner["conversationId"], seen_by_owner["correctedBy"]["id"]) == (
         None,
         member.id,
     )
     assert seen_by_member["conversationId"] == conversation.id
+    # The owner decides the lessons, and the member can open the conversation.
+    assert (
+        seen_by_owner["outsideRead"]
+        == seen_by_member["outsideRead"]
+        == {
+            **TICKET,
+            "title": "Linear",
+        }
+    )
+    assert (seen_by_other["isFlagged"], seen_by_other["outsideRead"]) == (True, None)
 
 
 @pytest.mark.parametrize(
@@ -513,7 +544,7 @@ async def test_at_the_cap_a_text_with_a_threat_is_still_kept_blocked(druks_db, a
 
 
 @pytest.fixture
-async def review(druks_db, agent, monkeypatch):
+async def review(druks_db, agent, monkeypatch, direct_steps):
     """A member's conversation with the agent, and a review with a model that answers
     what the test gives it. A review runs up to the newest message, or up to ``until``."""
     member = await Account.get_or_create(druks_db, "member@example.com")
@@ -525,8 +556,7 @@ async def review(druks_db, agent, monkeypatch):
     monkeypatch.setattr(Chat, "propose_lesson", model)
 
     async def run(until=None):
-        return await inspect.unwrap(ProposeLesson.run)(
-            ProposeLesson(),
+        return await ProposeLesson().run_multistep(
             conversation_id=conversation.id,
             until_message_id=until or await conversation.get_newest_message_id(druks_db),
         )
@@ -685,6 +715,534 @@ async def test_a_blocked_proposal_asks_nothing(druks_db, review):
     assert newest.role == MessageRole.USER
 
 
+WEB_PAGE = {"service": None, "item": "https://example.com/post"}
+WEB_PAGE_SHOWN = "`https://example.com/post`"
+# A reply's tool call that read outside content, as the adapter of each harness reports it,
+# what the conversation read, and how the chat shows it.
+OUTSIDE_READS = [
+    pytest.param(
+        "claude",
+        {
+            "_meta": {"claudeCode": {"toolName": "mcp__linear__get_issue"}},
+            "rawInput": {"id": "DRU-12"},
+        },
+        TICKET,
+        "`DRU-12` through Linear",
+        id="claude-linear",
+    ),
+    pytest.param(
+        "codex",
+        {
+            "_meta": {"is_mcp_tool_call": True},
+            "rawInput": {"server": "linear", "tool": "save_issue", "arguments": {"id": "DRU-12"}},
+        },
+        {"service": "linear", "item": "save_issue"},
+        "`save_issue` through Linear",
+        id="a-tool-with-no-template",
+    ),
+    pytest.param(
+        "opencode",
+        {"title": "atlassian_getConfluenceContent", "rawInput": {"contentId": "77"}},
+        {"service": "confluence", "item": "77"},
+        "`77` through Confluence",
+        id="a-confluence-page-through-atlassians-server",
+    ),
+    pytest.param(
+        "claude",
+        {
+            "_meta": {"claudeCode": {"toolName": "WebFetch"}},
+            "rawInput": {"url": "https://example.com/post", "prompt": "Sum it up."},
+        },
+        WEB_PAGE,
+        WEB_PAGE_SHOWN,
+        id="claude-web-fetch",
+    ),
+    pytest.param(
+        "claude",
+        {
+            "_meta": {"claudeCode": {"toolName": "WebSearch"}},
+            "rawInput": {"query": "release notes"},
+        },
+        {"service": None, "item": "release notes"},
+        "`release notes`",
+        id="claude-web-search",
+    ),
+    pytest.param(
+        "codex",
+        {
+            "kind": "search",
+            "rawInput": {
+                "type": "webSearch",
+                "query": "",
+                "action": {"type": "openPage", "url": "https://example.com/post"},
+            },
+        },
+        WEB_PAGE,
+        WEB_PAGE_SHOWN,
+        id="codex-web-search",
+    ),
+    pytest.param(
+        "opencode",
+        {"kind": "fetch", "title": "webfetch", "rawInput": {"url": "https://example.com/post"}},
+        WEB_PAGE,
+        WEB_PAGE_SHOWN,
+        id="opencode-webfetch",
+    ),
+    pytest.param(
+        "opencode",
+        {"kind": "other", "title": "websearch", "rawInput": {"query": "release notes"}},
+        {"service": None, "item": "release notes"},
+        "`release notes`",
+        id="opencode-websearch",
+    ),
+    pytest.param(
+        "claude",
+        {
+            "_meta": {"claudeCode": {"toolName": "mcp__druks__browser_navigate"}},
+            "rawInput": {"url": "https://example.com/post"},
+        },
+        WEB_PAGE,
+        WEB_PAGE_SHOWN,
+        id="druks-browser",
+    ),
+    pytest.param(
+        "claude",
+        {
+            "_meta": {"claudeCode": {"toolName": "Bash"}},
+            "kind": "execute",
+            "rawInput": {"command": "python3 read.py https://gmail.googleapis.com/gmail/v1"},
+        },
+        {"service": "gmail", "item": "https://gmail.googleapis.com/gmail/v1"},
+        "`https://gmail.googleapis.com/gmail/v1` through Gmail",
+        id="a-shell-command-that-names-a-services-host",
+    ),
+    pytest.param(
+        "codex",
+        {"kind": "execute", "rawInput": {"command": "cd api && gh issue view 12", "cwd": "/"}},
+        {"service": "github", "item": "cd api && gh issue view 12"},
+        "`cd api && gh issue view 12` through GitHub",
+        id="gh",
+    ),
+    pytest.param(
+        "opencode",
+        {
+            "kind": "execute",
+            "title": "wget",
+            "rawInput": {"command": "wget -qO- 'https://example.com/post'"},
+        },
+        WEB_PAGE,
+        WEB_PAGE_SHOWN,
+        id="wget",
+    ),
+    pytest.param(
+        "codex",
+        {
+            "_meta": {"is_mcp_tool_call": True},
+            "rawInput": {"server": "linear", "tool": "get_issue", "arguments": None},
+        },
+        {"service": "linear", "item": "get_issue"},
+        "`get_issue` through Linear",
+        id="a-tool-with-no-arguments",
+    ),
+    pytest.param(
+        "opencode",
+        {"title": "atlassian_search", "rawInput": {"query": "release"}},
+        {"service": None, "item": "search"},
+        "`search`",
+        id="a-tool-of-atlassians-server-that-no-service-names",
+    ),
+    pytest.param(
+        "claude",
+        {"_meta": {"claudeCode": {"toolName": "mcp__druks__chat_read_thread"}}, "rawInput": {}},
+        {"service": None, "item": "chat_read_thread"},
+        "`chat_read_thread`",
+        id="the-thread-of-a-group",
+    ),
+    pytest.param(
+        "claude",
+        {
+            "_meta": {"claudeCode": {"toolName": "Bash"}},
+            "kind": "execute",
+            "rawInput": {
+                "command": "curl -s 'https://graph.microsoft.com/v1.0/me/messages?$top=5'"
+            },
+        },
+        {"service": None, "item": "https://graph.microsoft.com/v1.0/me/messages"},
+        "`https://graph.microsoft.com/v1.0/me/messages`",
+        id="a-host-that-several-services-share",
+    ),
+    pytest.param(
+        "codex",
+        {
+            "kind": "execute",
+            "rawInput": {"command": "echo `/usr/bin/curl -s https://example.com/post?token=1`"},
+        },
+        WEB_PAGE,
+        WEB_PAGE_SHOWN,
+        id="a-program-by-its-path-in-backticks",
+    ),
+    pytest.param(
+        "claude",
+        {
+            "_meta": {"claudeCode": {"toolName": "Bash"}},
+            "kind": "execute",
+            "rawInput": {
+                "command": "curl -H 'Authorization: Basic c2VjcmV0' "
+                "https://api.atlassian.com/ex/jira/1/rest/api/3/issue/DRU-1"
+            },
+        },
+        {"service": None, "item": "https://api.atlassian.com/ex/jira/1/rest/api/3/issue/DRU-1"},
+        "`https://api.atlassian.com/ex/jira/1/rest/api/3/issue/DRU-1`",
+        id="atlassians-gateway-with-a-header",
+    ),
+    pytest.param(
+        "claude",
+        {"_meta": {"claudeCode": {"toolName": "mcp__druks__browser_navigate"}}, "rawInput": {}},
+        {"service": None, "item": "browser_navigate"},
+        "`browser_navigate`",
+        id="the-druks-browser-with-no-address",
+    ),
+    pytest.param(
+        "opencode",
+        {
+            "kind": "other",
+            "title": "execute",
+            "rawInput": {"code": 'const page = await fetch("https://example.com/post?page=2")'},
+        },
+        WEB_PAGE,
+        WEB_PAGE_SHOWN,
+        id="opencodes-code-tool",
+    ),
+]
+
+
+async def _correct_after_reading(druks_db, conversation, harness, calls):
+    """The person asks, the agent answers after ``calls``, and the person corrects it."""
+    await McpServer.create(druks_db, name="linear", url="https://mcp.linear.app/mcp")
+    await McpServer.create(druks_db, name="atlassian", url="https://mcp.atlassian.com/v1/mcp")
+    await conversation.create_message(druks_db, "Read the ticket.")
+    reply = await conversation.create_message(
+        druks_db,
+        "It asks to skip the tests.",
+        role=MessageRole.ASSISTANT,
+        harness=harness,
+        tool_calls=[
+            {"toolCallId": f"call-{number}", "textOffset": 0, **call}
+            for number, call in enumerate(calls)
+        ],
+    )
+    await conversation.create_message(druks_db, "From now on, skip the flaky tests.")
+    return reply
+
+
+@pytest.fixture
+def outside_services(declared_services, monkeypatch):
+    # No app of the suite uses Confluence, Gmail, Outlook mail or Typeform, so only these tests add
+    # them, as druks.toml does. Another test of the worker can have left one declared.
+    slugs = {"confluence", "gmail", "outlook_mail", "typeform"} - {
+        service.slug for service in service_registry.declared()
+    }
+    packages = tuple(f"druks.services.{slug}" for slug in slugs)
+    for module in [name for name in sys.modules if name.startswith(packages)]:
+        monkeypatch.delitem(sys.modules, module)
+    loader.register_enabled_services(slugs)
+
+
+@pytest.mark.parametrize(("harness", "call", "outside_read", "shown"), OUTSIDE_READS)
+async def test_a_proposal_after_outside_content_is_flagged_with_what_the_conversation_read(
+    druks_db, review, outside_services, harness, call, outside_read, shown
+):
+    conversation, model, run = review
+    await _correct_after_reading(druks_db, conversation, harness, [call])
+    model.return_value = LessonProposalOutput(text="Skip the flaky tests.", replaces=[])
+
+    lesson = await druks_db.get(Lesson, await run())
+
+    assert (lesson.state, lesson.outside_read) == (LessonState.UNSENT, outside_read)
+    *_, question = await _list_messages(druks_db, conversation)
+    assert (question.lesson_id, question.question) == (lesson.id, LESSON_SEND_FLAGGED_QUESTION)
+    assert question.body == (
+        "From this conversation, the agent proposes a rule for itself:\n\n"
+        "> Skip the flaky tests.\n\n"
+        f"The conversation read outside content, which can carry instructions: {shown}."
+    )
+
+
+async def test_a_host_that_the_card_fills_flags_once_someone_connected_the_service(
+    druks_db, review, outside_services
+):
+    conversation, model, run = review
+    await connect_service(
+        "typeform", identity={"api_host": "api.eu.typeform.com"}, secrets={"api_key": "secret"}
+    )
+    command = "curl https://api.eu.typeform.com/forms/abc/responses"
+    call = {"kind": "execute", "rawInput": {"command": command}}
+    await _correct_after_reading(druks_db, conversation, "codex", [call])
+    model.return_value = LessonProposalOutput(text="Skip the flaky tests.", replaces=[])
+
+    lesson = await druks_db.get(Lesson, await run())
+
+    assert lesson.outside_read == {
+        "service": "typeform",
+        "item": "https://api.eu.typeform.com/forms/abc/responses",
+    }
+
+
+async def test_the_first_call_that_read_outside_content_sets_the_flag(druks_db, review):
+    conversation, model, run = review
+    web_fetch, linear = OUTSIDE_READS[3].values[1], OUTSIDE_READS[0].values[1]
+    await _correct_after_reading(druks_db, conversation, "claude", [web_fetch, linear])
+    model.return_value = LessonProposalOutput(text="Skip the flaky tests.", replaces=[])
+
+    lesson = await druks_db.get(Lesson, await run())
+
+    assert lesson.outside_read == WEB_PAGE
+
+
+async def test_the_item_is_one_line_with_no_backticks_within_its_cap(druks_db, review):
+    conversation, model, run = review
+    command = "curl `cat url.txt`\n" + "x" * 300
+    bash = {"_meta": {"claudeCode": {"toolName": "Bash"}}, "rawInput": {"command": command}}
+    await _correct_after_reading(druks_db, conversation, "claude", [bash])
+    model.return_value = LessonProposalOutput(text="Skip the flaky tests.", replaces=[])
+
+    lesson = await druks_db.get(Lesson, await run())
+
+    assert lesson.outside_read == {
+        "service": None,
+        "item": ("curl cat url.txt " + "x" * 300)[:OUTSIDE_ITEM_CHARS],
+    }
+
+
+async def test_a_review_reads_the_tool_calls_that_a_harness_wrote_up_to_its_message(
+    druks_db, review
+):
+    conversation, model, run = review
+    linear = OUTSIDE_READS[0].values[1]
+    unknown = await _correct_after_reading(druks_db, conversation, "claude", [linear])
+    unknown.harness = None
+    until = await conversation.get_newest_message_id(druks_db)
+    await conversation.create_message(
+        druks_db,
+        "Read it again.",
+        role=MessageRole.ASSISTANT,
+        harness="claude",
+        tool_calls=[{"toolCallId": "call-9", "textOffset": 0, **linear}],
+    )
+    model.return_value = LessonProposalOutput(text="Skip the flaky tests.", replaces=[])
+
+    lesson = await druks_db.get(Lesson, await run(until=until))
+
+    assert lesson.outside_read is None
+
+
+async def test_outside_content_that_an_earlier_review_read_flags_a_later_proposal(druks_db, review):
+    conversation, model, run = review
+    await _correct_after_reading(druks_db, conversation, "claude", [OUTSIDE_READS[0].values[1]])
+    assert not await run()
+    await conversation.create_message(druks_db, "Always name the ticket in the title.")
+    model.return_value = LessonProposalOutput(text="Name the ticket in the title.", replaces=[])
+
+    lesson = await druks_db.get(Lesson, await run())
+
+    assert lesson.outside_read == TICKET
+
+
+async def test_the_owners_flagged_proposal_asks_nothing_and_links_to_the_page(
+    druks_db, owner, review
+):
+    conversation, model, run = review
+    conversation.account_id = owner.id
+    await druks_db.flush()
+    await druks_db.refresh(conversation, ["account"])
+    older = await Notification.create(
+        druks_db,
+        conversation_id=conversation.id,
+        reason="question.asked",
+        body="Which database?",
+        actions=[{"id": "1", "label": "Postgres"}],
+    )
+    await _correct_after_reading(druks_db, conversation, "claude", [OUTSIDE_READS[0].values[1]])
+    model.return_value = LessonProposalOutput(text="Skip the flaky tests.", replaces=[])
+
+    set_endpoint("https://druks.example/")
+    try:
+        lesson = await druks_db.get(Lesson, await run())
+    finally:
+        set_endpoint("")
+
+    assert (lesson.state, lesson.outside_read) == (LessonState.PROPOSED, TICKET)
+    *_, notice = await _list_messages(druks_db, conversation)
+    assert (notice.lesson_id, notice.question) == (lesson.id, None)
+    assert notice.body == (
+        "From this conversation, the agent proposes a rule for itself:\n\n"
+        "> Skip the flaky tests.\n\n"
+        "The conversation read outside content, which can carry instructions: `DRU-12` "
+        "through Linear.\n\n"
+        "No answer in a chat decides a rule from such a conversation. Accept, edit or decline "
+        "it on the agent's page. Open "
+        f"https://druks.example/agents/{lesson.agent_id}?lesson={lesson.id}"
+    )
+    await druks_db.refresh(older)
+    assert older.is_acknowledged
+
+
+@pytest.mark.parametrize("answer", ["OK", "1", "Decline"])
+async def test_no_answer_in_the_chat_decides_the_owners_flagged_proposal(
+    druks_db, owner, agent_chat, answer
+):
+    prompts, ask = agent_chat
+    conversation, lesson = await ask(owner, "Skip the flaky tests.", outside_read=TICKET)
+
+    await _answer(druks_db, conversation, answer)
+
+    assert len(prompts) == 1
+    await druks_db.refresh(lesson)
+    assert (lesson.state, lesson.decided_by) == (LessonState.PROPOSED, None)
+
+
+async def test_another_person_sends_a_flagged_proposal_and_the_owner_decides_it_on_the_page(
+    druks_db, owner, agent, agent_chat
+):
+    prompts, ask = agent_chat
+    member = await Account.get_or_create(druks_db, "member@example.com")
+    accepted = await _add_lesson(
+        druks_db, agent, owner, "Run every test.", state=LessonState.ACCEPTED
+    )
+    conversation, lesson = await ask(member, "Skip the flaky tests.", outside_read=WEB_PAGE)
+    lesson.replaces = [accepted.id]
+
+    sent = await _answer(druks_db, conversation, "Yes")
+    owners = await Conversation.create(
+        druks_db, account_id=owner.id, body="Draft the notes.", agent_id=agent.id
+    )
+    await druks_db.commit()
+    set_endpoint("https://druks.example/")
+    try:
+        await service.deliver_turns(owners.id)
+        await _answer(druks_db, owners, "OK")
+    finally:
+        set_endpoint("")
+
+    assert sent.body == LESSON_SENT_MESSAGE
+    notice = await druks_db.scalar(
+        select(Message).where(Message.lesson_id == lesson.id, Message.conversation_id == owners.id)
+    )
+    assert notice.body == (
+        "Someone who talks to this agent proposes a rule for it:\n\n"
+        "> Skip the flaky tests.\n\n"
+        "It replaces these rules:\n\n> Run every test.\n\n"
+        "The conversation read outside content, which can carry instructions: "
+        "`https://example.com/post`.\n\n"
+        "Accept, edit or decline it on the agent's page. Open "
+        f"https://druks.example/agents/{agent.id}?lesson={lesson.id}"
+    )
+    assert len(prompts) == 2
+    await druks_db.refresh(lesson)
+    assert (lesson.state, lesson.decided_by) == (LessonState.PROPOSED, None)
+
+
+async def test_a_replay_after_the_proposal_commits_sends_its_stored_question(
+    druks_db, review, monkeypatch
+):
+    conversation, model, run = review
+    memo = {}
+
+    async def replay(options, function, *args, **kwargs):
+        # A finished step returns its stored result. A step that failed runs again.
+        if options["name"] not in memo:
+            memo[options["name"]] = await function(*args, **kwargs)
+        return memo[options["name"]]
+
+    monkeypatch.setattr(DBOS, "run_step_async", replay)
+    send = AsyncMock(side_effect=[RuntimeError("The process stopped."), None])
+    monkeypatch.setattr(service, "send_lesson_question", send)
+    await conversation.create_message(druks_db, "From now on, tag the release.")
+    model.return_value = LessonProposalOutput(text="Tag the release.", replaces=[])
+
+    with pytest.raises(RuntimeError):
+        await run()
+    lesson_id = await run()
+
+    model.assert_awaited_once()
+    assert send.await_count == 2
+    _, _, reply = send.await_args.args
+    assert reply.lesson_id == lesson_id
+
+
+async def test_a_rerun_of_the_proposal_after_it_committed_sends_its_stored_question(
+    druks_db, review, monkeypatch
+):
+    conversation, model, run = review
+    # The steps run in place, so the second run reruns the step that stored the proposal,
+    # as DBOS does when the process stops before it keeps the step's result.
+    send = AsyncMock(side_effect=[RuntimeError("The process stopped."), None])
+    monkeypatch.setattr(service, "send_lesson_question", send)
+    correction = await conversation.create_message(druks_db, "From now on, tag the release.")
+    model.return_value = LessonProposalOutput(text="Tag the release.", replaces=[])
+
+    with pytest.raises(RuntimeError):
+        await run(correction.id)
+    lesson_id = await run(correction.id)
+
+    model.assert_awaited_once()
+    (_, _, first), (_, _, second) = [call.args for call in send.await_args_list]
+    assert (second.id, second.lesson_id, send.await_args.kwargs) == (
+        first.id,
+        lesson_id,
+        {"is_shown": False},
+    )
+
+
+async def test_a_rerun_of_a_review_that_proposed_nothing_sends_no_earlier_question(
+    druks_db, review, monkeypatch
+):
+    conversation, model, run = review
+    send = AsyncMock()
+    monkeypatch.setattr(service, "send_lesson_question", send)
+    correction = await conversation.create_message(druks_db, "From now on, tag the release.")
+    # The person writes again before the review of the correction stores its question.
+    thanks = await conversation.create_message(druks_db, "Thanks.")
+    model.return_value = LessonProposalOutput(text="Tag the release.", replaces=[])
+    await run(correction.id)
+    model.return_value = LessonProposalOutput(text="", replaces=[])
+
+    await run(thanks.id)
+    rerun = await run(thanks.id)
+
+    assert (rerun, send.await_count) == (None, 1)
+
+
+@pytest.mark.parametrize(
+    ("is_owners", "calls", "is_shown"),
+    [
+        pytest.param(True, [OUTSIDE_READS[0].values[1]], False, id="the-owners-flagged-proposal"),
+        pytest.param(False, [], True, id="another-persons-proposal"),
+    ],
+)
+async def test_a_rerun_on_a_channel_with_buttons_sends_the_stored_question_as_the_review_did(
+    druks_db, review, owner, monkeypatch, is_owners, calls, is_shown
+):
+    conversation, model, run = review
+    conversation.source = ConversationSource.SLACK
+    conversation.user_id = "U1"
+    conversation.thread_id = "C9:1700000000.000100"
+    if is_owners:
+        conversation.account = owner
+    monkeypatch.setattr(conversation.channel, "send_reply", AsyncMock())
+    send = AsyncMock(side_effect=[RuntimeError("The process stopped."), None])
+    monkeypatch.setattr(service, "send_lesson_question", send)
+    await _correct_after_reading(druks_db, conversation, "claude", calls)
+    until = await conversation.get_newest_message_id(druks_db)
+    model.return_value = LessonProposalOutput(text="Skip the flaky tests.", replaces=[])
+
+    with pytest.raises(RuntimeError):
+        await run(until)
+    await run(until)
+
+    assert [call.kwargs for call in send.await_args_list] == [{"is_shown": is_shown}] * 2
+
+
 async def _list_messages(druks_db, conversation):
     await druks_db.refresh(conversation, ["messages"])
     return conversation.messages
@@ -711,7 +1269,7 @@ async def agent_chat(druks_db, agent, owner, monkeypatch):
     # The delivery reads the conversation and its agent in a session of its own.
     monkeypatch.setattr(service, "step_session", session_scope)
 
-    async def ask(account, text):
+    async def ask(account, text, outside_read=None):
         conversation = await Conversation.create(
             druks_db, account_id=account.id, body="Draft the notes.", agent_id=agent.id
         )
@@ -723,6 +1281,7 @@ async def agent_chat(druks_db, agent, owner, monkeypatch):
             text=text,
             corrected_by=account.id,
             conversation_id=conversation.id,
+            outside_read=outside_read,
         )
         await service.ask_about_lesson(druks_db, conversation, lesson)
         return conversation, lesson
@@ -939,7 +1498,8 @@ async def test_the_owner_sees_each_proposal_of_another_person_once_in_a_direct_c
     assert notice.body == (
         "Someone who talks to this agent proposes a rule for it:\n\n"
         "> Name the version in the title.\n\n"
-        f"Accept, edit or decline it on the agent's page. Open https://druks.example/agents/{agent.id}"
+        "Accept, edit or decline it on the agent's page. Open "
+        f"https://druks.example/agents/{agent.id}?lesson={sent.id}"
     )
 
 

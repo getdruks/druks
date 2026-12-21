@@ -13,6 +13,7 @@ class Zoom(Service):
         "app. Paste the client ID and the client secret here."
     )
     host = "api.zoom.us"
+    reads_outside_content = True
     required = False
 
     class Settings(BaseModel):

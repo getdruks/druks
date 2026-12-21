@@ -2,7 +2,6 @@ import hashlib
 import re
 from pathlib import Path
 
-from druks.agents.enums import LessonState
 from druks.mcp.constants import DRUKS_SERVER_NAME
 
 # The dot keeps the name outside NAME_PATTERN, so no registry server can share its vault row.
@@ -259,6 +258,15 @@ REVIEW_EARLIER_MESSAGES = 20
 REVIEW_NEW_MESSAGES = 50
 REVIEW_MESSAGE_CHARS = 2000
 REVIEW_CUT_MARKER = "\n[…]\n"
+# What a lesson keeps of the item that its conversation read from outside, such as a URL or
+# a shell command: the chat and the agent's page show it as inline code.
+OUTSIDE_ITEM_CHARS = 200
+# A shell command splits into words at spaces, separators, parentheses and backticks.
+SHELL_SEPARATORS = re.compile(r"[\s;&|()`]+")
+# The query and the fragment of a URL that a lesson keeps, which can carry a token.
+URL_QUERY = re.compile(r"(https?://[^\s?#'\"]*)[?#][^\s'\"]*")
+# The programs that read any web page, and the fetch of a program of OpenCode's code tool.
+WEB_COMMANDS = frozenset({"curl", "wget", "fetch"})
 
 # Druks asks the person whose correction proposed a lesson in a reply of the agent. The
 # agent's owner accepts their own proposal with one "OK". Another person first sends the
@@ -284,11 +292,13 @@ LESSON_SEND_QUESTION = {
     ],
     "fields": [],
 }
-# The question that a lesson's state chose when Druks asked. The answer reads the labels of
-# the same question. A proposed lesson's answer also needs the agent's owner at the answer.
-LESSON_QUESTIONS = {
-    LessonState.PROPOSED: LESSON_ACCEPT_QUESTION,
-    LessonState.UNSENT: LESSON_SEND_QUESTION,
+# A flagged proposal goes to the owner with what its conversation read.
+LESSON_SEND_FLAGGED_QUESTION = {
+    **LESSON_SEND_QUESTION,
+    "question": (
+        "Send this rule to the owner of the agent? The rule and what the conversation read go "
+        "to the owner, not the conversation. The owner accepts or declines it on the agent's page."
+    ),
 }
 LESSON_ACCEPTED_MESSAGE = "The agent follows this rule from now on."
 LESSON_DECLINED_MESSAGE = "The agent does not learn this rule."
@@ -305,7 +315,17 @@ LESSON_SENT_MESSAGE = "The owner of the agent gets the rule and decides on it."
 LESSON_NOTICE_CLAIM_KEY = "chat:lesson-notice:{lesson}"
 LESSON_NOTICE_CLAIM_SECONDS = 5 * 60
 # The agent's owner reads this once for each proposal from another person.
-LESSON_NOTICE_MESSAGE = (
-    "Someone who talks to this agent proposes a rule for it:\n\n{rule}\n\nAccept, edit or "
-    "decline it on the agent's page."
+LESSON_NOTICE_MESSAGE = "Someone who talks to this agent proposes a rule for it:\n\n{rule}"
+LESSON_ON_PAGE_MESSAGE = "\n\nAccept, edit or decline it on the agent's page."
+LESSON_PAGE_LINK = " Open {endpoint}/agents/{agent}?lesson={lesson}"
+# Outside content can carry instructions, so no answer in a chat accepts or declines a
+# proposal from a conversation that read it.
+LESSON_OUTSIDE_MESSAGE = (
+    "\n\nThe conversation read outside content, which can carry instructions: {item}."
+)
+LESSON_OUTSIDE_ITEM = "`{item}`"
+LESSON_OUTSIDE_SERVICE = " through {service}"
+LESSON_OUTSIDE_ON_PAGE_MESSAGE = (
+    "\n\nNo answer in a chat decides a rule from such a conversation. Accept, edit or decline "
+    "it on the agent's page."
 )

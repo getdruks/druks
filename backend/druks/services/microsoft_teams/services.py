@@ -47,6 +47,7 @@ class MicrosoftTeams(MicrosoftOauth):
         "in Teams uses it too: see Set up the Microsoft Teams bot in the docs."
     )
     host = "graph.microsoft.com"
+    reads_outside_content = True
     required = False
 
     class Authentication(MicrosoftOauth.Authentication):

@@ -28,6 +28,7 @@ from druks.harnesses.exceptions import AgentConfigError, HarnessNotConnectedErro
 from druks.harnesses.providers import provider_label
 from druks.harnesses.registry import get_harnesses
 from druks.models import Model
+from druks.registry import service_registry
 from druks.schedules.models import Schedule
 from druks.services.sign_ins import list_sign_ins
 from druks.settings import get_settings
@@ -827,6 +828,17 @@ class Lesson(Model, Uuid7Pk):
     conversation_id: Mapped[str | None] = mapped_column(
         ForeignKey("chat_conversations.id", ondelete="SET NULL")
     )
+    # The message that the review which proposed the lesson ended at, so that a rerun of
+    # the review finds its own proposal. This key closes a cycle with the messages.
+    reviewed_message_id: Mapped[str | None] = mapped_column(
+        ForeignKey(
+            "chat_messages.id",
+            ondelete="SET NULL",
+            use_alter=True,
+            name="agent_lessons_reviewed_message_id_fkey",
+        ),
+        default=None,
+    )
     corrected_by: Mapped[str] = mapped_column(ForeignKey("accounts.id", ondelete="RESTRICT"))
     # Who accepted or declined the proposal, or the person who withdrew it.
     decided_by: Mapped[str | None] = mapped_column(
@@ -844,14 +856,30 @@ class Lesson(Model, Uuid7Pk):
     # The owner changed the text: of the proposal before accepting it, or of the accepted
     # lesson that this one replaces.
     is_edited: Mapped[bool] = mapped_column(default=False)
-    # The conversation read outside content, such as a mail, a ticket or a web page. A typed
-    # "OK" never accepts a flagged lesson.
-    is_flagged: Mapped[bool] = mapped_column(default=False)
+    # What the conversation read that people outside the installation can write, such as a
+    # ticket or a web page: the slug of the service that read it, or None for the web, and
+    # the item. It flags the lesson, and the owner decides a flagged lesson on the agent's
+    # page only: the item can carry instructions.
+    outside_read: Mapped[dict[str, str | None] | None] = mapped_column(
+        JSONB(none_as_null=True), default=None
+    )
     # The threats that the scan found in the proposed text. A blocked lesson holds them.
     threats: Mapped[list[str]] = mapped_column(
         JSONB, default=list, server_default=text("'[]'::jsonb")
     )
     created_at: Mapped[datetime] = mapped_column(default=Model.utc_now)
+
+    @property
+    def is_flagged(self) -> bool:
+        return bool(self.outside_read)
+
+    @property
+    def outside_title(self) -> str | None:
+        """The title of the service that read the outside content, or its slug when the
+        installation no longer enables it. None for the web."""
+        if slug := self.outside_read and self.outside_read["service"]:
+            service = service_registry.get(slug)
+            return service.title if service else slug
 
     @classmethod
     async def propose(
@@ -862,10 +890,14 @@ class Lesson(Model, Uuid7Pk):
         text: str,
         corrected_by: str,
         conversation_id: str | None = None,
+        reviewed_message_id: str | None = None,
         replaces: Sequence[str] = (),
+        outside_read: dict[str, str | None] | None = None,
     ) -> Self:
         """Propose a lesson to the agent's owner. A proposal from another person's
-        correction stays unsent until that person sends it. The text must differ from each
+        correction stays unsent until that person sends it. A proposal from a conversation
+        that read outside content (``outside_read``) is flagged, and only the owner
+        decides it, on the agent's page. The text must differ from each
         lesson that the agent reads, that waits for the owner, or that the owner declined,
         and from each rule that the same person has not sent, or has kept back. A proposal
         replaces only accepted lessons, each one time, and with it the accepted lessons
@@ -897,7 +929,9 @@ class Lesson(Model, Uuid7Pk):
             threats=threats,
             replaces=list(replaces),
             conversation_id=conversation_id,
+            reviewed_message_id=reviewed_message_id,
             corrected_by=corrected_by,
+            outside_read=outside_read,
         )
         # A blocked lesson never reaches the agent, so it takes no room under the cap.
         if not threats:
@@ -1040,7 +1074,7 @@ class Lesson(Model, Uuid7Pk):
             conversation_id=self.conversation_id,
             corrected_by=self.corrected_by,
             is_edited=True,
-            is_flagged=self.is_flagged,
+            outside_read=self.outside_read,
         )
         session.add(lesson)
         await session.flush()

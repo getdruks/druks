@@ -24,6 +24,7 @@ class Woocommerce(Service):
         "here, and the consumer secret as the API key."
     )
     host = "{store_domain}"
+    reads_outside_content = True
     required = False
 
     class Settings(BaseModel):

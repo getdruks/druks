@@ -17,6 +17,7 @@ class Tavily(Service):
         "the key and the plan. Paste the key as the API key here."
     )
     host = "api.tavily.com"
+    reads_outside_content = True
     required = False
 
     class Authentication(auth.Authentication):

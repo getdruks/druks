@@ -19,6 +19,7 @@ class Onedrive(MicrosoftOauth):
         "person consented to, so use this app registration for this card only."
     )
     host = "graph.microsoft.com"
+    reads_outside_content = True
     required = False
 
     class Authentication(MicrosoftOauth.Authentication):

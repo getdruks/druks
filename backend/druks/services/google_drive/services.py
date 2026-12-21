@@ -23,6 +23,7 @@ class GoogleDrive(GoogleOauth):
         "google_drive.files."
     )
     host = "www.googleapis.com"
+    reads_outside_content = True
     required = False
 
     class Authentication(GoogleOauth.Authentication):

@@ -26,26 +26,33 @@ from druks.files import FileField
 from druks.files.datastructures import File
 from druks.files.models import FileRecord
 from druks.mcp.constants import DRUKS_SERVER_NAME
+from druks.mcp.models import McpServer
 from druks.models import Base, Model
 from druks.notifications.models import Notification
 from druks.registry import channel_registry, get_app, service_registry
 from druks.secrets.models import VaultSecret
+from druks.services.exceptions import ServiceNotConnectedError
 from druks.user_settings.models import InstallationSettings
 
+from .bots.constants import THREAD_TOOLS
 from .constants import (
     CANCEL_TURNS_WORKFLOW,
     CONNECT_TOOL,
     MODEL_CARD_PAGE,
     ONBOARDING_STEPS,
     ONBOARDING_TITLE,
+    OUTSIDE_ITEM_CHARS,
     REVIEW_CUT_MARKER,
     REVIEW_EARLIER_MESSAGES,
     REVIEW_MESSAGE_CHARS,
     REVIEW_NEW_MESSAGES,
+    SHELL_SEPARATORS,
     SHOWN_PAGE_ADDRESS,
     TEAMMATE_ONBOARDING_STEPS,
     TEAMMATE_WELCOME_MESSAGE,
     TOOLS_CARD_PAGE,
+    URL_QUERY,
+    WEB_COMMANDS,
     WELCOME_MESSAGE,
 )
 from .enums import ConversationKind, ConversationSource, MessageRole, MessageState
@@ -54,6 +61,7 @@ from .schemas import TASK_SERVICES, TASK_SETTINGS, TaskService, TaskSetting
 
 if TYPE_CHECKING:
     from druks.agents.models import Agent
+    from druks.services import Service
 
     from .channels.base import Channel
 
@@ -200,6 +208,57 @@ class Message(Base, Uuid7Pk):
                 self.tool_calls, DRUKS_SERVER_NAME, tool
             )
         return calls[-1] if calls else {}
+
+    def get_outside_read(
+        self,
+        servers: dict[str, "type[Service] | None"],
+        hosts: dict[str, "type[Service] | None"],
+        programs: dict[str, "type[Service]"],
+    ) -> tuple[str | None, str] | None:
+        """The slug and the item of the reply's first tool call that read outside content,
+        as ``Conversation.get_outside_read`` describes it. ``servers`` holds the service that
+        owns each MCP server of such a service, by the server's name, ``hosts`` the service
+        of each host and ``programs`` that of each program. A host or a server that more than
+        one such service shares holds None, and so does the web."""
+        # The browser package loads the agents, which load this module.
+        from druks.browser.constants import NAVIGATE_TOOL  # noqa: PLC0415
+
+        # The harnesses load this module through the notification outbox.
+        from druks.harnesses.registry import get_harness  # noqa: PLC0415
+
+        harness = get_harness(self.harness)
+        for call in self.tool_calls:
+            calls = [call]
+            for name, owner in servers.items():
+                for tool, arguments in harness.list_mcp_tools(calls, name):
+                    service = owner and owner.get_reader(tool)
+                    item = tool
+                    if template := service and service.outside_items.get(tool):
+                        with suppress(KeyError):
+                            item = template.format_map(arguments or {}) or tool
+                    return service and service.slug, item
+            for tool, arguments in harness.list_mcp_tools(calls, DRUKS_SERVER_NAME):
+                if tool == NAVIGATE_TOOL:
+                    return None, str((arguments or {}).get("url") or tool)
+                if tool in THREAD_TOOLS:
+                    return None, tool
+            for item in harness.list_web_reads(calls):
+                return None, item
+            for command in harness.list_commands(calls):
+                words = [word.strip("'\"") for word in SHELL_SEPARATORS.split(command)]
+                names = {word.rpartition("/")[2] for word in words}
+                # A URL leaves out the rest of the command, such as a header with a token.
+                urls = [word for word in words if word.startswith(("http://", "https://"))]
+                item = urls[0] if urls else command
+                for host, service in hosts.items():
+                    if host in command:
+                        reader = service and service.get_reader(None)
+                        return reader and reader.slug, item
+                for program, service in programs.items():
+                    if program in names:
+                        return service.slug, item
+                if WEB_COMMANDS & names:
+                    return None, item
 
     @property
     def task_services(self) -> list[TaskService]:
@@ -1000,6 +1059,53 @@ class Conversation(Base, Uuid7Pk, SoftDelete):
             written.order_by(*newest_first).limit(REVIEW_NEW_MESSAGES)
         )
         return list(earlier_messages)[::-1], list(new_messages)[::-1]
+
+    async def get_outside_read(
+        self, session: AsyncSession, until: Message
+    ) -> dict[str, str | None] | None:
+        """What the first reply up to ``until`` read from outside, through a service that
+        reads outside content, the Druks browser or the thread of a group, the web tools of
+        the harness, or a shell command that names such a service's host or program, or
+        ``curl`` or ``wget``. The read is the service's slug, or None for the web and for a
+        host that several such services share, and the item: one line, with no backticks
+        and no query string, within ``OUTSIDE_ITEM_CHARS``. The chat and the agent's page
+        show it as inline code. The agent's session keeps what a reply read for the rest of
+        the conversation, so a reply before the last review counts too."""
+        readers = [service for service in service_registry.all() if service.reads_outside_content]
+        owners: dict[str, type[Service] | None] = {}
+        hosts: dict[str, type[Service] | None] = {}
+        for reader in readers:
+            if reader.mcp_host:
+                owners[reader.mcp_host] = None if reader.mcp_host in owners else reader
+            # A host that the card fills, such as {subdomain}.zendesk.com, is known once
+            # someone connects the service. Nobody reads one that nobody connected.
+            with suppress(ServiceNotConnectedError):
+                if host := await reader.get_host():
+                    hosts[host] = None if host in hosts else reader
+        programs = {program: reader for reader in readers for program in reader.programs}
+        servers = {
+            name: owners[host]
+            for name, server in (await McpServer.list_merged(session)).items()
+            if (host := urlsplit(server["url"]).hostname) in owners
+        }
+        replies = await session.scalars(
+            select(Message)
+            .options(load_only(Message.harness, Message.tool_calls))
+            .where(
+                Message.conversation_id == self.id,
+                Message.role == MessageRole.ASSISTANT,
+                # Only the harness that wrote a reply reads its tool calls.
+                Message.harness.is_not(None),
+                func.jsonb_array_length(Message.tool_calls) > 0,
+                tuple_(Message.created_at, Message.id) <= (until.created_at, until.id),
+            )
+            .order_by(Message.created_at, Message.id)
+        )
+        for reply in replies:
+            if outside_read := reply.get_outside_read(servers, hosts, programs):
+                service, item = outside_read
+                item = " ".join(URL_QUERY.sub(r"\1", item).replace("`", "").split())
+                return {"service": service, "item": item[:OUTSIDE_ITEM_CHARS]}
 
     async def get_first_internal_message(self, session: AsyncSession) -> Message | None:
         """The first message that Druks wrote for the agent."""

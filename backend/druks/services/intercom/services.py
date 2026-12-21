@@ -22,6 +22,7 @@ class Intercom(Service):
     # The host of Intercom's US region. Intercom tries to route a request on it to the region
     # of the workspace.
     host = "api.intercom.io"
+    reads_outside_content = True
     required = False
 
     class Authentication(auth.Authentication):

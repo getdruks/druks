@@ -17,6 +17,7 @@ class Sentry(Service):
         "paste its token as the API key here. A DSN is not an API key."
     )
     host = "sentry.io"
+    reads_outside_content = True
     required = False
 
     class Authentication(auth.Authentication):

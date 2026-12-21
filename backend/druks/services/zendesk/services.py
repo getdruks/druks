@@ -27,6 +27,7 @@ class Zendesk(Service):
         "API tokens, so the card takes none."
     )
     host = "{subdomain}.zendesk.com"
+    reads_outside_content = True
     required = False
 
     class Settings(BaseModel):

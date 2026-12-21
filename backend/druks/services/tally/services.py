@@ -17,6 +17,7 @@ class Tally(Service):
         "signing secret, such as 32 random characters."
     )
     host = "api.tally.so"
+    reads_outside_content = True
     required = False
 
     class Settings(BaseModel):

@@ -15,6 +15,7 @@ class Slack(Service):
     required = False
     # Each method of the Web API is at this host.
     host = "slack.com"
+    reads_outside_content = True
 
     class Settings(BaseModel):
         signing_secret: SecretStr = Field(title="Signing secret")

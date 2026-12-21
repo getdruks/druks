@@ -166,6 +166,13 @@ class AgentChannelResponse(Schema):
     agent_name: str | None
 
 
+class OutsideReadResponse(Schema):
+    # The slug and the title of the service that read the item. None for the web.
+    service: str | None
+    title: str | None
+    item: str
+
+
 class LessonResponse(Schema):
     id: str
     text: str
@@ -181,3 +188,6 @@ class LessonResponse(Schema):
     retired_at: datetime | None
     is_edited: bool
     is_flagged: bool
+    # What the conversation of a flagged lesson read. Null when the reader can neither
+    # edit the agent nor open the conversation.
+    outside_read: OutsideReadResponse | None

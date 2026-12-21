@@ -2490,6 +2490,17 @@ If the provider runs an MCP server that the service's identity also signs in to,
 set `mcp_host` to the host of that server. An OAuth MCP server at that host then
 uses the service's credential.
 
+Set `reads_outside_content = True` when the service reads what people outside the
+installation can write, such as a mail, a ticket or a web page. A chat whose agent
+calls the service's MCP server, or names its `host` in a shell command, then flags
+the [lessons](chat.md#lessons) that it proposes later. Set `outside_items` to name
+what a tool of the server read, with a template of the call's arguments, such as
+`outside_items = {"get_ticket": "{key}"}`. A tool with no template names the read
+by its own name. Set `programs` to the programs that read the service from a shell,
+such as `programs = ("acme",)`. A server or a host that serves more than one
+service overrides the class method `get_reader` to name the service that a tool
+read, or None when it cannot tell.
+
 Set `agent_facts` to the facts in the card's identity that help an agent, each
 with the words that the agent reads, such as `agent_facts = {"installations": "installed on"}`
 for a fact that `verify` returns or that `Authentication.complete_install` records.

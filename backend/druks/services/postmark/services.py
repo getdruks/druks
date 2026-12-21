@@ -18,6 +18,7 @@ class Postmark(Service):
         "API token."
     )
     host = "api.postmarkapp.com"
+    reads_outside_content = True
     required = False
 
     class Authentication(auth.Authentication):

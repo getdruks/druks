@@ -16,6 +16,7 @@ class Browserbase(Service):
         "that project in Browserbase, and copy the API key. Paste it as the API key here."
     )
     host = "api.browserbase.com"
+    reads_outside_content = True
     required = False
 
     class Authentication(auth.Authentication):

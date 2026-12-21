@@ -23,6 +23,7 @@ class GoogleDocs(GoogleOauth):
         "as a Test user."
     )
     host = "docs.googleapis.com"
+    reads_outside_content = True
     required = False
 
     class Authentication(GoogleOauth.Authentication):

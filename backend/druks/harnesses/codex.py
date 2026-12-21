@@ -415,16 +415,40 @@ class CodexHarness(Harness):
         return cost
 
     @classmethod
-    def list_mcp_arguments(cls, tool_calls: list[dict], server: str, tool: str) -> list[dict]:
+    def list_mcp_tools(cls, tool_calls: list[dict], server: str) -> list[tuple[str, dict]]:
         """The adapter marks an MCP call. The input of a marked call holds the server, the
         tool, and the arguments."""
         mcp_calls = [
             call["rawInput"] for call in tool_calls if call.get("_meta", {}).get("is_mcp_tool_call")
         ]
         return [
-            mcp_call["arguments"]
+            (mcp_call["tool"], mcp_call["arguments"])
             for mcp_call in mcp_calls
-            if (mcp_call["server"], mcp_call["tool"]) == (server, tool)
+            if mcp_call["server"] == server
+        ]
+
+    @classmethod
+    def list_web_reads(cls, tool_calls: list[dict]) -> list[str]:
+        """The adapter marks a web search in its input. Its action opens a page, finds in
+        one, or searches."""
+        reads = []
+        for call in tool_calls:
+            arguments = call.get("rawInput") or {}
+            if arguments.get("type") == "webSearch":
+                action = arguments.get("action") or {}
+                reads.append(
+                    str(action.get("url") or action.get("query") or arguments.get("query", ""))
+                )
+        return reads
+
+    @classmethod
+    def list_commands(cls, tool_calls: list[dict]) -> list[str]:
+        """The adapter gives a command that it does not read as a file read or a search the
+        kind execute, with the command in its input."""
+        return [
+            str((call.get("rawInput") or {}).get("command", ""))
+            for call in tool_calls
+            if call.get("kind") == "execute"
         ]
 
     @classmethod

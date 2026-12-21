@@ -2,6 +2,7 @@ import logging
 from datetime import UTC, datetime
 
 from dbos import DBOS, StepOptions
+from sqlalchemy import select
 
 from druks.accounts.enums import AccountKind
 from druks.accounts.models import Account
@@ -18,10 +19,11 @@ from druks.harnesses.providers import OpenAiProvider
 from druks.harnesses.registry import get_harnesses
 from druks.services.sign_ins import list_sign_ins
 from druks.skills.models import Skill
-from druks.workflows import FatalError, Workflow
+from druks.workflows import FatalError, Workflow, step
 
 from . import service
 from .app import Chat
+from .constants import LESSON_SEND_QUESTION
 from .enums import MessageRole
 from .models import Conversation, Message
 
@@ -145,18 +147,61 @@ class ProposeLesson(Workflow):
     reviews propose nothing. The proposal belongs to the conversation's account, the
     person who wrote the correction. Only the conversation of an operator is reviewed: on
     a public number, every outside person writes under the number's bot account. The
-    conversation then asks its person about the proposal. Returns the id of the proposal,
-    or None.
+    conversation then asks its person about the proposal. A proposal from a conversation
+    that read outside content is flagged with what it read, and its owner decides it on
+    the agent's page only. Returns the id of the proposal, or None.
 
     The starter passes the newest message that it waited on. Then a run that Druks
     recovers reads the same messages as the agent call that it resumes."""
 
-    async def run(self, conversation_id: str, until_message_id: str) -> str | None:
+    async def run_multistep(self, conversation_id: str, until_message_id: str) -> str | None:
+        asked = await self.propose(conversation_id, until_message_id)
+        # The reply goes out in a step of its own, after the step that stores it commits. A
+        # replay that finds the stored reply then sends it.
+        if asked and asked["reply"]:
+            await self.send_question(conversation_id, asked["reply"], asked["is_shown"])
+        if asked:
+            return asked["lesson"]
+
+    @step
+    async def propose(self, conversation_id: str, until_message_id: str) -> dict | None:
+        """Review the messages, store the proposal, and store the reply that asks about it.
+        Returns the proposal, the reply, and whether a card posts the reply."""
         session = db_session()
         conversation = await session.get(Conversation, conversation_id)
         if not conversation.is_active or conversation.account.kind != AccountKind.OPERATOR:
             return
         until = await session.get(Message, until_message_id)
+        if conversation.reviewed_message_id == until.id:
+            # A rerun after the step committed and before DBOS kept its result finds the
+            # proposal of this review and the reply that it stored and has not sent.
+            lesson = await session.scalar(
+                select(Lesson).where(
+                    Lesson.conversation_id == conversation.id,
+                    Lesson.reviewed_message_id == until.id,
+                )
+            )
+            if lesson:
+                reply = await session.scalar(
+                    select(Message)
+                    .where(
+                        Message.conversation_id == conversation.id,
+                        Message.lesson_id == lesson.id,
+                    )
+                    .order_by(Message.created_at, Message.id)
+                    .limit(1)
+                )
+                # Only the owner's own flagged proposal asks nothing.
+                is_asked = (
+                    not lesson.is_flagged or lesson.corrected_by != conversation.agent.owner_id
+                )
+                channel = conversation.channel
+                # Each question about a lesson has choices and no fields, so one stands for all.
+                is_shown = bool(
+                    is_asked and channel and channel.shows_question(LESSON_SEND_QUESTION)
+                )
+                return {"lesson": lesson.id, "reply": reply and reply.id, "is_shown": is_shown}
+            return
         reviewed_messages, new_messages = await conversation.list_messages_for_review(
             session, until
         )
@@ -195,11 +240,13 @@ class ProposeLesson(Workflow):
             reviewed_messages=messages[: len(reviewed_messages)],
             new_messages=messages[len(reviewed_messages) :],
         )
+        text = proposal.text.strip()
+        outside_read = await conversation.get_outside_read(session, until) if text else None
         lesson = reply = None
         is_shown = False
         async with atomic():
             conversation.reviewed_message_id = until.id
-            if text := proposal.text.strip():
+            if text:
                 try:
                     lesson = await Lesson.propose(
                         session,
@@ -207,7 +254,9 @@ class ProposeLesson(Workflow):
                         text=text,
                         corrected_by=conversation.account_id,
                         conversation_id=conversation.id,
+                        reviewed_message_id=until.id,
                         replaces=proposal.replaces,
+                        outside_read=outside_read,
                     )
                 except ValidationError as error:
                     # The review read the messages. A later review reads only newer ones.
@@ -230,11 +279,15 @@ class ProposeLesson(Workflow):
                 )
                 if lesson.state != LessonState.BLOCKED:
                     reply, is_shown = await service.ask_about_lesson(session, conversation, lesson)
-        # The reply goes out only after the proposal and the question commit.
-        if reply:
-            await service.send_lesson_question(session, conversation, reply, is_shown=is_shown)
         if lesson:
-            return lesson.id
+            return {"lesson": lesson.id, "reply": reply and reply.id, "is_shown": is_shown}
+
+    @step
+    async def send_question(self, conversation_id: str, reply_id: str, is_shown: bool) -> None:
+        session = db_session()
+        conversation = await session.get(Conversation, conversation_id)
+        reply = await session.get(Message, reply_id)
+        await service.send_lesson_question(session, conversation, reply, is_shown=is_shown)
 
 
 @DBOS.workflow(name="chat.wait_for_sign_in")

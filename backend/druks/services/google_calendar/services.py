@@ -15,6 +15,7 @@ class GoogleCalendar(GoogleOauth):
         "of this dashboard, then /api/oauth/callback. Paste the ID and the secret here."
     )
     host = "www.googleapis.com"
+    reads_outside_content = True
     required = False
 
     class Authentication(GoogleOauth.Authentication):

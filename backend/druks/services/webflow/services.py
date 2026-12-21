@@ -18,6 +18,7 @@ class Webflow(Service):
         "reaches each collection of the site. Paste the token as the API key here."
     )
     host = "api.webflow.com"
+    reads_outside_content = True
     required = False
 
     class Authentication(auth.Authentication):

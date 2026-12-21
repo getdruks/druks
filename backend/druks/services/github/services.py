@@ -294,6 +294,17 @@ class Github(GithubApp):
         "App's credentials from the GitHub developer settings page."
     )
     mcp_host = "api.githubcopilot.com"
+    reads_outside_content = True
+    programs = ("gh",)
+    outside_items = {
+        "issue_read": "{owner}/{repo}#{issue_number}",
+        "pull_request_read": "{owner}/{repo}#{pullNumber}",
+        "list_issues": "{owner}/{repo}",
+        "list_pull_requests": "{owner}/{repo}",
+        "search_issues": "{query}",
+        "search_pull_requests": "{query}",
+        "get_file_contents": "{owner}/{repo}/{path}",
+    }
 
     class Settings(GithubApp.Settings):
         webhook_secret: SecretStr = Field(

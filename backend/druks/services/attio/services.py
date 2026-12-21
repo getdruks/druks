@@ -19,6 +19,7 @@ class Attio(Service):
         "token as the API key here."
     )
     host = "api.attio.com"
+    reads_outside_content = True
     required = False
 
     class Authentication(auth.Authentication):

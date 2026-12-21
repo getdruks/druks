@@ -427,10 +427,12 @@ async def list_agent_lessons(
     """The agent's accepted lessons, for everyone who can open the agent. Delivery leaves
     out an accepted lesson that fails the scan, and this list still holds it. The owner
     and an admin also get the proposals that were sent to the owner, and the lessons that
-    they declined, retired or moved to the instructions."""
+    they declined, retired or moved to the instructions. What a flagged lesson's
+    conversation read shows to who decides the lessons, or can open the conversation."""
     agent = await Agent.get_for_account(session, agent_id, account)
     states = [LessonState.ACCEPTED]
-    if account.can_edit(agent):
+    can_edit = account.can_edit(agent)
+    if can_edit:
         states += [
             LessonState.PROPOSED,
             LessonState.DECLINED,
@@ -477,6 +479,9 @@ async def list_agent_lessons(
             "retired_at": lesson.retired_at,
             "is_edited": lesson.is_edited,
             "is_flagged": lesson.is_flagged,
+            "outside_read": {**lesson.outside_read, "title": lesson.outside_title}
+            if lesson.is_flagged and (can_edit or lesson.conversation_id in readable)
+            else None,
         }
         for lesson in lessons
     ]

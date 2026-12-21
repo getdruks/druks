@@ -299,6 +299,10 @@ export interface AgentLesson {
   retiredAt: string | null
   isEdited: boolean
   isFlagged: boolean
+  // What the conversation of a flagged lesson read: the slug and the title of the service that
+  // read it, or null for the web, and the item. Null when the reader can neither edit the agent
+  // nor open the conversation.
+  outsideRead: { service: string | null; title: string | null; item: string } | null
 }
 
 // One run with its app and its subject. ``subject`` is null for a run about no subject.

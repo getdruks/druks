@@ -27,6 +27,7 @@ class Shopify(Service):
         "a new app an access token that does not expire, so the card takes none."
     )
     host = "{shop}.myshopify.com"
+    reads_outside_content = True
     required = False
 
     class Settings(BaseModel):

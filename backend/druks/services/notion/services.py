@@ -18,6 +18,7 @@ class Notion(Service):
         "Paste the API token from the Configuration tab as the API key here."
     )
     host = "api.notion.com"
+    reads_outside_content = True
     required = False
 
     class Authentication(auth.Authentication):

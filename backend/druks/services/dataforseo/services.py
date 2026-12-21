@@ -21,6 +21,7 @@ class Dataforseo(Service):
         "DataForSEO does not charge for it."
     )
     host = "api.dataforseo.com"
+    reads_outside_content = True
     required = False
 
     class Settings(BaseModel):

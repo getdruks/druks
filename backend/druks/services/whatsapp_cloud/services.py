@@ -19,6 +19,7 @@ class WhatsappCloud(Service):
         "app. To receive messages and statuses, also paste the app secret and a verify token."
     )
     host = "graph.facebook.com"
+    reads_outside_content = True
     required = False
 
     class Settings(BaseModel):

@@ -28,6 +28,7 @@ class Docusign(Service):
         "Settings, and Druks can do in the account what that person can do."
     )
     host = "{server}.docusign.net"
+    reads_outside_content = True
     required = False
 
     class Settings(BaseModel):

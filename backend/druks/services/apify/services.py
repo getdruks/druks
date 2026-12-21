@@ -22,6 +22,7 @@ class Apify(Service):
         "only what the token reaches. Paste the token as the API key here."
     )
     host = "api.apify.com"
+    reads_outside_content = True
     required = False
 
     class Authentication(auth.Authentication):

@@ -22,6 +22,12 @@ class Jira(Atlassian):
     )
     required = False
     mcp_host = "mcp.atlassian.com"
+    reads_outside_content = True
+    outside_items = {
+        "getJiraIssue": "{issueIdOrKey}",
+        "listJiraIssueComments": "{issueIdOrKey}",
+        "searchJiraIssuesUsingJql": "{jql}",
+    }
 
     class Settings(BaseModel):
         base_url: str = Field(title="Base URL", description="Base URL of the Jira Cloud site.")

@@ -17,6 +17,7 @@ class Exa(Service):
         "the key and the team."
     )
     host = "api.exa.ai"
+    reads_outside_content = True
     required = False
 
     class Authentication(auth.Authentication):

@@ -20,6 +20,7 @@ class BraveSearch(Service):
         "as the API key here."
     )
     host = "api.search.brave.com"
+    reads_outside_content = True
     required = False
 
     class Authentication(auth.Authentication):

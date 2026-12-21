@@ -19,6 +19,7 @@ class Discord(Service):
         "open the install link, and add the bot to your server."
     )
     host = "discord.com"
+    reads_outside_content = True
     required = False
 
     class Authentication(auth.Authentication):

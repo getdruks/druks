@@ -1,6 +1,6 @@
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query'
 import { act, cleanup, fireEvent, render, screen, waitFor, within } from '@testing-library/react'
-import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
+import { afterEach, beforeEach, describe, expect, it, onTestFinished, vi } from 'vitest'
 import { Router } from 'wouter'
 
 import { api, ApiError } from '../api/client'
@@ -25,11 +25,12 @@ const schedule: AgentSchedule = {
 }
 const tagLesson: AgentLesson = {
   id: 'tag', text: 'Tag the release, because CI reads the tag.', state: 'accepted', replaces: ['old'], conversationId: 'c9',
-  correctedBy: member, decidedBy: admin, decidedAt: '2026-11-20T10:00:00Z', retiredBy: null, retiredAt: null, isEdited: false, isFlagged: false,
+  correctedBy: member, decidedBy: admin, decidedAt: '2026-11-20T10:00:00Z', retiredBy: null, retiredAt: null, isEdited: false, isFlagged: false, outsideRead: null,
 }
 const notesProposal: AgentLesson = {
   id: 'notes', text: 'Tag the release and write its notes.', state: 'proposed', replaces: ['tag'], conversationId: null,
   correctedBy: member, decidedBy: null, decidedAt: null, retiredBy: null, retiredAt: null, isEdited: false, isFlagged: true,
+  outsideRead: { service: 'linear', title: 'Linear', item: 'DRU-12' },
 }
 function run(id: string): RunSummary {
   return {
@@ -114,6 +115,7 @@ describe('AgentPage', () => {
     expect(screen.getByText('Write notes.').closest('li')!.textContent).toMatch(/^Write notes\.Corrected by Mei Chen · accepted by you · moved to the instructions by you/)
     const proposal = within((await screen.findByText(notesProposal.text)).closest('li')!)
     expect(proposal.getByText('The conversation read outside content')).toBeTruthy()
+    expect(proposal.getByText('DRU-12').closest('span')!.textContent).toBe('It read DRU-12 through Linear')
     expect(proposal.getByText(tagLesson.text)).toBeTruthy()
     expect(proposal.queryByRole('link')).toBeNull()
     fireEvent.click(proposal.getByRole('button', { name: 'Edit' }))
@@ -130,6 +132,19 @@ describe('AgentPage', () => {
     await waitFor(() => expect(change).toHaveBeenLastCalledWith(agent.id, 'tag', 'roll-back', undefined))
     fireEvent.click(lesson.getByRole('button', { name: 'Retire' }))
     await waitFor(() => expect(change).toHaveBeenLastCalledWith(agent.id, 'tag', 'retire', undefined))
+  })
+
+  it('scrolls to the lesson that a notice in a chat links to', async () => {
+    const scroll = vi.fn()
+    Object.defineProperty(HTMLElement.prototype, 'scrollIntoView', { value: scroll, configurable: true })
+    onTestFinished(() => { delete (HTMLElement.prototype as Partial<HTMLElement>).scrollIntoView })
+    vi.mocked(api.agentLessons).mockResolvedValue([tagLesson, { ...notesProposal, outsideRead: { service: null, title: null, item: 'https://example.com/post' } }])
+    mount(admin, '/agents/agent-1?lesson=notes')
+    const proposal = (await screen.findByText(notesProposal.text)).closest('li')!
+    expect(within(proposal).getByText('https://example.com/post').closest('span')!.textContent).toBe('It read https://example.com/post')
+    await waitFor(() => expect(scroll).toHaveBeenCalledTimes(1))
+    expect(scroll.mock.contexts[0]).toBe(proposal)
+    expect(proposal.getAttribute('aria-current')).toBe('true')
   })
 
   it('offers only Decline for a proposal whose lesson changed since', async () => {

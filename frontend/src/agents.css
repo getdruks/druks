@@ -222,6 +222,8 @@
 .agents-lesson > p { margin: 0; overflow-wrap: anywhere; line-height: 1.55; }
 .agents-lesson-meta, .agents-lesson-replaces { color: var(--druks-color-text-tertiary); font-size: 12.5px; }
 .agents-lesson-replaces ul { margin: 4px 0 0; padding-left: 18px; }
+.agents-lesson-read { overflow-wrap: anywhere; }
+.agents-lesson[aria-current="true"] { margin: 0 -10px; padding: 10px; border-radius: 6px; background: var(--druks-color-selection-surface); box-shadow: inset 2px 0 var(--druks-color-accent); }
 .agents-lesson .druks-badge { justify-self: start; }
 .agents-lesson-form { display: grid; gap: 8px; }
 .agents-lesson-actions { display: flex; flex-wrap: wrap; gap: 8px; }

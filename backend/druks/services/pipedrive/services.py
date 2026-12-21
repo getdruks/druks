@@ -23,6 +23,7 @@ class Pipedrive(Service):
         "the API key here. The token acts as that user, with each permission of the user."
     )
     host = "{company_domain}.pipedrive.com"
+    reads_outside_content = True
     required = False
 
     class Settings(BaseModel):

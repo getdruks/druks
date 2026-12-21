@@ -20,6 +20,7 @@ class Clickup(Service):
         "API key here."
     )
     host = "api.clickup.com"
+    reads_outside_content = True
     required = False
 
     class Authentication(auth.Authentication):

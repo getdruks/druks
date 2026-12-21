@@ -23,6 +23,7 @@ class Typeform(Service):
         "responses in Typeform's EU Responses Data Center."
     )
     host = "{api_host}"
+    reads_outside_content = True
     required = False
 
     class Settings(BaseModel):

@@ -19,6 +19,7 @@ class Airtable(Service):
         "person's permission in each base."
     )
     host = "api.airtable.com"
+    reads_outside_content = True
     required = False
 
     class Authentication(auth.Authentication):

@@ -366,7 +366,7 @@ async def test_secret_and_declared_headers_combine_on_one_server(druks_db):
 async def test_bearerless_server_merges_with_its_headers(druks_db):
     await _grafana_shaped_server()
 
-    grafana = (await McpServer._merged(druks_db))["grafana"]
+    grafana = (await McpServer.list_merged(druks_db))["grafana"]
     assert grafana["is_oauth"] is False
     assert grafana["headers"] == {"X-Grafana-URL": "https://acme.grafana.net"}
     assert grafana["secret_headers"]["X-Api-Key"].secrets["value"] == "grafana-api-secret"
@@ -552,7 +552,7 @@ async def test_routes_create_a_custom_server_with_a_secret_header(tmp_path, druk
         assert body["isEnabled"] is True
         assert "acme-key" not in created.text
 
-    merged = (await McpServer._merged(druks_db))["acme"]
+    merged = (await McpServer.list_merged(druks_db))["acme"]
     assert merged["is_oauth"] is False
     assert merged["secret_headers"]["x-api-key"].secrets["value"] == "acme-key"
 
@@ -658,7 +658,7 @@ async def test_packaged_catalog_is_empty_and_delivers_nothing(registry_state, dr
     # entry.
     load_mcp_catalog(PACKAGED_MCP_CATALOG)
 
-    assert not [s for s in (await McpServer._merged(druks_db)).values() if s["builtin"]]
+    assert not [s for s in (await McpServer.list_merged(druks_db)).values() if s["builtin"]]
 
     assert await _servers() == ()
 
@@ -732,7 +732,7 @@ async def test_db_overlay_still_disables_a_catalog_entry(tmp_path, registry_stat
         druks_db, name="figma_test", url="https://mcp.figma.test/", is_enabled=False
     )
 
-    resolved = (await McpServer._merged(druks_db))["figma_test"]
+    resolved = (await McpServer.list_merged(druks_db))["figma_test"]
     assert resolved["builtin"] is True
     assert "figma_test" not in {s["name"] for s in await McpServer.list_enabled(druks_db)}
 
@@ -778,7 +778,7 @@ async def test_catalog_enabled_false_ships_the_entry_dark(tmp_path, registry_sta
         )
     )
 
-    resolved = await McpServer._merged(druks_db)
+    resolved = await McpServer.list_merged(druks_db)
     assert resolved["dark_test"]["is_enabled"] is False
     assert resolved["lit_test"]["is_enabled"] is True
     enabled_names = {s["name"] for s in await McpServer.list_enabled(druks_db)}

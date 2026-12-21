@@ -55,15 +55,41 @@ class ClaudeHarness(Harness):
     session_filename = "session.jsonl"
 
     @classmethod
-    def list_mcp_arguments(cls, tool_calls: list[dict], server: str, tool: str) -> list[dict]:
+    def list_mcp_tools(cls, tool_calls: list[dict], server: str) -> list[tuple[str, dict]]:
         """The adapter reports the name that Claude Code gives the tool in its _meta. The
         ACP schema that the bridge reads events with keeps no other name."""
+        prefix = f"mcp__{server}__"
         return [
-            call.get("rawInput", {})
+            (name.removeprefix(prefix), call.get("rawInput", {}))
             for call in tool_calls
-            if call.get("_meta", {}).get("claudeCode", {}).get("toolName")
-            == f"mcp__{server}__{tool}"
+            if (name := cls._get_tool_name(call)).startswith(prefix)
         ]
+
+    @classmethod
+    def list_web_reads(cls, tool_calls: list[dict]) -> list[str]:
+        """WebFetch reads a page, and WebSearch reads the results of a query."""
+        reads = []
+        for call in tool_calls:
+            arguments = call.get("rawInput") or {}
+            name = cls._get_tool_name(call)
+            if name == "WebFetch":
+                reads.append(str(arguments.get("url", "")))
+            elif name == "WebSearch":
+                reads.append(str(arguments.get("query", "")))
+        return reads
+
+    @classmethod
+    def list_commands(cls, tool_calls: list[dict]) -> list[str]:
+        """Bash and PowerShell run a command."""
+        return [
+            str((call.get("rawInput") or {}).get("command", ""))
+            for call in tool_calls
+            if cls._get_tool_name(call) in ("Bash", "PowerShell")
+        ]
+
+    @staticmethod
+    def _get_tool_name(call: dict) -> str:
+        return call.get("_meta", {}).get("claudeCode", {}).get("toolName") or ""
 
     @classmethod
     def get_acp_session(

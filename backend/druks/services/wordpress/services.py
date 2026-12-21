@@ -22,6 +22,7 @@ class Wordpress(Service):
         "of the password to check it. Paste the application password as the API key here."
     )
     host = "{domain}"
+    reads_outside_content = True
     required = False
 
     class Settings(BaseModel):

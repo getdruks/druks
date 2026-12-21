@@ -12,6 +12,15 @@ class Atlassian(Service):
 
     abstract = True
 
+    @classmethod
+    def get_reader(cls, tool: str | None) -> "type[Service] | None":
+        # Atlassian's server and its API gateway serve Jira and Confluence both. Each names
+        # the tools that read it in its outside_items, and a search of both names neither.
+        return next(
+            (service for service in Atlassian.__subclasses__() if tool in service.outside_items),
+            None,
+        )
+
     class Authentication(auth.Authentication):
         api_key = auth.ApiKey()
 

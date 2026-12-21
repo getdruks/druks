@@ -19,6 +19,7 @@ class CalCom(Service):
         "permission Use API keys. Paste the key as the API key here."
     )
     host = "api.cal.com"
+    reads_outside_content = True
     required = False
 
     class Settings(BaseModel):

@@ -87,12 +87,37 @@ class OpenCodeHarness(Harness):
     }
 
     @classmethod
-    def list_mcp_arguments(cls, tool_calls: list[dict], server: str, tool: str) -> list[dict]:
+    def list_mcp_tools(cls, tool_calls: list[dict], server: str) -> list[tuple[str, dict]]:
         """The adapter reports no name. Its title is the name that OpenCode gives the tool."""
+        prefix = f"{server}_"
         return [
-            call.get("rawInput", {})
+            (title.removeprefix(prefix), call.get("rawInput", {}))
             for call in tool_calls
-            if call.get("title") == f"{server}_{tool}"
+            if (title := call.get("title") or "").startswith(prefix)
+        ]
+
+    @classmethod
+    def list_web_reads(cls, tool_calls: list[dict]) -> list[str]:
+        """The adapter gives webfetch the kind fetch. websearch keeps its name as its
+        title. Each keeps its input."""
+        reads = []
+        for call in tool_calls:
+            arguments = call.get("rawInput") or {}
+            if call.get("kind") == "fetch":
+                reads.append(str(arguments.get("url", "")))
+            elif call.get("title") == "websearch":
+                reads.append(str(arguments.get("query", "")))
+        return reads
+
+    @classmethod
+    def list_commands(cls, tool_calls: list[dict]) -> list[str]:
+        """The adapter gives the shell the kind execute. Its input holds the command. The
+        program of OpenCode's code tool, whose title is its name, runs as a command does."""
+        return [
+            str(arguments.get("command") or arguments.get("cmd") or arguments.get("code") or "")
+            for call in tool_calls
+            if (call.get("kind") == "execute" or call.get("title") == "execute")
+            and (arguments := call.get("rawInput") or {})
         ]
 
     @classmethod

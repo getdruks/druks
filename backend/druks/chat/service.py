@@ -93,16 +93,24 @@ from .constants import (
     FAILURE_MESSAGE,
     INTERNAL_MESSAGES_PROMPT,
     INTERRUPTED_MESSAGE,
+    LESSON_ACCEPT_QUESTION,
     LESSON_ACCEPTED_MESSAGE,
     LESSON_DECLINED_MESSAGE,
     LESSON_NOTICE_CLAIM_KEY,
     LESSON_NOTICE_CLAIM_SECONDS,
     LESSON_NOTICE_MESSAGE,
+    LESSON_ON_PAGE_MESSAGE,
+    LESSON_OUTSIDE_ITEM,
+    LESSON_OUTSIDE_MESSAGE,
+    LESSON_OUTSIDE_ON_PAGE_MESSAGE,
+    LESSON_OUTSIDE_SERVICE,
     LESSON_OWNER_DECIDES_MESSAGE,
     LESSON_OWNER_HAS_IT_MESSAGE,
+    LESSON_PAGE_LINK,
     LESSON_PROPOSAL_MESSAGE,
-    LESSON_QUESTIONS,
     LESSON_REPLACES_MESSAGE,
+    LESSON_SEND_FLAGGED_QUESTION,
+    LESSON_SEND_QUESTION,
     LESSON_SENT_MESSAGE,
     LESSON_WITHDRAWN_MESSAGE,
     MAX_UNCONFIRMED_STARTS,
@@ -647,16 +655,14 @@ async def deliver_lesson_answer(
     answers the question. Druks answers the person, and no turn of the agent runs. The
     person whose correction proposed the lesson decides it: the question that its state
     chose gives the labels, and only the agent's owner at the answer accepts or declines.
-    A notice to the agent's owner asks nothing, so an answer to it stays for the agent."""
+    A notice to the agent's owner and a flagged proposal ask nothing, so an answer to them
+    stays for the agent."""
     reply = await message.get_reply_before(session)
     lesson = reply and reply.lesson_id and await session.get(Lesson, reply.lesson_id)
-    if (
-        not lesson
-        or lesson.corrected_by != conversation.account_id
-        or lesson.state not in LESSON_QUESTIONS
-    ):
+    ask = lesson and lesson.corrected_by == conversation.account_id and get_lesson_question(lesson)
+    if not ask:
         return
-    first, second = LESSON_QUESTIONS[lesson.state]["choices"]
+    first, second = ask["choices"]
     answer = message.body.strip().casefold().removesuffix(".")
     is_first = answer in (first["label"].casefold(), "1")
     is_second = answer in (second["label"].casefold(), "2")
@@ -695,15 +701,15 @@ async def show_lesson_notices(session: AsyncSession, conversation: Conversation)
     """Show the agent's owner, in their direct conversation with the agent, each proposal
     from another person that waits for them and that no conversation of the owner showed
     yet. A conversation in a shared room shows none, so the notices wait for a direct one.
-    The notice shows the exact rule and links to the agent's page, where the owner
-    decides."""
+    The notice shows the exact rule, the rules that it replaces and what a flagged
+    proposal's conversation read, and links to the proposal on the agent's page, where the
+    owner decides."""
     agent = conversation.agent
     if agent and agent.owner_id == conversation.account_id and not conversation.thread_id:
         for lesson in await agent.list_unnoticed_proposals(session):
             if await claim_lesson_notice(lesson):
-                body = LESSON_NOTICE_MESSAGE.format(rule=quote_rule(lesson.text))
-                if endpoint := get_settings().urls.endpoint.rstrip("/"):
-                    body += f" Open {endpoint}/agents/{agent.id}"
+                body = await get_lesson_text(session, LESSON_NOTICE_MESSAGE, lesson)
+                body += LESSON_ON_PAGE_MESSAGE + get_lesson_link(lesson)
                 notice = await conversation.create_message(
                     session, body, role=MessageRole.ASSISTANT, lesson_id=lesson.id
                 )
@@ -1481,16 +1487,21 @@ async def ask_about_lesson(
     as the agent's questions go, so each channel draws it as a card or as numbered
     choices. The question closes the older questions of the conversation. Returns the
     reply, which ``send_lesson_question`` sends after the commit, and whether the
-    question's notification posts it as a card."""
-    ask = LESSON_QUESTIONS[lesson.state]
-    text = LESSON_PROPOSAL_MESSAGE.format(rule=quote_rule(lesson.text))
-    if lesson.replaces:
-        replaced = await session.scalars(
-            select(Lesson.text).where(Lesson.id.in_(lesson.replaces)).order_by(Lesson.created_at)
-        )
-        text += LESSON_REPLACES_MESSAGE.format(rules="\n\n".join(map(quote_rule, replaced)))
+    question's notification posts it as a card.
+
+    The reply about a flagged proposal also tells what the conversation read. The owner's
+    own flagged proposal asks nothing: the reply links to the proposal on the agent's page,
+    where the owner decides."""
+    text = await get_lesson_text(session, LESSON_PROPOSAL_MESSAGE, lesson)
     # An older question's button would otherwise answer this one.
     await close_questions(session, conversation.id)
+    ask = get_lesson_question(lesson)
+    if not ask:
+        text += LESSON_OUTSIDE_ON_PAGE_MESSAGE + get_lesson_link(lesson)
+        reply = await conversation.create_message(
+            session, text, role=MessageRole.ASSISTANT, lesson_id=lesson.id
+        )
+        return reply, False
     channel = conversation.channel
     is_shown = bool(channel and channel.shows_question(ask))
     body = text
@@ -1519,6 +1530,40 @@ async def send_lesson_question(
         await publish(conversation.id, {"type": "messages"})
     else:
         await send_assistant_message(session, conversation, reply)
+
+
+async def get_lesson_text(session: AsyncSession, intro: str, lesson: Lesson) -> str:
+    """``intro`` with the lesson's rule, then the rules that it replaces, and what the
+    conversation of a flagged lesson read."""
+    text = intro.format(rule=quote_rule(lesson.text))
+    if lesson.replaces:
+        replaced = await session.scalars(
+            select(Lesson.text).where(Lesson.id.in_(lesson.replaces)).order_by(Lesson.created_at)
+        )
+        text += LESSON_REPLACES_MESSAGE.format(rules="\n\n".join(map(quote_rule, replaced)))
+    if outside_read := lesson.outside_read:
+        item = LESSON_OUTSIDE_ITEM.format(item=outside_read["item"])
+        if title := lesson.outside_title:
+            item += LESSON_OUTSIDE_SERVICE.format(service=title)
+        text += LESSON_OUTSIDE_MESSAGE.format(item=item)
+    return text
+
+
+def get_lesson_question(lesson: Lesson) -> dict | None:
+    """What Druks asks the person whose correction proposed the lesson, by the lesson's
+    state. The agent's owner accepts or declines their own proposal, and another person
+    sends theirs to the owner. Nothing in a chat accepts or declines a flagged proposal."""
+    if lesson.state == LessonState.UNSENT:
+        return LESSON_SEND_FLAGGED_QUESTION if lesson.is_flagged else LESSON_SEND_QUESTION
+    if lesson.state == LessonState.PROPOSED and not lesson.is_flagged:
+        return LESSON_ACCEPT_QUESTION
+
+
+def get_lesson_link(lesson: Lesson) -> str:
+    """The link to the lesson on its agent's page, or nothing without an endpoint."""
+    if endpoint := get_settings().urls.endpoint.rstrip("/"):
+        return LESSON_PAGE_LINK.format(endpoint=endpoint, agent=lesson.agent_id, lesson=lesson.id)
+    return ""
 
 
 def quote_rule(rule: str) -> str:

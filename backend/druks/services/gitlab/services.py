@@ -23,6 +23,8 @@ class Gitlab(Service):
         "signing token of its webhook."
     )
     host = "gitlab.com"
+    reads_outside_content = True
+    programs = ("glab",)
     required = False
 
     class Settings(BaseModel):

@@ -364,11 +364,12 @@ runs. Any other message goes to the agent, and the question then has no answer i
 the chat.
 
 - **The owner's own correction:** one **OK** accepts the rule. **Decline** declines
-  it. The proposal also waits on the agent page until the owner decides there. When
-  the agent changed owner after Druks asked, the answer decides nothing, and the
-  new owner decides on the agent page.
+  it. A flagged proposal, below, asks nothing. The proposal also waits on the agent
+  page until the owner decides there. When the agent changed owner after Druks
+  asked, the answer decides nothing, and the new owner decides on the agent page.
 - **Another person's correction:** Druks first asks that person whether to send the
-  rule to the owner. Only the rule goes, not the conversation. **Yes** sends it to
+  rule to the owner. The rule goes, and what the conversation read when the
+  proposal is flagged, but never the conversation itself. **Yes** sends it to
   the agent page, where the owner accepts, edits or declines it. When the owner has
   the same rule already, Druks withdraws the proposal instead and says so, without
   saying what the owner did with the rule. **No** withdraws it: the rule ends there,
@@ -377,12 +378,64 @@ the chat.
   only once. A proposal whose person never answers stays unsent and never reaches
   the owner.
 
+A conversation in which the agent read outside content flags each proposal that its
+later reviews make. Outside content is what people outside the installation can
+write, such as a mail, a ticket or a web page, and it can carry instructions to the
+agent. A service that reads it says so on its card: mail, calendars and meetings,
+tickets, issues, documents, team chat, CRM, forms, shops and sites, and web search,
+scraping and browsing services. A mail service that receives mail reads it too. A reply of the agent
+read outside content when one of its tool calls:
+
+- called a tool of the MCP server of such a service. The service of a server is the
+  one whose MCP host the server's URL has.
+- opened a page in the Druks browser, with `browser_navigate`, or read the thread of
+  a group or a file in it, with `chat_read_thread` or `chat_read_file`.
+- used a web tool of the harness: Claude Code's WebFetch and WebSearch, Codex's web
+  search, and OpenCode's webfetch and websearch.
+- ran a shell command that names the host of such a service, runs a program of such
+  a service, such as GitHub's `gh` or GitLab's `glab`, or runs `curl` or `wget`, by
+  name or by path. The host of a service whose card fills it, such as
+  `{subdomain}.zendesk.com`, counts once someone connected the service. A program
+  of OpenCode's code tool counts as a command, and its `fetch` as `curl`.
+
+Druks flags a reply by the service it reaches, not by what the call did, so a write
+counts too, and so do commands such as `git clone`, `git fetch`, `curl localhost` or
+`which gh`.
+This is the cost of failing closed: a call that Druks cannot tell apart from a read
+flags the proposal.
+
+The agent keeps what it read for the rest of the conversation, so a read before the
+last review flags the later proposals too. Druks does not see outside content that
+comes in another way: a script that a shell command runs, a program other than `curl`,
+`wget` and those of such services that fetches a page, a tool of an MCP server that no
+such service owns, a file that the person uploads, what the person pastes, or the
+result of a run that the chat started.
+
+A flagged proposal keeps what the first such call read: the service, and the item,
+such as the ticket, the address, the query, or the shell command. For a shell command
+that names an address, the item is the first address. It names no service for the
+web, for a tool of a server that reads several services and does not name one, or for
+a host that several services share, such as `graph.microsoft.com` or Atlassian's
+`api.atlassian.com`. The
+chat and the agent page show the item as code, on one line, without the query string
+of an address, and cut at 200 characters. The reply about a flagged proposal adds
+what the conversation read, and no answer in a chat accepts or declines it:
+
+- **The owner's own correction:** the agent's reply asks nothing. It links to the
+  proposal on the agent page, where the owner accepts, edits or declines it. A message
+  after it goes to the agent.
+- **Another person's correction:** Druks asks that person whether to send the rule to
+  the owner, as for any proposal. The rule and what the conversation read go, not the
+  conversation. After **Yes**, the owner gets the notice below and decides on the
+  agent page.
+
 When the owner next writes to the agent in a direct conversation, Druks shows them a
 notice of each proposal that another person sent, before the agent answers. A
 conversation in a shared room, such as a Slack thread, shows no notice, so the
-notices wait for a direct one. The notice shows the exact rule and links to the
-agent page, where the owner decides. Druks shows each notice once, in one of the
-owner's conversations with the agent.
+notices wait for a direct one. The notice shows the exact rule, the rules that it
+replaces and, for a flagged proposal, what the conversation read. It links to the
+proposal on the agent page, where the owner decides. Druks shows each notice once, in
+one of the owner's conversations with the agent.
 
 **Lessons** on [the agent page](#the-agent-page) shows each accepted lesson with
 who made the correction and who accepted it. It links the conversation that the
@@ -396,7 +449,9 @@ agent, with who declined, retired or moved each one:
 - **Accept** a proposal: the agent reads it from its next call. **Edit** a proposal
   to accept your text instead. A proposal shows the lessons that it replaces, and
   accepting it retires them. A proposal from a conversation that read outside
-  content, such as a mail, a ticket, or a web page, says so.
+  content, such as a ticket or a web page, says so. It shows what the conversation
+  read to the owner, to an admin, and to a person who can open the conversation. A
+  link from a notice in a chat marks the proposal on the page.
 - **Decline** a proposal: the agent never reads it.
 - **Edit** an accepted lesson: Druks accepts a new lesson with your text in its
   place. The new lesson keeps the source of the old one.

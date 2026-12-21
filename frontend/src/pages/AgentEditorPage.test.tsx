@@ -583,7 +583,7 @@ it('keeps a saved agent preview on Discard', async () => {
 
 const tagLesson: AgentLesson = {
   id: 'tag', text: 'Tag the release.', state: 'accepted', replaces: [], conversationId: null, correctedBy: other,
-  decidedBy: member, decidedAt: '2026-12-01T10:00:00Z', retiredBy: null, retiredAt: null, isEdited: false, isFlagged: false,
+  decidedBy: member, decidedAt: '2026-12-01T10:00:00Z', retiredBy: null, retiredAt: null, isEdited: false, isFlagged: false, outsideRead: null,
 }
 
 it('adds a moved lesson to the editor that was open before, once, and the save moves it', async () => {

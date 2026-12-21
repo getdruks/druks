@@ -21,6 +21,7 @@ class GoogleSheets(GoogleOauth):
         "as a Test user."
     )
     host = "sheets.googleapis.com"
+    reads_outside_content = True
     required = False
 
     class Authentication(GoogleOauth.Authentication):

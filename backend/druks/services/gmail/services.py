@@ -27,6 +27,7 @@ class Gmail(Service):
         "mailbox in then opens Google."
     )
     host = "gmail.googleapis.com"
+    reads_outside_content = True
 
     class Authentication(auth.Authentication):
         sign_in = auth.SignIn(

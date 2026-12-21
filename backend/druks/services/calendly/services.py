@@ -21,6 +21,7 @@ class Calendly(Service):
         "a webhook signing key, such as the output of `openssl rand -hex 32`."
     )
     host = "api.calendly.com"
+    reads_outside_content = True
     required = False
 
     class Settings(BaseModel):
