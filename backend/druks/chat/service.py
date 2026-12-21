@@ -15,8 +15,8 @@ from urllib.parse import urlsplit
 from zoneinfo import ZoneInfo
 
 import asyncssh
-from dbos import DBOS, EnqueueOptions, StepOptions
-from pydantic import ValidationError
+import pydantic
+from dbos import DBOS, DebouncerClient, EnqueueOptions, StepOptions
 from pydantic_core import to_json
 from sqlalchemy import select, update
 from sqlalchemy.ext.asyncio import AsyncSession
@@ -26,13 +26,15 @@ from druks.accounts.context import current_key_scope, current_start_confirmed
 from druks.accounts.enums import AccountKind
 from druks.accounts.models import Account
 from druks.agents.constants import PRIVATE_AGENT_MESSAGE
+from druks.agents.enums import LessonState
+from druks.agents.models import Lesson
 from druks.browser.exceptions import BrowserCardAnsweredError
 from druks.browser.models import BrowserPermission, BrowserProfile
-from druks.durable.constants import NOTIFICATIONS_QUEUE
-from druks.durable.engine import enqueue_in_transaction, step_session
+from druks.durable.constants import NOTIFICATIONS_QUEUE, TASK_QUEUE
+from druks.durable.engine import enqueue_in_transaction, get_dbos_client, step_session
 from druks.durable.models import Run
 from druks.durable.schemas import WorkflowStart
-from druks.exceptions import ObjectNotFound
+from druks.exceptions import ObjectNotFound, ValidationError
 from druks.files.constants import MAX_UPLOAD_BYTES
 from druks.files.datastructures import File
 from druks.files.storage import get_file_storage
@@ -102,6 +104,30 @@ from .constants import (
     FAILURE_MESSAGE,
     INTERNAL_MESSAGES_PROMPT,
     INTERRUPTED_MESSAGE,
+    LESSON_ACCEPT_QUESTION,
+    LESSON_ACCEPTED_MESSAGE,
+    LESSON_DECIDED_MESSAGE,
+    LESSON_DECLINED_MESSAGE,
+    LESSON_NOTICE_CLAIM_KEY,
+    LESSON_NOTICE_CLAIM_SECONDS,
+    LESSON_NOTICE_MESSAGE,
+    LESSON_ON_PAGE_MESSAGE,
+    LESSON_OUTSIDE_MESSAGE,
+    LESSON_OUTSIDE_ON_PAGE_MESSAGE,
+    LESSON_OUTSIDE_SERVER,
+    LESSON_OUTSIDE_TOOL,
+    LESSON_OWNER_DECIDES_MESSAGE,
+    LESSON_OWNER_HAS_IT_MESSAGE,
+    LESSON_PAGE_LINK,
+    LESSON_PROPOSAL_MESSAGE,
+    LESSON_REPLACES_MESSAGE,
+    LESSON_REVIEW_QUIET_SECONDS,
+    LESSON_REVIEW_WAIT_LIMIT_SECONDS,
+    LESSON_REVIEW_WORKFLOW,
+    LESSON_SEND_FLAGGED_QUESTION,
+    LESSON_SEND_QUESTION,
+    LESSON_SENT_MESSAGE,
+    LESSON_WITHDRAWN_MESSAGE,
     MAX_UNCONFIRMED_STARTS,
     MODEL_MESSAGE,
     NAMING_PROMPT,
@@ -244,10 +270,15 @@ async def send_assistant_message(
 
 
 async def get_agent(
-    session: AsyncSession, conversation: Conversation, *, sign_ins: Sequence[dict] = ()
+    session: AsyncSession,
+    conversation: Conversation,
+    *,
+    sign_ins: Sequence[dict] = (),
+    lessons: Sequence[Lesson] = (),
 ) -> tuple[str, str, AllowedTools]:
     """The conversation's agent: its Bot's id, its system prompt, and the tools its key
-    allows. ``sign_ins`` are the facts of ``list_sign_ins``, for an operator."""
+    allows. ``sign_ins`` are the facts of ``list_sign_ins``, for an operator. ``lessons``
+    are the saved agent's accepted lessons, which follow its instructions."""
     account_type = conversation.account.kind
     bot = _get_bot(conversation)
     template = bot.prompt
@@ -275,7 +306,7 @@ async def get_agent(
     if is_shared_thread and account_type in (AccountKind.BOT, AccountKind.BOT_ADMIN):
         prompt = f"{prompt}\n\n{THREAD_PROMPT}"
     if conversation.agent:
-        prompt = f"{prompt}\n\n{conversation.agent.prompt}"
+        prompt = f"{prompt}\n\n{await conversation.agent.get_prompt(lessons)}"
     if conversation.kind == ConversationKind.ONBOARDING:
         instruction = await render_prompt(
             ONBOARDING_PROMPT, account=conversation.account, services=service_registry.all()
@@ -413,11 +444,20 @@ async def reset_live_stream(conversation_id: str) -> None:
 @DBOS.workflow(name="chat.deliver")
 async def deliver(conversation_id: str) -> None:
     # Before the lock, so a message behind a running turn is acknowledged at once.
-    await DBOS.run_step_async(
+    has_new_message = await DBOS.run_step_async(
         StepOptions(name="chat.deliver.acknowledge", retries_allowed=True, max_attempts=5),
         acknowledge_messages,
         conversation_id,
     )
+    # Only a new message of the person starts the wait for a review again: before the turns,
+    # so that a wait that an earlier delivery began does not end during a short turn, and
+    # after them, so that it counts from the agent's answer.
+    if has_new_message:
+        await DBOS.run_step_async(
+            StepOptions(name="chat.deliver.lesson_review", retries_allowed=True, max_attempts=5),
+            queue_review,
+            conversation_id,
+        )
     # The lock covers the retries and the failure. Another delivery cannot take the
     # messages between them.
     async with lock(f"chat:{conversation_id}:delivery"):
@@ -444,12 +484,45 @@ async def deliver(conversation_id: str) -> None:
         except Exception:
             logger.exception("Chat delivery failed for conversation %s", conversation_id)
             await record_failed(conversation_id, DELIVERY_FAILED_MESSAGE)
+    if has_new_message:
+        await DBOS.run_step_async(
+            StepOptions(
+                name="chat.deliver.lesson_review_after_turns", retries_allowed=True, max_attempts=5
+            ),
+            queue_review,
+            conversation_id,
+        )
 
 
-async def acknowledge_messages(conversation_id: str) -> None:
+async def queue_review(conversation_id: str) -> None:
+    """Queue a review of the conversation for a lesson of its agent, when one is due. It
+    runs once the conversation stays quiet for ``LESSON_REVIEW_QUIET_SECONDS``, and at the latest
+    ``LESSON_REVIEW_WAIT_LIMIT_SECONDS`` after the wait began. Each call starts the quiet time
+    again, and the review reads up to the newest message of the last call. DBOS keeps the
+    wait in Postgres, so the wait survives a restart."""
     async with step_session() as session:
         conversation = await session.get(Conversation, conversation_id)
-        await acknowledge_pending(session, conversation)
+        if conversation.has_lesson_reviews and (
+            until_message_id := await conversation.get_review_until(session)
+        ):
+            options: EnqueueOptions = {
+                "workflow_name": LESSON_REVIEW_WORKFLOW,
+                "queue_name": TASK_QUEUE,
+            }
+            reviews = DebouncerClient(
+                get_dbos_client(), options, debounce_timeout_sec=LESSON_REVIEW_WAIT_LIMIT_SECONDS
+            )
+            await reviews.debounce_async(
+                conversation_id, LESSON_REVIEW_QUIET_SECONDS, conversation_id, until_message_id
+            )
+
+
+async def acknowledge_messages(conversation_id: str) -> bool:
+    """Acknowledge the pending messages. Returns whether the person wrote a new message."""
+    async with step_session() as session:
+        conversation = await session.get(Conversation, conversation_id)
+        messages = await acknowledge_pending(session, conversation)
+        return any(not message.is_internal for message in messages)
 
 
 async def deliver_turns(conversation_id: str) -> None:
@@ -533,8 +606,9 @@ async def record_failed(conversation_id: str, error_message: str) -> None:
     await publish(conversation_id, {"type": "error", "detail": error_message})
 
 
-async def acknowledge_pending(session: AsyncSession, conversation: Conversation) -> None:
-    """Acknowledge each pending channel message. A failure only logs."""
+async def acknowledge_pending(session: AsyncSession, conversation: Conversation) -> list[Message]:
+    """Acknowledge each pending channel message, and return the pending messages. A failure
+    only logs."""
     messages = await conversation.list_pending_messages(session)
     channel_messages = [message for message in messages if message.source_id]
     if channel_messages and not await conversation.is_held(session):
@@ -543,6 +617,7 @@ async def acknowledge_pending(session: AsyncSession, conversation: Conversation)
                 await conversation.channel.acknowledge(session, conversation, message)
             except Exception as error:
                 logger.warning("Chat could not acknowledge message %s: %s", message.id, error)
+    return messages
 
 
 def get_command_arguments(text: str, parameters: dict) -> dict:
@@ -606,7 +681,7 @@ async def deliver_command(
             # Python app answers with the id of the run alone.
             try:
                 run_id = WorkflowStart.model_validate(result).id
-            except ValidationError:
+            except pydantic.ValidationError:
                 run_id = str(result)
             if run := await session.get(Run, run_id):
                 answer = f"{run.workflow.get_label()} started."
@@ -657,6 +732,98 @@ async def deliver_confirmation(
     await session.commit()
 
 
+async def deliver_lesson_answer(
+    session: AsyncSession, conversation: Conversation, message: Message
+) -> None:
+    """Decide the lesson that the newest question since the person's message before this
+    one asks about, when the message picks a choice of the question by its label or its
+    number. A reply of the agent that asks nothing can come between the question and the
+    answer. Only the person's next message answers the question. Druks answers the person,
+    and no turn of the agent runs. The person whose correction proposed the lesson decides
+    it: the question that its state chose gives the labels, and only the agent's owner at the
+    answer accepts or declines.
+    A notice to the agent's owner and a flagged proposal ask nothing, so an answer to them
+    stays for the agent. An answer to a lesson that was decided on the agent's page after
+    Druks asked gets a reply that says so."""
+    lessons = await message.list_asked_lessons(session, conversation.account_id)
+    if not lessons:
+        return
+    lesson = lessons[0]
+    is_first = False
+    if ask := get_lesson_question(lesson):
+        if not (choice := message.get_choice(ask)):
+            return
+        is_first = choice == ask["choices"][0]
+    elif lesson.state in (LessonState.UNSENT, LessonState.PROPOSED) or not (
+        message.answers_lesson_question(lessons)
+    ):
+        return
+    await close_questions(session, conversation.id)
+    try:
+        if not ask:
+            body = LESSON_DECIDED_MESSAGE.format(state=lesson.state)
+        elif lesson.state == LessonState.UNSENT and is_first:
+            await lesson.send(session)
+            body = LESSON_SENT_MESSAGE
+            if lesson.state == LessonState.WITHDRAWN:
+                body = LESSON_OWNER_HAS_IT_MESSAGE
+        elif lesson.state == LessonState.UNSENT:
+            await lesson.withdraw(session)
+            body = LESSON_WITHDRAWN_MESSAGE
+        elif conversation.agent.owner_id != conversation.account_id:
+            # The person owned the agent when Druks asked. Only the owner decides now.
+            body = LESSON_OWNER_DECIDES_MESSAGE
+        elif is_first:
+            await lesson.accept(session, decided_by=conversation.account)
+            body = LESSON_ACCEPTED_MESSAGE
+        else:
+            await lesson.decline(session, decided_by=conversation.account)
+            body = LESSON_DECLINED_MESSAGE
+    except ValidationError as error:
+        # The lesson waits, so the person's next message can still answer the question.
+        body, lesson_id = str(error), lesson.id
+    else:
+        lesson_id = None
+    message.state = MessageState.REPLIED
+    answered = await conversation.create_message(
+        session, body, role=MessageRole.ASSISTANT, reply_to=message, lesson_id=lesson_id
+    )
+    await session.commit()
+    await send_assistant_message(session, conversation, answered)
+
+
+async def show_lesson_notices(session: AsyncSession, conversation: Conversation) -> None:
+    """Show the agent's owner, in their direct conversation with the agent, each proposal
+    from another person that waits for them and that no conversation of the owner showed
+    yet. A conversation in a shared room shows none, so the notices wait for a direct one.
+    The notice shows the exact rule, the rules that it replaces and what a flagged
+    proposal's conversation read, and links to the proposal on the agent's page, where the
+    owner decides."""
+    agent = conversation.agent
+    if agent and agent.owner_id == conversation.account_id and not conversation.thread_id:
+        for lesson in await agent.list_unnoticed_proposals(session):
+            if await claim_lesson_notice(lesson):
+                body = await get_lesson_text(session, LESSON_NOTICE_MESSAGE, lesson)
+                body += LESSON_ON_PAGE_MESSAGE + get_lesson_link(lesson)
+                notice = await conversation.create_message(
+                    session, body, role=MessageRole.ASSISTANT, lesson_id=lesson.id
+                )
+                await session.commit()
+                await send_assistant_message(session, conversation, notice)
+
+
+async def claim_lesson_notice(lesson: Lesson) -> bool:
+    """Whether this delivery is the first one to show the notice of the lesson."""
+    return bool(
+        await get_client().set(
+            LESSON_NOTICE_CLAIM_KEY.format(lesson=lesson.id),
+            "1",
+            nx=True,
+            ex=LESSON_NOTICE_CLAIM_SECONDS,
+        )
+    )
+
+
 async def claim_start(message: Message) -> bool:
     """Whether this delivery is the first one to start something for the message. A delivery
     can stop after a start and before it saves the result. It then runs again."""
@@ -697,6 +864,7 @@ async def deliver_pending(session: AsyncSession, conversation: Conversation) -> 
             mcp_servers, secret_refs, connections, sign_ins = (), [], [], []
             # A saved agent reaches only the services that it lists. The Bot reaches all.
             services = None
+            lessons = []
             if conversation.agent:
                 # One delivery sends several turns, and each turn reads the agent again.
                 await session.refresh(conversation.agent)
@@ -706,11 +874,15 @@ async def deliver_pending(session: AsyncSession, conversation: Conversation) -> 
                     owner = await session.get(Account, conversation.agent.owner_id)
                     reason = PRIVATE_AGENT_MESSAGE.format(owner=owner.username)
                     raise ChatAgentRefusedError(f"The agent cannot answer: {reason}")
+                lessons = await conversation.agent.list_lessons(session)
             if conversation.account.kind == AccountKind.OPERATOR:
                 if not message.is_internal:
-                    await deliver_start(session, conversation, message)
+                    await deliver_lesson_answer(session, conversation, message)
+                    if message.state == MessageState.PENDING:
+                        await deliver_start(session, conversation, message)
                     if message.state == MessageState.REPLIED:
                         continue
+                    await show_lesson_notices(session, conversation)
                 # A server the operator has not connected must not stop the chat.
                 mcp_servers, secret_refs = await Workspace.get_all_mcp_servers(
                     session,
@@ -731,7 +903,9 @@ async def deliver_pending(session: AsyncSession, conversation: Conversation) -> 
                     ]
                 )
                 sign_ins = await list_sign_ins(session, conversation.account_id, services)
-            bot_id, prompt, tools = await get_agent(session, conversation, sign_ins=sign_ins)
+            bot_id, prompt, tools = await get_agent(
+                session, conversation, sign_ins=sign_ins, lessons=lessons
+            )
             try:
                 if conversation.agent:
                     config = await conversation.agent.get_config(session)
@@ -783,6 +957,7 @@ async def deliver_pending(session: AsyncSession, conversation: Conversation) -> 
                     config=config,
                     prompt=prompt,
                     mcp_servers=mcp_servers,
+                    lesson_ids=[lesson.id for lesson in lessons],
                 )
                 if turn:
                     if not conversation.connection and not conversation.title:
@@ -825,10 +1000,12 @@ async def send_turn(
     config: AgentConfig,
     prompt: str,
     mcp_servers: tuple[McpServer, ...],
+    lesson_ids: Sequence[str],
 ) -> Message | None:
     """Start the agent, transcribe the pending voice notes, and send the pending
-    messages, with the deferred messages that wait for them. Return the turn's message,
-    unless a Stop or pause came first."""
+    messages, with the deferred messages that wait for them. The turn's message records
+    ``lesson_ids``, the lessons in ``prompt``. Return the turn's message, unless a Stop or
+    pause came first."""
     host = bridge.host
     status = await bridge.request("status", conversationId=conversation.id)
     if status["status"] == "running":
@@ -963,6 +1140,7 @@ async def send_turn(
         turn = delivered_messages[-1]
         turn.model = config.model
         turn.subscription_id = config.subscription.id if config.subscription else None
+        turn.lessons = list(lesson_ids)
     # What the person writes answers the agent's open questions, so their buttons go.
     if any(not delivered.is_internal for delivered in delivered_messages):
         await close_questions(session, conversation.id)
@@ -1152,6 +1330,7 @@ async def follow_turn(
                 for pending in await conversation.end_turn(session, MessageState.PENDING):
                     # The next send can end on another message, which then runs the turn.
                     pending.model = pending.subscription_id = None
+                    pending.lessons = []
                     if pending.is_internal and pending.reply_to:
                         pending.state = MessageState.DEFERRED
                 await session.commit()
@@ -1227,13 +1406,14 @@ async def finish_turn(
     """Save the reply and the agent's session files, and send a channel's reply to its
     person. The blocks that the agent showed in the turn follow the reply's text, and the
     question that it asked follows both. When the person must confirm a start, Druks asks
-    about the start in place of the agent's question. A web reply keeps the blocks and the
-    question, and the web chat shows the question's choices or its fields. A channel that
+    about the start in place of the agent's question. A web reply keeps the blocks, and the
+    web chat shows the question's choices or its fields. A channel that
     draws blocks gets the text and the blocks in one message. A channel with buttons gets
     the question in that message too, with a button for each choice's label, and a channel
     with inputs gets a form's fields as inputs. Elsewhere the reply ends with the text form
     of the blocks, then the question and its numbered choices with their descriptions, or
-    its numbered fields."""
+    its numbered fields. The reply keeps the question on every channel, so Druks knows
+    that the person's next message answers it."""
     body, tool_calls = await bridge.reply(conversation.id, message.id)
     cost, tokens = await get_turn_usage(session, status)
     message.save_turn_usage(
@@ -1288,10 +1468,6 @@ async def finish_turn(
         if shown:
             blocks = json.loads(shown)
     channel = conversation.channel
-    question = None
-    # A web conversation has no channel. Its reply keeps the question for the web chat.
-    if ask and not channel:
-        question = ask
     # The web chat and a channel that draws blocks keep them apart from the reply's text.
     is_stored = not channel or channel.has_blocks
     reply = await conversation.create_message(
@@ -1301,7 +1477,7 @@ async def finish_turn(
         reply_to=message,
         tool_calls=tool_calls,
         harness=status["harness"],
-        question=question,
+        question=ask or None,
         blocks=blocks if is_stored else None,
     )
     if unconfirmed:
@@ -1335,26 +1511,11 @@ async def finish_turn(
         reply.body += ui.Stack(blocks).to_markdown()
     text = ui.Stack(reply.answer_blocks).to_markdown()
     separator = "\n\n" if text else ""
-    is_shown = False
-    if ask and channel:
-        is_shown = channel.has_inputs if ask["fields"] else channel.has_buttons
+    is_shown = bool(ask and channel and channel.shows_question(ask))
     if unconfirmed and channel and not is_shown:
         reply.body += separator + ask["question"] + "\n\nReply yes to start."
     elif ask and channel and not is_shown:
-        # The person answers in their own words, with a choice's number or field by field.
-        questions = [
-            " — ".join(part for part in (choice["label"], choice["description"]) if part)
-            for choice in ask["choices"]
-        ] or [
-            field["label"]
-            + "".join(f"\n    - {option['label']}" for option in field.get("options", []))
-            for field in ask["fields"]
-        ]
-        reply.body += (
-            separator
-            + ask["question"]
-            + "".join(f"\n{number}. {question}" for number, question in enumerate(questions, 1))
-        )
+        reply.body += separator + get_question_text(ask)
     if status["archivePath"]:
         session_file = File(path=status["archivePath"])
         await bridge.host.save_files(session, [session_file], app="chat")
@@ -1366,22 +1527,13 @@ async def finish_turn(
         and not await conversation.is_held(session)
     ):
         if is_shown:
-            choices = [
-                {"id": str(number), "label": choice["label"]}
-                for number, choice in enumerate(ask["choices"], 1)
-            ]
-            # The question starts where the reply ends, so a cut to fit takes only the reply.
-            notification = await Notification.create(
+            await queue_question(
                 session,
-                conversation_id=conversation.id,
-                reason="question.asked",
-                body=text + separator + ask["question"],
+                conversation,
+                ask,
+                text=text,
                 blocks=reply.answer_blocks if reply.blocks else None,
-                question_offset=len(text),
-                actions=choices or None,
-                fields=ask["fields"] or None,
             )
-            await queue_send(session, notification)
         elif reply.answer or reply.blocks:
             await queue_reply(session, reply)
         elif message.body == NO_ANSWER_MESSAGE:
@@ -1398,6 +1550,128 @@ async def finish_turn(
         starts_key,
     )
     await reset_live_stream(conversation.id)
+
+
+def get_question_text(ask: dict) -> str:
+    """The question with its numbered choices and their descriptions, or its numbered
+    fields, for a channel that shows neither as buttons or inputs. The person answers in
+    their own words, with a choice's number or field by field."""
+    questions = [
+        " — ".join(part for part in (choice["label"], choice["description"]) if part)
+        for choice in ask["choices"]
+    ] or [
+        field["label"]
+        + "".join(f"\n    - {option['label']}" for option in field.get("options", []))
+        for field in ask["fields"]
+    ]
+    return ask["question"] + "".join(
+        f"\n{number}. {question}" for number, question in enumerate(questions, 1)
+    )
+
+
+async def queue_question(
+    session: AsyncSession,
+    conversation: Conversation,
+    ask: dict,
+    *,
+    text: str,
+    blocks: list[dict] | None = None,
+) -> None:
+    """Queue the post of a reply's ``text`` and ``blocks`` with the question after them, in
+    the session's transaction. The channel shows a button for each choice's label, or an
+    input for each field. A click answers as the person's message."""
+    separator = "\n\n" if text else ""
+    # The question starts where the reply ends, so a cut to fit takes only the reply.
+    notification = await Notification.create(
+        session,
+        conversation_id=conversation.id,
+        reason="question.asked",
+        body=text + separator + ask["question"],
+        blocks=blocks,
+        question_offset=len(text),
+        actions=[
+            {"id": str(number), "label": choice["label"]}
+            for number, choice in enumerate(ask["choices"], 1)
+        ]
+        or None,
+        fields=ask["fields"] or None,
+    )
+    await queue_send(session, notification)
+
+
+async def ask_about_lesson(
+    session: AsyncSession, conversation: Conversation, lesson: Lesson
+) -> None:
+    """Show the proposed lesson in the conversation whose correction proposed it, with the
+    rules that it replaces, and ask its person about it in a reply of the agent. The
+    reply and its send are queued in the session's transaction, so a refused send runs
+    again on its own. The agent's owner accepts or declines their own proposal. Another
+    person sends their proposal to the owner or keeps it back. The question goes as the
+    agent's questions go, so each channel draws it as a card or as numbered choices. The
+    question closes the older questions of the conversation. The reply about a flagged
+    proposal also tells what the conversation read. The owner's own flagged proposal asks
+    nothing: the reply links to the proposal on the agent's page, where the owner
+    decides."""
+    text = await get_lesson_text(session, LESSON_PROPOSAL_MESSAGE, lesson)
+    # An older question's button would otherwise answer this one.
+    await close_questions(session, conversation.id)
+    ask = get_lesson_question(lesson)
+    channel = conversation.channel
+    is_shown = bool(ask and channel and channel.shows_question(ask))
+    body = text
+    if not ask:
+        body += LESSON_OUTSIDE_ON_PAGE_MESSAGE + get_lesson_link(lesson)
+    elif channel and not is_shown:
+        body += "\n\n" + get_question_text(ask)
+    reply = await conversation.create_message(
+        session,
+        body,
+        role=MessageRole.ASSISTANT,
+        question=ask,
+        lesson_id=lesson.id,
+    )
+    if is_shown:
+        await queue_question(session, conversation, ask, text=text)
+    elif channel and channel.has_turns:
+        await queue_reply(session, reply)
+
+
+async def get_lesson_text(session: AsyncSession, intro: str, lesson: Lesson) -> str:
+    """``intro`` with the lesson's rule, then the rules that it replaces, and what the
+    conversation of a flagged lesson read."""
+    text = intro.format(rule=quote_rule(lesson.text))
+    if lesson.replaces:
+        replaced = await session.scalars(
+            select(Lesson.text).where(Lesson.id.in_(lesson.replaces)).order_by(Lesson.created_at)
+        )
+        text += LESSON_REPLACES_MESSAGE.format(rules="\n\n".join(map(quote_rule, replaced)))
+    if outside_read := lesson.outside_read:
+        tool = LESSON_OUTSIDE_TOOL.format(tool=outside_read["tool"])
+        if server := outside_read["server"]:
+            tool += LESSON_OUTSIDE_SERVER.format(server=server)
+        text += LESSON_OUTSIDE_MESSAGE.format(tool=tool)
+    return text
+
+
+def get_lesson_question(lesson: Lesson) -> dict | None:
+    """What Druks asks the person whose correction proposed the lesson, by the lesson's
+    state. The agent's owner accepts or declines their own proposal, and another person
+    sends theirs to the owner. Nothing in a chat accepts or declines a flagged proposal."""
+    if lesson.state == LessonState.UNSENT:
+        return LESSON_SEND_FLAGGED_QUESTION if lesson.is_flagged else LESSON_SEND_QUESTION
+    if lesson.state == LessonState.PROPOSED and not lesson.is_flagged:
+        return LESSON_ACCEPT_QUESTION
+
+
+def get_lesson_link(lesson: Lesson) -> str:
+    """The link to the lesson on its agent's page, or nothing without an endpoint."""
+    if endpoint := get_settings().urls.endpoint.rstrip("/"):
+        return LESSON_PAGE_LINK.format(endpoint=endpoint, agent=lesson.agent_id, lesson=lesson.id)
+    return ""
+
+
+def quote_rule(rule: str) -> str:
+    return "\n".join(f"> {line}" for line in rule.splitlines())
 
 
 async def report_result(session: AsyncSession, run: Run, *, result) -> str | None:

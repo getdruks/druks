@@ -1,10 +1,10 @@
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query'
 import { act, cleanup, fireEvent, render, screen, waitFor, within } from '@testing-library/react'
-import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
+import { afterEach, beforeEach, describe, expect, it, onTestFinished, vi } from 'vitest'
 import { Router } from 'wouter'
 
 import { api, ApiError } from '../api/client'
-import type { Account, AgentListEntry, AgentSchedule, RunSummary } from '../api/types'
+import type { Account, AgentLesson, AgentListEntry, AgentSchedule, RunSummary } from '../api/types'
 import { UserPreferencesProvider } from '../lib/preferences'
 import { AgentPage } from './AgentPage'
 
@@ -22,6 +22,15 @@ const schedule: AgentSchedule = {
   arguments: { task: 'Sweep the dependencies' }, forEach: [{ item: 'acme/api' }], results: [null], fields: [], conversationId: 'c1',
   task: 'Sweep the dependencies', cron: '0 9 * * 1', timezone: 'UTC',
   nextRunAt: '2026-11-23T09:00:00Z', isEnabled: true, room: '#security', channel: 'Slack',
+}
+const tagLesson: AgentLesson = {
+  id: 'tag', text: 'Tag the release, because CI reads the tag.', state: 'accepted', replaces: ['old'], conversationId: 'c9',
+  correctedBy: member, decidedBy: admin, decidedAt: '2026-11-20T10:00:00Z', retiredBy: null, retiredAt: null, isEdited: false, isFlagged: false, outsideRead: null,
+}
+const notesProposal: AgentLesson = {
+  id: 'notes', text: 'Tag the release and write its notes.', state: 'proposed', replaces: ['tag'], conversationId: null,
+  correctedBy: member, decidedBy: null, decidedAt: null, retiredBy: null, retiredAt: null, isEdited: false, isFlagged: true,
+  outsideRead: { server: 'linear', tool: 'get_issue', title: 'mcp__linear__get_issue', input: { id: 'DRU-12' } },
 }
 function run(id: string): RunSummary {
   return {
@@ -44,6 +53,7 @@ beforeEach(() => {
   vi.spyOn(api, 'agentSchedules').mockResolvedValue([schedule])
   vi.spyOn(api, 'agentConversations').mockResolvedValue([])
   vi.spyOn(api, 'agentWaiting').mockResolvedValue([])
+  vi.spyOn(api, 'agentLessons').mockResolvedValue([])
   vi.spyOn(api, 'agentServices').mockResolvedValue([
     { name: 'github', title: 'GitHub', credential: 'service_connection', connected: true, profile: { login: 'samlee' } },
     { name: 'linear', title: 'Linear', credential: 'grant', connected: false, profile: {} },
@@ -92,6 +102,70 @@ describe('AgentPage', () => {
     await waitFor(() => expect(remove).toHaveBeenCalledWith(agent.id))
     await waitFor(() => expect(window.location.pathname).toBe('/agents'))
     expect(api.agent).toHaveBeenCalledTimes(1)
+  })
+
+  it('lets the owner decide a proposal and act on an accepted lesson', async () => {
+    const retired = { ...tagLesson, id: 'old', text: 'Tag it.', state: 'retired' as const, retiredBy: member, retiredAt: '2026-11-21T10:00:00Z' }
+    const moved = { ...tagLesson, id: 'moved', text: 'Write notes.', state: 'moved' as const, retiredBy: admin, retiredAt: '2026-11-22T10:00:00Z' }
+    vi.mocked(api.agentLessons).mockResolvedValue([retired, moved, tagLesson, notesProposal])
+    const change = vi.spyOn(api, 'changeLesson').mockResolvedValue()
+    mount()
+    fireEvent.click(await screen.findByRole('button', { name: 'Declined, retired and moved' }))
+    expect(screen.getByText('Tag it.').closest('li')!.textContent).toMatch(/^Tag it\.Retired by Mei Chen/)
+    expect(screen.getByText('Write notes.').closest('li')!.textContent).toMatch(/^Write notes\.Corrected by Mei Chen · accepted by you · moved to the instructions by you/)
+    const proposal = within((await screen.findByText(notesProposal.text)).closest('li')!)
+    expect(proposal.getByText('The conversation read outside content')).toBeTruthy()
+    expect(proposal.getByText('mcp__linear__get_issue')).toBeTruthy()
+    expect(proposal.getByText(/"id": "DRU-12"/)).toBeTruthy()
+    expect(proposal.getByText(tagLesson.text)).toBeTruthy()
+    expect(proposal.queryByRole('link')).toBeNull()
+    fireEvent.click(proposal.getByRole('button', { name: 'Edit' }))
+    fireEvent.change(proposal.getByRole('textbox', { name: 'Lesson' }), { target: { value: 'Tag it and write notes.' } })
+    fireEvent.click(proposal.getByRole('button', { name: 'Accept' }))
+    await waitFor(() => expect(change).toHaveBeenCalledWith(agent.id, 'notes', 'accept', 'Tag it and write notes.'))
+    fireEvent.click(proposal.getByRole('button', { name: 'Decline' }))
+    await waitFor(() => expect(change).toHaveBeenLastCalledWith(agent.id, 'notes', 'decline', undefined))
+    const lesson = within(screen.getAllByText(tagLesson.text).at(-1)!.closest('li')!)
+    expect(lesson.getByText(/Corrected by Mei Chen · accepted by you/)).toBeTruthy()
+    expect(lesson.getByRole('link', { name: 'Open the conversation' }).getAttribute('href')).toBe('/chat/c9')
+    fireEvent.click(lesson.getByRole('button', { name: 'Move to instructions' }))
+    await waitFor(() => expect(change).toHaveBeenLastCalledWith(agent.id, 'tag', 'move', undefined))
+    fireEvent.click(lesson.getByRole('button', { name: 'Roll back' }))
+    await waitFor(() => expect(change).toHaveBeenLastCalledWith(agent.id, 'tag', 'roll-back', undefined))
+    fireEvent.click(lesson.getByRole('button', { name: 'Retire' }))
+    await waitFor(() => expect(change).toHaveBeenLastCalledWith(agent.id, 'tag', 'retire', undefined))
+  })
+
+  it('scrolls to the lesson that a notice in a chat links to', async () => {
+    const scroll = vi.fn()
+    Object.defineProperty(HTMLElement.prototype, 'scrollIntoView', { value: scroll, configurable: true })
+    onTestFinished(() => { delete (HTMLElement.prototype as Partial<HTMLElement>).scrollIntoView })
+    vi.mocked(api.agentLessons).mockResolvedValue([tagLesson, { ...notesProposal, outsideRead: { server: null, tool: 'Fetch https://example.com/post', title: 'Fetch https://example.com/post', input: { url: 'https://example.com/post' } } }])
+    mount(admin, '/agents/agent-1?lesson=notes')
+    const proposal = (await screen.findByText(notesProposal.text)).closest('li')!
+    expect(within(proposal).getByText('Fetch https://example.com/post')).toBeTruthy()
+    // The lesson keeps the call's input only, so the row claims no status and no output.
+    expect(within(proposal).queryByText('Complete')).toBeNull()
+    expect(within(proposal).queryByText('No output.')).toBeNull()
+    await waitFor(() => expect(scroll).toHaveBeenCalledTimes(1))
+    expect(scroll.mock.contexts[0]).toBe(proposal)
+    expect(proposal.getAttribute('aria-current')).toBe('true')
+  })
+
+  it('offers only Decline for a proposal whose lesson changed since', async () => {
+    vi.mocked(api.agentLessons).mockResolvedValue([{ ...notesProposal, replaces: ['gone'] }])
+    mount()
+    const proposal = within((await screen.findByText(notesProposal.text)).closest('li')!)
+    expect(proposal.getByText('It replaces a lesson that changed after it was proposed. Decline it, and a later review can propose its rule again.')).toBeTruthy()
+    expect(proposal.getAllByRole('button').map((button) => button.textContent)).toEqual(['Decline'])
+  })
+
+  it('shows another user the accepted lessons with no actions', async () => {
+    vi.mocked(api.agentLessons).mockResolvedValue([tagLesson])
+    mount(member)
+    const lesson = within((await screen.findByText(tagLesson.text)).closest('li')!)
+    expect(lesson.getByText(/Corrected by you · accepted by Sam Lee/)).toBeTruthy()
+    expect(lesson.queryByRole('button')).toBeNull()
   })
 
   it('shows the slug and the workflows whose file names the agent', async () => {

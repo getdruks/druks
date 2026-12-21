@@ -1,6 +1,7 @@
 import json
 import logging
 from datetime import UTC, datetime, timedelta
+from typing import Annotated
 
 from dbos import DBOS
 from fastapi import APIRouter, Body, Depends, HTTPException, Query, Request, Response, status
@@ -11,7 +12,8 @@ from druks.accounts.dependencies import current_admin_account, current_session_a
 from druks.accounts.enums import AccountKind
 from druks.accounts.models import Account
 from druks.agents import schemas
-from druks.agents.models import Agent
+from druks.agents.enums import LessonState
+from druks.agents.models import Agent, Lesson
 from druks.api.dependencies import SessionDep
 from druks.chat import service as chat_service
 from druks.chat.channels.base import Channel
@@ -23,7 +25,7 @@ from druks.chat.schemas import ConversationDetailResponse
 from druks.chat.workflows import DraftAgent, ImproveInstructions, RunTask
 from druks.durable.models import Run
 from druks.durable.schemas import RunResponse
-from druks.exceptions import PermissionDenied, ValidationError
+from druks.exceptions import ObjectNotFound, PermissionDenied, ValidationError
 from druks.files import File
 from druks.files.routes import get_file
 from druks.harnesses.exceptions import HarnessError
@@ -401,6 +403,163 @@ async def list_agent_conversations(
         if reply := chat["reply"]:
             chat["reply"] = first_line(reply.answer)
     return chats
+
+
+@router.get(
+    "/{agent_id}/lessons",
+    response_model=list[schemas.LessonResponse],
+    response_model_by_alias=True,
+)
+async def list_agent_lessons(
+    agent_id: str, session: SessionDep, account: Account = Depends(current_session_account)
+) -> list[dict]:
+    """The agent's accepted lessons, for everyone who can open the agent. The owner
+    and an admin also get the proposals that were sent to the owner, and the lessons that
+    they declined, retired or moved to the instructions. What a flagged lesson's
+    conversation read shows to who decides the lessons, or can open the conversation."""
+    agent = await Agent.get_for_account(session, agent_id, account)
+    states = [LessonState.ACCEPTED]
+    can_edit = account.can_edit(agent)
+    if can_edit:
+        states += [
+            LessonState.PROPOSED,
+            LessonState.DECLINED,
+            LessonState.RETIRED,
+            LessonState.MOVED,
+        ]
+    lessons = await agent.list_lessons(session, states=states)
+    people = {
+        person.id: person
+        for person in await session.scalars(
+            select(Account).where(
+                Account.id.in_(
+                    {lesson.corrected_by for lesson in lessons}
+                    | {lesson.decided_by for lesson in lessons}
+                    | {lesson.retired_by for lesson in lessons}
+                )
+            )
+        )
+    }
+    # A lesson from another person's conversation shows its rule, not the conversation.
+    readable = set(
+        await session.scalars(
+            select(Conversation.id).where(
+                Conversation.id.in_([lesson.conversation_id for lesson in lessons]),
+                Conversation.is_active,
+                Conversation.is_visible_to(account),
+                Conversation.in_current_scope(),
+            )
+        )
+    )
+    return [
+        {
+            "id": lesson.id,
+            "text": lesson.text,
+            "state": lesson.state,
+            "replaces": lesson.replaces,
+            "conversation_id": lesson.conversation_id
+            if lesson.conversation_id in readable
+            else None,
+            "corrected_by": people[lesson.corrected_by],
+            "decided_by": people.get(lesson.decided_by),
+            "decided_at": lesson.decided_at,
+            "retired_by": people.get(lesson.retired_by),
+            "retired_at": lesson.retired_at,
+            "is_edited": lesson.is_edited,
+            "is_flagged": lesson.is_flagged,
+            "outside_read": lesson.outside_read
+            if lesson.is_flagged and (can_edit or lesson.conversation_id in readable)
+            else None,
+        }
+        for lesson in lessons
+    ]
+
+
+async def get_agent_lesson(agent_id: str, lesson_id: str, session: SessionDep) -> Lesson:
+    lesson = await session.get(Lesson, lesson_id)
+    if lesson and lesson.agent_id == agent_id:
+        return lesson
+    raise ObjectNotFound("lesson", {"id": lesson_id})
+
+
+@router.post(
+    "/{agent_id}/lessons/{lesson_id}/accept",
+    status_code=204,
+    dependencies=[Depends(require_agent_editor)],
+)
+async def accept_agent_lesson(
+    session: SessionDep,
+    text: Annotated[schemas.NonBlank | None, Body(embed=True)] = None,
+    lesson: Lesson = Depends(get_agent_lesson),
+    account: Account = Depends(current_session_account),
+) -> None:
+    await lesson.accept(session, decided_by=account, text=text)
+
+
+@router.post(
+    "/{agent_id}/lessons/{lesson_id}/decline",
+    status_code=204,
+    dependencies=[Depends(require_agent_editor)],
+)
+async def decline_agent_lesson(
+    session: SessionDep,
+    lesson: Lesson = Depends(get_agent_lesson),
+    account: Account = Depends(current_session_account),
+) -> None:
+    await lesson.decline(session, decided_by=account)
+
+
+@router.post(
+    "/{agent_id}/lessons/{lesson_id}/edit",
+    status_code=204,
+    dependencies=[Depends(require_agent_editor)],
+)
+async def edit_agent_lesson(
+    session: SessionDep,
+    text: Annotated[schemas.NonBlank, Body(embed=True)],
+    lesson: Lesson = Depends(get_agent_lesson),
+    account: Account = Depends(current_session_account),
+) -> None:
+    await lesson.edit(session, text, decided_by=account)
+
+
+@router.post(
+    "/{agent_id}/lessons/{lesson_id}/retire",
+    status_code=204,
+    dependencies=[Depends(require_agent_editor)],
+)
+async def retire_agent_lesson(
+    session: SessionDep,
+    lesson: Lesson = Depends(get_agent_lesson),
+    account: Account = Depends(current_session_account),
+) -> None:
+    await lesson.retire(session, retired_by=account)
+
+
+@router.post(
+    "/{agent_id}/lessons/{lesson_id}/roll-back",
+    status_code=204,
+    dependencies=[Depends(require_agent_editor)],
+)
+async def roll_back_agent_lesson(
+    session: SessionDep,
+    lesson: Lesson = Depends(get_agent_lesson),
+    account: Account = Depends(current_session_account),
+) -> None:
+    await lesson.roll_back(session, retired_by=account)
+
+
+@router.post(
+    "/{agent_id}/lessons/{lesson_id}/move",
+    status_code=204,
+    dependencies=[Depends(require_agent_editor)],
+)
+async def move_agent_lesson(
+    session: SessionDep,
+    lesson: Lesson = Depends(get_agent_lesson),
+    account: Account = Depends(current_session_account),
+) -> None:
+    await lesson.move(session, moved_by=account)
 
 
 @router.post("/{agent_id}/schedules", status_code=201)

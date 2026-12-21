@@ -44,7 +44,11 @@ from druks.core.tasks import record_step_changes
 from druks.database import configure_session, get_session, session_scope
 from druks.db import atomic, db_session
 from druks.durable import FatalError, Run, RunState, WorkflowError, engine, get_run_phase
-from druks.durable.constants import REPLACED_FAILURE, STEP_CHANGED_FAILURE
+from druks.durable.constants import (
+    REPLACED_FAILURE,
+    STEP_CHANGED_FAILURE,
+    STEP_CHANGED_WORKFLOW,
+)
 from druks.durable.dbos_state import latest_invocations, workflow_status
 from druks.durable.engine import (
     _workflow_schedules,
@@ -945,7 +949,11 @@ async def test_a_run_whose_steps_changed_while_it_waited_fails_with_the_reason(
     await _record_step_changes(runtime.engine)
     await _record_step_changes(runtime.engine)
 
-    failed = await _wait_for_run(runtime.engine, workflow_id, lambda run: run.failure)
+    # The record saves the failure before it writes the notification, so the test waits
+    # for the whole record.
+    record = await DBOS.retrieve_workflow_async(f"{STEP_CHANGED_WORKFLOW}:{workflow_id}")
+    await record.get_result()
+    failed = await _get_run(runtime.engine, workflow_id)
     assert failed.input_gate is None
     assert failed.failure == STEP_CHANGED_FAILURE.format(
         recorded="durable_sdk.changed_flow.plan",

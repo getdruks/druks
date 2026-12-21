@@ -821,18 +821,29 @@ class Run(Base):
     @classmethod
     def is_visible_to(cls, account: Account | None) -> sqlalchemy.ColumnElement:
         """The runs that ``account`` can see, which is None for a person with no account.
-        Only its own account sees a run that works on a row of one account, a
-        run that writes the text of an agent for the editor, or a task of a private agent or
-        of a draft. Another workflow that a private agent starts can concern more people,
-        such as an approver, so the agent hides none of its runs."""
+        Only its own account sees a run that works on a row of one account, a run that
+        writes the text of an agent for the editor, a review of a conversation for a lesson
+        of its agent, or a task of a private agent or of a draft. Another workflow that a
+        private agent starts can concern more people, such as an approver, so the agent
+        hides none of its runs."""
         # The agent and chat modules import the durable package. These imports cannot be at
         # the top.
         from druks.agents.enums import AgentKind  # noqa: PLC0415
         from druks.agents.models import Agent  # noqa: PLC0415
         from druks.chat.models import Conversation  # noqa: PLC0415
-        from druks.chat.workflows import DraftAgent, ImproveInstructions, RunTask  # noqa: PLC0415
+        from druks.chat.workflows import (  # noqa: PLC0415
+            DraftAgent,
+            ImproveInstructions,
+            ProposeLesson,
+            RunTask,
+        )
 
-        personal_kinds = [*cls._list_owned_kinds(), DraftAgent.kind, ImproveInstructions.kind]
+        personal_kinds = [
+            *cls._list_owned_kinds(),
+            DraftAgent.kind,
+            ImproveInstructions.kind,
+            ProposeLesson.kind,
+        ]
 
         is_from_private_agent = (
             select(Conversation.id)

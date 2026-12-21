@@ -130,6 +130,8 @@ with the same identity gate as the shared run API. It shows the runs attributed 
 or to the default account through `Run.account_id`. A run that starts without an
 operator, such as a scheduled run, takes the default account. That account can
 be a service account that nobody signs in as, so every operator sees its runs.
+A review of a chat for a [lesson](chat.md#lessons) of its agent is the
+exception: its prompt holds the chat, so only the default account sees it.
 The Dashboard does not show the runs of other operators. A run that waits for an
 [approver](writing-an-app.md#wait-for-input) is the exception. It shows only to
 the approver, whoever started it. This choice does

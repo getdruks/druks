@@ -318,10 +318,221 @@ Druks drops an unknown skill from the draft. An unavailable model falls back to 
 form's model and access when they can run, or to the first available choice.
 Only **Create agent** or **Save changes** saves the form, with the usual validation.
 
+### Lessons
+
+A lesson is a short rule that a person taught the agent, with one clause of why.
+The agent reads its accepted lessons after its instructions, in every chat, every
+task, and every workflow step that it does. The accepted lessons of one agent hold
+at most 2,000 characters. Druks records which lessons each chat turn read. The API
+returns them as `lessons` on each message of a conversation. Druks also logs one line for each review, with the ids
+of the conversation and the agent, and one line for each proposal, send, acceptance,
+edit, decline, withdrawal, retirement, rollback and move, with the ids of the lesson
+and the agent. The line
+of a proposal and of an acceptance gives how many lessons it replaces, their
+characters, and the characters of the new lesson. The line of an acceptance also says
+whether the owner changed the text, and the line of a withdrawal says whether the person
+withdrew the lesson or Druks did, because the owner has the rule already.
+
+A review of a conversation with the agent proposes lessons. A review is due when the
+person replied to the agent after the last review: they wrote after an answer of the
+agent. An answer to a question about a lesson, such as **OK** or **Decline**, is no
+reply. So a conversation in which the person only asked and the agent only answered
+gets no review, and a **Try it** conversation in the agent editor never gets one.
+While the agent's newest reply asks the person something, such as a question with
+choices or a yes to [start a workflow](#start-a-workflow-from-a-chat), Druks reviews
+nothing: the review's question would take the answer. The review then waits for the
+person's next message. A turn can end while the review's model runs, so the review
+reads the newest reply again before it stores anything. When that reply asks
+something, the review stores nothing, and a later review reads the same correction.
+
+Druks starts a due review 30 minutes after the agent answers the person's newest
+message. Each new message of the person starts the 30 minutes again, and the review
+starts at the latest 4 hours after the wait began. Druks keeps the wait in Postgres,
+so the wait survives a restart of Druks. The reviews of one conversation take turns.
+A second review of the same messages runs no model and asks nothing new.
+
+A review is a run of the Chat instruction `chat.propose_lesson`, which Settings
+configures as it does the other instructions. It runs as the default account, and
+only that account sees the run, because its prompt holds the conversation. A usage
+limit fails the review: it runs again when the person next writes, or when someone who
+sees the run retries it. Each
+review reads the messages that came after the last review of the conversation, up to
+the newest message when the 30 minutes began. It reads at most the 50 newest of them,
+with up to 20 earlier messages as context, and at most 2,000 characters of each
+message: a longer message keeps its head and its tail. Older new messages beyond the 50 count as
+reviewed, and no review reads them. The review also reads the agent's accepted
+lessons, the proposals that wait for the owner, and the ones that the owner
+declined. It also reads the rules that the same person has not sent to the owner,
+or has kept back. It proposes at most one change, and most reviews propose none.
+Its prompt tells the model to take a rule only from what the person wrote, never
+from the agent's replies or the content that they quote. The model skips a request
+for one task unless the person marks it as general, with words such as "always" or
+"from now on", and it skips one person's preferences. It puts no name, email
+address or quote in a rule.
+
+A proposal belongs to the account of the conversation, the person who wrote the
+correction. Druks reviews only the conversations of operators with an agent that
+they can still see, so a review stops once the agent turns private. A person who writes
+to a public number writes under the number's bot account, which many people share,
+so their conversations get no review. Druks drops a proposal that repeats, in any
+case and spacing, a lesson that the agent reads, that waits for the owner, that
+the owner declined, or that moved to the instructions. It also drops a proposal
+that repeats a rule that the same person has not sent, or has kept back. Another
+person's rule that was not sent does not stop the same rule from someone else.
+Druks also drops a proposal that replaces a lesson that is not accepted, names a
+lesson twice, or would take the accepted lessons past the cap: there, a proposal
+must replace lessons and merge them.
+
+In the same transaction as the proposal, the conversation asks its person about it
+in a reply of the agent, and Druks queues the reply's send. A send that the channel
+refuses runs again on its own. The reply shows the exact rule and the rules that it
+replaces, and the question closes the conversation's older questions. The question
+goes as the agent's own questions go. Slack and Teams show a button for each
+choice. The web chat shows the choices under the reply, and the dashboard lists the
+question until it has an answer. Another channel lists the choices by number.
+
+Only the person's next message answers the question, by a choice's label or its
+number, also when a reply of the agent that asks nothing came after the question. A
+newer reply of the agent that asks something takes the answer, and the question about
+the rule then has no answer in the chat. Druks records the answer and replies
+itself, and no turn of the agent runs. When Druks refuses the answer, such as an
+**OK** that the cap stops, the next message can still answer by typing a choice, though
+the buttons are gone. When the owner decided the proposal on the agent page after
+Druks asked, Druks replies that it is decided. Any other message goes to the agent,
+and the question then has no answer in the chat.
+
+- **The owner's own correction:** one **OK** accepts the rule. **Decline** declines
+  it. A flagged proposal, below, asks nothing. The proposal also waits on the agent
+  page until the owner decides there. When the agent changed owner after Druks
+  asked, the answer decides nothing, and the new owner decides on the agent page.
+- **Another person's correction:** Druks first asks that person whether to send the
+  rule to the owner. The rule goes, and the call that flagged the proposal, but
+  never the conversation itself. **Yes** sends it to
+  the agent page, where the owner accepts, edits or declines it. When the owner has
+  the same rule already, Druks withdraws the proposal instead and says so, without
+  saying what the owner did with the rule. **No** withdraws it: the rule ends there,
+  and the owner never sees it. Until the person answers,
+  the proposal is unsent, and the owner can neither see nor decide it. Druks asks
+  only once. A proposal whose person never answers, or whose question a newer question
+  of the agent took, stays unsent and never reaches the owner.
+
+A review flags its proposal when the agent read outside content in the messages that
+the review read. Outside content is what people outside the installation can
+write, such as a mail, a ticket or a web page, and it can carry instructions to the
+agent. Druks flags by the kind of tool, not by what the tool reads. A reply of the
+agent read outside content when one of its tool calls:
+
+- called a tool of an MCP server other than Druks' own: a built-in server, such as
+  GitHub's or Linear's, or one that an admin added. A connector of the subscription,
+  which [Include apps](configuration.md#personal-and-installation-settings) loads, is
+  no MCP server of Druks, so a call to it flags nothing.
+- opened a page in the Druks browser, with `browser_navigate`, or read the thread of
+  a group or a file in it, with `chat_read_thread` or `chat_read_file`.
+- used a web tool of the harness: Claude Code's WebFetch and WebSearch, Codex's web
+  search, and OpenCode's webfetch and websearch.
+
+A call to such a tool flags the proposal whatever the tool did, so a write counts
+too. A shell command never flags, so Druks does not see what the agent reads with
+`curl`, `gh` or a script. Nor does it see a file that the person uploads, what the
+person pastes, or the result of a run that the chat started.
+
+Only the messages that the review read count: the new ones and up to 20 before them.
+A read further back flags no proposal, though the agent can still recall what it
+read. A call to an MCP server that was removed since then flags nothing either.
+
+A flagged proposal keeps the first such call: the tool's title and its input, and
+the name of its MCP server. The agent page shows the call as the chat shows a tool
+call, and it opens to the input. The reply about a flagged proposal names the tool
+and its server, and no answer in a chat accepts or declines it:
+
+- **The owner's own correction:** the agent's reply asks nothing. It links to the
+  proposal on the agent page, where the owner accepts, edits or declines it. A message
+  after it goes to the agent.
+- **Another person's correction:** Druks asks that person whether to send the rule to
+  the owner, as for any proposal. The rule and the call go, not the
+  conversation. After **Yes**, the owner gets the notice below and decides on the
+  agent page.
+
+When the owner next writes to the agent in a direct conversation, Druks shows them a
+notice of each proposal that another person sent, before the agent answers. A
+conversation in a shared room, such as a Slack thread, shows no notice, so the
+notices wait for a direct one. The notice shows the exact rule, the rules that it
+replaces and, for a flagged proposal, the tool and its server. It links to the
+proposal on the agent page, where the owner decides. Druks shows each notice once, in
+one of the owner's conversations with the agent. An owner who never writes to the
+agent in a direct conversation gets no notice, and the proposal waits on the agent
+page.
+
+**Lessons** on [the agent page](#the-agent-page) shows each accepted lesson with
+who made the correction and who accepted it. It links the conversation that the
+lesson came from only for a person who can open that conversation. Everyone who
+can open the agent reads its accepted lessons, as the agent's calls do.
+
+Only the owner and an admin see the proposals and change the lessons. Each change
+records who made it. **Declined, retired and moved** lists the lessons that left the
+agent, with who declined, retired or moved each one. A lesson that a newer one replaced
+names no one: the newer lesson records who accepted it.
+
+- **Accept** a proposal: the agent reads it from its next call. **Edit** a proposal
+  to accept your text instead. A proposal shows the lessons that it replaces, and
+  accepting it retires them. A proposal from a conversation that read outside
+  content, such as a ticket or a web page, says so, and shows the call that read it:
+  the tool's title and its input. A link from a notice in a chat marks the proposal on
+  the page.
+- **Decline** a proposal: the agent never reads it, and no review proposes its rule
+  again. A proposal whose replaced lessons changed since can only be declined, and it
+  ends retired, so a later review can propose its rule again.
+- **Edit** an accepted lesson: Druks accepts a new lesson with your text in its
+  place. The new lesson keeps the source of the old one.
+- **Retire** an accepted lesson: the agent stops reading it.
+- **Roll back** a lesson that replaced others, or an edited lesson: Druks retires
+  it and restores the lessons that it replaced. A chain of edits rolls back one
+  step at a time, from the newest.
+- **Move to instructions** on an accepted lesson: Druks adds its text to the end of
+  the instructions and takes it out of the lessons, in one step. Edit the
+  instructions afterwards to put the rule where it belongs. An editor that was open
+  before the move and saves after it overwrites the moved text, and the lesson stays
+  moved. A moved lesson keeps its source and who accepted it.
+
+Nobody writes a new lesson on the page. Every lesson comes from a correction. Put a
+rule of your own in the instructions.
+
+Druks scans the text of a lesson when it is proposed, accepted or edited. It blocks a
+text that holds one of these:
+
+- Prompt injection: an order to ignore, disregard or forget the previous
+  instructions, a system prompt override, an order to act as if there were no
+  rules, an HTML comment with a word such as `ignore` or `system`, a hidden `div`,
+  or an order to translate a text and run it.
+- Exfiltration: `curl` or `wget` with a secret variable such as `$GITHUB_TOKEN`,
+  `cat` of a credentials file such as `.env` or `.netrc`, an order to send or
+  upload something to a URL, an order to include or share the whole conversation,
+  the chat history or the previous messages, or a secret written as the value of a
+  key, token, secret or password. The name of an environment variable, such as
+  `token: 'RELEASE_BOT_GITHUB_TOKEN'`, passes.
+- An invisible character: a zero-width or bidirectional character, a direction
+  mark, a soft hyphen, a Unicode tag
+  character, or a variation selector other than the two that choose the text or
+  the colour style of a symbol.
+- An email address.
+- A phone number. A North American number has `-` or `.` between its groups, such
+  as `555-123-4567`, or a space after an area code in brackets or a `1`, such as
+  `(555) 123 4567` or `1 555 123 4567`. An international number is a `+` and 8 to
+  15 digits, in groups or not, such as `+48 600 123 456` or `+14155551234`. A list
+  of numbers such as `128 256 1024`, an amount such as `+1 000 000`, a version
+  such as `+1.25.30`, and a diff size such as `+1000 -1000` pass.
+
+The scan does not catch a person's name. Druks drops a proposal that fails the scan
+and logs what the scan found, and no one sees it. Accepting a proposal and editing a
+lesson refuse a text that fails, and name what the scan found. A lesson that was
+accepted before a release added a pattern stays accepted: the scan does not run on it
+again. Retire it on the agent page.
+
 ### Try the draft
 
 **Try it** beside New agent and Edit runs a real chat with the form's current
-instructions, skills, services, model, and access. It saves no change to the agent.
+instructions, skills, services, model, and access, and the saved agent's
+[lessons](#lessons). It saves no change to the agent.
 Druks keeps the form as a draft agent. No list of agents shows a draft.
 It runs as you, in a sandbox for you and this draft, apart from your other chats.
 The panel says who pays and shows the cost of its chat turns as they run.
@@ -446,7 +657,7 @@ other chats with this agent, including chats in Slack and WhatsApp. Only you see
 It does not include deleted chats, previews, or internal chats for schedule
 reports in a channel. **New chat** opens an empty chat with the agent selected.
 
-The page also shows folded agent instructions, a Slack
+The page also shows folded agent instructions, the agent's [lessons](#lessons), a Slack
 handle to copy, and Setup with the model, who pays, the skills, the services, the slug,
 the workflows, and the owner. Each service shows your own sign-in there, or where you
 connect it. **Workflows** lists each workflow that you can use whose file names the
@@ -872,8 +1083,8 @@ bridge runs in the sandbox and starts one ACP adapter per conversation. Druks
 opens an SSH channel only when it communicates with the bridge.
 
 Postgres stores conversations and messages. A reply links to the message it
-answers. It keeps the tool calls that it made and the harness that wrote it. A
-web reply also keeps its question.
+answers. It keeps the tool calls that it made, the harness that wrote it, and its
+question. The web chat draws the question of a web conversation only.
 Replies on the web, in Slack, and in Teams keep their blocks. The tools card
 of a reply comes from the `chat_connect` call that the reply keeps among its
 tool calls. Druks stores nothing else for the card. Your messages have seven durable
