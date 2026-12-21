@@ -133,6 +133,7 @@ from druks.harnesses.exceptions import (
     HarnessUsageLimitError,
     Retry,
 )
+from druks.harnesses.models import ProviderCatalog
 from druks.harnesses.providers import get_provider
 from druks.mcp.server import current_tool_call, get_command_name, list_argument_rows
 from druks.models import StoredSubject, snake_name
@@ -2853,6 +2854,9 @@ class Instruction:
                     fast_mode=config.fast_mode,
                     effort=config.effort,
                     continued_session=continued_session,
+                    prices=await ProviderCatalog.get_prices(
+                        session, config.model.partition("/")[0]
+                    ),
                 )
                 if agent:
                     # An agent with no skills gets none, not the whole catalog.

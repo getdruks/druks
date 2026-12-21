@@ -10,12 +10,12 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from druks.secrets.models import VaultSecret
 
 from . import exceptions
+from .constants import MODELS_DEV_URL
 from .models import ProviderCatalog
-from .providers import error_tag, is_registered
+from .providers import is_registered, read_catalog
 
 logger = logging.getLogger(__name__)
 
-_MODELS_DEV_URL = "https://models.dev/api.json"
 _TIMEOUT_SECONDS = 20.0
 _BEARER = ("Authorization", "Bearer ")
 # The providers that an admin can add, by Models.dev ID. Each has the API URL that its SDK
@@ -183,16 +183,7 @@ def list_providers() -> list[dict]:
 
 async def fetch_catalogs() -> dict[str, list[dict]]:
     """Read from Models.dev the models of each provider that an admin can add."""
-    try:
-        async with httpx.AsyncClient(timeout=_TIMEOUT_SECONDS) as client:
-            response = await client.get(_MODELS_DEV_URL)
-    except httpx.TimeoutException as exc:
-        raise exceptions.CatalogError("timeout") from exc
-    except httpx.HTTPError as exc:
-        raise exceptions.CatalogError("network") from exc
-    if response.status_code != 200:
-        raise exceptions.CatalogError(error_tag(response.status_code))
-    return parse_catalogs(response.text)
+    return parse_catalogs(await read_catalog(MODELS_DEV_URL, {}))
 
 
 def parse_catalogs(raw: str) -> dict[str, list[dict]]:

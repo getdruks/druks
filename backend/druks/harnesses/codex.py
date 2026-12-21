@@ -1,13 +1,11 @@
 import base64
 import json
 import logging
-import os
 import re
 import shlex
 from collections.abc import Collection, Iterator
 from dataclasses import dataclass, fields
 from datetime import UTC, datetime
-from functools import lru_cache
 from pathlib import Path
 from typing import Any
 
@@ -58,36 +56,12 @@ class _Usage:
     total_tokens: int
 
 
-@dataclass(frozen=True)
-class _Rate:
-    """USD per million tokens."""
-
-    input: float
-    cached_input: float
-    output: float
-
-
-# Public OpenAI/Codex rates as of the last update. Override via env when prices
-# change. Cached-input defaults to ~10% of input (OpenAI's typical discount).
-_DEFAULT_RATES: dict[str, _Rate] = {
-    # Assumed-equal to gpt-5's rate until OpenAI publishes specific gpt-5.5
-    # pricing — override via DRUKS_CODEX_PRICES_JSON when that lands.
-    "gpt-5.5": _Rate(input=1.25, cached_input=0.125, output=10.0),
-    "gpt-5": _Rate(input=1.25, cached_input=0.125, output=10.0),
-    "gpt-5-codex": _Rate(input=1.25, cached_input=0.125, output=10.0),
-    "gpt-5-mini": _Rate(input=0.25, cached_input=0.025, output=2.0),
-    "gpt-5-nano": _Rate(input=0.05, cached_input=0.005, output=0.40),
-    "o3-mini": _Rate(input=1.10, cached_input=0.55, output=4.40),
-    "o4-mini": _Rate(input=1.10, cached_input=0.55, output=4.40),
-}
-_DEFAULT_RATE = _Rate(input=1.25, cached_input=0.125, output=10.0)
-
-
 def read_codex_cost_from_jsonl(
     path: Path,
     *,
     model: str | None,
-) -> tuple[float | None, dict[str, Any] | None]:
+    prices: dict[str, dict],
+) -> tuple[float | None, dict | None]:
     if not path.exists():
         return None, None
 
@@ -99,6 +73,7 @@ def read_codex_cost_from_jsonl(
     return _price(
         latest["usage"],
         model=latest.get("model") or model,
+        prices=prices,
     )
 
 
@@ -106,7 +81,8 @@ def read_codex_cost_from_stdout(
     stdout: bytes,
     *,
     model: str | None,
-) -> tuple[float | None, dict[str, Any] | None]:
+    prices: dict[str, dict],
+) -> tuple[float | None, dict | None]:
     """Price the run's usage from the last ``turn.completed`` event of ``codex exec --json``.
 
     Its usage is the run's running total, the same figure the session's last
@@ -124,7 +100,7 @@ def read_codex_cost_from_stdout(
             usage_raw = event["usage"]
     if not usage_raw:
         return None, None
-    return _price(_normalize_usage(usage_raw), model=model)
+    return _price(_normalize_usage(usage_raw), model=model, prices=prices)
 
 
 def read_codex_subagent_costs(
@@ -132,7 +108,8 @@ def read_codex_subagent_costs(
     *,
     stdout_path: Path,
     model: str | None,
-) -> Iterator[tuple[float, dict[str, Any]]]:
+    prices: dict[str, dict],
+) -> Iterator[tuple[float | None, dict]]:
     """Price each subagent that the call's main thread spawned, at the subagent's own model.
 
     The wrapper writes up to three lines for each subagent session file: its
@@ -171,24 +148,19 @@ def read_codex_subagent_costs(
             subagent_model = payload["model"]
         elif is_child and payload["info"]:
             usage = _normalize_usage(payload["info"]["total_token_usage"])
-            yield _price(usage, model=subagent_model)
+            yield _price(usage, model=subagent_model, prices=prices)
 
 
 def _price(
     usage: _Usage,
     *,
     model: str | None,
-) -> tuple[float, dict[str, Any]]:
-    rate, used_default = _rate_for(model)
-
-    uncached_input = max(usage.input_tokens - usage.cached_input_tokens, 0)
-    cost = (
-        uncached_input * rate.input
-        + usage.cached_input_tokens * rate.cached_input
-        + usage.output_tokens * rate.output
-    ) / 1_000_000
-
-    metadata: dict[str, Any] = {
+    prices: dict[str, dict],
+) -> tuple[float | None, dict]:
+    """The cost of the tokens, and their counts with the prices that made it. A model that
+    ``prices`` does not list has no cost. The counts are totals over many requests, so the
+    higher price of a long request does not apply."""
+    metadata = {
         "provider": "openai",
         "model": model or "unknown",
         "input_tokens": usage.input_tokens,
@@ -196,15 +168,23 @@ def _price(
         "output_tokens": usage.output_tokens,
         "reasoning_output_tokens": usage.reasoning_output_tokens,
         "total_tokens": usage.total_tokens,
-        "input_per_million_usd": rate.input,
-        "cached_input_per_million_usd": rate.cached_input,
-        "output_per_million_usd": rate.output,
     }
-    if used_default:
-        metadata["note"] = (
-            "fell back to default rate; configure DRUKS_CODEX_PRICES_JSON to override"
-        )
-    return round(cost, 6), metadata
+    for name, price in prices.items():
+        # A dated ID, such as gpt-5-mini-2026-01-01, has the price of its model.
+        if model and (model == name or model.startswith(f"{name}-20")):
+            cached_price = price.get("cache_read", price["input"])
+            uncached_input = max(usage.input_tokens - usage.cached_input_tokens, 0)
+            cost = (
+                uncached_input * price["input"]
+                + usage.cached_input_tokens * cached_price
+                + usage.output_tokens * price["output"]
+            ) / 1_000_000
+            return round(cost, 6), metadata | {
+                "input_per_million_usd": price["input"],
+                "cached_input_per_million_usd": cached_price,
+                "output_per_million_usd": price["output"],
+            }
+    return None, metadata
 
 
 def _with_final_message_note(prompt: str) -> str:
@@ -319,55 +299,6 @@ def _normalize_usage(raw: dict[str, Any]) -> _Usage:
     )
 
 
-def _rate_for(model: str | None) -> tuple[_Rate, bool]:
-    if not model:
-        return _DEFAULT_RATE, True
-    overrides = _load_overrides()
-    if model in overrides:
-        return overrides[model], False
-    if model in _DEFAULT_RATES:
-        return _DEFAULT_RATES[model], False
-    # Prefix-match Codex variants (e.g. ``gpt-5-codex-preview-2026-05-01``).
-    # Longest key first so a specific family (``gpt-5-mini``, ``gpt-5-nano``)
-    # wins over an overlapping generic prefix (``gpt-5``) regardless of the
-    # table's insertion order.
-    for known, rate in sorted(_DEFAULT_RATES.items(), key=lambda item: -len(item[0])):
-        if model.startswith(known):
-            return rate, False
-    return _DEFAULT_RATE, True
-
-
-@lru_cache(maxsize=1)
-def _load_overrides() -> dict[str, _Rate]:
-    path = os.environ.get("DRUKS_CODEX_PRICES_JSON")
-    if not path:
-        return {}
-    try:
-        raw = json.loads(Path(path).expanduser().read_text())
-    except (OSError, json.JSONDecodeError):
-        logger.warning("Could not load Codex price overrides from %s", path, exc_info=True)
-        return {}
-    if not isinstance(raw, dict):
-        return {}
-    rates: dict[str, _Rate] = {}
-    for model, entry in raw.items():
-        if not isinstance(model, str) or not isinstance(entry, dict):
-            continue
-        try:
-            input_rate = float(entry["input"])
-            output_rate = float(entry["output"])
-        except (KeyError, TypeError, ValueError):
-            logger.warning("Skipping malformed Codex price entry: %s", model)
-            continue
-        cached_rate = entry.get("cached_input", input_rate * 0.1)
-        try:
-            cached_rate = float(cached_rate)
-        except (TypeError, ValueError):
-            cached_rate = input_rate * 0.1
-        rates[model] = _Rate(input=input_rate, cached_input=cached_rate, output=output_rate)
-    return rates
-
-
 class CodexHarness(Harness):
     # With ``--json``, codex streams its rollout (reasoning, tool calls,
     # messages) to stdout as it runs — so stdout.jsonl is the live transcript,
@@ -392,9 +323,11 @@ class CodexHarness(Harness):
         return meta.get("creator_account_id") == identity.get("account_id")
 
     @classmethod
-    def get_token_usage(cls, usage: dict, *, before: dict) -> tuple[float, int]:
+    def get_token_usage(
+        cls, usage: dict, *, before: dict, prices: dict[str, dict]
+    ) -> tuple[float, int]:
         """Price and count the growth of each session file's totals. Input includes cached
-        tokens."""
+        tokens. A session on a model with no price adds no cost."""
         cost = 0.0
         tokens = 0
         for filename, session in usage.items():
@@ -402,8 +335,8 @@ class CodexHarness(Harness):
             counts = _normalize_usage(
                 {name: count - previous.get(name, 0) for name, count in session["tokens"].items()}
             )
-            session_cost, _ = _price(counts, model=session["model"])
-            cost += session_cost
+            session_cost, _ = _price(counts, model=session["model"], prices=prices)
+            cost += session_cost or 0.0
             tokens += counts.total_tokens
         return cost, tokens
 
@@ -691,16 +624,21 @@ class CodexHarness(Harness):
 
     def parse(self, result: HarnessRunResult, *, artifact_dir: Path, run_id: str) -> Any:
         call_dir = artifact_dir / run_id
-        cost_usd, cost_metadata = read_codex_cost_from_stdout(result.stdout, model=self.model_id)
+        cost_usd, cost_metadata = read_codex_cost_from_stdout(
+            result.stdout, model=self.model_id, prices=self.prices
+        )
         if not cost_metadata:
             cost_usd, cost_metadata = read_codex_cost_from_jsonl(
                 call_dir / self.session_filename,
                 model=self.model_id,
+                prices=self.prices,
             )
         if cost_metadata and self.continued_session:
             # Codex counts the tokens of a session since it began. The tokens come off, not
             # the dollars: the earlier calls may have run another model.
-            _, continued = read_codex_cost_from_jsonl(self.continued_session, model=self.model_id)
+            _, continued = read_codex_cost_from_jsonl(
+                self.continued_session, model=self.model_id, prices=self.prices
+            )
             if continued:
                 usage = _normalize_usage(
                     {
@@ -708,16 +646,22 @@ class CodexHarness(Harness):
                         for field in fields(_Usage)
                     }
                 )
-                cost_usd, cost_metadata = _price(usage, model=cost_metadata["model"])
+                cost_usd, cost_metadata = _price(
+                    usage, model=cost_metadata["model"], prices=self.prices
+                )
         if cost_metadata:
+            costs = [cost_usd]
             for subagent_cost, subagent_metadata in read_codex_subagent_costs(
                 call_dir / "subagents.jsonl",
                 stdout_path=call_dir / "stdout.jsonl",
                 model=self.model_id,
+                prices=self.prices,
             ):
-                cost_usd = round(cost_usd + subagent_cost, 6)
+                costs.append(subagent_cost)
                 for field in fields(_Usage):
                     cost_metadata[field.name] += subagent_metadata[field.name]
+            # A sum without one of its parts reads as the whole cost.
+            cost_usd = None if None in costs else round(sum(costs), 6)
         write_cost(call_dir, cost_usd=cost_usd, metadata=cost_metadata)
         self.check_returncode(result)
 

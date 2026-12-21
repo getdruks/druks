@@ -43,6 +43,7 @@ from druks.harnesses.exceptions import (
     HarnessUsageLimitError,
     Retry,
 )
+from druks.harnesses.models import ProviderCatalog
 from druks.harnesses.providers import AnthropicProvider
 from druks.registry import service_registry
 from druks.sandbox import Sandbox
@@ -1058,6 +1059,22 @@ async def test_a_hook_of_a_resumed_agent_leaves_its_checkout_alone(
 
     sandbox.run_agent.assert_awaited_once()
     prepare.assert_not_awaited()
+
+
+async def test_a_call_gets_the_prices_of_its_provider(druks_db, tmp_path, monkeypatch, current_run):
+    sandbox = _patch_runtime(monkeypatch, tmp_path, {"ok": True})
+    _patch_ephemeral(monkeypatch, sandbox)
+    config = await get_config(
+        db_session(), agent_name=DUMMY_INSTRUCTION.id, account_id=current_run.account_id
+    )
+    provider = config.model.partition("/")[0]
+    catalog = await ProviderCatalog.create(db_session(), provider, [], label=provider)
+    prices = {"some-model": {"input": 1, "output": 2}}
+    catalog.prices = prices
+
+    await DUMMY_INSTRUCTION._run(workflow_id="wf-9")
+
+    assert sandbox.run_agent.await_args.args[0].prices == prices
 
 
 @pytest.mark.parametrize("has_session", [True, False])
