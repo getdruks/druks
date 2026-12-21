@@ -191,6 +191,14 @@ local run:
 npm --prefix frontend run test:e2e
 ```
 
+When a change touches a saved agent's lessons or the review that proposes them, run
+the memory scenarios in `scripts/memory_scenarios/` against a local stack with a real
+model. `docs/development.md` describes the stack and a run:
+
+```bash
+uv run python scripts/memory_scenarios/scenario_1_correction_sticks.py
+```
+
 Run the calls server's tests from `druks-calls/`:
 
 ```bash
