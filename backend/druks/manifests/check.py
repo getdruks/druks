@@ -10,6 +10,7 @@ import subprocess
 from datetime import datetime
 from itertools import pairwise
 from pathlib import Path
+from types import NoneType
 
 import jinja2
 import pydantic
@@ -1873,7 +1874,7 @@ class Installation:
         if refusals:
             yield from refusals
             return
-        yield from self.check_client_call(get_client, step.call, step.arguments, f"{key}.")
+        yield from self.check_client_call(get_client, step, f"{key}.")
         if slug in self.sign_in_services:
             if not step.access:
                 names = sorted(f"{slug}.{name}" for name in self.access_names[slug]) or [slug]
@@ -1908,13 +1909,15 @@ class Installation:
                 "of its card. Remove 'access'.",
             )
 
-    def check_client_call(self, get_client, call, arguments, place, is_watcher=False):
+    def check_client_call(self, get_client, caller, place, is_watcher=False):
         """Yield a refusal when the client that ``get_client`` makes names in ``calls`` no
-        ``call`` that the file can make, or when ``arguments``, the ``with`` of the file, do
-        not fit the call. The class of the client is the return annotation of
+        call that ``caller``, a step or a watcher, can make, or when its ``with`` does not
+        fit the call. The class of the client is the return annotation of
         ``get_client``, so the check makes no client. A Watcher file makes a call whose
-        first argument is ``position``, and a step each other call. ``place`` starts the
-        key of a refusal."""
+        first argument is ``position``, and a step each other call. A step gives no
+        ``outputs`` to a call that the client annotates with no answer. ``place`` starts
+        the key of a refusal."""
+        call = caller.call
         kind = "watcher" if is_watcher else "step"
         slug, _, name = call.partition(".")
         try:
@@ -1943,13 +1946,24 @@ class Installation:
         # The client, and the position of a watcher, come before the arguments of ``with``.
         given = [None, None] if is_watcher else [None]
         try:
-            inspect.signature(getattr(client, name)).bind(*given, **arguments)
+            signature = inspect.signature(getattr(client, name), eval_str=not is_watcher)
+            signature.bind(*given, **caller.arguments)
+        except NameError as error:
+            yield (
+                f"{place}call",
+                f"Druks cannot read the annotations of {call}: {error}. "
+                "Import each name that they use at run time, not only for type checking.",
+            )
+            return
         except TypeError as error:
             yield (
                 f"{place}with",
                 f"'with' does not fit {call}: {error}. Give each argument that the call "
                 "requires, and no argument that it does not take.",
             )
+            return
+        if not is_watcher and caller.outputs and signature.return_annotation in (None, NoneType):
+            yield f"{place}outputs", f"{call} gives no answer. Remove 'outputs'."
 
     def check_uses(self, step, key, record, records, values, sign_ins):
         """Check what a ``uses`` step names: the Step file or the Workflow file exists,
@@ -2224,9 +2238,7 @@ class Installation:
         if refusals:
             yield from refusals
         elif watcher.call:
-            yield from self.check_client_call(
-                get_client, watcher.call, watcher.arguments, "", is_watcher=True
-            )
+            yield from self.check_client_call(get_client, watcher, "", is_watcher=True)
 
     def check_client_factory(self, slug, get_client, key, is_watcher=False):
         """Yield a refusal at ``key`` when Druks cannot make the client of the service

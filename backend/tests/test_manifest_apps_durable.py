@@ -863,6 +863,7 @@ workflows:
     record: Letter
     inputs:
       - {name: folder, type: text, optional: true}
+      - {name: archive, type: boolean, optional: true}
     steps:
       - name: read
         actor: reader
@@ -874,7 +875,15 @@ workflows:
           query: {folder: "{{ workflow.folder }}", limit: 5, labels: ["{{ record.mail_id }}", true]}
         outputs:
           - {name: body}
+          - {name: original_body, type: markdown, from: body, optional: true}
       - {name: file, run: file}
+      - name: archive_letter
+        needs: [archive]
+        actor: reader
+        call: mailhost.archive_mail
+        access: [mailhost.compose]
+        with:
+          mail_id: "{{ record.mail_id }}"
 """
 READ_WORKFLOW_FILE = """
 apiVersion: druks/v1
@@ -1021,10 +1030,9 @@ workflows:
 
 
 class MailClient:
-    """The client of mailhost, with the token of a sign-in. ``list_new_mail`` is its watcher
-    call, ``get_mail`` its step call, and a test gives the answer of each."""
+    """The client of mailhost, with the token of a sign-in."""
 
-    calls = ("list_new_mail", "get_mail")
+    calls = ("list_new_mail", "get_mail", "archive_mail")
 
     def __init__(self, credential: str):
         self.credential = credential
@@ -1034,8 +1042,11 @@ class MailClient:
 
     async def get_mail(
         self, mail_id: str | None, query: dict | None = None, label_ids: list[int] | None = None
-    ):
+    ) -> dict | None:
         return {}
+
+    async def archive_mail(self, mail_id: str) -> None:
+        pass
 
 
 async def poll(mailhost, position, folder):
@@ -3715,6 +3726,31 @@ async def test_a_call_step_calls_as_its_actor_with_no_box_and_its_answer_goes_to
     assert [event for event, _ in box.log] == ["start", "release"]
     [stdin] = list_stdins(box, "file")
     assert stdin["workflow"]["body"] == "# Hi"
+
+
+async def test_a_call_can_take_one_key_under_two_names(runtime, box, inboxes, monkeypatch):
+    answering_mail(monkeypatch, {"body": "Hello", "original_body": "Draft"})
+
+    await read_letter(runtime, "copy@example.com")
+
+    [stdin] = list_stdins(box, "file")
+    assert stdin["workflow"]["body"] == stdin["workflow"]["original_body"] == "Hello"
+
+
+async def test_a_call_with_no_answer_runs_and_writes_nothing(runtime, inboxes, monkeypatch):
+    answering_mail(monkeypatch, {"body": "Hello"})
+    archived = []
+
+    async def archive_mail(self, mail_id: str) -> None:
+        archived.append(mail_id)
+
+    monkeypatch.setattr(MailClient, "archive_mail", archive_mail)
+    _, _, run = await read_letter(
+        runtime, "archive@example.com", scopes=("mail.read", "mail.compose"), archive=True
+    )
+
+    assert (run.state, run.failure) == (RunState.FINISHED, None)
+    assert archived == ["archive@example.com"]
 
 
 async def test_a_call_gets_a_list_from_a_many_field(runtime, inboxes, monkeypatch):

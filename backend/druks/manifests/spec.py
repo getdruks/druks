@@ -436,6 +436,10 @@ class Output(Value):
         return super().is_typed or bool(self.value)
 
 
+class StepOutput(Output):
+    source: str = pydantic.Field("", alias="from", min_length=1)
+
+
 Inputs = Annotated[list[Input], AfterValidator(refuse_a_name_twice)]
 Outputs = Annotated[list[Output], AfterValidator(refuse_a_name_twice)]
 
@@ -482,7 +486,7 @@ class WorkflowStep(Part):
     actor: str | None = None
     secrets: list[str] = []
     needs: list[str] = []
-    outputs: Outputs = []
+    outputs: Annotated[list[StepOutput], AfterValidator(refuse_a_name_twice)] = []
 
     @model_validator(mode="after")
     def refuse_a_wrong_mix(self) -> "WorkflowStep":
@@ -513,6 +517,20 @@ class WorkflowStep(Part):
                 "The step has 'with' and no 'call'. 'with' gives the arguments of a call. "
                 "Add 'call', or remove 'with'.",
             )
+        for output in self.outputs:
+            if output.source and not self.call:
+                raise PydanticCustomError(
+                    "from_without_call",
+                    "Only a step with 'call' can take an answer key with 'from'. "
+                    "Remove 'from' from the output '{name}'.",
+                    {"name": output.name},
+                )
+            if output.source and "value" in output.model_fields_set:
+                raise PydanticCustomError(
+                    "from_with_value",
+                    "The output '{name}' has both 'from' and 'value'. Keep one of them.",
+                    {"name": output.name},
+                )
         if self.ask and self.outputs:
             raise PydanticCustomError(
                 "ask_with_outputs",

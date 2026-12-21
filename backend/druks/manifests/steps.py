@@ -31,7 +31,7 @@ import sys
 from collections.abc import Awaitable, Callable
 from datetime import UTC, datetime
 from pathlib import Path
-from types import ModuleType
+from types import ModuleType, NoneType
 from zoneinfo import ZoneInfo
 
 import jinja2
@@ -656,9 +656,9 @@ def declare_step(
     and checks its type. It then calls the method of the client of the
     service, with no box. For a service that people sign in to, the client acts with the
     sign-in that the step gets for its ``access``, as a box gets one. For another service,
-    the client acts with the card. Each value of the object that the call gives fills the
-    output of the step with its name. A refusal of the service fails the run with its
-    reason. Each other error of the call fails the run and says that the service may have
+    the client acts with the card. Each output takes the key that ``from`` names or its
+    own name. A call with no answer writes nothing. If the service refuses the call, the
+    run fails with its reason. Each other error fails the run and says that the service may have
     done the call. ``step.<name>.write`` saves the answer, so a write that runs again calls
     nothing.
 
@@ -1055,11 +1055,11 @@ def declare_step(
             if not service:
                 raise FatalError(f"{failure} did not run: {ServiceDisabledError(slug)}")
             client_type = inspect.signature(service.get_client, eval_str=True).return_annotation
-            parameters = inspect.signature(getattr(client_type, method), eval_str=True).parameters
+            signature = inspect.signature(getattr(client_type, method), eval_str=True)
             arguments = {}
 
             for name, value in workflow_step.arguments.items():
-                annotation = parameters[name].annotation
+                annotation = signature.parameters[name].annotation
                 try:
                     filled = await fill_argument(value, given, annotation=annotation)
                 except jinja2.TemplateError as error:
@@ -1101,28 +1101,26 @@ def declare_step(
                     f"asked. Look in {service.title} before you retry the run, because a "
                     "retry calls it again."
                 ) from error
+            if signature.return_annotation in (None, NoneType):
+                return checked_answers
             if not service_answer:
                 raise FatalError(
                     f"{called} with {to_json(arguments).decode()}, and {service.title} "
                     "has nothing for it, for example because a person deleted it."
                 )
             if printed_types:
+                values = {}
+                for output in workflow_step.outputs:
+                    source = output.source or output.name
+                    if not output.value and source in service_answer:
+                        values[output.name] = service_answer[source]
                 try:
-                    checked_answers.append(
-                        printed_model.model_validate(
-                            {
-                                name: value
-                                for name, value in service_answer.items()
-                                if name in printed_types
-                            }
-                        )
-                    )
+                    checked_answers.append(printed_model.model_validate(values))
                 except pydantic.ValidationError as error:
                     raise FatalError(
                         f"{called}, and its answer does not fit the outputs of the step: "
-                        f"{get_reasons(error)}. Name each output as a value of the answer, "
-                        "with its type, and make each value that the answer can leave out "
-                        "optional."
+                        f"{get_reasons(error)}. Check the key and type of each output. "
+                        "If the answer can omit a key, set 'optional' to true for that output."
                     ) from error
         return checked_answers
 

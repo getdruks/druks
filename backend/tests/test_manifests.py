@@ -273,17 +273,18 @@ steps:
 
 
 class ItemsClient:
-    """The client of each service of the examples that a watcher polls. It names
-    ``list_new_items``, a watcher call, and ``get_item``, a step call, which takes no
-    position first."""
+    """A watcher lists new items. A step reads or deletes one item."""
 
-    calls = ("list_new_items", "get_item")
+    calls = ("list_new_items", "get_item", "delete_item")
 
     async def list_new_items(self, position, folder, limit=20):
         return position, []
 
     async def get_item(self, item_id, query=None):
         return {}
+
+    async def delete_item(self, item_id) -> None:
+        pass
 
 
 @pytest.fixture(autouse=True)
@@ -1400,7 +1401,7 @@ def call(manifest, name, **arguments):
             lambda manifest: call(manifest, "ledger.list_new_items", folder="x"),
             "steps.0.call",
             "The client of 'ledger' has no step call 'list_new_items'. A client names each "
-            "call that a file can make. Its step calls are: get_item.",
+            "call that a file can make. Its step calls are: delete_item, get_item.",
         ),
         (
             "osv-scan-dependencies.yaml",
@@ -1573,6 +1574,43 @@ def test_the_check_refuses_a_watcher_of_a_client_that_druks_cannot_make(
         check_manifests(write_installation(tmp_path))
 
     assert str(refused.value) == f"{tmp_path / name}: {key}: {reason}"
+
+
+@pytest.mark.parametrize(
+    ("action", "output", "key", "reason"),
+    [
+        (
+            {"run": "true"},
+            {"from": "title"},
+            "steps.0",
+            "Only a step with 'call' can take an answer key with 'from'.",
+        ),
+        (
+            {"call": "ledger.get_item", "with": {"item_id": "x"}},
+            {"from": "title", "value": "Invoice"},
+            "steps.0",
+            "The output 'label' has both 'from' and 'value'.",
+        ),
+        (
+            {"call": "ledger.delete_item", "with": {"item_id": "x"}},
+            {},
+            "steps.0.outputs",
+            "ledger.delete_item gives no answer. Remove 'outputs'.",
+        ),
+    ],
+)
+def test_the_check_refuses_an_output_that_the_step_cannot_take(
+    tmp_path, action, output, key, reason
+):
+    scan = {"name": "scan", **action, "outputs": [{"name": "label", "type": "text", **output}]}
+    path = write_manifest(
+        tmp_path, "osv-scan-dependencies.yaml", lambda manifest: manifest.update(steps=[scan])
+    )
+
+    with pytest.raises(ManifestError) as refused:
+        check_manifests([path])
+
+    assert str(refused.value).startswith(f"{path}: {key}: {reason}")
 
 
 def test_the_check_refuses_a_step_call_of_a_client_that_druks_cannot_make(tmp_path, monkeypatch):
