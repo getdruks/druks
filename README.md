@@ -26,11 +26,7 @@
   <a href="LICENSE"><img alt="License: FSL-1.1, Apache 2.0 after two years" src="https://img.shields.io/badge/license-FSL--1.1%20%E2%86%92%20Apache%202.0-blue"></a>
 </p>
 
-<p align="center">
-  <img src="docs/assets/readme/support-line-story.gif" alt="Three Druks screens, four seconds each. Support Line shows today's calls, and Maya's live call with the bug it filed in Software Factory. Claude Code's live transcript in its sandbox: it finds the line, writes a failing test and reproduces the bug. The plan for the fix waits for a person: Approve or Request changes.">
-</p>
-
-<p align="center"><sub>Support Line takes a customer's call and files the bug. Claude Code reproduces it in a sandbox. The plan for the fix waits for an approval.</sub></p>
+https://github.com/user-attachments/assets/a85d6919-b2a2-4e11-b1ac-d0e65468607f
 
 ## Quick start
 
