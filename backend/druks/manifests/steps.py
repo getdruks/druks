@@ -24,6 +24,7 @@ No checkpoint starts a run. A checkpoint lists what its work starts, as
 ``get_listed_start`` says, and the body starts it, as ``start_listed`` says."""
 
 import copy
+import inspect
 import logging
 import posixpath
 import sys
@@ -651,8 +652,8 @@ def declare_step(
     the answers and saves them. So a write that runs again saves the answer that the
     script gave, and runs no script.
 
-    A step with ``call`` is two methods too. ``step.<name>`` fills each text of ``with`` as
-    the template of a ``text`` output. It then calls the method of the client of the
+    A step with ``call`` is two methods too. ``step.<name>`` fills each argument of ``with``
+    and checks its type. It then calls the method of the client of the
     service, with no box. For a service that people sign in to, the client acts with the
     sign-in that the step gets for its ``access``, as a box gets one. For another service,
     the client acts with the card. Each value of the object that the call gives fills the
@@ -1053,12 +1054,28 @@ def declare_step(
             service = registry.service_registry.get(slug)
             if not service:
                 raise FatalError(f"{failure} did not run: {ServiceDisabledError(slug)}")
-            try:
-                arguments = await fill_arguments(workflow_step.arguments, given)
-            except jinja2.TemplateError as error:
-                raise FatalError(
-                    f"{failure} did not fill its 'with': {error}. Correct 'with'."
-                ) from error
+            client_type = inspect.signature(service.get_client, eval_str=True).return_annotation
+            parameters = inspect.signature(getattr(client_type, method), eval_str=True).parameters
+            arguments = {}
+
+            for name, value in workflow_step.arguments.items():
+                annotation = parameters[name].annotation
+                try:
+                    filled = await fill_argument(value, given, annotation=annotation)
+                except jinja2.TemplateError as error:
+                    raise FatalError(
+                        f"{failure} did not fill its 'with': {error}. Correct 'with'."
+                    ) from error
+                arguments[name] = filled
+                if annotation is inspect.Parameter.empty:
+                    continue
+                try:
+                    pydantic.TypeAdapter(annotation).validate_python(filled, strict=True)
+                except pydantic.ValidationError as error:
+                    raise FatalError(
+                        f"{failure} gave {filled!r} for '{name}'. {workflow_step.call} takes "
+                        f"{inspect.formatannotation(annotation)} for this argument. Correct 'with'."
+                    ) from error
             try:
                 async with step_session():
                     if service.Authentication.has_sign_in():
@@ -1477,16 +1494,17 @@ async def get_box_secrets(
     return tuple(secrets)
 
 
-async def fill_arguments(value, given: dict):
-    """``value``, a JSON value of a ``with``, with each text in it filled from ``given`` as
-    the template of a ``text`` output is filled. Each other value keeps its type."""
+async def fill_argument(value, given: dict, *, annotation=inspect.Parameter.empty):
+    """Fill one argument of ``with``. Only the whole argument has the annotation of the
+    client. A template inside a list or an object always gives text."""
     match value:
         case str():
-            return await get_template_from_text(value).render_async(**given)
+            is_typed = annotation not in (inspect.Parameter.empty, str, str | None)
+            return await get_template_from_text(value, is_typed=is_typed).render_async(**given)
         case dict():
-            return {name: await fill_arguments(inner, given) for name, inner in value.items()}
+            return {name: await fill_argument(inner, given) for name, inner in value.items()}
         case list():
-            return [await fill_arguments(inner, given) for inner in value]
+            return [await fill_argument(inner, given) for inner in value]
     return value
 
 

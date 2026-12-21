@@ -1858,10 +1858,24 @@ calls no other method. A call whose first argument is `position` is a
 call. The page of the provider of each service lists them: see
 [Services](services.md).
 
-Each text in `with`, also inside an object or a list, is a template. It gives a
-text, as the `value` of a `text` output does, also when the text reads as a
-number: the ID `0042` stays a text. Each other value, such as a number, `false`
-or `[]`, goes to the call as it is.
+Each text in `with` is a template. The type that the client declares for the
+argument decides what the template gives. The same rules apply to an optional
+argument.
+
+- For a text, the ID `0042` stays a text.
+- For a list, an object, a number or a boolean, use one expression, as for the
+  `value` of an output of that type. For example, `labels: "{{ record.labels }}"`
+  gives a list when the field `labels` has `many: true`.
+
+A template inside an object or a list in `with` always gives text. To put a
+list in an object, write the whole object as one expression, for example
+`query: "{{ {'labels': record.labels} }}"`. A number, `false` or `[]` that you
+write directly in YAML keeps its type.
+
+Druks checks each argument against the type that the client declares. If a
+value does not fit, the step fails before the call. The failure names the
+argument, its value and the type that the call takes. The
+[check of one step](#try-one-step) does the same with the sample.
 
 The call gives an object. Each value of the object goes to the output with its
 name, and the step keeps no value that no output names. Druks checks the answer
