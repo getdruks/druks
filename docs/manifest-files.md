@@ -1083,7 +1083,8 @@ run does not run a finished step again, and a step that the workflow skipped
 stays skipped, also when its need has a value by then. So a run that stopped
 after the agent answered does not call the agent again. A step that was running
 when Druks stopped runs again, in a new box, so write a script that can run
-twice. A `call` step that was running calls the service again. When the last
+twice. A `call` step that was running calls the service again unless it has
+[`once: true`](#a-step-that-calls-a-client). When the last
 step ends, the workflow returns the `outputs` that it wrote. When a chat started
 the workflow, Druks gives that result to the agent of the chat.
 
@@ -1999,7 +2000,29 @@ The run fails, and the step writes nothing, when:
 Druks does not try a failed call again. After each of these failures, a retry
 of the run calls the service again, so look in the service before you retry a
 call that writes there. A call that was running when Druks stopped runs again
-when Druks starts.
+when Druks starts, unless the step has `once: true`.
+
+Use `once: true` for a call that must not run twice after a stop.
+
+```yaml
+steps:
+  - name: send_reply
+    once: true
+    call: <service>.<call>
+    with:
+      text: "{{ workflow.reply }}"
+```
+
+Druks records the start of the call before it calls the client. If Druks
+finds that start but no saved answer on restart, it fails the run. The service
+may have done what the step asked. Check the service before you use **Retry**.
+Retry calls the service again.
+
+Druks calls the client at most once for this step in each run and at most
+once in each retry. If Druks stops just after it records the start, the
+service can get no call.
+Only a step with `call` takes `once`. The check refuses `once: true` with
+[`repeat`](#repeat-a-step).
 
 The check reads the client from the return annotation of `get_client`, as for
 [a watcher that calls a client](#a-watcher-that-calls-a-client), and it makes

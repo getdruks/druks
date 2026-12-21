@@ -667,6 +667,10 @@ def declare_step(
     done the call. ``step.<name>.write`` saves the answer, so a write that runs again calls
     nothing.
 
+    With ``once``, Druks records the service title in a DBOS event before the call.
+    Only a step with no saved answer reads the event. A retry starts at the failed
+    step, so DBOS copies no event from that step to the new run.
+
     With ``repeat``, the write reads ``until`` after it saves the answer, with the
     ``now`` of the write. The body waits between tries with no box. A check with a sample
     reads ``until`` after one try and does not wait.
@@ -722,6 +726,7 @@ def declare_step(
     ``try_step`` gives for it. An ``ask`` step has no ``run`` and no ``try_answer``: the
     body asks the person itself."""
     attribute = f"step.{workflow_step.name}"
+    call_started = f"{attribute}.started"
     templates = {}
     filled_types = {}
     printed_types = {}
@@ -1022,6 +1027,16 @@ def declare_step(
                 )
         return {"answer": answer, "written": written, "starts": starts}
 
+    def unanswered_call(self: Workflow, title: str, error: Exception | None = None) -> FatalError:
+        # A transport error can include the credential in a header.
+        cause = f": {type(error).__name__}" if error else ""
+        return FatalError(
+            f"The step '{workflow_step.name}' of the workflow '{self.kind}' called "
+            f"{workflow_step.call}, and Druks got no answer of {title} that it could read{cause}. "
+            f"{title} may have done what the step asked. Look in {title} before you retry the "
+            "run, because a retry calls it again."
+        )
+
     async def answer(
         self: Workflow, given: dict, acting: dict | None = None
     ) -> list[pydantic.BaseModel]:
@@ -1139,6 +1154,9 @@ def declare_step(
             except (ServiceNotConnectedError, OauthRefreshError) as error:
                 raise FatalError(f"{failure} did not run: {error}") from error
             called = f"{failure} called {workflow_step.call}"
+
+            if workflow_step.once and DBOS.workflow_id:
+                await DBOS.set_event_async(call_started, service.title)
             try:
                 service_answer = await getattr(client, method)(**arguments)
                 if file_outputs and service_answer:
@@ -1158,15 +1176,7 @@ def declare_step(
             except client.error as error:
                 raise FatalError(f"{called}, and {service.title} refused it: {error}") from error
             except Exception as error:
-                # Each other error can come after the service did the call: a lost answer, or
-                # an answer that the client cannot read. The message of a transport error can
-                # quote a header, and so the credential.
-                raise FatalError(
-                    f"{called}, and Druks got no answer of {service.title} that it could read: "
-                    f"{type(error).__name__}. {service.title} may have done what the step "
-                    f"asked. Look in {service.title} before you retry the run, because a "
-                    "retry calls it again."
-                ) from error
+                raise unanswered_call(self, service.title, error) from error
             if signature.return_annotation in (None, NoneType):
                 return checked_answers
             if not service_answer:
@@ -1200,6 +1210,12 @@ def declare_step(
     async def answer_step(
         self: Workflow, values: dict, acting: dict | None, *, is_first_try: bool
     ) -> dict | None:
+        if workflow_step.once:
+            title = await DBOS.get_event_async(self.workflow_id, call_started, timeout_seconds=0)
+
+            if title:
+                raise unanswered_call(self, title)
+
         given = await read(self, values, acting, is_first_try=is_first_try)
         if given:
             answers = await answer(self, given, acting)
