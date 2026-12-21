@@ -1,5 +1,6 @@
 # What the exe.dev image promises: the user that agents log in as gets the CLIs of
-# Druks' lock, not the ones that exeuntu brings, and chat's packages are in place.
+# Druks' lock, not the ones that exeuntu brings, chat's packages are in place, and no
+# spare OpenCode fills the image.
 command:
   claude:
     exec: su - exedev -c 'claude --version && readlink -f "$(command -v claude)"'
@@ -25,10 +26,21 @@ command:
     stdout:
       - druks-harnesses/node_modules
     timeout: 60000
+  # sudo and ping need file rights that the copy of exeuntu into an empty image must keep.
+  file-rights:
+    exec: su - exedev -c 'sudo -n getcap /usr/bin/ping'
+    exit-status: 0
+    stdout:
+      - cap_net_raw
 file:
+  /home/exedev:
+    exists: true
+    owner: exedev
   /usr/lib/node_modules/pi-mcp-adapter/index.ts:
     exists: true
     filetype: file
+  /opt/druks-harnesses/node_modules/@opencode/cli-linux-x64-musl:
+    exists: false
   /opt/druks-chat/node_modules/@agentclientprotocol/sdk/package.json:
     exists: true
     filetype: file

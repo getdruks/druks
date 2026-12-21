@@ -91,8 +91,8 @@ jobs:
           docker exec sbx-boot /usr/sbin/sshd -T | grep -iEx 'permitrootlogin (prohibit-password|without-password|yes)'
 
   # exe.dev boots the image as a VM, with an init that a plain container cannot
-  # run, so the check boots a sleep. The base is large: the docker driver keeps
-  # one copy of it, where a buildx builder keeps a second one.
+  # run, so the check boots a sleep. The base is large, and the build makes a
+  # smaller copy of it. A buildx builder would keep one more on the runner's disk.
   sandbox-exe:
     runs-on: ubuntu-latest
     steps:
