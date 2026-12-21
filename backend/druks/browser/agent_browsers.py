@@ -21,6 +21,7 @@ from druks.browser.models import BrowserPermission, BrowserProfile, BrowserRecor
 from druks.browser.pinchtab import PinchTab
 from druks.core.models import uuid7_str
 from druks.database import session_scope
+from druks.durable.engine import autocommit_session
 from druks.locks import lock
 from druks.mcp.constants import BROWSER_SERVER_NAME
 from druks.mcp.helpers import get_bearer_token_env_var
@@ -147,9 +148,14 @@ class AgentBrowser:
         )
         token = secrets.token_urlsafe(32)
         try:
-            async with session._borrow(client=client, token=token, is_recorded=True) as (
-                browser,
-                profile,
+            # A call in a workflow body has no session. The borrow reads and writes the
+            # profile as app code in a @step does, so it gets the session of a step.
+            async with (
+                autocommit_session(),
+                session._borrow(client=client, token=token, is_recorded=True) as (
+                    browser,
+                    profile,
+                ),
             ):
                 lent = cls(
                     f"{constants.AGENT_BROWSER_KEY_PREFIX}{key_prefix}",

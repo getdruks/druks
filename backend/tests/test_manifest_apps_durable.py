@@ -3539,12 +3539,15 @@ async def orders_api(runtime, monkeypatch):
         card = await connect_service("acme_orders", identity={}, secrets={"api_key": "ord-key"})
         await session.execute(delete(WatcherPosition).where(WatcherPosition.name == ORDERS))
     fake = SimpleNamespace(card=card, requests=[], answers=[])
+    send = httpx.AsyncHTTPTransport.handle_async_request
 
     def handle(request: httpx.Request) -> httpx.Response:
         fake.requests.append(request)
         return fake.answers.pop(0)
 
     async def handle_async_request(self, request):
+        if request.url.host != "orders.acme.example":
+            return await send(self, request)
         return await httpx.MockTransport(handle).handle_async_request(request)
 
     monkeypatch.setattr(httpx.AsyncHTTPTransport, "handle_async_request", handle_async_request)

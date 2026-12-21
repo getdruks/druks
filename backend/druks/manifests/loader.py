@@ -19,6 +19,7 @@ from sqlalchemy.orm import Mapped, column_property, mapped_column, relationship
 
 from druks import models, registry
 from druks.apps import App
+from druks.browser import BrowserClient, BrowserSession
 from druks.files import File, FileField
 from druks.secrets.models import VaultSecret
 from druks.services import Connection, Service, auth
@@ -161,6 +162,8 @@ def declare_app(
     )
     for attribute, instruction in instructions.items():
         instruction.register(app.instructions, f"{app.name}.{attribute}", app=app.name)
+        if instruction.browser:
+            instruction.browser.register(app.browser_sessions, instruction.id, app=app.name)
     # A workflow class finds its app in the registry.
     registry.app_registry.register(app)
     declare_records(app, manifest)
@@ -190,6 +193,10 @@ def declare_workflow_file(
     )
     for name, instruction in instructions.items():
         instruction.register(registry.instruction_registry, f"{manifest.name}.{name}")
+        if instruction.browser:
+            instruction.browser.register(
+                registry.browser_session_registry, instruction.id, app=manifest.name
+            )
     attributes = {"app": None}
     sign_in_services = {
         service.slug: service
@@ -229,6 +236,10 @@ def declare_step_file(manifest: spec.Step) -> None:
         [manifest], workflows=[], records={}, step_files={}, workflow_files={}
     ).values()
     instruction.register(registry.instruction_registry, manifest.name)
+    if instruction.browser:
+        instruction.browser.register(
+            registry.browser_session_registry, instruction.id, app=manifest.name
+        )
 
 
 def declare_watcher(manifest: spec.Watcher) -> None:
@@ -503,10 +514,17 @@ def declare_instructions(
     that the agent gives. An output with a
     ``value`` is not in the contract, because Druks fills it. A call keeps the
     ``markdown`` output of the contract as its document, under the label of the output,
-    or else its name. ``workflows`` and ``records`` are those of the file."""
+    or else its name. ``workflows`` and ``records`` are those of the file. An
+    instruction with a ``browser`` gets a ``BrowserSession`` of its own, which its
+    caller registers under the id of the instruction."""
     named = {instruction.name: instruction for instruction in instructions}
     declarations = {}
     for instruction in instructions:
+        browser = None
+        browser_client = None
+        if instruction.browser:
+            browser = BrowserSession(**instruction.browser.model_dump())
+            browser_client = BrowserClient.PINCHTAB
         answers = {}
         document = None
         for output in instruction.outputs:
@@ -528,6 +546,8 @@ def declare_instructions(
             include_plugins=False,
             include_mcp=False,
             skills=tuple(instruction.skills),
+            browser=browser,
+            browser_client=browser_client,
             **instruction.model_dump(include={"description"}, exclude_none=True),
         )
     return declarations
