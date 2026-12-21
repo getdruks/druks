@@ -173,7 +173,6 @@ HeaderName = Annotated[
     ),
 ]
 Shell = Literal["bash", "python"]
-EventFilters = dict[str, dict[str, JsonValue]]
 
 
 class Part(BaseModel):
@@ -381,11 +380,10 @@ class Field(Entry):
         return name
 
 
-class EventSave(Part):
-    """The templates that tell Druks when and how to save a row from one event."""
+class OnEvent(Part):
+    """The condition and the key of a row that an event gives."""
 
     when: str = pydantic.Field("", min_length=1)
-    fields: dict[str, str] = {}
     lookup: dict[str, str] = {}
 
     @field_validator("lookup")
@@ -394,9 +392,15 @@ class EventSave(Part):
         if len(lookup) != 1:
             raise PydanticCustomError(
                 "lookup_without_one_key",
-                "The owner row has one key. Give exactly one entry in 'lookup'.",
+                "A row has one key. Give exactly one entry in 'lookup'.",
             )
         return lookup
+
+
+class EventSave(OnEvent):
+    """The templates that tell Druks when and how to save a row from one event."""
+
+    fields: dict[str, str] = {}
 
 
 class Saves(Part):
@@ -724,12 +728,18 @@ class WorkflowStep(Part):
 Steps = Annotated[list[WorkflowStep], AfterValidator(refuse_a_name_twice)]
 
 
+class EventRun(OnEvent):
+    """The templates that tell Druks when and how to start a workflow from one event."""
+
+    inputs: dict[str, str] = {}
+
+
 class Runs(Part):
     on_record_add: bool = False
     on_record_change: list[str] = []
     on_schedule: str | None = None
     on_workflow_finished: list[str] = []
-    on_event: EventFilters = {}
+    on_event: dict[str, EventRun] = {}
     on_demand: bool = False
     skip_unchanged: bool = False
 

@@ -63,7 +63,9 @@ Each submission publishes `tally.form_response`, with these fields:
   file upload gives the URL of each file, and Druks downloads no file.
 
 A Python app subscribes to the event, and an App file starts a workflow on it,
-such as with `tally.form_response: {form_id: <form-id>}` in `onEvent`. See
+such as with
+`tally.form_response: {when: "{{ event.form_id == '<form-id>' }}"}` in
+`onEvent`. See
 [A start by an event](/manifest-files#a-start-by-an-event).
 
 ## Tally in a Python app

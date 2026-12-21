@@ -105,7 +105,7 @@ booking does not say that the meeting took place: the person can still cancel,
 move, or miss it.
 
 A workflow starts on an event with `onEvent`, such as
-`calendly.invitee_canceled: {rescheduled: false}`. See
+`calendly.invitee_canceled: {when: "{{ event.rescheduled == false }}"}`. See
 [A start by an event](/manifest-files#a-start-by-an-event).
 
 ## Calendly in a Python app

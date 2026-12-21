@@ -93,7 +93,7 @@ To start runs only for urgent tickets, use the **YAML** tab.
 runs:
   onEvent:
     zendesk.ticket_created:
-      priority: urgent
+      when: "{{ event.priority == 'urgent' }}"
 ```
 
 ### When the watcher delivers tickets

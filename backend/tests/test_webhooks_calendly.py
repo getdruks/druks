@@ -88,7 +88,8 @@ workflows:
     runs:
       onEvent:
         calendly.invitee_created:
-          event_type_uri: https://api.calendly.com/event_types/CCCCCCCCCCCCCCCC
+          when: >-
+            {{ event.event_type_uri == 'https://api.calendly.com/event_types/CCCCCCCCCCCCCCCC' }}
     inputs:
       - {name: invitee_uri, type: text}
     steps:

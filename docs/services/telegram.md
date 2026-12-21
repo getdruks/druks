@@ -70,7 +70,7 @@ Druks publishes each update as `telegram.update_received`, with these fields:
   Telegram sends it
 
 A workflow starts on it with `onEvent`, such as
-`telegram.update_received: {update_type: message}`. See
+`telegram.update_received: {when: "{{ event.update_type == 'message' }}"}`. See
 [A start by an event](/manifest-files#a-start-by-an-event).
 
 ## Telegram in a Python app

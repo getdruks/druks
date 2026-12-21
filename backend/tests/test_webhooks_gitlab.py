@@ -93,7 +93,8 @@ workflows:
   - name: read_issue
     runs:
       onEvent:
-        gitlab.issue_changed: {project_path: acme/web, action: open}
+        gitlab.issue_changed:
+          when: "{{ event.project_path == 'acme/web' and event.action == 'open' }}"
     inputs:
       - {name: issue_iid, type: number}
     steps:

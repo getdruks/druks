@@ -91,7 +91,7 @@ First the check decides what one file can decide by itself:
 - A step has exactly one of `run`, `instruction`, `ask`, `uses`, `call` and `fail`,
   or none of them when each of its outputs has a `value`. `shell` needs `run`,
   and `with` needs `call`. A step with `ask`, `uses` or `fail` has no `outputs`.
-  Only a step of a workflow and an event in `saves` take `when`. Only a step
+  Only a step of a workflow and an event in `onEvent` take `when`. Only a step
   with `call` or `run` takes [`repeat`](#repeat-a-step). It needs `until`,
   `every` and `times`.
 - Each output of a step with `instruction` has a `value`. The agent answers
@@ -304,27 +304,25 @@ app, a service that `druks.toml` enables or a Service file.
   with `onWorkflowFinished`, not with an event.
   `druks check manifest` loads the apps that the installation enables, as the
   start does, so it knows the events of their webhooks.
-- On a workflow, each filter names a field of its event, and its value fits
-  the type of that field: `merged: "yes"` does not fit a field that is true or
-  false. A field of the event of a Watcher file takes any value. On a workflow
-  with a record, the event has a field with the name of the `key` field of the
-  record.
-- A workflow has no filter that asks for an event that Druks drops:
-  `author_is_bot: true`, `author_can_write: false` or `is_fork: true`, with the
-  value true or false. No such event starts a workflow or saves a row. Another
-  value, such as the text `"true"`, is a filter like any other.
+- Each event in `runs.onEvent` takes only `when`, `lookup` and `inputs`. Each
+  event in `saves.onEvent` takes only `when`, `lookup` and `fields`. The check
+  refuses a template that does not parse or reads another template. Druks
+  gives each template only `event`, `now`, `duration` and `time`. In
+  `event.<name>`, the event has a field named `<name>`. The check stops at the
+  first name. A field of the event of a Watcher file takes any value.
+- Only a workflow with a record takes `lookup`. It has one entry for the key
+  field of that record. Without `lookup`, the event has a field with the name
+  of that key. Each line of `inputs` names an input of the workflow that is
+  no field of its record. See [A start by an event](#a-start-by-an-event).
 - A record with `saves` has a `key` field, and the key is not `editable`. Its
   rows hold no sign-in. Only a listed record takes `saves.in`, and it must
   name the `many` field that lists it.
-- Each event in `saves.onEvent` takes only `when`, `fields` and `lookup`.
-  The check refuses a template that does not parse or reads another template.
-  Druks gives each template only `event`, `now`, `duration` and `time`. In
-  `event.<name>`, the event has a field named `<name>`. The check stops at the
-  first name. Each line of `fields` names a field that can take a value from the
-  event. The key of the record needs a line in `fields` or an event field with
-  its name. Only a record with `saves.in` takes `lookup`. It has one entry for
-  the key of the owner record. Without `lookup`, the event has a field with the
-  name of that key. See [A row that an event saves](#a-row-that-an-event-saves).
+- In `saves.onEvent`, each line of `fields` names a field that can take a value
+  from the event. The key of the record needs a line in `fields` or an event
+  field with its name. Only a record with `saves.in` takes `lookup`. It has one
+  entry for the key of the owner record. Without `lookup`, the event has a field
+  with the name of that key. See
+  [A row that an event saves](#a-row-that-an-event-saves).
 - For each event of the `saves` of its record, a workflow that runs
   `onRecordAdd` does not require an input that is no field of the record and
   that the event does not have, and it has no name in `needs` that reads such
@@ -332,9 +330,9 @@ app, a service that `druks.toml` enables or a Service file.
   action that could give the input. When the workflow also runs
   `onRecordChange`, `onSchedule` or `onWorkflowFinished`, the rule of that start
   refuses the input instead.
-- For each event of its `onEvent`, a workflow does not require an input that is
-  no field of its record and that the event does not have, and it has no name in
-  `needs` that reads such an input. That event can never start the workflow.
+- For each event of its `onEvent`, a workflow gets each required input and
+  each input that `needs` reads from the row, the sign-in, a field of the
+  event with its name or a line of `inputs` under that event.
   When the workflow also runs `onRecordChange`, `onSchedule` or
   `onWorkflowFinished`, the rule of that start refuses the input instead.
 - A `many` field that lists a record with no `key` field loses no rows. An
@@ -2707,9 +2705,14 @@ Know these things when you write `saves`:
 When a webhook of Druks publishes an event, Druks starts each workflow of each
 enabled App file and each Workflow file that names the event in `onEvent`. The
 events are those that a webhook declares as a `WebhookEvent` class;
-[GitHub facts](writing-an-app.md#github-facts), [Stripe facts](writing-an-app.md#stripe-facts) and [Tracker events](writing-an-app.md#tracker-events) list them. A filter is an equality match on the value of
-a field of the event. The workflow starts only when each filter equals its value. An event with no filter
-(`{}`) always matches.
+[GitHub facts](writing-an-app.md#github-facts),
+[Stripe facts](writing-an-app.md#stripe-facts) and
+[Tracker events](writing-an-app.md#tracker-events) list them.
+
+Under each event, you can give `when`, `lookup` and `inputs`. All three are
+optional. With `{}`, Druks takes the key and the inputs by name. With `when`,
+Druks reads the template as it reads the `when` of a step. If it gives false,
+the event does not start this workflow.
 
 ```yaml
 workflows:
@@ -2717,43 +2720,60 @@ workflows:
     record: Peer
     runs:
       onEvent:
-        github.repo_pushed: {to_default_branch: true}
+        github.repo_pushed:
+          when: "{{ event.to_default_branch }}"
+          lookup:
+            Peer.repo: "{{ event.repo }}"
     steps:
       - {name: publish, uses: wrangler-deploy-repo}
   - name: note_push
     runs:
       onEvent:
-        github.repo_pushed: {}
+        github.repo_pushed:
+          inputs:
+            repository: "{{ event.repo }}"
     inputs:
-      - {name: repo, type: text}
+      - {name: repository, type: text}
       - {name: paths, type: text, many: true, optional: true}
     steps:
       - {name: note, run: note}
 ```
 
-Druks drops three kinds of event for each workflow before the filters, and a
+Druks drops three kinds of event for each workflow before it reads `when`. A
 file cannot turn a drop off: an event whose `author_is_bot` is true (a comment or
 a review of a bot), an event whose `author_can_write` is false (a comment, a
 review or a pull request of a person who cannot write to the repository), and an
 event whose `is_fork` is true (a pull request from a fork). An event that does
 not have the field is not dropped by it.
 
-A workflow with a record starts on each row whose key equals the value of the
-event with the name of the key field. No such row means no run, and nothing is
-recorded. An empty value, and a value that does not fit the type of the key,
-name no row. The key of a listed record is unique only among the rows of one
-owner row, so one event can find more than one row: the workflow starts on each
-of them, in the order of their ids. A workflow with no record starts with no
-row.
+Druks gives the templates only `event`, `now`, `duration` and `time`. The value
+of `event` holds the fields of the event that the delivery has. In `when` and
+`lookup`, a field that the delivery does not have reads as empty.
 
-Each input with the name of a field of the event takes the value of the event,
-read as a filter name is read. An empty value is left out. An input named like a
-field of the record takes nothing from the event, because the workflow reads it from
-the row. Only the `saves` of the record writes a value of an event to a row; see
+For a workflow with a record, `lookup` gives the key of the row. Write one
+line with the record and its key field as `<Record>.<field>`. The workflow
+starts on each row with the key that the template gives. Without `lookup`,
+Druks takes the value of the event with the name of the key field. No such
+row means no run, and nothing is recorded. An empty value, and a value that
+does not fit the type of the key, name no row. The key of a listed record is
+unique only among the rows of one owner row, so one event can find more than
+one row: the workflow starts on each of them, in the order of their ids. A
+workflow with no record starts with no row.
+
+Under the event, `inputs` maps each input that you name to a template. An
+input without a line takes the value of the event with its own name. If a
+template reads a field that the delivery lacks, Druks leaves out the whole
+line. An empty value is left out. The key field and each input take the
+value of the template as a `value` output of that type does. For example,
+a text key keeps `"12345"` as text, and a `many` input takes a list.
+
+An input named like a field of the record takes nothing from the event,
+because the workflow reads it from the row. Only the `saves` of the record
+writes a value of an event to a row. See
 [A row that an event saves](#a-row-that-an-event-saves). An input takes no
-`default`.
-Druks reads the `needs` of the workflow with these inputs, as the start action
-does.
+`default`. Druks reads the `needs` of the workflow with these inputs, as the
+start action does. The lines of `inputs` under the event have no effect on a
+run that `onRecordAdd` starts.
 
 The workflow starts as the person behind the event, as a run that a Python
 subscriber starts does. When the delivery names no person, the workflow starts as
@@ -2761,13 +2781,18 @@ the default account. When the person has no Druks account, an app with a team
 refuses the start, and an app with no team or a Workflow file starts the workflow as
 the default account.
 
-A workflow that does not start because a value does not fit an input, because a
-need is empty, or because Druks refused the account, is skipped. With a row, the
-row gets one feed line `workflow.not_started` with the reason. With no row, the
-log gets one line with the workflow, the event and the reason. The other
-workflows and the Python subscribers still get the event, and the sender gets a
-200. A filter that does not match, a dropped event and a key that names no row
-leave no line.
+If the template of `when` or `lookup` fails, Druks skips the workflow and
+logs one line with the workflow, the event and the reason. A `when` that does
+not give true or false fails. A `lookup` that gives a value of the wrong type
+for the key also fails.
+
+A workflow that does not start because a template in `inputs` fails, because
+a value does not fit an input, because a need is empty, or because Druks
+refused the account, is skipped. With a row, the row gets one feed line
+`workflow.not_started` with the reason. With no row, the log gets one line
+with the workflow, the event and the reason. The other workflows and the
+Python subscribers still get the event, and the sender gets a 200. A false
+`when`, a dropped event and a key that matches no row leave no line.
 
 An event that gives inputs, values for inputs that are no field of the record,
 starts a run of its own, which waits its turn on its row. An event that gives no
@@ -3080,12 +3105,13 @@ workflows:
         access: [gmail.read]
 ```
 
-The input typed with the service takes the sign-in of the event, and each other
-input takes the field of the event with its name. The run belongs to the person
-who signed in, and only that person sees it. Each run waits for the run before
-it on the same sign-in, so the items of one sign-in run in their order. A step
-gives its box the sign-in when its `access` names the service of the input, as
-[The sign-in in a box](#the-sign-in-in-a-box) says.
+The input typed with the service takes the sign-in of the event. Each other
+input takes its value by name or from its template in `inputs` under the
+event. A workflow on a sign-in takes `when` and no `lookup`. The run belongs
+to the person who signed in, and only that person sees it. Each run waits
+for the run before it on the same sign-in, so the items of one sign-in run
+in their order. A step gives its box the sign-in when its `access` names the
+service of the input, as [The sign-in in a box](#the-sign-in-in-a-box) says.
 
 A sign-in is one thing, and each app uses it: no app keeps a record of it. The
 person who signed in chooses what runs on it. In Settings, under Services, each

@@ -60,8 +60,8 @@ twice counts twice. Umami gives the count with
 one request for each website of each day. A website with no tagged page view
 on a day publishes nothing for that day.
 
-A workflow that wants the counts of one website filters on `domain` or on
-`website_id` in `onEvent`. `website_id` is the ID that Umami shows in the
+A workflow that wants the counts of one website reads `event.domain` or
+`event.website_id` in `when`. `website_id` is the ID that Umami shows in the
 settings of the website, and in its tracking code as `data-website-id`. See
 [A start by an event](/manifest-files#a-start-by-an-event).
 
@@ -69,7 +69,7 @@ settings of the website, and in its tracking code as `data-website-id`. See
 runs:
   onEvent:
     umami.daily_views_ready:
-      domain: ada.cafe
+      when: "{{ event.domain == 'ada.cafe' }}"
 ```
 
 ### Read one website

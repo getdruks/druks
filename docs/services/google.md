@@ -96,7 +96,7 @@ To select one exact sender before a run starts, use the **YAML** tab.
 runs:
   onEvent:
     gmail.email_received:
-      sender: billing@example.com
+      when: "{{ event.sender == 'billing@example.com' }}"
 ```
 
 ### Watch one label
@@ -256,14 +256,14 @@ shares it with the person or moves it into the folder. An edit, a move or a
 share starts no run. A folder, a file in the trash and a removed file start no
 run.
 
-A workflow that wants one kind of file filters on `mime_type` in `onEvent`.
+A workflow that wants one kind of file reads `event.mime_type` in `when`.
 Use the **YAML** tab:
 
 ```yaml
 runs:
   onEvent:
     google_drive.file_created:
-      mime_type: application/pdf
+      when: "{{ event.mime_type == 'application/pdf' }}"
 ```
 
 ### Watch one folder
@@ -442,7 +442,7 @@ for meetings with outside guests, such as meetings with customers, use the
 runs:
   onEvent:
     google_calendar.event_created:
-      has_outside_guests: true
+      when: "{{ event.has_outside_guests }}"
 ```
 
 ### When the watcher delivers events

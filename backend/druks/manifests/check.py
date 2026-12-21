@@ -172,7 +172,7 @@ def parse_template(text, key):
 
 
 def check_event_template(text, key, name, event_fields):
-    """Yield a refusal for each name or field that a template of ``saves`` cannot read."""
+    """Yield a refusal for each name or field that a template of ``onEvent`` cannot read."""
     parsed = yield from parse_template(text, key)
 
     if parsed:
@@ -317,16 +317,14 @@ class Installation:
         self.service_files = {
             manifest.name for manifest in manifests.values() if manifest.kind == "Service"
         }
-        # The type of each field of each event that a webhook publishes, and of the event of
-        # each Watcher file, whose fields take any value. A loaded Watcher file has its event
-        # in the registry too. The check counts that event only from the file, as the next
-        # start does.
+        # A loaded Watcher file has its event in the registry too. The check counts that
+        # event only from the file, as the next start does.
         self.events = {
-            name: {field: info.annotation for field, info in model.model_fields.items()}
+            name: set(model.model_fields)
             for name, model in registry.event_registry.items()
             if issubclass(model, WebhookEvent)
         } | {
-            manifest.emits.name: dict.fromkeys(manifest.emits.field_names, object)
+            manifest.emits.name: set(manifest.emits.field_names)
             for manifest in manifests.values()
             if manifest.kind == "Watcher"
         }
@@ -684,12 +682,10 @@ class Installation:
                 "key links a row of the list to its page. Add the key to 'columns'.",
             )
 
-    def check_events(self, on_event, key):
-        """Yield a refusal for each event that does not exist, for each filter on a
-        field that its event does not have, for each filter whose value does not fit the
-        type of its field, and for each filter that asks for a kind of event that Druks
-        drops."""
-        for name, filters in on_event.items():
+    def check_events(self, on_event, key, record, record_key):
+        """Check each event and its templates. A lookup names the key field of the
+        owner record in ``saves`` and of the record of the workflow in ``runs``."""
+        for name, event in on_event.items():
             if name not in self.events:
                 yield (
                     key,
@@ -697,34 +693,18 @@ class Installation:
                     "publishes, such as github.repo_pushed, or the event of a Watcher file.",
                 )
                 continue
-            for field, value in filters.items():
-                if field not in self.events[name]:
+            event_key = f"{key}.{name}"
+
+            for path, text in list_templates(event.model_dump(exclude_unset=True), event_key):
+                yield from check_event_template(text, path, name, self.events[name])
+            if event.lookup and record_key:
+                lookup_key = f"{record.name}.{record_key.name}"
+
+                if lookup_key not in event.lookup:
                     yield (
-                        f"{key}.{name}",
-                        f"The event '{name}' has no field '{field}'. Its fields are: "
-                        f"{', '.join(sorted(self.events[name])) or 'none'}.",
-                    )
-                else:
-                    try:
-                        pydantic.TypeAdapter(self.events[name][field]).validate_python(
-                            value, strict=True
-                        )
-                    except pydantic.ValidationError as error:
-                        yield (
-                            f"{key}.{name}",
-                            f"The filter '{field}: {json.dumps(value, default=str)}' does not "
-                            f"fit the field '{field}' of the event '{name}': "
-                            f"{error.errors()[0]['msg']}.",
-                        )
-                # Only the JSON value is the kind that Druks drops.
-                if field in constants.DROPPED_EVENTS and value is constants.DROPPED_EVENTS[field]:
-                    yield (
-                        f"{key}.{name}",
-                        f"The filter '{field}: {json.dumps(value)}' asks for an event that "
-                        "Druks drops for each workflow: a comment or a review of a bot, the "
-                        "work of a person who cannot write to the repository, or a pull "
-                        "request from a fork. No such event starts a workflow. Remove the "
-                        "filter.",
+                        f"{event_key}.lookup",
+                        f"The key of '{record.name}' is '{record_key.name}'. "
+                        f"Use '{lookup_key}' in 'lookup'.",
                     )
 
     def check_script(self, script, shell, key, fix="Correct it.", used_imports=()):
@@ -1064,7 +1044,6 @@ class Installation:
         sign-in needs one ``user`` field, which takes the person who signed in.
         With ``saves.in``, the event also names one owner row by its key."""
         saves = record.saves
-        yield from self.check_events(dict.fromkeys(saves.on_event, {}), f"{place}.onEvent")
         owners_by_list = {
             f"{owner}.{field}": records[owner]
             for owner, field in owners.get(record.name, {}).items()
@@ -1094,6 +1073,7 @@ class Installation:
         elif saves.list_name:
             yield f"{place}.in", f"No 'many' field lists '{record.name}'. Remove 'in'."
 
+        yield from self.check_events(saves.on_event, f"{place}.onEvent", owner, owner_key)
         key = find_key(record)
         if not key:
             yield (
@@ -1136,11 +1116,9 @@ class Installation:
                     )
                 if name not in self.events:
                     continue
-                event_fields = self.events[name].keys()
+                event_fields = self.events[name]
                 event_key = f"{place}.onEvent.{name}"
 
-                for path, text in list_templates(save.model_dump(exclude_unset=True), event_key):
-                    yield from check_event_template(text, path, name, event_fields)
                 for field_name in save.fields:
                     if field_name not in fields:
                         yield (
@@ -1162,21 +1140,12 @@ class Installation:
                         )
                 if save.lookup and not saves.list_name:
                     yield f"{event_key}.lookup", "'lookup' needs 'saves.in'. Remove 'lookup'."
-                elif owner and owner_key:
-                    lookup_key = f"{owner.name}.{owner_key.name}"
-
-                    if save.lookup and lookup_key not in save.lookup:
-                        yield (
-                            f"{event_key}.lookup",
-                            f"The key of '{owner.name}' is '{owner_key.name}'. "
-                            f"Use '{lookup_key}' in 'lookup'.",
-                        )
-                    elif not save.lookup and owner_key.name not in event_fields:
-                        yield (
-                            event_key,
-                            f"The event '{name}' has no field '{owner_key.name}'. Use 'lookup' "
-                            f"to give the key '{lookup_key}' of the owner row.",
-                        )
+                elif owner_key and not save.lookup and owner_key.name not in event_fields:
+                    yield (
+                        event_key,
+                        f"The event '{name}' has no field '{owner_key.name}'. Use 'lookup' "
+                        f"to give the key '{owner.name}.{owner_key.name}' of the owner row.",
+                    )
                 if key.name not in save.fields and key.name not in event_fields:
                     yield (
                         event_key,
@@ -1658,11 +1627,11 @@ class Installation:
                     "record, or remove the need.",
                 )
             return
-        # Each event that starts the workflow gives its fields: an event of 'onEvent',
-        # and an event that saves a row and so runs 'onRecordAdd'.
+        # The same event can start the workflow twice. Only the direct start takes
+        # the templates of ``runs.onEvent``.
         on_event = [
-            (f"runs 'onEvent' on '{event}'", f"remove '{event}' from 'onEvent'", event)
-            for event in runs.on_event
+            (f"runs 'onEvent' on '{event}'", f"remove '{event}' from 'onEvent'", event, run.inputs)
+            for event, run in runs.on_event.items()
             if event in self.events
         ]
         saved = []
@@ -1672,19 +1641,20 @@ class Installation:
                     f"runs 'onRecordAdd' on '{record.name}', which the event '{event}' saves,",
                     f"remove '{event}' from the 'saves' of '{record.name}'",
                     event,
+                    {},
                 )
                 for event in record.saves.on_event
                 if event in self.events
             ]
         # The event of a watcher on a sign-in also gives the input typed with its service.
         given = {
-            event: self.events[event].keys()
+            event: self.events[event]
             | {
                 entry.name
                 for entry in workflow.inputs
                 if event in self.sign_in_events and entry.type == self.sign_in_events[event].watches
             }
-            for _, _, event in [*on_event, *saved]
+            for _, _, event, _ in [*on_event, *saved]
         }
         for key, entry in required:
             if runs.on_workflow_finished:
@@ -1698,8 +1668,10 @@ class Installation:
                 )
                 continue
             # The refusal of the add covers an input that holds rows.
-            for how, removal, event in on_event if entry.name in rows else [*on_event, *saved]:
-                if entry.name not in given[event]:
+            for how, removal, event, inputs in (
+                on_event if entry.name in rows else [*on_event, *saved]
+            ):
+                if entry.name not in given[event] and entry.name not in inputs:
                     yield (
                         key,
                         f"{the_workflow} {how} and requires the input '{entry.name}'"
@@ -1707,9 +1679,9 @@ class Installation:
                         f"'{event}' can start the workflow. Make the input optional, or "
                         f"{removal}.",
                     )
-        for how, _, event in [*on_event, *saved]:
+        for how, _, event, inputs in [*on_event, *saved]:
             for need, first in needed:
-                if first not in given[event]:
+                if first not in given[event] and first not in inputs:
                     yield (
                         f"{place}needs",
                         f"{the_workflow} {how} and needs '{need}' from the input '{first}'"
@@ -1807,23 +1779,47 @@ class Installation:
                     f"'{name}' names no workflow. Name a Workflow file, or a workflow of "
                     "this file.",
                 )
-        yield from self.check_events(workflow.runs.on_event, f"{place}runs.onEvent")
-        if record:
-            keys = {field.name for field in record.fields if field.key}
-            for name in workflow.runs.on_event:
-                # The event of a watcher on a sign-in finds the row by its sign-in.
-                if (
-                    name in self.events
-                    and name not in self.sign_in_events
-                    and not keys & self.events[name].keys()
-                ):
+        record_key = record and find_key(record)
+        inputs = {entry.name for entry in workflow.inputs}
+        yield from self.check_events(
+            workflow.runs.on_event, f"{place}runs.onEvent", record, record_key
+        )
+        for name, run in workflow.runs.on_event.items():
+            if name not in self.events:
+                continue
+            event_key = f"{place}runs.onEvent.{name}"
+
+            if run.lookup and not record:
+                yield (
+                    f"{event_key}.lookup",
+                    "'lookup' needs a workflow with a record. Remove 'lookup'.",
+                )
+            elif record and name not in self.sign_in_events:
+                if not record_key:
                     yield (
-                        f"{place}runs.onEvent.{name}",
+                        event_key,
+                        f"The record '{record.name}' has no key. Give it a field with "
+                        "'key: true' so the event can name a row.",
+                    )
+                elif not run.lookup and record_key.name not in self.events[name]:
+                    yield (
+                        event_key,
                         f"The event '{name}' has no field with the name of the key of "
                         f"the record '{record.name}', so it finds no record to work "
-                        f"on. Its fields are: {', '.join(sorted(self.events[name])) or 'none'}. "
-                        "Name the key of the record like one of them, or remove the "
-                        "record from the workflow.",
+                        f"on. Use 'lookup' to give the key '{record.name}.{record_key.name}'.",
+                    )
+            for entry in run.inputs:
+                if entry not in inputs:
+                    yield (
+                        f"{event_key}.inputs",
+                        f"The workflow '{workflow.name}' has no input '{entry}'. "
+                        "Name an input of the workflow.",
+                    )
+                elif entry in fields:
+                    yield (
+                        f"{event_key}.inputs.{entry}",
+                        f"The workflow '{workflow.name}' reads '{entry}' from the row of "
+                        f"'{record.name}'. Remove the line from 'inputs'.",
                     )
         if self.circle and self.circle[0] == kind:
             # Each workflow of the circle starts the next one, and the last is the first.
