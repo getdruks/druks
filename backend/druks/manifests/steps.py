@@ -2013,24 +2013,79 @@ async def start_on_event(name: str, /, **published) -> None:
     await start_from_trigger(listed, f"The event {name}")
 
 
+async def event_matches(when: str, given: dict) -> bool:
+    """Whether the event meets the condition in ``when``."""
+    if when:
+        template = get_template_from_text(when, is_typed=True)
+        value = await template.render_async(**given)
+        try:
+            return pydantic.TypeAdapter(bool).validate_python(value)
+        except pydantic.ValidationError as error:
+            raise jinja2.TemplateRuntimeError("'when' did not give true or false.") from error
+    return True
+
+
+async def fill_event_value(text: str, entry: spec.Field | spec.Input, given: dict):
+    """Fill a template as a ``value`` of the type of the field or input."""
+    is_typed = bool(entry.many or entry.fields or entry.type in constants.TYPED)
+    template = get_template_from_text(text, is_typed=is_typed)
+    return await template.render_async(**given)
+
+
+async def fill_event_values(
+    entries: list[spec.Field] | list[spec.Input],
+    templates: dict[str, str],
+    given: dict,
+) -> dict:
+    """The fields or inputs that the delivery gives, by template or by name. Leave
+    out a line that reads a field that the delivery lacks."""
+    event = given["event"]
+    values = {}
+    for entry in entries:
+        if entry.name in templates:
+            text = templates[entry.name]
+
+            # The check refuses a read of a field that the event does not have.
+            if get_event_reads(jinja2.Environment().parse(text)) <= event.keys():
+                values[entry.name] = await fill_event_value(text, entry, given)
+        elif entry.name in event:
+            values[entry.name] = event[entry.name]
+    return values
+
+
+async def get_event_key(
+    lookup: dict[str, str], field: spec.Field, given: dict
+) -> tuple[str, object]:
+    """The name that gives the key of the row and its value."""
+    if lookup:
+        [(name, text)] = lookup.items()
+        return name, await fill_event_value(text, field, given)
+    return field.name, given["event"].get(field.name)
+
+
 async def take_event(session: AsyncSession, name: str, published: dict) -> list[dict]:
     """Save the rows of the event ``name`` with the values ``published``, and list what
     the event starts, each start as ``start_listed`` takes it. A workflow takes the
-    event when its filters equal the values of ``published``.
+    event when it has no ``when`` or its ``when`` gives true. A ``when`` or a ``lookup`` that
+    fails skips the workflow and gives one log line.
 
     Each record with ``saves``, in the order of the records of its file, saves one row
     as ``save_row`` says. The event of a watcher names its sign-in in ``sign_in``. Such an
     event saves a row only for an app that the live sign-in lists and that the person who
     signed in can use, and the row takes that person. A workflow with a record starts on
-    each row whose key equals the value of the event with the name of the key, in the
-    order of the ids, so a workflow finds the row that the same event saved. A value that
-    does not fit the key names no row. Each run of ``onEvent`` waits on its row, as the
-    person of the delivery.
+    each row whose key ``lookup`` gives or, without ``lookup``, whose key equals the value
+    of the event with the name of the key. Druks reads the rows in the order of the ids,
+    so a workflow finds the row that the same event saved. A value that does not fit the
+    key names no row. Each run of ``onEvent`` waits on its row, as the person of the
+    delivery.
 
     A workflow on a sign-in takes the event of a watcher, which names its sign-in in
     ``sign_in``. It starts on that sign-in, as the person who signed in, when the
     sign-in lists the app of the workflow, or the Workflow file. Its input typed with the
     service takes the sign-in, and each run waits on its sign-in."""
+    event_fields = registry.event_registry[name].model_fields
+    event = {field: value for field, value in published.items() if field in event_fields}
+    given = {"event": event, "now": TemplateTime.now(UTC)}
     sign_in = published.get("sign_in")
     connection = await Connection.get_or_none(sign_in) if sign_in else None
     listed = []
@@ -2048,37 +2103,47 @@ async def take_event(session: AsyncSession, name: str, published: dict) -> list[
             continue
         for record in app.manifest.records:
             if record.saves and name in record.saves.on_event:
-                listed += await save_row(session, app, record, name, published, connection)
+                listed += await save_row(session, app, record, name, published, connection, given)
     for listener in registry.iter_workflows():
         manifest = listener.manifest
         if not manifest or name not in manifest.runs.on_event:
             continue
-        filters = manifest.runs.on_event[name]
-        if any(published.get(field) != value for field, value in filters.items()):
-            continue
+        run = manifest.runs.on_event[name]
+        rows = [None]
+        held = {}
         if listener.subject is Connection:
             # A person lets an app or a Workflow file run on a sign-in of theirs in Settings.
-            if connection and (listener.app or listener.kind) in connection.row.apps:
-                held = {
-                    entry.name: sign_in
-                    for entry in manifest.inputs
-                    if entry.type == connection.service.slug
-                }
-                start = await get_event_start(session, listener, published | held, connection)
-                listed.append(start | {"account": connection.owner_id})
+            if not connection or (listener.app or listener.kind) not in connection.row.apps:
+                continue
+            rows = [connection]
+            held = {
+                entry.name: sign_in
+                for entry in manifest.inputs
+                if entry.type == connection.service.slug
+            }
+        record = listener.records[manifest.record] if manifest.record else None
+        key = record and next(field for field in record.fields if field.key)
+        try:
+            if not await event_matches(run.when, given):
+                continue
+            lookup = await get_event_key(run.lookup, key, given) if key else None
+        except constants.TEMPLATE_ERRORS as error:
+            reason = " ".join(str(error).splitlines())
+            logger.info("The event %s did not start %s: %s", name, manifest.name, reason)
             continue
-        rows = [None]
-        if manifest.record:
-            record = listener.records[manifest.record]
-            key = next(field for field in record.fields if field.key)
-            value = published.get(key.name)
+        if lookup:
+            _, value = lookup
             if is_empty(value):
                 continue
             try:
                 value = pydantic.TypeAdapter(
                     python_types.value_type(key, listener.records)
                 ).validate_python(value)
-            except pydantic.ValidationError:
+            except pydantic.ValidationError as error:
+                if run.lookup:
+                    logger.info(
+                        "The event %s did not start %s: %s", name, manifest.name, get_reasons(error)
+                    )
                 continue
             table = listener.subject.__table__
             rows = (
@@ -2086,21 +2151,36 @@ async def take_event(session: AsyncSession, name: str, published: dict) -> list[
                     select(listener.subject).where(table.c[key.name] == value).order_by(table.c.id)
                 )
             ).all()
-        for row in rows:
-            listed.append(await get_event_start(session, listener, published, row))
+        if not rows:
+            continue
+        inputs = [entry for entry in manifest.inputs if entry.name not in held]
+        try:
+            values = await fill_event_values(inputs, run.inputs, given)
+        except constants.TEMPLATE_ERRORS as error:
+            reason = " ".join(str(error).splitlines())
+            for row in rows:
+                start = get_listed_start(listener, row, inputs={}, account_id=None)
+                listed.append(start | {"reason": reason})
+            continue
+        if listener.subject is Connection:
+            start = await get_event_start(session, listener, values | held, connection)
+            listed.append(start | {"account": connection.owner_id})
+        else:
+            for row in rows:
+                listed.append(await get_event_start(session, listener, values, row))
     return listed
 
 
 async def get_event_start(
     session: AsyncSession,
     listener: type[Workflow],
-    published: dict,
+    values: dict,
     row: models.StoredSubject | Connection | None,
 ) -> dict:
-    """The start of ``listener``, the workflow of a file, on ``row`` for an event with the
-    values ``published``, as ``check_listed`` gives it. Each input that is no field of
-    the record takes the value of the event with its name, when that value is not
-    empty."""
+    """The start of ``listener``, the workflow of a file, on ``row`` for an event, as
+    ``check_listed`` gives it. An input that is no field of the record takes the value
+    with its name when it is not empty. A start by ``onEvent`` gives the inputs that its
+    templates filled. A start by ``onRecordAdd`` gives the values of the delivery."""
     manifest = listener.manifest
     fields = set()
     if manifest.record:
@@ -2108,7 +2188,7 @@ async def get_event_start(
     given = {
         entry.name: found
         for entry in manifest.inputs
-        if entry.name not in fields and not is_empty(found := published.get(entry.name))
+        if entry.name not in fields and not is_empty(found := values.get(entry.name))
     }
     start = get_listed_start(listener, row, inputs=given, account_id=None)
     return await check_listed(session, start, row)
@@ -2121,6 +2201,7 @@ async def save_row(
     name: str,
     published: dict,
     connection: Connection | None,
+    given: dict,
 ) -> list[dict]:
     """Save one row of ``record``, a record of the App file of ``app``, from the event
     ``name`` with the values ``published``, and list what the row starts, each start as
@@ -2133,7 +2214,8 @@ async def save_row(
     adds the row, and two deliveries with one new key make one row: the second one
     updates it. ``connection`` is the sign-in of the event of a watcher on a sign-in. A
     row that it adds, or a row whose one ``user`` field is empty, takes the person who
-    signed in there.
+    signed in there. ``given`` is what the templates of the delivery read: ``event`` and
+    ``now``.
 
     A new row starts each workflow that runs ``onRecordAdd`` on the record, as
     ``get_event_start`` says. A changed row starts the workflows that the change starts,
@@ -2158,67 +2240,36 @@ async def save_row(
     owner = records[list_name.partition(".")[0]] if list_name else None
     owner_key_field = owner and next(field for field in owner.fields if field.key)
     save = record.saves.on_event[name]
-    event_fields = registry.event_registry[name].model_fields
-    event = {field: value for field, value in published.items() if field in event_fields}
-    missing_fields = event_fields.keys() - event.keys()
-    now = TemplateTime.now(UTC)
-
-    async def fill(text: str, field: spec.Field | None = None):
-        is_typed = not field or field.many or field.type in constants.TYPED
-        template = get_template_from_text(text, is_typed=is_typed)
-        return await template.render_async(event=event, now=now)
-
-    given = {}
-    types = {}
+    fields = [field for field in record.fields if field.takes_event_value(records)]
     try:
-        if save.when and not pydantic.TypeAdapter(bool).validate_python(await fill(save.when)):
+        if not await event_matches(save.when, given):
             return []
-        for field in record.fields:
-            if not field.takes_event_value(records):
-                continue
-            if field.name in save.fields:
-                text = save.fields[field.name]
-
-                if (
-                    missing_fields
-                    and get_event_reads(jinja2.Environment().parse(text)) & missing_fields
-                ):
-                    continue
-                given[field.name] = await fill(text, field)
-            elif field.name in event:
-                given[field.name] = event[field.name]
-            else:
-                continue
-            types[field.name] = (python_types.value_type(field, records) | None, None)
-        lookup = {field: await fill(text, owner_key_field) for field, text in save.lookup.items()}
-    except pydantic.ValidationError:
-        logger.info(
-            "The event %s saved no %s: 'when' did not give true or false.", name, record.name
-        )
-        return []
+        values = await fill_event_values(fields, save.fields, given)
+        lookup = await get_event_key(save.lookup, owner_key_field, given) if owner else None
     except constants.TEMPLATE_ERRORS as error:
         reason = " ".join(str(error).splitlines())
         logger.info("The event %s saved no %s: %s", name, record.name, reason)
         return []
 
-    if is_empty(given.get(key.name)):
+    if is_empty(values.get(key.name)):
         logger.info("The event %s saved no %s: its key '%s' is empty.", name, record.name, key.name)
         return []
+    types = {
+        field.name: (python_types.value_type(field, records) | None, None)
+        for field in fields
+        if field.name in values
+    }
     body_model = python_types.create_model(
         f"save_{models.snake_name(record.name)}", types, schemas.ManifestInput
     )
     links = [field for field in record.fields if field.type in records and not field.many]
     changed = {}
     try:
-        values = body_model.model_validate(given).model_dump()
+        values = body_model.model_validate(values).model_dump()
         identity = {key.name: values[key.name]}
 
-        if owner:
-            if lookup:
-                [(key_name, owner_key)] = lookup.items()
-            else:
-                key_name = owner_key_field.name
-                owner_key = event.get(key_name)
+        if lookup:
+            key_name, owner_key = lookup
             key_type = pydantic.TypeAdapter(python_types.value_type(owner_key_field, records))
             owner_key = key_type.validate_python(owner_key)
             owner_id = await actions.get_linked_row_id(session, module, owner, key_name, owner_key)

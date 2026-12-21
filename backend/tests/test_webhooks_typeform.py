@@ -80,7 +80,8 @@ workflows:
   - name: note_response
     runs:
       onEvent:
-        typeform.form_response: {form_id: lT4Z3j}
+        typeform.form_response:
+          when: "{{ event.form_id == 'lT4Z3j' }}"
     inputs:
       - {name: response_id, type: text}
     steps:

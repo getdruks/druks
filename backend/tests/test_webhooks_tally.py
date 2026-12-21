@@ -80,7 +80,8 @@ workflows:
   - name: read_lead
     runs:
       onEvent:
-        tally.form_response: {form_id: VwbNEw}
+        tally.form_response:
+          when: "{{ event.form_id == 'VwbNEw' }}"
     inputs:
       - {name: submission_id, type: text}
     steps:

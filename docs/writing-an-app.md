@@ -2023,10 +2023,10 @@ missing field or a value of another type when the webhook makes the event. One
 event name has one class in the installation. Two webhooks that publish one event
 fill the same class, and a second class with a name that a class has already taken
 raises at import.
-[`druks check manifest`](manifest-files.md#check-a-manifest-file) reads the event classes to check
-each `onEvent` of a manifest file: the event, its fields, and the type of each filter
-value. Each published event starts the workflows of the files that name it
-([A start by an event](manifest-files.md#a-start-by-an-event)).
+[`druks check manifest`](manifest-files.md#check-a-manifest-file) reads the
+event classes to check each event and the fields that the templates in
+`onEvent` read. Each published event can start the workflows of the files
+that name it ([A start by an event](manifest-files.md#a-start-by-an-event)).
 
 A delivery that is a person's request, such as a ticket's status change, names
 that person. Override `get_actor_id()` to return the provider's id for the person.

@@ -162,7 +162,7 @@ one exact sender before a run starts, use the **YAML** tab.
 runs:
   onEvent:
     outlook_mail.email_received:
-      sender: billing@example.com
+      when: "{{ event.sender == 'billing@example.com' }}"
 ```
 
 The watcher reads the Inbox. To watch another folder, replace the watcher with
@@ -447,7 +447,7 @@ for meetings with outside guests, use the **YAML** tab:
 runs:
   onEvent:
     outlook_calendar.event_created:
-      has_outside_guests: true
+      when: "{{ event.has_outside_guests }}"
 ```
 
 ### When the watcher publishes an event

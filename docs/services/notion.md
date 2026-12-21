@@ -138,14 +138,14 @@ property of the page. A step reads the page by its ID, with
 [Retrieve a page](https://developers.notion.com/reference/retrieve-a-page).
 
 A new page of each database that the connection reads starts a run. To take
-only the pages of one database, filter on `database_id` in the **YAML** tab.
+only the pages of one database, use `when` in the **YAML** tab.
 Each workflow can select its own database, and the one watcher serves them all.
 
 ```yaml
 runs:
   onEvent:
     notion.page_created:
-      database_id: 8e2b6f0a-4c1d-4a5e-9b3f-2d7c1e6a9f40
+      when: "{{ event.database_id == '8e2b6f0a-4c1d-4a5e-9b3f-2d7c1e6a9f40' }}"
 ```
 
 ### When the watcher delivers pages
@@ -242,8 +242,8 @@ optional input.
 Notion counts the creation of a page as an edit. So a new page gives
 `notion.page_edited` as well as `notion.page_created`. As for a new page, a
 page that is not in a database starts no run, and the event holds no other
-property of the page. To take only the pages of one database, filter on
-`database_id`.
+property of the page. To take only the pages of one database, read
+`event.database_id` in `when`.
 
 A step that writes to its page, for example with `update_page`, edits the
 page. A later poll then gives `notion.page_edited` for that page again, and the

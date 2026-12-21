@@ -102,7 +102,8 @@ workflows:
     record: Peer
     runs:
       onEvent:
-        github.repo_pushed: {to_default_branch: true}
+        github.repo_pushed:
+          when: "{{ event.to_default_branch }}"
     steps:
       - name: publish
         uses: wrangler-deploy-repo
@@ -868,13 +869,6 @@ def schedule(manifest, record=None, **parts):
     manifest["workflows"].append(workflow)
 
 
-DROPS = (
-    "asks for an event that Druks drops for each workflow: a comment or a review of a bot, "
-    "the work of a person who cannot write to the repository, or a pull request from a fork. "
-    "No such event starts a workflow. Remove the filter."
-)
-
-
 def listen_to(manifest, on_event):
     manifest["workflows"][2]["runs"]["onEvent"] = on_event
 
@@ -1388,8 +1382,10 @@ def call(manifest, name, **arguments):
         ),
         (
             "peer-tracker.yaml",
-            lambda manifest: listen_to(manifest, {"github.repo_pushed": {"branch": "main"}}),
-            "workflows.2.runs.onEvent.github.repo_pushed",
+            lambda manifest: listen_to(
+                manifest, {"github.repo_pushed": {"when": "{{ event.branch == 'main' }}"}}
+            ),
+            "workflows.2.runs.onEvent.github.repo_pushed.when",
             "The event 'github.repo_pushed' has no field 'branch'. Its fields are: paths, repo, "
             "to_default_branch.",
         ),
@@ -2254,40 +2250,53 @@ def test_the_check_refuses_a_step_file_whose_sign_in_is_no_key_of_the_row(tmp_pa
     )
 
 
-def test_the_check_refuses_a_filter_on_an_event_that_druks_drops_or_of_another_type(tmp_path):
-    paths = write_installation(
-        tmp_path,
-        "peer-tracker.yaml",
-        lambda manifest: listen_to(
-            manifest,
-            {
-                "github.pr_opened": {"is_fork": True, "draft": True},
-                "github.pr_commented": {"author_is_bot": True, "author_can_write": False},
-                "github.pr_synchronized": {"is_fork": "true"},
-            },
+@pytest.mark.parametrize(
+    ("run", "reason"),
+    [
+        ({"to_default_branch": True}, "The format has no key 'to_default_branch' here."),
+        ({"when": "{{ event.repo "}, "Line 1 is not a template"),
+        ({"when": "{{ record.repo }}"}, "'record' names nothing."),
+        ({"lookup": {"Peer.repo": "{{ workflow.repo }}"}}, "'workflow' names nothing."),
+        ({"inputs": {"branch": "{{ workspace.path }}"}}, "'workspace' names nothing."),
+        ({"inputs": {"branch": "{{ event.ref }}"}}, "has no field 'ref'."),
+        ({"inputs": {"title": "{{ event.repo }}"}}, "has no input 'title'."),
+        ({"inputs": {"notes": "{{ event.repo }}"}}, "reads 'notes' from the row"),
+        ({"lookup": {}}, "Give exactly one entry in 'lookup'."),
+        (
+            {"lookup": {"Peer.repo": "{{ event.repo }}", "Peer.notes": "{{ event.repo }}"}},
+            "Give exactly one entry in 'lookup'.",
         ),
-    )
+        ({"lookup": {"repo": "{{ event.repo }}"}}, "Use 'Peer.repo' in 'lookup'."),
+        ({"lookup": {"Product.repo": "{{ event.repo }}"}}, "Use 'Peer.repo' in 'lookup'."),
+        ({"lookup": {"Peer.notes": "{{ event.repo }}"}}, "Use 'Peer.repo' in 'lookup'."),
+    ],
+)
+def test_the_check_refuses_an_event_that_cannot_start_the_workflow(tmp_path, run, reason):
+    def change(manifest):
+        push_with_branch(manifest, optional=True)
+        manifest["workflows"][2]["inputs"].append({"name": "notes", "optional": True})
+        listen_to(manifest, {"github.repo_pushed": run})
+
+    paths = write_installation(tmp_path, "peer-tracker.yaml", change)
 
     with pytest.raises(ManifestError) as refused:
         check_manifests(paths)
 
-    assert {tuple(line.split(": ", 2)[1:]) for line in str(refused.value).splitlines()} == {
-        ("workflows.2.runs.onEvent.github.pr_opened", f"The filter 'is_fork: true' {DROPS}"),
-        (
-            "workflows.2.runs.onEvent.github.pr_commented",
-            f"The filter 'author_is_bot: true' {DROPS}",
-        ),
-        (
-            "workflows.2.runs.onEvent.github.pr_commented",
-            f"The filter 'author_can_write: false' {DROPS}",
-        ),
-        (
-            "workflows.2.runs.onEvent.github.pr_synchronized",
-            "The filter 'is_fork: \"true\"' does not fit the field 'is_fork' of the event "
-            "'github.pr_synchronized': Input should be a valid boolean.",
-        ),
-    }
-    assert len(str(refused.value).splitlines()) == 4
+    assert reason in str(refused.value)
+
+
+def test_the_check_refuses_a_lookup_without_a_record(tmp_path):
+    def change(manifest):
+        manifest.update(
+            runs={"onEvent": {"github.repo_pushed": {"lookup": {"Peer.repo": "{{ event.repo }}"}}}}
+        )
+
+    paths = write_installation(tmp_path, "osv-scan-dependencies.yaml", change)
+
+    with pytest.raises(ManifestError) as refused:
+        check_manifests(paths)
+
+    assert "'lookup' needs a workflow with a record." in str(refused.value)
 
 
 def test_the_check_takes_a_value_of_an_instruction_that_reads_the_answer_of_its_agent(tmp_path):
@@ -2738,6 +2747,22 @@ def test_the_check_refuses_a_record_that_no_event_can_save_or_an_add_it_cannot_s
 
     assert str(refused.value).startswith(f"{tmp_path / 'peer-tracker.yaml'}: {key}: {reason}")
     assert len(str(refused.value).splitlines()) == 1
+
+
+def test_an_event_input_does_not_fill_the_input_of_a_run_on_record_add(tmp_path):
+    def change(manifest):
+        triage_mails(manifest)
+        manifest["workflows"][-1]["runs"]["onEvent"] = {
+            "cloudflare.deployed": {"inputs": {"urgency": "{{ event.subject }}"}}
+        }
+
+    paths = write_installation(tmp_path, "peer-tracker.yaml", change)
+
+    with pytest.raises(ManifestError) as refused:
+        check_manifests(paths)
+
+    [line] = str(refused.value).splitlines()
+    assert "runs 'onRecordAdd' on 'Mail'" in line and "requires the input 'urgency'" in line
 
 
 @pytest.mark.parametrize(

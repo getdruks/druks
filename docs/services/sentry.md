@@ -73,15 +73,14 @@ optional input.
 | `first_seen` | Time of the first event of the issue, as Sentry gives it |
 
 Each new issue of each project that the token reaches starts a run. To start a
-run only for errors, or only for one project, filter on `level` or `project`
-in the **YAML** tab.
+run only for errors, or only for one project, read `event.level` or
+`event.project` in `when` in the **YAML** tab.
 
 ```yaml
 runs:
   onEvent:
     sentry.issue_created:
-      level: error
-      project: web
+      when: "{{ event.level == 'error' and event.project == 'web' }}"
 ```
 
 Druks polls Sentry every five minutes with the token of the card, while a

@@ -165,7 +165,7 @@ def test_druks_toml_turns_off_an_app_file_and_the_check_still_reads_it(
 
 
 @pytest.fixture
-def pinger(tmp_path, monkeypatch):
+def pinger(tmp_path, monkeypatch, declared_services):
     """An installed Python app whose webhook publishes the event ``pinger.pinged``."""
     package = tmp_path / "druks_pinger"
     package.mkdir()
@@ -3478,6 +3478,102 @@ def test_a_record_that_events_save_has_no_add_and_one_that_no_workflow_works_on_
         "remove_host",
         "remove_ping",
     ]
+
+
+async def test_an_event_gives_a_required_input_and_a_need_by_another_name(
+    manifests, druks_db, pinger
+):
+    workflow = """
+workflows:
+  - name: notify
+    runs:
+      onEvent:
+        pinger.pinged:
+          inputs:
+            reference: "{{ event.host }}"
+    inputs:
+      - {name: reference, type: text}
+    needs: [reference]
+    steps:
+      - {name: send, run: "true"}
+"""
+    await load_records(manifests, druks_db, "ping_alerts", workflow)
+
+    [start] = await take_event(druks_db, "pinger.pinged", {"host": "12345"})
+
+    assert "reason" not in start
+    assert start["inputs"] == {"reference": "12345"}
+
+
+async def test_only_the_direct_start_takes_the_input_template_of_the_event(
+    manifests, druks_db, pinger
+):
+    workflow = """
+workflows:
+  - name: notify
+    record: Ping
+    runs:
+      onRecordAdd: true
+      onEvent:
+        pinger.pinged:
+          inputs:
+            owner: "{{ event.host }}"
+    inputs:
+      - {name: owner, type: text}
+    steps:
+      - {name: send, run: "true"}
+"""
+    await load_records(manifests, druks_db, "ping_starts", PINGS + workflow)
+
+    added, direct = await take_event(druks_db, "pinger.pinged", {"host": "web", "owner": "Ana"})
+
+    assert added["inputs"] == {"owner": "Ana"}
+    assert direct["inputs"] == {"owner": "web"}
+
+
+@pytest.mark.parametrize(
+    ("name", "run", "reason"),
+    [
+        ("bad_when", 'when: "{{ event.host }}"', "when"),
+        ("failed_when", 'when: "{{ 1 / 0 }}"', "division by zero"),
+        ("failed_lookup", 'lookup: {Host.host: "{{ 1 / 0 }}"}', "division by zero"),
+    ],
+)
+async def test_a_failed_when_or_lookup_skips_one_workflow_and_logs_once(
+    manifests, druks_db, pinger, caplog, name, run, reason
+):
+    workflows = f"""
+records:
+  - name: Host
+    fields:
+      - {{name: host, type: text, key: true}}
+workflows:
+  - name: inspect_host
+    record: Host
+    runs:
+      onEvent:
+        pinger.pinged:
+          {run}
+    steps:
+      - {{name: inspect, run: "true"}}
+  - name: notify
+    runs:
+      onEvent:
+        pinger.pinged: {{}}
+    steps:
+      - {{name: send, run: "true"}}
+"""
+    records = await load_records(manifests, druks_db, name, workflows)
+    await add_row(druks_db, records.Host, {"host": "web"})
+    caplog.set_level("INFO", logger="druks.manifests.steps")
+
+    [start] = await take_event(druks_db, "pinger.pinged", {"host": "web"})
+
+    assert start["workflow"] == f"{name}.notify"
+    [line] = caplog.messages
+    assert (
+        line.startswith("The event pinger.pinged did not start inspect_host: ") and reason in line
+    )
 
 
 PING_REPORTS = """

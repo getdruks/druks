@@ -697,7 +697,13 @@ workflows:
     record: Site
     runs:
       onEvent:
-        site.pushed: {to_default_branch: true}
+        site.pushed:
+          when: "{{ event.to_default_branch }}"
+        site.tagged:
+          lookup:
+            Site.repo: "{{ event.owner }}/{{ event.project }}"
+          inputs:
+            paths: "{{ event.files | default(['fallback.html']) | list }}"
     needs: [note]
     inputs:
       - {name: branch, optional: true}
@@ -707,7 +713,8 @@ workflows:
   - name: note_push
     runs:
       onEvent:
-        site.pushed: {branch: main}
+        site.pushed:
+          when: "{{ event.branch == 'main' }}"
         site.forked: {}
     inputs:
       - {name: repo, type: text}
@@ -856,9 +863,13 @@ kind: Workflow
 name: sort-new-mail
 runs:
   onEvent:
-    mailhost.mail_received: {}
+    mailhost.mail_received:
+      when: "{{ event.sender != 'bot' }}"
+      inputs:
+        author: "{{ event.sender }}"
 inputs:
   - {name: account, type: mailhost}
+  - {name: author, type: text}
 steps:
   - {name: sort, run: sort, access: [mailhost.compose]}
 """
@@ -1342,6 +1353,13 @@ async def runtime(tmp_path_factory):
         to_default_branch: object
         paths: object
         branch: object
+
+    class SiteTagged(WebhookEvent):
+        name = "site.tagged"
+        owner: object
+        project: object
+        files: object
+        paths: object
 
     class SiteForked(WebhookEvent):
         name = "site.forked"
@@ -3262,20 +3280,53 @@ async def test_a_push_starts_the_workflow_on_the_row_of_its_key_and_one_with_no_
         assert await session.scalar(select(sites.c.branch).where(sites.c.id == site.id)) == "dev"
 
 
-async def test_a_filter_on_a_top_field_and_one_on_the_payload_each_stop_another_value(runtime, box):
+async def test_a_false_when_skips_only_the_workflow_that_names_it(runtime, box):
     answering_scripts(box)
-    site = await add_site(runtime, "acme/filters", note="ready")
+    site = await add_site(runtime, "acme/conditions", note="ready")
     notes = await list_run_ids(runtime, NOTE)
 
-    # 'publish_site' filters on the top field 'to_default_branch', and 'note_push' on the
-    # field 'branch' of the payload.
-    await deliver("site.pushed", **push("acme/filters") | {"to_default_branch": False})
+    await deliver("site.pushed", **push("acme/conditions") | {"to_default_branch": False})
     [noted] = await list_new_runs(runtime, NOTE, notes)
-    await deliver("site.pushed", **push("acme/filters") | {"branch": "dev"})
+    await deliver("site.pushed", **push("acme/conditions") | {"branch": "dev"})
 
     [published] = await list_ended_runs(runtime, PUBLISH, site)
     assert (noted.state, published.state) == (RunState.FINISHED, RunState.FINISHED)
     assert await list_new_runs(runtime, NOTE, notes | {noted.id}) == []
+
+
+async def test_lookup_starts_a_run_on_the_row_named_by_two_event_values(runtime, box):
+    answering_scripts(box)
+    site = await add_site(runtime, "acme/tags", note="ready")
+
+    await deliver("site.tagged", owner="acme", project="tags", files=["index.html"])
+
+    [published] = await list_ended_runs(runtime, PUBLISH, site)
+    assert published.state == RunState.FINISHED
+    [read] = list_stdins(box, "publish")
+    assert read["workflow"]["paths"] == ["index.html"]
+
+
+async def test_a_missing_value_leaves_out_the_input_even_when_the_event_has_its_name(runtime, box):
+    answering_scripts(box)
+    site = await add_site(runtime, "acme/missing", note="ready")
+
+    await deliver("site.tagged", owner="acme", project="missing", paths=["other.html"])
+
+    [published] = await list_ended_runs(runtime, PUBLISH, site)
+    assert published.state == RunState.FINISHED
+    [read] = list_stdins(box, "publish")
+    assert not read["workflow"].get("paths")
+
+
+async def test_a_failed_input_template_gives_one_feed_line_on_the_row(runtime, box):
+    site = await add_site(runtime, "acme/bad", note="ready")
+
+    delivered = await deliver("site.tagged", owner="acme", project="bad", files=3)
+
+    assert delivered.status_code == 200
+    assert await list_ended_runs(runtime, PUBLISH, site) == []
+    [line] = await list_feed_lines(runtime, "workflow.not_started", site)
+    assert line.startswith(f"publish_site on row {site.id}: ") and "not iterable" in line
 
 
 async def test_druks_drops_a_fork_a_bot_and_a_person_who_cannot_write_for_each_workflow(
@@ -3869,7 +3920,7 @@ async def test_a_workflow_file_runs_on_the_sign_in_of_each_person_who_lets_it(
     assert "sort-new-mail" in service_registry.get("mailhost").list_sign_in_apps()
     async with session_scope(runtime.engine) as session:
         (await session.get(VaultSecret, sign_in)).apps = ["sort-new-mail"]
-    answering_calls(monkeypatch, [("1", [{"sender": "a"}])])
+    answering_calls(monkeypatch, [("1", [{"sender": "bot"}, {"sender": "12345"}])])
     before = await list_run_ids(runtime, "sort-new-mail")
 
     [polled] = await tick_runs(runtime, WATCH)
@@ -3878,6 +3929,8 @@ async def test_a_workflow_file_runs_on_the_sign_in_of_each_person_who_lets_it(
     [run] = await list_new_runs(runtime, "sort-new-mail", before)
     assert (run.state, run.failure, run.account_id) == (RunState.FINISHED, None, ana.id)
     assert run.is_hidden_from(ben.id)
+    [read] = list_stdins(box, "sort")
+    assert read["workflow"]["author"] == "12345"
     assert await get_sign_in_refs(runtime.engine, run.id) == [
         (sign_in, "api.mailhost.example", ["mail.compose"])
     ]
