@@ -59,7 +59,7 @@ from druks.files import File
 from druks.files.constants import MAX_UPLOAD_BYTES
 from druks.files.models import FileRecord
 from druks.harnesses.providers import AnthropicProvider
-from druks.manifests import actions, constants, steps
+from druks.manifests import actions, constants, pages, steps
 from druks.manifests.check import check_manifests
 from druks.manifests.exceptions import StepCheckError
 from druks.manifests.models import WatcherPosition
@@ -1108,7 +1108,45 @@ records:
     fields:
       - {name: size, type: text, key: true}
       - {name: asset, type: file}
+  - name: Placement
+    fields:
+      - {name: title, type: text, key: true}
+      - {name: body, type: markdown, editable: true}
+      - {name: cover, type: file, editable: true}
+      - {name: public, type: boolean}
+      - {name: approval, type: approval, of: [body, cover, public]}
 workflows:
+  - name: review_post
+    record: Placement
+    steps:
+      - {name: review, ask: [body, cover, public], approves: approval}
+      - name: receipt
+        needs: [approval]
+        outputs:
+          - {name: signed, value: "{{ record.approval.by }} {{ record.approval.at }}"}
+      - {name: read_post, run: read_post}
+  - name: publish_post
+    record: Placement
+    runs:
+      onDemand: true
+    needs: [approval]
+    inputs:
+      - {name: cover}
+    steps:
+      - {name: publish, run: publish}
+  - name: check_post
+    record: Placement
+    runs:
+      onRecordChange: [Placement.approval]
+    steps:
+      - {name: check_post, run: check_post}
+  - name: clear_approval
+    record: Placement
+    steps:
+      - name: clear
+        run: clear
+        outputs:
+          - {name: approval}
   - name: render
     record: Creative
     steps:
@@ -4865,6 +4903,158 @@ async def test_an_agent_answers_a_file_by_its_path_and_an_echo_keeps_it_with_no_
     # An agent reads what the file is. Druks puts no file of a row in its box.
     assert box.uploads == []
     assert len(await list_ended_runs(runtime, "post_creatives.follow", creative)) == 1
+
+
+async def review_post(runtime, box, title):
+    answering_scripts(box)
+    review = get_workflow("post_creatives.review_post")
+    post = await add_row(
+        runtime.engine,
+        review.subject,
+        title=title,
+        body="First",
+        cover=await store_file(runtime, "cover.png"),
+        public=False,
+    )
+    run_id = await review.start(subject=post)
+    _, ask = await wait_for_the_ask(runtime.engine, run_id)
+    return post, run_id, ask
+
+
+async def test_continue_approves_the_values_of_the_ask_and_lets_the_workflow_start(runtime, box):
+    post, run_id, ask = await review_post(runtime, box, "approved")
+    before = datetime.now(UTC)
+
+    await answer_the_ask(runtime.engine, run_id, "continue", {})
+    await wait_for_the_end(runtime.engine, run_id)
+
+    assert ask["context"][-1] == {"block": "text", "text": "Public: No"}
+    async with asgi_client(admin_api()) as client:
+        published = await client.post(
+            f"/api/post_creatives/actions/records/placement/{post.id}/workflows/publish_post/start"
+        )
+    assert published.status_code == 202
+    await wait_for_the_end(runtime.engine, published.json())
+    [given] = list_stdins(box, "publish")
+    approval = given["record"]["approval"]
+    assert set(approval) == {"by", "at"}
+    assert approval["by"] == "op@example.com"
+    assert before <= datetime.fromisoformat(approval["at"]) <= datetime.now(UTC)
+    [read] = list_stdins(box, "read_post")
+    assert read["workflow"]["signed"] == f"op@example.com {approval['at']}"
+
+
+async def test_a_start_cannot_use_an_approval_for_another_cover(runtime, box):
+    post, run_id, _ = await review_post(runtime, box, "input")
+    await answer_the_ask(runtime.engine, run_id, "continue", {})
+    await wait_for_the_end(runtime.engine, run_id)
+    cover = await store_file(runtime, "second.png")
+
+    async with asgi_client(admin_api()) as client:
+        refused = await client.post(
+            f"/api/post_creatives/actions/records/placement/{post.id}/workflows/publish_post/start",
+            json={"cover": cover.id},
+        )
+
+    assert refused.status_code == 422
+    assert "'approval'" in refused.json()["detail"]
+
+
+async def test_another_cover_with_the_same_name_empties_the_approval_and_starts_its_listeners(
+    runtime, box
+):
+    post, run_id, _ = await review_post(runtime, box, "new cover")
+    await answer_the_ask(runtime.engine, run_id, "continue", {})
+    await wait_for_the_end(runtime.engine, run_id)
+    await list_ended_runs(runtime, "post_creatives.check_post", post)
+    cover = await store_file(runtime, "cover.png")
+    path = f"/api/post_creatives/actions/records/placement/{post.id}"
+
+    async with asgi_client(admin_api()) as client:
+        edit = await client.post(f"{path}/edit", json={"cover": cover.id})
+        refused = await client.post(f"{path}/workflows/publish_post/start")
+
+    [started] = edit.json()["started"]
+    assert started["workflow"] == "check_post"
+    await wait_for_the_end(runtime.engine, started["run"])
+    assert not list_stdins(box, "check_post")[-1]["record"]["approval"]
+    assert refused.status_code == 422
+    assert "'approval'" in refused.json()["detail"]
+
+
+async def test_an_edit_while_the_run_waits_leaves_the_approval_empty(runtime, box):
+    post, run_id, _ = await review_post(runtime, box, "changed")
+    async with asgi_client(admin_api()) as client:
+        await client.post(
+            f"/api/post_creatives/actions/records/placement/{post.id}/edit", json={"body": "Second"}
+        )
+
+    await answer_the_ask(runtime.engine, run_id, "continue", {})
+    await wait_for_the_end(runtime.engine, run_id)
+
+    [read] = list_stdins(box, "read_post")
+    assert read["record"]["body"] == "Second"
+    assert not read["record"]["approval"]
+    assert "signed" not in read["workflow"]
+    assert not await list_ended_runs(runtime, "post_creatives.check_post", post)
+
+
+async def test_the_cell_and_the_list_show_only_the_person_and_time_while_the_values_match(
+    runtime, box
+):
+    post, run_id, _ = await review_post(runtime, box, "visible")
+    await answer_the_ask(runtime.engine, run_id, "continue", {})
+    await wait_for_the_end(runtime.engine, run_id)
+    [read] = list_stdins(box, "read_post")
+    approval = read["record"]["approval"]
+    app = app_registry.get("post_creatives")
+    record = get_workflow("post_creatives.review_post").records["Placement"]
+
+    async def cell():
+        async with session_scope(runtime.engine):
+            page = await pages.get_record_page(app, app.manifest, record, post.id)
+        return next(
+            fact.value for fact in page.blocks[0].blocks[0].facts if fact.label == "Approval"
+        )
+
+    async with asgi_client(admin_api()) as client:
+        path = "/api/post_creatives/actions/records/placement"
+        row = (await client.get(path, params={"key": post.key})).json()["rows"][0]
+        assert row["fields"]["approval"] == approval
+        assert await cell() == ui.TextValue(approval["by"], description=approval["at"])
+
+        await client.post(f"{path}/{post.id}/edit", json={"body": "Changed"})
+
+        row = (await client.get(path, params={"key": post.key})).json()["rows"][0]
+        assert not row["fields"]["approval"]
+        assert await cell() == ui.TextValue("")
+
+
+async def test_stop_writes_no_approval(runtime, box):
+    post, run_id, _ = await review_post(runtime, box, "stopped")
+
+    await answer_the_ask(runtime.engine, run_id, "stop", {})
+    await wait_for_the_end(runtime.engine, run_id)
+
+    assert await list_rows(runtime.engine, type(post), "approval", id=post.id) == [(None,)]
+
+
+async def test_a_script_can_only_clear_an_approval(runtime, box):
+    post, run_id, _ = await review_post(runtime, box, "clear")
+    await answer_the_ask(runtime.engine, run_id, "continue", {})
+    await wait_for_the_end(runtime.engine, run_id)
+    await list_ended_runs(runtime, "post_creatives.check_post", post)
+    clear = get_workflow("post_creatives.clear_approval")
+    answering_scripts(box, clear={"approval": {"by": "somebody"}})
+
+    refused = await wait_for_the_end(runtime.engine, await clear.start(subject=post))
+
+    assert refused.state == RunState.FAILED
+    assert "approval" in refused.failure
+    answering_scripts(box, clear={"approval": None})
+    cleared = await wait_for_the_end(runtime.engine, await clear.start(subject=post))
+    assert cleared.state == RunState.FINISHED
+    assert await list_rows(runtime.engine, type(post), "approval", id=post.id) == [(None,)]
 
 
 async def test_an_ask_plays_the_mp4_of_the_row_and_shows_the_image_of_its_linked_row(runtime, box):

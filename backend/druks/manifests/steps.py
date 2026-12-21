@@ -10,8 +10,9 @@ run a finished step again, a write that runs again saves the answer that the scr
 gave, and a step that the run skipped stays skipped. An ``instruction`` step, and a
 ``uses`` step on a Step file with a ``prompt``, is three: ``<kind>.step.<name>.read``,
 the call ``<kind>.step.<name>``, and ``<kind>.step.<name>.write``. An ``ask`` step is
-the one checkpoint ``<kind>.step.<name>.read``, and then the run waits on the gate
-``ask``. A ``uses`` step on a Workflow file is two: ``<kind>.step.<name>.read``, which
+the checkpoint ``<kind>.step.<name>.read``, and then the run waits on the gate
+``ask``. With ``approves``, the run saves the approval in ``<kind>.step.<name>.write``
+after Continue. A ``uses`` step on a Workflow file is two: ``<kind>.step.<name>.read``, which
 lists the start of the workflow of that file, and ``<kind>.step.<name>.write``, which
 saves its outputs. Between them the body starts that workflow and waits for it. A step
 with an ``actor`` starts with one more checkpoint, ``<kind>.step.<name>.actor``, which
@@ -231,6 +232,7 @@ def declare_steps(
         if not (field.many and field.type in records)
     ]
     column_names = {field.name for field in columns}
+    approvals = {field.name: field for field in columns if field.type == "approval"}
     field_inputs = [entry for entry in workflow.inputs if entry.name in column_names]
     link_keys = {
         field.name: next(key.name for key in records[field.type].fields if key.key)
@@ -388,7 +390,8 @@ def declare_steps(
 
     # A step is the attribute ``step.<name>``, so this name is the name of no step.
     attributes = {"run.values": step(read_values)}
-    # What the body runs of each step that asks nobody, by the name of the step.
+    # What the body runs of each step, by the name of the step. An ``ask`` step has one
+    # only to save its approval.
     runs = {}
     # What ``try_step`` runs of each step, the part that holds its script, and the values
     # that a run has before it, by the name of the step.
@@ -467,12 +470,10 @@ def declare_steps(
                 result = None
                 given = await getattr(self, f"step.{workflow_step.name}.read")(values)
                 if given:
-                    questions, blocks = get_asked(
-                        asked[workflow_step.name],
-                        given,
-                        link_names=set(link_keys),
-                        records=records,
-                    )
+                    shown = {
+                        name: read_value(name, given, set(link_keys)) for name in workflow_step.ask
+                    }
+                    questions, blocks = get_asked(asked[workflow_step.name], shown, records)
                     if not (questions or blocks):
                         break
                     request = {
@@ -496,7 +497,17 @@ def declare_steps(
                     answers = [
                         reply.answers.get(str(position), "") for position in range(len(questions))
                     ]
-                    result = {"answer": {"answers": answers}}
+                    result = {"answer": {}}
+                    if workflow_step.approves:
+                        field = approvals[workflow_step.approves]
+                        result = await runs[workflow_step.name](
+                            self,
+                            {
+                                "by": reply.answered_by,
+                                "values": record.get_covered_values(field, shown),
+                            },
+                        )
+                    result["answer"]["answers"] = answers
             else:
                 try:
                     result = await runs[workflow_step.name](self, values)
@@ -682,8 +693,9 @@ def declare_step(
     the step leaves out, but a null empties a ``file`` field. Druks fills each ``value``
     output after the answer, so its template reads the answer as ``workflow.<name>``.
 
-    A step with ``ask`` is the one method ``step.<name>.read``. The body asks the person
-    with what the method returns.
+    A step with ``ask`` has the method ``step.<name>.read``. The body asks the person
+    with what the method returns. With ``approves``, ``step.<name>.write`` saves the
+    approval of those values after Continue.
 
     A step with ``uses`` runs ``step_file``, its Step file, as a step with the ``run`` or
     the ``prompt``, the ``secrets`` and the outputs of that file. The Step file reads
@@ -723,8 +735,9 @@ def declare_step(
     ``get_skip_reason(given)`` says why ``needs``, ``when`` or ``actor`` skip the step, and
     gives an empty text for a step that runs. ``shape(given)`` is what ``read`` gives of
     the row and the values for a step that runs. ``try_answer(given)`` is what
-    ``try_step`` gives for it. An ``ask`` step has no ``run`` and no ``try_answer``: the
-    body asks the person itself."""
+    ``try_step`` gives for it. An ``ask`` step has no ``try_answer``, and the body asks
+    the person itself. Its ``run(approval)`` saves the approval of a step with
+    ``approves``, and a step with no ``approves`` has no ``run``."""
     attribute = f"step.{workflow_step.name}"
     call_started = f"{attribute}.started"
     templates = {}
@@ -969,11 +982,20 @@ def declare_step(
                 f"{get_reasons(error)}. Correct the 'value' of the output, or its type."
             ) from error
 
-    async def write(self: Workflow, checked_answers: list[pydantic.BaseModel]) -> dict:
+    async def write(
+        self: Workflow,
+        checked_answers: list[pydantic.BaseModel],
+        *,
+        approval: dict | None = None,
+    ) -> dict:
         failure = f"The step '{workflow_step.name}' of the workflow '{self.kind}'"
         answer = {}
         fields = {}
         listed_rows = {}
+        if approval:
+            if not approval["by"]:
+                raise FatalError(f"{failure} has no approver. Answer the ask as a signed-in user.")
+            fields[workflow_step.approves] = approval | {"at": datetime.now(UTC).isoformat()}
         for checked in checked_answers:
             # An optional output that the step leaves out changes no field.
             answer |= checked.model_dump(mode="json", exclude_unset=True)
@@ -1239,6 +1261,9 @@ def declare_step(
             result["is_ready"] = await is_true("until", repeat.until, given)
         return result
 
+    async def write_approval(self: Workflow, approval: dict) -> dict:
+        return await write(self, [], approval=approval)
+
     async def write_agent_answer(self: Workflow, given: dict, agent_answer: dict) -> dict:
         # The contract of an agent has no default, so the agent answers an optional
         # output that it leaves out with a null. False, 0 and an empty list are answers.
@@ -1399,7 +1424,11 @@ def declare_step(
         methods = {f"{attribute}.read": read_call, f"{attribute}.write": write_called_outputs}
         return methods, run_called, get_skip_reason, shape, try_called
     if workflow_step.ask:
-        return {f"{attribute}.read": read}, None, get_skip_reason, shape, None
+        methods = {f"{attribute}.read": read}
+        if workflow_step.approves:
+            methods[f"{attribute}.write"] = write_approval
+            return methods, save_answer, get_skip_reason, shape, None
+        return methods, None, get_skip_reason, shape, None
     if instruction or (step_file and step_file.prompt):
         methods = {f"{attribute}.read": read, f"{attribute}.write": write_agent_answer}
         run, try_answer = run_agent, try_agent
@@ -1656,22 +1685,21 @@ def read_value(name: str, given: dict, link_names: set[str]):
 
 def get_asked(
     asked: list[tuple[str, spec.Entry]],
-    given: dict,
-    *,
-    link_names: set[str],
+    shown: dict,
     records: dict[str, spec.Record],
 ) -> tuple[list[str], list[ui.Block]]:
-    """The questions and the context of an ``ask`` step, from ``given``, what the step
+    """The questions and the context of an ``ask`` step, from ``shown``, what the step
     read. ``asked`` holds each name of ``ask`` with the part that gives its type. Each
     item of a ``many`` text is one question. Each other value is one block of the
     context, by its type: a ``markdown`` is a ``ui.Markdown``, a ``text`` is a
     ``ui.Text``, a ``file`` is what ``pages.get_file_block`` gives, and rows are a
-    ``ui.Table`` with one column for each plain field. An empty value gives nothing."""
+    ``ui.Table`` with one column for each plain field. The step shows each other type that
+    it approves as text with the label of the field. An empty value gives nothing."""
     questions = []
     blocks = []
     for name, declaration in asked:
-        value = read_value(name, given, link_names)
-        if not value:
+        value = shown[name]
+        if is_empty(value):
             continue
         form = spec.get_asked_form(declaration, records)
         if form == "questions":
@@ -1682,7 +1710,7 @@ def get_asked(
             blocks.append(ui.Text(value))
         elif form == "file":
             blocks.append(pages.get_file_block(ui.FileSummary.model_validate(value)))
-        else:
+        elif form == "rows":
             listed = records.get(declaration.type)
             fields = [
                 field
@@ -1705,6 +1733,14 @@ def get_asked(
                     ],
                 )
             )
+        else:
+            if declaration.many:
+                text = to_json(value).decode()
+            elif declaration.type == "boolean":
+                text = "Yes" if value else "No"
+            else:
+                text = str(value)
+            blocks.append(ui.Text(f"{declaration.get_label()}: {text}"))
     return questions, blocks
 
 
@@ -2081,8 +2117,8 @@ async def save_row(
     or a ``when`` that gives no boolean skips the record and gives one log line. Each
     field without a template and named like a field of the event takes its value, read
     as the type of the field, when the delivery has it, also when it is empty. A ``many``
-    field that lists a record, a ``user`` field and a ``file`` field take nothing. A row
-    with the key of the event takes the values that differ. Else Druks
+    field that lists a record, a ``user`` field, a ``file`` field and an approval take
+    nothing. A row with the key of the event takes the values that differ. Else Druks
     adds the row, and two deliveries with one new key make one row: the second one
     updates it. ``connection`` is the sign-in of the event of a watcher on a sign-in. A
     row that it adds, or a row whose one ``user`` field is empty, takes the person who
@@ -2203,7 +2239,7 @@ async def save_row(
             session, module, manifest.workflows, record, row_id=row_id, values=columns
         )
         if list_name:
-            changed[record.name, row_id] = actions.get_changed_names(record, columns, is_new=True)
+            changed[record.name, row_id] = actions.get_changed_names(record, columns)
             return await list_change_starts(session, module, manifest.workflows, records, changed)
         added = await session.get(model, row_id)
         return [
@@ -2564,7 +2600,9 @@ async def save_rows(
                     if actions.is_changed(value, stored[name])
                 }
                 if differing:
-                    changed[listed.name, row_id] = actions.get_changed_names(listed, differing)
+                    changed[listed.name, row_id] = actions.get_changed_names(
+                        listed, differing, stored
+                    )
                     await session.execute(
                         update(table).where(table.c.id == row_id).values(differing)
                     )
@@ -2573,9 +2611,7 @@ async def save_rows(
                     )
             else:
                 row_id = await session.scalar(insert(table).values(values).returning(table.c.id))
-                changed[listed.name, row_id] = actions.get_changed_names(
-                    listed, values, is_new=True
-                )
+                changed[listed.name, row_id] = actions.get_changed_names(listed, values)
                 await actions.set_timers(
                     session, module, workflows, listed, row_id=row_id, values=values
                 )
@@ -2654,9 +2690,12 @@ async def read_record(
 
 def get_fields(record: spec.Record, row) -> dict:
     """The fields of ``record`` that are columns of ``row``, by name. A file gives its id,
-    its name, its size and its content type."""
+    its name, its size and its content type. An approval gives the person and the time
+    only while the row holds the values that the person saw."""
     values = {field.name: row[field.name] for field in record.fields if field.name in row}
     for field in record.fields:
         if field.type == "file" and values.get(field.name):
             values[field.name] = StoredFile.model_validate(values[field.name]).model_dump()
+        elif field.type == "approval":
+            values[field.name] = record.get_approval(field, row)
     return values

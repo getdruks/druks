@@ -393,7 +393,7 @@ def declare_records(app: type[App], manifest: spec.App) -> None:
         for field in record.fields:
             if field.many and field.type in records:
                 owners.setdefault(field.type, []).append(record.name)
-    plain_types = {"number": float, "boolean": bool, "time": datetime}
+    plain_types = {"number": float, "boolean": bool, "time": datetime, "approval": dict}
     services = {service.slug: service for service in registry.service_registry.declared()}
     for record in manifest.records:
         annotations = {}

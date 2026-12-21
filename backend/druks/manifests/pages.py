@@ -404,6 +404,9 @@ def get_cells(
             cells.append(get_link_cell(lookups[name], read_value(model, name, row)))
         elif field.type == "user":
             cells.append(ui.TextValue(lookups[name].get(read_value(model, name, row), "")))
+        elif field.type == "approval":
+            values = {column: read_value(model, column, row) for column in [name, *field.covers]}
+            cells.append(get_value_cell(field, record.get_approval(field, values)))
         elif field.type == "file":
             file = read_value(model, name, row)
             if not file:
@@ -448,6 +451,8 @@ def get_value_cell(field: spec.Field, value):
     if field.many:
         return ui.TextValue(", ".join(str(each) for each in value))
     match field.type:
+        case "approval":
+            return ui.TextValue(value["by"], description=value["at"])
         case "boolean":
             return ui.TextValue("Yes" if value else "No")
         case "number":

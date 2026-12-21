@@ -5,6 +5,7 @@ a name that points to another part."""
 import hashlib
 import math
 import re
+from datetime import UTC, datetime
 from typing import Annotated, Literal
 
 import pydantic
@@ -25,6 +26,7 @@ from pydantic_core import PydanticCustomError
 from druks.mcp.constants import HEADER_NAME_PATTERN
 
 from . import constants
+from .contracts import StoredFile
 
 
 def named(pattern: str, fix: str) -> AfterValidator:
@@ -223,7 +225,7 @@ class Entry(Part):
 
     @model_validator(mode="after")
     def refuse_many_of_a_single_type(self) -> "Entry":
-        held = {"user": "one user of Druks", "file": "one file"}
+        held = {"user": "one user of Druks", "file": "one file", "approval": "one approval"}
         if self.many and self.type in held:
             raise PydanticCustomError(
                 "many_of_a_single_type",
@@ -269,6 +271,7 @@ class Field(Entry):
 
     key: bool = False
     editable: bool = False
+    covers: list[Slug] = pydantic.Field([], alias="of")
 
     @property
     def is_required(self) -> bool:
@@ -281,7 +284,9 @@ class Field(Entry):
 
     def takes_event_value(self, records: dict[str, "Record"]) -> bool:
         """Whether an event can give this field a value."""
-        return self.type not in ("user", "file") and not (self.many and self.type in records)
+        return self.type not in ("user", "file", "approval") and not (
+            self.many and self.type in records
+        )
 
     @model_validator(mode="after")
     def refuse_no_type(self) -> "Field":
@@ -291,6 +296,27 @@ class Field(Entry):
                 "The field '{name}' has no type. Give it a 'type', or 'choices' for a text "
                 "with a few values.",
                 {"name": self.name},
+            )
+        return self
+
+    @model_validator(mode="after")
+    def refuse_a_wrong_approval(self) -> "Field":
+        if self.type == "approval":
+            if not self.covers:
+                raise PydanticCustomError(
+                    "empty_approval",
+                    "The approval covers no field. Name at least one field in 'of'.",
+                )
+            if self.key or self.editable:
+                raise PydanticCustomError(
+                    "editable_approval",
+                    "An approval cannot be a key or an editable field. "
+                    "Remove 'key' and 'editable'.",
+                )
+        elif self.covers:
+            raise PydanticCustomError(
+                "of_without_approval",
+                "Only an approval takes 'of'. Remove 'of' or give the field the type 'approval'.",
             )
         return self
 
@@ -391,6 +417,33 @@ class Record(Part):
             if field.many and field.type == listed.name:
                 return field
 
+    def get_covered_values(self, approval_field: Field, values: dict) -> dict:
+        """What ``values`` holds for each field that the approval covers. Only the id
+        identifies a file."""
+        covered = {}
+        for field in self.fields:
+            if field.name not in approval_field.covers:
+                continue
+            value = values[field.name]
+            if field.type == "file" and value:
+                value = StoredFile.model_validate(value).id
+            elif field.type == "time" and value:
+                # The run and the row can give the same time with different offsets.
+                times = [
+                    datetime.fromisoformat(str(time)).astimezone(UTC).isoformat()
+                    for time in (value if field.many else [value])
+                ]
+                value = times if field.many else times[0]
+            covered[field.name] = value
+        return covered
+
+    def get_approval(self, approval_field: Field, row) -> dict | None:
+        """Only the person and the time of an approval that still matches the row."""
+        approval = row[approval_field.name]
+
+        if approval and approval["values"] == self.get_covered_values(approval_field, row):
+            return {"by": approval["by"], "at": approval["at"]}
+
     @field_validator("name")
     @classmethod
     def refuse_the_name_of_a_type(cls, name: str) -> str:
@@ -441,6 +494,16 @@ class Value(Entry):
 
     optional: bool = False
     fields: Annotated[list["Value"], AfterValidator(refuse_a_name_twice)] = []
+
+    @field_validator("type")
+    @classmethod
+    def refuse_approval(cls, type_name: str | None) -> str | None:
+        if type_name == "approval":
+            raise PydanticCustomError(
+                "approval_outside_record",
+                "Only a field of a record can have the type 'approval'. Use another type.",
+            )
+        return type_name
 
     @property
     def is_required(self) -> bool:
@@ -508,6 +571,7 @@ class WorkflowStep(Part):
     shell: Shell | None = None
     instruction: str | None = None
     ask: list[str] = []
+    approves: Slug | None = None
     uses: str | None = None
     # A call of the client of a service, ``<service>.<call>``, and its arguments by name in
     # ``with``.
@@ -591,6 +655,11 @@ class WorkflowStep(Part):
             raise PydanticCustomError(
                 "repeat_without_call_or_run",
                 "Only a step with 'call' or 'run' takes 'repeat'. Remove 'repeat'.",
+            )
+        if self.approves and not self.ask:
+            raise PydanticCustomError(
+                "approves_without_ask",
+                "The step has 'approves' and no 'ask'. Move 'approves' to an 'ask' step.",
             )
         if self.ask and self.outputs:
             raise PydanticCustomError(
@@ -847,7 +916,7 @@ def get_asked_form(declaration: Entry, records: dict[str, "Record"]) -> str:
     """How an ``ask`` step shows a value of the type of ``declaration``. Each item of a
     ``many`` text is one of the ``questions``. Each other value is context: ``rows`` of a
     record or of ``fields``, a ``markdown``, a ``file`` or a ``text``. It is empty for a
-    type that an ``ask`` step cannot show."""
+    type that an ``ask`` step cannot show without an approval."""
     fields = declaration.fields
     # An entry with only ``choices`` holds text.
     holds_text = declaration.type == "text" or not (declaration.type or fields)

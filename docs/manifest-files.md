@@ -51,15 +51,17 @@ First the check decides what one file can decide by itself:
 - The check converts no value. It refuses `key: "yes"`, because `key` takes
   `true` or `false`.
 - A type is `text`, `markdown`, `number`, `boolean`, `time`, `slug`,
-  `repository`, `user`, `file` or a name. A field of a record has a `type` or
+  `repository`, `user`, `file`, `approval` or a name. A field of a record has a `type` or
   `choices`. A field with `choices` and no `type` holds text. Each choice is a
-  text, so a `number`, a `boolean`, a `time`, a `user` and a `file` have no
-  `choices`.
+  text, so a `number`, a `boolean`, a `time`, a `user`, a `file` and an
+  `approval` have no `choices`.
 - A `user` holds one user of Druks, so it has no `many`, and it is not the
   `key` of a record. See
   [A step that acts as a user](#a-step-that-acts-as-a-user).
 - A `file` holds one file, so it has no `many`, and it is not the `key` of a
   record. See [A file in a row](#a-file-in-a-row).
+- Only a field of a record in an App file can have the type `approval`.
+  It has no `key`, `editable` or `many`. See [An approval in a row](#an-approval-in-a-row).
 - No field of a record is named `id`, `key`, `status`, `created_at` or
   `updated_at`, because Druks keeps these names for its own values of a
   record. No field is named `started_at`, `since` or `answers`, because Druks
@@ -204,7 +206,8 @@ app, a service that `druks.toml` enables or a Service file.
   type `user`. The check refuses `actor` in a workflow on a record whose rows
   hold a sign-in, because a run on such a row acts as the person who signed
   in.
-- Each value that `ask` names is a text, a markdown, rows, or a `many` text.
+- Each value that `ask` names is a text, a markdown, a file, rows, a `many` text
+  or a field that the step approves.
   The check refuses each other type, `started_at` and `since`, and a name
   through a `many` field.
 - A prompt, a `value`, each text in `with`, the `when` of a step, `until` and
@@ -696,7 +699,7 @@ answers with one value for each output of the instruction that has no
 | `choices` | One of the choices. |
 | A record | Text: the key of one row. |
 | `many` with a plain type | A list of at most `maxItems` values. |
-| `many` with a record | A list of rows. A row has each field of the record, and each field but its `key` field can be empty. |
+| `many` with a record | A list of rows. A row has each field of the record except an approval, and each field but its `key` field can be empty. |
 | `fields` | One row with these fields. A field of the row can be empty only when it is `optional`. |
 
 When the answer of the agent does not fit, Druks asks the agent once more and
@@ -910,7 +913,8 @@ the step changes:
 {"plans": [{"code": "team", "tier": "enterprise"}]}
 ```
 
-An agent answers each field of each row, so its answer replaces each field.
+An agent answers each field of each row except an approval, so its answer
+replaces each field that it answers.
 
 The workflow fails, and the failure names the step, when the script exits with an
 error, or when a step with `outputs` prints no JSON or an answer that does not
@@ -1077,12 +1081,18 @@ that `ask` names is empty, Druks asks nobody, and the workflow ends there as
 finished too, with no line on the feed. To go on with the steps below
 instead, put `needs` on the `ask` step: a skipped step does not end the workflow.
 
+Only an `ask` step takes `approves`. It names an
+[approval field](#an-approval-in-a-row) of the record. Include each field
+that the approval covers in `ask`. Druks shows each other plain type that the
+approval covers as text with the label of the field.
+
 A step with a script, or with only `value` outputs, is two checkpoints of the
 run: `<kind>.step.<name>` holds what the script printed, and
 `<kind>.step.<name>.write` holds what the step wrote. A `call` step is two
 checkpoints too, and `<kind>.step.<name>` holds the answer of the call. An `ask`
 step is the checkpoint `<kind>.step.<name>.read`, and the workflow then waits on
-the gate `ask`. A step with `actor` starts with one more checkpoint,
+the gate `ask`. With `approves`, the checkpoint `<kind>.step.<name>.write`
+saves the approval after Continue. A step with `actor` starts with one more checkpoint,
 `<kind>.step.<name>.actor`, which holds the sign-ins that the step acts with. An
 `instruction` step, and a `uses` step on a Step file with a `prompt`, is three:
 `<kind>.step.<name>.read` holds what the step read and whether its `needs` or `when`
@@ -1119,6 +1129,7 @@ table of the class, such as `insert(Peer.__table__).values(repo=...)`:
 | `time` | A time in UTC. |
 | `user` | The id of one account, which links the account. An action and a step read and write the username. |
 | `file` | The id of one stored file, which links the file. See [A file in a row](#a-file-in-a-row). |
+| `approval` | One JSON column holds the username, the time and the values that the person saw. See [An approval in a row](#an-approval-in-a-row). |
 | A record | The id of one row of that record. |
 | A service | The id of one sign-in to that service, which links the sign-in. See [A row that holds a sign-in](#a-row-that-holds-a-sign-in). |
 | `many` with a plain type | One JSON column that holds the list. A list of times holds each time as its text in UTC, and Python reads each one back as a time. |
@@ -1424,6 +1435,7 @@ name and the id of the row, such as "peer 3". Each cell shows its field:
 | `time` | The time. |
 | `user` | The username. |
 | `file` | The name of the file, which opens it. "The file is gone." when someone deleted the file. |
+| `approval` | The username and the time while the approved values match the row. |
 | The key | The key, which opens [the page of the row](#the-page-of-a-row). |
 | A record | The key of the linked row. It opens the page of that row when a workflow works on its record. |
 | `many` with a record | The number of rows that the field lists. |
@@ -1527,6 +1539,51 @@ go, and opens the home page.
 
 When the `python` package of the file declares a page with `subject=` for a
 record, that page is the page of its rows instead.
+
+### An approval in a row
+
+Use an approval to act only on values that a person saw.
+
+```yaml
+records:
+  - name: Placement
+    fields:
+      - {name: body, type: markdown, editable: true}
+      - {name: cover, type: file, editable: true}
+      - {name: approval, type: approval, of: [body, cover]}
+workflows:
+  - name: review_post
+    record: Placement
+    runs: {onDemand: true}
+    steps:
+      - {name: review, ask: [body, cover], approves: approval}
+  - name: prepare_post
+    record: Placement
+    runs: {onRecordChange: [Placement.approval]}
+    needs: [approval]
+    outputs:
+      - {name: credit, type: text}
+    steps:
+      - name: sign
+        needs: [approval]
+        outputs:
+          - {name: credit, value: "Approved by {{ record.approval.by }}"}
+```
+
+`of` names one or more plain fields or files of the same record.
+It cannot name a `user` field, a link, a list of rows, a sign-in or another approval.
+Continue saves the approval of the values that Druks showed. Stop writes
+nothing. Druks compares files by id.
+
+While the values match, a template reads `record.approval.by` as the username
+and `record.approval.at` as the time in UTC. A script reads the same two
+values. If any value differs, the approval reads as empty, even if the change
+came while the person read the question. A change to or from an empty
+approval counts as a change of `Placement.approval`. Put `needs` on the step
+too so that Druks checks the approval again when the step starts.
+
+Only the answer can give the field an approval. A script can empty it with
+an output named `approval` and the answer `{"approval": null}`.
 
 ### A file in a row
 
@@ -2208,7 +2265,7 @@ A field changes when its new value differs from the old one. A `many` field
 that lists a record changes when a row joins the list, leaves it, or takes
 another value in one of its fields. The add, the edit and the remove change
 rows as their sections say. A step of a run changes its row when it writes a
-field with another value: an output, or an input named like a field. A step
+field with another value: an approval, an output, or an input named like a field. A step
 that saves rows in a `many` field changes the row that holds the field when one
 of the rows is new, gone or different. Each new or changed row in the list
 also counts as a change of its own record. On a new row, each field that gets
@@ -2494,7 +2551,7 @@ event. If a template in `fields` reads such a field, Druks leaves out the
 whole line. A value that the delivery has is written, also null, an empty text
 and an empty list, so an event can empty a field. A link field takes the key
 of the linked row, as the add does. A `many` field that lists a record, a
-`user` field and a `file` field take nothing from an event.
+`user` field, a `file` field and an approval take nothing from an event.
 
 Druks reads each value as the type of its field before it compares it, so a
 time that arrives as a text equals the time that the row holds. A time with
