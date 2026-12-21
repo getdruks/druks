@@ -67,6 +67,7 @@ user in the project. See
 | `list_merge_requests`, `get_merge_request` | `read_api` | Reporter |
 | `create_merge_request_note` | `api` | Reporter |
 | `list_pipelines`, `get_pipeline` | `read_api` | Reporter |
+| `download_tarball` | `read_api` | Reporter, or Guest in a public project |
 
 The settings of a project can also let a Guest or a Planner read its merge
 requests and its pipelines, and let a Planner comment on its merge requests.
@@ -87,8 +88,9 @@ with `https://gitlab.com/api/v4`. The token never enters the box.
 
 3. Select **Generate signing token**, and copy the token. GitLab shows it only
    once.
-4. In **Trigger**, select **Work item events**, **Merge request events**, and
-   **Pipeline events**.
+4. In **Trigger**, select the events that you use: **Push events** for a
+   [collection of skills](/configuration#skills), and **Work item events**,
+   **Merge request events**, and **Pipeline events** for your apps.
 5. Select **Add webhook**.
 6. Paste the signing token in **Webhook signing token** on the card.
 
@@ -111,7 +113,7 @@ Premium or Ultimate tier, a
 [group webhook](https://docs.gitlab.com/user/project/integrations/webhooks/#group-webhooks)
 sends the events of each project of a group.
 
-The webhook publishes three events:
+The webhook publishes four events:
 
 - `gitlab.issue_changed`, when someone opens, closes, reopens, or updates an
   issue. See
@@ -121,6 +123,8 @@ The webhook publishes three events:
   [Merge request events](https://docs.gitlab.com/user/project/integrations/webhook_events/#merge-request-events).
 - `gitlab.pipeline_changed`, when the status of a pipeline changes. See
   [Pipeline events](https://docs.gitlab.com/user/project/integrations/webhook_events/#pipeline-events).
+- `gitlab.repo_pushed`, when someone pushes to a branch. See
+  [Push events](https://docs.gitlab.com/user/project/integrations/webhook_events/#push-events).
 
 Each event carries the `project_id` of the project, and its `project_path`,
 such as `acme/web`. A rename or a move changes the path of a project, but not
@@ -130,8 +134,10 @@ the project, and GitLab's `action` and `state`, such as `open` and `opened`.
 `state`, such as `merge` and `merged`. `gitlab.pipeline_changed` carries
 `pipeline_id`, `ref`, `sha`, `status`, such as `failed`, and
 `merge_request_iid`, which is empty when the pipeline is not the pipeline of a
-merge request. Druks acknowledges each other event of GitLab, such as an event
-of a task or a comment, and publishes nothing for it.
+merge request. `gitlab.repo_pushed` carries `to_default_branch`, which is true
+for a push to the default branch of the project. Druks acknowledges each other
+event of GitLab, such as an event of a task or a comment, and publishes nothing
+for it.
 
 ## GitLab in a Python app
 
@@ -166,6 +172,8 @@ GitLab's JSON as it is, and returns GitLab's answer.
   each with its `status`
 - `get_pipeline(project, pipeline_id)`:
   [Retrieve a single pipeline](https://docs.gitlab.com/api/pipelines/#retrieve-a-single-pipeline)
+- `download_tarball(project)`: the gzipped tarball of the default branch.
+  See [Retrieve file archive from a repository](https://docs.gitlab.com/api/repositories/#retrieve-file-archive-from-a-repository).
 
 A list call reads each page of the list, 100 objects at a time, and returns the
 objects in order. The client reads the next page number from `x-next-page`

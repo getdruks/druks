@@ -791,7 +791,7 @@ The prompt or a subsequent explicit step owns those actions.
 ### Give an instruction its skills
 
 An instruction that needs skills lists them by name. An admin adds skills in
-**Settings → Skills**, from a GitHub repository or a folder
+**Settings → Skills**, from a repository or a folder
 ([Skills](configuration.md#skills)):
 
 ```python

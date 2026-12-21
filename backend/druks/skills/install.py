@@ -5,8 +5,10 @@ import tarfile
 from pathlib import Path
 from urllib.parse import urlparse
 
-from githubkit.exception import RequestFailed
+import httpx
+from githubkit.exception import RequestError, RequestFailed
 
+from druks.registry import service_registry
 from druks.services.exceptions import ServiceNotConnectedError
 from druks.services.github import Github
 from druks.services.github.client import download_public_tarball
@@ -14,28 +16,63 @@ from druks.services.github.exceptions import GitHubAppNotInstalledError
 
 from .datastructures import CollectionContents, InstalledSkill
 
+# What a read of a collection refuses with: a check of its files, or the answer of its host.
+FETCH_ERRORS = (ValueError, RequestError)
+
 
 async def fetch_collection(
     url: str, skills_dir: Path, reserved_names: set[str]
 ) -> CollectionContents:
-    """Fetch a GitHub repo's tarball, place every ``SKILL.md`` it contains under
-    ``skills_dir/<name>/``, and return the collection's contents. Each skill's
-    ``SKILL.md`` frontmatter names it. ``reserved_names`` are skill names already
-    installed (by other collections) — a clash rejects the whole install, since
+    """Fetch the tarball of a repository on GitHub, GitLab.com or Forgejo, place every
+    ``SKILL.md`` it contains under ``skills_dir/<name>/``, and return the collection's
+    contents. Each skill's ``SKILL.md`` frontmatter names it. ``reserved_names`` are skill
+    names already installed (by other collections) — a clash rejects the whole install, since
     the flat skills dir and its VM projection share one global name namespace."""
-    repo = _parse_github_repo(url)
-    try:
-        github = await Github.get_client(repo)
-        archive = await github.download_tarball(repo)
-    except (ServiceNotConnectedError, GitHubAppNotInstalledError):
+    host, repo = parse_source(url)
+    if host == "github.com":
         try:
-            archive = await download_public_tarball(repo)
-        except RequestFailed as error:
-            if error.response.status_code != 404:
-                raise
+            github = await Github.get_client(repo)
+            archive = await github.download_tarball(repo)
+        except (ServiceNotConnectedError, GitHubAppNotInstalledError):
+            try:
+                archive = await download_public_tarball(repo)
+            except RequestFailed as error:
+                if error.response.status_code != 404:
+                    raise
+                raise ValueError(
+                    "Repository not found. A private repository needs the GitHub App installed "
+                    "on it."
+                ) from error
+    else:
+        slug = "gitlab" if host == "gitlab.com" else "forgejo"
+        # Found by its slug: an import would load the service in an installation that left it
+        # out.
+        service = service_registry.get(slug)
+        if not service:
+            if slug == "gitlab":
+                raise ValueError(
+                    "gitlab.com needs the service gitlab. Turn it on with [services.gitlab] in "
+                    "druks.toml."
+                )
             raise ValueError(
-                "Repository not found. A private repository needs the GitHub App installed on it."
-            ) from error
+                f"Not a repository on github.com or gitlab.com: {url!r}. A Forgejo host needs "
+                "the service forgejo. Turn it on with [services.forgejo] in druks.toml."
+            )
+        try:
+            client = await service.get_client()
+        except ServiceNotConnectedError as error:
+            raise ValueError(str(error)) from error
+        # Forgejo serves the host on its card only.
+        if (service_host := await service.get_host()) != host:
+            raise ValueError(
+                f"Not a repository on github.com, gitlab.com or {service_host}: {url!r}"
+            )
+        try:
+            archive = await client.download_tarball(repo)
+        except client.error as error:
+            raise ValueError(str(error)) from error
+        except httpx.TransportError as error:
+            raise ValueError(f"{client.name} did not answer: {type(error).__name__}") from error
     with tarfile.open(fileobj=io.BytesIO(archive), mode="r:gz") as tar:
         members = [member for member in tar.getmembers() if member.isfile()]
         # Read only the skill folders: the rest of a repository can be large.
@@ -56,7 +93,7 @@ def install_files(
     files: dict[str, bytes], skills_dir: Path, reserved_names: set[str]
 ) -> list[InstalledSkill]:
     """Place every ``SKILL.md`` folder of ``files`` under ``skills_dir/<name>/``. The keys
-    are paths under one top folder: the root of a GitHub tarball, or the folder that an
+    are paths under one top folder: the root of a repository tarball, or the folder that an
     admin uploaded. Every path and name is checked before the first file is written."""
     discovered = _discover_skills(files)
     if not discovered:
@@ -96,14 +133,25 @@ def remove_files(path: str) -> None:
         shutil.rmtree(skill_dir)
 
 
-def _parse_github_repo(url: str) -> str:
+def parse_source(url: str) -> tuple[str, str]:
+    """The host and the path of the repository of a collection's URL, such as
+    ``("github.com", "owner/repo")``. A GitLab path keeps its subgroups. Any other host is a
+    Forgejo host."""
     if "://" not in url:
         url = f"https://{url}"
     parsed = urlparse(url)
+    host = parsed.netloc.lower()
+    if host in ("www.github.com", "www.gitlab.com"):
+        host = host.removeprefix("www.")
     parts = [part for part in parsed.path.split("/") if part]
-    if parsed.netloc not in ("github.com", "www.github.com") or len(parts) < 2:
-        raise ValueError(f"Not a GitHub repository URL: {url!r}")
-    return f"{parts[0]}/{parts[1].removesuffix('.git')}"
+    if host == "gitlab.com":
+        # A page of a project, such as its files, is under /-/ after the path.
+        parts = parts[: parts.index("-")] if "-" in parts else parts
+    else:
+        parts = parts[:2]
+    if len(parts) < 2:
+        raise ValueError(f"Not a repository URL: {url!r}")
+    return host, "/".join(parts).removesuffix(".git")
 
 
 def _discover_skills(files: dict[str, bytes]) -> list[tuple[str, str, str]]:

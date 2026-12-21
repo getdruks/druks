@@ -96,6 +96,7 @@ druks = "druks.testing"
 [project.entry-points."druks.apps"]
 chat = "druks.chat.app:Chat"
 core = "druks.core.app:Core"
+skills = "druks.skills.app:Skills"
 software_factory = "druks.contrib.software_factory.app:SoftwareFactory"
 usage = "druks.usage.app:Usage"
 
@@ -149,6 +150,8 @@ ignore = ["SIM108"]
 "backend/druks/browser/sessions.py" = ["TID251"]
 "backend/druks/core/subscribers.py" = ["TID251"]
 "backend/druks/core/tasks.py" = ["TID251"]
+"backend/druks/skills/subscribers.py" = ["TID251"]
+"backend/druks/skills/tasks.py" = ["TID251"]
 "backend/druks/chat/tasks.py" = ["TID251"]
 "backend/druks/chat/pages.py" = ["TID251"]
 "backend/druks/manifests/pages.py" = ["TID251"]

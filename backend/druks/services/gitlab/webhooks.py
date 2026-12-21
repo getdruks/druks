@@ -53,6 +53,12 @@ class PipelineChanged(ProjectEvent):
     merge_request_iid: int | None
 
 
+class RepoPushed(ProjectEvent):
+    name = "gitlab.repo_pushed"
+    event_label = "Somebody pushes to a project in GitLab"
+    to_default_branch: bool
+
+
 class GitlabEvents(Webhook):
     """Verifies the signature that GitLab makes with the signing token of the webhook, then
     publishes each change to an issue, a merge request or a pipeline as a normalized fact."""
@@ -130,6 +136,14 @@ class GitlabEvents(Webhook):
             sha=pipeline["sha"],
             status=pipeline["status"],
             merge_request_iid=merge_request["iid"] if merge_request else None,
+        ).publish()
+        return JSONResponse({"accepted": True})
+
+    async def on_push(self) -> Response:
+        project = self.data["project"]
+        await RepoPushed(
+            **self._project(),
+            to_default_branch=self.data["ref"] == f"refs/heads/{project['default_branch']}",
         ).publish()
         return JSONResponse({"accepted": True})
 

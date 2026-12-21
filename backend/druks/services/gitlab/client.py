@@ -114,3 +114,9 @@ class GitlabClient(ServiceClient):
         """The pipeline ``pipeline_id`` of the project, with its ``status``:
         ``GET /projects/{id}/pipelines/{pipeline_id}``."""
         return await self.request("GET", project_path(project, "pipelines", pipeline_id))
+
+    async def download_tarball(self, project: int | str) -> bytes:
+        """The gzipped tarball of the default branch of the project:
+        ``GET /projects/{id}/repository/archive.tar.gz``."""
+        response = await self.send("GET", project_path(project, "repository", "archive.tar.gz"))
+        return response.content

@@ -109,6 +109,7 @@
               "services/exa",
               "services/fal",
               "services/firecrawl",
+              "services/forgejo",
               "services/gitlab",
               "services/google",
               "services/hubspot",

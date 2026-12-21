@@ -1938,8 +1938,11 @@ Jira assignee. See
 An admin adds skill collections in **Settings → Skills**, in a signed-in
 session. A token cannot add them. A collection comes from one of two places:
 
-- **A GitHub repository.** A private repository needs the GitHub App installed
-  on it. **Sync now** reads the repository again.
+- **A repository on GitHub, GitLab.com, or a Forgejo host.** A private GitHub
+  repository needs the GitHub App installed on it. A GitLab project needs the
+  [GitLab](services/gitlab.md) card, with a token that can read the project. A
+  repository on any other host needs the [Forgejo](services/forgejo.md) card of
+  that host. **Sync now** reads the repository again.
 - **A folder on the admin's computer.** **Upload a folder** opens the folder
   picker of the browser. The browser sends only each folder that holds a
   `SKILL.md`, with everything under it, so a `.git` or `node_modules` folder
@@ -1949,6 +1952,17 @@ session. A token cannot add them. A collection comes from one of two places:
   The collection takes the name of the picked folder, and a second folder with
   that name is refused. **Upload again** on its card replaces its skills with
   the folder that the admin picks then.
+
+A repository also syncs on each push to its default branch when Druks receives
+the push events of the repository: from the GitHub App, from a
+[GitLab webhook](services/gitlab.md#receive-the-events-of-a-project) with
+**Push events**, or from a
+[Forgejo webhook](services/forgejo.md#receive-the-pushes-of-a-repository). A public GitHub repository without the App syncs only with
+**Sync now**. Druks starts the sync when no push has come for five seconds, and
+at the latest a minute after the first push, so a burst of pushes costs one
+sync. A sync that a push starts and that Druks refuses, or that cannot reach the
+repository, keeps the skills of the collection. Each admin then gets a
+notification with the reason, once a day for each collection.
 
 Each skill is a folder with a `SKILL.md`. The `name` in its frontmatter names
 the skill, or else the name of its folder. Skill names are unique across all

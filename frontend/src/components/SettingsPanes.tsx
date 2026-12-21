@@ -2296,8 +2296,8 @@ export function SkillsPane() {
       )}
       <header className="mcp-pane-head">
         <p className="mcp-pane-sub">
-          Import skill collections from GitHub, or upload a folder. Enabled skills are available
-          to agents in every sandbox.
+          Import skill collections from GitHub, GitLab.com or Forgejo, or upload a folder. Enabled skills
+          are available to agents in every sandbox.
         </p>
       </header>
 
@@ -2334,8 +2334,8 @@ export function SkillsPane() {
       <section className="mcp-section">
         <h3 className="mcp-h">Add a collection</h3>
         <p className="mcp-help">
-          A GitHub repository or a folder that druks scans for skills. Removing a collection
-          removes its skills.
+          A repository on GitHub, GitLab.com or Forgejo, or a folder, that druks scans for skills. Removing
+          a collection removes its skills.
         </p>
         <div className="mcp-field">
           <label className="mcp-label" htmlFor={`${fieldId}-repo`}>
@@ -2345,7 +2345,7 @@ export function SkillsPane() {
             <TextInput
               id={`${fieldId}-repo`}
               type="url"
-              placeholder="github.com/org/repo"
+              placeholder="git.example.com/org/repo"
               value={repo}
               onChange={(e) => setRepo(e.target.value)}
               onKeyDown={(e) => {

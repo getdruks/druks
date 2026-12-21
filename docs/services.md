@@ -38,6 +38,7 @@ Services**. A service is in an installation when an enabled app uses it or
 | [Facebook Pages](/services/meta#facebook-pages) | `facebook_pages` | A Meta app, installed with Facebook Login | |
 | [fal](/services/fal) | `fal` | An API key | `queue.fal.run` |
 | [Firecrawl](/services/firecrawl) | `firecrawl` | An API key | `api.firecrawl.dev` |
+| [Forgejo](/services/forgejo) | `forgejo` | An access token | `<host>` |
 | [GitHub](/configuration#github) | `github` | A GitHub App, and people sign in | `github.com` |
 | [GitLab](/services/gitlab) | `gitlab` | An access token | `gitlab.com` |
 | [Gmail](/services/google) | `gmail` | People sign in | `gmail.googleapis.com` |
