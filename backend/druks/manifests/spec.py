@@ -362,6 +362,12 @@ class Record(Part):
     fields: Annotated[list[Field], AfterValidator(refuse_a_name_twice)]
     saves: Saves | None = None
 
+    def find_list_of(self, listed: "Record") -> Field | None:
+        """The ``many`` field of this record that lists rows of ``listed``."""
+        for field in self.fields:
+            if field.many and field.type == listed.name:
+                return field
+
     @field_validator("name")
     @classmethod
     def refuse_the_name_of_a_type(cls, name: str) -> str:

@@ -992,9 +992,10 @@ def declare_step(
             # row of the step as it was.
             async with step_session() as session:
                 row = await self.subject
-                changed = []
+                changed = {}
+
                 if fields:
-                    changed += await write_fields(
+                    changed = await write_fields(
                         session,
                         module,
                         workflows,
@@ -1021,7 +1022,9 @@ def declare_step(
                             f"{count} {change}" for change, count in counts.items() if count
                         )
                         written.append(f"{name} ({saved})")
-                        changed.append((record.name, row.id))
+                        changed.setdefault((record.name, row.id), {record.name}).add(
+                            f"{record.name}.{name}"
+                        )
                 starts = await list_change_starts(
                     session, module, workflows, records, changed, own=self.kind
                 )
@@ -1844,7 +1847,7 @@ async def list_change_starts(
     module: ModuleType,
     workflows: list[spec.AppWorkflow],
     records: dict[str, spec.Record],
-    changed: list[tuple[str, int]],
+    changed: dict[tuple[str, int], set[str]],
     *,
     own: str = "",
 ) -> list[dict]:
@@ -2391,7 +2394,7 @@ async def write_fields(
     row_id: int,
     fields: dict,
     failure: str,
-) -> list[tuple[str, int]]:
+) -> dict[tuple[str, int], set[str]]:
     """Write ``fields`` to the row of ``record`` with the id ``row_id``, and give the rows
     that the write changed, as ``actions.update_row`` does. A value that the row refuses
     fails the run, and the reason starts with ``failure``."""
