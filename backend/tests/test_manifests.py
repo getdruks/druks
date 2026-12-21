@@ -16,7 +16,7 @@ from druks.manifests import constants
 from druks.manifests.check import check_manifests
 from druks.manifests.datastructures import NoBox
 from druks.manifests.exceptions import ManifestError
-from druks.prompts.resolver import get_template_from_text
+from druks.prompts.resolver import TemplateTime, get_template_from_text
 from druks.registry import service_registry
 from druks.services import Service, auth
 from pydantic import BaseModel, SecretStr
@@ -711,7 +711,19 @@ def fields(manifest):
             lambda manifest: manifest["steps"][0].update(call="ledger.get_item"),
             "steps.0",
             "The step has 'run' and 'call'. A step has one of 'run', 'instruction', 'ask', "
-            "'uses' and 'call'. Keep one of them.",
+            "'uses', 'call' and 'fail'. Keep one of them.",
+        ),
+        (
+            "peer-tracker.yaml",
+            lambda manifest: step(manifest, "compare").update(fail="Stop."),
+            "workflows.0.steps.0",
+            "The step has 'instruction' and 'fail'.",
+        ),
+        (
+            "peer-tracker.yaml",
+            lambda manifest: step(manifest, "headline").update(fail="Stop."),
+            "workflows.0.steps.4",
+            "The step has 'fail' and 'outputs'.",
         ),
         (
             "osv-scan-dependencies.yaml",
@@ -1043,7 +1055,22 @@ def call(manifest, name, **arguments):
             "peer-tracker.yaml",
             lambda manifest: manifest["instructions"][0].update(prompt="Use {{ run.note }}."),
             "instructions.0.prompt",
-            "'run' names nothing. A prompt or a value reads only record, workflow and workspace.",
+            "'run' names nothing. A prompt or a value reads only record, workflow, workspace, "
+            "now, duration and time.",
+        ),
+        (
+            "peer-tracker.yaml",
+            lambda manifest: step(manifest, "compare").update(when="{{ record.missing < now }}"),
+            "workflows.0.steps.0.when",
+            "'record.missing' names a value",
+        ),
+        (
+            "peer-tracker.yaml",
+            lambda manifest: manifest["workflows"][0]["steps"].append(
+                {"name": "stop", "fail": "No {{ record.missing }}."}
+            ),
+            "workflows.0.steps.5.fail",
+            "'record.missing' names a value",
         ),
         (
             "peer-tracker.yaml",
@@ -1077,8 +1104,8 @@ def call(manifest, name, **arguments):
             "peer-tracker.yaml",
             lambda manifest: manifest["instructions"][0].update(prompt='{% include "other.md" %}'),
             "instructions.0.prompt",
-            "Line 1 reads another template. A prompt or a value reads only record, workflow "
-            "and workspace. Remove the line.",
+            "Line 1 reads another template. A prompt or a value reads only record, workflow, "
+            "workspace, now, duration and time. Remove the line.",
         ),
         (
             "peer-tracker.yaml",
@@ -3446,7 +3473,7 @@ def test_the_command_prints_a_prompt_and_a_skipped_step(tmp_path, monkeypatch, c
     out = capsys.readouterr().out
     assert "Sum up <workspace.repo_path>.\n" in out
     assert out.endswith('The answer that the step expects:\n{\n  "type": "object"\n}\n')
-    install.answer = {"skipped": ["stars", "repo"]}
+    install.answer = {"skipped": "one of its needs is empty: stars, repo"}
     run_step(monkeypatch, path, "--step", "sum.up", "--account", "ana")
     assert capsys.readouterr().out.endswith(
         "sum.up: skipped, because one of its needs is empty: stars, repo\n"
@@ -3516,6 +3543,20 @@ async def test_a_value_reads_the_field_named_copy(is_typed, expected):
     template = get_template_from_text("{{ record.copy }}", is_typed=is_typed)
 
     assert await template.render_async(record={"copy": 0}) == expected
+
+
+async def test_a_time_field_as_text_compares_with_now_on_either_side():
+    template = get_template_from_text("{{ record.t < now and now > record.t }}", is_typed=True)
+    now = TemplateTime.fromisoformat("2026-03-01T10:00:00Z")
+
+    assert await template.render_async(record={"t": "2026-03-01T11:00:00+02:00"}, now=now)
+
+
+async def test_time_compares_two_fields_and_reads_a_time_without_an_offset_as_utc():
+    template = get_template_from_text("{{ time(record.a) < record.b }}", is_typed=True)
+    record = {"a": "2026-03-01T10:00:00", "b": "2026-03-01T09:00:00-02:00"}
+
+    assert await template.render_async(record=record)
 
 
 @pytest.mark.parametrize(

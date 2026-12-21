@@ -1,3 +1,5 @@
+from jinja2 import TemplateError
+
 # A length or a count that Postgres and Python both hold.
 LARGEST_LIMIT = 2**31 - 1
 TYPES = ("text", "markdown", "number", "boolean", "time", "slug", "repository", "user", "file")
@@ -14,8 +16,11 @@ HOST = r"[a-z0-9]([a-z0-9-]*[a-z0-9])?(\.[a-z0-9]([a-z0-9-]*[a-z0-9])?)+"
 MAX_LENGTHS = {"markdown": 64_000, "text": 2_000, "repository": 140}
 # Postgres cuts a longer name of a table or a column, and says nothing.
 LONGEST_NAME = 63
-# What a prompt and a value read. Druks gives nothing else.
-ROOTS = {"record", "workflow", "workspace"}
+# What a prompt and a value read: record, workflow, workspace, now, duration and time.
+# Druks gives nothing else.
+ROOTS = {"record", "workflow", "workspace", "now", "duration", "time"}
+# Jinja lets Python report an invalid operation on the values of an expression.
+TEMPLATE_ERRORS = (TemplateError, TypeError, ValueError, ArithmeticError, LookupError)
 # Druks drops an event with one of these values for each ``onEvent``, and no file can ask
 # for it: a comment or a review of a bot, the work of a person who cannot write to the
 # repository, and a pull request from a fork. An event without the field is not dropped by it.

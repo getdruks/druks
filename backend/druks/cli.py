@@ -245,10 +245,7 @@ def main() -> None:
         except (OSError, json.JSONDecodeError, DruksError) as error:
             raise SystemExit(f"druks check manifest --step: {error}") from error
         if "skipped" in tried:
-            print(
-                f"{args.step}: skipped, because one of its needs is empty: "
-                f"{', '.join(tried['skipped'])}"
-            )
+            print(f"{args.step}: skipped, because {tried['skipped']}")
         elif "prompt" in tried:
             print(f"{args.step}: the prompt that the agent would get, with no call:\n")
             print(tried["prompt"])

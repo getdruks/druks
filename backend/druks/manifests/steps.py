@@ -60,7 +60,7 @@ from druks.exceptions import PermissionDenied
 from druks.files import File
 from druks.files.exceptions import FileError
 from druks.files.models import FileRecord
-from druks.prompts.resolver import get_template_from_text
+from druks.prompts.resolver import TemplateTime, get_template_from_text
 from druks.sandbox import repo as checkout
 from druks.sandbox.constants import EXEC_TIMEOUT_SECONDS
 from druks.sandbox.datastructures import SandboxSecret
@@ -191,8 +191,8 @@ def declare_steps(
     Step file with a ``prompt`` the same way. Each answer of a step stays in
     the run, and a later step reads it as ``workflow.<name>``. After a step that wrote
     fields of the record, or saved rows that the record lists, the body records a feed
-    line with their names. After a step that its ``needs`` skipped, the body records a
-    feed line with the name of the step, and the run has no answer of that step.
+    line with their names. After a step that its ``needs`` or ``when`` skipped, the body
+    records a feed line with the name of the step, and the run has no answer of that step.
 
     A workflow with a record and a cron in ``onSchedule`` also gets the step
     ``schedule.tick`` and its ``dispatch``, as ``list_tick_starts`` and ``run_tick``
@@ -411,7 +411,7 @@ def declare_steps(
             *(step_file.outputs if step_file else []),
             *(workflow_file.outputs if workflow_file else []),
         ]
-        methods, runs[workflow_step.name], shape, try_answer = declare_step(
+        methods, runs[workflow_step.name], get_skip_reason, shape, try_answer = declare_step(
             workflow_step,
             record=record,
             columns=columns,
@@ -429,7 +429,7 @@ def declare_steps(
         # Workflow makes each @step of the class a checkpoint named after its attribute.
         # A name with a dot is no Python name, so it never hides a method of Workflow.
         attributes |= {name: step(method) for name, method in methods.items()}
-        trials[workflow_step.name] = (shape, try_answer, holder, set(known))
+        trials[workflow_step.name] = (get_skip_reason, shape, try_answer, holder, set(known))
         known |= {output.name for output in outputs}
         if workflow_step.ask:
             known.add("answers")
@@ -532,13 +532,12 @@ def declare_steps(
         ``started_at`` is now and ``since`` is empty, unless the sample gives them. The step
         then does what it does in a run, from the same code, and saves nothing.
 
-        Return ``{"skipped": needs}`` when its ``needs`` skip the step, ``{"prompt": ...,
-        "outputs": ...}`` for a step that an agent answers, with the prompt that the agent
-        would get and the JSON schema of its answer, and ``{"answer": ...}`` for each other
-        step. No agent is called. A sample with a name that the step cannot read raises
-        ``StepCheckError``. The step is no ``ask`` step."""
-        workflow_step = next(entry for entry in workflow.steps if entry.name == name)
-        shape, try_answer, holder, before = trials[name]
+        Return ``{"skipped": reason}`` when its ``needs`` or ``when`` skip the step,
+        ``{"prompt": ..., "outputs": ...}`` for a step that an agent answers, with the
+        prompt that the agent would get and the JSON schema of its answer, and
+        ``{"answer": ...}`` for each other step. No agent is called. A sample with a name
+        that the step cannot read raises ``StepCheckError``. The step is no ``ask`` step."""
+        get_skip_reason, shape, try_answer, holder, before = trials[name]
         if type(sample) is not dict or not all(
             type(sample.get(part, {})) is dict for part in ("record", "workflow")
         ):
@@ -570,13 +569,18 @@ def declare_steps(
             )
         if refusals:
             raise StepCheckError("\n".join(refusals))
+        now = TemplateTime.now(UTC)
         values = {entry.name: None for entry in workflow.inputs}
         values |= {
-            "started_at": datetime.now(ZoneInfo(self.account.local_timezone)).isoformat(),
+            "started_at": now.astimezone(ZoneInfo(self.account.local_timezone)).isoformat(),
             "since": None,
         }
         values |= read_field_inputs(row, given_values)[0]
         values |= given_values
+        given = {"record": row if record else None, "workflow": values, "now": now}
+        if reason := await get_skip_reason(given):
+            return {"skipped": reason}
+        given = await shape(self, given)
         if holder.run and (repository_field or repository_input):
             pin = await get_pin(
                 row.get(repository_field.name)
@@ -586,9 +590,6 @@ def declare_steps(
             if pin:
                 self.pin = pin
                 self.workspace_class = PinnedWorkspace
-        given = await shape(self, {"record": row if record else None, "workflow": values})
-        if not given:
-            return {"skipped": workflow_step.needs}
         return await try_answer(self, given)
 
     attributes["run_multistep"] = run_multistep
@@ -627,20 +628,25 @@ def declare_step(
     holders: dict[str, str],
     outputs: list[spec.Output],
     givers: list[spec.Entry],
-) -> tuple[dict[str, Callable], Callable | None, Callable, Callable | None]:
+) -> tuple[dict[str, Callable], Callable | None, Callable, Callable, Callable | None]:
     """The methods that run ``workflow_step``, by the name of their attribute. Each one
-    becomes a ``@step``, so it returns plain JSON, because DBOS keeps a step result with
-    pickle. ``holder`` is the part that holds the ``run``, the ``prompt`` and the
+    becomes a ``@step``. DBOS keeps a step result with pickle, so the step returns its
+    answers as plain JSON. ``holder`` is the part that holds the ``run``, the ``prompt`` and the
     ``secrets`` of the step: ``step_file``, or else the step itself. ``holders`` gives
     the type of each value that can hold the sign-in of a step: each field of the record,
     or else each input of a workflow with no record. ``outputs`` are the
     outputs of the step, of its instruction and of its Step file or its Workflow file.
 
-    A step first reads ``{"record": ..., "workflow": ...}``: the row of the run and the
-    values of the run. It does nothing else, and answers None, when a value that
-    ``needs`` names is empty, as ``actions.is_empty_need`` says. A need names a value of
-    the run, or else, when the run has none, a field of the record, also through one
-    link, such as ``product.profile``.
+    A step first reads ``{"record": ..., "workflow": ..., "now": ...}``: the row of the
+    run, the values of the run and the time of the read. Each checkpoint reads them
+    again, so the templates that one checkpoint fills read the same time. The first
+    checkpoint does nothing else, and answers None, when a value that ``needs`` names is
+    empty, as ``actions.is_empty_need`` says.
+    A need names a value of the run, or else, when the run has none, a field of the
+    record, also through one link, such as ``product.profile``. After ``needs``, a false
+    ``when`` skips the step in the same way.
+
+    A step with ``fail`` ends the run with the text of its template as the reason.
 
     A step with ``run``, and a step with only ``value`` outputs, is two methods.
     ``step.<name>`` fills each output that has a ``value`` before a box starts. An empty
@@ -707,13 +713,14 @@ def declare_step(
     line of the step names as ``written``, and what ``list_change_starts`` gives for its
     change of the row as ``starts``.
 
-    Beside the methods, ``declare_step`` returns three functions. ``run(values)`` is
+    Beside the methods, ``declare_step`` returns four functions. ``run(values)`` is
     what the body does for the step: it calls the methods, and the instruction between
-    them, and answers what ``write`` answers, or None for a step that ``needs`` skip.
-    ``shape(given)`` is what ``read`` does after it reads the row: it answers None for a
-    step that ``needs`` skip, and what the step reads otherwise. ``try_answer(given)`` is
-    what ``try_step`` gives for a step that ``shape`` did not skip. An ``ask`` step has
-    no ``run`` and no ``try_answer``: the body asks the person itself."""
+    them, and answers what ``write`` answers, or None for a skipped step.
+    ``get_skip_reason(given)`` says why ``needs``, ``when`` or ``actor`` skip the step, and
+    gives an empty text for a step that runs. ``shape(given)`` is what ``read`` gives of
+    the row and the values for a step that runs. ``try_answer(given)`` is what
+    ``try_step`` gives for it. An ``ask`` step has no ``run`` and no ``try_answer``: the
+    body asks the person itself."""
     attribute = f"step.{workflow_step.name}"
     templates = {}
     filled_types = {}
@@ -784,7 +791,7 @@ def declare_step(
         return {slug: values[name] for name, slug in sign_ins.items()}
 
     async def read_given(self: Workflow, values: dict) -> dict:
-        given = {"record": None, "workflow": values}
+        given = {"record": None, "workflow": values, "now": TemplateTime.now(UTC)}
         if record:
             async with step_session() as session:
                 row = await self.subject
@@ -794,22 +801,37 @@ def declare_step(
         return given
 
     async def read(self: Workflow, values: dict, acting: dict | None = None) -> dict | None:
-        return await shape(self, await read_given(self, values), acting)
+        given = await read_given(self, values)
+        if not await get_skip_reason(given):
+            return await shape(self, given, acting)
 
-    def is_skipped(given: dict) -> bool:
+    async def get_skip_reason(given: dict) -> str:
         for need in workflow_step.needs:
             # Each run has the facts that Druks gives, so a need that names one is never
             # empty.
             if need.split(".")[0] not in constants.FACTS and actions.is_empty_need(
                 read_value(need, given, link_names)
             ):
-                return True
+                return f"one of its needs is empty: {', '.join(workflow_step.needs)}"
+        if workflow_step.when:
+            template = get_template_from_text(workflow_step.when, is_typed=True)
+            try:
+                value = await template.render_async(**given)
+                if not pydantic.TypeAdapter(bool).validate_python(value):
+                    return "'when' is false"
+            except constants.TEMPLATE_ERRORS as error:
+                raise FatalError(
+                    f"The step '{workflow_step.name}' cannot read 'when' as a boolean: {error}. "
+                    "Write a template that gives true or false."
+                ) from error
         # A step acts as nobody when its ``actor`` names no user.
-        return bool(actor) and not read_value(actor, given, link_names)
+        if actor and not read_value(actor, given, link_names):
+            return "'actor' names no user"
+        return ""
 
     async def read_actor(self: Workflow, values: dict) -> dict | None:
         given = await read_given(self, values)
-        if not is_skipped(given):
+        if not await get_skip_reason(given):
             async with step_session() as session:
                 return await find_user_sign_ins(
                     session,
@@ -847,9 +869,7 @@ def declare_step(
 
         return wait_and_run
 
-    async def shape(self: Workflow, given: dict, acting: dict | None = None) -> dict | None:
-        if is_skipped(given):
-            return
+    async def shape(self: Workflow, given: dict, acting: dict | None = None) -> dict:
         if used:
             inputs = {
                 entry.name: read_value(entry.name, given, link_names) for entry in used.inputs
@@ -867,7 +887,11 @@ def declare_step(
                     "in a field of the record or in an earlier step."
                 ) from error
             facts = {name: given["workflow"][name] for name in constants.FACTS}
-            given = {"record": None, "workflow": facts | checked.model_dump(mode="json")}
+            given = {
+                "record": None,
+                "workflow": facts | checked.model_dump(mode="json"),
+                "now": given["now"],
+            }
         held = get_held(given, acting)
         if held:
             # A sign-in can change while a run waits, so each step reads it again before
@@ -921,7 +945,7 @@ def declare_step(
             template = get_template_from_text(text, is_typed=is_typed)
             try:
                 value = await template.render_async(**given)
-            except jinja2.TemplateError as error:
+            except constants.TEMPLATE_ERRORS as error:
                 raise FatalError(
                     f"{failure} did not fill its output '{name}': {error}. Correct the "
                     "'value' of the output."
@@ -998,13 +1022,20 @@ def declare_step(
         self: Workflow, given: dict, acting: dict | None = None
     ) -> list[pydantic.BaseModel]:
         failure = f"The step '{workflow_step.name}' of the workflow '{self.kind}'"
+        if workflow_step.fail:
+            template = get_template_from_text(workflow_step.fail)
+            try:
+                reason = await template.render_async(**given)
+            except constants.TEMPLATE_ERRORS as error:
+                raise FatalError(f"{failure} cannot fill 'fail'. Correct the template.") from error
+            raise FatalError(reason)
         checked_answers = await fill(self, given)
         if holder.run:
             command = [constants.COMMANDS[holder.shell or "bash"], "-c", holder.run]
             async with self._open_box(
                 await get_box_secrets(holder, get_held(given, acting))
             ) as workspace:
-                staged = copy.deepcopy(given)
+                staged = copy.deepcopy({"record": given["record"], "workflow": given["workflow"]})
                 # The files of one script are in a folder of their own.
                 folder = uuid7_str()
                 for path in file_needs:
@@ -1066,7 +1097,7 @@ def declare_step(
                 annotation = signature.parameters[name].annotation
                 try:
                     filled = await fill_argument(value, given, annotation=annotation)
-                except jinja2.TemplateError as error:
+                except constants.TEMPLATE_ERRORS as error:
                     raise FatalError(
                         f"{failure} did not fill its 'with': {error}. Correct 'with'."
                     ) from error
@@ -1241,7 +1272,7 @@ def declare_step(
                 f"The step '{workflow_step.name}' of the workflow '{self.kind}' did not get "
                 f"the outputs of the Workflow file '{workflow_file.name}': "
                 f"{get_reasons(error)}. Make each of these outputs optional in the Workflow "
-                "file, or give it a value in a step that no 'needs' skips."
+                "file, or give it a value in a step that neither 'needs' nor 'when' skips."
             ) from error
         return await write(self, [checked])
 
@@ -1301,9 +1332,9 @@ def declare_step(
     # person, or ``answer``, which runs a script or calls a client.
     if workflow_file:
         methods = {f"{attribute}.read": read_call, f"{attribute}.write": write_called_outputs}
-        return methods, run_called, shape, try_called
+        return methods, run_called, get_skip_reason, shape, try_called
     if workflow_step.ask:
-        return {f"{attribute}.read": read}, None, shape, None
+        return {f"{attribute}.read": read}, None, get_skip_reason, shape, None
     if instruction or (step_file and step_file.prompt):
         methods = {f"{attribute}.read": read, f"{attribute}.write": write_agent_answer}
         run, try_answer = run_agent, try_agent
@@ -1311,8 +1342,9 @@ def declare_step(
         methods = {attribute: answer_step, f"{attribute}.write": write_answers}
         run, try_answer = run_script, try_script
     if actor:
-        return methods | {f"{attribute}.actor": read_actor}, run_as_user(run), shape, try_answer
-    return methods, run, shape, try_answer
+        methods[f"{attribute}.actor"] = read_actor
+        run = run_as_user(run)
+    return methods, run, get_skip_reason, shape, try_answer
 
 
 async def get_pin(repo: str | None) -> dict | None:
