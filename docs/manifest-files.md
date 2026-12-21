@@ -86,9 +86,10 @@ First the check decides what one file can decide by itself:
   `.inf`.
 - A name is in its list once. No two fields of a record have one name, and no
   two inputs, no two outputs and no two `fields` of an input or an output.
-- A step has exactly one of `run`, `instruction`, `ask`, `uses` and `call`,
+- A step has exactly one of `run`, `instruction`, `ask`, `uses`, `call` and `fail`,
   or none of them when each of its outputs has a `value`. `shell` needs `run`,
-  and `with` needs `call`. A step with `ask` or `uses` has no `outputs`.
+  and `with` needs `call`. A step with `ask`, `uses` or `fail` has no `outputs`.
+  Only a step of a workflow takes `when`.
 - Each output of a step with `instruction` has a `value`. The agent answers
   only the outputs of the instruction.
 - An instruction has a `prompt`, or `skills` and no `prompt`.
@@ -205,8 +206,9 @@ app, a service that `druks.toml` enables or a Service file.
 - Each value that `ask` names is a text, a markdown, rows, or a `many` text.
   The check refuses each other type, `started_at` and `since`, and a name
   through a `many` field.
-- A prompt and a `value` are templates. They read only `record`, `workflow`
-  and `workspace`. Each `workflow.<name>` in one is an input, an output of an
+- A prompt, a `value`, each text in `with`, `when` and `fail` are templates.
+  They read only `record`, `workflow`, `workspace` and `now`, and can call
+  `duration` and `time`. Each `workflow.<name>` in one is an input, an output of an
   earlier step, `started_at` or `since`. After an `ask` step it can also be
   `answers`. The `value` of an output of an instruction can also read each
   output that its agent answers. Each `record.<name>` is a field of the record.
@@ -440,9 +442,10 @@ that the sample gives, as a run takes it from its row. Druks refuses a name in
 `record` that is no field of the record, a name in `workflow` that is no input
 and no output above the step, and a `record` for a workflow with no record.
 
-The step does what it does in a run, from the same code. Its `needs` can skip
-it, a `uses` step checks the inputs of its Step file, and `value` outputs are
-filled. A skipped step prints the needs that skipped it.
+The step does what it does in a run, from the same code. Its `needs` or `when`
+can skip it, a `uses` step checks the inputs of its Step file, and `value` outputs
+are filled. The command prints the reason for a skipped step. A `fail` step
+ends the command with its error message.
 
 - A step with `run`, a `uses` step on a Step file with `run`, and a step with
   only `value` outputs, print the answer as JSON. A script runs in a box of
@@ -720,12 +723,25 @@ finished. A run that failed or that a person cancelled does not count. `since`
 is empty on the first run, and for a workflow with no record. A prompt, a
 `value` and the JSON of a script read them as `workflow.started_at` and
 `workflow.since`.
+
+In each template, `now` is the time in UTC when Druks reads the template. The
+`when`, the `with` and each `value` of a step read the same time. A replay keeps
+the time when Druks reuses the checkpoint that read it. Compare a `time` field, input or output directly
+with `now` on either side. To compare two fields, put one in `time(...)`, as in
+`{{ time(record.starts_at) < record.ends_at }}`. The function `time(text)`
+reads ISO 8601 text. A time with no offset is UTC.
+
+Add or subtract a `duration` in `days`, `hours`, `minutes` or `seconds`.
+Use `min` for the earlier time and `max` for the later one. For example,
+`{{ [record.planned_at, now + duration(minutes=2)] | max }}` gives a time
+at least two minutes after the step starts.
+
 `Workflow.start()` takes the inputs as one mapping, so an input can take any
 name, such as `subject`.
 
 A run goes through the steps of its workflow from the top. Druks runs a `run`
-step, an `instruction` step, an `ask` step, a `uses` step and a step with only
-`value` outputs.
+step, an `instruction` step, an `ask` step, a `uses` step, a `call` step, a `fail`
+step and a step with only `value` outputs.
 
 A step with `secrets` gives its box the secrets that it lists. Only a step
 with `run` or `instruction` takes `secrets`. A `uses` step on a Step file gives
@@ -776,6 +792,23 @@ writes nothing, and the feed of the row shows a "Step skipped" line with the
 name of the step. The steps below still run, and the workflow has no answer of the
 skipped step: a template reads such an output as empty, and the JSON of a
 script does not hold its name.
+
+**A condition and a failure**
+
+Druks reads `when` as a `boolean` value. Druks checks `needs` first. If a need
+is empty, Druks skips the step without reading `when`. If `when` gives `false`,
+Druks skips the step in the same way. Use `druks check manifest --step` to
+try the condition with your sample.
+
+Use `fail` to end the run as failed. The text of the template gives the reason.
+
+```yaml
+steps:
+  - name: check_expiry
+    needs: [expires_at]
+    when: "{{ record.expires_at < now }}"
+    fail: "The file '{{ record.title }}' expired. Upload it again."
+```
 
 Druks fills an output that has a `value` itself, before the box of the step
 starts. The template reads `record` and `workflow`, as the JSON below holds
@@ -930,7 +963,7 @@ uses it. Each input takes the value with its name: a value of the run, or
 else a field of the record. An input with no value takes its `default`. A
 required input with no value fails the run, and so does a value that does not
 fit the input. The failure names the input. To skip the step instead, put
-`needs` on the `uses` step. The
+`needs` or `when` on the `uses` step. The
 script reads `{"record": null, "workflow": {...}}` on stdin, and a prompt
 reads `workflow.<name>`. `workflow` holds the inputs, `started_at` and
 `since`. A `repository` input holds the name of the repository as a text: a
@@ -1035,7 +1068,7 @@ step is the checkpoint `<kind>.step.<name>.read`, and the workflow then waits on
 the gate `ask`. A step with `actor` starts with one more checkpoint,
 `<kind>.step.<name>.actor`, which holds the sign-ins that the step acts with. An
 `instruction` step, and a `uses` step on a Step file with a `prompt`, is three:
-`<kind>.step.<name>.read` holds what the step read and whether its `needs`
+`<kind>.step.<name>.read` holds what the step read and whether its `needs` or `when`
 skipped it, `<kind>.step.<name>` holds the answer of the agent, and
 `<kind>.step.<name>.write` holds what the step wrote. A `uses` step on a
 Workflow file is two: `<kind>.step.<name>.read` holds the start of the called
@@ -2283,7 +2316,7 @@ gone, nothing starts on it.
 Each input of the new run with the name of an input or an output of the
 finished workflow takes the value of the finished run: the input as the workflow
 read it, or the output that the workflow wrote. An empty value is left out, and a
-step that its `needs` skipped gives no output. An input named like a field of
+step that its `needs` or `when` skipped gives no output. An input named like a field of
 the record of the new workflow takes nothing from the finished run, because the
 new run reads it from the row. An input takes no `default`. Druks reads the
 `needs` of the workflow with these inputs, as the start action does. The new run

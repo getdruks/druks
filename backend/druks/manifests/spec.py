@@ -478,6 +478,7 @@ class WorkflowStep(Part):
     # ``with``.
     call: ServiceCall | None = None
     arguments: dict[str, JsonValue] = pydantic.Field({}, alias="with")
+    fail: str = pydantic.Field("", min_length=1)
     # Each service whose sign-in the box or the call gets, with a dot and a name of what
     # its token can do when the service gives such names: ``gmail.read``, or ``github``.
     access: list[str] = []
@@ -486,6 +487,7 @@ class WorkflowStep(Part):
     actor: str | None = None
     secrets: list[str] = []
     needs: list[str] = []
+    when: str = pydantic.Field("", min_length=1)
     outputs: Annotated[list[StepOutput], AfterValidator(refuse_a_name_twice)] = []
 
     @model_validator(mode="after")
@@ -496,20 +498,21 @@ class WorkflowStep(Part):
             "ask": self.ask,
             "uses": self.uses,
             "call": self.call,
+            "fail": self.fail,
         }
         ways = [way for way, value in given.items() if value]
         if len(ways) > 1:
             raise PydanticCustomError(
                 "step_ways",
-                "The step has {ways}. A step has one of 'run', 'instruction', 'ask', 'uses' "
-                "and 'call'. Keep one of them.",
+                "The step has {ways}. A step has one of 'run', 'instruction', 'ask', 'uses', "
+                "'call' and 'fail'. Keep one of them.",
                 {"ways": " and ".join(f"'{way}'" for way in ways)},
             )
         if not ways and not (self.outputs and all(output.value for output in self.outputs)):
             raise PydanticCustomError(
                 "step_ways",
-                "The step has none of 'run', 'instruction', 'ask', 'uses' and 'call'. Add "
-                "one of them, or give each output of the step a 'value'.",
+                "The step has none of 'run', 'instruction', 'ask', 'uses', 'call' and 'fail'. "
+                "Add one of them, or give each output of the step a 'value'.",
             )
         if self.arguments and not self.call:
             raise PydanticCustomError(
@@ -544,6 +547,11 @@ class WorkflowStep(Part):
                 "The step has 'uses' and 'outputs'. A 'uses' step gives only the outputs "
                 "of its Step file or its Workflow file. Remove 'outputs', or move them to "
                 "another step.",
+            )
+        if self.fail and self.outputs:
+            raise PydanticCustomError(
+                "fail_with_outputs",
+                "The step has 'fail' and 'outputs'. A 'fail' step ends the run. Remove 'outputs'.",
             )
         if self.shell and not self.run:
             raise PydanticCustomError(

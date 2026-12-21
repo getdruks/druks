@@ -1,6 +1,8 @@
 import functools
 import importlib.util
+from datetime import UTC, datetime, timedelta
 from pathlib import Path
+from typing import Self
 
 from jinja2 import (
     Environment,
@@ -28,6 +30,37 @@ class PromptEnvironment(ImmutableSandboxedEnvironment):
 
 class TypedEnvironment(PromptEnvironment, NativeEnvironment):
     """Keep the type of an expression such as the number in ``{{ workflow.count }}``."""
+
+
+class TemplateTime(datetime):
+    """A time that a template can compare with ISO 8601 text on either side."""
+
+    __hash__ = datetime.__hash__
+
+    @classmethod
+    def fromisoformat(cls, date_string: str | datetime, /) -> Self:
+        # Jinja's min and max change the UTC suffix of an ISO time to a lowercase z.
+        value = super().fromisoformat(str(date_string).replace("z", "Z"))
+        return value if value.tzinfo else value.replace(tzinfo=UTC)
+
+    def __str__(self) -> str:
+        return self.isoformat()
+
+    def __lt__(self, other: datetime | str) -> bool:
+        return super().__lt__(self.fromisoformat(other) if type(other) is str else other)
+
+    def __le__(self, other: datetime | str) -> bool:
+        return super().__le__(self.fromisoformat(other) if type(other) is str else other)
+
+    def __gt__(self, other: datetime | str) -> bool:
+        return super().__gt__(self.fromisoformat(other) if type(other) is str else other)
+
+    def __ge__(self, other: datetime | str) -> bool:
+        return super().__ge__(self.fromisoformat(other) if type(other) is str else other)
+
+    def __eq__(self, other: object) -> bool:
+        # An empty text means that an output has no value.
+        return super().__eq__(self.fromisoformat(other) if type(other) is str and other else other)
 
 
 def _read_null_as_empty(value):
@@ -103,7 +136,9 @@ def get_template_from_text(text: str, *, is_typed: bool = False) -> Template:
     that the call does not give reads as empty, and so does a null, because the steps that
     share one prompt give different values. With ``is_typed``, the template of one
     expression gives the value of the expression with its type, and not a text."""
-    return _environment(Undefined, is_typed=is_typed).from_string(text)
+    return _environment(Undefined, is_typed=is_typed).from_string(
+        text, globals={"duration": timedelta, "time": TemplateTime.fromisoformat}
+    )
 
 
 async def render_prompt(

@@ -596,6 +596,12 @@ SCHEDULE_APP_FILE = """
 apiVersion: druks/v1
 kind: App
 name: watch_contenders
+instructions:
+  - name: inspect
+    prompt: "Check at {{ now }}."
+    outputs:
+      - {name: note, type: text}
+      - {name: stamp, value: "{{ now }}"}
 records:
   - name: Contender
     fields:
@@ -608,6 +614,49 @@ workflows:
       onSchedule: due
     steps:
       - {name: remind, run: remind}
+  - name: choose
+    record: Contender
+    steps:
+      - name: first
+        when: "{{ record.repo == 'first' }}"
+        outputs:
+          - {name: due, value: "{{ now }}", type: time}
+      - name: second
+        when: "{{ record.repo == 'second' }}"
+        run: announce
+  - name: check_deadline
+    record: Contender
+    steps:
+      - name: expired
+        needs: [due]
+        when: "{{ record.due < now }}"
+        fail: "The time for {{ record.repo }} has passed. Set a later time."
+  - name: plan
+    record: Contender
+    inputs:
+      - {name: earliest, type: time}
+    outputs:
+      - name: planned
+      - name: send_at
+      - name: message
+    steps:
+      - name: set_time
+        outputs:
+          - {name: planned, type: time, value: "{{ now }}"}
+          - name: send_at
+            type: time
+            value: "{{ [time(record.due), workflow.earliest, now + duration(minutes=2)] | max }}"
+      - name: describe
+        when: "{{ time(workflow.send_at) - duration(minutes=2) == workflow.planned }}"
+        outputs:
+          - {name: message, value: "Send on {{ workflow.send_at[:10] }}"}
+  - name: inspect_contender
+    record: Contender
+    outputs:
+      - name: stamp
+    steps:
+      - {name: inspect, instruction: inspect}
+      - {name: confirm, ask: [note]}
 """
 
 # The webhook ``Pushes`` of the runtime publishes these events. A test gives each push a repo
@@ -1701,6 +1750,91 @@ async def test_a_step_with_an_empty_need_is_skipped_and_the_step_below_runs(runt
     assert await list_feed_lines(runtime, "step.skipped", peer) == ["publish"]
     # The one box is the box of ``close``, and ``publish`` gave the run no answer.
     assert box.script.await_count == 1
+
+
+async def test_when_skips_the_false_step_and_runs_the_true_step(runtime, box):
+    workflow = get_workflow("watch_contenders.choose")
+    row = await add_row(runtime.engine, workflow.subject, repo="second")
+    box.script = AsyncMock(return_value=printing({}))
+
+    run = await wait_for_the_end(runtime.engine, await workflow.start(subject=row))
+
+    assert (run.state, run.failure) == (RunState.FINISHED, None)
+    assert await list_feed_lines(runtime, "step.skipped", row) == ["first"]
+    box.script.assert_awaited_once()
+    given = json.loads(box.script.await_args.kwargs["stdin"])
+    assert not given["record"]["due"] and "due" not in given["workflow"]
+
+
+async def test_an_empty_need_skips_the_step_before_when_reads_the_missing_time(runtime):
+    workflow = get_workflow("watch_contenders.check_deadline")
+    row = await add_row(runtime.engine, workflow.subject, repo="no-deadline")
+
+    run = await wait_for_the_end(runtime.engine, await workflow.start(subject=row))
+
+    assert run.state == RunState.FINISHED
+    assert await list_feed_lines(runtime, "step.skipped", row) == ["expired"]
+
+
+async def test_a_time_field_after_now_skips_the_failure(runtime):
+    workflow = get_workflow("watch_contenders.check_deadline")
+    row = await add_row(
+        runtime.engine, workflow.subject, repo="later", due=datetime.now(UTC) + timedelta(days=1)
+    )
+
+    run = await wait_for_the_end(runtime.engine, await workflow.start(subject=row))
+
+    assert run.state == RunState.FINISHED
+    assert await list_feed_lines(runtime, "step.skipped", row) == ["expired"]
+
+
+async def test_fail_ends_the_run_with_the_text_of_its_template(runtime):
+    workflow = get_workflow("watch_contenders.check_deadline")
+    row = await add_row(
+        runtime.engine, workflow.subject, repo="past", due=datetime.now(UTC) - timedelta(days=1)
+    )
+
+    run = await wait_for_the_end(runtime.engine, await workflow.start(subject=row))
+
+    assert (run.state, run.failure) == (
+        RunState.FAILED,
+        "The time for past has passed. Set a later time.",
+    )
+
+
+async def test_a_duration_moves_a_time_and_the_next_step_reads_it_as_a_time(runtime):
+    workflow = get_workflow("watch_contenders.plan")
+    due = datetime.now(UTC)
+    row = await add_row(runtime.engine, workflow.subject, repo="plan", due=due)
+
+    run_id = await workflow.start({"earliest": due.isoformat()}, subject=row)
+    result = await get_result(runtime.engine, run_id)
+
+    planned = datetime.fromisoformat(result["planned"])
+    assert due <= planned <= datetime.now(UTC)
+    assert datetime.fromisoformat(result["send_at"]) == planned + timedelta(minutes=2)
+    assert result["message"] == f"Send on {result['send_at'][:10]}"
+
+
+async def test_a_replay_keeps_the_time_of_the_prompt_in_the_answer(runtime, box):
+    workflow = get_workflow("watch_contenders.inspect_contender")
+    row = await add_row(runtime.engine, workflow.subject, repo="inspect")
+    box.run_agent = AsyncMock(
+        return_value=make_agent_result(
+            {"note": "Check the plan."}, agent="watch_contenders.inspect"
+        )
+    )
+
+    run_id = await workflow.start(subject=row)
+    await wait_for_the_ask(runtime.engine, run_id)
+    prompt = box.run_agent.await_args.kwargs["prompt"]
+    await replay(run_id)
+    await wait_for_the_ask(runtime.engine, run_id)
+    await answer_the_ask(runtime.engine, run_id, "continue", {})
+
+    result = await get_result(runtime.engine, run_id)
+    assert prompt == f"Check at {result['stamp']}."
+    assert datetime.fromisoformat(result["stamp"]).tzinfo
 
 
 async def track(runtime, box, repo, start=None, **fields):
@@ -3725,6 +3859,25 @@ async def test_check_step_gives_a_box_the_card_secret_and_saves_no_run(runtime, 
             select(SandboxIdentity).order_by(SandboxIdentity.id.desc()).limit(1)
         )
     assert (identity.scoped_to, identity.run_id) == ("exec", None)
+
+
+async def test_check_step_reads_a_sample_time_and_reports_a_false_condition(runtime):
+    tried = await check_step(
+        "check_deadline.expired",
+        {"record": {"due": "2099-01-01T10:00:00+02:00"}},
+        file="watch-contenders.yaml",
+    )
+
+    assert tried == {"skipped": "'when' is false"}
+
+
+async def test_check_step_says_why_when_failed_on_the_sample(runtime):
+    with pytest.raises(FatalError, match="cannot read 'when' as a boolean: .*'Monday'"):
+        await check_step(
+            "check_deadline.expired",
+            {"record": {"due": "Monday"}},
+            file="watch-contenders.yaml",
+        )
 
 
 READ_LETTER = "read_letters.read_letter"

@@ -148,10 +148,11 @@ def split_read(read) -> tuple[str, list[str]]:
 
 def check_template(text, key, records, uses):
     """Yield a refusal for each name that the template reads and nothing gives: a name
-    other than ``record``, ``workflow`` and ``workspace``, and a ``workflow.<name>`` or
-    ``record.<name>`` that no step gives. ``uses`` holds the record and the values of
-    each step that fills the template. A step that lacks a value reads it as empty.
-    Return the parsed template so a file argument can check what it reads."""
+    other than ``record``, ``workflow``, ``workspace``, ``now``, ``duration`` and ``time``, and a
+    ``workflow.<name>`` or ``record.<name>`` that no step gives. ``uses`` holds the record
+    and the values of each step that fills the template. A step that lacks a value
+    reads it as empty. Return the parsed template so a file argument can check what it
+    reads."""
     environment = jinja2.Environment()
     try:
         template = environment.parse(text)
@@ -165,15 +166,15 @@ def check_template(text, key, records, uses):
         yield (
             key,
             f"Line {other.lineno} reads another template. A prompt or a value reads only "
-            "record, workflow and workspace. Remove the line.",
+            "record, workflow, workspace, now, duration and time. Remove the line.",
         )
     # A name that the template sets itself, such as the name of a loop, is declared.
     for name in sorted(undeclared - constants.ROOTS - set(environment.globals)):
         yield (
             key,
-            f"'{name}' names nothing. A prompt or a value reads only record, workflow and "
-            "workspace. Name a field as record.<name>, and an input or an earlier output as "
-            "workflow.<name>.",
+            f"'{name}' names nothing. A prompt or a value reads only record, workflow, "
+            "workspace, now, duration and time. Name a field as record.<name>, and an input "
+            "or an earlier output as workflow.<name>.",
         )
     reads = list(template.find_all(nodes.Getattr))
     # ``record.product.profile`` holds ``record.product``. Only the whole read counts.
@@ -1744,6 +1745,10 @@ class Installation:
             values = reads[number]
             for name in step.needs:
                 yield from check_read(name, f"{key}.needs", record, records, values)
+            if step.when:
+                yield from check_template(step.when, f"{key}.when", records, [(record, values)])
+            if step.fail:
+                yield from check_template(step.fail, f"{key}.fail", records, [(record, values)])
             for name in step.ask:
                 refused = list(check_read(name, f"{key}.ask", record, records, values))
                 yield from refused
