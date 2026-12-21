@@ -7,6 +7,7 @@ from unittest.mock import AsyncMock, Mock
 
 import httpx
 import pytest
+from druks.files import File
 from druks.manifests.check import check_manifests
 from druks.registry import service_registry
 from druks.services import ServiceConnectError
@@ -45,6 +46,58 @@ workflows:
           curl -s "$POSTIZ_API_URL/public/v1/integrations" -H "Authorization: $POSTIZ_API_KEY"
         secrets: [postiz.api_key]
 """
+PUBLISH_APP = """
+apiVersion: druks/v1
+kind: App
+name: social
+workflows:
+  - name: publish
+    runs: {onDemand: true}
+    inputs:
+      - {name: channel, type: text}
+      - {name: text, type: text}
+      - {name: asset, type: file}
+      - {name: publish_at, type: time}
+    steps:
+      - name: check
+        call: postiz.get_channel
+        with:
+          channel_id: "{{ workflow.channel }}"
+        outputs:
+          - {name: network, type: text}
+          - {name: is_disabled, type: boolean}
+          - {name: needs_media, type: boolean}
+      - name: upload
+        call: postiz.upload_file
+        with:
+          file: "{{ workflow.asset }}"
+        outputs:
+          - {name: media_id, type: text}
+          - {name: media_path, type: text}
+      - name: draft
+        call: postiz.create_draft
+        with:
+          channel_id: "{{ workflow.channel }}"
+          text: "{{ workflow.text }}"
+          media_id: "{{ workflow.media_id }}"
+          media_path: "{{ workflow.media_path }}"
+          publish_at: "{{ workflow.publish_at }}"
+        outputs:
+          - {name: post_id, type: text}
+      - name: send
+        call: postiz.schedule_post
+        with:
+          post_id: "{{ workflow.post_id }}"
+      - name: confirm
+        call: postiz.get_post
+        with:
+          post_id: "{{ workflow.post_id }}"
+        outputs:
+          - {name: state, type: text}
+          - {name: live_post, type: text, optional: true}
+          - {name: url, type: text, optional: true}
+          - {name: published_at, type: time, optional: true}
+"""
 
 
 @pytest.fixture
@@ -78,6 +131,11 @@ def card(postiz, monkeypatch):
     )
     monkeypatch.setattr(postiz.Postiz, "get", AsyncMock(return_value=card))
     return card
+
+
+@pytest.fixture
+async def client(postiz, card):
+    return await postiz.Postiz.get_client()
 
 
 @pytest.fixture
@@ -292,6 +350,235 @@ def test_a_step_of_an_app_file_takes_the_key_of_postiz(postiz, tmp_path):
     app_file.write_text(APP_FILE)
 
     check_manifests([app_file])
+
+
+def test_an_app_can_publish_with_only_postiz_calls(postiz, tmp_path):
+    app_file = tmp_path / "social.yaml"
+    app_file.write_text(PUBLISH_APP)
+
+    check_manifests([app_file])
+
+
+async def test_an_upload_gives_the_id_and_path_for_a_post(client, postiz_api):
+    postiz_api.answers = [httpx.Response(201, json=MEDIA)]
+    file = File(name="launch", content_type="image/png", content=b"\x89PNG")
+
+    assert await client.upload_file(file) == {
+        "media_id": MEDIA["id"],
+        "media_path": MEDIA["path"],
+    }
+
+    [request] = postiz_api.requests
+    assert (request.method, str(request.url), request.headers["Authorization"]) == (
+        "POST",
+        f"{API}/upload",
+        KEY,
+    )
+    assert b'name="file"; filename="launch"' in request.content
+    assert b"Content-Type: image/png\r\n\r\n\x89PNG" in request.content
+
+
+@pytest.mark.parametrize(
+    ("network", "needs_media"),
+    [
+        ("instagram", True),
+        ("instagram-standalone", True),
+        ("tiktok", True),
+        ("youtube", True),
+        ("linkedin-page", False),
+    ],
+)
+async def test_a_channel_gives_its_network_and_media_rule(client, postiz_api, network, needs_media):
+    channel = {"id": "0042", "identifier": network, "disabled": True}
+    postiz_api.answers = [httpx.Response(200, json=[LINKEDIN, channel])]
+
+    assert await client.get_channel("0042") == {
+        "network": network,
+        "is_disabled": True,
+        "needs_media": needs_media,
+    }
+
+
+async def test_an_unknown_channel_fails_the_call(postiz, client, postiz_api):
+    postiz_api.answers = [httpx.Response(200, json=[LINKEDIN])]
+
+    with pytest.raises(postiz.PostizError, match="unknown"):
+        await client.get_channel("unknown")
+
+
+async def test_a_youtube_draft_uses_the_upload_cover_and_first_line(client, postiz_api):
+    channel = {"id": "video", "identifier": "youtube", "disabled": False}
+    postiz_api.answers = [
+        httpx.Response(200, json=[channel]),
+        httpx.Response(201, json=[{"postId": "draft", "integration": "video"}]),
+    ]
+    text = "Launch\nSee the video."
+
+    assert await client.create_draft(
+        channel_id="video",
+        text=text,
+        media_id="clip",
+        media_path="/clip.mp4",
+        cover_path=MEDIA["path"],
+        publish_at=POST["date"],
+    ) == {"post_id": "draft"}
+
+    _, request = postiz_api.requests
+    assert (request.method, str(request.url)) == ("POST", f"{API}/posts")
+    media = {"id": "clip", "path": "/clip.mp4", "thumbnail": MEDIA["path"]}
+    assert json.loads(request.content) == {
+        "type": "draft",
+        "date": POST["date"],
+        "shortLink": False,
+        "tags": [],
+        "posts": [
+            {
+                "integration": {"id": "video"},
+                "value": [{"content": text, "image": [media]}],
+                "settings": {"__type": "youtube", "type": "public", "title": "Launch"},
+            }
+        ],
+    }
+
+
+@pytest.mark.parametrize(
+    ("network", "settings"),
+    [
+        ("instagram", {"post_type": "post"}),
+        ("instagram-standalone", {"post_type": "post"}),
+        ("x", {"who_can_reply_post": "everyone"}),
+        ("youtube", {"type": "public", "title": "A" * 100}),
+        (
+            "tiktok",
+            {
+                "content_posting_method": "DIRECT_POST",
+                "privacy_level": "PUBLIC_TO_EVERYONE",
+                "comment": True,
+                "duet": True,
+                "stitch": True,
+                "autoAddMusic": "no",
+                "brand_content_toggle": False,
+                "brand_organic_toggle": False,
+            },
+        ),
+    ],
+)
+async def test_a_draft_uses_the_settings_of_its_network(client, postiz_api, network, settings):
+    channel = {"id": "video", "identifier": network, "disabled": False}
+    postiz_api.answers = [
+        httpx.Response(200, json=[channel]),
+        httpx.Response(201, json=[{"postId": "draft", "integration": "video"}]),
+    ]
+
+    await client.create_draft(
+        channel_id="video", text="Launch", media_id="clip", media_path="/clip.mp4", title="A" * 101
+    )
+
+    assert json.loads(postiz_api.requests[-1].content)["posts"][0]["settings"] == {
+        "__type": network,
+        **settings,
+    }
+
+
+async def test_a_network_that_needs_a_file_refuses_text_alone(postiz, client, postiz_api):
+    channel = {"id": "photos", "identifier": "instagram", "disabled": False}
+    postiz_api.answers = [httpx.Response(200, json=[channel])]
+
+    with pytest.raises(postiz.PostizError, match="instagram"):
+        await client.create_draft(channel_id="photos", text="Launch")
+
+
+async def test_scheduling_changes_only_the_draft_with_the_given_id(client, postiz_api):
+    postiz_api.answers = [
+        listed(post("other", 0), post("draft/1", 1, state="DRAFT")),
+        httpx.Response(200, json={"id": "draft/1", "state": "QUEUE"}),
+    ]
+
+    assert await client.schedule_post("draft/1") == {"state": "QUEUE"}
+
+    read, change = postiz_api.requests
+    assert (read.method, read.url.path) == ("GET", "/api/public/v1/posts")
+    assert (change.method, str(change.url)) == ("PUT", f"{API}/posts/draft%2F1/status")
+    assert json.loads(change.content) == {"status": "schedule"}
+
+
+@pytest.mark.parametrize("state", ["QUEUE", "PUBLISHED"])
+async def test_scheduling_again_keeps_a_post_that_left_draft(client, postiz_api, state):
+    postiz_api.answers = [listed(post("sent", 0, state=state))]
+
+    assert await client.schedule_post("sent") == {"state": state}
+
+
+@pytest.mark.parametrize("state", ["ERROR", "DRAFT"])
+async def test_a_failed_post_never_counts_as_sent(postiz, client, postiz_api, state):
+    reason = "The account is closed."
+    error = reason if state == "ERROR" else None
+    postiz_api.answers = [listed(post("refused", 0, state=state, error=error))]
+
+    if state == "DRAFT":
+        postiz_api.answers.append(httpx.Response(200, json={"state": "ERROR", "error": reason}))
+
+    with pytest.raises(postiz.PostizError, match="The account is closed"):
+        await client.schedule_post("refused")
+
+
+async def test_a_post_outside_the_list_fails_the_call(postiz, client, postiz_api):
+    postiz_api.answers = [listed(post("other", 0))]
+
+    with pytest.raises(postiz.PostizError, match="absent"):
+        await client.get_post("absent")
+
+
+async def test_a_live_post_gives_its_key_url_and_time(client, postiz_api):
+    live = post(
+        "sent",
+        0,
+        integration={"providerIdentifier": "facebook"},
+        releaseId="394_572",
+        releaseURL="https://facebook.com/394/posts/572",
+    )
+    postiz_api.answers = [listed(post("other", 0), live)]
+
+    assert await client.get_post("sent") == {
+        "state": "PUBLISHED",
+        "error": None,
+        "live_post": "facebook:572",
+        "url": live["releaseURL"],
+        "published_at": live["publishDate"],
+    }
+
+
+@pytest.mark.parametrize(
+    ("state", "release_id"),
+    [("QUEUE", None), ("PUBLISHED", "missing"), ("PUBLISHED", "pending_review")],
+)
+async def test_a_post_without_a_live_id_gives_its_state_without_a_key(
+    client, postiz_api, state, release_id
+):
+    channel = {"providerIdentifier": "tiktok"}
+    postiz_api.answers = [
+        listed(post("clip", 0, state=state, integration=channel, releaseId=release_id))
+    ]
+
+    result = await client.get_post("clip")
+
+    assert (result["state"], result["live_post"], result["url"]) == (state, None, None)
+
+
+async def test_a_poll_skips_a_post_that_tiktok_still_checks(poll, postiz_api):
+    start, _ = await poll(None)
+    channel = {"providerIdentifier": "tiktok"}
+    postiz_api.answers = [
+        listed(
+            post("pending", 1, integration=channel, releaseId="pending_review"),
+            post("live", 2, integration=channel, releaseId="7247303576418566913"),
+        ),
+        figures(),
+    ]
+
+    _, results = await poll(start, 60)
+
+    assert [result["live_post"] for result in results] == ["tiktok:7247303576418566913"]
 
 
 async def test_the_first_poll_starts_at_now_and_a_post_gives_no_age_that_it_reached_before(

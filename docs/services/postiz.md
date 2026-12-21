@@ -72,6 +72,8 @@ optional input.
 The network is the part of the `providerIdentifier` of the channel before the
 first `-`, such as `linkedin` for a LinkedIn page. The post ID is the
 `releaseId` of the post. For `facebook`, it is the part after the last `_`.
+For `tiktok`, the ID must contain only digits. While TikTok checks the post,
+its temporary ID gives no result.
 
 Druks polls Postiz once an hour with the key of the card, while a workflow, an
 app or a Python subscriber takes the event. Each poll is one run on the card, as
@@ -185,6 +187,95 @@ Druks gets no answer of Postiz that it can read, Postiz may have created the
 post, so look in Postiz before you retry the run. See
 [A step that calls a client](/manifest-files#a-step-that-calls-a-client).
 
+### Make and schedule one post
+
+Use `create_draft` to make a draft for one channel. Druks reads the
+channel and sets the options for its network.
+Each step below uses the key on the Postiz card. The file belongs to the
+app, so this example uses an App file.
+
+```yaml
+apiVersion: druks/v1
+kind: App
+name: social
+workflows:
+  - name: publish
+    runs: {onDemand: true}
+    inputs:
+      - {name: channel, type: text}
+      - {name: text, type: text}
+      - {name: asset, type: file}
+      - {name: publish_at, type: time}
+    steps:
+      - name: check
+        call: postiz.get_channel
+        with:
+          channel_id: "{{ workflow.channel }}"
+        outputs:
+          - {name: network, type: text}
+          - {name: is_disabled, type: boolean}
+          - {name: needs_media, type: boolean}
+      - name: upload
+        call: postiz.upload_file
+        with:
+          file: "{{ workflow.asset }}"
+        outputs:
+          - {name: media_id, type: text}
+          - {name: media_path, type: text}
+      - name: draft
+        call: postiz.create_draft
+        with:
+          channel_id: "{{ workflow.channel }}"
+          text: "{{ workflow.text }}"
+          media_id: "{{ workflow.media_id }}"
+          media_path: "{{ workflow.media_path }}"
+          publish_at: "{{ workflow.publish_at }}"
+        outputs:
+          - {name: post_id, type: text}
+      - name: send
+        call: postiz.schedule_post
+        with:
+          post_id: "{{ workflow.post_id }}"
+      - name: confirm
+        call: postiz.get_post
+        with:
+          post_id: "{{ workflow.post_id }}"
+        outputs:
+          - {name: state, type: text}
+          - {name: live_post, type: text, optional: true}
+          - {name: url, type: text, optional: true}
+          - {name: published_at, type: time, optional: true}
+```
+
+- `get_channel` takes the channel ID in `channel_id`. It gives the network name
+  in `network` and two booleans. `is_disabled` tells you if Postiz disabled the
+  channel. `needs_media` is true for `instagram`, `instagram-standalone`,
+  `tiktok` and `youtube`.
+- `upload_file` takes a `file` and gives its `media_id` and `media_path` in
+  Postiz. To add a cover, call `upload_file` again with the cover file. Save
+  its `media_path` as `cover_path`.
+- `create_draft` takes `channel_id` and `text` and gives `post_id`. To include
+  media, give both `media_id` and `media_path`. You can also give `cover_path`.
+  For YouTube, give `title` or Druks uses the first line of `text`. Druks
+  sends at most 100 characters for the title. Give an ISO 8601 time in
+  `publish_at` or Druks uses the current time.
+- `schedule_post` takes the `post_id` of a draft and schedules it for its
+  saved time. It gives the `state` that the post reached, `QUEUE` or
+  `PUBLISHED`. If Postiz already queued or published the post, the call
+  changes nothing. If Postiz
+  reports `ERROR`, the step fails with the reason that Postiz gives.
+- `get_post` takes `post_id` and reads the current `state` once. The last
+  step can read `QUEUE` before Postiz publishes the post. The call gives
+  `error` when Postiz reports a reason for failure. It gives `url`,
+  `published_at` and the same `live_post` key as
+  [the watcher](#read-the-figures-of-a-post-after-48-hours-and-seven-days)
+  when Postiz has them. Make each of these outputs optional.
+
+`schedule_post` and `get_post` look for the post from 30 days ago to one day
+from now. If Postiz does not list the post, the step fails. See the Postiz
+references for [the list of posts](https://docs.postiz.com/public-api/posts/list)
+and [a change of status](https://docs.postiz.com/public-api/posts/change-status).
+
 ## What the API key permits
 
 The key acts as the whole organization: it reads and connects its channels,
@@ -205,7 +296,7 @@ header as it is, with no `Bearer`: `-H "Authorization: $POSTIZ_API_KEY"`.
 `Postiz.get_client()`, from `druks.services.postiz`, gives the client of the
 key. It makes these calls of the
 [Postiz public API](https://docs.postiz.com/public-api), and returns Postiz's
-own JSON.
+own JSON except where the call names its outputs below.
 
 - `get_me()`: the `id` and the `name` of the organization
 - `list_integrations()`: the channels of the organization. A post names a
@@ -221,6 +312,9 @@ own JSON.
   `postId` as `post_id` and its `integration`. It is the step call of the
   client: see
   [Publish a post from a step](#publish-a-post-from-a-step)
+- `get_channel(channel_id)`, `upload_file(file)`, `create_draft(channel_id, text)`,
+  `schedule_post(post_id)` and `get_post(post_id)` give the same fields as in
+  [Make and schedule one post](#make-and-schedule-one-post)
 - `list_posts(start_date, end_date)`: the posts between two ISO 8601 times
 - `delete_post(post_id)`: deletes the post with each post of its group
 - `get_post_analytics(post_id)`: the figures of the post with the Postiz `id`
