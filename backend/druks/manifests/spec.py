@@ -484,6 +484,7 @@ class WorkflowStep(Part):
     # ``with``.
     call: ServiceCall | None = None
     arguments: dict[str, JsonValue] = pydantic.Field({}, alias="with")
+    once: bool = False
     fail: str = pydantic.Field("", min_length=1)
     # Each service whose sign-in the box or the call gets, with a dot and a name of what
     # its token can do when the service gives such names: ``gmail.read``, or ``github``.
@@ -541,6 +542,16 @@ class WorkflowStep(Part):
                     "The output '{name}' has both 'from' and 'value'. Keep one of them.",
                     {"name": output.name},
                 )
+        if self.once and not self.call:
+            raise PydanticCustomError(
+                "once_without_call",
+                "Only a step with 'call' takes 'once'. Remove 'once'.",
+            )
+        if self.once and self.repeat:
+            raise PydanticCustomError(
+                "once_with_repeat",
+                "The step has 'once: true' and 'repeat'. Remove one of them.",
+            )
         if "repeat" in self.model_fields_set and not self.repeat:
             raise PydanticCustomError(
                 "empty_repeat",

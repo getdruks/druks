@@ -727,6 +727,27 @@ def fields(manifest):
         ),
         (
             "peer-tracker.yaml",
+            lambda manifest: step(manifest, "tabulate").update(once=True),
+            "workflows.0.steps.1",
+            "Only a step with 'call' takes 'once'. Remove 'once'.",
+        ),
+        (
+            "osv-scan-dependencies.yaml",
+            lambda manifest: manifest.update(
+                steps=[
+                    {
+                        "name": "scan",
+                        "call": "ledger.get_item",
+                        "once": True,
+                        "repeat": {"until": "{{ true }}", "every": 1, "times": 2},
+                    }
+                ]
+            ),
+            "steps.0",
+            "The step has 'once: true' and 'repeat'. Remove one of them.",
+        ),
+        (
+            "peer-tracker.yaml",
             lambda manifest: step(manifest, "compare").update(
                 repeat={"until": "{{ true }}", "every": 1, "times": 2}
             ),

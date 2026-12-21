@@ -78,6 +78,7 @@ from druks.secrets.models import VaultSecret
 from druks.services import Connection, Service, auth
 from druks.services.github.client import GitHubAppClient, GitHubClient
 from druks.services.oauth import OauthClient
+from druks.services.postiz.client import PostizClient
 from druks.services.routes import set_connection_apps
 from druks.settings import Settings, configure_settings, get_settings
 from druks.signals import publish
@@ -1226,6 +1227,11 @@ async def runtime(tmp_path_factory):
     (data_dir / "manifests" / "read-letters.yaml").write_text(LETTERS_APP_FILE)
     (data_dir / "manifests" / "read-new-mail.yaml").write_text(READ_WORKFLOW_FILE)
     (data_dir / "manifests" / "publish-a-post.yaml").write_text(PUBLISH_WORKFLOW_FILE)
+    (data_dir / "manifests" / "publish-a-post-once.yaml").write_text(
+        PUBLISH_WORKFLOW_FILE.replace("publish-a-post", "publish-a-post-once").replace(
+            "    call:", "    once: true\n    call:"
+        )
+    )
     (data_dir / "manifests" / "post-creatives.yaml").write_text(CREATIVE_APP_FILE)
     for name, call in (
         (REPLY_IN_PRIVATE, "instagram.send_private_reply"),
@@ -4229,6 +4235,56 @@ async def test_a_call_of_postiz_posts_with_the_key_of_the_card_and_gives_each_po
         "https://postiz.example.com/api/public/v1/posts",
         "pz-key",
     )
+
+
+# The test replaces the call more than once, and a mock cannot give its signature to another.
+CREATE_POST = PostizClient.create_post
+
+
+async def replay_interrupted_post(runtime, monkeypatch, workflow):
+    create_post = create_autospec(
+        CREATE_POST, side_effect=[asyncio.CancelledError(), {"posts": []}]
+    )
+    monkeypatch.setattr(PostizClient, "create_post", create_post)
+    run_id = await get_workflow(workflow).start(POSTED, subject=None)
+
+    async with asyncio.timeout(15):
+        while not create_post.await_count:
+            await asyncio.sleep(0.05)
+    await DBOS.resume_workflow_async(run_id)
+    return await wait_for_the_end(runtime.engine, run_id), create_post
+
+
+async def test_replay_repeats_only_the_call_without_once(runtime, postiz_api, monkeypatch):
+    _, post_once = await replay_interrupted_post(runtime, monkeypatch, "publish-a-post-once")
+    run, post = await replay_interrupted_post(runtime, monkeypatch, PUBLISH_POST)
+
+    post_once.assert_awaited_once()
+    assert post.await_count == 2
+    assert run.state == RunState.FINISHED
+
+
+async def test_once_fails_the_run_after_a_stop_in_the_call(runtime, postiz_api, monkeypatch):
+    run, _ = await replay_interrupted_post(runtime, monkeypatch, "publish-a-post-once")
+
+    assert run.state == RunState.FAILED
+    assert run.failure == (
+        "The step 'publish' of the workflow 'publish-a-post-once' called postiz.create_post, and "
+        "Druks got no answer of Postiz that it could read. Postiz may have done what the "
+        "step asked. Look in Postiz before you retry the run, because a retry calls it again."
+    )
+
+
+async def test_retry_calls_again_after_a_stop_in_a_call_with_once(runtime, postiz_api, monkeypatch):
+    run, create_post = await replay_interrupted_post(runtime, monkeypatch, "publish-a-post-once")
+    create_post.reset_mock()
+
+    async with session_scope(runtime.engine) as session:
+        retry_id = await (await session.get(Run, run.id)).retry()
+    retry = await wait_for_the_end(runtime.engine, retry_id)
+
+    assert retry.state == RunState.FINISHED
+    create_post.assert_awaited_once()
 
 
 @pytest.mark.parametrize(
