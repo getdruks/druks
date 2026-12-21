@@ -127,9 +127,9 @@ For app-surface changes, inspect the proof app at
   When a provider has more than one service, the package of the provider holds
   what they share: the sign-in, the request, and the errors, as
   `backend/druks/services/google/` does. A service package then holds only what
-  is its own. Druks loads a package only when an enabled app imports it or
-  `druks.toml` names it. A library that only one service needs is an extra in
-  `pyproject.toml`, with the same name as the service's slug.
+  is its own. Druks loads a package only when an enabled app imports it, or a
+  manifest file or `druks.toml` names it. A library that only one service needs
+  is an extra in `pyproject.toml`, with the same name as the service's slug.
 - **Tests:** `backend/tests/` contains the pytest suite backed by real Postgres.
 - **Proof app:** `backend/tests/druks-field_notes/` contains the independently
   packaged proof app.
