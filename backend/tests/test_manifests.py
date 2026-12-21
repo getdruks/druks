@@ -776,9 +776,9 @@ def schedule(manifest, record=None, **parts):
 
 
 DROPS = (
-    "asks for an event that Druks drops for each workflow: a comment of a bot, the work of "
-    "a person who cannot write to the repository, or a pull request from a fork. No such "
-    "event starts a workflow. Remove the filter."
+    "asks for an event that Druks drops for each workflow: a comment or a review of a bot, "
+    "the work of a person who cannot write to the repository, or a pull request from a fork. "
+    "No such event starts a workflow. Remove the filter."
 )
 
 

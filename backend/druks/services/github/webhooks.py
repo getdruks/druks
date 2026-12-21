@@ -63,8 +63,20 @@ class PullRequestReviewSubmitted(WebhookEvent):
     branch: str
     action: str
     reviewer: str
+    author_is_bot: bool
     author_can_write: bool
     body: str
+    is_latest_commit: bool
+
+
+class PullRequestReviewDismissed(WebhookEvent):
+    name = "github.pr_review_dismissed"
+    event_label = "Somebody dismisses a review of a pull request in GitHub"
+    repo: str
+    pr_number: int
+    branch: str
+    reviewer: str
+    dismissed_by: str
     is_latest_commit: bool
 
 
@@ -191,17 +203,31 @@ class GitHubEvents(Webhook):
         sender = self.data["sender"]
         review, pull_request = self.data["review"], self.data["pull_request"]
         action = _REVIEW_ACTION.get(review["state"].upper())
-        if sender["type"] == "User" and action:
+        if action:
             await PullRequestReviewSubmitted(
                 repo=_repo_name(self.data),
                 pr_number=pull_request["number"],
                 branch=pull_request["head"]["ref"],
                 action=action,
                 reviewer=sender["login"],
+                author_is_bot=sender["type"] == "Bot",
                 author_can_write=await self._can_write(sender, review["author_association"]),
                 body=review["body"] or "",  # body is nullable on an approve
                 is_latest_commit=review["commit_id"] == pull_request["head"]["sha"],
             ).publish()
+        return _accepted()
+
+    async def on_pull_request_review_dismissed(self) -> Response:
+        review, pull_request = self.data["review"], self.data["pull_request"]
+        await PullRequestReviewDismissed(
+            repo=_repo_name(self.data),
+            pr_number=pull_request["number"],
+            branch=pull_request["head"]["ref"],
+            # The sender is the person who dismisses the review, not its author.
+            reviewer=review["user"]["login"],
+            dismissed_by=self.data["sender"]["login"],
+            is_latest_commit=review["commit_id"] == pull_request["head"]["sha"],
+        ).publish()
         return _accepted()
 
     async def on_issue_comment_created(self) -> Response:

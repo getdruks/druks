@@ -262,6 +262,61 @@ async def test_a_review_from_anyone_but_the_owner_asks_github_whether_they_write
     assert published[0][1]["author_can_write"] is can_write
 
 
+@pytest.mark.parametrize(
+    ("sender_type", "association", "author_is_bot"),
+    [("User", "OWNER", False), ("Bot", "NONE", True)],
+)
+async def test_a_review_says_whether_its_author_is_a_bot(
+    tmp_path, monkeypatch, sender_type, association, author_is_bot
+):
+    published = _capture(monkeypatch)
+    payload = {
+        **_pull_request(action="submitted"),
+        "sender": {"login": "reviewer", "type": sender_type},
+        "review": {
+            "state": "approved",
+            "author_association": association,
+            "body": None,
+            "commit_id": "0f3a2c1d",
+        },
+    }
+
+    await _events(tmp_path, payload=payload).on_pull_request_review_submitted()
+
+    [(_, published_event)] = published
+    assert published_event["author_is_bot"] is author_is_bot
+
+
+@pytest.mark.parametrize(
+    ("commit_id", "is_latest_commit"), [("0f3a2c1d", True), ("9e8d7c6b", False)]
+)
+async def test_a_dismissed_review_names_its_reviewer_and_who_dismissed_it(
+    tmp_path, monkeypatch, commit_id, is_latest_commit
+):
+    published = _capture(monkeypatch)
+    payload = {
+        **_pull_request(action="dismissed"),
+        "sender": {"login": "maintainer", "type": "User"},
+        "review": {"state": "dismissed", "user": {"login": "alice"}, "commit_id": commit_id},
+    }
+
+    await _events(tmp_path, payload=payload).on_pull_request_review_dismissed()
+
+    assert published == [
+        (
+            "github.pr_review_dismissed",
+            {
+                "repo": "acme/widget",
+                "pr_number": 12,
+                "branch": "agent/eng-1",
+                "reviewer": "alice",
+                "dismissed_by": "maintainer",
+                "is_latest_commit": is_latest_commit,
+            },
+        )
+    ]
+
+
 @pytest.mark.parametrize(("sender_type", "association"), [("User", "OWNER"), ("Bot", "NONE")])
 async def test_the_owner_or_a_bot_is_not_looked_up(tmp_path, monkeypatch, sender_type, association):
     _capture(monkeypatch)

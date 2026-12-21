@@ -129,7 +129,9 @@ async def policy_push_reprofiles_the_repo(*, repo: str, paths: list, **_: object
 
 # A review that GitHub recorded on an older commit says nothing about the head that a merge
 # takes.
-@subscribe("github.pr_review_submitted", author_can_write=True, is_latest_commit=True)
+@subscribe(
+    "github.pr_review_submitted", author_is_bot=False, author_can_write=True, is_latest_commit=True
+)
 async def pr_review_answers_the_build(
     *, repo: str, pr_number: int, action: str, reviewer: str, body: str, **_: object
 ) -> None:
