@@ -35,12 +35,23 @@ ARG BASE=docker-base
 
 FROM ghcr.io/getdruks/drukbox/sandbox:latest@sha256:c9ae8a63e104806087c71ba629e74a756a0032c25106da3f6f8cb60fbce4419f AS docker-base
 FROM ghcr.io/getdruks/drukbox/sbx-sandbox:latest@sha256:4b090213f6b1a1b52dcf85fd1ac5f2bd761f9a7a9fe2f1789008a68ba3376997 AS sbx-base
-FROM ghcr.io/boldsoftware/exeuntu:latest@sha256:8d581feacda88a30b339d914fd6de24c82a205cc5938a2e492fdef4b01cdb872 AS exe-base
+FROM ghcr.io/boldsoftware/exeuntu:latest@sha256:8d581feacda88a30b339d914fd6de24c82a205cc5938a2e492fdef4b01cdb872 AS exeuntu
 # toolchain.sh keeps a tool that the base carries. Without exeuntu's own agent CLIs, it
 # installs the versions of its lock.
 RUN rm -rf /usr/local/bin/claude /usr/local/bin/codex /usr/local/bin/codex-code-mode-host \
     /usr/local/bin/opencode /usr/local/bin/pi /usr/local/lib/codex \
     /home/exedev/.local/bin/pi /home/exedev/.local/pi
+
+# exe.dev refuses an image whose layers together pass 10 GiB, and a deletion does not make
+# the layer below it smaller. The copy into an empty image holds only what is left. It
+# takes none of exeuntu's settings, so this stage declares them again.
+FROM scratch AS exe-base
+COPY --from=exeuntu / /
+ENV PATH=/usr/local/bin:/headless-shell:/usr/local/sbin:/usr/sbin:/usr/bin:/sbin:/bin EXEUNTU=1
+LABEL exe.dev/login-user=exedev exe.dev/install-shelley=true
+EXPOSE 8000 9999
+WORKDIR /home/exedev
+CMD ["/usr/local/bin/init"]
 
 FROM ${BASE} AS toolchain
 

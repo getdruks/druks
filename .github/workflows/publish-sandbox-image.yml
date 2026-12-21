@@ -100,8 +100,8 @@ jobs:
           cache-to: type=gha,scope=sandbox-sbx,mode=max
 
   # The exe.dev image. amd64 only, like its base and exe.dev's VMs. The base alone
-  # would fill most of the Actions cache, so this build uses none, and the docker
-  # driver keeps one copy of the base on the runner's disk.
+  # would fill most of the Actions cache, so this build uses none. A buildx builder
+  # would keep one more copy of the base on the runner's disk.
   sandbox-exe:
     runs-on: ubuntu-latest
     permissions:

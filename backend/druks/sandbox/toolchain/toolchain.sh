@@ -54,7 +54,10 @@ if is_missing claude codex opencode pi \
     || { [ -f "$lock" ] && ! cmp -s "$here/package-lock.json" "$lock"; }; then
     $as_root install -d /opt/druks-harnesses
     $as_root cp "$here/package.json" "$here/package-lock.json" /opt/druks-harnesses/
-    $as_root npm ci --prefix /opt/druks-harnesses --no-audit --no-fund
+    $as_root npm ci --prefix /opt/druks-harnesses --cache "$here/npm-cache" --no-audit --no-fund
+    # npm installs an OpenCode of about 260 MB for each kind of Linux. The install script of
+    # @opencode/cli already linked the one that runs here into its own folder.
+    $as_root rm -rf "$here/npm-cache" /opt/druks-harnesses/node_modules/@opencode/cli-*
     for tool in claude codex opencode pi; do
         is_missing "$tool" || continue
         $as_root ln -s "/opt/druks-harnesses/node_modules/.bin/$tool" /usr/local/bin/
