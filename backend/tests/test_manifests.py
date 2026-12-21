@@ -572,6 +572,24 @@ def fields(manifest):
             "The step has 'ask' and 'outputs'",
         ),
         (
+            "lead-desk.yaml",
+            lambda manifest: step(manifest, "draft").update(approves="approval"),
+            "workflows.0.steps.0",
+            "The step has 'approves' and no 'ask'",
+        ),
+        (
+            "osv-scan-dependencies.yaml",
+            lambda manifest: manifest.update(inputs=[{"name": "review", "type": "approval"}]),
+            "inputs.0.type",
+            "Only a field of a record can have the type 'approval'",
+        ),
+        (
+            "wrangler-deploy-repo.yaml",
+            lambda manifest: manifest["outputs"][0].update(type="approval"),
+            "outputs.0.type",
+            "Only a field of a record can have the type 'approval'",
+        ),
+        (
             "peer-tracker.yaml",
             lambda manifest: step(manifest, "publish").update(
                 outputs=[{"name": "verdict", "type": "text", "value": "done"}]
@@ -2054,6 +2072,74 @@ def test_the_check_refuses_a_user_or_an_actor_that_the_format_does_not_take(
     assert str(refused.value) == f"{path}: {key}: {reason}"
 
 
+@pytest.mark.parametrize(
+    ("change", "reason"),
+    [
+        (lambda manifest: fields(manifest)[-1].update(of=[]), "Name at least one field in 'of'"),
+        (lambda manifest: fields(manifest)[-1].update(of=["body"]), "'body' is no plain field"),
+        (
+            lambda manifest: (
+                fields(manifest)[-1].update(of=["reply", "owner"]),
+                step(manifest, "review")["ask"].append("owner"),
+            ),
+            "An approval cannot cover the user field 'owner'. Remove it from 'of'.",
+        ),
+        (
+            lambda manifest: fields(manifest)[-1].update(of=["approval"]),
+            "'approval' is no plain field",
+        ),
+        (
+            lambda manifest: (
+                manifest["records"].append(
+                    {"name": "Post", "fields": [{"name": "title", "type": "text", "key": True}]}
+                ),
+                fields(manifest)[-1].update(of=["posts"]),
+                fields(manifest).append({"name": "posts", "type": "Post", "many": True}),
+            ),
+            "'posts' is no plain field",
+        ),
+        (
+            lambda manifest: step(manifest, "review").update(approves="reply"),
+            "'reply' is no approval field",
+        ),
+        (
+            lambda manifest: fields(manifest)[-1].update(of=["reply", "company"]),
+            "Add 'company' to 'ask'",
+        ),
+        (
+            lambda manifest: fields(manifest)[-1].update(editable=True),
+            "An approval cannot be a key or an editable field",
+        ),
+        (
+            lambda manifest: manifest["workflows"][0]["inputs"].append({"name": "approval"}),
+            "The input 'approval' names an approval field",
+        ),
+        (
+            lambda manifest: step(manifest, "send").update(
+                outputs=[{"name": "approval", "value": "yes"}]
+            ),
+            "The output 'approval' names an approval field",
+        ),
+        (
+            lambda manifest: manifest["instructions"][0]["outputs"].append({"name": "approval"}),
+            "The output 'approval' names an approval field",
+        ),
+    ],
+)
+def test_the_check_refuses_an_approval_that_the_person_cannot_give(tmp_path, change, reason):
+    def declare_approval(manifest):
+        fields(manifest).append({"name": "approval", "type": "approval", "of": ["reply"]})
+        step(manifest, "review").update(approves="approval")
+        change(manifest)
+
+    path = write_manifest(tmp_path, "lead-desk.yaml", declare_approval)
+
+    with pytest.raises(ManifestError) as refused:
+        check_manifests([path])
+
+    assert reason in str(refused.value)
+
+
 def test_the_check_accepts_an_ask_that_names_a_file_and_the_file_of_a_linked_row(tmp_path):
     def ask_for_files(manifest):
         fields(manifest).extend(
@@ -2597,6 +2683,19 @@ def triage_mails(manifest):
             ),
             "records.2.saves.onEvent.cloudflare.deployed.fields",
             "The record 'Mail' has no field 'title'.",
+        ),
+        (
+            lambda manifest: (
+                save_mails(manifest),
+                manifest["records"][2]["fields"].append(
+                    {"name": "approval", "type": "approval", "of": ["subject"]}
+                ),
+                manifest["records"][2]["saves"]["onEvent"]["cloudflare.deployed"].update(
+                    fields={"approval": "{{ event.subject }}"}
+                ),
+            ),
+            "records.2.saves.onEvent.cloudflare.deployed.fields.approval",
+            "An event cannot write the approval 'approval'.",
         ),
         (
             lambda manifest: save_mails(manifest, type="gmail"),

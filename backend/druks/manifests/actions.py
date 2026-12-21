@@ -450,7 +450,8 @@ def declare_list(
     A row holds its ``id``, its ``key``, the ``owner`` row that lists it, and its
     ``fields`` by name. A link holds the id and the key of the linked row, a ``user``
     field holds the username, and a ``file`` field holds the id, the name, the size and
-    the content type of the file. The rows that
+    the content type of the file. An approval gives the username and the time only while
+    the approved values match the row. The rows that
     a ``many`` field lists are rows of their own, so the list of their record gives
     them. A markdown field is in a row only for a call with ``key``, because a page of
     long texts would be too long an answer.
@@ -530,6 +531,8 @@ def declare_list(
                     value = value and {"id": value, "key": keys[field.type][value]}
                 elif field.type == "file":
                     value = value and StoredFile.model_validate(value).model_dump()
+                elif field.type == "approval":
+                    value = record.get_approval(field, row)
                 fields[field.name] = value
             # A listed row belongs to one row of one owner, as loader.declare_records says.
             owner = next(
@@ -752,6 +755,18 @@ async def list_empty_needs(
                     await session.scalars(select(listed.c.id).where(owner_link == row_id))
                 ).all()
             table = getattr(module, owner.name).__table__
+            if field.type == "approval":
+                query = select_rows(owner, table).where(table.c.id == row_id)
+                current = dict((await session.execute(query)).mappings().one())
+                # The start writes its inputs to this row before the first step.
+                if owner is record and row and row.id == row_id:
+                    for covered in owner.fields:
+                        if covered.name in field.covers and covered.name in given:
+                            value = given[covered.name]
+                            if covered.type == "file" and value:
+                                value = File(id=value)
+                            current[covered.name] = value
+                return owner.get_approval(field, current)
             value = await session.scalar(select(table.c[name]).where(table.c.id == row_id))
             if field.type not in records or not value:
                 return value
@@ -822,7 +837,7 @@ async def update_columns(
     if differing:
         await session.execute(update(table).where(table.c.id == row_id).values(differing))
         await set_timers(session, module, workflows, record, row_id=row_id, values=differing)
-        changed[record.name, row_id] = get_changed_names(record, differing)
+        changed[record.name, row_id] = get_changed_names(record, differing, stored)
         for owner in records.values():
             field = owner.find_list_of(record)
             owner_link = f"_{models.snake_name(owner.name)}_id"
@@ -834,12 +849,22 @@ async def update_columns(
     return changed
 
 
-def get_changed_names(record: spec.Record, columns: dict, *, is_new: bool = False) -> set[str]:
+def get_changed_names(record: spec.Record, columns: dict, stored=None) -> set[str]:
     """The names that match in ``onRecordChange`` for the columns that Druks wrote.
-    A null clears a field on an existing row. On a new row the field is already empty."""
+    A null clears a field on an existing row. On a new row the field is already empty.
+    An approval changes when the value that a reader sees changes."""
     names = {record.name}
+
     for field in record.fields:
-        if field.name in columns and (not is_new or is_changed(columns[field.name], None)):
+        if field.type == "approval" and stored:
+            if field.name not in columns and columns.keys().isdisjoint(field.covers):
+                continue
+            before = record.get_approval(field, stored)
+            after = record.get_approval(field, {**stored, **columns})
+
+            if before != after:
+                names.add(f"{record.name}.{field.name}")
+        elif field.name in columns and (stored or is_changed(columns[field.name], None)):
             names.add(f"{record.name}.{field.name}")
     return names
 

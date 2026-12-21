@@ -992,6 +992,23 @@ class Installation:
     def check_field(self, record, field, key, records):
         """Check one field of ``record``: its type, its sign-in, its key and its list."""
         yield from self.check_type(field, key, records)
+        if field.covers:
+            types = {each.name: each.type or "text" for each in record.fields}
+
+            for name in field.covers:
+                covered_type = types.get(name)
+
+                if covered_type == "user":
+                    yield (
+                        f"{key}.of",
+                        f"An approval cannot cover the user field '{name}'. Remove it from 'of'.",
+                    )
+                elif covered_type not in constants.COVERABLE_TYPES:
+                    yield (
+                        f"{key}.of",
+                        f"'{name}' is no plain field of '{record.name}'. "
+                        "Name a plain field or a file of that record.",
+                    )
         if len(field.name) > constants.LONGEST_NAME:
             yield (
                 f"{key}.name",
@@ -1130,6 +1147,12 @@ class Installation:
                             f"{event_key}.fields",
                             f"The record '{record.name}' has no field '{field_name}'. "
                             "Name a field of the record.",
+                        )
+                    elif fields[field_name].type == "approval":
+                        yield (
+                            f"{event_key}.fields.{field_name}",
+                            f"An event cannot write the approval '{field_name}'. "
+                            "Remove the mapping.",
                         )
                     elif not fields[field_name].takes_event_value(records):
                         yield (
@@ -1540,7 +1563,12 @@ class Installation:
         for index, entry in enumerate(workflow.inputs):
             yield from self.check_value(entry, f"{place}inputs.{index}", records)
             yield from self.check_sign_in_input(entry, f"{place}inputs.{index}")
-            if not spec.find_declaration(entry, list(fields.values())):
+            if entry.name in fields and fields[entry.name].type == "approval":
+                yield (
+                    f"{place}inputs.{index}",
+                    f"The input '{entry.name}' names an approval field. Remove the input.",
+                )
+            elif not spec.find_declaration(entry, list(fields.values())):
                 yield (
                     f"{place}inputs.{index}",
                     f"The input '{entry.name}' has only a name, and the workflow has no "
@@ -1881,10 +1909,25 @@ class Installation:
                 )
             if step.fail:
                 yield from check_template(step.fail, f"{key}.fail", records, [(record, values)])
+            approved = fields.get(step.approves)
+            if approved and approved.type == "approval":
+                for name in approved.covers:
+                    if name not in step.ask:
+                        yield (
+                            f"{key}.ask",
+                            f"The approval '{approved.name}' covers '{name}'. "
+                            f"Add '{name}' to 'ask'.",
+                        )
+            elif step.approves:
+                yield (
+                    f"{key}.approves",
+                    f"'{step.approves}' is no approval field of the record. "
+                    "Name an approval field or remove 'approves'.",
+                )
             for name in step.ask:
                 refused = list(check_read(name, f"{key}.ask", record, records, values))
                 yield from refused
-                if refused:
+                if refused or (approved and name in approved.covers):
                     continue
                 declaration = spec.find_asked(name, workflow, records, givers)
                 if not (declaration and spec.get_asked_form(declaration, records)):
@@ -1942,6 +1985,13 @@ class Installation:
             for answer in self.list_answers(step, instructions):
                 yield from self.check_sign_in_answer(answer, key, sign_ins)
                 field = fields.get(answer.name)
+                if field and field.type == "approval" and (not step.run or answer.is_typed):
+                    yield (
+                        key,
+                        f"The output '{answer.name}' names an approval field. "
+                        "Only a script can empty it. Give the output only a name and print null.",
+                    )
+                    continue
                 declaration = field or spec.find_declaration(answer, givers)
                 declarations[answer.name] = declaration
                 is_file = declaration and declaration.type == "file"

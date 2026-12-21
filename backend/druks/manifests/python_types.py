@@ -49,7 +49,8 @@ def value_type(
     the path of a new file in the box, the value of a stored file that the step read, or
     null, which empties the field. ``is_partial`` types a row of a ``many`` entry as a
     step prints it: the row holds its key, and each other field only when the step
-    writes it. The contract of an agent has no default, so an agent answers each field."""
+    writes it. The contract of an agent has no default, so an agent answers each field
+    except an approval. A script can only empty an approval with null."""
     fields = entry.fields
     is_listed = entry.many and entry.type in records
     if is_listed:
@@ -57,6 +58,8 @@ def value_type(
     if fields:
         values = {}
         for field in fields:
+            if field.type == "approval" and not is_partial:
+                continue
             column = value_type(field, records, is_answer=is_answer, is_partial=is_partial)
             if field.is_required:
                 values[field.name] = (column, ...)
@@ -65,6 +68,8 @@ def value_type(
             else:
                 values[field.name] = (column | None, ...)
         python_type = create_model(entry.name, values, ManifestOutput)
+    elif entry.type == "approval":
+        python_type = type(None)
     elif entry.choices:
         python_type = Literal[tuple(entry.choices)]
     elif entry.type == "number":

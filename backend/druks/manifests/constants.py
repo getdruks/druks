@@ -2,9 +2,22 @@ from jinja2 import TemplateError
 
 # A length or a count that Postgres and Python both hold.
 LARGEST_LIMIT = 2**31 - 1
-TYPES = ("text", "markdown", "number", "boolean", "time", "slug", "repository", "user", "file")
+TYPES = (
+    "text",
+    "markdown",
+    "number",
+    "boolean",
+    "time",
+    "slug",
+    "repository",
+    "user",
+    "file",
+    "approval",
+)
+# An approval covers the values that a person saw: no person, and no other approval.
+COVERABLE_TYPES = tuple(name for name in TYPES if name not in ("user", "approval"))
 # The types whose value is no text, so no choice can be one of their values.
-TYPES_WITH_NO_TEXT = ("number", "boolean", "time", "user", "file")
+TYPES_WITH_NO_TEXT = ("number", "boolean", "time", "user", "file", "approval")
 # What Druks gives each run under ``workflow``, beside its inputs and its outputs.
 FACTS = {"started_at", "since"}
 # A type can name a record, so the two names have one pattern.
