@@ -735,7 +735,8 @@ records:
     saves:
       onEvent:
         issue.saved: {}
-        issue.filed: {kind: bug}
+        issue.filed:
+          when: "{{ event.kind == 'bug' }}"
 workflows:
   - name: triage_issue
     record: Issue
@@ -764,9 +765,40 @@ records:
     fields:
       - {name: url, type: text, key: true}
       - {name: title, type: text}
+      - {name: last_author, type: text}
+      - {name: comments, type: Comment, many: true}
     saves:
       onEvent:
         issue.saved: {}
+        issue.commented:
+          fields:
+            last_author: "{{ event.author }}"
+  - name: Comment
+    fields:
+      - {name: number, type: number, key: true}
+      - {name: author, type: text}
+      - {name: body, type: markdown}
+    saves:
+      in: Entry.comments
+      onEvent:
+        issue.commented:
+          when: "{{ event.visible }}"
+          fields:
+            number: "{{ event.comment_id }}"
+            body: "{{ event.text }}"
+        comment.edited:
+          lookup:
+            Entry.url: "{{ event.issue_url }}"
+          fields:
+            number: "{{ event.comment_id }}"
+            body: "{{ event.text }}"
+workflows:
+  - name: read_comments
+    record: Entry
+    runs:
+      onRecordChange: [Entry.comments]
+    steps:
+      - {name: read, run: read}
 """
 # A watcher imports its poll as from a package of the server. MODULE names this module,
 # whose function poll stands in for the package.
@@ -1280,6 +1312,21 @@ async def runtime(tmp_path_factory):
         is_fork: object
         author_is_bot: object
         author_can_write: object
+
+    class IssueCommented(WebhookEvent):
+        name = "issue.commented"
+        url: object
+        comment_id: object
+        text: object
+        author: object
+        visible: object
+
+    class CommentEdited(WebhookEvent):
+        name = "comment.edited"
+        issue_url: object
+        comment_id: object
+        text: object
+        author: object
 
     class Pushes(Webhook):
         """Publishes the event ``event`` of the body with its ``facts``, as the GitHub user
@@ -3185,6 +3232,7 @@ async def test_an_empty_need_a_value_that_does_not_fit_and_a_refused_account_are
 
 TRIAGE = "save_issues.triage_issue"
 SUM_UP = "save_issues.sum_up_issue"
+READ_COMMENTS = "log_issues.read_comments"
 # A time far ahead, so that its timer never runs in a test.
 FAR = datetime(2100, 1, 1, tzinfo=UTC)
 
@@ -3231,7 +3279,7 @@ async def test_a_known_key_writes_the_values_that_differ_and_starts_the_change_w
     assert len(await list_ended_runs(runtime, TRIAGE, issue)) == 1
 
 
-async def test_a_filter_that_does_not_match_and_each_dropped_kind_save_nothing(runtime, box):
+async def test_a_false_when_and_each_dropped_kind_save_nothing(runtime, box):
     answering_scripts(box)
     filed = {
         "kind": "bug",
@@ -3255,6 +3303,69 @@ async def test_a_filter_that_does_not_match_and_each_dropped_kind_save_nothing(r
     for number in range(len(dropped)):
         assert not await get_issue(runtime, f"https://issues/dropped-{number}")
     assert await get_issue(runtime, "https://issues/filed")
+
+
+async def test_an_event_maps_a_field_even_when_the_list_skips_the_event(runtime, box):
+    answering_scripts(box)
+    url = "https://issues/hidden"
+    module = sys.modules[get_workflow(READ_COMMENTS).__module__]
+
+    await deliver("issue.commented", url=url, comment_id=1, author="Ana", visible=False)
+
+    entry = await get_saved(runtime, module.Entry, url)
+    assert entry["last_author"] == "Ana"
+    assert await list_rows(runtime.engine, module.Comment, "number", _entry_id=entry["id"]) == []
+
+
+async def test_an_event_adds_a_row_to_the_list_of_the_owner_it_just_added(runtime, box):
+    answering_scripts(box)
+    url = "https://issues/new"
+    before = await list_run_ids(runtime, READ_COMMENTS)
+
+    await deliver("issue.commented", url=url, comment_id=1, text="New", author="Ana", visible=True)
+
+    [started] = await list_new_runs(runtime, READ_COMMENTS, before)
+    assert started.state == RunState.FINISHED
+    [read] = list_stdins(box, "read")
+    assert read["record"]["url"] == url
+    assert read["record"]["comments"] == [{"number": 1, "body": "New", "author": "Ana"}]
+
+
+async def test_lookup_updates_only_the_values_the_delivery_gives_in_the_named_list(runtime, box):
+    answering_scripts(box)
+    module = sys.modules[get_workflow(READ_COMMENTS).__module__]
+    other = await add_row(runtime.engine, module.Entry, url="https://issues/other")
+    await add_row(runtime.engine, module.Comment, number=2, body="Other", _entry_id=other.id)
+    url = "https://issues/edited"
+    entry = await add_row(runtime.engine, module.Entry, url=url)
+    await deliver("issue.commented", url=url, comment_id=2, text="Old", author="Ana", visible=True)
+    await list_ended_runs(runtime, READ_COMMENTS, entry)
+    edit = {"issue_url": url, "comment_id": 2, "text": "Edited"}
+
+    await deliver("comment.edited", **edit)
+    [first, second] = await list_ended_runs(runtime, READ_COMMENTS, entry)
+    await deliver("comment.edited", **edit)
+
+    assert {run.id for run in await list_ended_runs(runtime, READ_COMMENTS, entry)} == {
+        first.id,
+        second.id,
+    }
+    columns = ("number", "body", "author")
+    assert await list_rows(runtime.engine, module.Comment, *columns, _entry_id=entry.id) == [
+        (2, "Edited", "Ana")
+    ]
+
+
+async def test_an_event_without_a_matching_owner_saves_no_row_and_logs_why(runtime, caplog):
+    caplog.set_level(logging.INFO, logger=steps.__name__)
+    module = sys.modules[get_workflow(READ_COMMENTS).__module__]
+
+    response = await deliver("comment.edited", issue_url="missing", comment_id=3, text="Edit")
+
+    assert response.status_code == 200
+    assert await list_rows(runtime.engine, module.Comment, "body", number=3) == []
+    [line] = [message for message in caplog.messages if "saved no Comment" in message]
+    assert "comment.edited" in line and "missing" in line and "no row of 'Entry'" in line
 
 
 async def test_a_key_or_a_value_that_does_not_fit_saves_nothing_and_gives_a_log_line(

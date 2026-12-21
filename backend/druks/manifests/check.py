@@ -146,6 +146,55 @@ def split_read(read) -> tuple[str, list[str]]:
                 return "", []
 
 
+def get_event_reads(template: nodes.Template) -> set[str]:
+    """The names that the template reads as ``event.<name>``."""
+    fields = set()
+    for read in template.find_all((nodes.Getattr, nodes.Getitem)):
+        root, path = split_read(read)
+
+        if root == "event" and len(path) == 1:
+            fields.add(path[0])
+    return fields
+
+
+def parse_template(text, key):
+    """The template and the names it reads that Jinja does not give. Yield a refusal
+    if Jinja cannot read the template."""
+    environment = jinja2.Environment()
+    try:
+        template = environment.parse(text)
+        # Jinja finds a filter or a test that does not exist only here.
+        undeclared = meta.find_undeclared_variables(template) - set(environment.globals)
+        return template, undeclared
+    except jinja2.TemplateSyntaxError as error:
+        reason = error.message.rstrip(".")
+        yield key, f"Line {error.lineno} is not a template: {reason}. Correct it."
+
+
+def check_event_template(text, key, name, event_fields):
+    """Yield a refusal for each name or field that a template of ``saves`` cannot read."""
+    parsed = yield from parse_template(text, key)
+
+    if parsed:
+        template, undeclared = parsed
+        for other in template.find_all(
+            (nodes.Include, nodes.Import, nodes.FromImport, nodes.Extends)
+        ):
+            yield key, f"Line {other.lineno} reads another template. Remove the line."
+        for root in sorted(undeclared - constants.EVENT_ROOTS):
+            yield (
+                key,
+                f"'{root}' names nothing. Read only event, now, duration and time. "
+                f"Name a field of '{name}' as event.<name>.",
+            )
+        for field in sorted(get_event_reads(template) - event_fields):
+            yield (
+                key,
+                f"The event '{name}' has no field '{field}'. Its fields are: "
+                f"{', '.join(sorted(event_fields)) or 'none'}.",
+            )
+
+
 def check_template(text, key, records, uses):
     """Yield a refusal for each name that the template reads and nothing gives: a name
     other than ``record``, ``workflow``, ``workspace``, ``now``, ``duration`` and ``time``, and a
@@ -153,50 +202,47 @@ def check_template(text, key, records, uses):
     and the values of each step that fills the template. A step that lacks a value
     reads it as empty. Return the parsed template so a file argument can check what it
     reads."""
-    environment = jinja2.Environment()
-    try:
-        template = environment.parse(text)
-        # Jinja finds a filter or a test that does not exist only here.
-        undeclared = meta.find_undeclared_variables(template)
-    except jinja2.TemplateSyntaxError as error:
-        reason = error.message.rstrip(".")
-        yield key, f"Line {error.lineno} is not a template: {reason}. Correct it."
-        return
-    for other in template.find_all((nodes.Include, nodes.Import, nodes.FromImport, nodes.Extends)):
-        yield (
-            key,
-            f"Line {other.lineno} reads another template. A prompt or a value reads only "
-            "record, workflow, workspace, now, duration and time. Remove the line.",
-        )
-    # A name that the template sets itself, such as the name of a loop, is declared.
-    for name in sorted(undeclared - constants.ROOTS - set(environment.globals)):
-        yield (
-            key,
-            f"'{name}' names nothing. A prompt or a value reads only record, workflow, "
-            "workspace, now, duration and time. Name a field as record.<name>, and an input "
-            "or an earlier output as workflow.<name>.",
-        )
-    reads = list(template.find_all(nodes.Getattr))
-    # ``record.product.profile`` holds ``record.product``. Only the whole read counts.
-    held = {id(read.node) for read in reads}
-    for read in reads:
-        if id(read) in held:
-            continue
-        root, path = split_read(read)
-        if root not in ("workflow", "record"):
-            continue
-        if root == "workflow":
-            given = any(path[0] in values for _, values in uses)
-        else:
-            given = any(record and has_field(record, path, records) for record, _ in uses)
-        if not given:
+    parsed = yield from parse_template(text, key)
+
+    if parsed:
+        template, undeclared = parsed
+        for other in template.find_all(
+            (nodes.Include, nodes.Import, nodes.FromImport, nodes.Extends)
+        ):
             yield (
                 key,
-                f"'{root}.{'.'.join(path)}' names a value that no input, field or "
-                "earlier output gives. Name an input or an earlier output as "
-                "workflow.<name>, and a field of the record as record.<name>.",
+                f"Line {other.lineno} reads another template. A prompt or a value reads only "
+                "record, workflow, workspace, now, duration and time. Remove the line.",
             )
-    return template
+        # A name that the template sets itself, such as the name of a loop, is declared.
+        for name in sorted(undeclared - constants.ROOTS):
+            yield (
+                key,
+                f"'{name}' names nothing. A prompt or a value reads only record, workflow, "
+                "workspace, now, duration and time. Name a field as record.<name>, and an input "
+                "or an earlier output as workflow.<name>.",
+            )
+        reads = list(template.find_all(nodes.Getattr))
+        # ``record.product.profile`` holds ``record.product``. Only the whole read counts.
+        held = {id(read.node) for read in reads}
+        for read in reads:
+            if id(read) in held:
+                continue
+            root, path = split_read(read)
+            if root not in ("workflow", "record"):
+                continue
+            if root == "workflow":
+                given = any(path[0] in values for _, values in uses)
+            else:
+                given = any(record and has_field(record, path, records) for record, _ in uses)
+            if not given:
+                yield (
+                    key,
+                    f"'{root}.{'.'.join(path)}' names a value that no input, field or "
+                    "earlier output gives. Name an input or an earlier output as "
+                    "workflow.<name>, and a field of the record as record.<name>.",
+                )
+        return template
 
 
 def list_templates(value, key):
@@ -738,12 +784,12 @@ class Installation:
         instructions."""
         records = {record.name: record for record in app.records}
         subjects = {workflow.record for workflow in app.workflows}
-        # Each record that a 'many' field lists, with the records that list it.
-        listers = {}
+        # Each listed record, with the field of each owner that lists it.
+        owners = {}
         for record in app.records:
             for field in record.fields:
                 if field.many and field.type in records and field.type != record.name:
-                    listers.setdefault(field.type, []).append(record.name)
+                    owners.setdefault(field.type, {})[record.name] = field.name
         yield from self.check_app_name(app)
         yield from self.check_package(path, app)
         for number, record in enumerate(app.records):
@@ -753,7 +799,7 @@ class Installation:
                     record, field, f"records.{number}.fields.{index}", records
                 )
             yield from self.check_columns(record, f"records.{number}.columns", subjects)
-        circle = find_circle(listers)
+        circle = find_circle(owners)
         if circle:
             # Each record of the circle lists the next one, and the last is the first.
             chain = ", ".join(f"'{first}' lists '{second}'" for first, second in pairwise(circle))
@@ -764,7 +810,7 @@ class Installation:
             )
         for number, record in enumerate(app.records):
             if record.saves:
-                yield from self.check_saves(record, f"records.{number}.saves", records, listers)
+                yield from self.check_saves(record, f"records.{number}.saves", records, owners)
         named = {workflow.name: workflow for workflow in app.workflows}
         for number, workflow in enumerate(app.workflows):
             place = f"workflows.{number}."
@@ -984,11 +1030,42 @@ class Installation:
                 "another record.",
             )
 
-    def check_saves(self, record, place, records, listers):
+    def check_saves(self, record, place, records, owners):
         """Check the ``saves`` of ``record``: each event finds one row by the key, and
-        the row belongs to no person and to no other row. The event of a watcher on a
-        sign-in needs one ``user`` field, which takes the person who signed in."""
-        yield from self.check_events(record.saves.on_event, f"{place}.onEvent")
+        the row belongs to no person. The event of a watcher on a
+        sign-in needs one ``user`` field, which takes the person who signed in.
+        With ``saves.in``, the event also names one owner row by its key."""
+        saves = record.saves
+        yield from self.check_events(dict.fromkeys(saves.on_event, {}), f"{place}.onEvent")
+        owners_by_list = {
+            f"{owner}.{field}": records[owner]
+            for owner, field in owners.get(record.name, {}).items()
+        }
+        owner = owners_by_list.get(saves.list_name)
+        owner_key = None
+        if owner:
+            owner_key = find_key(owner)
+            if not owner_key:
+                yield (
+                    f"{place}.in",
+                    f"The record '{owner.name}' has no key. Give '{owner.name}' a field with "
+                    "'key: true' so the event can name one row.",
+                )
+        elif owners_by_list and saves.list_name:
+            yield (
+                f"{place}.in",
+                f"'{saves.list_name}' does not list '{record.name}'. "
+                f"Use 'in: {next(iter(owners_by_list))}'.",
+            )
+        elif owners_by_list:
+            yield (
+                place,
+                f"The record '{record.name}' has 'saves' without 'in'. "
+                f"Use 'in: {next(iter(owners_by_list))}' to name the list that takes the row.",
+            )
+        elif saves.list_name:
+            yield f"{place}.in", f"No 'many' field lists '{record.name}'. Remove 'in'."
+
         key = find_key(record)
         if not key:
             yield (
@@ -1006,7 +1083,9 @@ class Installation:
                     f"row. Remove 'editable' from '{key.name}'.",
                 )
             users = [field.name for field in record.fields if field.type == "user"]
-            for name in record.saves.on_event:
+            fields = {field.name: field for field in record.fields}
+
+            for name, save in saves.on_event.items():
                 watcher = self.sign_in_events.get(name)
                 if watcher and not users:
                     yield (
@@ -1027,24 +1106,50 @@ class Installation:
                         "field, and it cannot tell which. Keep one field typed 'user', or "
                         "remove the event from 'saves'.",
                     )
-                # An unknown event takes its own refusal.
-                if name in self.events and key.name not in self.events[name]:
+                if name not in self.events:
+                    continue
+                event_fields = self.events[name].keys()
+                event_key = f"{place}.onEvent.{name}"
+
+                for path, text in list_templates(save.model_dump(exclude_unset=True), event_key):
+                    yield from check_event_template(text, path, name, event_fields)
+                for field_name in save.fields:
+                    if field_name not in fields:
+                        yield (
+                            f"{event_key}.fields",
+                            f"The record '{record.name}' has no field '{field_name}'. "
+                            "Name a field of the record.",
+                        )
+                    elif not fields[field_name].takes_event_value(records):
+                        yield (
+                            f"{event_key}.fields.{field_name}",
+                            f"An event cannot write the field '{field_name}' of type "
+                            f"'{fields[field_name].type}'. Remove the line from 'fields'.",
+                        )
+                if save.lookup and not saves.list_name:
+                    yield f"{event_key}.lookup", "'lookup' needs 'saves.in'. Remove 'lookup'."
+                elif owner and owner_key:
+                    lookup_key = f"{owner.name}.{owner_key.name}"
+
+                    if save.lookup and lookup_key not in save.lookup:
+                        yield (
+                            f"{event_key}.lookup",
+                            f"The key of '{owner.name}' is '{owner_key.name}'. "
+                            f"Use '{lookup_key}' in 'lookup'.",
+                        )
+                    elif not save.lookup and owner_key.name not in event_fields:
+                        yield (
+                            event_key,
+                            f"The event '{name}' has no field '{owner_key.name}'. Use 'lookup' "
+                            f"to give the key '{lookup_key}' of the owner row.",
+                        )
+                if key.name not in save.fields and key.name not in event_fields:
                     yield (
-                        f"{place}.onEvent.{name}",
+                        event_key,
                         f"The event '{name}' has no field with the name of the key of "
-                        f"the record '{record.name}', so it finds no row to save. Its "
-                        f"fields are: {', '.join(sorted(self.events[name])) or 'none'}. "
-                        "Name the key of the record like one of them, or remove the "
-                        "event from 'saves'.",
+                        f"the record '{record.name}', so it finds no row to save. "
+                        f"Give '{key.name}' a template in 'fields'.",
                     )
-        if record.name in listers:
-            yield (
-                place,
-                f"The record '{record.name}' has 'saves', and '{listers[record.name][0]}' "
-                "lists it in a 'many' field. A listed row belongs to the row that lists "
-                "it, and an event names no such row. Remove 'saves', or remove the "
-                "'many' field.",
-            )
         if spec.holds_a_sign_in(record, records):
             yield (
                 place,

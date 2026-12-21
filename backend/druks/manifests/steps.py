@@ -81,7 +81,7 @@ from druks.workflows import AskReply, Workflow, step
 from druks.workspaces import RepoWorkspace
 
 from . import actions, constants, pages, python_types, schemas, spec
-from .check import is_cron
+from .check import get_event_reads, is_cron
 from .contracts import ManifestOutput, StoredFile
 from .datastructures import NoBox
 from .exceptions import StartRefusedError, StepCheckError, StepStoppedError
@@ -1970,8 +1970,8 @@ async def start_on_event(name: str, /, **published) -> None:
 
 async def take_event(session: AsyncSession, name: str, published: dict) -> list[dict]:
     """Save the rows of the event ``name`` with the values ``published``, and list what
-    the event starts, each start as ``start_listed`` takes it. A record or a workflow
-    takes the event when its filters equal the values of ``published``.
+    the event starts, each start as ``start_listed`` takes it. A workflow takes the
+    event when its filters equal the values of ``published``.
 
     Each record with ``saves``, in the order of the records of its file, saves one row
     as ``save_row`` says. The event of a watcher names its sign-in in ``sign_in``. Such an
@@ -2002,12 +2002,8 @@ async def take_event(session: AsyncSession, name: str, published: dict) -> list[
         ):
             continue
         for record in app.manifest.records:
-            if not record.saves or name not in record.saves.on_event:
-                continue
-            filters = record.saves.on_event[name]
-            if any(published.get(field) != value for field, value in filters.items()):
-                continue
-            listed += await save_row(session, app, record, name, published, connection)
+            if record.saves and name in record.saves.on_event:
+                listed += await save_row(session, app, record, name, published, connection)
     for listener in registry.iter_workflows():
         manifest = listener.manifest
         if not manifest or name not in manifest.runs.on_event:
@@ -2083,50 +2079,111 @@ async def save_row(
 ) -> list[dict]:
     """Save one row of ``record``, a record of the App file of ``app``, from the event
     ``name`` with the values ``published``, and list what the row starts, each start as
-    ``start_listed`` takes it. Each field named like a field of the event takes its
-    value, read as the type of the field, when the delivery has it, also when it is
-    empty. A ``many`` field that lists a record and a ``user`` field take nothing. A row
-    with the key of the
-    event takes the values that differ. Else Druks adds the row, and two deliveries with
-    one new key make one row: the second one updates it. ``connection`` is the sign-in of
-    the event of a watcher on a sign-in. A row that it adds, or a row whose one ``user``
-    field is empty, takes the person who signed in there.
+    ``start_listed`` takes it. A false ``when`` skips the record. A template that fails
+    or a ``when`` that gives no boolean skips the record and gives one log line. Each
+    field without a template and named like a field of the event takes its value, read
+    as the type of the field, when the delivery has it, also when it is empty. A ``many``
+    field that lists a record, a ``user`` field and a ``file`` field take nothing. A row
+    with the key of the event takes the values that differ. Else Druks
+    adds the row, and two deliveries with one new key make one row: the second one
+    updates it. ``connection`` is the sign-in of the event of a watcher on a sign-in. A
+    row that it adds, or a row whose one ``user`` field is empty, takes the person who
+    signed in there.
 
     A new row starts each workflow that runs ``onRecordAdd`` on the record, as
     ``get_event_start`` says. A changed row starts the workflows that the change starts,
     as ``list_change_starts`` says. An empty key, a value that does not fit its field,
-    and a link that names no row save nothing, start nothing and give one log line."""
+    and a link that names no row save nothing, start nothing and give one log line.
+
+    Under the event, ``fields`` maps a field of the record to a template. Druks leaves
+    out a line that reads a field that the delivery lacks. The map can include the key.
+    With ``saves.in``, the key names a row in the list of one owner row. The event gives
+    the key of the owner under the name of its key field or through the template in
+    ``lookup``. If the key names no owner row or more than one, Druks saves nothing and
+    writes one line to the log. A new or changed row in the list changes the owner row
+    and starts no ``onRecordAdd`` run."""
     manifest = app.manifest
     records = {each.name: each for each in manifest.records}
     module = sys.modules[f"{app.package}.manifest"]
     model = getattr(module, record.name)
     table = model.__table__
     key = next(field for field in record.fields if field.key)
-    saved = [
-        field
-        for field in record.fields
-        if field.name in registry.event_registry[name].model_fields
-        and not (field.many and field.type in records)
-        and field.type not in ("user", "file")
-    ]
-    # No JSON value is Ellipsis, so it marks a name that the delivery lacks.
-    given = {
-        field.name: found for field in saved if (found := published.get(field.name, ...)) is not ...
-    }
+    list_name = record.saves.list_name
+    owner = records[list_name.partition(".")[0]] if list_name else None
+    owner_key_field = owner and next(field for field in owner.fields if field.key)
+    save = record.saves.on_event[name]
+    event_fields = registry.event_registry[name].model_fields
+    event = {field: value for field, value in published.items() if field in event_fields}
+    missing_fields = event_fields.keys() - event.keys()
+    now = TemplateTime.now(UTC)
+
+    async def fill(text: str, field: spec.Field | None = None):
+        is_typed = not field or field.many or field.type in constants.TYPED
+        template = get_template_from_text(text, is_typed=is_typed)
+        return await template.render_async(event=event, now=now)
+
+    given = {}
+    types = {}
+    try:
+        if save.when and not pydantic.TypeAdapter(bool).validate_python(await fill(save.when)):
+            return []
+        for field in record.fields:
+            if not field.takes_event_value(records):
+                continue
+            if field.name in save.fields:
+                text = save.fields[field.name]
+
+                if (
+                    missing_fields
+                    and get_event_reads(jinja2.Environment().parse(text)) & missing_fields
+                ):
+                    continue
+                given[field.name] = await fill(text, field)
+            elif field.name in event:
+                given[field.name] = event[field.name]
+            else:
+                continue
+            types[field.name] = (python_types.value_type(field, records) | None, None)
+        lookup = {field: await fill(text, owner_key_field) for field, text in save.lookup.items()}
+    except pydantic.ValidationError:
+        logger.info(
+            "The event %s saved no %s: 'when' did not give true or false.", name, record.name
+        )
+        return []
+    except constants.TEMPLATE_ERRORS as error:
+        reason = " ".join(str(error).splitlines())
+        logger.info("The event %s saved no %s: %s", name, record.name, reason)
+        return []
+
     if is_empty(given.get(key.name)):
         logger.info("The event %s saved no %s: its key '%s' is empty.", name, record.name, key.name)
         return []
     body_model = python_types.create_model(
-        f"save_{models.snake_name(record.name)}",
-        {field.name: (python_types.value_type(field, records) | None, None) for field in saved},
-        schemas.ManifestInput,
+        f"save_{models.snake_name(record.name)}", types, schemas.ManifestInput
     )
     links = [field for field in record.fields if field.type in records and not field.many]
+    owner_change = {}
     try:
-        values = body_model.model_validate(given).model_dump(exclude_unset=True)
+        values = body_model.model_validate(given).model_dump()
+        identity = {key.name: values[key.name]}
+
+        if owner:
+            if lookup:
+                [(key_name, owner_key)] = lookup.items()
+            else:
+                key_name = owner_key_field.name
+                owner_key = event.get(key_name)
+            key_type = pydantic.TypeAdapter(python_types.value_type(owner_key_field, records))
+            owner_key = key_type.validate_python(owner_key)
+            owner_id = await actions.get_linked_row_id(session, module, owner, key_name, owner_key)
+            identity[f"_{models.snake_name(owner.name)}_id"] = owner_id
+            owner_change[owner.name, owner_id] = {owner.name, list_name}
+
         columns = values | await actions.get_link_columns(
             session, module, table, links, records, values
         )
+        # A link can write the owner column too. The list determines the owner.
+        columns.update(identity)
     except pydantic.ValidationError as error:
         logger.info("The event %s saved no %s: %s", name, record.name, get_reasons(error))
         return []
@@ -2146,6 +2203,10 @@ async def save_row(
         await actions.set_timers(
             session, module, manifest.workflows, record, row_id=row_id, values=columns
         )
+        if owner_change:
+            return await list_change_starts(
+                session, module, manifest.workflows, records, owner_change
+            )
         added = await session.get(model, row_id)
         return [
             await get_event_start(
@@ -2157,14 +2218,17 @@ async def save_row(
             for workflow in manifest.workflows
             if workflow.record == record.name and workflow.runs.on_record_add
         ]
-    row_id = await session.scalar(select(table.c.id).where(table.c[key.name] == values[key.name]))
-    if person and not await session.scalar(select(table.c[user]).where(table.c.id == row_id)):
-        # ``update_row`` reads a ``user`` field as a username.
-        values[user] = person.username
-    changed = await actions.update_row(
-        session, module, manifest.workflows, record, records, row_id=row_id, values=values
+    row_id = await session.scalar(select(table.c.id).filter_by(**identity))
+    if person and await session.scalar(select(table.c[user]).where(table.c.id == row_id)):
+        del columns[user]
+    changed = await actions.update_columns(
+        session, module, manifest.workflows, record, records, row_id=row_id, columns=columns
     )
-    return await list_change_starts(session, module, manifest.workflows, records, changed)
+    if changed:
+        return await list_change_starts(
+            session, module, manifest.workflows, records, owner_change or changed
+        )
+    return []
 
 
 async def list_tick_starts(
