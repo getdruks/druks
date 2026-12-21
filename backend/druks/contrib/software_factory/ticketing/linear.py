@@ -75,6 +75,9 @@ class Linear(Tracker):
             if relation["type"] == "blocks"
         ]
 
+    async def add_comment(self, key: str, body: str) -> None:
+        await self._client.create_comment(key, body)
+
     async def create_ticket(
         self, key: str, *, team: str, parent: str, label: str, title: str, description: str
     ) -> str:

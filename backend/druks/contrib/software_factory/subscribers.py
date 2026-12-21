@@ -229,17 +229,27 @@ async def ticket_transition_drives_the_funnel(**ticket: object) -> None:
     if settings.tracker == "druks":
         trigger = Status.READY_FOR_AGENT.label
     if ticket["source"] == settings.tracker and ticket["status"] == trigger:
+        # The delivery succeeded. A raise answers 5xx. The tracker then delivers the same
+        # ticket again.
         try:
             await Build.dispatch(ticket=ticket, project_repo=await ProjectRepo.lookup(ticket))
+        except exceptions.TicketNotRoutable as error:
+            logger.info("Ticket %s opens no build: %s", ticket["identifier"], error)
+            # No work item exists, so the ticket is the one place that tells the person.
+            if tracker := await SoftwareFactory.get_tracker():
+                async with tracker:
+                    try:
+                        await tracker.add_comment(ticket["identifier"], str(error))
+                    except tracker.known_exceptions:
+                        logger.warning(
+                            "Could not comment on ticket %s.", ticket["identifier"], exc_info=True
+                        )
         except (
             exceptions.TicketAlreadyMerged,
             exceptions.TicketBlocked,
             exceptions.TicketRepoMismatch,
-            exceptions.TicketNotRoutable,
             ServiceNotConnectedError,
         ) as error:
-            # The delivery succeeded. A raise answers 5xx. The tracker then delivers the same
-            # ticket again.
             logger.info("Ticket %s opens no build: %s", ticket["identifier"], error)
 
 

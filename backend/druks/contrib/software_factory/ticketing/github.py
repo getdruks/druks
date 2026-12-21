@@ -83,6 +83,11 @@ class GitHub(Tracker):
         client = await Github.get_client(repo)
         return [self._to_ticket(issue) for issue in await client.list_blocking(repo, number)]
 
+    async def add_comment(self, key: str, body: str) -> None:
+        repo, number = self._parse_key(key)
+        client = await Github.get_client(repo)
+        await client.create_comment(repo, number, body)
+
     @staticmethod
     def _to_key(issue: dict) -> str:
         # A dependency can be in another repo. Its API URL ends in ``<owner>/<repo>``.

@@ -84,7 +84,7 @@ class TicketNotRoutable(DruksError):
     def __init__(self, ticket: str) -> None:
         super().__init__(
             f"No project repo matches the project or labels of {ticket}, so no build starts. "
-            "Add the repo to a project, or label the ticket with the repo's name."
+            "Add the repo to a project, or label a Linear or Jira ticket with the repo's name."
         )
 
 

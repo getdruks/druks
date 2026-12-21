@@ -71,6 +71,15 @@ class JiraClient:
                 raise UnknownTicketError(key, "Jira") from error
             raise
 
+    async def create_comment(self, key: str, body: str) -> None:
+        # API v3 takes a comment in Atlassian Document Format, not plain text.
+        document = {
+            "type": "doc",
+            "version": 1,
+            "content": [{"type": "paragraph", "content": [{"type": "text", "text": body}]}],
+        }
+        await self._request("POST", f"/rest/api/3/issue/{key}/comment", json={"body": document})
+
     async def list_issue_links(self, key: str) -> list[dict[str, Any]]:
         issue = await self._request("GET", f"/rest/api/3/issue/{key}?fields=issuelinks")
         return issue["fields"]["issuelinks"]
