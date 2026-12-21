@@ -39,7 +39,7 @@ from druks.manifests.exceptions import (
     TableMismatchError,
 )
 from druks.manifests.routes import router as workflows_router
-from druks.manifests.steps import get_box_secrets
+from druks.manifests.steps import get_box_secrets, take_event
 from druks.manifests.tables import change_file_tables, check_file_tables, list_table_changes
 from druks.mcp.gateway import routes as gateway
 from druks.models import Base
@@ -187,6 +187,8 @@ def pinger(tmp_path, monkeypatch):
             class Pinged(WebhookEvent):
                 name = "pinger.pinged"
                 host: str
+                owner: str
+                fields: list[str]
 
 
             class Pings(Webhook):
@@ -3476,6 +3478,122 @@ def test_a_record_that_events_save_has_no_add_and_one_that_no_workflow_works_on_
         "remove_host",
         "remove_ping",
     ]
+
+
+PING_REPORTS = """
+records:
+  - name: Report
+    fields:
+      - {name: host, type: text, key: true}
+      - {name: title, type: text}
+      - {name: labels, type: text, many: true}
+    saves:
+      onEvent:
+        pinger.pinged:
+          when: "{{ event.owner != 'bot' and event.fields is defined }}"
+          fields:
+            host: "{{ event.host }}"
+            title: "{{ event.owner }} on {{ event.host }}"
+            labels: "{{ event.fields }}"
+"""
+
+
+async def test_a_save_joins_two_event_values_in_one_text(manifests, druks_db, pinger):
+    records = await load_records(manifests, druks_db, "ping_titles", PING_REPORTS)
+
+    await take_event(druks_db, "pinger.pinged", {"host": "web", "owner": "Ana", "fields": []})
+
+    assert await druks_db.scalar(select(records.Report.__table__.c.title)) == "Ana on web"
+
+
+async def test_a_save_keeps_a_text_key_that_looks_like_a_number(manifests, druks_db, pinger):
+    records = await load_records(manifests, druks_db, "ping_keys", PING_REPORTS)
+
+    await take_event(druks_db, "pinger.pinged", {"host": "12345", "owner": "Ana", "fields": []})
+
+    assert await druks_db.scalar(select(records.Report.__table__.c.host)) == "12345"
+
+
+async def test_a_save_keeps_the_list_of_one_expression(manifests, druks_db, pinger):
+    records = await load_records(manifests, druks_db, "ping_labels", PING_REPORTS)
+    ping = {"host": "web", "owner": "Ana", "fields": ["port", "time"]}
+
+    await take_event(druks_db, "pinger.pinged", ping)
+
+    assert await druks_db.scalar(select(records.Report.__table__.c.labels)) == ["port", "time"]
+
+
+async def test_a_save_leaves_out_a_line_that_reads_a_missing_field(manifests, druks_db, pinger):
+    records = await load_records(manifests, druks_db, "ping_updates", PING_REPORTS)
+    await add_row(druks_db, records.Report, {"host": "web", "title": "First", "labels": ["port"]})
+
+    await take_event(druks_db, "pinger.pinged", {"host": "web", "fields": []})
+
+    report = records.Report.__table__.c
+    assert (await druks_db.execute(select(report.title, report.labels))).one() == ("First", [])
+
+
+async def test_lookup_reads_a_missing_owner_as_empty(manifests, druks_db, pinger):
+    hosts = """
+records:
+  - name: Host
+    fields:
+      - {name: name, type: text, key: true}
+      - {name: pings, type: Ping, many: true}
+  - name: Ping
+    fields:
+      - {name: host, type: text, key: true}
+    saves:
+      in: Host.pings
+      onEvent:
+        pinger.pinged:
+          lookup:
+            Host.name: "{{ event.owner or event.host }}"
+"""
+    records = await load_records(manifests, druks_db, "host_pings", hosts)
+    host = await add_row(druks_db, records.Host, {"name": "12345"})
+
+    await take_event(druks_db, "pinger.pinged", {"host": "12345"})
+
+    assert await druks_db.scalar(select(records.Ping.__table__.c._host_id)) == host
+
+
+@pytest.mark.parametrize(
+    ("name", "save", "reason"),
+    [
+        ("bad_condition", 'when: "{{ event.host }}"', "when"),
+        ("bad_title", 'fields: {title: "{{ 1 / (event.fields | length) }}"}', "division by zero"),
+    ],
+)
+async def test_a_failed_template_skips_one_record_and_logs_once(
+    manifests, druks_db, pinger, caplog, name, save, reason
+):
+    reports = f"""
+records:
+  - name: Report
+    fields:
+      - {{name: host, type: text, key: true}}
+      - {{name: title, type: text}}
+    saves:
+      onEvent:
+        pinger.pinged:
+          {save}
+  - name: Ping
+    fields:
+      - {{name: host, type: text, key: true}}
+    saves:
+      onEvent:
+        pinger.pinged: {{}}
+"""
+    records = await load_records(manifests, druks_db, name, reports)
+    caplog.set_level("INFO", logger="druks.manifests.steps")
+
+    await take_event(druks_db, "pinger.pinged", {"host": "web", "fields": []})
+
+    assert not await druks_db.scalar(select(records.Report.__table__.c.host))
+    assert await druks_db.scalar(select(records.Ping.__table__.c.host)) == "web"
+    [line] = caplog.messages
+    assert line.startswith("The event pinger.pinged saved no Report: ") and reason in line
 
 
 @pytest.mark.skipif(

@@ -89,8 +89,9 @@ First the check decides what one file can decide by itself:
 - A step has exactly one of `run`, `instruction`, `ask`, `uses`, `call` and `fail`,
   or none of them when each of its outputs has a `value`. `shell` needs `run`,
   and `with` needs `call`. A step with `ask`, `uses` or `fail` has no `outputs`.
-  Only a step of a workflow takes `when`. Only a step with `call` or `run` takes
-  [`repeat`](#repeat-a-step). It needs `until`, `every` and `times`.
+  Only a step of a workflow and an event in `saves` take `when`. Only a step
+  with `call` or `run` takes [`repeat`](#repeat-a-step). It needs `until`,
+  `every` and `times`.
 - Each output of a step with `instruction` has a `value`. The agent answers
   only the outputs of the instruction.
 - An instruction has a `prompt`, or `skills` and no `prompt`.
@@ -206,21 +207,20 @@ app, a service that `druks.toml` enables or a Service file.
 - Each value that `ask` names is a text, a markdown, rows, or a `many` text.
   The check refuses each other type, `started_at` and `since`, and a name
   through a `many` field.
-- A prompt, a `value`, each text in `with`, `when`, `until` and `fail` are templates.
-  They read only `record`, `workflow`, `workspace` and `now`, and can call
-  `duration` and `time`. Each `workflow.<name>` in one is an input, an output of an
-  earlier step, `started_at` or `since`. In `until` it can also be an output of
-  the step itself. After an `ask` step it can also be
+- A prompt, a `value`, each text in `with`, the `when` of a step, `until` and
+  `fail` are templates. They read only `record`, `workflow`, `workspace` and
+  `now`, and can call `duration` and `time`. Each `workflow.<name>` in one is an
+  input, an output of an earlier step, `started_at` or `since`. In `until` it
+  can also be an output of the step itself. After an `ask` step it can also be
   `answers`. The `value` of an output of an instruction can also read each
   output that its agent answers. Each `record.<name>` is a field of the record.
   A field, an input and an output can have the name of a method of a dict,
   such as `copy`: `{{ record.copy }}` reads the field. The check also
   refuses a template that does not parse, that names a filter or a test that
   does not exist, or that reads another template with `include`, `import` or
-  `extends`. The prompt of an instruction can
-  read a value that only some of the steps that use it have. The check refuses
-  only a name that no such step gives, and a step that does not have the value
-  reads it as empty.
+  `extends`. The prompt of an instruction can read a value that only some of
+  the steps that use it have. The check refuses only a name that no such step
+  gives, and a step that does not have the value reads it as empty.
 - No step has the name of a value of its workflow: an input, an output or a
   field of the record.
 - No `needs` and no `ask` of a step reads through more than one link:
@@ -299,18 +299,27 @@ app, a service that `druks.toml` enables or a Service file.
   with `onWorkflowFinished`, not with an event.
   `druks check manifest` loads the apps that the installation enables, as the
   start does, so it knows the events of their webhooks.
-  Each filter names a field of its event, and its value fits the type of that
-  field: `merged: "yes"` does not fit a field that is true or false. A field of
-  the event of a Watcher file takes any value. On a workflow with a record, and in
-  the `saves` of a record, the event has a field with the name of the `key`
-  field of the record.
-- A workflow, or the `saves` of a record, has no filter that asks for an event
-  that Druks drops: `author_is_bot: true`, `author_can_write: false` or
-  `is_fork: true`, with the value true or false. No such event starts a
-  workflow or saves a row. Another value, such as the text `"true"`, is a
-  filter like any other.
-- A record with `saves` has a `key` field, and the key is not `editable`. No
-  record lists it in a `many` field, and its rows hold no sign-in.
+- On a workflow, each filter names a field of its event, and its value fits
+  the type of that field: `merged: "yes"` does not fit a field that is true or
+  false. A field of the event of a Watcher file takes any value. On a workflow
+  with a record, the event has a field with the name of the `key` field of the
+  record.
+- A workflow has no filter that asks for an event that Druks drops:
+  `author_is_bot: true`, `author_can_write: false` or `is_fork: true`, with the
+  value true or false. No such event starts a workflow or saves a row. Another
+  value, such as the text `"true"`, is a filter like any other.
+- A record with `saves` has a `key` field, and the key is not `editable`. Its
+  rows hold no sign-in. Only a listed record takes `saves.in`, and it must
+  name the `many` field that lists it.
+- Each event in `saves.onEvent` takes only `when`, `fields` and `lookup`.
+  The check refuses a template that does not parse or reads another template.
+  Druks gives each template only `event`, `now`, `duration` and `time`. In
+  `event.<name>`, the event has a field named `<name>`. The check stops at the
+  first name. Each line of `fields` names a field that can take a value from the
+  event. The key of the record needs a line in `fields` or an event field with
+  its name. Only a record with `saves.in` takes `lookup`. It has one entry for
+  the key of the owner record. Without `lookup`, the event has a field with the
+  name of that key. See [A row that an event saves](#a-row-that-an-event-saves).
 - For each event of the `saves` of its record, a workflow that runs
   `onRecordAdd` does not require an input that is no field of the record and
   that the event does not have, and it has no name in `needs` that reads such
@@ -1124,7 +1133,8 @@ with the record name in snake case, and the tool `<app>_add_<record>` for
 agents. The text of the tool is "Add a Vendor.", then the `description` of
 the record, and then the workflows that the add starts: "The add starts:
 research_vendor." Each account that can use the app can add a row. A record with
-`saves` has no add action, because only its events add rows. The actions on a
+`saves` has no add action, because only its events add rows.
+With `saves.in`, an event can add a row to a list, as a step can. The actions on a
 row whose key is a sign-in are only for the person who signed in: see
 [A row that holds a sign-in](#a-row-that-holds-a-sign-in).
 
@@ -2433,11 +2443,10 @@ Know two things when you write `onWorkflowFinished`:
 
 A record with `saves` keeps one row for each key that its events give. When a
 webhook of Druks publishes an event, Druks saves one row of each record of each
-enabled App file that names the event in `saves.onEvent` and whose filters
-match, in the order of the records in the file. The filters work as the filters
-of [`onEvent`](#a-start-by-an-event), and Druks drops the same three kinds of
-event before the filters, so a dropped event saves nothing. A record with
-`saves` needs no workflow.
+enabled App file that names the event in `saves.onEvent` and whose `when` is
+true, in the order of the records in the file. Druks drops the same three
+kinds of event as [a workflow](#a-start-by-an-event) before it reads `when`,
+so a dropped event saves nothing. A record with `saves` needs no workflow.
 
 ```yaml
 records:
@@ -2453,28 +2462,97 @@ records:
         ticket.updated: {}
 ```
 
-The key of the row is the value of the event with the name of the key field.
-When a row has that key, Druks updates it. Else Druks adds the row. Two
-deliveries with the same new key make one row: the second one updates it.
+Under each event, you can give `when`, `fields` and `lookup`. All three are
+optional. With `{}`, Druks takes each value by name. With `when`, Druks reads
+the template as it reads the `when` of a step. If it gives false, Druks saves
+no row of this record.
 
-Each field with the name of a field of the event takes the value of the event.
-A field with another name keeps its value: above, an event never touches
-`stage`. A name that the delivery does not have is left out, because a Watcher
-file can leave out a field of its event. A value that the delivery has is written, also null, an
-empty text and an empty list, so an event can empty a field. A link field takes
-the key of the linked row, as the add does. A `many` field that lists a record,
-a `user` field and a `file` field take nothing from an event. Druks reads each value as the type of its field
-before it compares it, so a time that arrives as a text equals the time that the
-row holds. A time with no offset is UTC. Druks writes only the values that differ, and an event that gives
-the values of the row changes nothing.
+Druks gives the templates only `event`, `now`, `duration` and `time`. The value
+of `event` holds the fields of the event that the delivery has. In `when` and
+`lookup`, a field that the delivery does not have reads as empty.
+
+By default, the key of the row is the value of the event with the name of the
+key field. When a row has that key, Druks updates it. Else Druks adds the row.
+Two deliveries with the same new key make one row: the second one updates it.
+
+Under an event, `fields` maps each field of the record that you name to a
+template. This also applies to the key field. A field of the type `number`,
+`boolean` or `time` and a `many` field keep the type of the expression. A field
+of each other type takes the text that the template gives. In `lookup`, the
+same rule applies to the key field of the owner.
+
+A field without a line in `fields` takes the value of the event with its own
+name. A field with no line and no value of that name keeps its value. In the
+example above, an event never touches `stage`. A name that the delivery does
+not have is left out, because a Watcher file can leave out a field of its
+event. If a template in `fields` reads such a field, Druks leaves out the
+whole line. A value that the delivery has is written, also null, an empty text
+and an empty list, so an event can empty a field. A link field takes the key
+of the linked row, as the add does. A `many` field that lists a record, a
+`user` field and a `file` field take nothing from an event.
+
+Druks reads each value as the type of its field before it compares it, so a
+time that arrives as a text equals the time that the row holds. A time with
+no offset is UTC. Druks writes only the values that differ, and an event that
+gives the values of the row changes nothing.
 
 Druks saves no field of the row when the key is empty or does not fit the type
 of the key, when Druks cannot read a value as the type of its field (a choice
 that is not listed, a text that is too long, a number for a text), or when the
-key of a link names no row.
-The log then gets one line with the event, the record and the reason. The other
-records, the workflows and the Python subscribers still get the event, and the
-sender gets a 200.
+key of a link names no row. Druks also saves nothing for this record when a
+template fails or `when` does not give true or false. The log then gets one
+line with the event, the record and the reason. The other records, the
+workflows and the Python subscribers still get the event, and the sender gets
+a 200.
+
+In this example, each Ticket from Linear lists one Stage for each status that
+the ticket reaches. When the ticket returns to a status, the event updates the
+same Stage.
+
+```yaml
+records:
+  - name: Ticket
+    fields:
+      - {name: reference, type: text, key: true}
+      - {name: stages, type: Stage, many: true}
+    saves:
+      onEvent:
+        ticket.transitioned:
+          fields:
+            reference: "{{ event.ticket_id }}"
+  - name: Stage
+    fields:
+      - {name: stage, type: text, key: true}
+      - {name: assignee_name, type: text}
+    saves:
+      in: Ticket.stages
+      onEvent:
+        ticket.transitioned:
+          when: "{{ event.source == 'linear' }}"
+          lookup:
+            Ticket.reference: "{{ event.ticket_id }}"
+          fields:
+            stage: "{{ event.status }}"
+```
+
+Here, `stage` takes `status` and `assignee_name` takes the value with its own
+name. The check refuses a map that names a field that the record does not have.
+
+For a listed record, `saves.in` names the `many` field that lists it as
+`<Record>.<field>`. By default, Druks finds the owner row by the value of the
+event with the name of the key field of the owner. To give that key with a
+template, write one line in `lookup`. Name the owner record and its key field
+as `<Record>.<field>`. Here, `ticket_id` gives the key of the Ticket.
+
+If the same event adds the owner row, put the owner record first in the file.
+Druks saves the records in the order of the file. If the key names no owner
+row or more than one, Druks saves nothing for the listed record and writes
+one line to the log with the reason.
+
+Druks looks for the key of the listed row only in the list of that owner row.
+A row with that key takes only the values that the event gives. A row with a
+new key joins the list. A new or changed row changes the owner row and starts
+the same workflows as a step that saves the row in the list.
 
 A record can also save the event of a [watcher on a sign-in](#a-watcher-file),
 such as the end of a call on the Zoom of one person. The record then has exactly
@@ -2508,7 +2586,9 @@ acts with the sign-ins of that person; see
 key is typed with a service saves no event.
 
 A new row starts one run of each workflow that runs `onRecordAdd` on the record,
-in the order of the file. Each input that is no field of the record takes the
+in the order of the file. A new row in a list starts no `onRecordAdd` run,
+as when a step saves a row in a list.
+Each input that is no field of the record takes the
 value of the event with its name, when that value is not empty. An input takes
 no `default`. A changed row starts the workflows that a change of a row starts;
 see [A change of a row](#a-change-of-a-row). Each run starts as the person
@@ -2528,10 +2608,11 @@ a subscriber fails, the delivery rolls back, and no row and no run stay.
 
 Know these things when you write `saves`:
 
-- The key is one field. An event whose identity is two fields, such as a pull
-  request (`repo` and `pr_number`), has no key to save by.
+- The key is one field. A template can join two values in one text key,
+  such as `"{{ event.repo }}#{{ event.pr_number }}"` for a pull request.
+  A row in a list has the key of its owner and its own key.
 - An event writes over a field that a person edits or that a step writes, when
-  the event has a field of that name.
+  the event gives it a value by name or through a template.
 - An event never removes a row. A person removes a row when a workflow works on
   the record. The next event with that key adds the row again, and the
   `onRecordAdd` workflows start again.
@@ -2581,7 +2662,7 @@ workflows:
       - {name: note, run: note}
 ```
 
-Druks drops three kinds of event for each `onEvent`, before the filters, and a
+Druks drops three kinds of event for each workflow before the filters, and a
 file cannot turn a drop off: an event whose `author_is_bot` is true (a comment or
 a review of a bot), an event whose `author_can_write` is false (a comment, a
 review or a pull request of a person who cannot write to the repository), and an

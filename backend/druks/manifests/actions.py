@@ -42,7 +42,9 @@ def get_routes(app: type[App], manifest: spec.App) -> APIRouter:
     on has an add and a remove. A record with ``saves`` has no add, because only its
     events add rows. A record with an ``editable`` field has an edit. A workflow that
     runs ``onDemand`` has a start. Each record has a list. The actions on a row whose key
-    is a sign-in are only for the person who signed in, as ``get_row`` says."""
+    is a sign-in are only for the person who signed in, as ``get_row`` says.
+
+    With ``saves.in``, an event or a step can add a row to the list of an owner row."""
     router = APIRouter(prefix="/actions")
     records = {record.name: record for record in manifest.records}
     subjects = {workflow.record for workflow in manifest.workflows}
@@ -733,7 +735,7 @@ async def list_empty_needs(
     fields = record.fields if record else []
     declarations = {entry.name: spec.find_declaration(entry, fields) for entry in workflow.inputs}
     linked = {
-        name: await get_linked_row_id(session, module, declaration, records, given[name])
+        name: await get_linked_row_id(session, module, records[declaration.type], name, given[name])
         for name, declaration in declarations.items()
         if declaration.type in records and not declaration.many and name in given
     }
@@ -796,6 +798,23 @@ async def update_row(
     app = registry.get_app_by_module(module.__name__)
     columns |= await get_user_columns(session, app, record, values)
     columns |= await get_file_columns(session, app, record, values)
+    return await update_columns(
+        session, module, workflows, record, records, row_id=row_id, columns=columns
+    )
+
+
+async def update_columns(
+    session: AsyncSession,
+    module: ModuleType,
+    workflows: list[spec.AppWorkflow],
+    record: spec.Record,
+    records: dict[str, spec.Record],
+    *,
+    row_id: int,
+    columns: dict,
+) -> dict[tuple[str, int], set[str]]:
+    """Write the columns that differ and give the changes for ``onRecordChange``."""
+    table = getattr(module, record.name).__table__
     stored = (await session.execute(select(table).where(table.c.id == row_id))).mappings().one()
     differing = {name: value for name, value in columns.items() if is_changed(value, stored[name])}
     changed = {}
@@ -804,7 +823,7 @@ async def update_row(
         await session.execute(update(table).where(table.c.id == row_id).values(differing))
         await set_timers(session, module, workflows, record, row_id=row_id, values=differing)
         changed[record.name, row_id] = {record.name} | {
-            f"{record.name}.{name}" for name in values if name in differing
+            f"{record.name}.{field.name}" for field in record.fields if field.name in differing
         }
         for owner in records.values():
             field = owner.find_list_of(record)
@@ -1049,7 +1068,9 @@ async def get_link_columns(
         # An empty text is a key too, and it names no row.
         # ast-grep-ignore: rule-2
         if row[link.name] is not None:
-            row_id = await get_linked_row_id(session, module, link, records, row[link.name])
+            row_id = await get_linked_row_id(
+                session, module, records[link.type], link.name, row[link.name]
+            )
         columns[link.name] = row_id
         owner_link = f"_{models.snake_name(link.type)}_id"
         if owner_link in table.c:
@@ -1060,14 +1081,14 @@ async def get_link_columns(
 async def get_linked_row_id(
     session: AsyncSession,
     module: ModuleType,
-    link: spec.Entry,
-    records: dict[str, spec.Record],
-    key: str,
+    record: spec.Record,
+    name: str,
+    key: object,
 ) -> int:
-    """The id of the row of the record that ``link`` is typed with, and whose key is
-    ``key``. A key that names no row or more than one row is a 422."""
-    linked = getattr(module, link.type).__table__
-    linked_key = next(field.name for field in records[link.type].fields if field.key)
+    """The id of the row of ``record`` with the key that ``name`` gives.
+    A key that names no row or more than one row is a 422."""
+    linked = getattr(module, record.name).__table__
+    linked_key = next(field.name for field in record.fields if field.key)
     # The key of a listed record is unique only among the rows of one owner row, so a
     # key can name more than one row.
     row_ids = (
@@ -1077,8 +1098,8 @@ async def get_linked_row_id(
         found = "more than one row" if row_ids else "no row"
         raise HTTPException(
             status.HTTP_422_UNPROCESSABLE_CONTENT,
-            f"'{link.name}' gives the key '{key}', and it names {found} of "
-            f"'{link.type}'. Give the key of one row.",
+            f"'{name}' gives the key '{key}', and it names {found} of "
+            f"'{record.name}'. Give the key of one row.",
         )
     return row_ids[0]
 

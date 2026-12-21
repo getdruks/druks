@@ -2532,7 +2532,34 @@ def triage_mails(manifest):
                 fields(manifest).append({"name": "mails", "type": "Mail", "many": True}),
             ),
             "records.2.saves",
-            "The record 'Mail' has 'saves', and 'Peer' lists it in a 'many' field.",
+            "The record 'Mail' has 'saves' without 'in'. Use 'in: Peer.mails'",
+        ),
+        (
+            lambda manifest: (
+                save_mails(manifest),
+                fields(manifest).append({"name": "mails", "type": "Mail", "many": True}),
+                manifest["records"][2]["saves"].update({"in": "Peer.notes"}),
+            ),
+            "records.2.saves.in",
+            "'Peer.notes' does not list 'Mail'.",
+        ),
+        (
+            lambda manifest: (
+                save_mails(manifest),
+                manifest["records"][2]["saves"].update({"in": "Peer.mails"}),
+            ),
+            "records.2.saves.in",
+            "No 'many' field lists 'Mail'. Remove 'in'.",
+        ),
+        (
+            lambda manifest: (
+                save_mails(manifest),
+                manifest["records"][2]["saves"]["onEvent"]["cloudflare.deployed"].update(
+                    fields={"title": "{{ event.subject }}"}
+                ),
+            ),
+            "records.2.saves.onEvent.cloudflare.deployed.fields",
+            "The record 'Mail' has no field 'title'.",
         ),
         (
             lambda manifest: save_mails(manifest, type="gmail"),
@@ -2575,6 +2602,98 @@ def test_the_check_refuses_a_record_that_no_event_can_save_or_an_add_it_cannot_s
 
     assert str(refused.value).startswith(f"{tmp_path / 'peer-tracker.yaml'}: {key}: {reason}")
     assert len(str(refused.value).splitlines()) == 1
+
+
+@pytest.mark.parametrize(
+    ("save", "reason"),
+    [
+        ({"owner": "sender"}, "The format has no key 'owner' here."),
+        ({"when": "{{ event.sender "}, "Line 1 is not a template"),
+        ({"when": "{{ record.subject }}"}, "'record' names nothing."),
+        ({"fields": {"subject": "{{ workflow.title }}"}}, "'workflow' names nothing."),
+        ({"when": "{% include 'mail' %}"}, "Line 1 reads another template."),
+        (
+            {"fields": {"subject": "{{ event.contact.name }}"}},
+            "The event 'cloudflare.deployed' has no field 'contact'. "
+            "Its fields are: sender, subject.",
+        ),
+        (
+            {"lookup": {"Peer.repo": "{{ event.sender }}"}},
+            "'lookup' needs 'saves.in'.",
+        ),
+    ],
+)
+def test_the_check_refuses_a_save_that_cannot_read_the_event(tmp_path, save, reason):
+    def change(manifest):
+        save_mails(manifest)
+        manifest["records"][2]["saves"]["onEvent"]["cloudflare.deployed"] = save
+
+    paths = write_installation(tmp_path, "peer-tracker.yaml", change)
+
+    with pytest.raises(ManifestError) as refused:
+        check_manifests(paths)
+
+    assert reason in str(refused.value)
+
+
+@pytest.mark.parametrize(
+    "field",
+    [
+        {"name": "reader", "type": "user"},
+        {"name": "letter", "type": "file"},
+        {"name": "products", "type": "Product", "many": True},
+    ],
+)
+def test_the_check_refuses_a_line_for_a_field_that_takes_nothing_from_an_event(tmp_path, field):
+    def change(manifest):
+        save_mails(manifest)
+        mail = manifest["records"][2]
+        mail["fields"].append(field)
+        mail["saves"]["onEvent"]["cloudflare.deployed"]["fields"] = {
+            field["name"]: "{{ event.subject }}"
+        }
+
+    paths = write_installation(tmp_path, "peer-tracker.yaml", change)
+
+    with pytest.raises(ManifestError) as refused:
+        check_manifests(paths)
+
+    assert f"An event cannot write the field '{field['name']}'" in str(refused.value)
+
+
+@pytest.mark.parametrize(
+    ("save", "reason"),
+    [
+        ({}, "The event 'cloudflare.deployed' has no field 'repo'. Use 'lookup'"),
+        ({"lookup": {}}, "Give exactly one entry in 'lookup'."),
+        (
+            {"lookup": {"Peer.repo": "{{ event.sender }}", "Peer.notes": "{{ event.subject }}"}},
+            "Give exactly one entry in 'lookup'.",
+        ),
+        ({"lookup": {"repo": "{{ event.sender }}"}}, "Use 'Peer.repo' in 'lookup'."),
+        ({"lookup": {"Product.repo": "{{ event.sender }}"}}, "Use 'Peer.repo' in 'lookup'."),
+        ({"lookup": {"Peer.notes": "{{ event.sender }}"}}, "Use 'Peer.repo' in 'lookup'."),
+        ({"lookup": {"Peer.repo": "{{ workspace.repo }}"}}, "'workspace' names nothing."),
+        (
+            {"lookup": {"Peer.repo": "{{ event['repository'] }}"}},
+            "The event 'cloudflare.deployed' has no field 'repository'.",
+        ),
+    ],
+)
+def test_the_check_refuses_a_save_that_cannot_find_the_owner_row(tmp_path, save, reason):
+    def change(manifest):
+        save_mails(manifest)
+        fields(manifest).append({"name": "mails", "type": "Mail", "many": True})
+        saves = manifest["records"][2]["saves"]
+        saves["in"] = "Peer.mails"
+        saves["onEvent"]["cloudflare.deployed"] = save
+
+    paths = write_installation(tmp_path, "peer-tracker.yaml", change)
+
+    with pytest.raises(ManifestError) as refused:
+        check_manifests(paths)
+
+    assert reason in str(refused.value)
 
 
 def choose_the_stage_of_a_peer(manifest):

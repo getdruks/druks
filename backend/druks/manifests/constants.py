@@ -19,6 +19,7 @@ LONGEST_NAME = 63
 # What a prompt and a value read: record, workflow, workspace, now, duration and time.
 # Druks gives nothing else.
 ROOTS = {"record", "workflow", "workspace", "now", "duration", "time"}
+EVENT_ROOTS = {"event", "now", "duration", "time"}
 # Jinja lets Python report an invalid operation on the values of an expression.
 TEMPLATE_ERRORS = (TemplateError, TypeError, ValueError, ArithmeticError, LookupError)
 # Druks drops an event with one of these values for each ``onEvent``, and no file can ask

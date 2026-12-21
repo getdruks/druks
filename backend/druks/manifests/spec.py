@@ -279,6 +279,10 @@ class Field(Entry):
         """A field of a record holds no fields of its own, as a value can."""
         return []
 
+    def takes_event_value(self, records: dict[str, "Record"]) -> bool:
+        """Whether an event can give this field a value."""
+        return self.type not in ("user", "file") and not (self.many and self.type in records)
+
     @model_validator(mode="after")
     def refuse_no_type(self) -> "Field":
         if not self.is_typed:
@@ -351,8 +355,27 @@ class Field(Entry):
         return name
 
 
+class EventSave(Part):
+    """The templates that tell Druks when and how to save a row from one event."""
+
+    when: str = pydantic.Field("", min_length=1)
+    fields: dict[str, str] = {}
+    lookup: dict[str, str] = {}
+
+    @field_validator("lookup")
+    @classmethod
+    def refuse_a_lookup_without_one_key(cls, lookup: dict[str, str]) -> dict[str, str]:
+        if len(lookup) != 1:
+            raise PydanticCustomError(
+                "lookup_without_one_key",
+                "The owner row has one key. Give exactly one entry in 'lookup'.",
+            )
+        return lookup
+
+
 class Saves(Part):
-    on_event: EventFilters
+    list_name: str = pydantic.Field("", alias="in", min_length=1)
+    on_event: dict[str, EventSave]
 
 
 class Record(Part):
