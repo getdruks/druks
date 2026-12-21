@@ -1,9 +1,11 @@
 import json
+from collections.abc import AsyncIterator
 from datetime import datetime
 from email.utils import parsedate_to_datetime
 from urllib.parse import quote
 from uuid import uuid4
 
+from druks.files import File
 from druks.services.google import GoogleClient, GoogleError
 
 # Each call that takes it says that the client works on files in shared drives too. Without
@@ -28,9 +30,10 @@ def file_path(file_id: str) -> str:
 class GoogleDriveClient(GoogleClient):
     """The file calls of the Google Drive API, in My Drive and in shared drives, and the calls
     that follow the changes in the Drive of one person. A file call sends Google's JSON as it
-    is, and returns Google's answer or the content of a file."""
+    is, and returns Google's answer or the content of a file. The step calls give the
+    metadata as plain values or a ``File``."""
 
-    calls = ("list_changes", "list_new_files")
+    calls = ("list_changes", "list_new_files", "get_file_metadata", "get_file_content")
 
     async def list_files(self, params: dict | None = None) -> list[dict]:
         """The files of each page of the list that ``params``, Google's query parameters,
@@ -60,6 +63,38 @@ class GoogleDriveClient(GoogleClient):
         content to download: export it."""
         response = await self.send("GET", file_path(file_id), params={"alt": "media", **ALL_DRIVES})
         return response.content
+
+    async def get_file_metadata(self, file_id: str) -> dict:
+        """Give the size in bytes and the MD5 checksum when Drive has them."""
+        metadata = await self.get_file(
+            file_id, {"fields": "name, mimeType, size, md5Checksum, modifiedTime, trashed"}
+        )
+        return {
+            "name": metadata["name"],
+            "mime_type": metadata["mimeType"],
+            "size": int(metadata["size"]) if "size" in metadata else None,
+            "checksum": metadata.get("md5Checksum"),
+            "modified_at": metadata["modifiedTime"],
+            "is_trashed": metadata["trashed"],
+        }
+
+    async def get_file_content(self, file_id: str) -> File:
+        """Give the file with its name, content type and a stream of its content."""
+        metadata = await self.get_file(file_id, {"fields": "name, mimeType"})
+
+        if metadata["mimeType"].startswith("application/vnd.google-apps."):
+            raise GoogleError(
+                f"'{metadata['name']}' in Google Drive has no content to download. "
+                "Choose an uploaded file or export the document first."
+            )
+
+        async def content() -> AsyncIterator[bytes]:
+            params = {"alt": "media", **ALL_DRIVES}
+            async with self.stream("GET", file_path(file_id), params=params) as response:
+                async for chunk in response.aiter_bytes():
+                    yield chunk
+
+        return File(name=metadata["name"], content_type=metadata["mimeType"], content=content())
 
     async def export_file(self, file_id: str, mime_type: str) -> bytes:
         """The content of the Google Docs, Sheets, or Slides file ``file_id`` in the format

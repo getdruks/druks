@@ -328,6 +328,53 @@ Druks saves the new position before it publishes events. If a subscriber
 fails, the next poll skips those events. A manual retry can repeat them.
 See [A Watcher file](/manifest-files#a-watcher-file).
 
+### Read a Google Drive file in a step
+
+`google_drive.get_file_metadata` and `google_drive.get_file_content` take the ID of a
+file in `file_id`. Both calls need `google_drive.read` for a file that the person
+can open. For a file that the OAuth client made, `google_drive.files` also
+works. The calls use the sign-in on the app server. No box gets the token.
+
+In this App file, `owner` is a `user` field and `asset` is a `file` field.
+The step saves the file and its checksum only when the checksum changes.
+
+```yaml
+steps:
+  - name: check
+    actor: owner
+    access: [google_drive.read]
+    call: google_drive.get_file_metadata
+    with:
+      file_id: "{{ record.file_id }}"
+    outputs:
+      - {name: checksum, type: text, optional: true}
+      - {name: is_trashed, type: boolean}
+  - name: compare
+    outputs:
+      - name: changed
+        type: boolean
+        value: "{{ not workflow.is_trashed and workflow.checksum != record.drive_checksum }}"
+  - name: fetch
+    needs: [changed, checksum]
+    actor: owner
+    access: [google_drive.read]
+    call: google_drive.get_file_content
+    with:
+      file_id: "{{ record.file_id }}"
+    outputs:
+      - {name: asset}
+      - {name: drive_checksum, value: "{{ workflow.checksum }}"}
+```
+
+`get_file_metadata` gives `name`, `mime_type`, `size` in bytes, `checksum` (MD5),
+`modified_at` and `is_trashed`. When Drive gives no size or checksum, that
+value is null.
+
+`get_file_content` gives one [file](/manifest-files#a-file-in-a-row) with its
+name and content type. A native Google document has no content to download.
+The call fails. [Export the document](https://developers.google.com/workspace/drive/api/guides/manage-downloads)
+first.
+
 ## Start a workflow when an event is added to Google Calendar
 
 Druks ships the watcher `google-calendar-new-events`. A new `druks.toml` from

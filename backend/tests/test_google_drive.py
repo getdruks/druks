@@ -10,6 +10,8 @@ from urllib.parse import parse_qs, urlsplit
 
 import httpx
 import pytest
+from druks.manifests.check import check_manifests
+from druks.registry import service_registry
 from druks.services import Connection
 from druks.services.google import GoogleError
 
@@ -92,6 +94,112 @@ async def test_each_call_sends_google_its_request_with_the_token_of_the_sign_in(
         "a,b\r\n1,2\r\n"
         f"\r\n--{boundary}--\r\n"
     )
+
+
+@pytest.fixture
+async def drive_files(monkeypatch, google_drive):
+    fake = SimpleNamespace(answers=[], requests=[])
+
+    def handle(request):
+        fake.requests.append(request)
+        return fake.answers.pop(0)
+
+    client = httpx.AsyncClient
+    monkeypatch.setattr(
+        httpx, "AsyncClient", lambda **kw: client(**kw, transport=httpx.MockTransport(handle))
+    )
+    monkeypatch.setattr(Connection, "get_access_token", AsyncMock(return_value="at-google"))
+    connection = Connection(google_drive, SimpleNamespace(id="sign-in-1"))
+    fake.client = await google_drive.get_client(connection)
+    return fake
+
+
+def test_steps_can_check_a_file_and_save_the_download_as_a_file(google_drive, tmp_path):
+    service_registry.register(google_drive)
+    path = tmp_path / "reports.yaml"
+    path.write_text("""
+apiVersion: druks/v1
+kind: App
+name: reports
+records:
+  - name: Report
+    fields:
+      - {name: file_id, type: text, key: true}
+      - {name: owner, type: user}
+      - {name: report, type: file}
+workflows:
+  - name: fetch_report
+    record: Report
+    runs: {onRecordAdd: true}
+    inputs: [{name: owner}]
+    steps:
+      - name: check
+        actor: owner
+        access: [google_drive.read]
+        call: google_drive.get_file_metadata
+        with:
+          file_id: "{{ record.file_id }}"
+        outputs:
+          - {name: checksum, type: text, optional: true}
+      - name: fetch
+        actor: owner
+        access: [google_drive.read]
+        call: google_drive.get_file_content
+        with:
+          file_id: "{{ record.file_id }}"
+        outputs:
+          - {name: report}
+""")
+
+    check_manifests([path])
+
+
+async def test_get_file_metadata_gives_plain_values_for_a_file_in_the_trash(drive_files):
+    metadata = {
+        **REPORT,
+        "size": "42",
+        "md5Checksum": "abc123",
+        "modifiedTime": "2026-12-18T10:00:00.000Z",
+        "trashed": True,
+    }
+    drive_files.answers = [httpx.Response(200, json=metadata)]
+
+    assert await drive_files.client.get_file_metadata("file-1") == {
+        "name": "report.csv",
+        "mime_type": "text/csv",
+        "size": 42,
+        "checksum": "abc123",
+        "modified_at": "2026-12-18T10:00:00.000Z",
+        "is_trashed": True,
+    }
+    [request] = drive_files.requests
+    assert request.url.params["supportsAllDrives"] == "true"
+    assert set(request.url.params["fields"].replace(" ", "").split(",")) == set(metadata) - {"id"}
+
+
+async def test_get_file_content_gives_the_name_type_and_content_of_the_file(drive_files):
+    content = b"a,b\r\n1,2\r\n"
+    drive_files.answers = [httpx.Response(200, json=REPORT), httpx.Response(200, content=content)]
+
+    file = await drive_files.client.get_file_content("file-1")
+
+    assert file.name == "report.csv"
+    assert file.content_type == "text/csv"
+    assert b"".join([part async for part in file.stream()]) == content
+    metadata, download = drive_files.requests
+    assert metadata.url.path == download.url.path == "/drive/v3/files/file-1"
+    assert download.url.params == httpx.QueryParams(alt="media", supportsAllDrives=True)
+    assert {request.headers["Authorization"] for request in drive_files.requests} == {
+        "Bearer at-google"
+    }
+
+
+async def test_get_file_content_refuses_a_native_google_document(drive_files):
+    document = {"name": "Notes", "mimeType": "application/vnd.google-apps.document"}
+    drive_files.answers = [httpx.Response(200, json=document)]
+
+    with pytest.raises(GoogleError, match="Notes.*no content to download"):
+        await drive_files.client.get_file_content("doc-1")
 
 
 def drive_time(moment):

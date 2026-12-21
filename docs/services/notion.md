@@ -52,6 +52,51 @@ reach of the token. The secrets proxy puts in the token only on requests to
 `api.notion.com`, so the token never enters the box. The step sends the
 `Notion-Version` header itself.
 
+## Read a page in a step
+
+`notion.read_page` takes the ID of a page in `page_id`. Share the page
+with the connection and give it **Read content**. For a page with people, give
+it [User information with email addresses](https://developers.notion.com/reference/capabilities)
+too. The call uses the token on the card. The step needs no `access`, `secrets`
+or box.
+
+```yaml
+steps:
+  - name: read
+    call: notion.read_page
+    with:
+      page_id: "{{ workflow.page_id }}"
+    outputs:
+      - {name: body, type: markdown}
+      - {name: is_trashed, type: boolean}
+      - {name: stage, type: text, from: properties.Stage, optional: true}
+      - {name: due, type: time, from: properties.Due date, optional: true}
+```
+
+The call gives `url`, `edited_at`, `is_trashed`, `body` and `properties`.
+`body` has one line for each block with rich text. Druks reads each page of
+[blocks](https://developers.notion.com/reference/get-block-children) and puts
+the children of a block directly after it.
+
+`properties` holds the values by their names on the page. Put the exact name
+after `properties.` in `from`. A later step can use the output in a `value`,
+such as `"{{ workflow.stage == 'Ready' and not workflow.is_trashed }}"` for a
+boolean.
+
+| Property | Value |
+| --- | --- |
+| Status or select | Name of the option, or null |
+| Multi-select | List of option names |
+| Title or rich text | Plain text |
+| People | List of email addresses. The call fails if Notion gives no email for a person. |
+| Relation | List of page IDs |
+| Number, checkbox or URL | The number, true or false, or the URL |
+| Files | List of URLs |
+| Date | Start time with an offset, or null. A range also gives its end under `<name>_end`. |
+
+A date with no time starts at midnight in the installation timezone. For a
+time, Druks keeps the offset or uses the timezone that Notion gives.
+
 ## Start a workflow when a page is added to a database
 
 Druks ships the watcher `notion-new-pages`. A new `druks.toml` from

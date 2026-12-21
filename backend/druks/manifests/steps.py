@@ -671,7 +671,8 @@ def declare_step(
     service, with no box. For a service that people sign in to, the client acts with the
     sign-in that the step gets for its ``access``, as a box gets one. For another service,
     the client acts with the card. For an object, each output takes the key that ``from``
-    names or its own name. A file argument gives the client the stored file. When the client gives
+    names or its own name. A dot in ``from`` can select a key inside an object.
+    A file argument gives the client the stored file. When the client gives
     a file, Druks stores it in this checkpoint and each file output takes its id.
     A call with no answer writes nothing. If the service refuses the call, the
     run fails with its reason. Each other error fails the run and says that the service may have
@@ -1211,9 +1212,19 @@ def declare_step(
             if printed_types:
                 values = {}
                 for output in workflow_step.outputs:
+                    if output.value:
+                        continue
                     source = output.source or output.name
-                    if not output.value and source in service_answer:
+                    if source in service_answer:
                         values[output.name] = service_answer[source]
+                    elif "." in source:
+                        parent, _, key = source.partition(".")
+                        nested = service_answer.get(parent)
+
+                        # The answer of a service is data of the service.
+                        # ast-grep-ignore: rule-3
+                        if isinstance(nested, dict) and key in nested:
+                            values[output.name] = nested[key]
                 try:
                     checked_answers.append(printed_model.model_validate(values))
                 except pydantic.ValidationError as error:

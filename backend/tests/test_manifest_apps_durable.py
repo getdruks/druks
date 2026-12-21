@@ -994,6 +994,7 @@ workflows:
         outputs:
           - {name: body}
           - {name: original_body, type: markdown, from: body, optional: true}
+          - {name: sender_email, type: text, from: sender.email, optional: true}
         repeat:
           until: "{{ workflow.body != 'Pending' }}"
           every: 1
@@ -4314,6 +4315,15 @@ async def test_a_call_can_take_one_key_under_two_names(runtime, box, inboxes, mo
 
     [stdin] = list_stdins(box, "file")
     assert stdin["workflow"]["body"] == stdin["workflow"]["original_body"] == "Hello"
+
+
+async def test_a_call_can_take_a_key_inside_an_object(runtime, box, inboxes, monkeypatch):
+    answering_mail(monkeypatch, {"body": "Hello", "sender": {"email": "ana@example.com"}})
+
+    await read_letter(runtime, "reader@example.com")
+
+    [stdin] = list_stdins(box, "file")
+    assert stdin["workflow"]["sender_email"] == "ana@example.com"
 
 
 async def test_a_call_with_no_answer_runs_and_writes_nothing(runtime, inboxes, monkeypatch):

@@ -1,11 +1,15 @@
+from collections import deque
 from collections.abc import Sequence
 from datetime import UTC, datetime, timedelta
 from operator import itemgetter
+from urllib.parse import quote
 from uuid import UUID
+from zoneinfo import ZoneInfo
 
 import httpx
 
 from druks.services.client import ServiceClient
+from druks.settings import get_settings
 
 from .exceptions import NotionError
 
@@ -14,15 +18,28 @@ PAGE_SIZE = 100
 MAX_NEW_PAGES = 50
 
 
+def plain_text(parts: list[dict]) -> str:
+    return "".join(part["plain_text"] for part in parts)
+
+
+def time_with_offset(value: str, time_zone: str | None) -> str:
+    moment = datetime.fromisoformat(value)
+
+    if not moment.tzinfo:
+        moment = moment.replace(tzinfo=ZoneInfo(time_zone or get_settings().timezone))
+    return moment.isoformat()
+
+
 class NotionClient(ServiceClient):
-    """Notion's API, as one connection. Each call sends Notion's JSON as it is, and returns
+    """Notion's API, as one connection. Each API call sends Notion's JSON as it is, and returns
     Notion's answer. A list call returns the results of each page of the list, in order.
+    The step call ``read_page`` gives plain values and the text of the page.
     ``list_new_pages`` and ``list_edited_pages``, the calls of watchers, return a position
     and the fields of each page that they give."""
 
     name = "Notion"
     error = NotionError
-    calls = ("list_new_pages", "list_edited_pages")
+    calls = ("list_new_pages", "list_edited_pages", "read_page")
 
     def __init__(self, host: str, api_key: str) -> None:
         self.url = f"https://{host}"
@@ -73,6 +90,81 @@ class NotionClient(ServiceClient):
         """The first level of children of the block or the page ``block_id``:
         ``GET /v1/blocks/{block_id}/children``."""
         return await self.list_results("GET", f"/v1/blocks/{block_id}/children")
+
+    async def read_page(self, page_id: str) -> dict:
+        """Give the properties by name and the text of each block in page order."""
+        page_id = quote(page_id, safe="")
+        page = await self.get_page(page_id)
+        properties = {}
+
+        for name, field in page["properties"].items():
+            kind = field["type"]
+            value = field[kind]
+
+            # A page gives at most 25 references. Only a relation tells us when it has more.
+            if field.get("has_more") or (
+                kind in ("people", "title", "rich_text") and len(value) >= 25
+            ):
+                items = await self.list_results(
+                    "GET", f"/v1/pages/{page_id}/properties/{field['id']}"
+                )
+                value = [item[kind] for item in items]
+
+            match kind:
+                case "status" | "select":
+                    properties[name] = value and value["name"]
+                case "multi_select":
+                    properties[name] = [option["name"] for option in value]
+                case "title" | "rich_text":
+                    properties[name] = plain_text(value)
+                case "people":
+                    emails = []
+
+                    for user in value:
+                        if "person" not in user:
+                            user = await self.request("GET", f"/v1/users/{user['id']}")
+                        if not (email := user.get("person", {}).get("email")):
+                            raise NotionError(
+                                f"Notion gives no email for a user in '{name}'. Choose a person "
+                                "and give the connection User information with email addresses."
+                            )
+                        emails.append(email)
+                    properties[name] = emails
+                case "relation":
+                    properties[name] = [related["id"] for related in value]
+                case "number" | "checkbox" | "url":
+                    properties[name] = value
+                case "files":
+                    properties[name] = [file[file["type"]]["url"] for file in value]
+                case "date":
+                    if value:
+                        zone = value["time_zone"]
+                        properties[name] = time_with_offset(value["start"], zone)
+                        if value["end"]:
+                            properties[f"{name}_end"] = time_with_offset(value["end"], zone)
+                    else:
+                        properties[name] = None
+
+        lines = []
+        blocks = deque(await self.list_block_children(page_id))
+
+        while blocks:
+            block = blocks.popleft()
+            content = block[block["type"]]
+
+            if "rich_text" in content:
+                lines.append(plain_text(content["rich_text"]))
+            if block["has_children"]:
+                children = await self.list_block_children(block["id"])
+                blocks.extendleft(reversed(children))
+
+        return {
+            "properties": properties,
+            "body": "\n".join(lines),
+            "url": page["url"],
+            "edited_at": page["last_edited_time"],
+            "is_trashed": page["in_trash"],
+        }
 
     async def query_data_source(
         self,
