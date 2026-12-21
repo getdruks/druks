@@ -8,6 +8,7 @@ import subprocess
 import sys
 from contextlib import asynccontextmanager
 from datetime import UTC, datetime, timedelta
+from functools import wraps
 from importlib import import_module
 from pathlib import Path
 from types import SimpleNamespace
@@ -854,6 +855,7 @@ records:
   - name: Letter
     fields:
       - {name: mail_id, type: text, key: true}
+      - {name: label_ids, type: number, many: true}
       - {name: reader, type: user}
       - {name: body, type: markdown}
 workflows:
@@ -868,6 +870,7 @@ workflows:
         access: [mailhost.read]
         with:
           mail_id: "{{ record.mail_id }}"
+          label_ids: "{{ record.label_ids }}"
           query: {folder: "{{ workflow.folder }}", limit: 5, labels: ["{{ record.mail_id }}", true]}
         outputs:
           - {name: body}
@@ -1029,7 +1032,9 @@ class MailClient:
     async def list_new_mail(self, position, folder, limit=50):
         return position, []
 
-    async def get_mail(self, mail_id, query=None):
+    async def get_mail(
+        self, mail_id: str | None, query: dict | None = None, label_ids: list[int] | None = None
+    ):
         return {}
 
 
@@ -3658,18 +3663,19 @@ READ_LETTER = "read_letters.read_letter"
 
 def answering_mail(monkeypatch, answer) -> list[tuple]:
     """Make ``get_mail`` of ``MailClient`` give ``answer``. Return the calls as they come,
-    each with the credential of the client, the mail and the query."""
+    each with the credential of the client, the mail, the query and the labels."""
     calls = []
 
-    async def get_mail(self, mail_id, query=None):
-        calls.append((self.credential, mail_id, query))
+    @wraps(MailClient.get_mail)
+    async def get_mail(self, mail_id, query=None, label_ids=None):
+        calls.append((self.credential, mail_id, query, label_ids))
         return answer
 
     monkeypatch.setattr(MailClient, "get_mail", get_mail)
     return calls
 
 
-async def read_letter(runtime, username, scopes=("mail.read",), **inputs):
+async def read_letter(runtime, username, scopes=("mail.read",), label_ids=None, **inputs):
     """A Letter that ``username`` reads, with a sign-in of that person to mailhost that
     allows the app, and its run of ``read_letter`` once it ended. The mail of the Letter
     is the name of the person."""
@@ -3677,7 +3683,9 @@ async def read_letter(runtime, username, scopes=("mail.read",), **inputs):
     async with session_scope(runtime.engine) as session:
         (await session.get(VaultSecret, sign_in)).apps = ["read_letters"]
     workflow = get_workflow(READ_LETTER)
-    letter = await add_row(runtime.engine, workflow.subject, mail_id=username, reader=account.id)
+    letter = await add_row(
+        runtime.engine, workflow.subject, mail_id=username, reader=account.id, label_ids=label_ids
+    )
     run = await wait_for_the_end(runtime.engine, await workflow.start(inputs, subject=letter))
     return letter, sign_in, run
 
@@ -3692,12 +3700,12 @@ async def test_a_call_step_calls_as_its_actor_with_no_box_and_its_answer_goes_to
     letter, sign_in, run = await read_letter(runtime, username, folder="Inbox")
 
     assert (run.state, run.failure) == (RunState.FINISHED, None)
-    # Each text of 'with' is a template, and each other value keeps its type.
     assert calls == [
         (
             f"token-{sign_in}",
             username,
             {"folder": "Inbox", "limit": 5, "labels": [username, True]},
+            None,
         )
     ]
     table = letter.__table__
@@ -3709,12 +3717,44 @@ async def test_a_call_step_calls_as_its_actor_with_no_box_and_its_answer_goes_to
     assert stdin["workflow"]["body"] == "# Hi"
 
 
+async def test_a_call_gets_a_list_from_a_many_field(runtime, inboxes, monkeypatch):
+    calls = answering_mail(monkeypatch, {"body": "Hello"})
+
+    await read_letter(runtime, "labels@example.com", label_ids=[7, 42])
+
+    [(*_, label_ids)] = calls
+    assert label_ids == [7, 42]
+
+
+async def test_a_call_keeps_a_text_id_and_a_null_list(runtime, inboxes, monkeypatch):
+    calls = answering_mail(monkeypatch, {"body": "Hello"})
+
+    await read_letter(runtime, "0042", folder="42")
+
+    [(_, mail_id, query, label_ids)] = calls
+    assert (mail_id, query["folder"], label_ids) == ("0042", "42", None)
+
+
+async def test_a_wrong_item_type_fails_the_step_before_the_call(runtime, inboxes, monkeypatch):
+    calls = answering_mail(monkeypatch, {"body": "Hello"})
+
+    _, _, run = await read_letter(runtime, "invalid@example.com", label_ids=[1.5])
+
+    assert (run.state, run.failure) == (
+        RunState.FAILED,
+        f"The step 'read' of the workflow '{READ_LETTER}' gave [1.5] for 'label_ids'. "
+        "mailhost.get_mail takes list[int] | None for this argument. Correct 'with'.",
+    )
+    assert calls == []
+
+
 @pytest.mark.parametrize(
     ("answer", "failure"),
     [
         (
             None,
-            'called mailhost.get_mail with {{"mail_id":"{mail}","query":{{"folder":"Inbox",'
+            'called mailhost.get_mail with {{"mail_id":"{mail}","label_ids":null,'
+            '"query":{{"folder":"Inbox",'
             '"limit":5,"labels":["{mail}",true]}}}}, and Mailhost has nothing for it, for '
             "example because a person deleted it.",
         ),
@@ -3770,7 +3810,7 @@ async def test_a_call_step_of_a_workflow_on_a_sign_in_calls_with_that_sign_in(
 
     [run] = await list_new_runs(runtime, "read-new-mail", before)
     assert (run.state, run.failure) == (RunState.FINISHED, None)
-    assert calls == [(f"token-{sign_in}", "m-7", None)]
+    assert calls == [(f"token-{sign_in}", "m-7", None, None)]
 
 
 PUBLISH_POST = "publish-a-post"
