@@ -1,7 +1,13 @@
+import re
+
 MAX_PAYLOAD_BYTES = 256 * 1024 * 1024
 PAYLOAD_WARNING_BYTES = 200 * 1024 * 1024
 
 SITE_MAX_LENGTH = 255
+# A bare host: labels of letters, digits and hyphens, with at least one dot. The last
+# label starts with a letter, so an address of numbers is no site: a site also serves
+# its subdomains, and an address has none.
+SITE_RE = re.compile(r"^(?:[a-z0-9](?:[a-z0-9-]*[a-z0-9])?\.)+[a-z](?:[a-z0-9-]*[a-z0-9])?$")
 
 SESSION_LAUNCH_TIMEOUT_SECONDS = 45
 SESSION_EXPORT_TIMEOUT_SECONDS = 5 * 60

@@ -815,6 +815,28 @@ def fields(manifest):
             "'ledger' is not a call. Write the slug of the service, a dot and the name of a "
             "call of its client.",
         ),
+        (
+            "peer-tracker.yaml",
+            lambda manifest: manifest["instructions"][0].update(
+                browser={"site": "https://linkedin.com"}
+            ),
+            "instructions.0.browser.site",
+            "'https://linkedin.com' is not a site",
+        ),
+        (
+            "peer-tracker.yaml",
+            lambda manifest: manifest["instructions"][0].update(
+                browser={"site": "linkedin.com", "anonymous": True, "persist": True}
+            ),
+            "instructions.0.browser",
+            "The browser has 'anonymous' and 'persist'",
+        ),
+        (
+            "wrangler-deploy-repo.yaml",
+            lambda manifest: manifest.update(browser={"site": "dash.cloudflare.com"}),
+            "",
+            "The step has 'browser' and 'run'",
+        ),
     ],
 )
 def test_the_check_refuses_a_broken_copy_with_its_file_and_key(tmp_path, name, change, key, reason):
@@ -2936,6 +2958,10 @@ def check_each_product_at_nine(manifest):
     schedule(manifest, "Product", needs=["since", "profile"], inputs=[{"name": "profile"}])
 
 
+def drive_a_browser(manifest):
+    manifest["instructions"][0]["browser"] = {"site": "linkedin.com", "readOnly": True}
+
+
 def check_each_inbox_at_nine(manifest):
     """A tick starts a row with a sign-in as its owner."""
     add_inboxes(manifest)
@@ -2961,6 +2987,7 @@ def check_each_inbox_at_nine(manifest):
         list_features,
         check_each_product_at_nine,
         check_each_inbox_at_nine,
+        drive_a_browser,
     ],
 )
 def test_the_check_accepts_each_shape_of_the_format(tmp_path, change):
