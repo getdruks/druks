@@ -1747,6 +1747,10 @@ class Installation:
                 yield from check_read(name, f"{key}.needs", record, records, values)
             if step.when:
                 yield from check_template(step.when, f"{key}.when", records, [(record, values)])
+            if step.repeat:
+                yield from check_template(
+                    step.repeat.until, f"{key}.repeat.until", records, [(record, reads[number + 1])]
+                )
             if step.fail:
                 yield from check_template(step.fail, f"{key}.fail", records, [(record, values)])
             for name in step.ask:

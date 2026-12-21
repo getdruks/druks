@@ -12,7 +12,7 @@ from functools import wraps
 from importlib import import_module
 from pathlib import Path
 from types import SimpleNamespace
-from unittest.mock import AsyncMock
+from unittest.mock import AsyncMock, create_autospec
 from uuid import uuid4
 from zoneinfo import ZoneInfo
 
@@ -41,7 +41,7 @@ from druks.apps import loader
 from druks.chat.enums import ConversationSource
 from druks.chat.models import Conversation
 from druks.database import configure_session, get_session, session_scope
-from druks.durable import AgentCall, FatalError, Run, RunState
+from druks.durable import AgentCall, FatalError, Run, RunState, get_run_phase
 from druks.durable.constants import FILE_CHANGED_FAILURE
 from druks.durable.dbos_state import workflow_status
 from druks.durable.engine import (
@@ -152,6 +152,25 @@ workflows:
     record: Peer
     steps:
       - {name: check, uses: check-a-peer}
+  - name: watch_peer
+    record: Peer
+    inputs:
+      - {name: target, type: number}
+    outputs:
+      - name: message
+    steps:
+      - name: count
+        when: "{{ not record.stars }}"
+        run: count
+        outputs:
+          - name: stars
+        repeat:
+          until: "{{ workflow.stars >= workflow.target and record.stars == workflow.stars }}"
+          every: 1
+          times: 3
+      - name: report_count
+        outputs:
+          - {name: message, value: "{{ workflow.stars }} stars"}
   - name: sum_up_peer
     record: Peer
     steps:
@@ -925,6 +944,10 @@ workflows:
         outputs:
           - {name: body}
           - {name: original_body, type: markdown, from: body, optional: true}
+        repeat:
+          until: "{{ workflow.body != 'Pending' }}"
+          every: 1
+          times: 3
       - {name: file, run: file}
       - name: archive_letter
         needs: [archive]
@@ -1750,6 +1773,72 @@ async def test_a_step_with_an_empty_need_is_skipped_and_the_step_below_runs(runt
     assert await list_feed_lines(runtime, "step.skipped", peer) == ["publish"]
     # The one box is the box of ``close``, and ``publish`` gave the run no answer.
     assert box.script.await_count == 1
+
+
+async def wait_for_phase(run_id, phase):
+    async with asyncio.timeout(15):
+        while await get_run_phase(run_id) != phase:
+            await asyncio.sleep(0.05)
+
+
+async def test_repeat_releases_the_box_and_writes_the_answer_before_the_wait(runtime, box):
+    workflow = get_workflow("run_peers.watch_peer")
+    peer = await add_row(runtime.engine, workflow.subject, repo="getdruks/wait")
+    box.script = AsyncMock(side_effect=[printing({"stars": 1}), printing({"stars": 2})])
+
+    run_id = await workflow.start({"target": 2}, subject=peer)
+    await wait_for_phase(run_id, "Waiting for try 2 of count")
+
+    assert box.log == [("start", "host-1"), ("release", "host-1")]
+    assert await list_feed_lines(runtime, "fields.written", peer) == ["count: stars"]
+    assert await get_result(runtime.engine, run_id) == {"message": "2 stars"}
+    assert list_stdins(box, "count")[1]["record"]["stars"] == 1
+
+
+async def test_repeat_fails_after_the_last_try_and_names_the_condition(runtime, box):
+    workflow = get_workflow("run_peers.watch_peer")
+    peer = await add_row(runtime.engine, workflow.subject, repo="getdruks/limit")
+    box.script = AsyncMock(return_value=printing({"stars": 1}))
+
+    run_id = await workflow.start({"target": 2}, subject=peer)
+    run = await wait_for_the_end(runtime.engine, run_id)
+
+    assert (run.state, run.failure) == (
+        RunState.FAILED,
+        "The step 'count' did not meet its condition after 3 tries. "
+        "Check '{{ workflow.stars >= workflow.target and record.stars == workflow.stars }}'.",
+    )
+    assert box.script.await_count == 3
+
+
+async def test_repeat_stops_at_a_script_error(runtime, box):
+    workflow = get_workflow("run_peers.watch_peer")
+    peer = await add_row(runtime.engine, workflow.subject, repo="getdruks/error")
+    box.script = AsyncMock(
+        side_effect=[printing({"stars": 1}), subprocess.CompletedProcess([], 1, "", "No count.")]
+    )
+
+    run_id = await workflow.start({"target": 2}, subject=peer)
+    run = await wait_for_the_end(runtime.engine, run_id)
+
+    assert run.state == RunState.FAILED
+    assert run.failure.endswith("The end of its stderr:\nNo count.")
+    assert box.script.await_count == 2
+
+
+async def test_a_replay_during_repeat_reuses_the_finished_tries_and_wait(runtime, box):
+    workflow = get_workflow("run_peers.watch_peer")
+    peer = await add_row(runtime.engine, workflow.subject, repo="getdruks/replay")
+    box.script = AsyncMock(side_effect=[printing({"stars": count}) for count in (1, 2, 3)])
+
+    run_id = await workflow.start({"target": 3}, subject=peer)
+    await wait_for_phase(run_id, "Waiting for try 3 of count")
+    await replay(run_id)
+
+    assert await get_result(runtime.engine, run_id) == {"message": "3 stars"}
+    assert box.script.await_count == 3
+    checkpoints = await get_dbos_client().list_workflow_steps_async(run_id)
+    assert [step["function_name"] for step in checkpoints].count("DBOS.sleep") == 2
 
 
 async def test_when_skips_the_false_step_and_runs_the_true_step(runtime, box):
@@ -3880,6 +3969,13 @@ async def test_check_step_says_why_when_failed_on_the_sample(runtime):
         )
 
 
+async def test_check_step_refuses_repeat_when_the_sample_cannot_give_a_boolean(runtime, box):
+    box.script = AsyncMock(return_value=printing({"stars": 1}))
+
+    with pytest.raises(FatalError, match="cannot read 'until' as a boolean"):
+        await check_step("watch_peer.count", {"workflow": {"target": "many"}})
+
+
 READ_LETTER = "read_letters.read_letter"
 
 
@@ -3910,6 +4006,22 @@ async def read_letter(runtime, username, scopes=("mail.read",), label_ids=None, 
     )
     run = await wait_for_the_end(runtime.engine, await workflow.start(inputs, subject=letter))
     return letter, sign_in, run
+
+
+async def test_repeat_goes_on_at_the_first_call_that_meets_the_condition(
+    runtime, box, inboxes, monkeypatch
+):
+    get_mail = create_autospec(
+        MailClient.get_mail, side_effect=[{"body": "Pending"}, {"body": "Ready"}]
+    )
+    monkeypatch.setattr(MailClient, "get_mail", get_mail)
+
+    _, _, run = await read_letter(runtime, f"wait-{uuid4()}@example.com")
+
+    assert (run.state, run.failure) == (RunState.FINISHED, None)
+    assert get_mail.await_count == 2
+    [stdin] = list_stdins(box, "file")
+    assert stdin["workflow"]["body"] == "Ready"
 
 
 async def test_a_call_step_calls_as_its_actor_with_no_box_and_its_answer_goes_to_its_output(

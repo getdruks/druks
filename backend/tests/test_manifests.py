@@ -726,6 +726,42 @@ def fields(manifest):
             "The step has 'fail' and 'outputs'.",
         ),
         (
+            "peer-tracker.yaml",
+            lambda manifest: step(manifest, "compare").update(
+                repeat={"until": "{{ true }}", "every": 1, "times": 2}
+            ),
+            "workflows.0.steps.0",
+            "Only a step with 'call' or 'run' takes 'repeat'.",
+        ),
+        (
+            "peer-tracker.yaml",
+            lambda manifest: step(manifest, "tabulate").update(repeat=None),
+            "workflows.0.steps.1",
+            "The step has an empty 'repeat'.",
+        ),
+        (
+            "peer-tracker.yaml",
+            lambda manifest: step(manifest, "tabulate").update(repeat={"every": 1, "times": 2}),
+            "workflows.0.steps.1.repeat.until",
+            "Field required",
+        ),
+        (
+            "peer-tracker.yaml",
+            lambda manifest: step(manifest, "tabulate").update(
+                repeat={"until": "{{ true }}", "every": 0, "times": 2}
+            ),
+            "workflows.0.steps.1.repeat.every",
+            "greater than or equal to 1",
+        ),
+        (
+            "peer-tracker.yaml",
+            lambda manifest: step(manifest, "tabulate").update(
+                repeat={"until": "{{ true }}", "every": 1, "times": 1}
+            ),
+            "workflows.0.steps.1.repeat.times",
+            "greater than or equal to 2",
+        ),
+        (
             "osv-scan-dependencies.yaml",
             lambda manifest: manifest["steps"][0].update({"with": {"item_id": "x"}}),
             "steps.0",
@@ -1063,6 +1099,14 @@ def call(manifest, name, **arguments):
             lambda manifest: step(manifest, "compare").update(when="{{ record.missing < now }}"),
             "workflows.0.steps.0.when",
             "'record.missing' names a value",
+        ),
+        (
+            "peer-tracker.yaml",
+            lambda manifest: step(manifest, "tabulate").update(
+                repeat={"until": "{{ workflow.title }}", "every": 1, "times": 2}
+            ),
+            "workflows.0.steps.1.repeat.until",
+            "'workflow.title' names a value",
         ),
         (
             "peer-tracker.yaml",
