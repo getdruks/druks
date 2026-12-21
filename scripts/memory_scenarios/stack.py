@@ -1,6 +1,6 @@
 """What the five memory scenarios share: two people who sign in through the identity
 header, a fresh saved agent for each scenario, conversations through the chat API, the
-review that ``propose_lesson.py`` starts in place of the trigger, and a report that
+review that ``propose_lesson.py`` starts without the 30 minutes' wait, and a report that
 prints each check with its evidence.
 
 "Memory scenarios" in ``docs/development.md`` says what the stack needs and how to run
@@ -240,7 +240,7 @@ class Conversation:
         }
 
     def review(self) -> list[dict]:
-        """Review the conversation up to its newest message, as the trigger will, and
+        """Review the conversation up to its newest message, as Druks does, and
         return the messages that the review added to the conversation. The review runs
         unattended, as the default account, and the person of the conversation follows
         its run."""

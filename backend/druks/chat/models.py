@@ -11,7 +11,15 @@ from sqlalchemy import ForeignKey, Index, func, select, text, tuple_, update
 from sqlalchemy.dialects.postgresql import JSONB, insert
 from sqlalchemy.ext.asyncio import AsyncSession
 from sqlalchemy.ext.hybrid import hybrid_property
-from sqlalchemy.orm import Mapped, aliased, column_property, load_only, mapped_column, relationship
+from sqlalchemy.orm import (
+    Mapped,
+    QueryableAttribute,
+    aliased,
+    column_property,
+    load_only,
+    mapped_column,
+    relationship,
+)
 
 from druks import ui
 from druks.accounts.context import current_account_id, current_key_scope
@@ -38,6 +46,7 @@ from .bots.constants import THREAD_TOOLS
 from .constants import (
     CANCEL_TURNS_WORKFLOW,
     CONNECT_TOOL,
+    LESSON_QUESTIONS,
     MODEL_CARD_PAGE,
     ONBOARDING_STEPS,
     ONBOARDING_TITLE,
@@ -181,6 +190,21 @@ class Message(Base, Uuid7Pk):
         notes."""
         start = max((call["textOffset"] for call in self.tool_calls), default=0)
         return self.body[start:]
+
+    def get_choice(self, question: dict) -> dict | None:
+        """The question's choice that the person's message picks, by the choice's label or
+        its number."""
+        answer = self.body.strip().casefold().removesuffix(".")
+        for number, choice in enumerate(question["choices"], start=1):
+            if answer in (choice["label"].casefold(), str(number)):
+                return choice
+
+    def answers_lesson_question(self, reply: "Message | None") -> bool:
+        """Whether the person's message picks a choice of a question about a lesson that
+        ``reply``, the message right before it, can ask."""
+        return bool(reply and reply.lesson_id) and any(
+            self.get_choice(question) for question in LESSON_QUESTIONS
+        )
 
     @property
     def review_text(self) -> str:
@@ -424,6 +448,19 @@ class Conversation(Base, Uuid7Pk, SoftDelete):
         channel = self.channel
         return self.account.kind == AccountKind.OPERATOR and (
             not channel or (channel.has_turns and channel.workflows_need_confirmation)
+        )
+
+    @property
+    def has_lesson_reviews(self) -> bool:
+        """Whether Druks reviews the conversation for lessons of its saved agent: an
+        operator's active conversation with the agent. On a public number, every outside
+        person writes under the number's bot account. "Try it" in the agent editor talks to
+        a draft."""
+        return bool(
+            self.is_active
+            and self.agent_id
+            and self.kind != ConversationKind.PREVIEW
+            and self.account.kind == AccountKind.OPERATOR
         )
 
     @property
@@ -1032,18 +1069,52 @@ class Conversation(Base, Uuid7Pk, SoftDelete):
             .limit(1)
         )
 
+    async def get_review_until(self, session: AsyncSession) -> str | None:
+        """The newest message that the person or the agent wrote, when a review of the
+        agent's lessons is due: the person replied to the agent after the last review. A
+        reply is a message of the person after an answer of the agent, other than an answer
+        to a question about a lesson. A question and its answer alone cost no review. The
+        next review reads up to the newest message."""
+        columns = (Message.role, Message.body, Message.lesson_id, Message.created_at)
+        newest = await session.scalar(
+            select(Message)
+            .where(Message.conversation_id == self.id, ~Message.is_internal)
+            .order_by(Message.created_at.desc(), Message.id.desc())
+            .limit(1)
+            .options(load_only(*columns))
+        )
+        if newest:
+            reviewed_messages, new_messages = await self.list_messages_for_review(
+                session, newest, *columns
+            )
+            is_answered = any(
+                message.role == MessageRole.ASSISTANT for message in reviewed_messages
+            )
+            before = reviewed_messages[-1] if reviewed_messages else None
+            for message in new_messages:
+                if (
+                    message.role == MessageRole.USER
+                    and is_answered
+                    and not message.answers_lesson_question(before)
+                ):
+                    return newest.id
+                is_answered = is_answered or message.role == MessageRole.ASSISTANT
+                before = message
+
     async def list_messages_for_review(
-        self, session: AsyncSession, until: Message
+        self, session: AsyncSession, until: Message, *columns: QueryableAttribute
     ) -> tuple[list[Message], list[Message]]:
         """What the person and the agent wrote up to ``until``, oldest first, in two parts:
         the last messages that the last review of the agent's lessons read, and the newest
         messages after them. Older new messages beyond the bound stay unread. The messages
-        that Druks wrote for the agent stay out."""
+        that Druks wrote for the agent stay out. Given ``columns``, only those load."""
         written = select(Message).where(
             Message.conversation_id == self.id,
             ~Message.is_internal,
             tuple_(Message.created_at, Message.id) <= (until.created_at, until.id),
         )
+        if columns:
+            written = written.options(load_only(*columns))
         newest_first = (Message.created_at.desc(), Message.id.desc())
         earlier_messages = []
         if self.reviewed_message_id:

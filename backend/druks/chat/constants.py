@@ -258,6 +258,16 @@ REVIEW_EARLIER_MESSAGES = 20
 REVIEW_NEW_MESSAGES = 50
 REVIEW_MESSAGE_CHARS = 2000
 REVIEW_CUT_MARKER = "\n[…]\n"
+# Druks reviews a conversation once it stays quiet this long after the person's newest
+# message and the agent's answer. A conversation that never goes quiet gets its review this
+# long after the wait began. The workflow of that name starts the review.
+REVIEW_QUIET_SECONDS = 30 * 60
+REVIEW_WAIT_LIMIT_SECONDS = 4 * 60 * 60
+REVIEW_WORKFLOW = "chat.review"
+# Two reviews that end at the same message find the same proposal. The first review that
+# finds it claims it, and only that review, or a retry of it, asks about the proposal.
+LESSON_REVIEW_CLAIM_KEY = "chat:lesson-review:{lesson}"
+LESSON_REVIEW_CLAIM_SECONDS = 7 * 24 * 60 * 60
 # What a lesson keeps of the item that its conversation read from outside, such as a URL or
 # a shell command: the chat and the agent's page show it as inline code.
 OUTSIDE_ITEM_CHARS = 200
@@ -300,6 +310,9 @@ LESSON_SEND_FLAGGED_QUESTION = {
         "to the owner, not the conversation. The owner accepts or declines it on the agent's page."
     ),
 }
+# A person's message that picks a choice of one of these questions answers it. It is no
+# reply to the agent, so it starts no review.
+LESSON_QUESTIONS = (LESSON_ACCEPT_QUESTION, LESSON_SEND_QUESTION, LESSON_SEND_FLAGGED_QUESTION)
 LESSON_ACCEPTED_MESSAGE = "The agent follows this rule from now on."
 LESSON_DECLINED_MESSAGE = "The agent does not learn this rule."
 LESSON_WITHDRAWN_MESSAGE = "The rule stays with you. The agent does not learn it."

@@ -1,3 +1,4 @@
+import logging
 import re
 from collections.abc import Sequence
 from datetime import datetime
@@ -34,6 +35,8 @@ from druks.services.sign_ins import list_sign_ins
 from druks.settings import get_settings
 from druks.skills.models import Skill
 from druks.user_settings.models import InstallationSettings
+
+logger = logging.getLogger(__name__)
 
 
 class Agent(Model, Uuid7Pk, SoftDelete):
@@ -949,6 +952,22 @@ class Lesson(Model, Uuid7Pk):
         them must still be accepted. The accepted lessons must stay within the cap. A
         ``text`` that differs from the proposed one replaces it, and marks the lesson
         edited."""
+        replaced = await self._accept(session, decided_by=decided_by, text=text)
+        logger.info(
+            "Lesson %s of agent %s is accepted. Edited: %s. It replaces %d lessons of %d "
+            "characters with %d.",
+            self.id,
+            self.agent_id,
+            self.is_edited,
+            len(replaced),
+            sum(len(lesson.text) for lesson in replaced),
+            len(self.text),
+        )
+
+    async def _accept(
+        self, session: AsyncSession, *, decided_by: Account, text: str | None = None
+    ) -> list["Lesson"]:
+        """Accept the lesson, as ``accept`` describes. Returns the lessons that it retired."""
         accepted = await self._lock_accepted(session)
         self._check_proposed()
         if text and text != self.text:
@@ -971,6 +990,7 @@ class Lesson(Model, Uuid7Pk):
         self.decided_by = decided_by.id
         self.decided_at = self.utc_now()
         await session.flush()
+        return replaced
 
     async def decline(self, session: AsyncSession, *, decided_by: Account) -> None:
         """Keep the proposal out of the agent's lessons, and record who declined it."""
@@ -980,6 +1000,7 @@ class Lesson(Model, Uuid7Pk):
         self.decided_by = decided_by.id
         self.decided_at = self.utc_now()
         await session.flush()
+        logger.info("Lesson %s of agent %s is declined.", self.id, self.agent_id)
 
     async def send(self, session: AsyncSession) -> None:
         """Send the unsent proposal to the agent's owner, who decides it on the agent's
@@ -992,19 +1013,23 @@ class Lesson(Model, Uuid7Pk):
             session, agent_id=self.agent_id, corrected_by=self.corrected_by
         )
         if self._get_same_rule([lesson for lesson in lessons if lesson.id != self.id], self.text):
-            await self.withdraw(session)
+            await self.withdraw(session, is_known=True)
         else:
             self.state = LessonState.PROPOSED
             await session.flush()
 
-    async def withdraw(self, session: AsyncSession) -> None:
+    async def withdraw(self, session: AsyncSession, *, is_known: bool = False) -> None:
         """Keep the unsent proposal back from the owner, as the person who made the
-        correction decided."""
+        correction decided, or because the owner has the same rule already (``is_known``)."""
         self._check_unsent()
         self.state = LessonState.WITHDRAWN
         self.decided_by = self.corrected_by
         self.decided_at = self.utc_now()
         await session.flush()
+        withdrawn_by = "Druks: the owner has the rule" if is_known else "the person"
+        logger.info(
+            "Lesson %s of agent %s is withdrawn by %s.", self.id, self.agent_id, withdrawn_by
+        )
 
     @staticmethod
     async def _list_known(
@@ -1078,7 +1103,10 @@ class Lesson(Model, Uuid7Pk):
         )
         session.add(lesson)
         await session.flush()
-        await lesson.accept(session, decided_by=decided_by)
+        await lesson._accept(session, decided_by=decided_by)
+        logger.info(
+            "Lesson %s of agent %s is edited into lesson %s.", self.id, self.agent_id, lesson.id
+        )
 
     async def retire(self, session: AsyncSession, *, retired_by: Account) -> None:
         """Take the accepted lesson out of the agent's lessons, and record who did it."""
@@ -1114,6 +1142,12 @@ class Lesson(Model, Uuid7Pk):
             lesson.state = LessonState.ACCEPTED
         self._retire(retired_by)
         await session.flush()
+        logger.info(
+            "Lesson %s of agent %s is rolled back. It restores %d lessons.",
+            self.id,
+            self.agent_id,
+            len(replaced),
+        )
 
     def move(self, *, moved_by: Account) -> None:
         """Take the accepted lesson out of the agent's lessons, because its text is part of

@@ -321,14 +321,32 @@ task, and every workflow step that it does, except a lesson that fails the scan
 below. The accepted lessons of one agent hold
 at most 2,000 characters. Druks records which lessons each chat turn and each agent
 call read. The API returns them as `lessons` on each message of a conversation and
-on each agent call of a run.
+on each agent call of a run. Druks also logs one line for each review, with the ids
+of the conversation and the agent, and one line for each proposal, acceptance, edit,
+decline, withdrawal and rollback, with the ids of the lesson and the agent. The line
+of a proposal and of an acceptance gives how many lessons it replaces, their
+characters, and the characters of the new lesson. The line of an acceptance also says
+whether the owner changed the text, and the line of a withdrawal says whether the person
+withdrew the lesson or Druks did, because the owner has the rule already.
 
-A review of a conversation with the agent proposes lessons. It is a run of the
-Chat instruction `chat.propose_lesson`, which Settings configures as it does the
-other instructions. Each review reads the messages that came after the last review
-of the conversation, up to the message that its run names. It reads at most the 50
-newest of them, with up to 20 earlier messages as context, and at most the first
-2,000 characters of each message. Older new messages beyond the 50 count as
+A review of a conversation with the agent proposes lessons. A review is due when the
+person replied to the agent after the last review: they wrote after an answer of the
+agent. An answer to a question about a lesson, such as **OK** or **Decline**, is no
+reply. So a conversation in which the person only asked and the agent only answered
+gets no review, and a **Try it** conversation in the agent editor never gets one.
+
+Druks starts a due review 30 minutes after the agent answers the person's newest
+message. Each new message of the person starts the 30 minutes again, and the review
+starts at the latest 4 hours after the wait began. Druks keeps the wait in Postgres,
+so the wait survives a restart of Druks. The reviews of one conversation take turns.
+A second review of the same messages runs no model and asks nothing new.
+
+A review is a run of the Chat instruction `chat.propose_lesson`, which Settings
+configures as it does the other instructions. It runs as the default account. Each
+review reads the messages that came after the last review of the conversation, up to
+the newest message when the 30 minutes began. It reads at most the 50 newest of them,
+with up to 20 earlier messages as context, and at most the first 2,000 characters of
+each message. Older new messages beyond the 50 count as
 reviewed, and no review reads them. The review also reads the agent's accepted
 lessons, the proposals that wait for the owner, and the ones that the owner
 declined. It also reads the rules that the same person has not sent to the owner,

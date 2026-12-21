@@ -15,7 +15,7 @@ from urllib.parse import urlsplit
 from zoneinfo import ZoneInfo
 
 import asyncssh
-from dbos import DBOS, StepOptions
+from dbos import DBOS, DebouncerClient, EnqueueOptions, StepOptions
 from pydantic_core import to_json
 from sqlalchemy import select, update
 from sqlalchemy.ext.asyncio import AsyncSession
@@ -29,7 +29,9 @@ from druks.agents.enums import LessonState
 from druks.agents.models import Lesson
 from druks.browser.exceptions import BrowserCardAnsweredError
 from druks.browser.models import BrowserPermission, BrowserProfile
-from druks.durable.engine import step_session
+from druks.durable.constants import TASK_QUEUE
+from druks.durable.dbos_state import retry_chain
+from druks.durable.engine import get_dbos_client, step_session
 from druks.durable.models import Run
 from druks.durable.schemas import get_display_label
 from druks.exceptions import ObjectNotFound, ValidationError
@@ -109,6 +111,8 @@ from .constants import (
     LESSON_PAGE_LINK,
     LESSON_PROPOSAL_MESSAGE,
     LESSON_REPLACES_MESSAGE,
+    LESSON_REVIEW_CLAIM_KEY,
+    LESSON_REVIEW_CLAIM_SECONDS,
     LESSON_SEND_FLAGGED_QUESTION,
     LESSON_SEND_QUESTION,
     LESSON_SENT_MESSAGE,
@@ -127,6 +131,9 @@ from .constants import (
     QUOTA_WAIT_MESSAGE,
     REFUSED_RUN_MESSAGE,
     RESULT_MESSAGE,
+    REVIEW_QUIET_SECONDS,
+    REVIEW_WAIT_LIMIT_SECONDS,
+    REVIEW_WORKFLOW,
     START_CLAIM_KEY,
     START_CLAIM_SECONDS,
     START_QUESTION_LIMIT,
@@ -430,11 +437,20 @@ async def reset_live_stream(conversation_id: str) -> None:
 @DBOS.workflow(name="chat.deliver")
 async def deliver(conversation_id: str) -> None:
     # Before the lock, so a message behind a running turn is acknowledged at once.
-    await DBOS.run_step_async(
+    has_new_message = await DBOS.run_step_async(
         StepOptions(name="chat.deliver.acknowledge", retries_allowed=True, max_attempts=5),
         acknowledge_messages,
         conversation_id,
     )
+    # Only a new message of the person starts the wait for a review again: before the turns,
+    # so that a wait that an earlier delivery began does not end during a short turn, and
+    # after them, so that it counts from the agent's answer.
+    if has_new_message:
+        await DBOS.run_step_async(
+            StepOptions(name="chat.deliver.review", retries_allowed=True, max_attempts=5),
+            queue_review,
+            conversation_id,
+        )
     # The lock covers the retries and the failure. Another delivery cannot take the
     # messages between them.
     async with lock(f"chat:{conversation_id}:delivery"):
@@ -461,12 +477,42 @@ async def deliver(conversation_id: str) -> None:
         except Exception:
             logger.exception("Chat delivery failed for conversation %s", conversation_id)
             await record_failed(conversation_id, DELIVERY_FAILED_MESSAGE)
+    if has_new_message:
+        await DBOS.run_step_async(
+            StepOptions(
+                name="chat.deliver.review_after_turns", retries_allowed=True, max_attempts=5
+            ),
+            queue_review,
+            conversation_id,
+        )
 
 
-async def acknowledge_messages(conversation_id: str) -> None:
+async def queue_review(conversation_id: str) -> None:
+    """Queue a review of the conversation for a lesson of its agent, when one is due. It
+    runs once the conversation stays quiet for ``REVIEW_QUIET_SECONDS``, and at the latest
+    ``REVIEW_WAIT_LIMIT_SECONDS`` after the wait began. Each call starts the quiet time
+    again, and the review reads up to the newest message of the last call. DBOS keeps the
+    wait in Postgres, so the wait survives a restart."""
     async with step_session() as session:
         conversation = await session.get(Conversation, conversation_id)
-        await acknowledge_pending(session, conversation)
+        if conversation.has_lesson_reviews and (
+            until_message_id := await conversation.get_review_until(session)
+        ):
+            options: EnqueueOptions = {"workflow_name": REVIEW_WORKFLOW, "queue_name": TASK_QUEUE}
+            reviews = DebouncerClient(
+                get_dbos_client(), options, debounce_timeout_sec=REVIEW_WAIT_LIMIT_SECONDS
+            )
+            await reviews.debounce_async(
+                conversation_id, REVIEW_QUIET_SECONDS, conversation_id, until_message_id
+            )
+
+
+async def acknowledge_messages(conversation_id: str) -> bool:
+    """Acknowledge the pending messages. Returns whether the person wrote a new message."""
+    async with step_session() as session:
+        conversation = await session.get(Conversation, conversation_id)
+        messages = await acknowledge_pending(session, conversation)
+        return any(not message.is_internal for message in messages)
 
 
 async def deliver_turns(conversation_id: str) -> None:
@@ -529,8 +575,9 @@ async def record_failed(conversation_id: str, error_message: str) -> None:
         )
 
 
-async def acknowledge_pending(session: AsyncSession, conversation: Conversation) -> None:
-    """Acknowledge each pending channel message. A failure only logs."""
+async def acknowledge_pending(session: AsyncSession, conversation: Conversation) -> list[Message]:
+    """Acknowledge each pending channel message, and return the pending messages. A failure
+    only logs."""
     messages = await conversation.list_pending_messages(session)
     channel_messages = [message for message in messages if message.source_id]
     if channel_messages and not await conversation.is_held(session):
@@ -539,6 +586,7 @@ async def acknowledge_pending(session: AsyncSession, conversation: Conversation)
                 await conversation.channel.acknowledge(session, conversation, message)
             except Exception as error:
                 logger.warning("Chat could not acknowledge message %s: %s", message.id, error)
+    return messages
 
 
 def get_command_arguments(text: str, parameters: dict) -> dict:
@@ -662,12 +710,10 @@ async def deliver_lesson_answer(
     ask = lesson and lesson.corrected_by == conversation.account_id and get_lesson_question(lesson)
     if not ask:
         return
-    first, second = ask["choices"]
-    answer = message.body.strip().casefold().removesuffix(".")
-    is_first = answer in (first["label"].casefold(), "1")
-    is_second = answer in (second["label"].casefold(), "2")
-    if not (is_first or is_second):
+    choice = message.get_choice(ask)
+    if not choice:
         return
+    is_first = choice == ask["choices"][0]
     await close_questions(session, conversation.id)
     try:
         if lesson.state == LessonState.UNSENT and is_first:
@@ -727,6 +773,16 @@ async def claim_lesson_notice(lesson: Lesson) -> bool:
             ex=LESSON_NOTICE_CLAIM_SECONDS,
         )
     )
+
+
+async def claim_lesson_review(session: AsyncSession, lesson_id: str, run_id: str) -> bool:
+    """Whether the review run is the one that asks about the lesson: the first review that
+    finds the proposal, or a retry of that review."""
+    key = LESSON_REVIEW_CLAIM_KEY.format(lesson=lesson_id)
+    redis = get_client()
+    await redis.set(key, run_id, nx=True, ex=LESSON_REVIEW_CLAIM_SECONDS)
+    claimant = (await redis.get(key)).decode()
+    return claimant in await session.scalars(retry_chain(run_id))
 
 
 async def claim_start(message: Message) -> bool:

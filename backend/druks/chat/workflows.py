@@ -4,7 +4,6 @@ from datetime import UTC, datetime
 from dbos import DBOS, StepOptions
 from sqlalchemy import select
 
-from druks.accounts.enums import AccountKind
 from druks.accounts.models import Account
 from druks.agents.constants import LESSONS_CAP, PRIVATE_AGENT_MESSAGE
 from druks.agents.enums import LessonState
@@ -17,13 +16,14 @@ from druks.harnesses.exceptions import ConnectError, HarnessError
 from druks.harnesses.models import ProviderCatalog
 from druks.harnesses.providers import OpenAiProvider
 from druks.harnesses.registry import get_harnesses
+from druks.locks import lock
 from druks.services.sign_ins import list_sign_ins
 from druks.skills.models import Skill
 from druks.workflows import FatalError, Workflow, step
 
 from . import service
 from .app import Chat
-from .constants import LESSON_SEND_QUESTION
+from .constants import LESSON_SEND_QUESTION, REVIEW_WORKFLOW
 from .enums import MessageRole
 from .models import Conversation, Message
 
@@ -146,22 +146,28 @@ class ProposeLesson(Workflow):
     ``until_message_id``, and proposes at most one change to the agent's lessons. Most
     reviews propose nothing. The proposal belongs to the conversation's account, the
     person who wrote the correction. Only the conversation of an operator is reviewed: on
-    a public number, every outside person writes under the number's bot account. The
-    conversation then asks its person about the proposal. A proposal from a conversation
-    that read outside content is flagged with what it read, and its owner decides it on
-    the agent's page only. Returns the id of the proposal, or None.
+    a public number, every outside person writes under the number's bot account. A "Try
+    it" conversation is never reviewed. The conversation then asks its person about the
+    proposal. A proposal from a conversation that read outside content is flagged with
+    what it read, and its owner decides it on the agent's page only. Returns the id of the
+    proposal, or None.
 
     The starter passes the newest message that it waited on. Then a run that Druks
     recovers reads the same messages as the agent call that it resumes."""
 
     async def run_multistep(self, conversation_id: str, until_message_id: str) -> str | None:
-        asked = await self.propose(conversation_id, until_message_id)
-        # The reply goes out in a step of its own, after the step that stores it commits. A
-        # replay that finds the stored reply then sends it.
-        if asked and asked["reply"]:
-            await self.send_question(conversation_id, asked["reply"], asked["is_shown"])
-        if asked:
-            return asked["lesson"]
+        # The reviews of a conversation take turns, so each one reads the mark that the one
+        # before it stored.
+        async with lock(f"chat:{conversation_id}:review"):
+            asked = await self.propose(conversation_id, until_message_id)
+            # Another review that ended at the same message finds the same proposal, and
+            # neither asks about it nor returns it.
+            if asked and await self.claim(asked["lesson"]):
+                # The reply goes out in a step of its own, after the step that stores it
+                # commits. A replay that finds the stored reply then sends it.
+                if asked["reply"]:
+                    await self.send_question(conversation_id, asked["reply"], asked["is_shown"])
+                return asked["lesson"]
 
     @step
     async def propose(self, conversation_id: str, until_message_id: str) -> dict | None:
@@ -169,7 +175,7 @@ class ProposeLesson(Workflow):
         Returns the proposal, the reply, and whether a card posts the reply."""
         session = db_session()
         conversation = await session.get(Conversation, conversation_id)
-        if not conversation.is_active or conversation.account.kind != AccountKind.OPERATOR:
+        if not conversation.has_lesson_reviews:
             return
         until = await session.get(Message, until_message_id)
         if conversation.reviewed_message_id == until.id:
@@ -240,6 +246,12 @@ class ProposeLesson(Workflow):
             reviewed_messages=messages[: len(reviewed_messages)],
             new_messages=messages[len(reviewed_messages) :],
         )
+        logger.info(
+            "The review of conversation %s read %d new messages for agent %s.",
+            conversation.id,
+            len(new_messages),
+            agent.id,
+        )
         text = proposal.text.strip()
         outside_read = await conversation.get_outside_read(session, until) if text else None
         lesson = reply = None
@@ -270,7 +282,8 @@ class ProposeLesson(Workflow):
                     len(replaced.text) for replaced in lessons if replaced.id in lesson.replaces
                 )
                 logger.info(
-                    "Lesson %s of agent %s replaces %d lessons of %d characters with %d.",
+                    "Lesson %s of agent %s is proposed. It replaces %d lessons of %d "
+                    "characters with %d.",
                     lesson.id,
                     agent.id,
                     len(lesson.replaces),
@@ -283,11 +296,33 @@ class ProposeLesson(Workflow):
             return {"lesson": lesson.id, "reply": reply and reply.id, "is_shown": is_shown}
 
     @step
+    async def claim(self, lesson_id: str) -> bool:
+        return await service.claim_lesson_review(db_session(), lesson_id, self.workflow_id)
+
+    @step
     async def send_question(self, conversation_id: str, reply_id: str, is_shown: bool) -> None:
         session = db_session()
         conversation = await session.get(Conversation, conversation_id)
         reply = await session.get(Message, reply_id)
         await service.send_lesson_question(session, conversation, reply, is_shown=is_shown)
+
+
+@DBOS.workflow(name=REVIEW_WORKFLOW)
+async def start_review(conversation_id: str, until_message_id: str) -> None:
+    """Start the review of the conversation up to ``until_message_id``. DBOS runs this
+    workflow when the conversation stayed quiet: ``service.queue_review`` delays it. The
+    start names no account, so the review runs as the default account. A conversation that
+    was deleted during the wait gets no review."""
+    options = StepOptions(name="chat.review.read")
+    if await DBOS.run_step_async(options, has_lesson_reviews, conversation_id):
+        await ProposeLesson.start(
+            subject=None, conversation_id=conversation_id, until_message_id=until_message_id
+        )
+
+
+async def has_lesson_reviews(conversation_id: str) -> bool:
+    async with step_session() as session:
+        return (await session.get(Conversation, conversation_id)).has_lesson_reviews
 
 
 @DBOS.workflow(name="chat.wait_for_sign_in")

@@ -1,3 +1,5 @@
+import asyncio
+import logging
 import sys
 from pathlib import Path
 from types import SimpleNamespace
@@ -39,11 +41,13 @@ from druks.chat.enums import ConversationSource, MessageRole, MessageState
 from druks.chat.models import Conversation, Message
 from druks.chat.workflows import ProposeLesson
 from druks.database import session_scope
+from druks.durable.dbos_state import workflow_status
 from druks.exceptions import ValidationError
 from druks.mcp.models import McpServer
 from druks.notifications.models import Notification
 from druks.redis import get_client
 from druks.registry import service_registry
+from druks.testing import seed_run
 from sqlalchemy import select, update
 
 # Texts of each family of the scan, and the threat that the scan finds in each one. The
@@ -212,6 +216,38 @@ async def test_rolling_back_a_merge_restores_what_it_replaced_and_retires_it(
 
     assert merge.state == LessonState.RETIRED
     assert await agent.list_lessons(druks_db) == [tags, notes]
+
+
+async def test_each_decision_logs_a_line_that_counts_it(druks_db, agent, owner, caplog):
+    tags = await _add_lesson(druks_db, agent, owner, "Tag the release.", state=LessonState.ACCEPTED)
+    notes = await _add_lesson(druks_db, agent, owner, "Write notes.", state=LessonState.ACCEPTED)
+    merge = await _add_lesson(
+        druks_db, agent, owner, "Tag the release and write its notes.", replaces=[tags.id, notes.id]
+    )
+    emoji = await _add_lesson(druks_db, agent, owner, "Use emoji.")
+    bold = await _add_lesson(druks_db, agent, owner, "Use bold.", state=LessonState.UNSENT)
+    known = await _add_lesson(
+        druks_db, agent, owner, "Tag and note each release.", state=LessonState.UNSENT
+    )
+    caplog.set_level(logging.INFO, logger="druks.agents.models")
+
+    await merge.accept(druks_db, decided_by=owner, text="Tag and note each release.")
+    await emoji.decline(druks_db, decided_by=owner)
+    await bold.withdraw(druks_db)
+    await known.send(druks_db)
+    await merge.edit(druks_db, "Tag, then note each release.", decided_by=owner)
+    [edited] = await agent.list_lessons(druks_db)
+    await edited.roll_back(druks_db, retired_by=owner)
+
+    assert caplog.messages == [
+        f"Lesson {merge.id} of agent {agent.id} is accepted. Edited: True. It replaces 2 "
+        "lessons of 28 characters with 26.",
+        f"Lesson {emoji.id} of agent {agent.id} is declined.",
+        f"Lesson {bold.id} of agent {agent.id} is withdrawn by the person.",
+        f"Lesson {known.id} of agent {agent.id} is withdrawn by Druks: the owner has the rule.",
+        f"Lesson {merge.id} of agent {agent.id} is edited into lesson {edited.id}.",
+        f"Lesson {edited.id} of agent {agent.id} is rolled back. It restores 1 lessons.",
+    ]
 
 
 async def test_a_chain_of_replacements_rolls_back_one_step_at_a_time(druks_db, agent, owner):
@@ -685,6 +721,104 @@ async def test_a_conversation_under_a_shared_bot_account_gets_no_review(druks_db
 
     model.assert_not_awaited()
     assert not conversation.reviewed_message_id
+
+
+async def test_two_reviews_that_end_at_the_same_message_ask_once(druks_db, review, monkeypatch):
+    conversation, model, run = review
+    send = AsyncMock()
+    monkeypatch.setattr(service, "send_lesson_question", send)
+    correction = await conversation.create_message(druks_db, "From now on, tag the release.")
+    model.return_value = LessonProposalOutput(text="Tag the release.", replaces=[])
+    first, second = ProposeLesson(), ProposeLesson()
+    first._workflow_id, second._workflow_id = "run-1", "run-2"
+
+    lessons = [
+        await workflow.run_multistep(
+            conversation_id=conversation.id, until_message_id=correction.id
+        )
+        for workflow in (first, second)
+    ]
+
+    assert lessons[0] and not lessons[1]
+    model.assert_awaited_once()
+    send.assert_awaited_once()
+
+
+async def test_a_retry_of_a_review_that_stopped_before_it_asked_asks(druks_db, review, monkeypatch):
+    conversation, model, run = review
+    send = AsyncMock(side_effect=[RuntimeError("The process stopped."), None])
+    monkeypatch.setattr(service, "send_lesson_question", send)
+    correction = await conversation.create_message(druks_db, "From now on, tag the release.")
+    model.return_value = LessonProposalOutput(text="Tag the release.", replaces=[])
+    for run_id in ("run-1", "run-2"):
+        await seed_run(druks_db, kind=ProposeLesson.kind, run_id=run_id, state="failed")
+    await druks_db.execute(
+        update(workflow_status)
+        .where(workflow_status.c.workflow_uuid == "run-2")
+        .values(forked_from="run-1")
+    )
+    first, retry = ProposeLesson(), ProposeLesson()
+    first._workflow_id, retry._workflow_id = "run-1", "run-2"
+
+    with pytest.raises(RuntimeError):
+        await first.run_multistep(conversation_id=conversation.id, until_message_id=correction.id)
+    lesson_id = await retry.run_multistep(
+        conversation_id=conversation.id, until_message_id=correction.id
+    )
+
+    assert lesson_id
+    assert send.await_count == 2
+
+
+@pytest.mark.parametrize(
+    ("is_reviewed", "bodies", "is_due"),
+    [
+        pytest.param(False, [], False, id="a-question-and-its-answer"),
+        pytest.param(False, ["No, write them in English."], True, id="a-reply"),
+        pytest.param(True, ["OK."], False, id="an-answer-to-a-lesson-question"),
+    ],
+)
+async def test_a_review_is_due_when_the_person_replied_to_the_agent(
+    druks_db, agent, owner, review, is_reviewed, bodies, is_due
+):
+    conversation, model, run = review
+    if is_reviewed:
+        conversation.reviewed_message_id = await conversation.get_newest_message_id(druks_db)
+        lesson = await _add_lesson(druks_db, agent, owner, "Write notes.")
+        await conversation.create_message(
+            druks_db, "Follow this rule?", role=MessageRole.ASSISTANT, lesson_id=lesson.id
+        )
+    newest = await conversation.get_newest_message_id(druks_db)
+    for body in bodies:
+        newest = (await conversation.create_message(druks_db, body)).id
+    # A report that Druks writes for the agent is no message of the person.
+    await conversation.create_message(druks_db, "The run finished.", is_internal=True)
+
+    until = await conversation.get_review_until(druks_db)
+
+    assert until == (newest if is_due else None)
+
+
+async def test_the_reviews_of_a_conversation_take_turns(druks_db, review):
+    conversation, model, run = review
+    correction = await conversation.create_message(druks_db, "From now on, tag the release.")
+    thanks = await conversation.create_message(druks_db, "Thanks.")
+    later = []
+
+    async def propose(**kwargs):
+        if not later:
+            # A second review starts while the model reads the first one.
+            later.append(asyncio.create_task(run(thanks.id)))
+            await asyncio.sleep(0.5)
+            assert not later[0].done()
+        return LessonProposalOutput(text="", replaces=[])
+
+    model.side_effect = propose
+
+    await run(correction.id)
+    await later[0]
+
+    assert model.await_args.kwargs["new_messages"] == [{"role": "person", "text": "Thanks."}]
 
 
 async def test_a_proposal_that_the_agent_cannot_take_is_dropped_and_its_messages_stay_reviewed(

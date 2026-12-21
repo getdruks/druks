@@ -261,9 +261,10 @@ and agent APIs, with a real model:
 
 A script creates a new public agent for each run, so that two people can talk to it.
 The agents stay on the stack after the run. A script starts the review of a
-conversation with `propose_lesson.py`, which it pipes into the stack's Python, because
-no route starts a review. The start names no account, as the trigger's will not: the
-review runs unattended as the default account, on the shared defaults. A teammate thus
+conversation with `propose_lesson.py`, which it pipes into the stack's Python, so that
+it does not wait 30 minutes for the review that Druks starts. The start names no
+account, as Druks's does not: the review runs unattended as the default account, on
+the shared defaults. A teammate thus
 needs no plan of their own.
 
 A script prints each check with its evidence. It exits 0 on PASS and 1 on FAIL. It
