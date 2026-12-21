@@ -297,6 +297,29 @@ async def test_openai_refresh_reads_its_own_list_over_the_key(monkeypatch, druks
     assert [model["id"] for model in stored.models] == ["openai/gpt-5.6"]
 
 
+async def test_openai_refresh_stores_what_each_model_costs(monkeypatch, druks_db):
+    account = await Account.get_or_create(druks_db, "op@example.com")
+    await VaultSecret.paste(druks_db, Audience.provider("openai"), "sk-openai", pasted_by=account)
+    price = {"input": 8, "output": 40, "cache_read": 0.4}
+    # A subagent can run a model that is not in OpenAI's own list.
+    models = {"gpt-6": {"cost": price}, "gpt-6-mini": {"cost": price}, "gpt-free": {}}
+    body = {"data": [{"id": "gpt-6"}], "openai": {"models": models}}
+    calls = _mock_get(monkeypatch, _resp(200, body))
+
+    await OpenAiProvider.refresh_catalog(druks_db)
+
+    assert [call["url"] for call in calls] == [
+        "https://api.openai.com/v1/models",
+        "https://models.dev/api.json",
+    ]
+    prices = {"gpt-6": price, "gpt-6-mini": price}
+    assert await ProviderCatalog.get_prices(druks_db, "openai") == prices
+
+    _mock_get(monkeypatch, _resp(503, "down"))
+    await OpenAiProvider.refresh_catalog(druks_db)
+    assert await ProviderCatalog.get_prices(druks_db, "openai") == prices
+
+
 def test_directory_lists_each_provider_with_the_settings_that_its_url_names():
     providers = {provider["provider"]: provider for provider in list_providers()}
 

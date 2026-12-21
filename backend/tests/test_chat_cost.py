@@ -10,6 +10,7 @@ from druks.chat.bridge import Bridge
 from druks.chat.enums import MessageRole
 from druks.chat.models import Conversation, Message
 from druks.harnesses.codex import CodexHarness
+from druks.harnesses.models import ProviderCatalog
 from druks.models import Base
 from druks.testing import seed_call
 from druks_field_notes.workflows import Summarize
@@ -34,10 +35,14 @@ def test_codex_prices_and_counts_each_sessions_growth():
             },
         },
     }
-    cost, tokens = CodexHarness.get_token_usage(usage, before=previous)
+    prices = {
+        "gpt-5.5": {"input": 1.25, "output": 10.0, "cache_read": 0.125},
+        "gpt-5-mini": {"input": 0.25, "output": 2.0, "cache_read": 0.025},
+    }
+    cost, tokens = CodexHarness.get_token_usage(usage, before=previous, prices=prices)
     assert cost == pytest.approx(0.455)
     assert tokens == 1_300_000
-    assert CodexHarness.get_token_usage(usage, before=usage) == (0.0, 0)
+    assert CodexHarness.get_token_usage(usage, before=usage, prices=prices) == (0.0, 0)
 
 
 @pytest.mark.parametrize("state", ["replied", "interrupted"])
@@ -112,6 +117,8 @@ async def test_turns_keep_their_cost_and_increase_the_agents_weekly_cost(druks_d
     ids=["codex-tokens", "claude-stopped-before-output"],
 )
 async def test_turns_without_cost_updates_finish(druks_db, harness, expected):
+    catalog = await ProviderCatalog.create(druks_db, "openai", [], label="OpenAI")
+    catalog.prices = {"gpt-5.5": {"input": 1.25, "output": 10.0, "cache_read": 0.125}}
     person = await Account.get_or_create(druks_db, "person@example.com")
     conversation = await Conversation.create(druks_db, account_id=person.id, body="Find the facts")
     message = await conversation.get_unanswered_message(druks_db)

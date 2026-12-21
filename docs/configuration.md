@@ -1403,6 +1403,11 @@ refuses a model that is not in the list of the Codex version that runs it. So a
 sandbox base that carries an older Codex can refuse a model from that list.
 Added providers read their model list from Models.dev.
 
+Codex reports tokens and no cost, so Druks computes the cost of a Codex call from the
+OpenAI prices on Models.dev. It reads them with the OpenAI model list: when you
+connect OpenAI, and once a day. When Models.dev gives a model no price, a workflow call
+on it records its tokens and no cost, and a chat turn on it records a cost of 0.
+
 **Usage** ends with Druks spend for today, in the installation timezone: a table
 and a chart of spend per hour. The `anthropic` and `openai` rows count your own
 workflow runs and chat turns on your subscriptions. A provider added by key gets a

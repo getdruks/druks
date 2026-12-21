@@ -175,7 +175,12 @@ def test_failed_codex_call_writes_cost_before_raising(tmp_path: Path):
         },
     }
     (call_dir / "codex-session.jsonl").write_text(json.dumps(event) + "\n")
-    harness = CodexHarness(model="openai/gpt-5.5", fast_mode=False, effort=None)
+    harness = CodexHarness(
+        model="openai/gpt-5.5",
+        fast_mode=False,
+        effort=None,
+        prices={"gpt-5.5": {"input": 1.0, "output": 2.0}},
+    )
 
     with pytest.raises(HarnessError):
         harness.parse(
@@ -185,7 +190,7 @@ def test_failed_codex_call_writes_cost_before_raising(tmp_path: Path):
         )
 
     cost_usd, metadata = read_cost(call_dir)
-    assert cost_usd and cost_usd > 0
+    assert cost_usd == 0.003
     assert metadata
     assert metadata["input_tokens"] == 1_000
     assert metadata["output_tokens"] == 1_000

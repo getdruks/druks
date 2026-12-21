@@ -1,7 +1,7 @@
 from datetime import datetime
 from typing import Any
 
-from sqlalchemy import String, select
+from sqlalchemy import String, select, text
 from sqlalchemy.dialects.postgresql import JSONB
 from sqlalchemy.ext.asyncio import AsyncSession
 from sqlalchemy.orm import Mapped, mapped_column
@@ -18,11 +18,21 @@ class ProviderCatalog(Base):
     provider: Mapped[str] = mapped_column(String, primary_key=True)
     label: Mapped[str]
     models: Mapped[Any] = mapped_column(JSONB)
+    # What Models.dev lists as each model's cost, in dollars per million tokens. The key is
+    # the model's ID without the provider.
+    prices: Mapped[dict[str, dict]] = mapped_column(
+        JSONB, default=dict, server_default=text("'{}'::jsonb")
+    )
     fetched_at: Mapped[datetime] = mapped_column(default=Base.utc_now, onupdate=Base.utc_now)
 
     @classmethod
     async def list_all(cls, session: AsyncSession) -> list["ProviderCatalog"]:
         return list(await session.scalars(select(cls).order_by(cls.provider)))
+
+    @classmethod
+    async def get_prices(cls, session: AsyncSession, provider: str) -> dict[str, dict]:
+        catalog = await session.get(cls, provider)
+        return catalog.prices if catalog else {}
 
     @classmethod
     async def create(

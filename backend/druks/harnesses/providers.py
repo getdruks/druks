@@ -36,6 +36,7 @@ from druks.usage.models import UsageScrape
 from . import exceptions
 from .constants import (
     CONNECT_PENDING_PREFIX,
+    MODELS_DEV_URL,
     REFRESH_LOCK_PREFIX,
     SIGN_IN_PREFIX,
     SIGN_IN_TTL,
@@ -611,17 +612,9 @@ class Provider:
         """The models this provider offers, ``{"id", "label"}`` each with ids
         namespaced ``provider/model``. Raises :class:`CatalogError`."""
         request = cls._catalog_request(subscription, key)
-        try:
-            async with httpx.AsyncClient(timeout=_CATALOG_TIMEOUT_SECONDS) as client:
-                response = await client.get(request.url, headers=request.headers)
-        except httpx.TimeoutException as exc:
-            raise exceptions.CatalogError("timeout") from exc
-        except httpx.HTTPError as exc:
-            raise exceptions.CatalogError("network") from exc
-        if response.status_code != 200:
-            raise exceptions.CatalogError(error_tag(response.status_code))
         return cls._parse_catalog(
-            response.text, billing="subscription" if subscription else "api_key"
+            await read_catalog(request.url, request.headers),
+            billing="subscription" if subscription else "api_key",
         )
 
     @classmethod
@@ -739,6 +732,21 @@ def error_tag(status_code: int) -> str:
         403: "forbidden_scope",
         429: "rate_limited",
     }.get(status_code, f"http_{status_code}")
+
+
+async def read_catalog(url: str, headers: dict) -> str:
+    """The body of a model catalog. Raises :class:`CatalogError` tagged with why none came
+    back."""
+    try:
+        async with httpx.AsyncClient(timeout=_CATALOG_TIMEOUT_SECONDS) as client:
+            response = await client.get(url, headers=headers)
+    except httpx.TimeoutException as exc:
+        raise exceptions.CatalogError("timeout") from exc
+    except httpx.HTTPError as exc:
+        raise exceptions.CatalogError("network") from exc
+    if response.status_code != 200:
+        raise exceptions.CatalogError(error_tag(response.status_code))
+    return response.text
 
 
 async def _post_grant(url: str, body: dict) -> dict:
@@ -1376,6 +1384,33 @@ class OpenAiProvider(Provider):
             unavailable_models=unavailable_models,
             raw=raw,
         )
+
+    @classmethod
+    async def refresh_catalog(cls, session: AsyncSession) -> None:
+        """Store the catalog, and what its models cost: Codex reports tokens and no cost. A
+        failed fetch logs and keeps the stored one."""
+        await super().refresh_catalog(session)
+        if catalog := await session.get(ProviderCatalog, cls.id):
+            try:
+                catalog.prices = await cls.fetch_prices()
+            except exceptions.CatalogError as exc:
+                logger.warning("price refresh for %s failed: %s", cls.id, exc.tag)
+
+    @classmethod
+    async def fetch_prices(cls) -> dict[str, dict]:
+        """What Models.dev lists as the cost of each model, by the model's ID. A model with no
+        price for its input or its output is not in the result."""
+        raw = await read_catalog(MODELS_DEV_URL, {})
+        try:
+            return {
+                model_id: model["cost"]
+                for model_id, model in json.loads(raw)[cls.id]["models"].items()
+                if {"input", "output"} <= model.get("cost", {}).keys()
+            }
+        except json.JSONDecodeError as exc:
+            raise exceptions.CatalogError("unparseable") from exc
+        except (AttributeError, KeyError, TypeError) as exc:
+            raise exceptions.CatalogError("unexpected_payload") from exc
 
     @classmethod
     def _catalog_request(cls, subscription: VaultSecret | None, key: str | None) -> ProviderRequest:

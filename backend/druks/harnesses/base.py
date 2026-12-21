@@ -72,6 +72,7 @@ class Harness(ABC):
         fast_mode: bool,
         effort: str | None,
         continued_session: Path | None = None,
+        prices: dict[str, dict] | None = None,
     ) -> None:
         self.model = model
         self.fast_mode = fast_mode
@@ -79,6 +80,8 @@ class Harness(ABC):
         # The session file of the call that this call continues: its prompt is the next
         # message of that session. None starts a session.
         self.continued_session = continued_session
+        # What the provider's models cost, for a CLI that reports tokens and no cost.
+        self.prices = prices or {}
 
     @abstractmethod
     async def build_invocation(self, manifest: Manifest, **kwargs: object) -> AgentInvocation:
@@ -127,9 +130,11 @@ class Harness(ABC):
             raise (cls.classify_failure(detail) or exceptions.HarnessError)(message)
 
     @classmethod
-    def get_token_usage(cls, usage: dict, *, before: dict) -> tuple[float, int]:
-        """The price in dollars and the count of the tokens that the session files gained
-        over a turn."""
+    def get_token_usage(
+        cls, usage: dict, *, before: dict, prices: dict[str, dict]
+    ) -> tuple[float, int]:
+        """The cost in dollars, at ``prices``, and the count of the tokens that the session
+        files gained over a turn."""
         raise exceptions.HarnessError(f"{cls.name} prices no session files.")
 
     @classmethod

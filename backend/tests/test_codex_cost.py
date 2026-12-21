@@ -9,6 +9,12 @@ from druks.harnesses.codex import CodexHarness, read_codex_cost_from_jsonl
 from druks.harnesses.datastructures import Manifest
 from druks.sandbox.datastructures import HarnessRunResult, HomeCopy
 
+_PRICES = {
+    "gpt-5": {"input": 1.0, "output": 8.0, "cache_read": 0.1},
+    "gpt-5-mini": {"input": 0.25, "output": 2.0, "cache_read": 0.025},
+    "gpt-5.5": {"input": 1.25, "output": 10.0, "cache_read": 0.125},
+}
+
 
 def test_read_from_jsonl_handles_event_msg_payload_wrapper(tmp_path: Path) -> None:
     """Regression: newer codex builds wrap token_count events as
@@ -35,7 +41,7 @@ def test_read_from_jsonl_handles_event_msg_payload_wrapper(tmp_path: Path) -> No
     }
     path.write_text(json.dumps(event) + "\n")
 
-    cost, metadata = read_codex_cost_from_jsonl(path, model="gpt-5.5")
+    cost, metadata = read_codex_cost_from_jsonl(path, model="gpt-5.5", prices=_PRICES)
 
     # 39,613 uncached x $1.25 + 2,432 cached x $0.125 + 738 output x $10, per million.
     # The 263 reasoning tokens are part of the 738 output tokens, so they bill once.
@@ -67,40 +73,30 @@ def _write_token_count_event(path: Path, model: str) -> None:
     path.write_text(json.dumps(event) + "\n")
 
 
-def test_dated_mini_variant_uses_mini_rates_not_generic_gpt5(tmp_path: Path) -> None:
-    """Regression: a dated ``gpt-5-mini`` id must fall back onto the mini rates,
-    not the overlapping generic ``gpt-5`` prefix that precedes it in the
-    default table."""
+def test_a_dated_model_has_the_price_of_its_model(tmp_path: Path) -> None:
     path = tmp_path / "codex-session.jsonl"
     _write_token_count_event(path, "gpt-5-mini-2026-01-01")
 
-    cost, metadata = read_codex_cost_from_jsonl(path, model=None)
+    cost, metadata = read_codex_cost_from_jsonl(path, model=None, prices=_PRICES)
 
+    # 1M uncached input at $0.25 + 1M output at $2.00, per-million.
+    assert cost == 2.25
     assert metadata
     assert metadata["input_per_million_usd"] == 0.25
     assert metadata["cached_input_per_million_usd"] == 0.025
     assert metadata["output_per_million_usd"] == 2.0
-    # A recognized model carries no default-rate fallback marker.
-    assert "note" not in metadata
-    # 1M uncached input at $0.25 + 1M output at $2.00, per-million.
-    assert cost == 2.25
 
 
-def test_dated_nano_variant_uses_nano_rates_not_generic_gpt5(tmp_path: Path) -> None:
-    """Regression: a suffixed ``gpt-5-nano`` id must select the nano rates
-    rather than the generic ``gpt-5`` rates."""
+def test_a_model_without_a_price_records_its_tokens_and_no_cost(tmp_path: Path) -> None:
     path = tmp_path / "codex-session.jsonl"
-    _write_token_count_event(path, "gpt-5-nano-2026-01-01")
+    # The name starts with the name of a model that has a price.
+    _write_token_count_event(path, "gpt-5-codex")
 
-    cost, metadata = read_codex_cost_from_jsonl(path, model=None)
+    cost, metadata = read_codex_cost_from_jsonl(path, model=None, prices=_PRICES)
 
+    assert cost is None
     assert metadata
-    assert metadata["input_per_million_usd"] == 0.05
-    assert metadata["cached_input_per_million_usd"] == 0.005
-    assert metadata["output_per_million_usd"] == 0.40
-    assert "note" not in metadata
-    # 1M uncached input at $0.05 + 1M output at $0.40, per-million.
-    assert cost == 0.45
+    assert metadata["total_tokens"] == 2_000_000
 
 
 def _parse_codex_call(tmp_path: Path, stdout: bytes, continued_session: Path | None = None) -> dict:
@@ -114,6 +110,7 @@ def _parse_codex_call(tmp_path: Path, stdout: bytes, continued_session: Path | N
         fast_mode=False,
         effort=None,
         continued_session=continued_session,
+        prices=_PRICES,
     )
     harness.parse(
         HarnessRunResult(returncode=0, stdout=stdout, stderr=b""),
@@ -218,6 +215,25 @@ def test_parse_adds_a_subagent_priced_at_its_own_model(tmp_path: Path) -> None:
     assert cost["metadata"]["output_tokens"] == 2_000_000
 
 
+def test_parse_records_no_cost_when_a_subagent_has_no_price(tmp_path: Path) -> None:
+    (tmp_path / "call").mkdir()
+    (tmp_path / "call" / "subagents.jsonl").write_text(
+        "\n".join(
+            [
+                _session_meta("child", parent_thread_id="main"),
+                _turn_context("gpt-unlisted"),
+                _token_count(1_000_000),
+            ]
+        )
+        + "\n"
+    )
+
+    cost = _parse_codex_call(tmp_path, _MAIN_TURN)
+
+    assert cost["cost_usd"] is None
+    assert cost["metadata"]["input_tokens"] == 2_000_000
+
+
 def test_parse_skips_a_subagent_of_another_call(tmp_path: Path) -> None:
     (tmp_path / "call").mkdir()
     (tmp_path / "call" / "subagents.jsonl").write_text(
@@ -259,7 +275,7 @@ def test_parse_adds_a_subagent_when_stdout_lost_its_first_event(tmp_path: Path) 
     (call_dir / "stdout.jsonl").write_bytes(_MAIN_TURN)
     turn_completed = _MAIN_TURN.splitlines(keepends=True)[1]
 
-    CodexHarness(model="openai/gpt-5.5", fast_mode=False, effort=None).parse(
+    CodexHarness(model="openai/gpt-5.5", fast_mode=False, effort=None, prices=_PRICES).parse(
         HarnessRunResult(returncode=0, stdout=turn_completed, stderr=b""),
         artifact_dir=tmp_path,
         run_id="call",

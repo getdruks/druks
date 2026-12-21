@@ -47,6 +47,7 @@ from druks.harnesses.exceptions import (
     HarnessNotConnectedError,
     Retry,
 )
+from druks.harnesses.models import ProviderCatalog
 from druks.harnesses.registry import get_harness, get_harnesses
 from druks.locks import lock
 from druks.mcp.enums import AllowedTools, Toolkit
@@ -1078,15 +1079,17 @@ async def _interrupt_turn(
         await conversation.channel.send_reply(session, conversation, reply)
 
 
-def get_turn_usage(status: dict) -> tuple[float, int]:
+async def get_turn_usage(session: AsyncSession, status: dict) -> tuple[float, int]:
     """The turn's cost in dollars and its tokens. The cost is the growth of the session's
     reported cost, or else the price of the tokens that its session files gained. The
     tokens are those that the session files gained, or else those that the adapter
     reported for the prompt."""
     cost = status["cost"] - status["costBefore"]
     if status["usage"]:
-        file_cost, tokens = get_harness(status["harness"]).get_token_usage(
-            status["usage"], before=status["usageBefore"]
+        harness = get_harness(status["harness"])
+        prices = await ProviderCatalog.get_prices(session, harness.provider)
+        file_cost, tokens = harness.get_token_usage(
+            status["usage"], before=status["usageBefore"], prices=prices
         )
         return cost or file_cost, tokens
     # A bridge of an older Druks that serves its last turn reports no tokens.
@@ -1124,7 +1127,7 @@ async def follow_turn(
                 return
             if status["status"] in ("missing", "interrupted"):
                 if status["status"] == "interrupted" and status["messageId"] == message.id:
-                    message.cost_usd, message.token_count = get_turn_usage(status)
+                    message.cost_usd, message.token_count = await get_turn_usage(session, status)
                 # The bridge keeps the error of its last turn until the next one begins, so the
                 # error counts only when it belongs to this turn's message.
                 error = status.get("error", "") if status["messageId"] == message.id else ""
@@ -1141,7 +1144,7 @@ async def follow_turn(
             after = position["sequence"] if position.get("epoch") == status["epoch"] else 0
             events = await bridge.events(conversation.id, after)
             if conversation.kind == ConversationKind.PREVIEW:
-                cost, _ = get_turn_usage(status)
+                cost, _ = await get_turn_usage(session, status)
                 if cost != last_cost:
                     await publish(
                         conversation.id,
@@ -1195,7 +1198,7 @@ async def finish_turn(
     of the blocks, then the question and its numbered choices with their descriptions, or
     its numbered fields."""
     body, tool_calls = await bridge.reply(conversation.id, message.id)
-    message.cost_usd, message.token_count = get_turn_usage(status)
+    message.cost_usd, message.token_count = await get_turn_usage(session, status)
     starts_key = unconfirmed_starts_key(conversation.id, message.id)
     conversation = await Conversation.get_locked(session, conversation.id)
     if not conversation.is_active:
