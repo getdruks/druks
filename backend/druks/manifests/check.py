@@ -20,6 +20,7 @@ from jinja2 import meta, nodes
 
 from druks import registry
 from druks.apps.base import RESERVED_NAMES, RESERVED_SEGMENTS
+from druks.files import File
 from druks.models import Base, snake_name
 from druks.secrets.enums import SecretKind
 from druks.settings import list_disabled_services
@@ -126,11 +127,31 @@ def check_read(name, key, record, records, values):
         )
 
 
+def split_read(read) -> tuple[str, list[str]]:
+    """The root and field names of a direct read. A template must have only that read."""
+    match read:
+        case nodes.Template(body=[nodes.Output(nodes=[expression])]):
+            read = expression
+    path = []
+    while True:
+        match read:
+            case (
+                nodes.Getattr(node=read, attr=name)
+                | nodes.Getitem(node=read, arg=nodes.Const(value=str() as name))
+            ):
+                path.insert(0, name)
+            case nodes.Name(name=root):
+                return root, path
+            case _:
+                return "", []
+
+
 def check_template(text, key, records, uses):
     """Yield a refusal for each name that the template reads and nothing gives: a name
     other than ``record``, ``workflow`` and ``workspace``, and a ``workflow.<name>`` or
     ``record.<name>`` that no step gives. ``uses`` holds the record and the values of
-    each step that fills the template. A step that lacks a value reads it as empty."""
+    each step that fills the template. A step that lacks a value reads it as empty.
+    Return the parsed template so a file argument can check what it reads."""
     environment = jinja2.Environment()
     try:
         template = environment.parse(text)
@@ -160,16 +181,7 @@ def check_template(text, key, records, uses):
     for read in reads:
         if id(read) in held:
             continue
-        path = []
-        root = ""
-        while not root:
-            match read:
-                case nodes.Getattr(node=read, attr=name):
-                    path.insert(0, name)
-                case nodes.Name(name=root):
-                    pass
-                case _:
-                    break
+        root, path = split_read(read)
         if root not in ("workflow", "record"):
             continue
         if root == "workflow":
@@ -183,6 +195,7 @@ def check_template(text, key, records, uses):
                 "earlier output gives. Name an input or an earlier output as "
                 "workflow.<name>, and a field of the record as record.<name>.",
             )
+    return template
 
 
 def list_templates(value, key):
@@ -1715,6 +1728,7 @@ class Installation:
         values that it can read. ``givers`` give the type of a value with only a name."""
         named = {instruction.name: instruction for instruction in instructions}
         fields = {field.name: field for field in record.fields} if record else {}
+        declarations = {entry.name: fields.get(entry.name, entry) for entry in workflow.inputs}
         reads = self.list_values(workflow, instructions)
         values = reads[0]
         for name in workflow.needs:
@@ -1750,36 +1764,71 @@ class Installation:
                 yield from self.check_actor(step, f"{key}.actor", workflow, record, records)
                 # The user gives the step a sign-in to each service that people sign in to.
                 held = {slug: slug for slug in self.sign_in_services}
+            signature = None
+
             if step.call:
-                yield from self.check_call(step, key, held)
+                signature = yield from self.check_call(step, key, held)
             else:
                 yield from self.check_access(step.access, f"{key}.access", held)
-            for text_key, text in list_templates(step.arguments, f"{key}.with"):
-                yield from check_template(text, text_key, records, [(record, values)])
+            for name, value in step.arguments.items():
+                argument_key = f"{key}.with.{name}"
+                parameter = signature and signature.parameters.get(name)
+
+                if not parameter or parameter.annotation not in (File, File | None):
+                    for text_key, text in list_templates(value, argument_key):
+                        yield from check_template(text, text_key, records, [(record, values)])
+                    continue
+                declaration = None
+
+                # ast-grep-ignore: rule-3 -- A file gives an argument of any JSON type.
+                if isinstance(value, str):
+                    template = yield from check_template(
+                        value, argument_key, records, [(record, values)]
+                    )
+
+                    if not template:
+                        continue
+                    root, path = split_read(template)
+
+                    if root == "record" and len(path) <= 2:
+                        declaration = spec.find_field(record, records, path)
+                    elif root == "workflow" and len(path) == 1:
+                        declaration = declarations.get(path[0])
+                if not declaration or declaration.type != "file":
+                    yield (
+                        argument_key,
+                        f"{step.call} takes a file for '{name}'. Give one expression that "
+                        "reads a file field, a file input or an earlier file output.",
+                    )
             if step.run:
                 yield from self.check_script(step.run, step.shell, f"{key}.run")
             for answer in self.list_answers(step, instructions):
                 yield from self.check_sign_in_answer(answer, key, sign_ins)
                 field = fields.get(answer.name)
-                is_file = answer.type == "file"
-                if field and not answer.type:
-                    # An output with only a name or only a 'value' takes the type of the field.
-                    is_file = field.type == "file"
+                declaration = field or spec.find_declaration(answer, givers)
+                declarations[answer.name] = declaration
+                is_file = declaration and declaration.type == "file"
+
                 if is_file and answer.value:
                     yield (
                         key,
-                        f"The output '{answer.name}' is a file and has a 'value'. A step "
-                        "gets a file only from a script or an agent, which gives the path "
-                        "of a file in its box. Remove the 'value'.",
+                        f"The output '{answer.name}' is a file and has a 'value'. Remove the "
+                        "'value'.",
                     )
-                elif is_file and step.call:
-                    yield (
-                        key,
-                        f"The output '{answer.name}' is a file, and the step has 'call'. A "
-                        "step gets a file only from a script or an agent, which gives the "
-                        "path of a file in its box. Remove the output, or write the step "
-                        "with 'run'.",
-                    )
+                elif signature and not answer.value:
+                    gives_file = signature.return_annotation in (File, File | None)
+
+                    if gives_file and (not is_file or answer.source):
+                        yield (
+                            key,
+                            f"{step.call} gives one file. Use a file output without 'from'.",
+                        )
+                    elif is_file and not gives_file:
+                        yield (
+                            key,
+                            f"The output '{answer.name}' is a file, but {step.call} gives no "
+                            "file. Remove the output or call a method that gives a file.",
+                        )
                 if (
                     field
                     and (answer.type or answer.choices or answer.fields)
@@ -1860,7 +1909,8 @@ class Installation:
         service that people sign in to acts with one of ``sign_ins``, the sign-ins that the
         step can act with, by name, and ``access`` names what it needs of that sign-in
         alone. A call of another service acts with the client of its card, and takes no
-        ``access``. Druks makes the client as ``check_client_factory`` says."""
+        ``access``. Druks makes the client as ``check_client_factory`` says.
+        Return the signature for the check of file arguments and outputs."""
         slug = step.call.partition(".")[0]
         get_client = self.client_factories.get(slug)
         if not get_client:
@@ -1874,7 +1924,7 @@ class Installation:
         if refusals:
             yield from refusals
             return
-        yield from self.check_client_call(get_client, step, f"{key}.")
+        signature = yield from self.check_client_call(get_client, step, f"{key}.")
         if slug in self.sign_in_services:
             if not step.access:
                 names = sorted(f"{slug}.{name}" for name in self.access_names[slug]) or [slug]
@@ -1908,6 +1958,7 @@ class Installation:
                 f"People do not sign in to '{slug}', so Druks makes the call with the client "
                 "of its card. Remove 'access'.",
             )
+        return signature
 
     def check_client_call(self, get_client, caller, place, is_watcher=False):
         """Yield a refusal when the client that ``get_client`` makes names in ``calls`` no
@@ -1916,7 +1967,7 @@ class Installation:
         ``get_client``, so the check makes no client. A Watcher file makes a call whose
         first argument is ``position``, and a step each other call. A step gives no
         ``outputs`` to a call that the client annotates with no answer. ``place`` starts
-        the key of a refusal."""
+        the key of a refusal. Return the signature of the call."""
         call = caller.call
         kind = "watcher" if is_watcher else "step"
         slug, _, name = call.partition(".")
@@ -1944,6 +1995,7 @@ class Installation:
             )
             return
         # The client, and the position of a watcher, come before the arguments of ``with``.
+        # Only a step reads the annotations, for its answer and its file arguments.
         given = [None, None] if is_watcher else [None]
         try:
             signature = inspect.signature(getattr(client, name), eval_str=not is_watcher)
@@ -1964,6 +2016,7 @@ class Installation:
             return
         if not is_watcher and caller.outputs and signature.return_annotation in (None, NoneType):
             yield f"{place}outputs", f"{call} gives no answer. Remove 'outputs'."
+        return signature
 
     def check_uses(self, step, key, record, records, values, sign_ins):
         """Check what a ``uses`` step names: the Step file or the Workflow file exists,

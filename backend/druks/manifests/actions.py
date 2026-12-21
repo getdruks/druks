@@ -1120,7 +1120,7 @@ async def get_user(
     return account
 
 
-async def get_file(session: AsyncSession, app: type[App], name: str, file_id: str) -> FileRecord:
+async def get_file(session: AsyncSession, app: type[App], name: str, file_id: str) -> File:
     """The file ``file_id``, which the ``file`` value ``name`` gives. A file of another app
     and a file that someone deleted are a 422, so a value names only a file that a person
     of ``app`` can open."""
@@ -1131,7 +1131,7 @@ async def get_file(session: AsyncSession, app: type[App], name: str, file_id: st
             f"'{name}' gives the file '{file_id}', and the app '{app.name}' has no such file. "
             "Give a file that a person uploaded to the app, or that a step of the app saved.",
         )
-    return stored
+    return File(id=stored.id, name=stored.name, size=stored.size, content_type=stored.content_type)
 
 
 async def get_user_columns(
@@ -1165,8 +1165,7 @@ async def get_file_columns(
                 file_id = given
                 if type(given) is dict:
                     file_id = given["id"]
-                await get_file(session, app, field.name, file_id)
-                columns[field.name] = File(id=file_id)
+                columns[field.name] = await get_file(session, app, field.name, file_id)
     return columns
 
 

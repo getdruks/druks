@@ -11,6 +11,7 @@ import pytest
 import yaml
 from druks import cli
 from druks.durable import FatalError
+from druks.files import File
 from druks.manifests import constants
 from druks.manifests.check import check_manifests
 from druks.manifests.datastructures import NoBox
@@ -273,9 +274,10 @@ steps:
 
 
 class ItemsClient:
-    """A watcher lists new items. A step reads or deletes one item."""
+    """A watcher lists new items. A step reads or deletes one item.
+    A step can also upload a file."""
 
-    calls = ("list_new_items", "get_item", "delete_item")
+    calls = ("list_new_items", "get_item", "delete_item", "upload")
 
     async def list_new_items(self, position, folder, limit=20):
         return position, []
@@ -285,6 +287,9 @@ class ItemsClient:
 
     async def delete_item(self, item_id) -> None:
         pass
+
+    async def upload(self, file: File) -> dict:
+        return {}
 
 
 @pytest.fixture(autouse=True)
@@ -1401,7 +1406,7 @@ def call(manifest, name, **arguments):
             lambda manifest: call(manifest, "ledger.list_new_items", folder="x"),
             "steps.0.call",
             "The client of 'ledger' has no step call 'list_new_items'. A client names each "
-            "call that a file can make. Its step calls are: delete_item, get_item.",
+            "call that a file can make. Its step calls are: delete_item, get_item, upload.",
         ),
         (
             "osv-scan-dependencies.yaml",
@@ -1611,6 +1616,39 @@ def test_the_check_refuses_an_output_that_the_step_cannot_take(
         check_manifests([path])
 
     assert str(refused.value).startswith(f"{path}: {key}: {reason}")
+
+
+@pytest.mark.parametrize(
+    "value",
+    [
+        "poster.png",
+        "{{ record.company }}",
+        "{{ record.asset.name }}",
+        "{{ record.parent.parent.asset }}",
+        "file: {{ record.asset }}",
+        "{{ record.asset }}{{ record.asset }}",
+        "{{ record.asset | string }}",
+        {"id": "{{ record.asset.id }}"},
+    ],
+)
+def test_a_file_argument_needs_one_expression_that_reads_a_file(tmp_path, value):
+    def upload(manifest):
+        fields(manifest).extend(
+            [{"name": "asset", "type": "file"}, {"name": "parent", "type": "Lead"}]
+        )
+        manifest["workflows"][0]["steps"].append(
+            {"name": "upload", "call": "ledger.upload", "with": {"file": value}}
+        )
+
+    path = write_manifest(tmp_path, "lead-desk.yaml", upload)
+
+    with pytest.raises(ManifestError) as refused:
+        check_manifests([path])
+
+    assert str(refused.value) == (
+        f"{path}: workflows.0.steps.3.with.file: ledger.upload takes a file for 'file'. "
+        "Give one expression that reads a file field, a file input or an earlier file output."
+    )
 
 
 def test_the_check_refuses_a_step_call_of_a_client_that_druks_cannot_make(tmp_path, monkeypatch):
@@ -1847,8 +1885,7 @@ def act_as_a_user_with_no_record(manifest):
                 step(manifest, "send").update(outputs=[{"name": "asset", "value": "out.png"}]),
             ),
             "workflows.0.steps.2",
-            "The output 'asset' is a file and has a 'value'. A step gets a file only from a "
-            "script or an agent, which gives the path of a file in its box. Remove the 'value'.",
+            "The output 'asset' is a file and has a 'value'. Remove the 'value'.",
         ),
         (
             "lead-desk.yaml",
@@ -1864,9 +1901,8 @@ def act_as_a_user_with_no_record(manifest):
                 ),
             ),
             "workflows.0.steps.3",
-            "The output 'asset' is a file, and the step has 'call'. A step gets a file only "
-            "from a script or an agent, which gives the path of a file in its box. Remove the "
-            "output, or write the step with 'run'.",
+            "The output 'asset' is a file, but ledger.get_item gives no file. "
+            "Remove the output or call a method that gives a file.",
         ),
         (
             "osv-scan-dependencies.yaml",
