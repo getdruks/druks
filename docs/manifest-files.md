@@ -89,7 +89,8 @@ First the check decides what one file can decide by itself:
 - A step has exactly one of `run`, `instruction`, `ask`, `uses`, `call` and `fail`,
   or none of them when each of its outputs has a `value`. `shell` needs `run`,
   and `with` needs `call`. A step with `ask`, `uses` or `fail` has no `outputs`.
-  Only a step of a workflow takes `when`.
+  Only a step of a workflow takes `when`. Only a step with `call` or `run` takes
+  [`repeat`](#repeat-a-step). It needs `until`, `every` and `times`.
 - Each output of a step with `instruction` has a `value`. The agent answers
   only the outputs of the instruction.
 - An instruction has a `prompt`, or `skills` and no `prompt`.
@@ -206,10 +207,11 @@ app, a service that `druks.toml` enables or a Service file.
 - Each value that `ask` names is a text, a markdown, rows, or a `many` text.
   The check refuses each other type, `started_at` and `since`, and a name
   through a `many` field.
-- A prompt, a `value`, each text in `with`, `when` and `fail` are templates.
+- A prompt, a `value`, each text in `with`, `when`, `until` and `fail` are templates.
   They read only `record`, `workflow`, `workspace` and `now`, and can call
   `duration` and `time`. Each `workflow.<name>` in one is an input, an output of an
-  earlier step, `started_at` or `since`. After an `ask` step it can also be
+  earlier step, `started_at` or `since`. In `until` it can also be an output of
+  the step itself. After an `ask` step it can also be
   `answers`. The `value` of an output of an instruction can also read each
   output that its agent answers. Each `record.<name>` is a field of the record.
   A field, an input and an output can have the name of a method of a dict,
@@ -445,7 +447,8 @@ and no output above the step, and a `record` for a workflow with no record.
 The step does what it does in a run, from the same code. Its `needs` or `when`
 can skip it, a `uses` step checks the inputs of its Step file, and `value` outputs
 are filled. The command prints the reason for a skipped step. A `fail` step
-ends the command with its error message.
+ends the command with its error message. With `repeat`, the command runs the
+step once and reads `until` with its answer. It does not wait.
 
 - A step with `run`, a `uses` step on a Step file with `run`, and a step with
   only `value` outputs, print the answer as JSON. A script runs in a box of
@@ -725,8 +728,9 @@ is empty on the first run, and for a workflow with no record. A prompt, a
 `workflow.since`.
 
 In each template, `now` is the time in UTC when Druks reads the template. The
-`when`, the `with` and each `value` of a step read the same time. A replay keeps
-the time when Druks reuses the checkpoint that read it. Compare a `time` field, input or output directly
+`when`, the `with` and each `value` of one try read the same time. `until`
+reads the time after Druks writes the outputs. A replay keeps the time when
+Druks reuses the checkpoint that read it. Compare a `time` field, input or output directly
 with `now` on either side. To compare two fields, put one in `time(...)`, as in
 `{{ time(record.starts_at) < record.ends_at }}`. The function `time(text)`
 reads ISO 8601 text. A time with no offset is UTC.
@@ -865,7 +869,9 @@ output is `optional`. A step with no `outputs` can print nothing. Each answer
 stays in the workflow, and a later step reads it as `workflow.<name>`.
 
 An answer named like a field of the record goes to that field when the step
-ends. A link field takes the key of a row. A `file` field takes the path of a
+ends. With `repeat`, each try counts as one step for writes, feed lines and
+[starts by a change](#a-change-of-a-row). A link field takes the key of a row.
+A `file` field takes the path of a
 file in the box, as [A file in a row](#a-file-in-a-row) says. The feed of the row shows one
 "Fields written" line for each step that wrote fields, with the step and the
 names of the fields, such as `score: stars`.
@@ -898,7 +904,7 @@ An agent answers each field of each row, so its answer replaces each field.
 The workflow fails, and the failure names the step, when the script exits with an
 error, or when a step with `outputs` prints no JSON or an answer that does not
 fit them. The failure holds the end of stderr, and the step writes no field. The timeout of
-a step is 10 minutes.
+a step is 10 minutes for each try.
 
 An `instruction` step calls the instruction of the file that it names, once.
 The prompt reads `record` and `workflow` with the values that the JSON above
@@ -1080,6 +1086,10 @@ when Druks stopped runs again, in a new box, so write a script that can run
 twice. A `call` step that was running calls the service again. When the last
 step ends, the workflow returns the `outputs` that it wrote. When a chat started
 the workflow, Druks gives that result to the agent of the chat.
+
+With `repeat`, each try has its own checkpoints for the answer and the write.
+The write also keeps the result of `until`. Each wait has its own checkpoint.
+On replay, Druks skips each finished try and each finished wait.
 
 Druks makes one table class for each record of the file, as a Python app
 writes in `models.py`. The table is `<app>_<record>`, with the record name in
@@ -2014,6 +2024,33 @@ no client. The check refuses the step when:
   key of the record typed with the service, and no input of a workflow on a
   sign-in.
 - People do not sign in to the service, and the step has `access`.
+
+### Repeat a step
+
+Use `repeat` on a `call` or `run` step to check whether an answer is ready.
+Here the script in the repository prints the state of a build as JSON.
+
+```yaml
+steps:
+  - name: check_build
+    run: ./build-state
+    outputs:
+      - {name: state, type: text}
+    repeat:
+      until: "{{ workflow.state != 'QUEUE' }}"
+      every: 30
+      times: 16
+```
+
+Druks checks `needs` and `when` before the first try. After each try, Druks
+writes the outputs and reads `until` as a boolean. If it is true, the workflow
+goes on. If it is false and another try remains, Druks waits `every` seconds
+with no box. The run shows the step and the number of the next try.
+The next try reads the outputs of the last try in `workflow` and gets a new `now`.
+
+Set `every` to at least 1 second. Set `times` to at least 2 tries, including
+the first. If `until` is still false after the last try, the run fails.
+If the call or the script fails, the run fails at once.
 
 ### A workflow that a saved agent does
 

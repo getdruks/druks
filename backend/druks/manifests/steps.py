@@ -18,7 +18,9 @@ with an ``actor`` starts with one more checkpoint, ``<kind>.step.<name>.actor``,
 finds the sign-ins of that user, as ``find_user_sign_ins`` says. While the user has none
 that allows the app, the run waits on the gate ``ask`` and then reads them again. A
 ``call`` step is two checkpoints, as a step with a script: ``<kind>.step.<name>`` calls
-the client of the service and holds its answer.
+the client of the service and holds its answer. With ``repeat``, each try has its own
+checkpoints. The write also keeps the answer of ``until``. Each wait has its own
+checkpoint.
 
 No checkpoint starts a run. A checkpoint lists what its work starts, as
 ``get_listed_start`` says, and the body starts it, as ``start_listed`` says."""
@@ -494,7 +496,7 @@ def declare_steps(
                     answers = [
                         reply.answers.get(str(position), "") for position in range(len(questions))
                     ]
-                    result = {"answer": {"answers": answers}, "written": [], "starts": []}
+                    result = {"answer": {"answers": answers}}
             else:
                 try:
                     result = await runs[workflow_step.name](self, values)
@@ -505,12 +507,6 @@ def declare_steps(
             if result:
                 values |= result["answer"]
                 written |= result["answer"]
-                if result["written"]:
-                    await self.announce(
-                        "fields.written",
-                        summary=f"{workflow_step.name}: {', '.join(result['written'])}",
-                    )
-                await start_from_run(self, result["starts"])
             else:
                 await self.announce("step.skipped", summary=workflow_step.name)
         if workflow.runs.skip_unchanged and pin:
@@ -671,6 +667,10 @@ def declare_step(
     done the call. ``step.<name>.write`` saves the answer, so a write that runs again calls
     nothing.
 
+    With ``repeat``, the write reads ``until`` after it saves the answer, with the
+    ``now`` of the write. The body waits between tries with no box. A check with a sample
+    reads ``until`` after one try and does not wait.
+
     A step with ``instruction``, the instruction of the file that it names, is two
     methods, and the body calls the instruction between them. ``step.<name>.read``
     returns what the step read, for the prompt. ``step.<name>.write`` takes that and the
@@ -800,10 +800,23 @@ def declare_step(
                 )
         return given
 
-    async def read(self: Workflow, values: dict, acting: dict | None = None) -> dict | None:
+    async def read(
+        self: Workflow, values: dict, acting: dict | None = None, *, is_first_try: bool = True
+    ) -> dict | None:
         given = await read_given(self, values)
-        if not await get_skip_reason(given):
+        if not (is_first_try and await get_skip_reason(given)):
             return await shape(self, given, acting)
+
+    async def is_true(key: str, text: str, given: dict) -> bool:
+        template = get_template_from_text(text, is_typed=True)
+        try:
+            value = await template.render_async(**given)
+            return pydantic.TypeAdapter(bool).validate_python(value)
+        except constants.TEMPLATE_ERRORS as error:
+            raise FatalError(
+                f"The step '{workflow_step.name}' cannot read '{key}' as a boolean: {error}. "
+                "Write a template that gives true or false."
+            ) from error
 
     async def get_skip_reason(given: dict) -> str:
         for need in workflow_step.needs:
@@ -813,17 +826,8 @@ def declare_step(
                 read_value(need, given, link_names)
             ):
                 return f"one of its needs is empty: {', '.join(workflow_step.needs)}"
-        if workflow_step.when:
-            template = get_template_from_text(workflow_step.when, is_typed=True)
-            try:
-                value = await template.render_async(**given)
-                if not pydantic.TypeAdapter(bool).validate_python(value):
-                    return "'when' is false"
-            except constants.TEMPLATE_ERRORS as error:
-                raise FatalError(
-                    f"The step '{workflow_step.name}' cannot read 'when' as a boolean: {error}. "
-                    "Write a template that gives true or false."
-                ) from error
+        if workflow_step.when and not await is_true("when", workflow_step.when, given):
+            return "'when' is false"
         # A step acts as nobody when its ``actor`` names no user.
         if actor and not read_value(actor, given, link_names):
             return "'actor' names no user"
@@ -1193,8 +1197,10 @@ def declare_step(
         *([printed_model] if (holder.run or workflow_step.call) and printed_types else []),
     ]
 
-    async def answer_step(self: Workflow, values: dict, acting: dict | None = None) -> dict | None:
-        given = await read(self, values, acting)
+    async def answer_step(
+        self: Workflow, values: dict, acting: dict | None, *, is_first_try: bool
+    ) -> dict | None:
+        given = await read(self, values, acting, is_first_try=is_first_try)
         if given:
             answers = await answer(self, given, acting)
             # A step with no output has no answer, and it still ran.
@@ -1204,12 +1210,17 @@ def declare_step(
                 ]
             }
 
-    async def write_answers(self: Workflow, answers: list[dict]) -> dict:
+    async def write_answers(self: Workflow, answers: list[dict], values: dict) -> dict:
         checked_answers = [
             model.model_validate(dumped)
             for model, dumped in zip(answer_models, answers, strict=True)
         ]
-        return await write(self, checked_answers)
+        result = await write(self, checked_answers)
+
+        if repeat := workflow_step.repeat:
+            given = await read_given(self, values | result["answer"])
+            result["is_ready"] = await is_true("until", repeat.until, given)
+        return result
 
     async def write_agent_answer(self: Workflow, given: dict, agent_answer: dict) -> dict:
         # The contract of an agent has no default, so the agent answers an optional
@@ -1231,10 +1242,41 @@ def declare_step(
             step_file.name if step_file else f"{self.app or self.kind}.{workflow_step.instruction}"
         )
 
+    async def save_answer(self: Workflow, *args) -> dict:
+        result = await getattr(self, f"{attribute}.write")(*args)
+
+        if result["written"]:
+            await self.announce(
+                "fields.written",
+                summary=f"{workflow_step.name}: {', '.join(result['written'])}",
+            )
+        await start_from_run(self, result["starts"])
+        return result
+
     async def run_script(self: Workflow, values: dict, acting: dict | None = None) -> dict | None:
-        ran = await getattr(self, attribute)(values, acting)
-        if ran:
-            return await getattr(self, f"{attribute}.write")(ran["answers"])
+        repeat = workflow_step.repeat
+        tries = repeat.times if repeat else 1
+        answer = {}
+
+        for attempt in range(1, tries + 1):
+            ran = await getattr(self, attribute)(values, acting, is_first_try=attempt == 1)
+
+            if not ran:
+                return
+            result = await save_answer(self, ran["answers"], values)
+            answer |= result["answer"]
+
+            if not repeat or result["is_ready"]:
+                return result | {"answer": answer}
+            if attempt == tries:
+                raise FatalError(
+                    f"The step '{workflow_step.name}' did not meet its condition after "
+                    f"{attempt} tries. Check '{repeat.until}'."
+                )
+            values = values | result["answer"]
+            await self.sleep(
+                repeat.every, label=f"Waiting for try {attempt + 1} of {workflow_step.name}"
+            )
 
     async def run_agent(self: Workflow, values: dict, acting: dict | None = None) -> dict | None:
         given = await getattr(self, f"{attribute}.read")(values, acting)
@@ -1247,7 +1289,7 @@ def declare_step(
                 secrets=await get_box_secrets(holder, get_held(given, acting)),
                 **given,
             )
-            return await getattr(self, f"{attribute}.write")(given, agent_answer)
+            return await save_answer(self, given, agent_answer)
 
     async def read_call(self: Workflow, values: dict) -> dict | None:
         given = await read(self, values)
@@ -1305,7 +1347,7 @@ def declare_step(
                 raise FatalError(
                     f"{failure} did not finish, because {called_run} failed: {error}"
                 ) from error
-            return await getattr(self, f"{attribute}.write")(called_outputs)
+            return await save_answer(self, called_outputs)
 
     async def try_called(self: Workflow, given: dict) -> dict:
         raise StepCheckError(
@@ -1317,6 +1359,12 @@ def declare_step(
         answers = {}
         for checked in await answer(self, given):
             answers |= checked.model_dump(mode="json", exclude_unset=True)
+        if repeat := workflow_step.repeat:
+            given["workflow"] |= answers
+            if record:
+                fields = {name: value for name, value in answers.items() if name in column_names}
+                given["record"] = given["record"] | fields
+            await is_true("until", repeat.until, given)
         return {"answer": answers}
 
     async def try_agent(self: Workflow, given: dict) -> dict:

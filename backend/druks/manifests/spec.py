@@ -465,6 +465,12 @@ class Instruction(Part):
         return self
 
 
+class Repeat(Part):
+    until: str = pydantic.Field(min_length=1)
+    every: float = pydantic.Field(ge=1, allow_inf_nan=False)
+    times: int = pydantic.Field(ge=2)
+
+
 class WorkflowStep(Part):
     # A run keeps the checkpoints ``step.<name>``, ``step.<name>.read`` and
     # ``step.<name>.write``, so a name with a dot could be the checkpoint of another step.
@@ -488,6 +494,7 @@ class WorkflowStep(Part):
     secrets: list[str] = []
     needs: list[str] = []
     when: str = pydantic.Field("", min_length=1)
+    repeat: Repeat | None = None
     outputs: Annotated[list[StepOutput], AfterValidator(refuse_a_name_twice)] = []
 
     @model_validator(mode="after")
@@ -534,6 +541,17 @@ class WorkflowStep(Part):
                     "The output '{name}' has both 'from' and 'value'. Keep one of them.",
                     {"name": output.name},
                 )
+        if "repeat" in self.model_fields_set and not self.repeat:
+            raise PydanticCustomError(
+                "empty_repeat",
+                "The step has an empty 'repeat'. Give 'until', 'every' and 'times', "
+                "or remove 'repeat'.",
+            )
+        if self.repeat and not (self.call or self.run):
+            raise PydanticCustomError(
+                "repeat_without_call_or_run",
+                "Only a step with 'call' or 'run' takes 'repeat'. Remove 'repeat'.",
+            )
         if self.ask and self.outputs:
             raise PydanticCustomError(
                 "ask_with_outputs",
