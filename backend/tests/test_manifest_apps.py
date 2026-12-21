@@ -2935,6 +2935,62 @@ async def test_an_edit_writes_only_the_fields_that_it_gives_and_moves_updated_at
     assert row.updated_at > datetime(2026, 1, 1, tzinfo=UTC)
 
 
+@pytest.mark.parametrize(("record", "key"), [("Book", "Dune"), ("Loan", "ana")])
+async def test_only_a_change_of_the_named_field_starts_the_workflow(
+    manifests, declared_services, druks_db, monkeypatch, record, key
+):
+    app = f"watch_{record.lower()}"
+    workflow = f"""
+  - name: notify
+    record: {record}
+    runs:
+      onRecordChange: [Book.stage]
+    steps:
+      - {{name: tell, run: "true"}}
+"""
+    records = await load_records(manifests, druks_db, app, SHELVES + workflow)
+    await add_row(druks_db, records.Shelf, {"code": "a1"})
+    book = await add_row(druks_db, records.Book, {"title": "Dune", "stage": "new"})
+    await add_row(druks_db, records.Loan, {"reader": "ana", "book": book})
+    notify = AsyncMock(return_value="run-1")
+    monkeypatch.setattr(get_workflow(f"{app}.notify"), "start", notify)
+    edit = f"/api/{app}/actions/records/book/{book}/edit"
+
+    async with asgi_client(mount_app_files()) as client:
+        moved = await client.post(edit, json={"stage": "new", "shelf": "a1"})
+        read = await client.post(edit, json={"stage": "read"})
+
+    assert moved.json()["started"] == []
+    assert read.json()["started"] == [{"workflow": "notify", "run": "run-1"}]
+    assert str(notify.await_args.kwargs["subject"]) == key
+
+
+async def test_a_list_starts_the_workflow_when_a_row_joins_or_leaves(
+    manifests, declared_services, druks_db
+):
+    workflow = """
+  - name: inventory
+    record: Shelf
+    runs:
+      onRecordChange: [Shelf.books]
+    steps:
+      - {name: count, run: "true"}
+"""
+    records = await load_records(manifests, druks_db, "watch_books", SHELVES + workflow)
+    await add_row(druks_db, records.Shelf, {"code": "a1"})
+    books = "/api/watch_books/actions/records/book"
+
+    async with asgi_client(mount_app_files()) as client:
+        added = await client.post(f"{books}/add", json={"title": "Dune", "shelf": "a1"})
+        book = f"{books}/{added.json()['id']}"
+        edited = await client.post(f"{book}/edit", json={"stage": "read"})
+        removed = await client.delete(book)
+
+    for answer in (added, removed):
+        assert [run["workflow"] for run in answer.json()["started"]] == ["inventory"]
+    assert edited.json()["started"] == []
+
+
 async def test_an_edit_moves_a_row_to_the_list_that_its_link_names_and_null_empties_the_link(
     manifests, declared_services, druks_db
 ):

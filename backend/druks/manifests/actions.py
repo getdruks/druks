@@ -275,7 +275,7 @@ def declare_add(
             module,
             manifest.workflows,
             records,
-            list_owners(records, record, added),
+            get_owner_changes(record, records, added),
             new_row=(record.name, row_id),
         )
         started += await start_listeners(session, app, starts)
@@ -394,7 +394,7 @@ def declare_remove(
 
     async def remove(row_id: int, session: SessionDep) -> dict:
         row = await get_row(session, model, record, records, row_id)
-        owners = list_owners(records, record, row)
+        changed = get_owner_changes(record, records, row)
         removed = [(record, [row])]
         # The loop also reads each pair that it adds, so it reaches the rows that a
         # listed row lists.
@@ -420,7 +420,7 @@ def declare_remove(
                         )
         await session.execute(delete(model.__table__).where(model.__table__.c.id == row_id))
         starts, not_started = await list_listeners(
-            session, module, manifest.workflows, records, owners
+            session, module, manifest.workflows, records, changed
         )
         started = await start_listeners(session, app, starts)
         return {"started": started, "not_started": not_started}
@@ -479,14 +479,7 @@ def declare_list(
             ),
         )
     links = [field for field in record.fields if field.type in records and not field.many]
-    owners = list(
-        dict.fromkeys(
-            owner.name
-            for owner in records.values()
-            for field in owner.fields
-            if field.many and field.type == record.name
-        )
-    )
+    owners = [owner.name for owner in records.values() if owner.find_list_of(record)]
 
     async def list_rows(query: Annotated[query_model, Query()], session: SessionDep) -> dict:
         given = query.model_fields_set
@@ -789,15 +782,14 @@ async def update_row(
     *,
     row_id: int,
     values: dict,
-) -> list[tuple[str, int]]:
+) -> dict[tuple[str, int], set[str]]:
     """Write ``values``, by the names of the fields of ``record``, to its row with the id
     ``row_id``. A link gives the key of a row, a ``user`` field gives a username, and a
     ``file`` field gives a file as ``get_file_columns`` takes it. Druks writes only the
     columns whose value differs, as ``is_changed`` says, and sets the timers of the
     columns that it writes, as ``set_timers`` says.
-    Give the rows that the write changed, each as the name of its record and its id: the
-    row when a column differs, and also the rows that listed it before and list it now,
-    when a link moves it to the list of another row."""
+    Give the names that match in ``onRecordChange`` for each changed row. A move
+    between lists also changes both owner rows."""
     table = getattr(module, record.name).__table__
     links = [field for field in record.fields if field.type in records and not field.many]
     columns = values | await get_link_columns(session, module, table, links, records, values)
@@ -806,19 +798,22 @@ async def update_row(
     columns |= await get_file_columns(session, app, record, values)
     stored = (await session.execute(select(table).where(table.c.id == row_id))).mappings().one()
     differing = {name: value for name, value in columns.items() if is_changed(value, stored[name])}
-    changed = []
+    changed = {}
+
     if differing:
         await session.execute(update(table).where(table.c.id == row_id).values(differing))
         await set_timers(session, module, workflows, record, row_id=row_id, values=differing)
-        changed.append((record.name, row_id))
-        for link in links:
-            owner_link = f"_{models.snake_name(link.type)}_id"
-            if owner_link in differing:
-                changed += [
-                    (link.type, owner_id)
-                    for owner_id in (stored[owner_link], differing[owner_link])
-                    if owner_id
-                ]
+        changed[record.name, row_id] = {record.name} | {
+            f"{record.name}.{name}" for name in values if name in differing
+        }
+        for owner in records.values():
+            field = owner.find_list_of(record)
+            owner_link = f"_{models.snake_name(owner.name)}_id"
+
+            if field and owner_link in differing:
+                for owner_id in (stored[owner_link], differing[owner_link]):
+                    if owner_id:
+                        changed[owner.name, owner_id] = {owner.name, f"{owner.name}.{field.name}"}
     return changed
 
 
@@ -868,19 +863,18 @@ async def set_timers(
                 )
 
 
-def list_owners(
-    records: dict[str, spec.Record], record: spec.Record, row: models.StoredSubject
-) -> list[tuple[str, int]]:
-    """The rows that list ``row``, a row of ``record``, each as the name of its record
-    and its id."""
-    owners = []
+def get_owner_changes(
+    record: spec.Record, records: dict[str, spec.Record], row: models.StoredSubject
+) -> dict[tuple[str, int], set[str]]:
+    """The changes to the rows that list ``row`` when it joins or leaves their lists."""
+    changed = {}
     for owner in records.values():
-        if any(field.many and field.type == record.name for field in owner.fields):
-            # A listed row belongs to one owner row, so the columns of the others are empty.
+        if field := owner.find_list_of(record):
             owner_id = getattr(row, f"_{models.snake_name(owner.name)}_id")
+
             if owner_id:
-                owners.append((owner.name, owner_id))
-    return owners
+                changed[owner.name, owner_id] = {owner.name, f"{owner.name}.{field.name}"}
+    return changed
 
 
 async def list_listeners(
@@ -888,15 +882,15 @@ async def list_listeners(
     module: ModuleType,
     workflows: list[spec.AppWorkflow],
     records: dict[str, spec.Record],
-    changed: list[tuple[str, int]],
+    changed: dict[tuple[str, int], set[str]],
     *,
     new_row: tuple[str, int] | None = None,
 ) -> tuple[list[dict], list[dict]]:
-    """The runs that a change of the rows ``changed`` starts. Each changed row is the
-    name of its record and its id.
+    """The runs that a change of the rows ``changed`` starts. Each record name and row id
+    give the names that match in ``onRecordChange``.
 
-    A change of a row of the record R starts each of ``workflows`` that names R in
-    ``onRecordChange``. A workflow on R starts on the changed row. A workflow on another
+    A workflow can name the record R or a field of R that changed.
+    A workflow on R starts on the changed row. A workflow on another
     record starts on each of its rows that link to the changed row: through a field
     typed with R, or through a ``many`` field that lists the changed row. A workflow
     starts at most once on a row, and no workflow starts on ``new_row``, the row of an
@@ -907,16 +901,16 @@ async def list_listeners(
     not start, each with its row and its empty needs."""
     targets = {}
     for workflow in workflows:
-        for name, row_id in changed:
-            if name not in workflow.runs.on_record_change:
+        for (record_name, row_id), names in changed.items():
+            if names.isdisjoint(workflow.runs.on_record_change):
                 continue
-            if workflow.record == name:
+            if workflow.record == record_name:
                 targets[workflow.name, row_id] = workflow
                 continue
             listening = getattr(module, workflow.record).__table__
-            changed_table = getattr(module, name).__table__
+            changed_table = getattr(module, record_name).__table__
             for field in records[workflow.record].fields:
-                if field.type == name:
+                if field.type == record_name:
                     if field.many:
                         # A listed row names the row that lists it.
                         owner_link = f"_{models.snake_name(workflow.record)}_id"
@@ -934,7 +928,7 @@ async def list_listeners(
                             targets[workflow.name, linking_id] = workflow
     starts = []
     not_started = []
-    for (name, row_id), workflow in targets.items():
+    for (workflow_name, row_id), workflow in targets.items():
         if (workflow.record, row_id) == new_row:
             continue
         row = await session.get(getattr(module, workflow.record), row_id)
@@ -942,9 +936,9 @@ async def list_listeners(
             session, module, workflow, records, schemas.ManifestInput(), row
         )
         if empty:
-            not_started.append({"workflow": name, "row": row_id, "needs": empty})
+            not_started.append({"workflow": workflow_name, "row": row_id, "needs": empty})
         else:
-            starts.append({"workflow": name, "row": row_id})
+            starts.append({"workflow": workflow_name, "row": row_id})
     return starts, not_started
 
 

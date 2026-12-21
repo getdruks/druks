@@ -922,6 +922,18 @@ def call(manifest, name, **arguments):
         ),
         (
             "peer-tracker.yaml",
+            lambda manifest: runs(manifest).update(onRecordChange=["Product.notes"]),
+            "workflows.0.runs.onRecordChange",
+            "The record 'Product' has no field 'notes'. Name a field of 'Product'.",
+        ),
+        (
+            "peer-tracker.yaml",
+            lambda manifest: runs(manifest).update(onRecordChange=["Peer.profile", "Peer"]),
+            "workflows.0.runs.onRecordChange",
+            "'Peer' includes each field of 'Peer'. Remove 'Peer' or 'Peer.profile'.",
+        ),
+        (
+            "peer-tracker.yaml",
             lambda manifest: (
                 runs(manifest).update(onRecordChange=["Peer"]),
                 manifest["workflows"].append(
@@ -2211,10 +2223,11 @@ def listen(manifest, starts):
     ]
 
 
-def test_the_check_refuses_workflows_that_start_each_other(tmp_path):
+@pytest.mark.parametrize("change", ["Peer", "Peer.profile"])
+def test_the_check_refuses_workflows_that_start_each_other(tmp_path, change):
     starts = {
         "first": ("Peer", {"onWorkflowFinished": ["third"]}),
-        "second": ("Peer", {"onRecordChange": ["Peer"]}),
+        "second": ("Peer", {"onRecordChange": [change]}),
         "third": ("Peer", {"onWorkflowFinished": ["second"]}),
     }
     paths = write_installation(

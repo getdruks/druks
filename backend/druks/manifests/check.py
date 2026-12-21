@@ -349,6 +349,7 @@ class Installation:
             if app.kind == "App":
                 named = {workflow.name for workflow in app.workflows}
                 for workflow in app.workflows:
+                    records = {item.partition(".")[0] for item in workflow.runs.on_record_change}
                     callers[f"{app.name}.{workflow.name}"] = workflow
                     starters[f"{app.name}.{workflow.name}"] = {
                         # A name of a workflow of the file means that workflow, and else
@@ -362,8 +363,7 @@ class Installation:
                         *(
                             f"{app.name}.{other.name}"
                             for other in app.workflows
-                            if other.record in workflow.runs.on_record_change
-                            and other.name != workflow.name
+                            if other.record in records and other.name != workflow.name
                         ),
                     }
         for kind, workflow in callers.items():
@@ -1614,7 +1614,9 @@ class Installation:
         """Check each start that ``runs`` names: the records, the workflows, the events
         and the schedule. A workflow whose kind is the first of the circle of starts of
         the installation takes the refusal of the circle."""
-        for name in workflow.runs.on_record_change:
+        for change in workflow.runs.on_record_change:
+            name, _, field_name = change.partition(".")
+
             if name != record.name and spec.holds_a_sign_in(record, records):
                 yield (
                     f"{place}runs.onRecordChange",
@@ -1627,6 +1629,16 @@ class Installation:
                 yield (
                     f"{place}runs.onRecordChange",
                     f"'{name}' names no record of the app. Name one of its records.",
+                )
+            elif field_name and not has_field(records[name], [field_name], records):
+                yield (
+                    f"{place}runs.onRecordChange",
+                    f"The record '{name}' has no field '{field_name}'. Name a field of '{name}'.",
+                )
+            elif field_name and name in workflow.runs.on_record_change:
+                yield (
+                    f"{place}runs.onRecordChange",
+                    f"'{name}' includes each field of '{name}'. Remove '{name}' or '{change}'.",
                 )
             # A field with an unknown type takes its own refusal, and it can be the link.
             elif (
@@ -1642,7 +1654,7 @@ class Installation:
                     f"The workflow '{workflow.name}' works on '{record.name}', and "
                     f"'{record.name}' does not link to '{name}', so no change of a '{name}' "
                     f"reaches a row. Give '{record.name}' a field typed with '{name}', or "
-                    f"remove '{name}' from 'onRecordChange'.",
+                    f"remove '{change}' from 'onRecordChange'.",
                 )
         for name in workflow.runs.on_workflow_finished:
             if name not in self.workflows and name not in named:

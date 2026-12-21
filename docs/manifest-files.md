@@ -141,8 +141,7 @@ app, a service that `druks.toml` enables or a Service file.
   can type a field. A Service file cannot. See
   [A row that holds a sign-in](#a-row-that-holds-a-sign-in) for the rules of
   such a field.
-- The `record` of a workflow and each entry of `onRecordChange` are records of
-  the app.
+- The `record` of a workflow and each record in `onRecordChange` belong to the app.
 - The `instruction` of a step is an instruction of the file. The `uses` of a
   step is a Step file or a Workflow file. The `call` of a step is a step call
   of the client of a service, and `with` fits it. See
@@ -250,9 +249,10 @@ app, a service that `druks.toml` enables or a Service file.
   of a record, unless the input has the name of a field. The add takes no
   rows, so no add can start that workflow. Make the input `optional`.
 - A workflow that runs `onRecordChange` has a `record`. Each entry of
-  `onRecordChange` is that record, or a record that it links to: it has a
+  `onRecordChange` names that record, or a record that it links to: it has a
   field typed with the entry, or a `many` field that lists it. No change of
-  another record reaches a row of the workflow.
+  another record reaches a row of the workflow. An entry can name a field of
+  either record as `<Record>.<field>`. See [A change of a row](#a-change-of-a-row).
 - A workflow that runs `onRecordChange` or `onSchedule` does not require an
   input that is no field of its record. A change, a tick and a start at a time
   give no inputs, so none of them can start that workflow. Make the input
@@ -1581,10 +1581,10 @@ and a `file` output can save it on the row. The check refuses a `file` output
 with a `value`. Druks stores each file for an app, so the check refuses the type
 `file` in a Workflow file and in a Step file, which belong to no app.
 
-A stored file never changes. Another file has another id, so a new file starts
-each workflow with `onRecordChange` on the record, and an answer that gives back
-the same file starts none. A replay stores no second file, because the
-checkpoint of the step holds the id of the file.
+A stored file never changes. Another file has another id, so a new file changes
+the field. An answer that gives back the same file leaves the field unchanged.
+A replay stores no second file, because the checkpoint of the step holds the
+id of the file.
 
 The address of the file is `/api/files/<id>`. Each person who can use the app
 opens the file there, and nobody else. A cell and the page of a row whose file
@@ -2184,12 +2184,13 @@ lists each message and what to do.
 ### A change of a row
 
 A change of a row of the record R starts each workflow of the file that names
-R in `onRecordChange`. A workflow on R starts on the changed row. A workflow on
-another record starts on each of its rows that link to the changed row: through
-a field typed with R, or through a `many` field that lists the changed row. A
-link goes one level: a change of a Product does not reach a row that links to a
-Peer of that Product. A workflow on R does not start on the rows of R that link
-to the changed row through a field of R.
+R, or a field of R that changed, in `onRecordChange`. A workflow on R starts
+on the changed row. A workflow on another record starts on each of its rows
+that link to the changed row: through a field typed with R, or through a
+`many` field that lists the changed row. A link goes one level: a change of a
+Product does not reach a row that links to a Peer of that Product. A workflow
+on R does not start on the rows of R that link to the changed row through a
+field of R.
 
 A field changes when its new value differs from the old one. A `many` field
 that lists a record changes when a row joins the list, leaves it, or takes
@@ -2198,6 +2199,20 @@ rows as their sections say. A step of a run changes its row when it writes a
 field with another value: an output, or an input named like a field. A step
 that saves rows in a `many` field changes the row that holds the field when one
 of the rows is new, gone or different.
+
+Use `<Record>.<field>` to start the workflow only when one of the fields you
+name changes. In this example, a change to `Peer.profile`, `Peer.notes` or any
+field of a linked Product starts the workflow. The check refuses a field that
+the record does not have. It also refuses `Peer` and `Peer.profile` together in
+one workflow. An item that names a `many` field starts the workflow when the
+list changes for the row that holds it: a row joins the list or leaves it, or
+a step saves another list. An edit of a row that stays in the list is a change
+of that row, so name its record for it.
+
+```yaml
+runs:
+  onRecordChange: [Peer.profile, Peer.notes, Product]
+```
 
 A start by a change gives no inputs. An input named like a field reads the
 field, and an optional input is empty. Druks reads the `needs` of the workflow
@@ -2223,9 +2238,9 @@ Know three things when you write `onRecordChange`:
   change.
 - A start by a change on a row where a run waits gives that run, which reads the
   row when it begins. Druks starts no second run.
-- The rows that a step saves in a `many` field change the row that holds the
-  field, not themselves. A workflow on the listed record starts for them when
-  it names the record of the owner in `onRecordChange`.
+- When a step saves rows in a `many` field, only the row that holds the field
+  changes for `onRecordChange`. A workflow on the listed record can name the
+  record of the owner or its list field.
 
 ### A start by a schedule
 
