@@ -17,8 +17,8 @@ LONGEST_NAME = 63
 # What a prompt and a value read. Druks gives nothing else.
 ROOTS = {"record", "workflow", "workspace"}
 # Druks drops an event with one of these values for each ``onEvent``, and no file can ask
-# for it: a comment of a bot, the work of a person who cannot write to the repository,
-# and a pull request from a fork. An event without the field is not dropped by it.
+# for it: a comment or a review of a bot, the work of a person who cannot write to the
+# repository, and a pull request from a fork. An event without the field is not dropped by it.
 DROPPED_EVENTS = {"author_is_bot": True, "author_can_write": False, "is_fork": True}
 # Each linter reads one script on stdin. It takes no configuration file, so a script
 # gets the same findings in each folder and on each machine.

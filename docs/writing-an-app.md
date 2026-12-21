@@ -2065,6 +2065,16 @@ A comment on an issue publishes `ticket.commented` instead, one of the
 Filter with `author_is_bot=False` to get people only. The GitHub chat
 channel answers both.
 
+A review that approves a pull request or asks for changes publishes
+`github.pr_review_submitted` with `repo`, `pr_number`, `branch`, `action`,
+`reviewer`, `author_is_bot`, `author_can_write`, `body`, and `is_latest_commit`.
+`action` is `approve` or `request_changes`. A review with only comments publishes
+nothing. Reviews come from people and from bots. Filter with `author_is_bot=False`
+to get people only. An App or Workflow file never gets the review of a bot.
+`is_latest_commit` is true when the review is of the head commit of the pull
+request. A dismissed review publishes `github.pr_review_dismissed` with `repo`,
+`pr_number`, `branch`, `reviewer`, `dismissed_by`, and `is_latest_commit`.
+
 A completed check suite publishes `github.check_suite_completed`. A commit
 status publishes `github.commit_status_updated`. Each carries `repo`, `head_sha`, and
 `branches`, the branches that commit heads. The status fact

@@ -2413,11 +2413,11 @@ workflows:
 ```
 
 Druks drops three kinds of event for each `onEvent`, before the filters, and a
-file cannot turn a drop off: an event whose `author_is_bot` is true (a comment of
-a bot), an event whose `author_can_write` is false (a comment, a review or a pull
-request of a person who cannot write to the repository), and an event whose
-`is_fork` is true (a pull request from a fork). An event that does not have the
-field is not dropped by it.
+file cannot turn a drop off: an event whose `author_is_bot` is true (a comment or
+a review of a bot), an event whose `author_can_write` is false (a comment, a
+review or a pull request of a person who cannot write to the repository), and an
+event whose `is_fork` is true (a pull request from a fork). An event that does
+not have the field is not dropped by it.
 
 A workflow with a record starts on each row whose key equals the value of the
 event with the name of the key field. No such row means no run, and nothing is

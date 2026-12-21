@@ -810,6 +810,7 @@ async def test_a_review_wakes_the_build_that_waits_for_its_blocker(druks_db, mon
         branch="agent/ACME-82",
         action="request_changes",
         reviewer="paulo",
+        author_is_bot=False,
         author_can_write=True,
         body="Rename it.",
         is_latest_commit=True,

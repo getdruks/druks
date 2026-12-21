@@ -649,9 +649,10 @@ class Installation:
                     yield (
                         f"{key}.{name}",
                         f"The filter '{field}: {json.dumps(value)}' asks for an event that "
-                        "Druks drops for each workflow: a comment of a bot, the work of a "
-                        "person who cannot write to the repository, or a pull request from "
-                        "a fork. No such event starts a workflow. Remove the filter.",
+                        "Druks drops for each workflow: a comment or a review of a bot, the "
+                        "work of a person who cannot write to the repository, or a pull "
+                        "request from a fork. No such event starts a workflow. Remove the "
+                        "filter.",
                     )
 
     def check_script(self, script, shell, key, fix="Correct it.", used_imports=()):
