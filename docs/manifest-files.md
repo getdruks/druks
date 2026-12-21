@@ -2008,6 +2008,13 @@ outputs:
   - {name: private_receipt, type: text, from: message_id}
 ```
 
+Druks first looks for the full key in `from`. If it finds no such key, the
+first dot separates the name of an object from the key inside it.
+
+```yaml
+  - {name: sender_email, type: text, from: sender.email}
+```
+
 Two outputs can take the same key. Druks checks and saves the values as it
 does for a script. A step with no `outputs` keeps nothing of the answer.
 

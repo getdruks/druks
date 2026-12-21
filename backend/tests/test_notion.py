@@ -12,9 +12,11 @@ from uuid import uuid4
 
 import httpx
 import pytest
+from druks.manifests import loader
 from druks.manifests.check import check_manifests
-from druks.registry import service_registry
+from druks.registry import get_workflow, service_registry
 from druks.services import ServiceConnectError
+from druks.settings import configure_settings, get_settings
 
 API = "https://api.notion.com"
 TOKEN = "secret-notion-token"
@@ -26,6 +28,9 @@ EDITOR = "c7a4e1b9-2d6f-4b8a-9e3c-5f0d7a2b6c14"
 PAGE = {
     "object": "page",
     "id": "page-1",
+    "url": "https://app.notion.com/p/page-1",
+    "last_edited_time": "2026-12-18T10:00:00.000Z",
+    "in_trash": False,
     "properties": {"Name": {"id": "title", "type": "title", "title": []}},
 }
 DATA_SOURCE = {"object": "data_source", "id": "source-1", "title": []}
@@ -432,6 +437,183 @@ def test_a_step_of_an_app_file_takes_the_api_token_of_notion(notion, tmp_path):
     app_file.write_text(APP_FILE)
 
     check_manifests([app_file])
+
+
+async def test_page_content_gives_plain_values_under_the_names_of_the_page(client, notion_api):
+    properties = {
+        "Topic": {"type": "title", "title": [{"plain_text": "A "}, {"plain_text": "tour"}]},
+        "Notes": {"type": "rich_text", "rich_text": [{"plain_text": "On foot"}]},
+        "Progress": {"type": "status", "status": {"name": "Open"}},
+        "Area": {"type": "select", "select": {"name": "North"}},
+        "Guide": {"type": "select", "select": None},
+        "Stops": {"type": "multi_select", "multi_select": [{"name": "Inn"}, {"name": "Hill"}]},
+        "Hosts": {
+            "type": "people",
+            "people": [{"id": PERSON}, {"id": EDITOR, "person": {"email": "bo@example.org"}}],
+        },
+        "Routes": {"type": "relation", "relation": [{"id": "route-1"}, {"id": "route-2"}]},
+        "Cost": {"type": "number", "number": 0},
+        "Sold out": {"type": "checkbox", "checkbox": False},
+        "Map": {"type": "url", "url": "https://example.org/map"},
+        "Photos": {
+            "type": "files",
+            "files": [
+                {"type": "file", "file": {"url": "https://example.org/a.jpg"}},
+                {"type": "external", "external": {"url": "https://example.org/b.jpg"}},
+            ],
+        },
+    }
+    notion_api.answers = [
+        httpx.Response(200, json={**PAGE, "properties": properties}),
+        httpx.Response(200, json={"id": PERSON, "person": {"email": "ana@example.org"}}),
+        listed(),
+    ]
+
+    page = await client.read_page("page-1")
+
+    assert page == {
+        "properties": {
+            "Topic": "A tour",
+            "Notes": "On foot",
+            "Progress": "Open",
+            "Area": "North",
+            "Guide": None,
+            "Stops": ["Inn", "Hill"],
+            "Hosts": ["ana@example.org", "bo@example.org"],
+            "Routes": ["route-1", "route-2"],
+            "Cost": 0,
+            "Sold out": False,
+            "Map": "https://example.org/map",
+            "Photos": ["https://example.org/a.jpg", "https://example.org/b.jpg"],
+        },
+        "body": "",
+        "url": PAGE["url"],
+        "edited_at": PAGE["last_edited_time"],
+        "is_trashed": False,
+    }
+    assert notion_api.requests[1].url == f"{API}/v1/users/{PERSON}"
+
+
+async def test_page_content_reads_the_whole_relation_when_the_page_gives_only_part(
+    client, notion_api
+):
+    relation = {"id": "links", "type": "relation", "relation": [{"id": "first"}], "has_more": True}
+    page = {**PAGE, "properties": {"Routes": relation}}
+    notion_api.answers = [
+        httpx.Response(200, json=page),
+        listed({"relation": {"id": "first"}}, next_cursor="more"),
+        listed({"relation": {"id": "last"}}),
+        listed(),
+    ]
+
+    answer = await client.read_page("page-1")
+
+    assert answer["properties"]["Routes"] == ["first", "last"]
+    assert notion_api.requests[1].url.path == "/v1/pages/page-1/properties/links"
+
+
+async def test_page_content_fails_when_notion_gives_no_email(notion, client, notion_api):
+    properties = {"Hosts": {"type": "people", "people": [{"id": PERSON}]}}
+    notion_api.answers = [
+        httpx.Response(200, json={**PAGE, "properties": properties}),
+        httpx.Response(200, json={"id": PERSON, "person": {}}),
+    ]
+
+    with pytest.raises(notion.NotionError, match="Hosts.*User information with email addresses"):
+        await client.read_page("page-1")
+
+
+async def test_a_date_uses_its_offset_its_zone_or_the_installation_zone(client, notion_api):
+    configure_settings(get_settings().model_copy(update={"timezone": "Europe/Madrid"}))
+    dates = {
+        "Day": {"start": "2026-07-12", "end": None, "time_zone": None},
+        "Visit": {
+            "start": "2026-03-07T10:00:00",
+            "end": "2026-03-08T10:00:00",
+            "time_zone": "America/New_York",
+        },
+        "Meet": {"start": "2026-07-12T10:00:00+05:30", "end": None, "time_zone": None},
+        "Return": None,
+    }
+    properties = {name: {"type": "date", "date": date} for name, date in dates.items()}
+    notion_api.answers = [httpx.Response(200, json={**PAGE, "properties": properties}), listed()]
+
+    page = await client.read_page("page-1")
+
+    assert page["properties"] == {
+        "Day": "2026-07-12T00:00:00+02:00",
+        "Visit": "2026-03-07T10:00:00-05:00",
+        "Visit_end": "2026-03-08T10:00:00-04:00",
+        "Meet": "2026-07-12T10:00:00+05:30",
+        "Return": None,
+    }
+
+
+async def test_the_body_reads_each_page_of_blocks_and_children_in_order(client, notion_api):
+    heading = {
+        **HEADING,
+        "has_children": True,
+        "heading_2": {"rich_text": [{"plain_text": "A "}, {"plain_text": "tour"}]},
+    }
+    paragraph = {**PARAGRAPH, "has_children": False}
+    notion_api.answers = [
+        httpx.Response(200, json=PAGE),
+        listed(heading, next_cursor="more"),
+        listed({**paragraph, "paragraph": {"rich_text": [{"plain_text": "End"}]}}),
+        listed({"type": "divider", "divider": {}, "has_children": False}, next_cursor="next"),
+        listed(
+            {**paragraph, "paragraph": {"rich_text": []}},
+            {**paragraph, "paragraph": {"rich_text": [{"plain_text": "Stop"}]}},
+        ),
+    ]
+
+    page = await client.read_page("page-1")
+
+    assert page["body"] == "A tour\n\nStop\nEnd"
+    assert [str(request.url) for request in notion_api.requests] == [
+        f"{API}/v1/pages/page-1",
+        f"{API}/v1/blocks/page-1/children?page_size=100",
+        f"{API}/v1/blocks/page-1/children?page_size=100&start_cursor=more",
+        f"{API}/v1/blocks/block-1/children?page_size=100",
+        f"{API}/v1/blocks/block-1/children?page_size=100&start_cursor=next",
+    ]
+
+
+async def test_a_step_reads_a_property_by_name_and_checks_the_trash(client, notion_api, manifests):
+    path = manifests / "read-trip-page.yaml"
+    path.write_text("""
+apiVersion: druks/v1
+kind: Workflow
+name: read-trip-page
+runs: {onDemand: true}
+inputs:
+  - {name: page_id, type: text}
+steps:
+  - name: read
+    call: notion.read_page
+    with:
+      page_id: "{{ workflow.page_id }}"
+    outputs:
+      - {name: title, type: text, from: properties.Trip no. 1}
+      - {name: is_trashed, type: boolean}
+  - name: label
+    outputs:
+      - name: subject
+        value: "{{ workflow.title }}{% if workflow.is_trashed %} (trash){% endif %}"
+""")
+    manifest = check_manifests([path])[path]
+    loader.declare_workflow_file(manifest, {}, {}, [])
+    workflow = get_workflow(manifest.name)()
+    workflow.account = SimpleNamespace(local_timezone="UTC")
+    properties = {"Trip no. 1": {"type": "title", "title": [{"plain_text": "Madrid"}]}}
+    page = {**PAGE, "properties": properties, "in_trash": True}
+    notion_api.answers = [httpx.Response(200, json=page), listed()]
+
+    read = await workflow.try_step("read", {"workflow": {"page_id": "page-1"}})
+    label = await workflow.try_step("label", {"workflow": read["answer"]})
+
+    assert label == {"answer": {"subject": "Madrid (trash)"}}
+    assert notion_api.requests[0].headers["Authorization"] == f"Bearer {TOKEN}"
 
 
 async def test_the_first_poll_gives_no_page_and_the_next_gives_each_page_created_after_it(
