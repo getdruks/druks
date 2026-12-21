@@ -1877,10 +1877,20 @@ value does not fit, the step fails before the call. The failure names the
 argument, its value and the type that the call takes. The
 [check of one step](#try-one-step) does the same with the sample.
 
-The call gives an object. Each value of the object goes to the output with its
-name, and the step keeps no value that no output names. Druks checks the answer
-as it checks the answer of a script, and the answer goes where the answer of a
-script goes. A step with no `outputs` keeps nothing of the answer.
+When the call gives an object, each output without a `value` takes the key
+with its own name. Use `from` to take another key. This example saves
+`message_id` from the answer as `workflow.private_receipt`.
+
+```yaml
+outputs:
+  - {name: private_receipt, type: text, from: message_id}
+```
+
+Two outputs can take the same key. Druks checks and saves the values as it
+does for a script. A step with no `outputs` keeps nothing of the answer.
+
+When the client declares `-> None`, the call gives no answer. Omit `outputs`.
+The step writes nothing and succeeds when the method finishes without an error.
 
 The call runs in `web`, on the app server. For a service that people do not
 sign in to, Druks makes the client with `get_client()` from the card. For a
@@ -1908,8 +1918,8 @@ The run fails, and the step writes nothing, when:
 - Druks gets no answer of the service that it can read, for example because
   the connection broke. The failure says that the service may have done what
   the step asked.
-- The call gives nothing, for example for an item that a person deleted. The
-  failure names the arguments of the call.
+- The call must give an answer but gives nothing, for example for an item
+  that a person deleted. The failure names the arguments of the call.
 - The answer does not fit the outputs of the step.
 
 Druks does not try a failed call again. After each of these failures, a retry
@@ -1928,6 +1938,8 @@ no client. The check refuses the step when:
 - `with` does not give an argument that the call requires, or it gives an
   argument that the call does not take.
 - A text in `with` is a template that the check refuses.
+- An output has `from` and the step has no `call`, or the output also has `value`.
+- The client declares `-> None` and the step lists one or more outputs.
 - People sign in to the service, and the step has no `access`, or its
   `access` names another service.
 - People sign in to the service, and the step has no sign-in: no `actor`, no
