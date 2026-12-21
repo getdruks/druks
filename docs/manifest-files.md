@@ -209,7 +209,9 @@ app, a service that `druks.toml` enables or a Service file.
   and `workspace`. Each `workflow.<name>` in one is an input, an output of an
   earlier step, `started_at` or `since`. After an `ask` step it can also be
   `answers`. The `value` of an output of an instruction can also read each
-  output that its agent answers. Each `record.<name>` is a field of the record. The check also
+  output that its agent answers. Each `record.<name>` is a field of the record.
+  A field, an input and an output can have the name of a method of a dict,
+  such as `copy`: `{{ record.copy }}` reads the field. The check also
   refuses a template that does not parse, that names a filter or a test that
   does not exist, or that reads another template with `include`, `import` or
   `extends`. The prompt of an instruction can
