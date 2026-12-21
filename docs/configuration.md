@@ -934,7 +934,8 @@ build moves the ticket to the in-progress status when it runs.
 A build opens its pull request in one repository. A ticket that enters the
 trigger status names that repository with a label or with its project. The name
 is the name of a repository in a Software Factory project, with or without its
-owner. A ticket that names no such repository opens no build. An agent's `start`
+owner. A ticket that names no such repository opens no build. Druks posts the
+reason as a comment on the Linear, Jira, or GitHub ticket. An agent's `start`
 tool takes the repository as `owner/name`. A ticket keeps the repository of its
 first build, and `start` refuses another one.
 
@@ -972,6 +973,10 @@ Druks refuses a delivery without that header with a 400, which the audit log of
 the rule shows. `druks doctor` treats a disconnected tracker identity as
 optional when that tracker is not selected. It reports pending setup if the
 selected tracker is Linear, Jira, or GitHub and its identity is missing.
+
+Start the rule only when the status of an issue changes. Druks comments on a
+ticket that names no repository. A rule that also starts on a comment sends that
+ticket again, and Druks comments again, without end.
 
 A ticket at the trigger status opens no build while a ticket that blocks it is
 open. On Linear, a blocker is a "blocked by" issue. It is open until its state

@@ -2,8 +2,11 @@ from unittest.mock import AsyncMock
 
 import druks.contrib.software_factory.subscribers as subs
 from conftest import connect_service
+from druks.contrib.software_factory import exceptions
 from druks.contrib.software_factory.models import Project, ProjectRepo, WorkItem
+from druks.contrib.software_factory.ticketing.base import Tracker
 from druks.contrib.software_factory.workflows import Build
+from druks.services.jira.exceptions import JiraAPIError
 from druks.testing import seed_run
 
 from software_factory.factories import make_test_work_item
@@ -129,17 +132,43 @@ async def test_trigger_status_routes_a_new_ticket_by_label(tmp_path, druks_db, m
     assert item.project_id == project.id
 
 
-async def test_trigger_status_ignores_an_unroutable_ticket(tmp_path, druks_db, monkeypatch):
-    """A ticket that matches no registered repo starts no build."""
+def _use_tracker(monkeypatch) -> AsyncMock:
+    tracker = AsyncMock(spec=Tracker)
+    tracker.known_exceptions = (JiraAPIError,)
+    monkeypatch.setattr(subs.SoftwareFactory, "get_tracker", AsyncMock(return_value=tracker))
+    return tracker
+
+
+async def test_trigger_status_comments_why_an_unroutable_ticket_opens_no_build(
+    druks_db, monkeypatch
+):
     _pin_settings(monkeypatch, trigger_status="Ready")
     start = AsyncMock()
     monkeypatch.setattr(subs.Build, "start", start)
+    tracker = _use_tracker(monkeypatch)
 
     await subs.ticket_transition_drives_the_funnel(
         **_jira_payload(key="OCTO-2", status="Ready", project="Octo"),
     )
 
     start.assert_not_called()
+    tracker.add_comment.assert_awaited_once_with(
+        "OCTO-2", str(exceptions.TicketNotRoutable("OCTO-2"))
+    )
+
+
+async def test_a_failed_comment_on_an_unroutable_ticket_does_not_fail_the_delivery(
+    druks_db, monkeypatch
+):
+    _pin_settings(monkeypatch, trigger_status="Ready")
+    tracker = _use_tracker(monkeypatch)
+    tracker.add_comment.side_effect = JiraAPIError("POST comment -> 503", status_code=503)
+
+    await subs.ticket_transition_drives_the_funnel(
+        **_jira_payload(key="OCTO-2", status="Ready", project="Octo"),
+    )
+
+    tracker.add_comment.assert_awaited_once()
 
 
 async def test_refinement_candidate_status_no_longer_dispatches(tmp_path, monkeypatch):

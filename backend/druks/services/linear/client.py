@@ -131,6 +131,18 @@ class LinearClient:
             {"issueId": issue_id, "relatedIssueId": related_issue_id},
         )
 
+    async def create_comment(self, issue_id: str, body: str) -> None:
+        await self._execute(
+            """
+            mutation DruksCommentCreate($issueId: String!, $body: String!) {
+              commentCreate(input: { issueId: $issueId, body: $body }) {
+                success
+              }
+            }
+            """,
+            {"issueId": issue_id, "body": body},
+        )
+
     async def get_issue_relations(self, issue_id: str) -> dict[str, Any]:
         data = await self._execute(
             """

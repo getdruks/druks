@@ -79,6 +79,9 @@ class Jira(Tracker):
             if link["type"]["name"] == "Blocks" and "outwardIssue" in link
         ]
 
+    async def add_comment(self, key: str, body: str) -> None:
+        await self._client.create_comment(key, body)
+
     async def list_status_choices(self) -> list[dict[str, str]]:
         statuses = await self._client.list_statuses()
         category_order = {"new": 0, "indeterminate": 1, "done": 2}

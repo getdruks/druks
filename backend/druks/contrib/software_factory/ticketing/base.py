@@ -50,6 +50,10 @@ class Tracker(ABC):
         """The tickets that this one blocks, each in the shape of ``get_ticket``."""
         return []
 
+    async def add_comment(self, key: str, body: str) -> None:
+        """Post ``body`` as a comment on the ticket. The default posts nothing."""
+        return
+
     async def is_at_trigger(self, key: str) -> bool:
         return await self.get_status_name(key) == self._status_names[TicketStatus.TRIGGER]
 

@@ -470,6 +470,19 @@ async def test_linear_client_mutates_a_ticket_not_at_the_status():
     assert requests[1]["variables"] == {"issueId": "ENG-831", "statusId": "target-id"}
 
 
+async def test_linear_client_comments_on_the_issue_of_the_identifier():
+    requests = []
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        requests.append(json.loads(request.content))
+        return httpx.Response(200, json={"data": {"commentCreate": {"success": True}}})
+
+    await _linear_client(handler).create_comment("ENG-831", "No repo matches.")
+
+    assert "commentCreate" in requests[0]["query"]
+    assert requests[0]["variables"] == {"issueId": "ENG-831", "body": "No repo matches."}
+
+
 async def test_linear_client_reads_the_issue_status():
     requests = []
 
@@ -1016,6 +1029,35 @@ async def test_jira_client_executes_the_transition_to_the_status():
     ]
 
 
+async def test_jira_client_posts_a_comment_as_a_document():
+    requests = []
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        requests.append((request.method, request.url.path, json.loads(request.content)))
+        return httpx.Response(201, json={"id": "10000"})
+
+    await _jira_client(handler).create_comment("PROJ-7", "No repo matches.")
+
+    assert requests == [
+        (
+            "POST",
+            "/rest/api/3/issue/PROJ-7/comment",
+            {
+                "body": {
+                    "type": "doc",
+                    "version": 1,
+                    "content": [
+                        {
+                            "type": "paragraph",
+                            "content": [{"type": "text", "text": "No repo matches."}],
+                        }
+                    ],
+                }
+            },
+        )
+    ]
+
+
 async def test_jira_client_reads_the_issue_status():
     def handler(request: httpx.Request) -> httpx.Response:
         assert request.url.path == "/rest/api/3/issue/PROJ-7"
@@ -1210,6 +1252,9 @@ class _FakeGitHubClient:
     async def close_issue(self, repo, issue_number):
         self.calls.append(("close_issue", repo, issue_number))
 
+    async def create_comment(self, repo, issue_number, body):
+        self.calls.append(("create_comment", repo, issue_number, body))
+
     async def list_blocked_by(self, repo, issue_number):
         self.calls.append(("list_blocked_by", repo, issue_number))
         return [
@@ -1336,6 +1381,14 @@ async def test_github_done_closes_the_issue(monkeypatch):
     await _github(monkeypatch, fake).set_status("acme/widget#7", TicketStatus.DONE)
 
     assert fake.calls[-1] == ("close_issue", "acme/widget", 7)
+
+
+async def test_github_comments_on_the_issue_of_the_key(monkeypatch):
+    fake = _FakeGitHubClient()
+
+    await _github(monkeypatch, fake).add_comment("acme/widget#7", "No repo matches.")
+
+    assert fake.calls == [("create_comment", "acme/widget", 7, "No repo matches.")]
 
 
 async def test_github_rejects_a_key_without_its_repo(monkeypatch):
