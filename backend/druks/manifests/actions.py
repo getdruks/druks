@@ -822,9 +822,7 @@ async def update_columns(
     if differing:
         await session.execute(update(table).where(table.c.id == row_id).values(differing))
         await set_timers(session, module, workflows, record, row_id=row_id, values=differing)
-        changed[record.name, row_id] = {record.name} | {
-            f"{record.name}.{field.name}" for field in record.fields if field.name in differing
-        }
+        changed[record.name, row_id] = get_changed_names(record, differing)
         for owner in records.values():
             field = owner.find_list_of(record)
             owner_link = f"_{models.snake_name(owner.name)}_id"
@@ -834,6 +832,16 @@ async def update_columns(
                     if owner_id:
                         changed[owner.name, owner_id] = {owner.name, f"{owner.name}.{field.name}"}
     return changed
+
+
+def get_changed_names(record: spec.Record, columns: dict, *, is_new: bool = False) -> set[str]:
+    """The names that match in ``onRecordChange`` for the columns that Druks wrote.
+    A null clears a field on an existing row. On a new row the field is already empty."""
+    names = {record.name}
+    for field in record.fields:
+        if field.name in columns and (not is_new or is_changed(columns[field.name], None)):
+            names.add(f"{record.name}.{field.name}")
+    return names
 
 
 async def set_timers(

@@ -1015,6 +1015,7 @@ def declare_step(
                         owner=record,
                         owner_id=row.id,
                         rows=rows,
+                        changed=changed,
                         failure=failure,
                     )
                     if any(counts.values()):
@@ -1022,9 +1023,6 @@ def declare_step(
                             f"{count} {change}" for change, count in counts.items() if count
                         )
                         written.append(f"{name} ({saved})")
-                        changed.setdefault((record.name, row.id), {record.name}).add(
-                            f"{record.name}.{name}"
-                        )
                 starts = await list_change_starts(
                     session, module, workflows, records, changed, own=self.kind
                 )
@@ -2101,7 +2099,8 @@ async def save_row(
     the key of the owner under the name of its key field or through the template in
     ``lookup``. If the key names no owner row or more than one, Druks saves nothing and
     writes one line to the log. A new or changed row in the list changes the owner row
-    and starts no ``onRecordAdd`` run."""
+    and starts no ``onRecordAdd`` run. Druks checks ``onRecordChange`` for both rows
+    together."""
     manifest = app.manifest
     records = {each.name: each for each in manifest.records}
     module = sys.modules[f"{app.package}.manifest"]
@@ -2162,7 +2161,7 @@ async def save_row(
         f"save_{models.snake_name(record.name)}", types, schemas.ManifestInput
     )
     links = [field for field in record.fields if field.type in records and not field.many]
-    owner_change = {}
+    changed = {}
     try:
         values = body_model.model_validate(given).model_dump()
         identity = {key.name: values[key.name]}
@@ -2177,7 +2176,7 @@ async def save_row(
             owner_key = key_type.validate_python(owner_key)
             owner_id = await actions.get_linked_row_id(session, module, owner, key_name, owner_key)
             identity[f"_{models.snake_name(owner.name)}_id"] = owner_id
-            owner_change[owner.name, owner_id] = {owner.name, list_name}
+            changed[owner.name, owner_id] = {owner.name, list_name}
 
         columns = values | await actions.get_link_columns(
             session, module, table, links, records, values
@@ -2203,10 +2202,9 @@ async def save_row(
         await actions.set_timers(
             session, module, manifest.workflows, record, row_id=row_id, values=columns
         )
-        if owner_change:
-            return await list_change_starts(
-                session, module, manifest.workflows, records, owner_change
-            )
+        if list_name:
+            changed[record.name, row_id] = actions.get_changed_names(record, columns, is_new=True)
+            return await list_change_starts(session, module, manifest.workflows, records, changed)
         added = await session.get(model, row_id)
         return [
             await get_event_start(
@@ -2221,12 +2219,12 @@ async def save_row(
     row_id = await session.scalar(select(table.c.id).filter_by(**identity))
     if person and await session.scalar(select(table.c[user]).where(table.c.id == row_id)):
         del columns[user]
-    changed = await actions.update_columns(
+    updated = await actions.update_columns(
         session, module, manifest.workflows, record, records, row_id=row_id, columns=columns
     )
-    if changed:
+    if updated:
         return await list_change_starts(
-            session, module, manifest.workflows, records, owner_change or changed
+            session, module, manifest.workflows, records, changed | updated
         )
     return []
 
@@ -2484,10 +2482,12 @@ async def save_rows(
     owner: spec.Record,
     owner_id: int,
     rows: list[dict],
+    changed: dict[tuple[str, int], set[str]],
     failure: str,
 ) -> dict:
     """Save ``rows`` as rows that the row of ``owner`` with the id ``owner_id`` lists in
     ``field``, and give how many rows each change touched, by the name of the change.
+    Add each new or changed row and its owner to ``changed`` for ``onRecordChange``.
 
     A row whose key the owner row lists already takes each value that the new row holds,
     and keeps each field that the new row leaves out. So a step that writes one field of
@@ -2556,7 +2556,6 @@ async def save_rows(
                 removed = await session.execute(delete(table).where(owner_link == owner_id))
                 counts["removed"] = removed.rowcount
         for row, values, stored in zip(rows, new_rows, kept_rows, strict=True):
-            is_updated = False
             if stored:
                 row_id = stored["id"]
                 differing = {
@@ -2565,7 +2564,7 @@ async def save_rows(
                     if actions.is_changed(value, stored[name])
                 }
                 if differing:
-                    is_updated = True
+                    changed[listed.name, row_id] = actions.get_changed_names(listed, differing)
                     await session.execute(
                         update(table).where(table.c.id == row_id).values(differing)
                     )
@@ -2574,6 +2573,9 @@ async def save_rows(
                     )
             else:
                 row_id = await session.scalar(insert(table).values(values).returning(table.c.id))
+                changed[listed.name, row_id] = actions.get_changed_names(
+                    listed, values, is_new=True
+                )
                 await actions.set_timers(
                     session, module, workflows, listed, row_id=row_id, values=values
                 )
@@ -2582,7 +2584,7 @@ async def save_rows(
                 # An empty list is an answer: it removes the rows of a record with no key.
                 # ast-grep-ignore: rule-2
                 if row.get(each.name) is not None:
-                    saved = await save_rows(
+                    await save_rows(
                         session,
                         module,
                         workflows,
@@ -2591,10 +2593,10 @@ async def save_rows(
                         owner=listed,
                         owner_id=row_id,
                         rows=row[each.name],
+                        changed=changed,
                         failure=failure,
                     )
-                    is_updated = is_updated or any(saved.values())
-            if stored and is_updated:
+            if stored and (listed.name, row_id) in changed:
                 counts["updated"] += 1
     except HTTPException as error:
         raise FatalError(f"{failure} saved no row of '{field.name}': {error.detail}") from error
@@ -2603,6 +2605,8 @@ async def save_rows(
             f"{failure} saved no row of '{field.name}', because the {listed.name} refused "
             f"the row: {error.orig}"
         ) from error
+    if any(counts.values()):
+        changed.setdefault((owner.name, owner_id), {owner.name}).add(f"{owner.name}.{field.name}")
     return counts
 
 
