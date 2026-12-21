@@ -1529,8 +1529,10 @@ browser limit does not apply. An answer can also give back a file as the step
 read it, which keeps that file. A null empties the field. A script that prints
 a path that names no file of its box fails its step, and the run says why.
 
-Only a script or an agent gives a file, so the check refuses a `file` output
-with a `value`, and a `file` output of a step with `call`. Druks stores each file for an app, so the check refuses the type
+A [step that calls a client](#a-step-that-calls-a-client) can give the client
+the file of a row. When the client gives a file, Druks stores it for the app
+and a `file` output can save it on the row. The check refuses a `file` output
+with a `value`. Druks stores each file for an app, so the check refuses the type
 `file` in a Workflow file and in a Step file, which belong to no app.
 
 A stored file never changes. Another file has another id, so a new file starts
@@ -1866,6 +1868,11 @@ argument.
 - For a list, an object, a number or a boolean, use one expression, as for the
   `value` of an output of that type. For example, `labels: "{{ record.labels }}"`
   gives a list when the field `labels` has `many: true`.
+- For a `druks.files.File`, use one expression that reads a `file` field, a
+  `file` input or an earlier `file` output. For example, use `file: "{{ record.asset }}"`,
+  `file: "{{ record.creative.asset }}"` through one link, or
+  `file: "{{ workflow.asset }}"` for an input. The client gets the name and
+  content type of the file. It can read the content in parts with `file.stream()`.
 
 A template inside an object or a list in `with` always gives text. To put a
 list in an object, write the whole object as one expression, for example
@@ -1888,6 +1895,28 @@ outputs:
 
 Two outputs can take the same key. Druks checks and saves the values as it
 does for a script. A step with no `outputs` keeps nothing of the answer.
+
+When the client declares `-> File`, it gives one file. Use a `file` output
+without `from`. In this example, `asset` is a [file in a row](#a-file-in-a-row).
+The first call saves the file on the row. The second call reads it.
+
+```yaml
+steps:
+  - name: fetch
+    call: <service>.<download>
+    with:
+      file_id: "{{ record.remote_id }}"
+    outputs:
+      - {name: asset}
+  - name: upload
+    call: <service>.<upload>
+    with:
+      file: "{{ record.asset }}"
+```
+
+The client returns `File(name=name, content_type=content_type, content=chunks)`.
+For a large file, give `content` an async iterable of bytes. Druks stores the
+file in parts before the call checkpoint ends.
 
 When the client declares `-> None`, the call gives no answer. Omit `outputs`.
 The step writes nothing and succeeds when the method finishes without an error.
@@ -1938,6 +1967,10 @@ no client. The check refuses the step when:
 - `with` does not give an argument that the call requires, or it gives an
   argument that the call does not take.
 - A text in `with` is a template that the check refuses.
+- A file argument does not read one file field, file input or earlier file
+  output in one expression.
+- A `file` output takes the answer of a method that does not give a file.
+- An output that takes a file from the client has `from` or has another type.
 - An output has `from` and the step has no `call`, or the output also has `value`.
 - The client declares `-> None` and the step lists one or more outputs.
 - People sign in to the service, and the step has no `access`, or its

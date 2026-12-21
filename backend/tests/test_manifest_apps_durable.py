@@ -41,7 +41,7 @@ from druks.apps import loader
 from druks.chat.enums import ConversationSource
 from druks.chat.models import Conversation
 from druks.database import configure_session, get_session, session_scope
-from druks.durable import AgentCall, Run, RunState
+from druks.durable import AgentCall, FatalError, Run, RunState
 from druks.durable.constants import FILE_CHANGED_FAILURE
 from druks.durable.dbos_state import workflow_status
 from druks.durable.engine import (
@@ -1026,7 +1026,54 @@ workflows:
       - {name: proof, type: file, optional: true}
     steps:
       - {name: keep, run: keep}
+  - name: upload_creative
+    record: Creative
+    inputs:
+      - {name: proof, type: file}
+    steps:
+      - name: upload
+        call: media.upload
+        with:
+          file: "{{ record.asset }}"
+          logo: "{{ record.studio.logo }}"
+          proof: "{{ workflow.proof }}"
+  - name: fetch_creative
+    record: Creative
+    steps:
+      - name: fetch
+        call: media.download
+        outputs:
+          - {name: asset}
+      - {name: review, ask: [asset]}
+  - name: send_creative
+    record: Creative
+    steps:
+      - name: fetch
+        call: media.download
+        outputs:
+          - {name: preview, type: file}
+      - name: upload
+        call: media.upload
+        with:
+          file: "{{ record.asset }}"
+          logo: "{{ record.studio.logo }}"
+          proof: "{{ workflow.preview }}"
 """
+
+
+class MediaClient:
+    calls = ("upload", "download")
+    error = httpx.HTTPError
+
+    async def upload(self, file: File, logo: File, proof: File) -> None:
+        self.uploads = []
+        for item in (file, logo, proof):
+            chunks = [chunk async for chunk in item.stream()]
+            self.uploads.append((item.name, item.content_type, chunks))
+
+    async def download(self) -> File:
+        response = httpx.Response(200, content=b"video")
+        return File(name="clip.mp4", content_type="video/mp4", content=response.aiter_bytes(2))
 
 
 class MailClient:
@@ -1183,6 +1230,16 @@ async def runtime(tmp_path_factory):
                 raise {"error": RuntimeError("down"), "refused": PermissionDenied("refused")}[fail]
             return JSONResponse({"ok": True})
 
+    media = MediaClient()
+
+    class Media(Service):
+        class Authentication(auth.Authentication):
+            api_key = auth.ApiKey()
+
+        @classmethod
+        async def get_client(cls) -> MediaClient:
+            return media
+
     class Mailhost(Service):
         """A service that people sign in to, and whose host takes their sign-in."""
 
@@ -1255,6 +1312,7 @@ async def runtime(tmp_path_factory):
             engine=engine,
             workflow=workflow,
             relay=Relay,
+            media=media,
         )
     finally:
         shutdown()
@@ -3990,6 +4048,94 @@ async def render(runtime, creative):
     run = await wait_for_the_end(runtime.engine, run_id)
     assert (run.state, run.failure) == (RunState.FINISHED, None)
     return run_id
+
+
+async def test_a_call_reads_the_files_of_the_row_a_link_and_an_input(runtime):
+    creative, _, _ = await add_creative(runtime, "upload", asset="movie.mp4")
+    content = b"proof" * 100_000
+    proof = await store_file(runtime, "proof.pdf", content)
+    workflow = get_workflow("post_creatives.upload_creative")
+
+    run_id = await workflow.start({"proof": proof.id}, subject=creative)
+    run = await wait_for_the_end(runtime.engine, run_id)
+
+    assert (run.state, run.failure) == (RunState.FINISHED, None)
+    asset, logo, (name, content_type, chunks) = runtime.media.uploads
+    assert asset == ("movie.mp4", "video/mp4", [b"asset"])
+    assert logo == ("logo.png", "image/png", [b"logo"])
+    assert len(chunks) > 1
+    assert (name, content_type, b"".join(chunks)) == ("proof.pdf", "application/pdf", content)
+
+
+async def test_a_call_reads_a_file_from_an_earlier_output_with_no_field_on_the_record(runtime):
+    creative, _, _ = await add_creative(runtime, "send")
+    workflow = get_workflow("post_creatives.send_creative")
+
+    run_id = await workflow.start(subject=creative)
+    run = await wait_for_the_end(runtime.engine, run_id)
+
+    assert (run.state, run.failure) == (RunState.FINISHED, None)
+    _, _, proof = runtime.media.uploads
+    assert proof == ("clip.mp4", "video/mp4", [b"video"])
+
+
+@pytest.mark.parametrize("app", ["post_creatives", "run_peers"])
+async def test_a_sample_cannot_give_a_call_a_deleted_file_or_a_file_of_another_app(runtime, app):
+    async with session_scope(runtime.engine):
+        file = await File.create(
+            name="proof.pdf",
+            content_type="application/pdf",
+            content=b"proof",
+            app=app,
+            uploaded_by=None,
+        )
+
+        if app == "post_creatives":
+            await file.delete()
+    given = read_stored(file)
+    sample = {
+        "record": {"asset": given, "studio": {"logo": given}},
+        "workflow": {"proof": given},
+    }
+
+    with pytest.raises(FatalError, match="the app 'post_creatives' has no such file"):
+        await check_step("upload_creative.upload", sample, file="post-creatives.yaml")
+
+
+async def test_a_call_saves_its_file_on_the_row_of_the_app(runtime, box):
+    answering_scripts(box)
+    creative, _, _ = await add_creative(runtime, "download")
+    workflow = get_workflow("post_creatives.fetch_creative")
+
+    run_id = await workflow.start(subject=creative)
+    await wait_for_the_ask(runtime.engine, run_id)
+    await answer_the_ask(runtime.engine, run_id, "continue", {})
+    run = await wait_for_the_end(runtime.engine, run_id)
+
+    assert (run.state, run.failure) == (RunState.FINISHED, None)
+    asset = await read_asset(runtime, workflow.subject, creative.id)
+    async with session_scope(runtime.engine) as session:
+        stored = await session.get(FileRecord, asset.id)
+        assert stored.app == "post_creatives"
+        assert (asset.name, asset.content_type, asset.size) == ("clip.mp4", "video/mp4", 5)
+        assert await asset.read_bytes() == b"video"
+
+
+async def test_a_replay_keeps_one_file_from_a_call(runtime, box):
+    answering_scripts(box)
+    creative, _, _ = await add_creative(runtime, "download-replay")
+    files = await count_files(runtime)
+    run_id = await get_workflow("post_creatives.fetch_creative").start(subject=creative)
+    _, first = await wait_for_the_ask(runtime.engine, run_id)
+
+    await replay(run_id)
+    _, second = await wait_for_the_ask(runtime.engine, run_id)
+    await answer_the_ask(runtime.engine, run_id, "continue", {})
+    run = await wait_for_the_end(runtime.engine, run_id)
+
+    assert (run.state, run.failure) == (RunState.FINISHED, None)
+    assert second["context"] == first["context"]
+    assert await count_files(runtime) == files + 1
 
 
 async def test_a_run_step_that_needs_a_file_gets_it_in_its_box_and_another_step_gets_none(

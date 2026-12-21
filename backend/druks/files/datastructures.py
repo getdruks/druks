@@ -1,6 +1,7 @@
 import asyncio
 import hashlib
-from typing import TYPE_CHECKING
+from collections.abc import AsyncIterable, AsyncIterator
+from typing import TYPE_CHECKING, BinaryIO
 
 from pydantic import GetCoreSchemaHandler
 from pydantic_core import CoreSchema, core_schema
@@ -22,7 +23,8 @@ _FILE_PATH_DESCRIPTION = "Write the file in your workspace and report its path."
 
 class File:
     """A file that Druks stores under its ``id``. An agent's output names a file by its
-    ``path`` in the workspace. Druks then pulls the file off the box and stores it."""
+    ``path`` in the workspace. Druks then pulls the file off the box and stores it.
+    A client gives a new file with its name, content type and content."""
 
     def __init__(
         self,
@@ -32,12 +34,14 @@ class File:
         name: str = "",
         size: int = 0,
         content_type: str = "",
+        content: bytes | AsyncIterable[bytes] | None = None,
     ) -> None:
         self.id = id
         self.path = path
         self.name = name
         self.size = size
         self.content_type = content_type
+        self._content = content
 
     @classmethod
     async def create(
@@ -49,22 +53,33 @@ class File:
         app: str,
         uploaded_by: str | None,
     ) -> "File":
-        if len(content) > MAX_FILE_BYTES:
-            raise FileTooLargeError(
-                f"{name} is {len(content)} bytes. The cap is {MAX_FILE_BYTES} bytes. Pass a "
-                "smaller file."
-            )
+        file = cls(name=name, content_type=content_type, content=content)
+        await file.save(app=app, uploaded_by=uploaded_by)
+        return file
+
+    async def save(self, *, app: str, uploaded_by: str | None = None) -> None:
+        """Store the content of a new file for the app and give the file its id."""
         file_id = uuid7_str()
         storage = get_file_storage()
         temporary_file = storage.new_temp(file_id)
         try:
-            await asyncio.to_thread(temporary_file.write_bytes, content)
-            digest = await asyncio.to_thread(hashlib.sha256, content)
+            size = 0
+            digest = hashlib.sha256()
+            with temporary_file.open("wb") as target:
+                async for chunk in self.stream():
+                    size += len(chunk)
+                    if size > MAX_FILE_BYTES:
+                        raise FileTooLargeError(
+                            f"{self.name} exceeds the cap of {MAX_FILE_BYTES} bytes. "
+                            "Pass a smaller file."
+                        )
+                    await asyncio.to_thread(target.write, chunk)
+                    digest.update(chunk)
             record = FileRecord(
                 id=file_id,
-                name=name,
-                size=len(content),
-                content_type=content_type,
+                name=self.name,
+                size=size,
+                content_type=self.content_type,
                 sha256=digest.hexdigest(),
                 app=app,
                 uploaded_by=uploaded_by,
@@ -76,9 +91,8 @@ class File:
             storage.discard(temporary_file)
             storage.delete(file_id)
             raise
-        return cls(
-            id=record.id, name=record.name, size=record.size, content_type=record.content_type
-        )
+        self._hydrate(record)
+        self._content = None
 
     @classmethod
     def _validate(cls, value: str, info: core_schema.ValidationInfo) -> "File":
@@ -113,18 +127,37 @@ class File:
     def url(self) -> str:
         return f"{FILE_URL_PREFIX}{self.id}"
 
-    async def read_bytes(self) -> bytes:
+    async def _open(self) -> BinaryIO:
         record = await db_session().get(FileRecord, self.id)
         if not record or record.deleted_at:
             raise FileUnavailableError(
                 f"file {self.id} is deleted or does not exist. Pass a file that exists."
             )
         try:
-            return await asyncio.to_thread(get_file_storage().open, self.id)
+            return get_file_storage().path(self.id).open("rb")
         except FileNotFoundError as error:
             raise FileUnavailableError(
                 f"file {self.id} has no content in the storage. Store the file again."
             ) from error
+
+    async def stream(self) -> AsyncIterator[bytes]:
+        """Read the content in parts."""
+        if self.id:
+            with await self._open() as source:
+                while chunk := await asyncio.to_thread(source.read, 64 * 1024):
+                    yield chunk
+        # ast-grep-ignore: rule-3 -- A client gives the content whole or in parts.
+        elif isinstance(self._content, bytes):
+            yield self._content
+        elif self._content:
+            async for chunk in self._content:
+                yield chunk
+        else:
+            raise FileUnavailableError(f"{self.name} has no content. Give the file its content.")
+
+    async def read_bytes(self) -> bytes:
+        with await self._open() as source:
+            return await asyncio.to_thread(source.read)
 
     async def upload(self, host: "Host", agent_call_id: str) -> str:
         """Put the file in the call's own directory on the box. Return its path there."""

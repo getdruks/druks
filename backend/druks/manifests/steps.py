@@ -54,10 +54,11 @@ from druks.agents.models import Agent
 from druks.apps import App
 from druks.core.models import uuid7_str
 from druks.durable import FatalError, Run, RunState
-from druks.durable.engine import bound_session, step_session
+from druks.durable.engine import autocommit_session, bound_session, step_session
 from druks.events.models import Event
 from druks.exceptions import PermissionDenied
 from druks.files import File
+from druks.files.exceptions import FileError
 from druks.files.models import FileRecord
 from druks.prompts.resolver import get_template_from_text
 from druks.sandbox import repo as checkout
@@ -656,8 +657,10 @@ def declare_step(
     and checks its type. It then calls the method of the client of the
     service, with no box. For a service that people sign in to, the client acts with the
     sign-in that the step gets for its ``access``, as a box gets one. For another service,
-    the client acts with the card. Each output takes the key that ``from`` names or its
-    own name. A call with no answer writes nothing. If the service refuses the call, the
+    the client acts with the card. For an object, each output takes the key that ``from``
+    names or its own name. A file argument gives the client the stored file. When the client gives
+    a file, Druks stores it in this checkpoint and each file output takes its id.
+    A call with no answer writes nothing. If the service refuses the call, the
     run fails with its reason. Each other error fails the run and says that the service may have
     done the call. ``step.<name>.write`` saves the answer, so a write that runs again calls
     nothing.
@@ -1057,6 +1060,7 @@ def declare_step(
             client_type = inspect.signature(service.get_client, eval_str=True).return_annotation
             signature = inspect.signature(getattr(client_type, method), eval_str=True)
             arguments = {}
+            file_ids = {}
 
             for name, value in workflow_step.arguments.items():
                 annotation = signature.parameters[name].annotation
@@ -1069,26 +1073,53 @@ def declare_step(
                 arguments[name] = filled
                 if annotation is inspect.Parameter.empty:
                     continue
+                is_file = annotation in (File, File | None)
+                expected = annotation
+
+                if is_file:
+                    expected = StoredFile if annotation is File else StoredFile | None
                 try:
-                    pydantic.TypeAdapter(annotation).validate_python(filled, strict=True)
+                    checked = pydantic.TypeAdapter(expected).validate_python(filled, strict=True)
                 except pydantic.ValidationError as error:
                     raise FatalError(
                         f"{failure} gave {filled!r} for '{name}'. {workflow_step.call} takes "
                         f"{inspect.formatannotation(annotation)} for this argument. Correct 'with'."
                     ) from error
+                if is_file and checked:
+                    file_ids[name] = checked.id
             try:
-                async with step_session():
+                async with step_session() as session:
+                    for name, file_id in file_ids.items():
+                        arguments[name] = await actions.get_file(
+                            session, registry.get_app(self.app), name, file_id
+                        )
                     if service.Authentication.has_sign_in():
                         # ``shape`` checked the sign-in in this checkpoint.
                         connection = await Connection.get_or_none(get_held(given, acting)[slug])
                         client = await service.get_client(connection)
                     else:
                         client = await service.get_client()
+            except HTTPException as error:
+                raise FatalError(f"{failure} did not run. {error.detail}") from error
             except (ServiceNotConnectedError, OauthRefreshError) as error:
                 raise FatalError(f"{failure} did not run: {error}") from error
             called = f"{failure} called {workflow_step.call}"
             try:
                 service_answer = await getattr(client, method)(**arguments)
+                if file_outputs and service_answer:
+                    file = service_answer
+
+                    async with step_session() as session:
+                        if file.id:
+                            file = await actions.get_file(
+                                session, registry.get_app(self.app), method, file.id
+                            )
+                        else:
+                            file.name = posixpath.basename(file.name)
+                            await file.save(app=self.app)
+                    service_answer = dict.fromkeys(file_outputs, file)
+            except FileError as error:
+                raise FatalError(f"{called}. {error}") from error
             except client.error as error:
                 raise FatalError(f"{called}, and {service.title} refused it: {error}") from error
             except Exception as error:
@@ -1104,8 +1135,9 @@ def declare_step(
             if signature.return_annotation in (None, NoneType):
                 return checked_answers
             if not service_answer:
+                given_arguments = to_json(arguments, fallback=str).decode()
                 raise FatalError(
-                    f"{called} with {to_json(arguments).decode()}, and {service.title} "
+                    f"{called} with {given_arguments}, and {service.title} "
                     "has nothing for it, for example because a person deleted it."
                 )
             if printed_types:
@@ -1345,7 +1377,8 @@ async def check_step(
     instance.account_id = account.id
     token = druks.workflows.current_workflow.set(instance)
     try:
-        return await instance.try_step(step_name, sample)
+        async with autocommit_session():
+            return await instance.try_step(step_name, sample)
     finally:
         druks.workflows.current_workflow.reset(token)
 
