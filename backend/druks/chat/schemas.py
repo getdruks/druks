@@ -118,9 +118,13 @@ class MessageResponse(Schema):
     state: enums.MessageState | None
     tool_calls: list[dict]
     question: QuestionResponse | None
+    # The saved agent's lesson that the reply asks the person about, or tells the owner of.
+    lesson_id: str | None
     is_internal: bool
     file: FileSummary | None
     transcript: str
+    # The ids of the saved agent's lessons that the turn which answered the message read.
+    lessons: list[str]
     created_at: datetime
     delivered_at: datetime | None
 

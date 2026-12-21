@@ -452,8 +452,10 @@ export function ConversationThread({ id, summary, onPin, pinPending = false, dra
   const replies = new Map(messages.filter((message) => message.role === 'assistant').map((message) => [message.replyTo, message]))
   const userMessages = messages.filter((message) => message.role === 'user')
   const lastReply = messages.findLast((message) => message.role === 'assistant')
+  // A channel draws the questions of its chat itself.
+  const isChannel = Boolean(conversation && conversation.source !== 'web')
   // A yes confirms the newest question, so an older one takes no answer.
-  const lastQuestion = messages.findLast((message) => message.question)
+  const lastQuestion = isChannel ? undefined : messages.findLast((message) => message.question)
   const unansweredMessage = getUnansweredMessage(messages)
   const watchTurn = unansweredMessage?.id ?? lastReply?.replyTo ?? lastReply?.id ?? userMessages.at(-1)?.id
   const browser = id && !preview && <WatchBrowser conversationId={id} />
@@ -525,6 +527,7 @@ export function ConversationThread({ id, summary, onPin, pinPending = false, dra
                   <div className="druks-chat-message__content">
                     <Reply rows={savedReplyRows(message)} />
                     {message.shownPage && <ShownPage address={message.shownPage} />}
+                    {message.question && !isChannel && <ReplyQuestion key={message.id} question={message.question} canTakeKeys={!message.lessonId} answer={questionAnswer(messages, message)} sending={sending || message !== lastQuestion || Boolean(preview?.disabledReason) || Boolean(preview && unansweredMessage)} onAnswer={(body) => void send(body)} />}
                     {message.id === watchTurn && browser}
                   </div>
                 </div>
@@ -568,7 +571,7 @@ export function ConversationThread({ id, summary, onPin, pinPending = false, dra
                   <Reply rows={rows} />
                   {reply && <ReplyBlocks blocks={reply.blocks} />}
                   {reply?.shownPage && <ShownPage address={reply.shownPage} />}
-                  {reply?.question && <ReplyQuestion key={reply.id} question={reply.question} answer={questionAnswer(messages, reply)} sending={sending || reply !== lastQuestion || Boolean(preview?.disabledReason) || Boolean(preview && unansweredMessage)} onAnswer={(body) => void send(body)} />}
+                  {reply?.question && !isChannel && <ReplyQuestion key={reply.id} question={reply.question} canTakeKeys={!reply.lessonId} answer={questionAnswer(messages, reply)} sending={sending || reply !== lastQuestion || Boolean(preview?.disabledReason) || Boolean(preview && unansweredMessage)} onAnswer={(body) => void send(body)} />}
                   {isWaiting && <p className="chat-waiting" role="status"><span className="chat-activity-dot" />{message.state === 'delivered' ? `${conversation?.agentName ?? 'Agent'} is replying…` : 'Connecting…'}</p>}
                   {stoppedTurn && <div className="chat-interrupted" role="status">
                     {stopReason ? <Markdown source={stopReason} /> : <p>{stoppedTurn.detail}</p>}
@@ -703,8 +706,10 @@ function ShownPage({ address }: { address: string }) {
   </div>
 }
 
-function ReplyQuestion({ question, answer, sending, onAnswer }: {
+function ReplyQuestion({ question, canTakeKeys, answer, sending, onAnswer }: {
   question: Question
+  /** The question follows the person's own message, so it takes the keys when it shows. */
+  canTakeKeys: boolean
   answer?: Message
   sending: boolean
   onAnswer: (body: string) => void
@@ -718,12 +723,13 @@ function ReplyQuestion({ question, answer, sending, onAnswer }: {
       </div>
       : question.fields.length > 0
         ? <QuestionForm fields={question.fields} sending={sending} onAnswer={onAnswer} />
-        : <QuestionChoices choices={question.choices} sending={sending} onAnswer={onAnswer} />}
+        : <QuestionChoices choices={question.choices} canTakeKeys={canTakeKeys} sending={sending} onAnswer={onAnswer} />}
   </div>
 }
 
-function QuestionChoices({ choices, sending, onAnswer }: {
+function QuestionChoices({ choices, canTakeKeys, sending, onAnswer }: {
   choices: Choice[]
+  canTakeKeys: boolean
   sending: boolean
   onAnswer: (body: string) => void
 }) {
@@ -736,10 +742,10 @@ function QuestionChoices({ choices, sending, onAnswer }: {
   useEffect(() => {
     // The question takes the keys when it shows. A field that holds text keeps them.
     const active = document.activeElement
-    if (!(active instanceof HTMLInputElement || active instanceof HTMLTextAreaElement) || !active.value) {
+    if (canTakeKeys && (!(active instanceof HTMLInputElement || active instanceof HTMLTextAreaElement) || !active.value)) {
       rows.current[0]?.focus({ preventScroll: true })
     }
-  }, [])
+  }, [canTakeKeys])
 
   return <>
     <ol className="chat-question-choices" onKeyDown={(event) => {
@@ -812,7 +818,8 @@ function QuestionForm({ fields, sending, onAnswer }: {
   </form>
 }
 
-function ToolRow({ call }: { call: ToolCall }) {
+/** ``isInputOnly`` draws a call whose status and output were not kept. */
+export function ToolRow({ call, isInputOnly = false }: { call: ToolCall, isInputOnly?: boolean }) {
   const status = call.status ?? 'pending'
   const labels = { pending: 'Pending', in_progress: 'Running', completed: 'Complete', failed: 'Failed' }
   const output = 'rawOutput' in call ? call.rawOutput : call.content
@@ -822,13 +829,13 @@ function ToolRow({ call }: { call: ToolCall }) {
       <summary>
         <ChevronRight size={16} className="druks-disclosure__indicator chat-tool-chevron" aria-hidden="true" />
         <span className="chat-tool-label">{call.title}</span>
-        <span className={`druks-badge druks-badge--tinted${status === 'completed' ? ' druks-badge--success' : status === 'failed' ? ' druks-badge--danger' : ''} chat-tool-status is-${status}`}>{status === 'completed' && <Check size={15} aria-hidden="true" />}{labels[status]}</span>
+        {!isInputOnly && <span className={`druks-badge druks-badge--tinted${status === 'completed' ? ' druks-badge--success' : status === 'failed' ? ' druks-badge--danger' : ''} chat-tool-status is-${status}`}>{status === 'completed' && <Check size={15} aria-hidden="true" />}{labels[status]}</span>}
       </summary>
       <div className="druks-disclosure__content chat-tool-details">
         <h3>Input</h3>
         {call.rawInput === undefined ? <p>No input.</p> : <pre>{JSON.stringify(call.rawInput, null, 2)}</pre>}
-        <h3>Output</h3>
-        {output === undefined ? <p>{status === 'completed' || status === 'failed' ? 'No output.' : 'Waiting for output.'}</p> : <pre>{JSON.stringify(output, null, 2)}</pre>}
+        {!isInputOnly && <h3>Output</h3>}
+        {isInputOnly ? null : output === undefined ? <p>{status === 'completed' || status === 'failed' ? 'No output.' : 'Waiting for output.'}</p> : <pre>{JSON.stringify(output, null, 2)}</pre>}
       </div>
     </details>
     {screenshot && <BrowserScreenshot {...screenshot} linked />}

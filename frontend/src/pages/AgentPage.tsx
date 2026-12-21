@@ -4,9 +4,9 @@ import { ArrowLeft, Check, ChevronDown, ChevronRight, CircleCheck, CircleHelp, C
 import { Link, useLocation, useSearch } from 'wouter'
 
 import { api, ApiError } from '../api/client'
-import type { Account, AgentChat, AgentSchedule, ScheduleResult, RunSummary } from '../api/types'
+import type { Account, AgentChat, AgentLesson, AgentSchedule, ScheduleResult, RunSummary } from '../api/types'
 import { AgentDeleteDialog } from '../components/AgentDeleteDialog'
-import { Button } from '../components/Control'
+import { Button, Textarea } from '../components/Control'
 import { Menu } from '../components/Menu'
 import { Markdown } from '../components/Markdown'
 import { Page } from '../components/Page'
@@ -17,6 +17,7 @@ import { cronWords, scheduleCadence } from '../lib/cron'
 import { calendarDaysSince, clockTime, initials, money } from '../lib/format'
 import { harnessLabel, payerLabel } from '../lib/harnessDisplay'
 import { useTimezone } from '../lib/preferences'
+import { ToolRow } from './ChatPage'
 import { refreshSchedules, reportPlace, scheduleEntry } from '../lib/schedules'
 import { uncapitalize, workflowAgent } from '../lib/workflows'
 import '../agents.css'
@@ -128,6 +129,84 @@ function ChatRow({ chat }: { chat: AgentChat }) {
   </li>
 }
 
+function LessonItem({ agentId, lesson, accepted, canEdit, account, isSelected = false }: { agentId: string; lesson: AgentLesson; accepted: AgentLesson[]; canEdit: boolean; account: Account; isSelected?: boolean }) {
+  const client = useQueryClient()
+  const item = useRef<HTMLLIElement>(null)
+  // A notice in a chat links to the lesson.
+  useEffect(() => {
+    if (isSelected) item.current?.scrollIntoView({ block: 'center' })
+  }, [isSelected])
+  const [text, setText] = useState<string | null>(null)
+  const change = useMutation({
+    mutationFn: ({ action, edited }: { action: Parameters<typeof api.changeLesson>[2]; edited?: string }) => api.changeLesson(agentId, lesson.id, action, edited),
+    onSuccess: async () => {
+      setText(null)
+      await client.invalidateQueries({ queryKey: ['agentLessons', agentId] })
+      // A move adds the lesson's text to the instructions.
+      await client.invalidateQueries({ queryKey: ['agents', agentId] })
+    },
+  })
+  const isProposed = lesson.state === 'proposed'
+  const person = (who: Account) => who.id === account.id ? 'you' : who.username
+  const replaced = accepted.filter((entry) => lesson.replaces.includes(entry.id))
+  const isStale = isProposed && replaced.length < lesson.replaces.length
+  const isBusy = change.isPending
+  const outsideRead = lesson.outsideRead
+  return <li className="agents-lesson" ref={item} aria-current={isSelected || undefined}>
+    {text === null ? <p>{lesson.text}</p> : <form className="agents-lesson-form" onSubmit={(event) => {
+      event.preventDefault()
+      if (text.trim()) change.mutate({ action: isProposed ? 'accept' : 'edit', edited: text.trim() })
+    }}>
+      <Textarea aria-label="Lesson" rows={3} autoFocus value={text} disabled={isBusy} onChange={(event) => setText(event.target.value)} />
+      <div className="agents-lesson-actions">
+        <Button type="submit" variant="primary" size="compact" disabled={isBusy || !text.trim()}>{isProposed ? 'Accept' : 'Save'}</Button>
+        <Button size="compact" disabled={isBusy} onClick={() => { change.reset(); setText(null) }}>Cancel</Button>
+      </div>
+    </form>}
+    <span className="agents-lesson-meta">
+      {[`Corrected by ${person(lesson.correctedBy)}`, lesson.decidedBy && `accepted by ${person(lesson.decidedBy)}`, lesson.isEdited && 'edited'].filter(Boolean).join(' · ')}
+      {lesson.conversationId && <> · <Link href={`/chat/${lesson.conversationId}`}>Open the conversation</Link></>}
+    </span>
+    {lesson.isFlagged && <span className="druks-badge druks-badge--tinted">The conversation read outside content</span>}
+    {outsideRead && <ToolRow call={{ toolCallId: lesson.id, title: outsideRead.title, rawInput: outsideRead.input }} isInputOnly />}
+    {isStale && <span className="agents-lesson-meta">It replaces a lesson that changed after it was proposed. Decline it, and a later review can propose its rule again.</span>}
+    {!isStale && isProposed && replaced.length > 0 && <div className="agents-lesson-replaces">
+      <span>It replaces:</span>
+      <ul>{replaced.map((entry) => <li key={entry.id}>{entry.text}</li>)}</ul>
+    </div>}
+    {canEdit && text === null && <div className="agents-lesson-actions">
+      {isProposed ? <>
+        {!isStale && <>
+          <Button variant="primary" size="compact" disabled={isBusy} onClick={() => change.mutate({ action: 'accept' })}>Accept</Button>
+          <Button size="compact" disabled={isBusy} onClick={() => setText(lesson.text)}>Edit</Button>
+        </>}
+        <Button size="compact" disabled={isBusy} onClick={() => change.mutate({ action: 'decline' })}>Decline</Button>
+      </> : <>
+        <Button size="compact" disabled={isBusy} onClick={() => setText(lesson.text)}>Edit</Button>
+        <Button size="compact" disabled={isBusy} onClick={() => change.mutate({ action: 'retire' })}>Retire</Button>
+        {lesson.replaces.length > 0 && <Button size="compact" disabled={isBusy} onClick={() => change.mutate({ action: 'roll-back' })}>Roll back</Button>}
+        <Button size="compact" disabled={isBusy} onClick={() => change.mutate({ action: 'move' })}>Move to instructions</Button>
+      </>}
+    </div>}
+    {change.isError && <p role="alert">{change.error.message}</p>}
+  </li>
+}
+
+function PastLesson({ lesson, account }: { lesson: AgentLesson; account: Account }) {
+  const person = (who: Account) => who.id === account.id ? 'you' : who.username
+  const outcome = lesson.state === 'declined' && lesson.decidedBy && lesson.decidedAt
+    ? <>Declined by {person(lesson.decidedBy)} <RelTime iso={lesson.decidedAt} /></>
+    : lesson.state === 'moved' && lesson.retiredBy && lesson.retiredAt
+      ? <>Corrected by {person(lesson.correctedBy)}{lesson.decidedBy && ` · accepted by ${person(lesson.decidedBy)}`} · moved to the instructions by {person(lesson.retiredBy)} <RelTime iso={lesson.retiredAt} /></>
+      : lesson.retiredBy && lesson.retiredAt
+        ? <>Retired by {person(lesson.retiredBy)} <RelTime iso={lesson.retiredAt} /></>
+        : 'Replaced by a newer lesson'
+  return <li className="agents-lesson">
+    <p>{lesson.text}</p>
+    <span className="agents-lesson-meta">{outcome}</span>
+  </li>
+}
+
 function RunOrigin({ run, account }: { run: Pick<RunSummary, 'accountUsername' | 'room' | 'channel' | 'scheduleId' | 'scheduleCron'>; account: Account }) {
   if (run.scheduleId) {
     const name = run.scheduleCron ? scheduleCadence(run.scheduleCron).name : ''
@@ -142,16 +221,19 @@ export function AgentPage({ id, account }: { id: string; account: Account }) {
   const search = useSearch()
   const [createdId] = useState(() => new URLSearchParams(search).get('created') === '1' ? id : null)
   const isCreated = createdId === id
+  const [selectedLesson] = useState(() => new URLSearchParams(search).get('lesson'))
   const timezone = useTimezone()
   const agentQuery = useQuery({ queryKey: ['agents', id], queryFn: () => api.agent(id), refetchInterval: 30_000 })
   const hasAgent = agentQuery.isSuccess
   const schedulesQuery = useQuery({ queryKey: ['agentSchedules', id], queryFn: () => api.agentSchedules(id), enabled: hasAgent, refetchInterval: 30_000 })
   const servicesQuery = useQuery({ queryKey: ['agentServices'], queryFn: api.agentServices, enabled: hasAgent })
   const waitingQuery = useQuery({ queryKey: ['agentWaiting', id], queryFn: () => api.agentWaiting(id), enabled: hasAgent, refetchInterval: 30_000 })
+  const lessonsQuery = useQuery({ queryKey: ['agentLessons', id], queryFn: () => api.agentLessons(id), enabled: hasAgent, refetchInterval: 30_000 })
   const chats = useQuery({ queryKey: ['agentConversations', id], queryFn: () => api.agentConversations(id), enabled: hasAgent, refetchInterval: 30_000 })
   const current = chats.data?.find((chat) => chat.isCurrent)
   const older = chats.data?.filter((chat) => !chat.isCurrent) ?? []
   const [isShowingOlder, setIsShowingOlder] = useState(false)
+  const [isShowingPast, setIsShowingPast] = useState(false)
   const [openId, setOpenId] = useState('')
   const [busyId, setBusyId] = useState<string | null>(null)
   const [error, setError] = useState<string | null>(null)
@@ -164,6 +246,10 @@ export function AgentPage({ id, account }: { id: string; account: Account }) {
   const agent = agentQuery.data
   const waiting = waitingQuery.data ?? []
   const schedules = schedulesQuery.data ?? []
+  const lessons = lessonsQuery.data ?? []
+  const proposals = lessons.filter((lesson) => lesson.state === 'proposed')
+  const accepted = lessons.filter((lesson) => lesson.state === 'accepted')
+  const past = lessons.filter((lesson) => lesson.state === 'declined' || lesson.state === 'retired' || lesson.state === 'moved')
   const openSchedule = schedules.find((schedule) => schedule.id === openId)
   const canEdit = agent && canEditAgent(account, agent)
   const chatPath = `/chat?agent=${encodeURIComponent(id)}`
@@ -306,6 +392,22 @@ export function AgentPage({ id, account }: { id: string; account: Account }) {
         <div className="druks-section-header"><h2 id="agent-instructions">Instructions</h2>{canEdit && <div className="druks-section-header__actions"><Link className="druks-action-link" href={`/agents/${id}/edit`}>Edit</Link></div>}</div>
         <div ref={instructionText} id="agent-instruction-text" className={`agents-instruction-text${isShowingAll ? '' : ' agents-clamp'}`} data-folded={isFolded}><Markdown source={agent.instructions} /></div>
         {isFolded && !isShowingAll && <p className="agents-more"><button className="druks-action-link" aria-expanded={false} aria-controls="agent-instruction-text" onClick={() => setIsShowingAll(true)}>Show all</button></p>}
+      </section>
+      <section className="druks-panel agents-card" aria-labelledby="agent-lessons">
+        <div className="druks-section-header"><h2 id="agent-lessons">Lessons</h2></div>
+        {lessonsQuery.isPending && <p role="status">Loading lessons…</p>}
+        {lessonsQuery.isError && <p role="alert">Could not load the lessons. <Button onClick={() => void lessonsQuery.refetch()}>Try again</Button></p>}
+        {proposals.length > 0 && <>
+          <h3 className="agents-lesson-heading">Waiting for your decision</h3>
+          <ul className="agents-lessons">{proposals.map((lesson) => <LessonItem key={lesson.id} agentId={id} lesson={lesson} accepted={accepted} canEdit={Boolean(canEdit)} account={account} isSelected={lesson.id === selectedLesson} />)}</ul>
+          <h3 className="agents-lesson-heading">Accepted</h3>
+        </>}
+        {lessonsQuery.isSuccess && !accepted.length && <p className="agents-card-empty">No accepted lessons. The agent reads each accepted lesson after its instructions.</p>}
+        <ul className="agents-lessons">{accepted.map((lesson) => <LessonItem key={lesson.id} agentId={id} lesson={lesson} accepted={accepted} canEdit={Boolean(canEdit)} account={account} isSelected={lesson.id === selectedLesson} />)}</ul>
+        {past.length > 0 && <>
+          <p className="agents-more"><button type="button" className={isShowingPast ? 'agents-older' : 'druks-action-link'} aria-expanded={isShowingPast} onClick={() => setIsShowingPast(!isShowingPast)}>Declined, retired and moved</button></p>
+          {isShowingPast && <ul className="agents-lessons">{past.map((lesson) => <PastLesson key={lesson.id} lesson={lesson} account={account} />)}</ul>}
+        </>}
       </section>
     </div><aside className="agents-detail-aside">
       <section className="druks-panel agents-about" aria-labelledby="agent-slack">
