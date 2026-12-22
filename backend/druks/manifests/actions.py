@@ -48,7 +48,7 @@ def get_routes(app: type[App], manifest: spec.App) -> APIRouter:
     With ``saves.in``, an event or a step can add a row to the list of an owner row."""
     router = APIRouter(prefix="/actions")
     records = {record.name: record for record in manifest.records}
-    subjects = {workflow.record for workflow in manifest.workflows}
+    subjects = manifest.subjects
     for record in manifest.records:
         if record.name in subjects and not record.saves:
             declare_add(router, app, record, manifest, records)

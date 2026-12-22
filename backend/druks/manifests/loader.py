@@ -93,7 +93,7 @@ def declare_app(
     The package of the app is the package that ``python`` names, and
     ``App.discover()`` loads its modules. The class keeps the file as ``manifest``. Its
     home page is ``pages.get_home_page``, unless the package declares a page at ``/``, and
-    ``pages.discover`` declares the page of a row of each record that a workflow works on.
+    ``pages.discover`` declares the row pages of ``manifest.records_with_pages``.
     ``steps.start_on_event`` receives each event that the ``saves`` of a record names.
     At each start of Druks, ``steps.set_held_timers`` sets the timers of its time fields."""
     package = manifest.python
@@ -383,8 +383,8 @@ def declare_service(manifest: spec.Service) -> None:
 
 def declare_records(app: type[App], manifest: spec.App) -> None:
     """Make one table class for each record of an App file, in the module
-    ``<package>.manifest``, which is only in memory. A record that a workflow of the
-    file works on is a ``StoredSubject``, and each other record is a ``Model``. Each
+    ``<package>.manifest``, which is only in memory. A record with a page for each row
+    is a ``StoredSubject``, and each other record is a ``Model``. Each
     field is one column with the name of the field. Python knows the column as
     ``value_<position>``, so a name of an author is never an attribute of the class: a
     row is written and read by name through the table of the class. A ``many`` field
@@ -397,7 +397,7 @@ def declare_records(app: type[App], manifest: spec.App) -> None:
     name = f"{app.package}.manifest"
     module = sys.modules[name] = importlib.util.module_from_spec(ModuleSpec(name, None))
     records = {record.name for record in manifest.records}
-    subjects = {workflow.record for workflow in manifest.workflows}
+    records_with_pages = manifest.records_with_pages
     skipping = {workflow.record for workflow in manifest.workflows if workflow.runs.skip_unchanged}
     owners = {}
     for record in manifest.records:
@@ -410,7 +410,12 @@ def declare_records(app: type[App], manifest: spec.App) -> None:
         annotations = {}
         attributes = {}
         constraints = []
-        if record.name not in subjects:
+
+        if record.name in records_with_pages:
+            base = models.StoredSubject
+            attributes["subject_type"] = models.snake_name(record.name)
+        else:
+            base = models.Model
             annotations["id"] = Mapped[int]
             attributes["id"] = mapped_column(primary_key=True)
         # A listed row belongs to one row of one of the records that list it.
@@ -480,8 +485,6 @@ def declare_records(app: type[App], manifest: spec.App) -> None:
                             *owner_links, field.name, postgresql_nulls_not_distinct=True
                         )
                     )
-        if record.name in subjects:
-            attributes["subject_type"] = models.snake_name(record.name)
         if record.name in skipping:
             annotations["versions"] = Mapped[dict | None]
             attributes["versions"] = mapped_column("_versions", JSONB)
@@ -489,7 +492,7 @@ def declare_records(app: type[App], manifest: spec.App) -> None:
         # finds a model by its class name, so the class takes the name of its app too.
         model = type(
             f"{app.name}_{record.name}",
-            (models.StoredSubject if record.name in subjects else models.Model,),
+            (base,),
             {
                 "__module__": name,
                 "__tablename__": f"{app.table_prefix}{models.snake_name(record.name)}",

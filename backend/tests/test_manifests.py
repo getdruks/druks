@@ -3469,6 +3469,25 @@ def rank_two_records_with_one_instruction(manifest):
             "The columns of 'Peer' leave out its key 'repo'. The key links a row of the list "
             "to its page. Add the key to 'columns'.",
         ),
+        (
+            lambda manifest: (
+                manifest["records"][1]["fields"][1].update(editable=True),
+                manifest["records"][1].update(columns=["name", "status"]),
+            ),
+            "records.1.columns",
+            "No workflow works on 'Product'. Remove 'status' from 'columns'.",
+        ),
+        (
+            lambda manifest: (
+                manifest["records"][1]["fields"].append(
+                    {"name": "title", "type": "text", "editable": True}
+                ),
+                manifest["records"][1].update(columns=["title"]),
+            ),
+            "records.1.columns",
+            "The columns of 'Product' leave out its key 'name'. The key links a row of the list "
+            "to its page. Add the key to 'columns'.",
+        ),
     ],
 )
 def test_the_check_refuses_a_name_or_a_list_that_no_table_can_hold(tmp_path, change, key, reason):

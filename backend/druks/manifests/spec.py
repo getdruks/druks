@@ -1023,6 +1023,16 @@ class App(Manifest):
     workflows: Annotated[list[AppWorkflow], AfterValidator(refuse_a_name_twice)] = []
     python: PackageName | None = None
 
+    @property
+    def subjects(self) -> set[str]:
+        return {workflow.record for workflow in self.workflows if workflow.record}
+
+    @property
+    def records_with_pages(self) -> set[str]:
+        return self.subjects | {
+            record.name for record in self.records if any(field.editable for field in record.fields)
+        }
+
 
 class Workflow(WorkflowPart, Manifest):
     """A Workflow file keeps nothing between two starts, so it has no record. It refuses

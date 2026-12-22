@@ -694,16 +694,22 @@ class Installation:
                 "tokens. Name such a service.",
             )
 
-    def check_columns(self, record, key, subjects):
+    def check_columns(self, record, key, subjects, records_with_pages):
         """Refuse each name of the ``columns`` of ``record`` that a list cannot show, and
-        ``columns`` that leave out the key of a record that a workflow works on."""
+        ``columns`` that leave out the key of a record with a page for each row."""
         fields = {field.name: field for field in record.fields}
         for name in dict.fromkeys(record.columns):
-            if name != "status" and name not in fields:
+            if name == "status" and record.name not in subjects:
                 yield (
                     key,
-                    f"The column '{name}' of '{record.name}' is no field of the record. Name "
-                    "a field of the record, or 'status'.",
+                    f"No workflow works on '{record.name}'. Remove 'status' from 'columns'.",
+                )
+            elif name != "status" and name not in fields:
+                status = ", or 'status'" if record.name in subjects else ""
+                yield (
+                    key,
+                    f"The column '{name}' of '{record.name}' is no field of the record. "
+                    f"Name a field of the record{status}.",
                 )
             elif record.columns.count(name) > 1:
                 yield (
@@ -720,7 +726,7 @@ class Installation:
         record_key = find_key(record)
         if (
             record.columns
-            and record.name in subjects
+            and record.name in records_with_pages
             and record_key
             and record_key.name not in record.columns
         ):
@@ -822,7 +828,8 @@ class Installation:
         """Check one App file: its name, its package, its records, its workflows and its
         instructions."""
         records = {record.name: record for record in app.records}
-        subjects = {workflow.record for workflow in app.workflows}
+        subjects = app.subjects
+        records_with_pages = app.records_with_pages
         # Each listed record, with the field of each owner that lists it.
         owners = {}
         for record in app.records:
@@ -837,7 +844,9 @@ class Installation:
                 yield from self.check_field(
                     record, field, f"records.{number}.fields.{index}", records
                 )
-            yield from self.check_columns(record, f"records.{number}.columns", subjects)
+            yield from self.check_columns(
+                record, f"records.{number}.columns", subjects, records_with_pages
+            )
         circle = find_circle(owners)
         if circle:
             # Each record of the circle lists the next one, and the last is the first.
@@ -1336,7 +1345,7 @@ class Installation:
     def check_keyless_lists(self, app, records):
         """A listed record with no key loses its rows to each answer, and a listed record
         that nothing writes stays empty."""
-        workers = {workflow.record for workflow in app.workflows}
+        subjects = app.subjects
         answers = {
             (workflow.record, output.name)
             for workflow in app.workflows
@@ -1358,7 +1367,7 @@ class Installation:
             )
             fix = f"Give '{listed.name}' a field with 'key: true'."
             if (record.name, field.name) in answers:
-                if listed.name in workers:
+                if listed.name in subjects:
                     yield (
                         key,
                         f"{loss} A workflow works on '{listed.name}', so a person adds "
@@ -1371,7 +1380,7 @@ class Installation:
                             f"{loss} A person edits the field '{each.name}', and the "
                             f"answer deletes the edit. {fix}",
                         )
-            elif listed.name not in workers and not listed.saves:
+            elif listed.name not in subjects and not listed.saves:
                 yield (
                     key,
                     f"Nothing writes the record '{listed.name}'. No workflow works on "

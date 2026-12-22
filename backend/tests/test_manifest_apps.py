@@ -3927,6 +3927,128 @@ async def test_the_page_of_a_row_shows_its_fields_its_lists_and_its_forms(
     ]
 
 
+EDITABLE_PEERS = """
+records:
+  - name: Product
+    fields:
+      - {name: name, type: slug, key: true}
+      - {name: favorite, type: Peer}
+      - {name: peers, type: Peer, many: true}
+  - name: Peer
+    fields:
+      - {name: repo, type: text, key: true}
+      - {name: title, type: text, editable: true}
+      - {name: features, type: Feature, many: true}
+  - name: Feature
+    fields:
+      - {name: title, type: text, key: true}
+workflows:
+  - name: compare
+    record: Product
+    runs:
+      onRecordChange: [Peer.title]
+    steps:
+      - {name: compare, run: "true"}
+"""
+
+
+async def test_the_home_page_lists_editable_rows_without_a_workflow(
+    manifests, declared_services, druks_db
+):
+    records = await load_records(manifests, druks_db, "editable_home", EDITABLE_PEERS)
+    peer = await add_row(druks_db, records.Peer, {"repo": "acme/site", "title": "Site"})
+
+    async with asgi_client(mount_app_files()) as client:
+        home = (await client.get("/api/editable_home/pages")).json()
+
+    assert [section["name"] for section in home["blocks"]] == ["product", "peer"]
+    assert not home["blocks"][1]["follows"]
+    assert read_table(home, "peer") == (
+        ["Repo", "Title", "Features"],
+        [[("acme/site", "peer", str(peer)), "Site", 0]],
+    )
+
+
+async def test_an_editable_row_without_a_workflow_shows_its_fields_list_and_edit_form(
+    manifests, declared_services, druks_db
+):
+    records = await load_records(manifests, druks_db, "editable_row", EDITABLE_PEERS)
+    peer = await add_row(druks_db, records.Peer, {"repo": "acme/site", "title": "Site"})
+    await add_row(druks_db, records.Feature, {"title": "Pages", "_peer_id": peer})
+
+    async with asgi_client(mount_app_files()) as client:
+        page = (await client.get(f"/api/editable_row/pages/peer/{peer}")).json()
+
+    section, blocks, forms = read_row_page(page)
+    assert not section["follows"]
+    assert list(blocks) == ["facts", "table"]
+    [facts] = blocks["facts"]
+    assert [(fact["label"], fact["value"]["text"]) for fact in facts["facts"]] == [
+        ("Repo", "acme/site"),
+        ("Title", "Site"),
+    ]
+    [features] = blocks["table"]
+    assert read_cells(features) == [["Pages"]]
+    [field] = forms["Edit Peer"]["fields"]
+    assert (field["name"], field["value"]) == ("title", "Site")
+
+
+async def test_an_edit_from_the_page_starts_the_workflow_on_the_linked_row(
+    manifests, declared_services, druks_db, monkeypatch
+):
+    records = await load_records(manifests, druks_db, "editable_change", EDITABLE_PEERS)
+    peer = await add_row(druks_db, records.Peer, {"repo": "acme/site"})
+    await add_row(druks_db, records.Product, {"name": "druks", "favorite": peer})
+    compare = AsyncMock(return_value="run-1")
+    monkeypatch.setattr(get_workflow("editable_change.compare"), "start", compare)
+
+    async with asgi_client(mount_app_files()) as client:
+        page = (await client.get(f"/api/editable_change/pages/peer/{peer}")).json()
+        _, _, forms = read_row_page(page)
+        action = forms["Edit Peer"]["action"]
+        row_id = action["arguments"]["row_id"]
+        edited = await client.post(
+            f"/api/editable_change/actions/records/peer/{row_id}/edit", json={"title": "Site"}
+        )
+
+    assert action["operation"] == "edit_peer"
+    assert await druks_db.scalar(select(records.Peer.__table__.c.title)) == "Site"
+    assert edited.json()["started"] == [{"workflow": "compare", "run": "run-1"}]
+    assert str(compare.await_args.kwargs["subject"]) == "druks"
+
+
+async def test_a_link_and_a_listed_key_open_an_editable_row_without_a_workflow(
+    manifests, declared_services, druks_db
+):
+    records = await load_records(manifests, druks_db, "editable_links", EDITABLE_PEERS)
+    product = await add_row(druks_db, records.Product, {"name": "druks"})
+    peer = await add_row(druks_db, records.Peer, {"repo": "acme/site", "_product_id": product})
+    await druks_db.execute(update(records.Product.__table__).values(favorite=peer))
+
+    async with asgi_client(mount_app_files()) as client:
+        home = (await client.get("/api/editable_links/pages")).json()
+        _, [row] = read_table(home, "product")
+        key, record, row_id = row[1]
+        linked = (await client.get(f"/api/editable_links/pages/{record}/{row_id}")).json()
+        page = (await client.get(f"/api/editable_links/pages/product/{product}")).json()
+
+    assert [section["name"] for section in home["blocks"]] == ["product"]
+    assert linked["title"] == key == "acme/site"
+    _, blocks, _ = read_row_page(page)
+    peers, _ = blocks["table"]
+    assert read_cells(peers) == [[("acme/site", str(peer)), "", 0]]
+
+
+async def test_only_records_with_a_workflow_or_an_editable_field_have_a_page(
+    manifests, declared_services, druks_db
+):
+    await load_records(manifests, druks_db, "editable_pages", EDITABLE_PEERS)
+    app = get_app("editable_pages")
+
+    assert {page.route for page in app.pages()} == {"/product/{row_id}", "/peer/{row_id}"}
+    assert [subject.subject_type for subject in app.subjects()] == ["product"]
+
+
 LISTED_PEERS = """
 records:
   - name: Product
