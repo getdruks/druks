@@ -3927,6 +3927,81 @@ async def test_the_page_of_a_row_shows_its_fields_its_lists_and_its_forms(
     ]
 
 
+LISTED_PEERS = """
+records:
+  - name: Product
+    fields:
+      - {name: name, type: slug, key: true}
+      - {name: peers, type: Peer, many: true}
+  - name: Peer
+    fields:
+      - {name: repo, type: text, key: true}
+      - {name: product, type: Product}
+workflows:
+  - name: watch_product
+    record: Product
+    steps:
+      - {name: watch, run: "true"}
+  - name: compare_peer
+    record: Peer
+    runs:
+      onRecordAdd: true
+    inputs:
+      - {name: product}
+    steps:
+      - {name: compare, run: "true"}
+"""
+
+
+async def test_a_listed_row_and_its_add_form_are_on_the_page_of_its_owner_and_not_on_the_home_page(
+    manifests, declared_services, druks_db
+):
+    records = await load_records(manifests, druks_db, "listed_peers", LISTED_PEERS)
+    product = await add_row(druks_db, records.Product, {"name": "druks"})
+    peer = await add_row(
+        druks_db,
+        records.Peer,
+        {"repo": "acme/site", "product": product, "_product_id": product},
+    )
+
+    async with asgi_client(mount_app_files()) as client:
+        home = (await client.get("/api/listed_peers/pages")).json()
+        page = (await client.get(f"/api/listed_peers/pages/product/{product}")).json()
+        loose = await add_row(druks_db, records.Peer, {"repo": "acme/loose"})
+        home_with_loose = (await client.get("/api/listed_peers/pages")).json()
+
+    assert [section["name"] for section in home["blocks"]] == ["product"]
+    listed = next(section for section in page["blocks"] if section["name"] == "list_peers")
+    # A run on a peer moves the status in the list, so the list follows each peer.
+    assert listed["follows"] == {"subjectType": "peer", "subjectId": ""}
+    table, form = listed["blocks"]
+    assert (table["title"], read_cells(table)[0][0]) == ("Peers", ("acme/site", str(peer)))
+    assert (form["title"], [field["name"] for field in form["fields"]]) == ("Add Peer", ["repo"])
+    assert form["action"]["arguments"] == {"product": "druks"}
+    _, rows = read_table(home_with_loose, "peer")
+    assert [row[0] for row in rows] == [("acme/loose", "peer", str(loose))]
+    assert not read_form(home_with_loose, "peer")
+
+
+async def test_the_add_form_stays_on_the_home_page_when_the_add_cannot_name_the_owner_row(
+    manifests, declared_services, druks_db
+):
+    records = await load_records(
+        manifests,
+        druks_db,
+        "listed_alone",
+        LISTED_PEERS.replace("    inputs:\n      - {name: product}\n", ""),
+    )
+    product = await add_row(druks_db, records.Product, {"name": "druks"})
+
+    async with asgi_client(mount_app_files()) as client:
+        home = (await client.get("/api/listed_alone/pages")).json()
+        page = (await client.get(f"/api/listed_alone/pages/product/{product}")).json()
+
+    assert read_form(home, "peer")["title"] == "Add Peer"
+    assert not read_form(page, "list_peers")
+
+
 async def test_a_form_of_the_page_of_a_row_sends_an_empty_value_as_no_value(
     manifests, declared_services, druks_db
 ):
