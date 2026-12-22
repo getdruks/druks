@@ -6,6 +6,7 @@ from typing import TYPE_CHECKING, Literal
 
 import sqlalchemy
 from dbos import DBOS, EnqueueOptions
+from dbos import error as dbos_error
 from sqlalchemy import (
     CheckConstraint,
     ForeignKey,
@@ -26,7 +27,13 @@ from druks.accounts.models import Account
 from druks.chat.constants import POST_CANCEL_WORKFLOW
 from druks.core.models import Uuid7Pk
 from druks.database import get_session
-from druks.durable.constants import NOTIFICATIONS_QUEUE, RUN_QUEUE, SUBJECT_RUN_QUEUE, TASK_QUEUE
+from druks.durable.constants import (
+    NOTIFICATIONS_QUEUE,
+    RUN_QUEUE,
+    STEP_CHANGED_WORKFLOW,
+    SUBJECT_RUN_QUEUE,
+    TASK_QUEUE,
+)
 from druks.durable.dbos_state import (
     event_expression,
     is_dequeued,
@@ -519,6 +526,38 @@ class Run(Base):
         ]
 
     @classmethod
+    async def list_step_changed(cls, session: AsyncSession) -> list["Run"]:
+        """The runs that failed in the last day, with no failure recorded, on a step that
+        the code of their workflow no longer has at that place. A run that someone already
+        retried is left out: its retry goes on."""
+        a_day_ago = int((Base.utc_now() - timedelta(days=1)).timestamp() * 1000)
+        retry = workflow_status.alias("retry")
+        runs = list(
+            await session.scalars(
+                select(cls)
+                .join(workflow_status, workflow_status.c.workflow_uuid == cls.id)
+                .where(
+                    workflow_status.c.status == "ERROR",
+                    workflow_status.c.updated_at >= a_day_ago,
+                    cls.failure.is_(None),
+                    ~select(retry.c.workflow_uuid).where(retry.c.forked_from == cls.id).exists(),
+                )
+            )
+        )
+        step_changed = []
+        # DBOS reads an empty list of ids as no filter, and lists every workflow.
+        if runs:
+            workflows = await DBOS.list_workflows_async(
+                workflow_ids=[run.id for run in runs], load_input=False
+            )
+            errors = {workflow.workflow_id: workflow.error for workflow in workflows}
+            for run in runs:
+                match errors[run.id]:
+                    case dbos_error.DBOSUnexpectedStepError(inputs=(run.id, *_)):
+                        step_changed.append(run)
+        return step_changed
+
+    @classmethod
     def open_subject_ids(cls, subject_type: str, *, workflows: Sequence[str]) -> Select:
         """The subjects of ``subject_type`` whose run that speaks among ``workflows`` has not
         handed off, that run's most recent first — a subquery their own read composes."""
@@ -765,6 +804,24 @@ class Run(Base):
             return {"type": attributes["subject_type"], "id": attributes["subject_id"]}
         return
 
+    async def get_step_change(self) -> dbos_error.DBOSUnexpectedStepError | None:
+        """The error that ended this run's replay on a step that the code of its workflow
+        no longer has at that place. A parent that waited for such a run carries the
+        error of the other run: it is not its own."""
+        match (await DBOS.get_workflow_status_async(self.id)).error:
+            case dbos_error.DBOSUnexpectedStepError(inputs=(self.id, *_)) as error:
+                return error
+        return
+
+    async def record_step_change(self) -> None:
+        """Queue the record of this run's failure on a changed step, once."""
+        options: EnqueueOptions = {
+            "workflow_name": STEP_CHANGED_WORKFLOW,
+            "queue_name": TASK_QUEUE,
+            "workflow_id": f"{STEP_CHANGED_WORKFLOW}:{self.id}",
+        }
+        await enqueue_in_transaction(self.session, options, self.id)
+
     async def cancel(
         self,
         *,
@@ -860,6 +917,10 @@ class Run(Base):
             ),
             default=1,
         )
+        # A replay that met a changed step goes on from that step, on the new code. The
+        # steps before it keep their results.
+        if step_change := await self.get_step_change():
+            start_step = step_change.inputs[1]
         # A run in a line retries in its line, so that a start during the retry waits.
         partition_key = await self.session.scalar(
             select(workflow_status.c.queue_partition_key).where(

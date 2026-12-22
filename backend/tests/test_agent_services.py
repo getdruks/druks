@@ -410,6 +410,9 @@ async def test_run_retry_forks_from_the_failed_step(druks_db, monkeypatch):
     fork = mock.AsyncMock(side_effect=_fork)
     monkeypatch.setattr("dbos.DBOS.list_workflow_steps_async", list_steps)
     monkeypatch.setattr("dbos.DBOS.fork_workflow_async", fork)
+    # The run did not end on a changed step, so its error is not a step mismatch.
+    get_status = mock.AsyncMock(return_value=SimpleNamespace(error=RuntimeError("final")))
+    monkeypatch.setattr("dbos.DBOS.get_workflow_status_async", get_status)
     monkeypatch.setattr("druks.durable.models.publish", _publish)
 
     result = await run.retry()
