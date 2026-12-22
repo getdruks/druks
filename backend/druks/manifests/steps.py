@@ -193,8 +193,8 @@ def declare_steps(
     a call inside a ``@step`` does not wait for quota. It calls the instruction of a
     Step file with a ``prompt`` the same way. Each answer of a step stays in
     the run, and a later step reads it as ``workflow.<name>``. After a step that wrote
-    fields of the record, or saved rows that the record lists, the body records a feed
-    line with their names. After a step that its ``needs`` or ``when`` skipped, the body
+    fields of the record or changed a list of rows, the body records a feed line
+    with their names. After a step that its ``needs`` or ``when`` skipped, the body
     records a feed line with the name of the step, and the run has no answer of that step.
 
     A workflow with a record and a cron in ``onSchedule`` also gets the step
@@ -726,7 +726,8 @@ def declare_step(
     Druks checks the values and the answer against the outputs, and writes each one
     named like one of ``columns`` to that field of the row. An answer named like a
     ``many`` field of ``record`` that lists a record saves the rows of that field, as
-    ``save_rows`` says. A step that ran answers its outputs as ``answer``, what the feed
+    ``save_rows`` says. An output with ``removes`` gives the keys of rows to remove from
+    the list that it names. A step that ran answers its outputs as ``answer``, what the feed
     line of the step names as ``written``, and what ``list_change_starts`` gives for its
     change of the row as ``starts``.
 
@@ -1007,9 +1008,28 @@ def declare_step(
                 # ast-grep-ignore: rule-2
                 if name in lists and rows is not None:
                     listed_rows[name] = rows
+        removals: dict[tuple[str, str], set] = {}
+
+        for output in workflow_step.outputs:
+            if output.removes and (texts := answer.get(output.name)):
+                listed = records[lists[output.removes].type]
+                key = next(field for field in listed.fields if field.key)
+                key_type = python_types.value_type(key, records)
+                # A text that does not fit the key names no row.
+                key_set = pydantic.TypeAdapter(set[pydantic.OnErrorOmit[key_type]])
+                keys = key_set.validate_python(texts)
+
+                for saved in listed_rows.get(output.removes, []):
+                    if saved[key.name] in keys:
+                        raise FatalError(
+                            f"{failure} saves and removes the key '{saved[key.name]}' "
+                            f"in '{output.removes}'. Save the row or remove it."
+                        )
+                removals.setdefault((output.removes, key.name), set()).update(keys)
         written = list(fields)
         starts = []
-        if fields or listed_rows:
+
+        if fields or listed_rows or removals:
             module = sys.modules[type(self).__module__]
             # One transaction, so a row that Druks refuses leaves each field and each
             # row of the step as it was.
@@ -1028,8 +1048,10 @@ def declare_step(
                         fields=fields,
                         failure=failure,
                     )
+                list_counts = {}
+
                 for name, rows in listed_rows.items():
-                    counts = await save_rows(
+                    list_counts[name] = await save_rows(
                         session,
                         module,
                         workflows,
@@ -1041,6 +1063,25 @@ def declare_step(
                         changed=changed,
                         failure=failure,
                     )
+                # DBOS stops runs outside this transaction. Finish all saves first.
+                for (name, key_name), keys in removals.items():
+                    listed = records[lists[name].type]
+                    model = getattr(module, listed.name)
+                    table = model.__table__
+                    owner_link = table.c[f"_{models.snake_name(record.name)}_id"]
+                    query = (
+                        select(model)
+                        .where(owner_link == row.id, table.c[key_name].in_(keys))
+                        .with_for_update()
+                    )
+
+                    if rows := (await session.scalars(query)).all():
+                        count = await actions.remove_rows(session, module, listed, records, rows)
+                        list_counts.setdefault(name, {})["removed"] = count
+                        changed.setdefault((record.name, row.id), {record.name}).add(
+                            f"{record.name}.{name}"
+                        )
+                for name, counts in list_counts.items():
                     if any(counts.values()):
                         saved = ", ".join(
                             f"{count} {change}" for change, count in counts.items() if count

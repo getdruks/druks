@@ -535,6 +535,7 @@ class Output(Value):
 
 class StepOutput(Output):
     source: str = pydantic.Field("", alias="from", min_length=1)
+    removes: Slug = ""
 
 
 Inputs = Annotated[list[Input], AfterValidator(refuse_a_name_twice)]
@@ -651,6 +652,13 @@ class WorkflowStep(Part):
                 "Add 'call', or remove 'with'.",
             )
         for output in self.outputs:
+            if output.removes and not (self.run or output.value):
+                raise PydanticCustomError(
+                    "removes_without_run_or_value",
+                    "The output '{name}' has 'removes'. Give it a 'value' or print the "
+                    "keys in a script.",
+                    {"name": output.name},
+                )
             if output.source and not self.call:
                 raise PydanticCustomError(
                     "from_without_call",

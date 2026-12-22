@@ -2025,6 +2025,44 @@ class Installation:
                         "or give the output another name.",
                     )
             for index, output in enumerate(step.outputs):
+                if output.removes:
+                    target = f"{key}.outputs.{index}.removes"
+                    field = fields.get(output.removes)
+
+                    if not record:
+                        yield (
+                            target,
+                            f"The workflow '{workflow.name}' has no record. Use 'removes' "
+                            "in a workflow with a record.",
+                        )
+                    elif not field or not field.many or field.type not in records:
+                        yield (
+                            target,
+                            f"'{output.removes}' names no 'many' field of '{record.name}' "
+                            "that lists a record. Name a field that lists a record.",
+                        )
+                    elif not find_key(records[field.type]):
+                        yield (
+                            target,
+                            f"The record '{field.type}' has no key. Give '{field.type}' "
+                            "a field with 'key: true'.",
+                        )
+                    if output.name in fields:
+                        yield (
+                            f"{key}.outputs.{index}.name",
+                            f"The output '{output.name}' has 'removes' and names a field "
+                            "of the record. Give the output another name.",
+                        )
+                    elif (declaration := spec.find_declaration(output, givers)) and (
+                        not declaration.many
+                        or declaration.fields
+                        or (declaration.type or "text") != "text"
+                    ):
+                        yield (
+                            target,
+                            f"The output '{output.name}' must give a list of keys. "
+                            "Use 'type: text' and 'many: true'.",
+                        )
                 if step.instruction and not output.value:
                     yield (
                         f"{key}.outputs.{index}",

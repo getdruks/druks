@@ -240,6 +240,10 @@ app, a service that `druks.toml` enables or a Service file.
 - An output with a `type`, `choices` or `fields` that has the name of a field
   of the record has the `type` and the `many` of the field, because a run
   writes the output to the field.
+- Only a step of a workflow with a record takes an output with `removes`.
+  The output holds a `many` text that a script prints or a `value` gives.
+  Its name differs from each field name of the record. `removes` names a
+  `many` field of that record that lists a record with a key.
 - An output of an instruction with only a name gets one type from all the
   workflows that use the instruction. The check refuses the output when two
   of them give it another `type`, `choices`, `many`, limit or `fields`. Give
@@ -896,14 +900,34 @@ key of the listed record. A row holds its key, and it can leave out each other
 field. A row with a known key takes each value that the new row holds, and
 keeps each field that the new row leaves out. A null empties a field. A row
 with a new key is added, and each field that it leaves out is empty. Each other
-row stays, so no answer removes one row. A key names a row only among the rows
+row stays. A key names a row only among the rows
 of one owner row: the plan `team` of one Vendor and the plan `team` of another
 Vendor are two rows. A key twice in one answer fails the workflow. When the
 listed record has no key, the answer replaces the rows of the owner row, and a
 field that a row leaves out is empty. A row that lists rows itself saves them
-by the same rule, and a list that is null or left out changes no row. The step
-saves its fields and its rows together, or none of them. The feed line gives
-the count of each change, such as `research: plans (1 added, 1 updated)`.
+by the same rule, and a list that is null or left out changes no row.
+
+To remove rows by key, name the list in `removes`. Give the keys as texts.
+A script can print `{"dropped": ["team"]}` for this output.
+
+```yaml
+outputs:
+  - {name: dropped, type: text, many: true, removes: plans}
+```
+
+You can also give the output a `value`, such as `"{{ ['team'] }}"`. Druks
+removes only the rows with those keys in the list of this owner. A key that
+names no row changes nothing. As with **Remove**, Druks stops the live runs
+of each row and of the rows it lists. Postgres deletes those rows together.
+Each removal changes the list on the owner row. In
+[`onRecordChange`](#a-change-of-a-row), name `Vendor` or `Vendor.plans`
+to start a workflow when a plan leaves this list.
+
+If one answer saves and removes the same key in one list, the run fails.
+The step saves its fields, saves its rows and removes its rows together,
+or does none of these. DBOS stops runs outside this transaction. The feed
+line gives the count of each change, such as
+`research: plans (1 removed, 1 added, 1 updated)`.
 
 Druks reads the row before the script starts, and saves the answer after it
 ends. Another run can change a listed row in between, and a field that the

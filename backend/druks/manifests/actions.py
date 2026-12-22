@@ -5,6 +5,7 @@ App file are under ``/api/<app>/actions``, and the start of a Workflow file is u
 
 import json
 import sys
+from collections.abc import Sequence
 from datetime import UTC, datetime
 from types import ModuleType
 from typing import Annotated
@@ -397,30 +398,7 @@ def declare_remove(
     async def remove(row_id: int, session: SessionDep) -> dict:
         row = await get_row(session, model, record, records, row_id)
         changed = get_owner_changes(record, records, row)
-        removed = [(record, [row])]
-        # The loop also reads each pair that it adds, so it reaches the rows that a
-        # listed row lists.
-        for owner, rows in removed:
-            for name in {
-                field.type for field in owner.fields if field.many and field.type in records
-            }:
-                listed = getattr(module, name)
-                owner_link = listed.__table__.c[f"_{models.snake_name(owner.name)}_id"]
-                listed_rows = (
-                    await session.scalars(
-                        select(listed).where(owner_link.in_([each.id for each in rows]))
-                    )
-                ).all()
-                if listed_rows:
-                    removed.append((records[name], listed_rows))
-        for each, rows in removed:
-            for workflow in app.workflows.all():
-                if workflow.subject is getattr(module, each.name):
-                    for removed_row in rows:
-                        await workflow.cancel(
-                            removed_row, failure=f"The {record.name} was removed."
-                        )
-        await session.execute(delete(model.__table__).where(model.__table__.c.id == row_id))
+        await remove_rows(session, module, record, records, [row])
         starts, not_started = await list_listeners(
             session, module, manifest.workflows, records, changed
         )
@@ -435,6 +413,39 @@ def declare_remove(
         operation_id=get_record_operation("remove", record),
         tags=["agent"],
     )
+
+
+async def remove_rows(
+    session: AsyncSession,
+    module: ModuleType,
+    record: spec.Record,
+    records: dict[str, spec.Record],
+    rows: Sequence[models.Model],
+) -> int:
+    """Remove ``rows`` of ``record``, and give how many rows of ``record`` went. Postgres
+    deletes with them each row that they list, so the live runs of all those rows stop
+    first."""
+    app = registry.get_app_by_module(module.__name__)
+    table = getattr(module, record.name).__table__
+    removed = [(record, rows)]
+
+    # Each row that Postgres deletes can list rows of its own.
+    for owner, owner_rows in removed:
+        for field in owner.fields:
+            if field.many and field.type in records:
+                listed = getattr(module, field.type)
+                owner_link = listed.__table__.c[f"_{models.snake_name(owner.name)}_id"]
+                query = select(listed).where(owner_link.in_([row.id for row in owner_rows]))
+
+                if listed_rows := (await session.scalars(query)).all():
+                    removed.append((records[field.type], listed_rows))
+    for removed_record, removed_rows in removed:
+        for workflow in app.workflows.all():
+            if workflow.subject is getattr(module, removed_record.name):
+                for row in removed_rows:
+                    await workflow.cancel(row, failure=f"The {record.name} was removed.")
+    result = await session.execute(delete(table).where(table.c.id.in_([row.id for row in rows])))
+    return result.rowcount
 
 
 def declare_list(

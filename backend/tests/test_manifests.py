@@ -1737,6 +1737,12 @@ def test_the_check_refuses_a_watcher_of_a_client_that_druks_cannot_make(
             "The output 'label' has both 'from' and 'value'.",
         ),
         (
+            {"call": "ledger.get_item", "with": {"item_id": "x"}},
+            {"many": True, "removes": "features"},
+            "steps.0",
+            "The output 'label' has 'removes'. Give it a 'value' or print the keys in a script.",
+        ),
+        (
             {"call": "ledger.delete_item", "with": {"item_id": "x"}},
             {},
             "steps.0.outputs",
@@ -2622,6 +2628,52 @@ def add_features_only_by_hand(manifest):
 @pytest.mark.parametrize("change", [keep_the_rows_by_key, add_features_only_by_hand])
 def test_the_check_accepts_a_many_field_that_loses_no_rows(tmp_path, change):
     check_manifests(write_installation(tmp_path, "peer-tracker.yaml", change))
+
+
+@pytest.mark.parametrize(
+    ("has_key", "output", "reason"),
+    [
+        (True, {"removes": "missing"}, "'missing' names no 'many' field of 'Peer'"),
+        (True, {"removes": "product"}, "'product' names no 'many' field of 'Peer'"),
+        (True, {"removes": "tags"}, "'tags' names no 'many' field of 'Peer' that lists a record"),
+        (False, {}, "The record 'Feature' has no key"),
+        (True, {"many": False}, "Use 'type: text' and 'many: true'"),
+        (True, {"type": "number"}, "Use 'type: text' and 'many: true'"),
+        (True, {"name": "tags"}, "The output 'tags' has 'removes' and names a field"),
+    ],
+)
+def test_the_check_refuses_an_output_that_cannot_remove_rows(tmp_path, has_key, output, reason):
+    def change(manifest):
+        list_features(manifest, key=has_key)
+        fields(manifest).append({"name": "tags", "type": "text", "many": True})
+        step(manifest, "tabulate")["outputs"].append(
+            {"name": "dropped", "type": "text", "many": True, "removes": "features", **output}
+        )
+
+    paths = write_installation(tmp_path, "peer-tracker.yaml", change)
+
+    with pytest.raises(ManifestError) as refused:
+        check_manifests(paths)
+
+    assert "workflows.0.steps.1.outputs.1." in str(refused.value)
+    assert reason in str(refused.value)
+
+
+def test_the_check_refuses_removes_in_a_workflow_with_no_record(tmp_path):
+    output = {"name": "dropped", "type": "text", "many": True, "removes": "features"}
+    path = write_manifest(
+        tmp_path,
+        "osv-scan-dependencies.yaml",
+        lambda manifest: manifest["steps"][0].update(outputs=[output]),
+    )
+
+    with pytest.raises(ManifestError) as refused:
+        check_manifests([path])
+
+    assert str(refused.value) == (
+        f"{path}: steps.0.outputs.0.removes: The workflow 'osv-scan-dependencies' has no "
+        "record. Use 'removes' in a workflow with a record."
+    )
 
 
 def add_inboxes(manifest):
