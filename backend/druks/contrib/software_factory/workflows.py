@@ -207,11 +207,17 @@ class Build(Workflow):
                         await item.announce("build.waiting", blockers=open_blockers)
                         raise TicketBlocked(ticket["identifier"], open_blockers)
                 account_id = await tracker.get_account_id(ticket["assignee_id"])
+        assignee_github_login = None
+        # The assignee's own GitHub sign-in names their login, so the plan does not search
+        # GitHub for it.
+        if account_id and (sign_ins := await Github.list_for_account(account_id)):
+            assignee_github_login = sign_ins[0].row.identity["login"]
         return await cls.start(
             subject=item,
             account_id=account_id,
             assignee_email=ticket["assignee_email"],
             assignee_name=ticket["assignee_name"],
+            assignee_github_login=assignee_github_login,
             blockers=list(blockers),
             base_ticket=base_blocker.ticket_key if base_blocker else None,
         )
@@ -241,6 +247,7 @@ class Build(Workflow):
         self,
         assignee_email: str | None = None,
         assignee_name: str | None = None,
+        assignee_github_login: str | None = None,
         blockers: tuple[str, ...] = (),
         base_ticket: str | None = None,
     ) -> dict[str, str | int] | None:
@@ -331,6 +338,7 @@ class Build(Workflow):
             source=work_item.source,
             assignee_name=self.input.assignee_name,
             assignee_email=self.input.assignee_email,
+            assignee_github_login=self.input.assignee_github_login,
             related_repos=await project_repo.get_siblings(),
             skills=await Skill.list_delivered(
                 db_session(), self._profile.get("recommended_skills", [])
@@ -766,7 +774,7 @@ class Build(Workflow):
         await self.set_pr_draft(draft=False)
 
     async def request_assignee_review(self) -> None:
-        login = self.journal.assignee_github_login
+        login = self.input.assignee_github_login or self.journal.assignee_github_login
         repo = (await self.subject).repo
         if login:
             try:

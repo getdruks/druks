@@ -131,7 +131,8 @@ class PlanData(BaseModel):
     # Whether the planner could plan at all; "planned" for producers that don't
     # assert one (a contract revision).
     status: Literal["planned", "blocked"] = "planned"
-    # Resolved by the planner; a revision carries None.
+    # The login that the planner found. None when Druks has the login from the assignee's
+    # own sign-in, and on a revision.
     assignee_github_login: str | None = None
     # The tickets a split proposes, one per repo. A plan for one pull request has none.
     tickets: list[TicketOutput] = Field(default_factory=list)
@@ -173,8 +174,8 @@ class PlanOutput(InstructionOutput):
     # ``plan_markdown`` names what is missing. The workflow turns that into a
     # run-stopping failure.
     status: Literal["planned", "blocked"]
-    # Required but nullable: the planner always reports the field, null when it
-    # resolved no assignee login convincingly.
+    # Required but nullable: the planner always reports the field. It reports null when
+    # Druks already has the login, or when it resolved no assignee login convincingly.
     assignee_github_login: str | None
     tickets: list[TicketOutput]
 

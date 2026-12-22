@@ -44,6 +44,7 @@ def _build() -> SimpleNamespace:
         source="github",
         assignee_name=None,
         assignee_email=None,
+        assignee_github_login=None,
         related_repos=[],
         blockers=[],
         base_branch=None,
@@ -76,11 +77,11 @@ async def test_build_operation_prompt_renders(template):
 
 
 async def _generate_plan_prompt(
-    *, answered_questions=None, operator_note="", reviewer_notes=""
+    *, answered_questions=None, operator_note="", reviewer_notes="", build=None
 ) -> str:
     return await render_prompt(
         "software_factory/build/generate_plan.md",
-        build=_build(),
+        build=build or _build(),
         verification="VERIFICATION-BLOCK",
         workspace=_workspace(),
         answered_questions=answered_questions or [],
@@ -119,6 +120,18 @@ async def test_generate_plan_prompt_keeps_first_draft_ambiguity_instructions():
     prompt = await _generate_plan_prompt()
 
     assert "Before deep code reading" in prompt
+
+
+async def test_generate_plan_prompt_searches_for_the_assignee_only_when_druks_has_no_login():
+    build = _build()
+    assert "(user search;" in await _generate_plan_prompt(build=build)
+
+    build.assignee_github_login = "ana-gh"
+    prompt = await _generate_plan_prompt(build=build)
+
+    assert "(user search;" not in prompt
+    assert "Druks already knows the assignee's GitHub login" in prompt
+    assert "reviewers yourself." in prompt
 
 
 async def test_verification_profile_renders_ci_provenance_per_command():
