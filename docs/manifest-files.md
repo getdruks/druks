@@ -260,8 +260,7 @@ app, a service of Druks that `druks.toml` does not turn off or a Service file.
   a text `value`. An output with a name and a list of maps in `value` takes
   its type as an output with only a name does.
 - A `value` with a list of maps is on an output that is `many` and has the
-  type of a record. Each key of a map names a field of that record that is
-  no `file` and no approval.
+  type of a record. Each key of a map names a field of that record.
 - An output with a `type`, `choices` or `fields` that has the name of a field
   of the record has the `type` and the `many` of the field, because a run
   writes the output to the field.
@@ -896,8 +895,8 @@ outputs:
 Each map gives one row. Each key names a field of the record `Plan`. Druks
 fills each text as a template of the type of that field, by the rules above.
 A number or a boolean keeps its value. Use one template for a list inside
-a row. The check refuses an empty map, an empty list, a key that names no
-field, and a key that names a `file` field or an approval.
+a row. The check refuses an empty map, an empty list and a key that names no
+field.
 
 Druks checks a filled value as it checks an answer of a script. A value that
 does not fit fails the workflow, and the failure names the step and the output.

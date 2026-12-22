@@ -2407,25 +2407,6 @@ def test_the_check_refuses_a_map_that_does_not_fit_the_output(tmp_path, output, 
     assert reason in refusal
 
 
-def test_the_check_refuses_a_map_that_gives_a_file(tmp_path):
-    def change(manifest):
-        list_features(manifest, key=True, answer=False)
-        manifest["records"][2]["fields"].append({"name": "proof", "type": "file"})
-        step(manifest, "tabulate")["outputs"] = [
-            {"name": "features", "value": [{"title": "app", "proof": "{{ workflow.brief }}"}]}
-        ]
-
-    paths = write_installation(tmp_path, "peer-tracker.yaml", change)
-
-    with pytest.raises(ManifestError) as refused:
-        check_manifests(paths)
-
-    assert (
-        "workflows.0.steps.1.outputs.0.value.0.proof: The field 'proof' of the record "
-        "'Feature' has the type 'file'. A 'value' gives no value of that type."
-    ) in str(refused.value)
-
-
 def test_a_map_of_an_instruction_reads_the_answer_of_its_agent(tmp_path):
     def change(manifest):
         list_features(manifest, key=True, answer=False)

@@ -286,9 +286,9 @@ def check_output_value(output, key, declaration, records, uses):
     ``check_template`` gives them. ``uses`` holds the record and the values of each step
     that fills the output. A list of maps gives one row for each map, so yield a refusal
     when ``declaration``, the part that gives the type of the output, is no ``many`` list
-    of a record of ``records``. Yield one for each key of a map that names no field of
-    that record, or a field that no ``value`` can give. ``declaration`` is None when
-    nothing gives the type, and the output takes its own refusal for that."""
+    of a record of ``records``, and one for each key of a map that names no field of that
+    record. ``declaration`` is None when nothing gives the type, and the output takes its
+    own refusal for that."""
     for path, text in list_templates(output.value, key):
         yield from check_template(text, path, records, uses)
 
@@ -296,23 +296,15 @@ def check_output_value(output, key, declaration, records, uses):
         record = records.get(declaration.type)
 
         if declaration.many and record:
-            fields = {field.name: field for field in record.fields}
+            fields = {field.name for field in record.fields}
 
             for index, row in enumerate(output.value):
-                for name in row:
-                    if name not in fields:
-                        yield (
-                            f"{key}.{index}.{name}",
-                            f"The record '{record.name}' has no field '{name}'. "
-                            f"Name a field of '{record.name}'.",
-                        )
-                    elif fields[name].type in ("file", "approval"):
-                        yield (
-                            f"{key}.{index}.{name}",
-                            f"The field '{name}' of the record '{record.name}' has the type "
-                            f"'{fields[name].type}'. A 'value' gives no value of that type. "
-                            "Remove the key.",
-                        )
+                for name in sorted(row.keys() - fields):
+                    yield (
+                        f"{key}.{index}.{name}",
+                        f"The record '{record.name}' has no field '{name}'. "
+                        f"Name a field of '{record.name}'.",
+                    )
         else:
             yield (
                 key,

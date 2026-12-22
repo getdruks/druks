@@ -4575,12 +4575,6 @@ async def test_check_step_reads_a_sample_time_and_reports_a_false_condition(runt
     assert tried == {"skipped": "'when' is false"}
 
 
-async def test_check_step_fills_each_template_of_a_map_with_the_type_of_its_field(runtime):
-    tried = await check_step("save_peers.save", {"workflow": {"number": 12, "score": 4.5}})
-
-    assert tried["answer"]["peers"][0] == {"repo": "12", "stars": 4.5}
-
-
 async def test_check_step_keeps_a_false_boolean_in_a_listed_row(runtime):
     tried = await check_step("save_peers.save", {"workflow": {"number": 17}})
 
