@@ -44,7 +44,7 @@ from dbos import error as dbos_error
 from fastapi import HTTPException
 from githubkit.exception import RequestError, RequestFailed
 from pydantic_core import to_json, to_jsonable_python
-from sqlalchemy import delete, func, insert, literal, select, update
+from sqlalchemy import Select, Table, delete, func, insert, literal, select, update
 from sqlalchemy.dialects.postgresql import JSONB
 from sqlalchemy.dialects.postgresql import insert as pg_insert
 from sqlalchemy.exc import IntegrityError
@@ -301,7 +301,7 @@ def declare_steps(
                     values["since"] = since.isoformat()
                 if field_inputs:
                     module = sys.modules[type(self).__module__]
-                    stored = await read_record(session, module, record, records, row.id)
+                    stored, _ = await read_record(session, module, record, records, row.id)
                     taken, fields = read_field_inputs(stored, given)
                     values |= taken
                     if fields:
@@ -342,9 +342,8 @@ def declare_steps(
             async with step_session() as session:
                 module = sys.modules[type(self).__module__]
                 row = await self.subject
-                repo = (await read_record(session, module, record, records, row.id))[
-                    repository_field.name
-                ]
+                fields, _ = await read_record(session, module, record, records, row.id)
+                repo = fields[repository_field.name]
         else:
             repo = values[repository_input.name]
         return await get_pin(repo)
@@ -468,8 +467,9 @@ def declare_steps(
         for workflow_step in workflow.steps:
             if workflow_step.ask:
                 result = None
-                given = await getattr(self, f"step.{workflow_step.name}.read")(values)
-                if given:
+                question = await getattr(self, f"step.{workflow_step.name}.read")(values)
+                if question:
+                    given, _ = question
                     shown = {
                         name: read_value(name, given, set(link_keys)) for name in workflow_step.ask
                     }
@@ -645,8 +645,8 @@ def declare_step(
     outputs of the step, of its instruction and of its Step file or its Workflow file.
 
     A step first reads ``{"record": ..., "workflow": ..., "now": ...}``: the row of the
-    run, the values of the run and the time of the read. Each checkpoint reads them
-    again, so the templates that one checkpoint fills read the same time. The first
+    run, the values of the run and the time of the read. Each try reads them again.
+    The templates that one checkpoint fills read the same time. The first
     checkpoint does nothing else, and answers None, when a value that ``needs`` names is
     empty, as ``actions.is_empty_need`` says.
     A need names a value of the run, or else, when the run has none, a field of the
@@ -723,8 +723,9 @@ def declare_step(
     ``StepStoppedError``. The box, or the client of a ``call``, gets the sign-ins that the
     method found.
 
-    Druks checks the values and the answer against the outputs, and writes each one
-    named like one of ``columns`` to that field of the row. An answer named like a
+    Druks checks the values and the answer against the outputs. For each answer named
+    like one of ``columns``, Druks writes only a value that differs from what the step
+    read. The checkpoint of each try keeps those values for replay. An answer named like a
     ``many`` field of ``record`` that lists a record saves the rows of that field, as
     ``save_rows`` says. An output with ``removes`` gives the keys of rows to remove from
     the list that it names. A step that ran answers its outputs as ``answer``, what the feed
@@ -810,22 +811,25 @@ def declare_step(
         values = given["record"] or given["workflow"]
         return {slug: values[name] for name, slug in sign_ins.items()}
 
-    async def read_given(self: Workflow, values: dict) -> dict:
+    async def read_given(self: Workflow, values: dict) -> tuple[dict, dict]:
         given = {"record": None, "workflow": values, "now": TemplateTime.now(UTC)}
+        original = {}
+
         if record:
             async with step_session() as session:
                 row = await self.subject
-                given["record"] = await read_record(
+                given["record"], original = await read_record(
                     session, sys.modules[type(self).__module__], record, records, row.id
                 )
-        return given
+        return given, original
 
     async def read(
         self: Workflow, values: dict, acting: dict | None = None, *, is_first_try: bool = True
-    ) -> dict | None:
-        given = await read_given(self, values)
+    ) -> tuple[dict, dict] | None:
+        given, original = await read_given(self, values)
+
         if not (is_first_try and await get_skip_reason(given)):
-            return await shape(self, given, acting)
+            return await shape(self, given, acting), original
 
     async def is_true(key: str, text: str, given: dict) -> bool:
         template = get_template_from_text(text, is_typed=True)
@@ -854,7 +858,7 @@ def declare_step(
         return ""
 
     async def read_actor(self: Workflow, values: dict) -> dict | None:
-        given = await read_given(self, values)
+        given, _ = await read_given(self, values)
         if not await get_skip_reason(given):
             async with step_session() as session:
                 return await find_user_sign_ins(
@@ -988,6 +992,7 @@ def declare_step(
         self: Workflow,
         checked_answers: list[pydantic.BaseModel],
         *,
+        original: dict,
         approval: dict | None = None,
     ) -> dict:
         failure = f"The step '{workflow_step.name}' of the workflow '{self.kind}'"
@@ -1026,7 +1031,7 @@ def declare_step(
                             f"in '{output.removes}'. Save the row or remove it."
                         )
                 removals.setdefault((output.removes, key.name), set()).update(keys)
-        written = list(fields)
+        written = []
         starts = []
 
         if fields or listed_rows or removals:
@@ -1046,8 +1051,11 @@ def declare_step(
                         records,
                         row_id=row.id,
                         fields=fields,
+                        original=original,
                         failure=failure,
                     )
+                    names = changed.get((record.name, row.id), set())
+                    written = [name for name in fields if f"{record.name}.{name}" in names]
                 list_counts = {}
 
                 for name, rows in listed_rows.items():
@@ -1060,6 +1068,7 @@ def declare_step(
                         owner=record,
                         owner_id=row.id,
                         rows=rows,
+                        original=original[name],
                         changed=changed,
                         failure=failure,
                     )
@@ -1291,32 +1300,34 @@ def declare_step(
             if title:
                 raise unanswered_call(self, title)
 
-        given = await read(self, values, acting, is_first_try=is_first_try)
-        if given:
+        if inputs := await read(self, values, acting, is_first_try=is_first_try):
+            given, original = inputs
             answers = await answer(self, given, acting)
-            # A step with no output has no answer, and it still ran.
             return {
+                "original": original,
                 "answers": [
                     checked.model_dump(mode="json", exclude_unset=True) for checked in answers
-                ]
+                ],
             }
 
-    async def write_answers(self: Workflow, answers: list[dict], values: dict) -> dict:
+    async def write_answers(self: Workflow, ran: dict, values: dict) -> dict:
         checked_answers = [
             model.model_validate(dumped)
-            for model, dumped in zip(answer_models, answers, strict=True)
+            for model, dumped in zip(answer_models, ran["answers"], strict=True)
         ]
-        result = await write(self, checked_answers)
+        result = await write(self, checked_answers, original=ran["original"])
 
         if repeat := workflow_step.repeat:
-            given = await read_given(self, values | result["answer"])
+            given, _ = await read_given(self, values | result["answer"])
             result["is_ready"] = await is_true("until", repeat.until, given)
         return result
 
     async def write_approval(self: Workflow, approval: dict) -> dict:
-        return await write(self, [], approval=approval)
+        return await write(self, [], original={}, approval=approval)
 
-    async def write_agent_answer(self: Workflow, given: dict, agent_answer: dict) -> dict:
+    async def write_agent_answer(
+        self: Workflow, given: dict, original: dict, agent_answer: dict
+    ) -> dict:
         # The contract of an agent has no default, so the agent answers an optional
         # output that it leaves out with a null. False, 0 and an empty list are answers.
         # A null of a file empties the field.
@@ -1327,7 +1338,8 @@ def declare_step(
             if value is not None or name in file_outputs
         }
         given = {**given, "workflow": given["workflow"] | answered}
-        return await write(self, [printed_model.model_validate(answered), *await fill(self, given)])
+        checked = [printed_model.model_validate(answered), *await fill(self, given)]
+        return await write(self, checked, original=original)
 
     def get_agent(self: Workflow) -> druks.workflows.Instruction:
         # The instruction of a Step file has the name of the file. A Workflow file has no
@@ -1357,7 +1369,7 @@ def declare_step(
 
             if not ran:
                 return
-            result = await save_answer(self, ran["answers"], values)
+            result = await save_answer(self, ran, values)
             answer |= result["answer"]
 
             if not repeat or result["is_ready"]:
@@ -1373,8 +1385,8 @@ def declare_step(
             )
 
     async def run_agent(self: Workflow, values: dict, acting: dict | None = None) -> dict | None:
-        given = await getattr(self, f"{attribute}.read")(values, acting)
-        if given:
+        if inputs := await getattr(self, f"{attribute}.read")(values, acting):
+            given, original = inputs
             # The body calls the agent between two steps, because a call inside a
             # ``@step`` does not wait for quota.
             agent_answer = await get_agent(self)(
@@ -1383,11 +1395,11 @@ def declare_step(
                 secrets=await get_box_secrets(holder, get_held(given, acting)),
                 **given,
             )
-            return await save_answer(self, given, agent_answer)
+            return await save_answer(self, given, original, agent_answer)
 
-    async def read_call(self: Workflow, values: dict) -> dict | None:
-        given = await read(self, values)
-        if given:
+    async def read_call(self: Workflow, values: dict) -> tuple[dict, dict] | None:
+        if inputs := await read(self, values):
+            given, original = inputs
             start = get_listed_start(
                 registry.get_workflow(workflow_file.name),
                 None,
@@ -1397,9 +1409,9 @@ def declare_step(
                 account_id=None,
             )
             async with step_session() as session:
-                return await check_listed(session, start, None)
+                return await check_listed(session, start, None), original
 
-    async def write_called_outputs(self: Workflow, called_outputs: dict) -> dict:
+    async def write_called_outputs(self: Workflow, called_outputs: dict, original: dict) -> dict:
         try:
             checked = printed_model.model_validate(called_outputs)
         except pydantic.ValidationError as error:
@@ -1410,11 +1422,11 @@ def declare_step(
                 f"{get_reasons(error)}. Make each of these outputs optional in the Workflow "
                 "file, or give it a value in a step that neither 'needs' nor 'when' skips."
             ) from error
-        return await write(self, [checked])
+        return await write(self, [checked], original=original)
 
     async def run_called(self: Workflow, values: dict) -> dict | None:
-        start = await getattr(self, f"{attribute}.read")(values)
-        if start:
+        if inputs := await getattr(self, f"{attribute}.read")(values):
+            start, original = inputs
             failure = f"The step '{workflow_step.name}' of the workflow '{self.kind}'"
             [started] = await start_listed([start])
             if "reason" in started:
@@ -1442,7 +1454,7 @@ def declare_step(
                 raise FatalError(
                     f"{failure} did not finish, because {called_run} failed: {error}"
                 ) from error
-            return await save_answer(self, called_outputs)
+            return await save_answer(self, called_outputs, original)
 
     async def try_called(self: Workflow, given: dict) -> dict:
         raise StepCheckError(
@@ -2595,15 +2607,22 @@ async def write_fields(
     *,
     row_id: int,
     fields: dict,
+    original: dict | None = None,
     failure: str,
 ) -> dict[tuple[str, int], set[str]]:
     """Write ``fields`` to the row of ``record`` with the id ``row_id``, and give the rows
-    that the write changed, as ``actions.update_row`` does. A value that the row refuses
+    that the write changed, as ``actions.update_columns`` does. A value that the row refuses
     fails the run, and the reason starts with ``failure``."""
     try:
-        return await actions.update_row(
-            session, module, workflows, record, records, row_id=row_id, values=fields
+        columns = await actions.get_columns(
+            session, module, record, records, fields, original=original
         )
+
+        if columns:
+            return await actions.update_columns(
+                session, module, workflows, record, records, row_id=row_id, columns=columns
+            )
+        return {}
     except HTTPException as error:
         raise FatalError(f"{failure} wrote no field: {error.detail}") from error
     except IntegrityError as error:
@@ -2622,6 +2641,7 @@ async def save_rows(
     owner: spec.Record,
     owner_id: int,
     rows: list[dict],
+    original: dict,
     changed: dict[tuple[str, int], set[str]],
     failure: str,
 ) -> dict:
@@ -2629,10 +2649,9 @@ async def save_rows(
     ``field``, and give how many rows each change touched, by the name of the change.
     Add each new or changed row and its owner to ``changed`` for ``onRecordChange``.
 
-    A row whose key the owner row lists already takes each value that the new row holds,
-    and keeps each field that the new row leaves out. So a step that writes one field of
-    a row does not write back what it read of the other fields. A row with a new key is
-    added, and each other row stays. When the listed record has no key, ``rows`` replace
+    For each key in ``original``, write only the values that differ from what the step
+    read for that key. A field that the answer leaves out keeps its value. Druks adds
+    each row with a new key. When the listed record has no key, ``rows`` replace
     the rows of the owner row, unless they hold the same values in the same order. A
     field that an added row leaves out is empty. A row that lists rows itself saves them
     by the same rule, and a list that is null or left out changes no row. A kept row
@@ -2645,11 +2664,10 @@ async def save_rows(
     starts with ``failure``."""
     listed = records[field.type]
     table = getattr(module, listed.name).__table__
-    app = registry.get_app_by_module(module.__name__)
     owner_link = table.c[f"_{models.snake_name(owner.name)}_id"]
     key = next((each.name for each in listed.fields if each.key), None)
-    links = [each for each in listed.fields if each.type in records and not each.many]
     lists = [each for each in listed.fields if each.type in records and each.many]
+    approvals = [each.name for each in listed.fields if each.type == "approval"]
     counts = {"removed": 0, "added": 0, "updated": 0}
     try:
         if key:
@@ -2669,16 +2687,28 @@ async def save_rows(
             .mappings()
             .all()
         )
-        new_rows = [
-            {name: value for name, value in row.items() if name in table.c}
-            | await actions.get_link_columns(session, module, table, links, records, row)
-            | await actions.get_user_columns(session, app, listed, row)
-            | await actions.get_file_columns(session, app, listed, row)
+        new_rows = []
+
+        for row in rows:
+            before = original.get(row[key]) if key else None
+            columns = await actions.get_columns(
+                session, module, listed, records, row, original=before
+            )
+
+            for name in approvals:
+                # Only null can empty an approval. Even an empty object is a value.
+                # ast-grep-ignore: rule-2
+                if columns.get(name) is not None:
+                    row_key = f" with the key '{row[key]}'" if key else ""
+                    raise FatalError(
+                        f"{failure} cannot save the row{row_key} in '{field.name}'. "
+                        f"A step cannot write an approval to '{name}'. "
+                        "Leave out the field or give null to empty it."
+                    )
             # A link to the record of the owner writes this column too, and the row
             # belongs to the row that lists it.
-            | {owner_link.name: owner_id}
-            for row in rows
-        ]
+            columns[owner_link.name] = owner_id
+            new_rows.append(columns)
         if key:
             by_key = {stored[key]: stored for stored in stored_rows}
             kept_rows = [by_key.get(row[key]) for row in rows]
@@ -2698,11 +2728,7 @@ async def save_rows(
         for row, values, stored in zip(rows, new_rows, kept_rows, strict=True):
             if stored:
                 row_id = stored["id"]
-                differing = {
-                    name: value
-                    for name, value in values.items()
-                    if actions.is_changed(value, stored[name])
-                }
+                differing = actions.get_changed_columns(values, stored)
                 if differing:
                     changed[listed.name, row_id] = actions.get_changed_names(
                         listed, differing, stored
@@ -2713,6 +2739,9 @@ async def save_rows(
                     await actions.set_timers(
                         session, module, workflows, listed, row_id=row_id, values=differing
                     )
+            elif key and row[key] in original:
+                # Another run removed this row after the step read it.
+                continue
             else:
                 row_id = await session.scalar(insert(table).values(values).returning(table.c.id))
                 changed[listed.name, row_id] = actions.get_changed_names(listed, values)
@@ -2733,6 +2762,7 @@ async def save_rows(
                         owner=listed,
                         owner_id=row_id,
                         rows=row[each.name],
+                        original={},
                         changed=changed,
                         failure=failure,
                     )
@@ -2750,56 +2780,79 @@ async def save_rows(
     return counts
 
 
+def select_step_rows(record: spec.Record, table: Table) -> Select:
+    """A step reads the username. Its write compares the account id from the same read."""
+    return actions.select_rows(record, table).add_columns(
+        *(
+            table.c[field.name].label(f"_user_{field.name}")
+            for field in record.fields
+            if field.type == "user"
+        )
+    )
+
+
 async def read_record(
     session: AsyncSession,
     module: ModuleType,
     record: spec.Record,
     records: dict[str, spec.Record],
     row_id: int,
-) -> dict:
-    """The fields of the row of ``record`` with the id ``row_id``, by name. A link holds
+) -> tuple[dict, dict]:
+    """The fields that the step reads and the columns for its write. A link holds
     the fields of the linked row, and a ``many`` field that lists a record holds its
     rows. A link inside a linked or listed row holds the id of its row. A ``user`` field
     holds the username, as ``actions.select_rows`` gives it, and a ``file`` field holds
-    what ``get_fields`` gives."""
+    what ``get_fields`` gives. The write compares each listed row by its key."""
     table = getattr(module, record.name).__table__
     row = (
-        (await session.execute(actions.select_rows(record, table).where(table.c.id == row_id)))
+        (await session.execute(select_step_rows(record, table).where(table.c.id == row_id)))
         .mappings()
         .one()
     )
-    values = get_fields(record, row)
+    values, original = get_fields(record, row)
+
     for field in record.fields:
         if field.type in records:
+            target = records[field.type]
             linked = getattr(module, field.type).__table__
             if field.many:
                 owner_link = linked.c[f"_{models.snake_name(record.name)}_id"]
                 rows = await session.execute(
-                    actions.select_rows(records[field.type], linked)
+                    select_step_rows(target, linked)
                     .where(owner_link == row_id)
                     .order_by(linked.c.id)
                 )
-                values[field.name] = [
-                    get_fields(records[field.type], listed) for listed in rows.mappings()
-                ]
+                key = next((each.name for each in target.fields if each.key), None)
+                values[field.name] = []
+                original[field.name] = {}
+
+                for listed in rows.mappings():
+                    fields, columns = get_fields(target, listed)
+                    values[field.name].append(fields)
+                    if key:
+                        original[field.name][listed[key]] = columns
             elif values[field.name]:
                 linked_row = await session.execute(
-                    actions.select_rows(records[field.type], linked).where(
-                        linked.c.id == values[field.name]
-                    )
+                    select_step_rows(target, linked).where(linked.c.id == values[field.name])
                 )
-                values[field.name] = get_fields(records[field.type], linked_row.mappings().one())
-    return values
+                values[field.name], _ = get_fields(target, linked_row.mappings().one())
+    return values, original
 
 
-def get_fields(record: spec.Record, row) -> dict:
+def get_fields(record: spec.Record, row) -> tuple[dict, dict]:
     """The fields of ``record`` that are columns of ``row``, by name. A file gives its id,
     its name, its size and its content type. An approval gives the person and the time
-    only while the row holds the values that the person saw."""
+    only while the row holds the values that the person saw. The columns keep the
+    file and the ids of the user and the linked rows for comparison."""
     values = {field.name: row[field.name] for field in record.fields if field.name in row}
+    columns = values.copy()
+
     for field in record.fields:
         if field.type == "file" and values.get(field.name):
             values[field.name] = StoredFile.model_validate(values[field.name]).model_dump()
+        elif field.type == "user":
+            columns[field.name] = row[f"_user_{field.name}"]
         elif field.type == "approval":
             values[field.name] = record.get_approval(field, row)
-    return values
+            columns[field.name] = values[field.name]
+    return values, columns

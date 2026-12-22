@@ -140,6 +140,8 @@ records:
   - name: Product
     fields:
       - {name: repo, type: text, key: true}
+      - {name: title, type: text}
+      - {name: approval, type: approval, of: [repo]}
       - {name: peers, type: Peer, many: true}
       - {name: sightings, type: Sighting, many: true}
 workflows:
@@ -1137,6 +1139,8 @@ records:
       - {name: title, type: text, key: true}
       - {name: asset, type: file, editable: true}
       - {name: studio, type: Studio}
+      - {name: editor, type: user}
+      - {name: due, type: time}
       - {name: variants, type: Variant, many: true}
   - name: Variant
     fields:
@@ -1189,6 +1193,9 @@ workflows:
         needs: [asset, studio.logo]
         outputs:
           - {name: asset, optional: true}
+          - {name: studio, optional: true}
+          - {name: editor, optional: true}
+          - {name: due, optional: true}
           - {name: variants, optional: true}
       - {name: look, run: look}
   - name: design_creative
@@ -1818,6 +1825,36 @@ async def test_an_answer_named_like_a_many_field_saves_its_rows_by_key(runtime, 
     ]
 
 
+async def test_a_script_that_gives_back_a_listed_approval_keeps_its_values(runtime, box):
+    update_desk = get_workflow("run_peers.update_desk")
+    product = get_workflow("run_peers.read_product").subject
+    desk = await add_row(runtime.engine, update_desk.subject, code="approved")
+    approval = {"by": "op@example.com", "at": datetime.now(UTC).isoformat()}
+    stored_approval = approval | {"values": {"repo": "getdruks/druks"}}
+    await add_row(
+        runtime.engine,
+        product,
+        repo="getdruks/druks",
+        title="Old",
+        approval=stored_approval,
+        _desk_id=desk.id,
+    )
+
+    async def change_title(command, **kwargs):
+        [row] = json.loads(kwargs["stdin"])["record"]["products"]
+        return printing({"products": [row | {"title": "New"}], "dropped": []})
+
+    box.script = AsyncMock(side_effect=change_title)
+    run = await wait_for_the_end(runtime.engine, await update_desk.start(subject=desk))
+
+    assert (run.state, run.failure) == (RunState.FINISHED, None)
+    [read] = list_stdins(box, "update")
+    assert read["record"]["products"][0]["approval"] == approval
+    assert await list_rows(runtime.engine, product, "title", "approval", _desk_id=desk.id) == [
+        ("New", stored_approval)
+    ]
+
+
 async def test_a_step_removes_only_the_named_row_of_its_own_list(runtime, box):
     update_desk = get_workflow("run_peers.update_desk")
     product = get_workflow("run_peers.read_product").subject
@@ -1889,6 +1926,34 @@ async def test_a_listed_row_keeps_each_field_that_the_answer_leaves_out(runtime,
     ]
 
 
+async def test_a_whole_listed_row_writes_only_the_fields_the_step_changed(runtime, box):
+    review = get_workflow("vendor_review.review_buyer")
+    plan = sys.modules[review.__module__].Plan
+    buyer = await add_row(runtime.engine, review.subject, name="whole")
+    for code, tier in (("first", "free"), ("second", "free"), ("third", "team")):
+        await add_row(runtime.engine, plan, code=code, tier=tier, _buyer_id=buyer.id)
+
+    async def change_plans(command, **kwargs):
+        first, second, third = json.loads(kwargs["stdin"])["record"]["plans"]
+        table = plan.__table__
+        async with session_scope(runtime.engine) as session:
+            await session.execute(
+                update(table).where(table.c["_buyer_id"] == buyer.id).values(summary="New")
+            )
+        return printing({"plans": [third, second | {"tier": None}, first | {"tier": "team"}]})
+
+    box.script = AsyncMock(side_effect=change_plans)
+    run = await wait_for_the_end(runtime.engine, await review.start(subject=buyer))
+
+    assert (run.state, run.failure) == (RunState.FINISHED, None)
+    assert await list_rows(runtime.engine, plan, "code", "summary", "tier", _buyer_id=buyer.id) == [
+        ("first", "New", "team"),
+        ("second", "New", None),
+        ("third", "New", "team"),
+    ]
+    assert await list_feed_lines(runtime, "fields.written", buyer) == ["read: plans (2 updated)"]
+
+
 async def test_a_listed_row_that_leaves_out_its_key_fails_the_run(runtime, box):
     review = get_workflow("vendor_review.review_buyer")
     buyer = await add_row(runtime.engine, review.subject, name="keyless")
@@ -1954,6 +2019,31 @@ async def test_a_step_fills_its_value_outputs_with_their_types_and_the_next_step
     }
     assert "rank" not in given["workflow"]
     assert await get_result(runtime.engine, run.id) == {"price": "12 USD"}
+
+
+async def test_a_value_output_compares_with_the_row_read_before_a_replay(runtime, box, monkeypatch):
+    price = get_workflow("run_peers.price_peer")
+    peer = await add_row(runtime.engine, price.subject, repo="getdruks/reprice", stars=5)
+    answering_scripts(box)
+    get_link_columns = actions.get_link_columns
+    stopped = AsyncMock(side_effect=[asyncio.CancelledError()])
+    monkeypatch.setattr(actions, "get_link_columns", stopped)
+
+    run_id = await price.start({"amount": 5}, subject=peer)
+    async with asyncio.timeout(15):
+        while not stopped.await_count:
+            await asyncio.sleep(0.05)
+    monkeypatch.setattr(actions, "get_link_columns", get_link_columns)
+    table = price.subject.__table__
+    async with session_scope(runtime.engine) as session:
+        await session.execute(update(table).where(table.c.id == peer.id).values(stars=8))
+    await DBOS.resume_workflow_async(run_id)
+    run = await wait_for_the_end(runtime.engine, run_id)
+
+    assert (run.state, run.failure) == (RunState.FINISHED, None)
+    [close] = list_stdins(box, "cat")
+    assert (close["record"]["stars"], close["workflow"]["stars"]) == (8, 5)
+    assert await list_feed_lines(runtime, "fields.written", peer) == []
 
 
 async def test_a_step_with_an_empty_need_is_skipped_and_the_step_below_runs(runtime, box):
@@ -2253,6 +2343,26 @@ async def test_an_instruction_step_fills_its_prompt_and_a_later_step_reads_its_a
         "report": "# Druks",
         "asked": 0,
     } | await get_times(runtime.engine, run_id)
+
+
+async def test_an_instruction_keeps_a_change_made_while_the_agent_worked(runtime, box):
+    workflow = get_workflow("run_peers.review_peer")
+    peer = await add_row(runtime.engine, workflow.subject, repo="getdruks/review", stars=9)
+
+    async def review_peer(*args, **kwargs):
+        table = workflow.subject.__table__
+        async with session_scope(runtime.engine) as session:
+            await session.execute(update(table).where(table.c.id == peer.id).values(stars=10))
+        return make_agent_result(SECOND_ANSWER, agent="run_peers.review")
+
+    box.run_agent = AsyncMock(side_effect=review_peer)
+    answering_scripts(box)
+    run_id = await workflow.start({"title": "Druks"}, subject=peer)
+    run = await wait_for_the_end(runtime.engine, run_id)
+
+    assert (run.state, run.failure) == (RunState.FINISHED, None)
+    [close] = list_stdins(box, "cat")
+    assert (close["record"]["stars"], close["workflow"]["stars"]) == (10, 9)
 
 
 async def test_two_steps_on_one_instruction_are_two_checkpoints_in_one_session_and_two_boxes(
@@ -4449,6 +4559,26 @@ async def test_repeat_goes_on_at_the_first_call_that_meets_the_condition(
     assert stdin["workflow"]["body"] == "Ready"
 
 
+async def test_each_call_compares_with_the_value_that_try_read(runtime, inboxes, monkeypatch):
+    table = get_workflow(READ_LETTER).subject.__table__
+
+    @wraps(MailClient.get_mail)
+    async def get_mail(self, mail_id, query=None, label_ids=None):
+        async with session_scope(runtime.engine) as session:
+            letter = table.c.mail_id == mail_id
+            body = await session.scalar(select(table.c.body).where(letter))
+
+            if body == "Pending":
+                await session.execute(update(table).where(letter).values(body="Ready"))
+        return {"body": body or "Pending"}
+
+    monkeypatch.setattr(MailClient, "get_mail", get_mail)
+    letter, _, run = await read_letter(runtime, f"pending-{uuid4()}@example.com")
+
+    assert (run.state, run.failure) == (RunState.FINISHED, None)
+    assert await list_feed_lines(runtime, "fields.written", letter) == ["read: body"]
+
+
 async def test_a_call_step_calls_as_its_actor_with_no_box_and_its_answer_goes_to_its_output(
     runtime, box, inboxes, monkeypatch
 ):
@@ -4977,6 +5107,43 @@ async def test_a_printed_path_that_names_no_file_of_the_box_fails_the_step_and_s
     assert (await read_asset(runtime, module.Creative, creative.id)).id == asset.id
     assert await count_files(runtime) == files
     assert box.log == [("start", "host-1"), ("download", "host-1"), ("release", "host-1")]
+
+
+async def test_a_script_that_returns_the_same_file_link_user_and_time_starts_no_run(runtime, box):
+    creative, _, _ = await add_creative(runtime, "unchanged")
+    table = creative.__table__
+    async with session_scope(runtime.engine) as session:
+        editor = await Account.get_or_create(session, "editor@example.com")
+        await session.execute(
+            update(table).where(table.c.id == creative.id).values(editor=editor.id, due=FAR)
+        )
+
+    async def cut(command, **kwargs):
+        if command[2] != "cut":
+            return printing({})
+        read = json.loads(kwargs["stdin"])["record"]
+        async with session_scope(runtime.engine) as session:
+            await session.execute(
+                update(table)
+                .where(table.c.id == creative.id)
+                .values(asset=None, studio=None, editor=None, due=None)
+            )
+        return printing(
+            {
+                "asset": read["asset"],
+                "studio": read["studio"]["name"],
+                "editor": read["editor"],
+                "due": FAR.astimezone(ZoneInfo("Asia/Kolkata")).isoformat(),
+            }
+        )
+
+    box.script = AsyncMock(side_effect=cut)
+    await render(runtime, creative)
+
+    [look] = list_stdins(box, "look")
+    assert [look["record"][name] for name in ("asset", "studio", "editor", "due")] == [None] * 4
+    assert await list_feed_lines(runtime, "fields.written", creative) == []
+    assert await list_ended_runs(runtime, "post_creatives.follow", creative) == []
 
 
 async def test_a_printed_echo_of_each_file_keeps_it_and_starts_no_run_and_null_empties_the_field(
