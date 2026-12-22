@@ -79,10 +79,14 @@ for each, for the account of the card:
 - `tiktok.comment_received`, for a new comment: TikTok's
   [`comment.update`](https://business-api.tiktok.com/portal/docs/comment-update-event/v1.3).
   TikTok names its author by an ID that is not the ID of the account, so Druks
-  reads the comment to learn whether the account wrote it. A comment that the
-  account wrote publishes nothing. A comment that its author deleted before
-  Druks reads it publishes nothing. A deletion and a change of the visibility
-  of a comment publish nothing.
+  reads the comment to learn whether the account wrote it. When the account
+  replies, Druks reads the author of the
+  [comment](https://business-api.tiktok.com/portal/docs/get-comments-on-an-owned-video/v1.3)
+  that it answered. Druks puts the reply in the conversation of that person.
+  Druks skips comments that the account writes directly on a post or in reply
+  to its own comments. A comment that its author deleted before Druks reads it
+  publishes nothing. A deletion and a change of the visibility of a comment
+  publish nothing.
 - `tiktok.high_intent_comment_received`, when TikTok marks a comment as high
   intent: TikTok's `im_receive_high_intent_comment`. Only such a comment takes
   a private reply. A comment that the account wrote publishes nothing.
@@ -96,8 +100,8 @@ another account publishes nothing.
 | `message_id` | The ID of the comment |
 | `network` | `tiktok` |
 | `account` | The business ID of the account |
-| `person` | The `unique_identifier` of the author of the comment |
-| `direction` | `in` |
+| `person` | The `unique_identifier` of the other person |
+| `direction` | `in` when another person comments. `out` when the account replies. A high-intent event always has `in`. |
 | `kind` | `comment` |
 | `text` | The text of the comment |
 | `sent_at` | The time of the event, as TikTok gives it |

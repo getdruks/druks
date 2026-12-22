@@ -84,34 +84,50 @@ class TiktokEvents(Webhook):
         return json.loads(self.data["content"])
 
     async def on_comment_update(self) -> Response:
-        """Publish a new comment that another person wrote. TikTok names the author by an ID
-        that differs from the ID of the account, so Druks reads whether the owner of the
-        post wrote the comment."""
+        """Publish each new comment that another person writes. Publish the account's
+        reply to that comment in the conversation of that person.
+
+        TikTok gives the author an ID that differs from the account ID. Druks reads
+        the comment to find out if the account wrote it."""
         if self.content["comment_action"] != "insert" or not await self.is_of_the_card():
             return JSONResponse({"accepted": True})
-        account, person = self.data["user_openid"], self.content["unique_identifier"]
+        account = self.data["user_openid"]
         comment_id, post_id = str(self.content["comment_id"]), str(self.content["video_id"])
-        comment = await (await Tiktok.get_client()).get_comment(account, post_id, comment_id)
+        client = await Tiktok.get_client()
+        comment = await client.get_comment(account, post_id, comment_id)
+
         if not comment:
             # TikTok lists no comment that its author deleted.
             self.log_ignored(
                 event="comment.update", reason="CommentNotFound", comment_id=comment_id
             )
-        elif not comment["owner"]:
-            await CommentReceived(
-                conversation_key=f"tiktok:{account}:{person}",
-                message_id=comment_id,
-                network="tiktok",
-                account=account,
-                person=person,
-                direction="in",
-                kind="comment",
-                text=self.content["text"],
-                sent_at=datetime.fromtimestamp(self.content["timestamp"] / 1000, UTC),
-                live_post=f"tiktok:{post_id}",
-                post_id=post_id,
-                comment_id=comment_id,
-            ).publish()
+            return JSONResponse({"accepted": True})
+
+        if comment["owner"]:
+            if not (parent_id := self.content.get("parent_comment_id")):
+                return JSONResponse({"accepted": True})
+            parent = await client.get_comment(account, post_id, str(parent_id))
+
+            if not parent or parent["owner"]:
+                return JSONResponse({"accepted": True})
+            direction, person = "out", parent["unique_identifier"]
+        else:
+            direction, person = "in", self.content["unique_identifier"]
+
+        await CommentReceived(
+            conversation_key=f"tiktok:{account}:{person}",
+            message_id=comment_id,
+            network="tiktok",
+            account=account,
+            person=person,
+            direction=direction,
+            kind="comment",
+            text=self.content["text"],
+            sent_at=datetime.fromtimestamp(self.content["timestamp"] / 1000, UTC),
+            live_post=f"tiktok:{post_id}",
+            post_id=post_id,
+            comment_id=comment_id,
+        ).publish()
         return JSONResponse({"accepted": True})
 
     async def on_im_receive_high_intent_comment(self) -> Response:

@@ -11,6 +11,7 @@ from druks.services import ServiceNotConnectedError
 from druks.webhooks import Webhook, WebhookEvent, verify_hmac_sha256
 from druks.webhooks.deliveries import mark_delivery, release_delivery
 
+from .client import LinkedinClient
 from .exceptions import LinkedinError
 from .services import Linkedin
 
@@ -83,7 +84,7 @@ class LinkedinEvents(Webhook):
         notifications = [
             notification
             for notification in self.data.get("notifications", [])
-            if notification["action"] == "COMMENT"
+            if notification["action"] in ("COMMENT", "ADMIN_COMMENT")
             and notification["organizationalEntity"] == client.organization
         ]
         for notification in notifications:
@@ -92,19 +93,24 @@ class LinkedinEvents(Webhook):
                 continue
             self.claimed_notifications.append(notification_id)
             # LinkedIn can leave out the decorated comment, so Druks reads the comment.
-            try:
-                comment = await client.get_comment(notification["generatedActivity"])
-            except LinkedinError as error:
-                # LinkedIn answers 404 when the author deleted the comment, on each retry too.
-                if error.status_code == 404:
-                    self.log_ignored(
-                        event="COMMENT", reason="CommentNotFound", notification_id=notification_id
-                    )
-                    continue
-                raise
-            if comment["actor"] == client.organization:
+            comment = await self.get_comment(
+                client, notification, notification["generatedActivity"]
+            )
+            if not comment:
                 continue
-            person = comment["actor"].rpartition(":")[2]
+            direction, actor = "in", comment["actor"]
+
+            if actor == client.organization:
+                if not (parent_urn := comment.get("parentComment")):
+                    continue
+                parent = await self.get_comment(client, notification, parent_urn)
+                if not parent or parent["actor"] == client.organization:
+                    continue
+                direction, actor = "out", parent["actor"]
+            elif notification["action"] == "ADMIN_COMMENT":
+                # An admin who writes as a member does not speak for the Page.
+                continue
+            person = actor.rpartition(":")[2]
             post = notification.get("decoratedSourcePost", {}).get("entity")
             await CommentReceived(
                 conversation_key=f"linkedin:{account}:{person}",
@@ -112,7 +118,7 @@ class LinkedinEvents(Webhook):
                 network="linkedin",
                 account=account,
                 person=person,
-                direction="in",
+                direction=direction,
                 kind="comment",
                 text=comment["message"]["text"],
                 sent_at=datetime.fromtimestamp(comment["created"]["time"] / 1000, UTC),
@@ -120,6 +126,22 @@ class LinkedinEvents(Webhook):
                 comment_id=comment["id"],
             ).publish()
         return JSONResponse({"accepted": True})
+
+    async def get_comment(
+        self, client: LinkedinClient, notification: dict, comment_urn: str
+    ) -> dict | None:
+        """The comment or its parent, or None if the author deleted it."""
+        try:
+            return await client.get_comment(comment_urn)
+        except LinkedinError as error:
+            if error.status_code != 404:
+                raise
+            # LinkedIn answers 404 for a deleted comment on each retry.
+            self.log_ignored(
+                event=notification["action"],
+                reason="CommentNotFound",
+                notification_id=str(notification["notificationId"]),
+            )
 
     async def get_client_secret(self) -> str:
         try:

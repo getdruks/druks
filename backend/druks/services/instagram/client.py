@@ -23,13 +23,3 @@ class InstagramClient(MetaAccountsClient):
             json={"message": text},
         )
         return {"message_id": reply["id"]}
-
-    async def get_comment(self, account: str, comment_id: str) -> dict:
-        """The comment ``comment_id`` on a post of the account ``account``, with its
-        ``timestamp``."""
-        return await self.request(
-            "GET",
-            f"/{quote(comment_id, safe='')}",
-            headers=self.get_headers(account),
-            params={"fields": "timestamp"},
-        )

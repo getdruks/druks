@@ -37,6 +37,7 @@ OTHER_PAGE = "109842381203385"
 PERSON = "6893720454003318"
 MEDIA = "17918195224117851"
 COMMENT = "17865799348089039"
+PARENT = "17865799348089038"
 EVENTS = "/_external/instagram/events/"
 CONFIGURATION = f"""[manager]
 name = "Manager"
@@ -91,12 +92,13 @@ def forwarded(**entry) -> bytes:
     return json.dumps({"object": "instagram", "entry": [{"id": ACCOUNT, **entry}]}).encode()
 
 
-def commented(author: str = PERSON, text: str = "How much is it?") -> bytes:
+def commented(author: str = PERSON, text: str = "How much is it?", **fields) -> bytes:
     """A comment of ``author``. Meta leaves out the text of a comment with no text."""
     value = {
         "from": {"id": author, "username": "ana.lima"},
         "media": {"id": MEDIA, "media_product_type": "FEED"},
         "id": COMMENT,
+        **fields,
     }
     if text:
         value["text"] = text
@@ -450,11 +452,22 @@ async def test_a_body_that_the_manager_forwards_twice_publishes_once(installed, 
 
 
 @pytest.mark.usefixtures("manager_keys")
-async def test_a_comment_publishes_with_the_time_that_meta_gives_it(installed, meta, published):
-    meta.answers = [
+@pytest.mark.parametrize(
+    ("body", "direction"),
+    [
+        (commented(), "in"),
+        (commented(author=ACCOUNT, parent_id=PARENT), "out"),
+    ],
+    ids=["comment", "reply of the account"],
+)
+async def test_a_comment_publishes_in_the_conversation_of_the_other_person(
+    installed, meta, published, body, direction
+):
+    if direction == "out":
+        meta.answers.append(httpx.Response(200, json={"id": PARENT, "from": {"id": PERSON}}))
+    meta.answers.append(
         httpx.Response(200, json={"timestamp": "2026-12-18T09:05:02+0000", "id": COMMENT})
-    ]
-    body = commented()
+    )
 
     async with asgi_client(configure_app_for_test(settings=installed)) as client:
         await client.post(EVENTS, content=body, headers=signed(body))
@@ -468,7 +481,7 @@ async def test_a_comment_publishes_with_the_time_that_meta_gives_it(installed, m
                 "network": "instagram",
                 "account": ACCOUNT,
                 "person": PERSON,
-                "direction": "in",
+                "direction": direction,
                 "kind": "comment",
                 "text": "How much is it?",
                 "sent_at": datetime(2026, 12, 18, 9, 5, 2, tzinfo=UTC),
@@ -477,7 +490,11 @@ async def test_a_comment_publishes_with_the_time_that_meta_gives_it(installed, m
             },
         )
     ]
-    [read] = meta.requests
+    if direction == "out":
+        parent, read = meta.requests
+        assert str(parent.url) == f"{GRAPH}/{PARENT}?fields=from"
+    else:
+        [read] = meta.requests
     assert (str(read.url), read.headers["Authorization"]) == (
         f"{GRAPH}/{COMMENT}?fields=timestamp",
         f"Bearer token-{PAGE}",
@@ -486,19 +503,27 @@ async def test_a_comment_publishes_with_the_time_that_meta_gives_it(installed, m
 
 @pytest.mark.usefixtures("manager_keys")
 @pytest.mark.parametrize(
-    "body",
-    [commented(author=ACCOUNT), commented(text="")],
-    ids=["of the account", "with no text"],
+    ("body", "answers"),
+    [
+        (commented(author=ACCOUNT), []),
+        (commented(text=""), []),
+        (
+            commented(author=ACCOUNT, parent_id=PARENT),
+            [httpx.Response(200, json={"id": PARENT, "from": {"id": ACCOUNT}})],
+        ),
+    ],
+    ids=["no reply", "no text", "reply to the account itself"],
 )
-async def test_a_comment_of_the_account_or_with_no_text_publishes_nothing(
-    installed, meta, published, body
+async def test_a_comment_without_another_person_or_text_publishes_nothing(
+    installed, meta, published, body, answers
 ):
+    meta.answers = list(answers)
 
     async with asgi_client(configure_app_for_test(settings=installed)) as client:
         response = await client.post(EVENTS, content=body, headers=signed(body))
 
     assert response.json() == {"accepted": True}
-    assert (published, meta.requests) == ([], [])
+    assert (published, meta.answers) == ([], [])
 
 
 @pytest.mark.usefixtures("manager_keys")
