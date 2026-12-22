@@ -80,7 +80,7 @@ async def get_overview(
             workflows=list(owners),
             states=(RunState.PARKED, RunState.RUNNING, RunState.FAILED, RunState.ORPHANED),
             include_subjectless=True,
-            account_id=account.id,
+            account=account,
         )
         .order_by(None)
         .subquery()

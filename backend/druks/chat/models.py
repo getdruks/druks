@@ -775,6 +775,22 @@ class Conversation(Base, Uuid7Pk, SoftDelete):
             statement = statement.where(cls.is_active)
         return await session.scalar(statement)
 
+    @classmethod
+    async def get_for_file(cls, session: AsyncSession, file_id: str) -> "Conversation | None":
+        """The conversation that holds the file, on a message or as its saved session files.
+        A deleted conversation still holds its files."""
+        file = File(id=file_id)
+        return await session.scalar(
+            select(cls)
+            .where(
+                sqlalchemy.or_(
+                    cls.session_file == file,
+                    cls.id.in_(select(Message.conversation_id).where(Message.file == file)),
+                )
+            )
+            .limit(1)
+        )
+
     async def delete(self) -> None:
         # The engine and outbox import Conversation.
         from druks.durable.engine import enqueue_in_transaction  # noqa: PLC0415

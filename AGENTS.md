@@ -87,6 +87,12 @@ For app-surface changes, inspect the proof app at
   stores the service's own grant, a vault row with no account; a service
   acts one way at a time. A service never asks `is_managed()`; the manager seams do: the
   OAuth client, the configuration sync, resources, and webhooks.
+- Write each access rule once, on its owner. The model of a thing says which accounts see
+  it, in `is_visible_to`, and its reads and lists use that rule. `Account.can_*` says what
+  an account can do. A gate of a route, a `require_*` dependency, turns a refusal into a
+  404 or a 403. The gates that more than one package uses are in
+  `druks.teams.dependencies`. A new platform read with an id in its path gets a gate, or
+  its own check goes on the list in `test_auth_boundary.py`.
 - Do not type-switch over a typed stream in app code. When a projection needs
   ordering or anchoring, grow the SDK primitive instead of an `isinstance` chain.
 - Put only identity and facts in a read-side field. Keep UI wording in the app pages.

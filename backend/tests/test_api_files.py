@@ -1,7 +1,11 @@
 import hashlib
 
 import pytest
+from conftest import IDENTITY_HEADER, header_client
+from druks.accounts.models import Account
+from druks.chat.models import Conversation
 from druks.core.models import uuid7_str
+from druks.files import File
 from druks.files.models import FileRecord
 from druks.files.storage import get_file_storage
 from druks.models import Base
@@ -119,3 +123,31 @@ async def test_file_route_returns_404_when_bytes_are_missing(druks_db, druks_cli
     response = await druks_client.get(f"/api/files/{record.id}")
 
     assert response.status_code == 404
+
+
+@pytest.mark.parametrize("holder", ["message", "session"])
+async def test_only_who_sees_a_chat_opens_its_files(druks_db, tmp_path, holder: str):
+    owner = await Account.get_or_create(druks_db, "owner@example.com")
+    admin = await Account.get_or_create(druks_db, "admin@example.com")
+    admin.role = "admin"
+    record = await _seed_file(
+        druks_db, name="notes.txt", content_type="text/plain", content=b"notes"
+    )
+    record.app = "chat"
+    conversation = await Conversation.create(druks_db, account_id=owner.id)
+    file = File(id=record.id)
+    if holder == "message":
+        await conversation.create_message(druks_db, "Read this", file=file)
+    else:
+        await conversation.set_session_file(druks_db, file)
+    await druks_db.flush()
+
+    with header_client(tmp_path) as client:
+        opened = {
+            account.username: client.get(
+                f"/api/files/{record.id}", headers={IDENTITY_HEADER: account.username}
+            ).status_code
+            for account in (owner, admin)
+        }
+
+    assert opened == {owner.username: 200, admin.username: 404}

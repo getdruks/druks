@@ -9,6 +9,7 @@ from pathlib import Path
 from typing import ClassVar
 
 from druks.accounts.context import current_account_id
+from druks.accounts.models import Account
 from druks.browser.constants import (
     CDP_CONNECT_TIMEOUT_SECONDS,
     SESSION_EXPORT_TIMEOUT_SECONDS,
@@ -127,7 +128,8 @@ class BrowserSession:
         profile for the site, else the shared one. A run's account is current
         in its body, a caller's in its request."""
         if account_id := current_account_id.get():
-            return await BrowserProfile.lookup(db_session(), account_id=account_id, host=self.site)
+            account = await db_session().get(Account, account_id)
+            return await BrowserProfile.lookup(db_session(), account=account, host=self.site)
         raise BrowserSessionNoAccountError(self.name)
 
     @asynccontextmanager

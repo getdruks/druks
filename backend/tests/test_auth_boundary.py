@@ -6,12 +6,20 @@ from druks.accounts.dependencies import (
     current_session_account,
 )
 from druks.accounts.models import Account
+from druks.agents.routes import require_agent_editor
 from druks.api.server import app
+from druks.chat.channels.calls.routes import require_number_access
 from druks.chat.constants import CONVERSATION_HEADER
 from druks.chat.dependencies import current_conversation
 from druks.chat.models import Conversation
 from druks.mcp.server import _TOOL_TAGS
 from druks.registry import iter_apps
+from druks.teams.dependencies import (
+    require_artifact_access,
+    require_call_access,
+    require_file_access,
+    require_run_access,
+)
 from fastapi.routing import APIRoute, _IncludedRouter
 
 # Every /api path that can skip the identity gate. Each addition is deliberate.
@@ -183,6 +191,46 @@ TOKEN_WRITE_API_ROUTES = {
     ("PATCH", "/api/settings/personal"),
 }
 
+# The gates that check who can see what the path of a route names.
+ACCESS_GATES = {
+    current_admin_account,
+    require_agent_editor,
+    require_artifact_access,
+    require_call_access,
+    require_file_access,
+    require_number_access,
+    require_run_access,
+}
+
+# Each read whose path names one thing and whose body checks the caller, with the rule that
+# it calls. A new read gets a gate, or its rule goes here.
+READS_WITH_THEIR_OWN_CHECK = {
+    "/api/agents/previews/{agent_id}",  # Agent.get_preview
+    "/api/agents/{agent_id}",  # Agent.get_for_account
+    "/api/agents/{agent_id}/conversations",  # Agent.get_for_account
+    "/api/agents/{agent_id}/schedules",  # Agent.get_for_account
+    "/api/agents/{agent_id}/waiting",  # Agent.get_for_account
+    "/api/browsers/recordings/{recording_id}",  # BrowserRecording.get_for_account
+    "/api/chat/conversations/{conversation_id}",  # Conversation.get_for_account
+    "/api/chat/conversations/{conversation_id}/active-runs",  # Conversation.get_for_account
+    "/api/chat/conversations/{conversation_id}/statuses",  # Conversation.get_for_account
+    "/api/chat/pages/browser/{message_id}",  # Conversation.get_for_account
+    "/api/chat/pages/tools/{message_id}",  # Conversation.get_for_account
+    "/api/chat/services/msteams/link/{token}",  # the account that wrote the message
+    "/api/chat/services/slack/link/{token}",  # the account that wrote the message
+    "/api/chat/thread/files/{file_id}",  # the thread of the caller's own conversation
+    "/api/core/services/{slug}/manifest",  # the same page for everyone
+    "/api/events/{seq}/destinations",  # Event.get_history
+    "/api/mcp-servers/{name}/connections",  # the same list for everyone
+    "/api/mcp-servers/{name}/scopes",  # the same list for everyone
+    "/api/notifications/{notification_id}",  # its account, or Conversation.get_for_account
+    "/api/oauth/{slug}/connect",  # the caller's own sign-in
+    # can_read_calls, list_usable_tools and Agent.get_for_account
+    "/api/schedules/{schedule_id}/runs",
+    "/api/workflows/{name}",  # workflow_pages.list_files and Run.is_visible_to
+    "/api/workflows/{name}/runs",  # workflow_pages.list_files and Run.is_visible_to
+}
+
 # Session-gated routes that also sit behind the identity gate of their router. The
 # session dependency of the route is the stricter of the two.
 DUAL_GATED_API_PATHS = {
@@ -343,6 +391,25 @@ def test_admin_routes_use_only_the_admin_gate(api_routes):
     for route in api_routes:
         if not any(key in ADMIN_API_ROUTES for key in _route_keys(route)):
             assert not _gated_by(route, current_admin_account), route.path
+
+
+def test_every_platform_read_by_id_has_an_access_check(api_routes):
+    app_prefixes = tuple(
+        f"/api/{registered_app.name}/"
+        for registered_app in iter_apps()
+        if not registered_app.builtin
+    )
+    ungated = {
+        route.path
+        for route in api_routes
+        if "GET" in route.methods
+        and "{" in route.path
+        and route.path.startswith("/api/")
+        and not route.path.startswith(app_prefixes)
+        and not ACCESS_GATES.intersection(_calls(route.dependant))
+    }
+
+    assert ungated - EXEMPT_API_PATHS == READS_WITH_THEIR_OWN_CHECK
 
 
 def test_every_platform_write_has_one_access_class(api_routes):

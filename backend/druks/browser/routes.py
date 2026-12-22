@@ -93,9 +93,7 @@ async def list_browser_profiles(session: SessionDep, account: Account = Depends(
     for declaration in iter_browser_sessions():
         profile = None
         if not declaration.anonymous:
-            profile = await BrowserProfile.lookup(
-                session, account_id=account.id, host=declaration.site
-            )
+            profile = await BrowserProfile.lookup(session, account=account, host=declaration.site)
         if profile:
             entry = profiles[profile.id]
         else:

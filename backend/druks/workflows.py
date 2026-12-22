@@ -173,6 +173,7 @@ from druks.services.sign_ins import list_connections, list_sign_ins
 from druks.settings import get_settings
 from druks.signals import publish
 from druks.skills.models import Skill
+from druks.teams.exceptions import AppAccessDenied
 from druks.teams.models import Team
 from druks.tracing import record_gate_wait
 from druks.ui.blocks import Action, Block, Stack, iter_parts
@@ -1916,10 +1917,7 @@ class Workflow:
             can_use_workflow = await account.can_use_workflow(cls)
         if can_use_workflow:
             return account
-        raise PermissionDenied(
-            f"{account.username} cannot use the app {cls.app}. Ask an admin to add "
-            f"{account.username} to a team that lists the app."
-        )
+        raise AppAccessDenied(account.username, cls.app)
 
     @classmethod
     def _get_start_question(cls) -> str:

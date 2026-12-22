@@ -113,10 +113,6 @@ class Account(Model, Uuid7Pk, ordering=("created_at", "id")):
         """Whether this account can change or delete the agent: its owner or an admin can."""
         return self.is_admin or agent.owner_id == self.id
 
-    def can_talk_to(self, agent: "Agent") -> bool:
-        """Whether this account can talk to the agent: only its owner talks to a private one."""
-        return not agent.is_private or agent.owner_id == self.id
-
     def can_stop(self, schedule: "Schedule") -> bool:
         """Whether this account can stop the schedule: its owner or an admin can."""
         return self.is_admin or schedule.account_id == self.id

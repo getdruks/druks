@@ -182,13 +182,9 @@ async def create_agent(
     body: schemas.AgentRequest,
     account: Account = Depends(current_session_account),
 ) -> Agent:
-    if body.channel_id:
-        if not account.is_admin:
-            raise PermissionDenied("Only an admin can set an agent's channel.")
+    if account.is_admin and body.channel_id:
         await check_channel(body.channel_id)
-    if body.number_id:
-        if not account.is_admin:
-            raise PermissionDenied("Only an admin can set an agent's number.")
+    if account.is_admin and body.number_id:
         await check_number(session, body.number_id)
     return await Agent.create(session, owner=account, **body.model_dump())
 
@@ -258,12 +254,12 @@ async def get_agent_billing(
     owner_id: str = Query(alias="ownerId"),
     account: Account = Depends(current_session_account),
 ) -> dict:
-    if is_private and owner_id != account.id and not account.is_admin:
+    agent = Agent(harness=harness, model=model, is_private=is_private, owner_id=owner_id)
+    if is_private and not account.can_edit(agent):
         raise PermissionDenied("Only an admin can read another owner's plan.")
     owner = await session.get(Account, owner_id)
     if not owner or owner.kind != AccountKind.OPERATOR:
         raise ValidationError("Choose an operator account as the owner.")
-    agent = Agent(harness=harness, model=model, is_private=is_private, owner_id=owner_id)
     try:
         return await agent.get_billing(session)
     except HarnessError as error:

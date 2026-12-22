@@ -1059,7 +1059,7 @@ async def test_sign_in_makes_the_person_s_profile_and_opens_its_window(
     await turn.conversation.create_message(druks_db, "Never mind")
     await druks_db.commit()
 
-    own = await BrowserProfile.lookup(druks_db, account_id=account.id, host="atlas.example")
+    own = await BrowserProfile.lookup(druks_db, account=account, host="atlas.example")
     window = f"https://druks.example/browsers/profiles/{own.id}/login?message={reply.id}"
     assert first.json() == second.json() == {"url": window}
     assert (own.account_id, own.is_read_only) == (account.id, True)
@@ -1084,7 +1084,7 @@ async def test_sign_in_opens_the_window_at_the_host_of_the_click_when_druks_has_
         headers={"X-User": account.username, "Host": "druks.test:8001"},
     )
 
-    own = await BrowserProfile.lookup(druks_db, account_id=account.id, host="atlas.example")
+    own = await BrowserProfile.lookup(druks_db, account=account, host="atlas.example")
     assert answer.json() == {
         "url": f"https://druks.test:8001/browsers/profiles/{own.id}/login?message={reply.id}"
     }
@@ -1161,7 +1161,7 @@ async def test_the_save_of_a_card_s_sign_in_lets_the_agent_go_on(
         druks_db, monkeypatch, turn, [navigate_calls("https://atlas.example/")["claude"]]
     )
     await click(chat, account.username, reply)
-    own = await BrowserProfile.lookup(druks_db, account_id=account.id, host="atlas.example")
+    own = await BrowserProfile.lookup(druks_db, account=account, host="atlas.example")
 
     saved = await save(chat, account.username, own, reply.id)
 
@@ -1185,7 +1185,7 @@ async def test_a_save_lets_no_agent_go_on_with_no_card_or_after_a_later_message(
         druks_db, monkeypatch, turn, [navigate_calls("https://atlas.example/")["claude"]]
     )
     await click(chat, account.username, reply)
-    own = await BrowserProfile.lookup(druks_db, account_id=account.id, host="atlas.example")
+    own = await BrowserProfile.lookup(druks_db, account=account, host="atlas.example")
 
     answers = [await save(chat, account.username, own, None)]
     await turn.conversation.create_message(druks_db, "Never mind")

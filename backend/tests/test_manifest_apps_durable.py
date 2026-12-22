@@ -3900,7 +3900,7 @@ async def test_each_item_starts_the_workflow_on_its_sign_in_in_order_with_the_si
         # Only the person who signed in sees a run on the sign-in.
         async with get_session(runtime.engine) as session:
             seen_by_ana = await session.scalars(
-                select(Run.is_visible_to(ana.id)).where(Run.id.in_([run.id for run in runs]))
+                select(Run.is_visible_to(ana)).where(Run.id.in_([run.id for run in runs]))
             )
             assert seen_by_ana.all() == [owner is ana] * 2
         refs = await get_sign_in_refs(runtime.engine, runs[0].id)
@@ -3933,7 +3933,7 @@ async def test_a_workflow_file_runs_on_the_sign_in_of_each_person_who_lets_it(
     [run] = await list_new_runs(runtime, "sort-new-mail", before)
     assert (run.state, run.failure, run.account_id) == (RunState.FINISHED, None, ana.id)
     async with get_session(runtime.engine) as session:
-        assert not await session.scalar(select(Run.is_visible_to(ben.id)).where(Run.id == run.id))
+        assert not await session.scalar(select(Run.is_visible_to(ben)).where(Run.id == run.id))
     [read] = list_stdins(box, "sort")
     assert read["workflow"]["author"] == "12345"
     assert await get_sign_in_refs(runtime.engine, run.id) == [

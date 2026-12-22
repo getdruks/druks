@@ -211,7 +211,7 @@ class Schedule(Base, Uuid7Pk, SoftDelete):
         ).where(
             Run.schedule_id.in_(schedule_ids),
             Run.kind.in_(await account.list_workflow_names()),
-            Run.is_visible_to(account.id),
+            Run.is_visible_to(account),
         )
         # A skip has no run with access rules. Only the owner sees the refusal.
         due_time = workflow_status.c

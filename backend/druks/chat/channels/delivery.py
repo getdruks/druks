@@ -8,6 +8,7 @@ from druks import ui
 from druks.accounts.models import Account
 from druks.browser.models import BrowserEntry
 from druks.chat.channels.constants import IMAGE_CONTENT_TYPES, TRUNCATION_MARKER
+from druks.chat.models import Conversation
 from druks.files import File
 from druks.files.constants import FILE_URL_PREFIX
 from druks.files.models import FileRecord
@@ -81,6 +82,10 @@ async def get_image_files(
                 and record.size <= limit
                 and (app := app_registry.get(record.app))
                 and await account.can_use_app(app)
+                and (
+                    not (conversation := await Conversation.get_for_file(session, record.id))
+                    or await Conversation.get_for_account(session, conversation.id, account)
+                )
                 # Everyone in the channel sees an upload. A recording's screenshot stays
                 # a link, so Druks checks each person who opens it.
                 and not await session.scalar(

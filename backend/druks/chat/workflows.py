@@ -33,7 +33,7 @@ class RunTask(Workflow):
         if not conversation.is_active:
             raise FatalError("The conversation was deleted.")
         # The agent can change owner or turn private after the conversation began.
-        if conversation.agent and not conversation.account.can_talk_to(conversation.agent):
+        if conversation.agent and not conversation.agent.is_visible_to(conversation.account):
             owner = await db_session().get(Account, conversation.agent.owner_id)
             raise PermissionDenied(PRIVATE_AGENT_MESSAGE.format(owner=owner.username))
         output = await Chat.run_task(agent_id=conversation.agent_id, task=task, item=item)
