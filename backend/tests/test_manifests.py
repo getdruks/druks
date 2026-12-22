@@ -3525,14 +3525,6 @@ def rank_two_records_with_one_instruction(manifest):
         ),
         (
             lambda manifest: (
-                manifest["records"][1]["fields"][1].update(editable=True),
-                manifest["records"][1].update(columns=["name", "status"]),
-            ),
-            "records.1.columns",
-            "No workflow works on 'Product'. Remove 'status' from 'columns'.",
-        ),
-        (
-            lambda manifest: (
                 manifest["records"][1]["fields"].append(
                     {"name": "title", "type": "text", "editable": True}
                 ),

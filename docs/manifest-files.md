@@ -78,10 +78,9 @@ First the check decides what one file can decide by itself:
   [A run in its repository](#a-run-in-its-repository).
 - A record has at most one field with `key: true`. A `key` field has no
   `many`, because a key holds one value.
-- Each entry of `columns` is a field of the record or `status`, once. Only a
-  record that a workflow works on can have `status`. No column is a `markdown`
-  field. If the rows have a page, `columns` must include the key field when
-  the record has one. See
+- Each entry of `columns` is a field of the record or `status`, once. No
+  column is a `markdown` field. If the rows have a page, `columns` must
+  include the key field when the record has one. See
   [The home page of an App file](#the-home-page-of-an-app-file).
 - The `name` of a record is letters, digits and underscores, and it starts
   with a letter, such as `PeerRepo`. A record does not take the name of a
@@ -1496,8 +1495,7 @@ when there are none. This rule applies only when the rows of the record that
 holds the `many` field have a page.
 
 `columns` gives the columns of the list and their order. Each is the name of a
-field, or `status`, which shows where the work on the row stands. In this
-example, a workflow works on `Peer`.
+field, or `status`, which shows where the work on the row stands:
 
 ```yaml
 records:
@@ -1510,11 +1508,10 @@ records:
 ```
 
 With no `columns`, the list shows the key, then each other field in the order
-of the file. Only a record that a workflow works on has `status` at the end.
-The check refuses `status` in `columns` for any other record.
-A `markdown` field has no column, because a cell holds one line. A record with
-no key gets a first column that shows the record name and the id of the row,
-such as "peer 3". Each cell shows its field:
+of the file, then `status`. Only a record that a workflow works on has
+`status`. A `markdown` field has no column, because a cell holds one line. A
+record with no key gets a first column that shows the record name and the id
+of the row, such as "peer 3". Each cell shows its field:
 
 | Field | Cell |
 | --- | --- |

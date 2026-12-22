@@ -701,22 +701,16 @@ class Installation:
                 "tokens. Name such a service.",
             )
 
-    def check_columns(self, record, key, subjects, records_with_pages):
+    def check_columns(self, record, key, records_with_pages):
         """Refuse each name of the ``columns`` of ``record`` that a list cannot show, and
         ``columns`` that leave out the key of a record with a page for each row."""
         fields = {field.name: field for field in record.fields}
         for name in dict.fromkeys(record.columns):
-            if name == "status" and record.name not in subjects:
+            if name != "status" and name not in fields:
                 yield (
                     key,
-                    f"No workflow works on '{record.name}'. Remove 'status' from 'columns'.",
-                )
-            elif name != "status" and name not in fields:
-                status = ", or 'status'" if record.name in subjects else ""
-                yield (
-                    key,
-                    f"The column '{name}' of '{record.name}' is no field of the record. "
-                    f"Name a field of the record{status}.",
+                    f"The column '{name}' of '{record.name}' is no field of the record. Name "
+                    "a field of the record, or 'status'.",
                 )
             elif record.columns.count(name) > 1:
                 yield (
@@ -835,7 +829,6 @@ class Installation:
         """Check one App file: its name, its package, its records, its workflows and its
         instructions."""
         records = {record.name: record for record in app.records}
-        subjects = app.subjects
         records_with_pages = app.records_with_pages
         # Each listed record, with the field of each owner that lists it.
         owners = {}
@@ -851,9 +844,7 @@ class Installation:
                 yield from self.check_field(
                     record, field, f"records.{number}.fields.{index}", records
                 )
-            yield from self.check_columns(
-                record, f"records.{number}.columns", subjects, records_with_pages
-            )
+            yield from self.check_columns(record, f"records.{number}.columns", records_with_pages)
         circle = find_circle(owners)
         if circle:
             # Each record of the circle lists the next one, and the last is the first.
