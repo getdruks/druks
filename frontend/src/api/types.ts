@@ -715,6 +715,8 @@ export interface WorkflowRun {
   requestLabel: string | null
   username: string
   conversationId: string | null
+  // Null when a person started the run.
+  startedBy: 'schedule' | 'watcher' | 'webhook' | 'workflow' | null
 }
 
 /** ``state`` compares the file with the workflow that Druks runs: loaded, new, changed,

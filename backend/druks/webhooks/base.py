@@ -10,7 +10,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from starlette.routing import compile_path
 
 from druks import signals
-from druks.accounts.context import Actor, current_actor
+from druks.accounts.context import Delivery, current_delivery
 from druks.accounts.exceptions import InvalidAssertionError
 from druks.accounts.jwt import verify_claims
 from druks.exceptions import PermissionDenied
@@ -229,17 +229,14 @@ class Webhook:
         try:
             action = self.get_action()
             handler = getattr(self, f"on_{action}", None)
-            actor = None
-            if actor_id := self.get_actor_id():
-                actor = Actor(authority=service.Authentication.get_authority(), user_id=actor_id)
-            token = current_actor.set(actor)
+            token = current_delivery.set(Delivery(provider, key, self.get_actor_id()))
             try:
                 if handler:
                     response = await handler()
                 else:
                     response = await self.on_unhandled(action)
             finally:
-                current_actor.reset(token)
+                current_delivery.reset(token)
             await session.commit()
             return response
         except PermissionDenied as error:
