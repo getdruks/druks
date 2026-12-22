@@ -18,7 +18,7 @@ import yaml
 from croniter import CroniterBadDateError, croniter
 from jinja2 import meta, nodes
 
-from druks import registry
+from druks import registry, services
 from druks.apps.base import RESERVED_NAMES, RESERVED_SEGMENTS
 from druks.files import File
 from druks.models import Base, snake_name
@@ -2507,6 +2507,50 @@ class Installation:
             )
 
 
+def list_named_services(value, key):
+    """What each key of ``constants.SERVICE_KEYS`` and each event gives inside ``value``, the
+    dump of a manifest, up to the first dot. Not each one is a service."""
+    match value:
+        case str() if key in constants.SERVICE_KEYS:
+            yield value.partition(".")[0]
+        case dict():
+            if key == "on_event":
+                yield from (name.partition(".")[0] for name in value)
+            for name, inner_value in value.items():
+                # The arguments of a call are the values of its author.
+                if name != "arguments":
+                    yield from list_named_services(inner_value, name)
+        case list():
+            for inner_value in value:
+                yield from list_named_services(inner_value, key)
+
+
+def register_named_services(manifests: dict[Path, spec.Manifest]) -> list[str]:
+    """Import each service of ``druks.services`` that a file names, with its webhooks, so
+    that a file needs no table in druks.toml for it. A service that druks.toml turns off
+    stays out. So does one whose slug an app or a Service file has, because the name then
+    means that service. Return a refusal for each service whose library is not installed."""
+    refusals = []
+    slugs = {info.name for info in pkgutil.iter_modules(services.__path__) if info.ispkg}
+    slugs -= {service.slug for service in registry.service_registry.declared()}
+    slugs -= {part.name for part in manifests.values() if part.kind == "Service"}
+    slugs -= list_disabled_services()
+    for path, manifest in manifests.items():
+        named = slugs.intersection(list_named_services(manifest.model_dump(), ""))
+        if manifest.kind == "App":
+            # A type can be a record, and a record can have the slug of a service.
+            named -= {record.name for record in manifest.records}
+        for slug in sorted(named):
+            try:
+                registry.autodiscover(f"{services.__name__}.{slug}")
+            except ModuleNotFoundError as error:
+                refusals.append(
+                    f"{path}: The service '{slug}' needs the package '{error.name}', which is "
+                    f"not installed. Install druks[{slug}]."
+                )
+    return refusals
+
+
 def read_service_watchers(manifests: dict[Path, spec.Manifest]) -> dict[Path, spec.Watcher]:
     """Read each service's watchers unless a local file takes the name or event."""
     names = {part.name for part in manifests.values()}
@@ -2571,6 +2615,8 @@ def check_manifests(
                         "key, or correct its name."
                     )
                 refusals.append(": ".join(filter(None, [str(path), key, reason])))
+    if not refusals:
+        refusals = register_named_services(manifests)
     if not refusals:
         manifests.update(read_service_watchers(manifests))
         refusals = Installation(manifests, lint=lint).list_refusals()

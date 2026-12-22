@@ -27,8 +27,10 @@ even when you omit `--installation`.
 druks check manifest site-builder.yaml --installation manifests/
 ```
 
-A file can name a service of each enabled Python app, and each service of
-Druks that `druks.toml` turns on, such as `gmail`. The check reads the same
+A file can name each service of Druks, such as `gmail`, and a service of each
+enabled Python app. A file turns on the services of Druks that it names, so
+they need no table in `druks.toml`. A service that `druks.toml` turns off stays
+off, and the check refuses a file that names it. The check reads the same
 `druks.toml` as the start: the file in the current folder, or the file that
 `DRUKS_CONFIG` names. See
 [Services of Druks](configuration.md#services-of-druks).
@@ -129,7 +131,7 @@ First the check decides what one file can decide by itself:
 
 When each file has the right shape, the check resolves the names. A name that
 points to nothing is a refusal. A name can refer to a service of an enabled
-app, a service that `druks.toml` enables or a Service file.
+app, a service of Druks that `druks.toml` does not turn off or a Service file.
 
 - A name is taken once in an installation, by one App, Workflow, Step, Service
   or Watcher. A Service file cannot take the slug of a service of Druks.
@@ -1388,9 +1390,7 @@ A record cannot take the name of a subject of an installed Python app. Druks
 then does not start, and the error names the file and the record.
 
 Druks first runs the check of `druks check manifest` on the folder, as one
-installation and without the lint. The check knows the services and the events
-of each enabled Python app and of each service of Druks that `druks.toml` turns
-on. When the check refuses a file, Druks does not
+installation and without the lint. When the check refuses a file, Druks does not
 start, and the error holds every refusal with its file. Correct the file or
 remove it.
 

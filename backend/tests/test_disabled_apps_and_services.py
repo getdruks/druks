@@ -6,6 +6,8 @@ from conftest import bind_ambient_session
 from druks import cli
 from druks.apps import loader
 from druks.apps.exceptions import AppNotFound
+from druks.manifests.check import check_manifests
+from druks.manifests.exceptions import ManifestError
 from druks.registry import iter_apps, service_registry
 from druks.services import Service
 from druks.services.exceptions import ServiceDisabledError
@@ -117,37 +119,76 @@ async def test_a_table_that_holds_only_enabled_leaves_the_card_to_the_services_p
     assert response.status_code == 200
 
 
+@pytest.fixture
+def unloaded_services(declared_services, monkeypatch):
+    for slug in ("stripe", "cloudflare"):
+        service_registry._items.pop(slug, None)
+        for module in (f"druks.services.{slug}", f"druks.services.{slug}.services"):
+            monkeypatch.delitem(sys.modules, module, raising=False)
+
+
 def test_druks_toml_adds_a_service_of_druks_that_no_app_uses(
-    declared_services, configuration, monkeypatch, registered_apps
+    unloaded_services, configuration, registered_apps
 ):
     configuration.write_text("[services.stripe]\nenabled = true\n")
-    service_registry._items.pop("stripe", None)
-    for module in ("druks.services.stripe", "druks.services.stripe.services"):
-        monkeypatch.delitem(sys.modules, module, raising=False)
-
     configure_settings(Settings())
     loader.load_installed_apps()
 
     assert "stripe" in service_registry
 
 
-def test_the_manifest_check_knows_a_service_of_druks_that_druks_toml_adds(
-    declared_services, configuration, monkeypatch, registered_apps, tmp_path, capsys
+CHARGES = """{apiVersion: druks/v1, kind: Step, name: list-stripe-charges,
+secrets: [stripe.secret_key], run: "true"}"""
+
+
+def test_a_manifest_file_turns_on_the_service_of_druks_that_it_names(
+    unloaded_services, configuration, monkeypatch, registered_apps, tmp_path, capsys
 ):
-    configuration.write_text("[services.stripe]\nenabled = true\n")
-    service_registry._items.pop("stripe", None)
-    for module in ("druks.services.stripe", "druks.services.stripe.services"):
-        monkeypatch.delitem(sys.modules, module, raising=False)
     step_file = tmp_path / "list-stripe-charges.yaml"
-    step_file.write_text(
-        "{apiVersion: druks/v1, kind: Step, name: list-stripe-charges, "
-        'secrets: [stripe.secret_key], run: "true"}'
-    )
+    step_file.write_text(CHARGES)
     monkeypatch.setattr(sys, "argv", ["druks", "check", "manifest", "--no-lint", str(step_file)])
 
     cli.main()
 
     assert capsys.readouterr().out == f"{step_file}: ok\n"
+    assert "stripe" in service_registry
+
+
+def test_a_manifest_file_turns_on_no_service_that_druks_toml_turns_off(
+    unloaded_services, configuration, tmp_path
+):
+    configuration.write_text("[services.stripe]\nenabled = false\n")
+    configure_settings(Settings())
+    step_file = tmp_path / "list-stripe-charges.yaml"
+    step_file.write_text(CHARGES)
+
+    with pytest.raises(ManifestError, match="the service 'stripe', and no such service"):
+        check_manifests([step_file], lint=False)
+
+
+def test_a_record_keeps_the_slug_of_a_service_that_nothing_turns_on(unloaded_services, tmp_path):
+    app_file = tmp_path / "shop.yaml"
+    app_file.write_text(
+        "{apiVersion: druks/v1, kind: App, name: shop, records: [{name: stripe, fields: "
+        "[{name: color, type: text, key: true}, {name: beside, type: stripe}]}]}"
+    )
+
+    check_manifests([app_file], lint=False)
+
+
+def test_the_check_names_the_library_that_a_service_of_a_file_needs(
+    unloaded_services, monkeypatch, tmp_path
+):
+    # Python then raises the error of a library that is not installed.
+    monkeypatch.setitem(sys.modules, "cloudflare", None)
+    step_file = tmp_path / "list-cloudflare-zones.yaml"
+    step_file.write_text(
+        "{apiVersion: druks/v1, kind: Step, name: list-cloudflare-zones, "
+        'secrets: [cloudflare.api_token], run: "true"}'
+    )
+
+    with pytest.raises(ManifestError, match=r"Install druks\[cloudflare\]"):
+        check_manifests([step_file], lint=False)
 
 
 @pytest.mark.parametrize(
