@@ -325,21 +325,25 @@ async def get_sign_in_field(service, shared: dict, value: str) -> ui.SelectField
     return ui.SelectField(**shared, options=options, value=value)
 
 
-def list_columns(record: spec.Record, subjects: set[str]) -> list[str]:
+def list_columns(record: spec.Record, subjects: set) -> list[str]:
     """The columns of the list of ``record``, by name: its ``columns``, or else its key,
     each other field that a list cell can show, in the order of the file, and
     ``status``. A markdown field has no cell, because a list cell holds one line. A
     record with no key field starts with ``key``, a name that no field takes: the row
-    shows itself by its record and its id. Only a record in ``subjects`` has a ``status``."""
+    shows itself by its record and its id, and that cell links the row to its page. A
+    record that no workflow works on, of the names in ``subjects``, has no runs, so it
+    has no ``status``."""
     key = next((field.name for field in record.fields if field.key), None)
     if record.columns:
-        return record.columns if key else ["key", *record.columns]
-    shown = [field.name for field in record.fields if not field.key and field.type != "markdown"]
-    columns = [key or "key", *shown]
-
+        columns = record.columns if key else ["key", *record.columns]
+    else:
+        shown = [
+            field.name for field in record.fields if not field.key and field.type != "markdown"
+        ]
+        columns = [key or "key", *shown, "status"]
     if record.name in subjects:
-        columns.append("status")
-    return columns
+        return columns
+    return [name for name in columns if name != "status"]
 
 
 async def get_table(

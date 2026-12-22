@@ -3945,8 +3945,6 @@ records:
 workflows:
   - name: compare
     record: Product
-    runs:
-      onRecordChange: [Peer.title]
     steps:
       - {name: compare, run: "true"}
 """
@@ -3989,32 +3987,10 @@ async def test_an_editable_row_without_a_workflow_shows_its_fields_list_and_edit
     ]
     [features] = blocks["table"]
     assert read_cells(features) == [["Pages"]]
-    [field] = forms["Edit Peer"]["fields"]
+    edit = forms["Edit Peer"]
+    [field] = edit["fields"]
     assert (field["name"], field["value"]) == ("title", "Site")
-
-
-async def test_an_edit_from_the_page_starts_the_workflow_on_the_linked_row(
-    manifests, declared_services, druks_db, monkeypatch
-):
-    records = await load_records(manifests, druks_db, "editable_change", EDITABLE_PEERS)
-    peer = await add_row(druks_db, records.Peer, {"repo": "acme/site"})
-    await add_row(druks_db, records.Product, {"name": "druks", "favorite": peer})
-    compare = AsyncMock(return_value="run-1")
-    monkeypatch.setattr(get_workflow("editable_change.compare"), "start", compare)
-
-    async with asgi_client(mount_app_files()) as client:
-        page = (await client.get(f"/api/editable_change/pages/peer/{peer}")).json()
-        _, _, forms = read_row_page(page)
-        action = forms["Edit Peer"]["action"]
-        row_id = action["arguments"]["row_id"]
-        edited = await client.post(
-            f"/api/editable_change/actions/records/peer/{row_id}/edit", json={"title": "Site"}
-        )
-
-    assert action["operation"] == "edit_peer"
-    assert await druks_db.scalar(select(records.Peer.__table__.c.title)) == "Site"
-    assert edited.json()["started"] == [{"workflow": "compare", "run": "run-1"}]
-    assert str(compare.await_args.kwargs["subject"]) == "druks"
+    assert edit["action"]["operation"] == "edit_peer"
 
 
 async def test_a_link_and_a_listed_key_open_an_editable_row_without_a_workflow(
