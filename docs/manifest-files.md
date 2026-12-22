@@ -1410,6 +1410,12 @@ record, newest movement first, at most 100. A list of a record whose key is a
 sign-in shows only the rows of the person who reads it. The list updates
 while runs move.
 
+When a `many` field of another record lists the record, its rows are on
+[the page of the row](#the-page-of-a-row) that lists them, and not on the home
+page. The home page then has only the rows that no such page shows, and no list
+when there are none. This needs a workflow on the record that holds the `many`
+field, because only then do its rows have a page.
+
 `columns` gives the columns of the list and their order. Each is the name of a
 field, or `status`, which shows where the work on the row stands:
 
@@ -1448,7 +1454,9 @@ underscore into a space and capitalizes the first letter, so `compared_at` is
 "Compared at". The title of a list is the name of its record. The table of an
 `ask` step titles its columns the same way.
 
-Under the list, a form adds a row: "Add Peer". It sends the add action of
+Under the list, a form adds a row: "Add Peer". For a record that another record
+lists, the form is on the page of the row that lists it, when the add takes the
+field that links to that row. The form sends the add action of
 the record, with one field for each value of the body of the add, in the
 order of the body, as [Install an App file](#install-an-app-file) says. The
 label and the `help` of each field are those of the body. A required value is
@@ -1521,12 +1529,16 @@ The page shows the work of the row in one part that updates while runs move:
 - The question of an `ask` step that waits on the row, with its answer.
 - For each `many` field that lists a record, a table of the rows that it lists,
   in the `columns` of the listed record. A row of a record that no workflow
-  works on has no page, so its key opens nothing and it has no `status`.
+  works on has no page, so its key opens nothing and it has no `status`. A list
+  of a record that a workflow works on is a part of its own after the runs. It
+  updates while runs move on its rows. Under it is the form that adds a row to
+  the list, such as "Add Peer". The form has no field for the link to this row,
+  because it always sends this row.
 - The latest ten runs of the workflows of the file on the row, and each run
   that one of them started, newest first. Each opens the run page, which shows
   the whole run.
 
-Under it, a form edits the row when the record has an `editable` field. It has
+Under these parts, a form edits the row when the record has an `editable` field. It has
 one field for each value of the edit, as the add form has, and each field
 starts with the value of the row. An upload starts empty, and an edit that
 leaves it empty keeps the file of the row. A button under the form removes the

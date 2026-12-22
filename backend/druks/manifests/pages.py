@@ -29,7 +29,11 @@ async def get_home_page(app: type[App], manifest: spec.App) -> ui.Page:
     """The home page of the App file of ``app``. It has one live table for each record
     that a workflow of the file works on, in the order of the file, and under it the
     form that adds a row, as ``get_add_blocks`` says. The ``columns`` of the record give
-    the columns, as ``list_columns`` says, and ``get_cells`` gives the cells of a row."""
+    the columns, as ``list_columns`` says, and ``get_cells`` gives the cells of a row.
+
+    The page of a row shows the rows that it lists. The table here has only the rows of
+    the record that no such page shows, and it goes when there are none. The form goes
+    when the page of the owner row has it."""
     module = sys.modules[f"{app.package}.manifest"]
     records = {record.name: record for record in manifest.records}
     subjects = {workflow.record for workflow in manifest.workflows}
@@ -41,12 +45,32 @@ async def get_home_page(app: type[App], manifest: spec.App) -> ui.Page:
         model = getattr(module, record.name)
         label = spec.make_label(record.name)
         columns = list_columns(record, subjects)
-        rows = await model.list_for_account(account_id)
-        blocks = [await get_table(module, record, records, subjects, columns, rows)]
-        blocks += await get_add_blocks(app, module, record, manifest, records)
-        sections.append(
-            ui.Section(name=model.subject_type, title=label, follows=model, blocks=blocks)
-        )
+        # Only a record that a workflow works on has a page for each row.
+        owners = [
+            owner
+            for owner in manifest.records
+            if owner.name in subjects and owner.find_list_of(record)
+        ]
+        if owners:
+            owner_links = [f"_{models.snake_name(owner.name)}_id" for owner in owners]
+            statement = (
+                select(model)
+                .where(*[model.__table__.c[name].is_(None) for name in owner_links])
+                .order_by(model.updated_at.desc(), model.id.desc())
+                .limit(100)
+            )
+            rows = list(await db_session().scalars(statement))
+        else:
+            rows = await model.list_for_account(account_id)
+        blocks = []
+        if rows or not owners:
+            blocks.append(await get_table(module, record, records, subjects, columns, rows))
+        if not any(find_owner_link(record, owner, manifest, records) for owner in owners):
+            blocks += await get_add_blocks(app, module, record, manifest, records, arguments={})
+        if blocks:
+            sections.append(
+                ui.Section(name=model.subject_type, title=label, follows=model, blocks=blocks)
+            )
     workflows = {
         f"{app.name}.{workflow.name}": workflow
         for workflow in manifest.workflows
@@ -62,6 +86,23 @@ async def get_home_page(app: type[App], manifest: spec.App) -> ui.Page:
         ]
         sections.append(ui.Section(name="workflows", title="Workflows", blocks=[*cards, *links]))
     return ui.Page(app.name.replace("_", " "), description=app.description, blocks=sections)
+
+
+def find_owner_link(
+    record: spec.Record, owner: spec.Record, manifest: spec.App, records: dict
+) -> str | None:
+    """The value of the add of ``record`` that puts the new row in the list of a row of
+    ``owner``. An add with no such value makes a row that no row of ``owner`` lists."""
+    if record.saves:
+        return
+    given = {entry.name for entry in actions.list_add_entries(record, manifest, records)}
+    links = [
+        field.name
+        for field in record.fields
+        if field.type == owner.name and not field.many and field.name in given
+    ]
+    # With two links to the owner, the add takes the list from the last one.
+    return links[-1] if links else None
 
 
 async def get_workflow_cards(module, workflows: dict, records: dict) -> tuple[list[ui.Card], list]:
@@ -115,16 +156,26 @@ async def get_workflow_cards(module, workflows: dict, records: dict) -> tuple[li
 
 
 async def get_add_blocks(
-    app: type[App], module, record: spec.Record, manifest: spec.App, records: dict
+    app: type[App],
+    module,
+    record: spec.Record,
+    manifest: spec.App,
+    records: dict,
+    arguments: dict[str, str],
 ) -> list:
     """The form that adds a row of ``record``, with a field for each value of the body
     of its add, as ``get_form_field`` says, and under it a link that connects a sign-in
     for each service that the form asks for. A record with ``saves`` has no add. A form
     cannot give rows inside a row, so a record whose add takes them has no form: a form
-    that leaves out a value would make an add that fails."""
+    that leaves out a value would make an add that fails. The form sends ``arguments``
+    as they are, and has no field for them."""
     if record.saves:
         return []
-    entries = actions.list_add_entries(record, manifest, records)
+    entries = [
+        entry
+        for entry in actions.list_add_entries(record, manifest, records)
+        if entry.name not in arguments
+    ]
     if holds_rows_in_a_row(entries):
         return []
     services = {service.slug: service for service in registry.service_registry.declared()}
@@ -137,7 +188,11 @@ async def get_add_blocks(
     form = ui.Form(
         title=f"Add {label}",
         fields=[await get_form_field(module, entry, records, services) for entry in entries],
-        action=ui.Action(label="Add", operation=actions.get_record_operation("add", record)),
+        action=ui.Action(
+            label="Add",
+            operation=actions.get_record_operation("add", record),
+            arguments=arguments,
+        ),
     )
     links = [
         ui.Link(f"Connect a {service.title} sign-in", url=getattr(app, service.slug).connect_url)
@@ -504,9 +559,11 @@ async def get_record_page(
     of another person is a row that does not exist. One section follows the row: where
     its work stands, its fields, a card for each markdown and each file, the question of
     an ``ask`` step, a table for each ``many`` field typed with a record, and its latest
-    runs. A file shows as ``get_file_block`` says, or as ``FILE_GONE``. Under the section
-    are the forms that edit the row and start each ``onDemand`` workflow on it, as
-    ``get_edit_blocks`` and ``get_start_blocks`` say, and the page has Remove."""
+    runs. A file shows as ``get_file_block`` says, or as ``FILE_GONE``. A list of a record
+    that a workflow works on has a section of its own, which follows the listed rows, with
+    the form that adds a row to the list. Under the sections are the forms that edit the
+    row and start each ``onDemand`` workflow on it, as ``get_edit_blocks`` and
+    ``get_start_blocks`` say, and the page has Remove."""
     module = sys.modules[f"{app.package}.manifest"]
     model = getattr(module, record.name)
     row = await model.get_or_none(id=row_id)
@@ -543,11 +600,27 @@ async def get_record_page(
                 shown_file = get_file_block(ui.FileSummary.model_validate(value))
             live.append(ui.Card(title=field.get_label(), blocks=[shown_file]))
     live.append(ui.GateControls(subject))
-    for field in record.fields:
-        if field.many and field.type in records:
-            live.append(await get_listed_table(module, record, field, records, subjects, row))
+    lists = []
+    for field in [field for field in record.fields if field.many and field.type in records]:
+        table = await get_listed_table(module, record, field, records, subjects, row)
+        if field.type not in subjects:
+            live.append(table)
+            continue
+        listed = records[field.type]
+        listed_blocks = [table]
+        if owner_link := find_owner_link(listed, record, manifest, records):
+            listed_blocks += await get_add_blocks(
+                app, module, listed, manifest, records, arguments={owner_link: row.key}
+            )
+        lists.append(
+            ui.Section(
+                name=f"list_{field.name}",
+                follows=getattr(module, listed.name),
+                blocks=listed_blocks,
+            )
+        )
     live.append(await get_runs_table(app, manifest, model, row))
-    blocks = [ui.Section(name="row", follows=subject, blocks=live)]
+    blocks = [ui.Section(name="row", follows=subject, blocks=live), *lists]
     blocks += await get_edit_blocks(module, record, records, lookups, row)
     blocks += await get_start_blocks(app, module, record, manifest, records, row)
     remove = ui.Action(
