@@ -31,7 +31,7 @@ export function AgentPreview({ agent, draft, account, previewAgentId, previewSto
   const [error, setError] = useState('')
   const queryKey = ['agentPreview', account.id, previewAgentId]
   const conversation = useQuery({ queryKey, queryFn: () => chatApi.getPreview(previewAgentId!), enabled: Boolean(previewAgentId), retry: false })
-  const canTalk = canTalkToAgent(account, draft) && (!agent || canTalkToAgent(account, agent))
+  const canTalk = canTalkToAgent(account, draft)
   const disabledReason = disabled ? 'Finishing the draft…'
     : restarting ? 'Starting over…'
       : !canTalk ? 'Only the owner can talk to this private agent.'

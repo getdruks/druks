@@ -13,7 +13,7 @@ import { Page } from '../components/Page'
 import { ModelChooser } from '../components/SettingsPanes'
 import { buildCatalog, type Catalog } from '../components/settings'
 import { MarkdownEditor } from '../druksui/MarkdownEditor'
-import { agentDraftKey, agentExamples, canEditAgent, copyAgent, serviceSignIn } from '../lib/agents'
+import { agentDraftKey, agentExamples, canEditAgent, canTalkToAgent, copyAgent, serviceSignIn } from '../lib/agents'
 import { scheduleCadence } from '../lib/cron'
 import { initials } from '../lib/format'
 import { harnessLabel, payerLabel, subscriptionPlan } from '../lib/harnessDisplay'
@@ -330,7 +330,7 @@ function AgentEditor({ agent, duplicate, account, accounts, collections, service
         queryClient.invalidateQueries({ queryKey: ['agentUsage', saved.id] }),
         queryClient.invalidateQueries({ queryKey: ['agentChannels'] }),
       ])
-      navigate(`/agents/${saved.id}${agent ? '' : '?created=1'}`)
+      navigate(canTalkToAgent(account, saved) ? `/agents/${saved.id}${agent ? '' : '?created=1'}` : '/agents')
     } catch (caught) {
       setError(caught instanceof Error ? caught.message : String(caught))
     } finally {
@@ -386,7 +386,7 @@ function AgentEditor({ agent, duplicate, account, accounts, collections, service
               <input type="radio" name="access" value="private" checked={draft.isPrivate} onChange={() => change({ isPrivate: true })} />
               <Lock aria-hidden="true" />
               <span className="druks-choice-card__title">Only {draft.ownerId === account.id ? 'you' : 'the owner'}</span>
-              <span className="druks-choice-card__text">{draft.ownerId === account.id ? 'Only you and the admins can see it. It runs on your own Claude or ChatGPT plan, or on the shared API key for a tool that takes no plan.' : "Only the owner and the admins can see it. It runs on the owner's Claude or ChatGPT plan, or on the shared API key for a tool that takes no plan."}</span>
+              <span className="druks-choice-card__text">{draft.ownerId === account.id ? 'Only you can see it. It runs on your own Claude or ChatGPT plan, or on the shared API key for a tool that takes no plan.' : "Only the owner can see it. It runs on the owner's Claude or ChatGPT plan, or on the shared API key for a tool that takes no plan."}</span>
             </label>
             <label className="druks-choice-card">
               <input type="radio" name="access" value="everyone" checked={!draft.isPrivate} onChange={() => change({ isPrivate: false })} />
@@ -443,7 +443,7 @@ function AgentEditor({ agent, duplicate, account, accounts, collections, service
                   {accounts.map((entry) => <option key={entry.id} value={entry.id}>{entry.username}{entry.id === account.id ? ' (you)' : ''}</option>)}
                 </Select>
               ) : <output id="agent-owner">{accounts.find((entry) => entry.id === draft.ownerId)?.username}</output>}
-              <span className="druks-field-help">The owner and the admins can change this agent. Only an admin gives it to someone else.</span>
+              <span className="druks-field-help">{draft.isPrivate ? 'Only the owner can change this agent.' : 'The owner and the admins can change this agent.'} Only an admin gives it to someone else.</span>
             </div>
           )}
         </section>

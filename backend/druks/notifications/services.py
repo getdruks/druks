@@ -253,8 +253,8 @@ async def check_answerer(session: AsyncSession, run: Run, account_id: str | None
     """The account of ``account_id``, when it may answer the ask of ``run``. Raises
     AnswerNotAllowedError when it may not."""
     # Who may answer, for the runs resume route, the answer_gate tool, the respond path of
-    # notifications, and Back and Next of an ask step. Only the owner answers a run on a row
-    # that belongs to one account. Only the approver answers an ask that names one.
+    # notifications, and Back and Next of an ask step. Only an account that sees the run, as
+    # Run.is_visible_to says, answers it. Only the approver answers an ask that names one.
     # Otherwise, only the admin of an app's channel answers a question that a chat on
     # that channel asked. Else only the run's account or an admin answers the question of a
     # run with no subject, which went to that account, also in a chat. Only the team and
@@ -263,8 +263,8 @@ async def check_answerer(session: AsyncSession, run: Run, account_id: str | None
     conversation = (
         await session.get(Conversation, run.conversation_id) if run.conversation_id else None
     )
-    # Before the approver: an ask never opens the row of one account to another.
-    if run.is_hidden_from(account_id):
+    # Before the approver: an ask never opens a hidden run to another account.
+    if await run.is_hidden_from(account_id):
         reason = OWNER_ONLY_MESSAGE.format(key=run.subject_key)
         # A link in a message names nobody, so the owner answers in Druks.
         if run_link := run.get_link():

@@ -308,6 +308,7 @@ form. **Discard changes** keeps the current instructions. Each AI action starts 
 of a Chat instruction in a fresh sandbox: `chat.draft_agent` or
 `chat.improve_instructions`. Settings gives each instruction its CLI, its model, and
 the login that it bills. Like every run, each one shows on the run page with its cost.
+Only the person who started it can open it.
 The editor waits for the run, and shows the reason when the run fails. The agent has
 three minutes for each run.
 
@@ -327,8 +328,8 @@ The panel says who pays and shows the cost of its chat turns as they run.
 There is no cost cap. Send one message at a time. The next message uses your edits.
 
 Only the person who made the preview can open it. Try it is off when you cannot
-talk to the saved agent or the draft. This includes an admin who edits another
-person's private agent. The panel gives the reason.
+talk to the draft, such as when an admin makes another person's agent private. The
+panel gives the reason.
 
 Leaving the editor keeps the preview. Edit restores your preview for that agent.
 For New agent and each copy, the browser keeps the id of the preview with the draft,
@@ -349,8 +350,9 @@ can report into the preview and remain in Activity and the Dashboard.
 
 ### Save or delete an agent
 
-Create opens the agent page with **Chat now**. Its owner or an admin edits and
-deletes it. The delete dialog counts everyone's conversations, schedules, and live runs.
+Create opens the agent page with **Chat now**. The owner or an admin edits and
+deletes a public agent. Only the owner edits and deletes a private one. The delete
+dialog counts everyone's conversations, schedules, and live runs.
 A delete stops running, waiting, and queued runs, live chat turns, and schedules.
 The agent, its conversations, and its schedules keep their rows and links with a
 `deleted_at` timestamp. They leave all lists and lookups. Reminders send nothing
@@ -371,7 +373,8 @@ stays open. **Delete agent** then deletes the original.
 
 The Agents page lists only the agents that you can use, admins included. Your own
 agents show under **Yours**. Other people's public agents show under **From coworkers**.
-An admin can still open another account's private agent from its link.
+Only its owner can open a private agent, also from its link. To an admin, another
+person's private agent does not exist.
 Search matches names and descriptions.
 Each row opens the agent page. Its menu offers Duplicate to everyone who can see it.
 It also offers Edit and Delete when you can change it.
@@ -398,7 +401,8 @@ Before a change from **Everyone** to **Only you**, the editor lists the other
 accounts with conversations or schedules. It also lists the schedules that stop, the
 Slack channel that Save removes, and who pays after the change. Save removes that
 channel and stops the schedules of accounts other than the owner. The owner or an
-admin can make this change. The conversations stay.
+admin can make this change. An admin who makes another person's agent private no longer
+sees it. The conversations stay.
 Each turn adds the agent's instructions to the Chat prompt. The turn runs on
 the agent's harness and model. Its sandbox holds the sign-ins of the person who
 asks, and only at the services that the agent lists.
@@ -430,9 +434,8 @@ able to use the workflow's app.
 
 The header shows access, the Slack channel, and the same weekly activity as the
 Agents list. **Chat** opens your newest web chat with this agent. If you have
-none, it opens a new chat. An admin who opens another person's private agent
-sees why Chat is off. Its owner or an admin can select **Edit**, or **Delete**
-in the menu.
+none, it opens a new chat. Its owner can select **Edit**, or **Delete** in the menu.
+For a public agent, an admin can too.
 
 Each run that waits for you has an **Answer** link. These links use the
 [Dashboard's waiting rule](concepts.md#current-work-on-the-dashboard).
@@ -1082,7 +1085,8 @@ of items in each list. The same window lets you change a schedule on either page
 Some asks fit no tool, such as "get the price from this site every 2 hours".
 For these, the agent calls `chat_run_task` with the task in words. The
 tool starts a `chat.run_task` run in a fresh sandbox. Like every run, it shows
-on the run page with its cost.
+on the run page with its cost. Only the person that the run belongs to can open the
+task of a private agent or of a preview.
 
 In the sandbox, the conversation's agent does the
 task with its instructions and its model, on its billing, and with only its

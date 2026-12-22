@@ -96,16 +96,6 @@ it('restores a preview and Start over replaces it with an empty chat', async () 
   expect(screen.getByText('This preview stays out of Chat.')).toBeTruthy()
 })
 
-it('turns Try it off for an admin editing another person’s private agent', async () => {
-  mount({ ...agent, isPrivate: true }, { ...account, id: 'admin', role: 'admin' })
-  await waitFor(() => expect(chatApi.getPreview).toHaveBeenCalled())
-  expect(screen.getByText('Only the owner can talk to this private agent.')).toBeTruthy()
-  expect(screen.queryByText(/Runs for real/)).toBeNull()
-  expect(screen.getByLabelText('Message')).toHaveProperty('disabled', true)
-  expect(screen.getByRole('button', { name: 'Start over' })).toHaveProperty('disabled', true)
-  expect(chatApi.preview).not.toHaveBeenCalled()
-})
-
 it('gives the reason for a private draft of another owner before the preview read answers', async () => {
   vi.mocked(chatApi.getPreview).mockReturnValue(new Promise(() => {}))
   const rendered = mount(undefined, account, 'draft-1')

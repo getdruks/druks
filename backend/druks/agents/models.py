@@ -109,9 +109,7 @@ class Agent(Model, Uuid7Pk, SoftDelete):
                 cls.id == agent_id,
                 cls.is_active,
                 cls.kind == AgentKind.PUBLISHED,
-                sqlalchemy.or_(
-                    account.is_admin, cls.is_private.is_(False), cls.owner_id == account.id
-                ),
+                sqlalchemy.or_(cls.is_private.is_(False), cls.owner_id == account.id),
             )
         )
         if agent:
@@ -342,15 +340,13 @@ class Agent(Model, Uuid7Pk, SoftDelete):
                 not agent
                 or agent.published_id
                 or (agent.kind == AgentKind.DRAFT and not conversation)
+                or (agent.kind == AgentKind.PUBLISHED and not editor.can_talk_to(agent))
             ):
                 raise ObjectNotFound("agent", {"id": agent_id})
             if agent.kind == AgentKind.PUBLISHED:
                 published = agent
                 if not editor.can_edit(published):
                     raise PermissionDenied("Only the agent's owner or an admin can preview it.")
-                if not editor.can_talk_to(published):
-                    owner = await session.get(Account, published.owner_id)
-                    raise PermissionDenied(PRIVATE_AGENT_MESSAGE.format(owner=owner.username))
         await cls.check_owner(
             session,
             editor=editor,

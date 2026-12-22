@@ -117,12 +117,13 @@ async def test_a_slug_is_unique_among_the_live_agents(tmp_path: Path, druks_db):
     assert freed.status_code == 201
 
 
-async def test_another_member_cannot_see_or_change_a_private_agent(tmp_path: Path, druks_db):
+async def test_only_the_owner_sees_or_changes_a_private_agent(tmp_path: Path, druks_db):
     admin = await Account.get_or_create(druks_db, "admin@example.com")
     owner = await Account.get_or_create(druks_db, "owner@example.com")
     other = await Account.get_or_create(druks_db, "other@example.com")
     owner_headers = {IDENTITY_HEADER: owner.username}
     other_headers = {IDENTITY_HEADER: other.username}
+    admin_headers = {IDENTITY_HEADER: admin.username}
 
     with header_client(tmp_path) as client:
         private = client.post(
@@ -132,7 +133,7 @@ async def test_another_member_cannot_see_or_change_a_private_agent(tmp_path: Pat
             "/api/agents", json={**AGENT, "name": "Reviewer"}, headers=owner_headers
         ).json()
         listed_by_other = client.get("/api/agents", headers=other_headers)
-        listed_by_admin = client.get("/api/agents", headers={IDENTITY_HEADER: admin.username})
+        listed_by_admin = client.get("/api/agents", headers=admin_headers)
         update = {
             **AGENT,
             "ownerId": owner.id,
@@ -142,18 +143,18 @@ async def test_another_member_cannot_see_or_change_a_private_agent(tmp_path: Pat
         }
         private_url = f"/api/agents/{private['id']}"
         public_url = f"/api/agents/{public['id']}"
-        opened_by_admin = client.get(private_url, headers={IDENTITY_HEADER: admin.username})
-        refused = client.post(
-            f"{private_url}/schedules",
-            headers={IDENTITY_HEADER: admin.username},
-            json={"task": "Check releases", "for_each": [], "cron": "0 9 * * *"},
-        )
+        schedule = {"task": "Check releases", "for_each": [], "cron": "0 9 * * *"}
         private_requests = [
-            client.get(private_url, headers=other_headers),
-            client.put(private_url, json=update, headers=other_headers),
-            client.delete(private_url, headers=other_headers),
-            client.get(f"{private_url}/conversations", headers=other_headers),
-            client.get(f"{private_url}/schedules", headers=other_headers),
+            response
+            for headers in (other_headers, admin_headers)
+            for response in (
+                client.get(private_url, headers=headers),
+                client.put(private_url, json=update, headers=headers),
+                client.delete(private_url, headers=headers),
+                client.get(f"{private_url}/conversations", headers=headers),
+                client.get(f"{private_url}/schedules", headers=headers),
+                client.post(f"{private_url}/schedules", json=schedule, headers=headers),
+            )
         ]
         public_requests = [
             client.put(public_url, json={**update, "name": "Reviewer"}, headers=other_headers),
@@ -163,9 +164,7 @@ async def test_another_member_cannot_see_or_change_a_private_agent(tmp_path: Pat
 
     assert [agent["id"] for agent in listed_by_other.json()] == [public["id"]]
     assert [agent["id"] for agent in listed_by_admin.json()] == [public["id"]]
-    assert opened_by_admin.json()["id"] == private["id"]
-    assert refused.status_code == 403
-    assert [response.status_code for response in private_requests] == [404] * 5
+    assert [response.status_code for response in private_requests] == [404] * 12
     assert [response.status_code for response in public_requests] == [403, 403]
     assert deleted_by_owner.status_code == 204
 

@@ -4804,8 +4804,7 @@ async def test_anyone_talks_to_a_public_agent_and_only_its_owner_to_a_private_on
     assert started.status_code == 201
     assert (await druks_db.get(Conversation, started.json()["id"])).agent_id == private.id
     assert stranger.status_code == 404
-    assert admin.status_code == 403
-    assert PRIVATE_AGENT_MESSAGE.format(owner="owner@example.com") in admin.text
+    assert admin.status_code == 404
     assert public_started.status_code == 201
     assert (await druks_db.get(Conversation, public_started.json()["id"])).agent_id == public.id
 

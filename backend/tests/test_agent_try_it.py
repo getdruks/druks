@@ -196,7 +196,7 @@ async def test_only_who_can_change_and_talk_to_an_agent_previews_its_draft(
             json={"draft": {**draft, "isPrivate": False}},
             headers=headers,
         )
-        assert refused.status_code == 403
+        assert refused.status_code == 404
     admin = {IDENTITY_HEADER: "admin@example.com"}
     public = (await client.post("/api/agents", json={**AGENT, "name": "Public"})).json()
     url = f"/api/agents/previews/{public['id']}"
@@ -208,9 +208,7 @@ async def test_only_who_can_change_and_talk_to_an_agent_previews_its_draft(
     saved = await Agent.get(druks_db, id=public["id"])
     saved.is_private = True
     await druks_db.commit()
-    refused = await client.post(url, json=shared, headers=admin)
-    assert refused.status_code == 403
-    assert PRIVATE_AGENT_MESSAGE.format(owner=editor.username) in refused.text
+    assert (await client.post(url, json=shared, headers=admin)).status_code == 404
 
 
 async def test_a_message_keeps_its_draft_until_the_turn_ends_and_next_message_uses_edits(
