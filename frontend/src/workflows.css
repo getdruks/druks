@@ -241,6 +241,8 @@ button.wf-chip:hover { background: color-mix(in srgb, var(--druks-color-accent) 
 .wf-value { display: grid; grid-template-columns: minmax(0, 1fr) 148px 36px; align-items: center; gap: 8px; }
 .wf-check { display: flex; align-items: center; gap: 10px; min-height: 32px; font-size: 14px; cursor: pointer; }
 .wf-check input { width: 16px; height: 16px; margin: 0; accent-color: var(--druks-color-accent); }
+.wf-access { display: flex; align-items: baseline; gap: 10px; margin: 0; font-size: 14px; }
+.wf-access + .wf-check { margin-top: 6px; }
 .wf-choices { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 12px; }
 .wf-choices button { text-align: left; cursor: pointer; }
 .wf-events { border: 1px solid var(--druks-color-border-default); border-radius: 10px; overflow: hidden; }

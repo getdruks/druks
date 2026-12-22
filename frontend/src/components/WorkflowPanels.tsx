@@ -266,12 +266,15 @@ function Step({ row, ...props }: PanelProps & { row: StepRow }) {
   const { text, workflow, problems, onEdit, onYaml } = props
   const { step, instruction, instructionIndex, index, kind, prompt, known, used } = row
   const { event, files } = workflow
+  const [isAccessOpen, setIsAccessOpen] = useState(false)
   const base = ['steps', index]
   const results = kind === 'agent' ? instruction?.outputs ?? [] : step.outputs ?? []
   const outputPath = kind === 'agent' ? ['instructions', instructionIndex, 'outputs'] : [...base, 'outputs']
   const otherUsers = workflow.steps.filter((other) => other !== row && other.step.instruction && other.step.instruction === step.instruction)
   const signIn = event?.signIn
-  const access = signIn ? signIn.access.length ? signIn.access.map((name) => `${signIn.slug}.${name}`) : [signIn.slug] : []
+  const accessLabels: Record<string, string> = signIn?.access.length
+    ? Object.fromEntries(signIn.access.map((name) => [`${signIn.slug}.${name}`, workflowLabel(name)]))
+    : signIn ? { [signIn.slug]: event.service } : {}
   const needs = step.needs ?? []
   const showsNeeds = needs.length < 2 && !needs[0]?.includes('.')
   const ask = step.ask ?? []
@@ -280,7 +283,7 @@ function Step({ row, ...props }: PanelProps & { row: StepRow }) {
   const kept = extraKeys(step, ['name', 'run', 'instruction', 'ask', 'uses', 'outputs', 'access', 'needs'])
   if (instruction) kept.push(...extraKeys(instruction, ['name', 'prompt', 'outputs']))
   if (!showsNeeds) kept.push('needs')
-  if (step.access?.some((name) => !access.includes(name))) kept.push('access')
+  if (step.access?.some((name) => !accessLabels[name])) kept.push('access')
   if (kind === 'values' || kind !== 'script' && step.outputs?.length) kept.push('outputs')
   if (runsInBox) kept.push(...results.flatMap((entry) => extraKeys(entry, ['name', 'type', 'many'])))
 
@@ -329,11 +332,17 @@ function Step({ row, ...props }: PanelProps & { row: StepRow }) {
       <Errors problems={problems} field="uses" />
     </label>}
     {(kind === 'script' || instruction) && <Values {...props} entries={results} giver={index} path={outputPath} />}
-    {runsInBox && signIn && <fieldset {...invalid(problems, 'access')}>
+    {signIn && (runsInBox || step.access) && <fieldset {...invalid(problems, 'access')}>
       <legend className="druks-control-label">{event.service} access</legend>
-      {access.map((name) => <label key={name} className="wf-check">
+      <p className="wf-access">
+        {step.access?.map((name) => accessLabels[name] ?? name).join(', ') || 'None'}
+        {runsInBox && <button type="button" className="wf-quiet" aria-expanded={isAccessOpen} onClick={() => setIsAccessOpen(!isAccessOpen)}>
+          {isAccessOpen ? 'Close' : 'Change'}
+        </button>}
+      </p>
+      {isAccessOpen && Object.entries(accessLabels).map(([name, label]) => <label key={name} className="wf-check">
         <input type="checkbox" checked={step.access?.includes(name) ?? false} onChange={() => toggle('access', name)} {...invalid(problems, 'access')} />
-        {name === signIn.slug ? event.service : workflowLabel(name.slice(signIn.slug.length + 1))}
+        {label}
       </label>)}
       <Errors problems={problems} field="access" />
     </fieldset>}

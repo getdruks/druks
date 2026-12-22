@@ -237,6 +237,21 @@ describe('WorkflowEditorPage', () => {
     expect(screen.getByRole('radio', { name: 'Mail arrives' })).toBeTruthy()
   })
 
+  it('shows the access of a service step, and changes the access of a script behind Change', async () => {
+    const text = `${SAMPLE.replace('run: echo', 'call: google_drive.get_file, access: [google_drive.read]')}runs:\n  onEvent:\n    google_drive.file_created: {}\n`
+    vi.spyOn(api, 'readWorkflowFile').mockResolvedValue({ ...SAVED, text })
+    vi.spyOn(api, 'checkWorkflowFile').mockResolvedValue(VALID)
+    renderEditor(<WorkflowEditPage />, '/workflows/edit?file=scan.yaml')
+
+    expect((await screen.findByRole('group', { name: 'Google Drive access' })).textContent).toBe('Google Drive accessRead')
+    fireEvent.click(screen.getByRole('button', { name: /^Print/ }))
+    expect(screen.getByRole('group', { name: 'Google Drive access' }).textContent).toBe('Google Drive accessNoneChange')
+    fireEvent.click(screen.getByRole('button', { name: 'Change' }))
+    fireEvent.click(screen.getByRole('checkbox', { name: 'Files' }))
+    fireEvent.click(screen.getByRole('link', { name: 'YAML' }))
+    expect(screen.getByLabelText<HTMLTextAreaElement>('Workflow').value).toContain('{name: print, run: date, access: [google_drive.files]}')
+  })
+
   it('removes the second of two steps with one name, and saves over the text that it opened', async () => {
     const text = SAMPLE.replace('name: print', 'name: count')
     vi.spyOn(api, 'readWorkflowFile').mockResolvedValueOnce({ ...SAVED, text })
