@@ -43,6 +43,7 @@ import {
 } from '../api/types'
 import { appLabel } from '../apps/registry'
 import { workflowLabel } from '../lib/workflows'
+import { connectionIdentity, toggleApp } from '../lib/connections'
 import { money, relTimeFromIso, secondsUntil } from '../lib/format'
 import { useUsageToday } from '../lib/useUsage'
 import { useTicker } from '../lib/useTicker'
@@ -1091,19 +1092,6 @@ function ServiceDetail({
   )
 }
 
-function connectionIdentity(connection: Connection): string | null {
-  const identity = connection.identity
-  return (
-    identity.email ??
-    identity.username ??
-    identity.login ??
-    identity.subscription ??
-    identity.name ??
-    identity.subject ??
-    null
-  )
-}
-
 const reconnectHint = 'Reconnect to try to record account identity.'
 
 function missingIdentityCopy(connection: Connection): { label: string; hint: string } {
@@ -1170,11 +1158,10 @@ function ServiceAccess({ service }: { service: Service }) {
       .catch((e) => setError(e instanceof Error ? e.message : String(e)))
       .finally(() => setBusy(false))
   }
-  const setApps = (connection: Connection, apps: string[]) => {
+  const toggle = (connection: Connection, app: string) => {
     setBusy(true)
     setError(null)
-    void api
-      .setConnectionApps(connection.id, apps)
+    void toggleApp(service, connection, app)
       .then(() => queryClient.invalidateQueries({ queryKey: ['services'] }))
       .catch((e) => setError(e instanceof Error ? e.message : String(e)))
       .finally(() => setBusy(false))
@@ -1218,15 +1205,7 @@ function ServiceAccess({ service }: { service: Service }) {
                   type="checkbox"
                   checked={connection.apps.includes(app)}
                   disabled={busy}
-                  onChange={(event) =>
-                    setApps(
-                      connection,
-                      // A sign-in keeps the name of a removed app, which the server refuses.
-                      service.signInApps.filter((each) =>
-                        each === app ? event.target.checked : connection.apps.includes(each),
-                      ),
-                    )
-                  }
+                  onChange={() => toggle(connection, app)}
                 />{' '}
                 {declarerLabel(app)} runs on this sign-in
                 {service.sharedApps.includes(app) &&

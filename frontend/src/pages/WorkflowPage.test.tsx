@@ -4,7 +4,7 @@ import { afterEach, describe, expect, it, vi } from 'vitest'
 import { Router } from 'wouter'
 
 import { api } from '../api/client'
-import type { WorkflowDetail, WorkflowRun } from '../api/types'
+import type { Connection, Service, WorkflowDetail, WorkflowRun } from '../api/types'
 import { WorkflowPage } from './WorkflowPage'
 
 const account = { id: 'a1', username: 'ana', isDefault: true, role: 'member' as const }
@@ -62,5 +62,30 @@ describe('WorkflowPage', () => {
     )
 
     expect(await screen.findByText('Every day at 11:45 (UTC)')).toBeTruthy()
+  })
+
+  it('asks for a sign-in, then turns an event workflow on for it', async () => {
+    const signIn = { id: 's1', apps: [], identity: { email: 'ana@example.com' }, revokedAt: null } as unknown as Connection
+    const gmail = { slug: 'gmail', signInApps: ['daily-tip-note'], connections: [signIn] } as unknown as Service
+    vi.spyOn(api, 'readWorkflow').mockResolvedValue({ ...workflow, signIns: { gmail: 'Gmail' } })
+    vi.spyOn(api, 'services')
+      .mockResolvedValueOnce([{ ...gmail, connections: [{ ...signIn, revokedAt: '2026-12-18T12:00:00Z' }] }])
+      .mockResolvedValueOnce([gmail])
+      .mockResolvedValue([{ ...gmail, connections: [{ ...signIn, apps: ['daily-tip-note'] }] }])
+    const save = vi.spyOn(api, 'setConnectionApps').mockResolvedValue(signIn)
+    const client = new QueryClient({ defaultOptions: { queries: { retry: false } } })
+    render(
+      <QueryClientProvider client={client}>
+        <Router><WorkflowPage name="daily-tip-note" account={account} /></Router>
+      </QueryClientProvider>,
+    )
+
+    await screen.findByRole('link', { name: 'Connect a Gmail sign-in' })
+    void client.invalidateQueries({ queryKey: ['services'] })
+    fireEvent.click(await screen.findByRole('switch', { name: 'Run this workflow on ana@example.com' }))
+
+    expect(await screen.findByText('On')).toBeTruthy()
+    expect(save).toHaveBeenCalledWith('s1', ['daily-tip-note'])
+    expect(screen.queryByRole('link', { name: 'Connect a Gmail sign-in' })).toBeNull()
   })
 })
