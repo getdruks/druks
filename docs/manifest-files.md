@@ -76,9 +76,10 @@ First the check decides what one file can decide by itself:
   [A run in its repository](#a-run-in-its-repository).
 - A record has at most one field with `key: true`. A `key` field has no
   `many`, because a key holds one value.
-- Each entry of `columns` is a field of the record or `status`, once. No
-  column is a `markdown` field. The `columns` of a record that a workflow works
-  on hold its key. See
+- Each entry of `columns` is a field of the record or `status`, once. Only a
+  record that a workflow works on can have `status`. No column is a `markdown`
+  field. If the rows have a page, `columns` must include the key field when
+  the record has one. See
   [The home page of an App file](#the-home-page-of-an-app-file).
 - The `name` of a record is letters, digits and underscores, and it starts
   with a letter, such as `PeerRepo`. A record does not take the name of a
@@ -1179,7 +1180,7 @@ On replay, Druks skips each finished try and each finished wait.
 
 Druks makes one table class for each record of the file, as a Python app
 writes in `models.py`. The table is `<app>_<record>`, with the record name in
-snake case. A record that a workflow of the file works on is a
+snake case. A record with [a page for each row](#the-page-of-a-row) is a
 `StoredSubject`, and each other record is a `Model`. Each field is one column
 with the name of the field. A field is not an attribute of the class, so code
 of the `python` package writes and reads a row by the field names through the
@@ -1441,7 +1442,7 @@ run are one transaction, so a refusal changes no table:
 | A record field that changes between one value and `many` | Keeps the old column, as for a removed field, and adds the new one. |
 | `choices`, or a change between `text`, `markdown`, `slug` and `repository` | Changes nothing, because each is a text column. |
 | Another `key` field | Moves the unique rule to the new key. |
-| A workflow for a record that had none | Adds `created_at` and `updated_at`, or makes the kept ones required again. Each row with no time takes the time of the change. |
+| The rows of a record get [a page](#the-page-of-a-row) | Adds `created_at` and `updated_at`, or makes the kept ones required again. Each row with no time takes the time of the change. |
 
 When the rows do not fit a change, such as a new `key` field on a table with
 rows, `druks init-db` changes nothing. The error names the app, the record and
@@ -1468,19 +1469,20 @@ does not start. See
 ### The home page of an App file
 
 The home page of an App file has one list for each record that a workflow of
-the file works on, in the order of the file. Each list shows the rows of its
-record, newest movement first, at most 100. A list of a record whose key is a
-sign-in shows only the rows of the person who reads it. The list updates
-while runs move.
+the file works on or that has an `editable` field. The lists follow the order
+of the file. Each list shows the rows of its record, newest movement first,
+at most 100. A list of a record whose key is a sign-in shows only the rows of
+the person who reads it. A list updates while runs move on its rows.
 
 When a `many` field of another record lists the record, its rows are on
 [the page of the row](#the-page-of-a-row) that lists them, and not on the home
 page. The home page then has only the rows that no such page shows, and no list
-when there are none. This needs a workflow on the record that holds the `many`
-field, because only then do its rows have a page.
+when there are none. This rule applies only when the rows of the record that
+holds the `many` field have a page.
 
 `columns` gives the columns of the list and their order. Each is the name of a
-field, or `status`, which shows where the work on the row stands:
+field, or `status`, which shows where the work on the row stands. In this
+example, a workflow works on `Peer`.
 
 ```yaml
 records:
@@ -1493,9 +1495,11 @@ records:
 ```
 
 With no `columns`, the list shows the key, then each other field in the order
-of the file, then `status`. A `markdown` field has no column, because a cell
-holds one line. A record with no key gets a first column that shows the record
-name and the id of the row, such as "peer 3". Each cell shows its field:
+of the file. Only a record that a workflow works on has `status` at the end.
+The check refuses `status` in `columns` for any other record.
+A `markdown` field has no column, because a cell holds one line. A record with
+no key gets a first column that shows the record name and the id of the row,
+such as "peer 3". Each cell shows its field:
 
 | Field | Cell |
 | --- | --- |
@@ -1507,7 +1511,7 @@ name and the id of the row, such as "peer 3". Each cell shows its field:
 | `file` | The name of the file, which opens it. "The file is gone." when someone deleted the file. |
 | `approval` | The username and the time while the approved values match the row. |
 | The key | The key, which opens [the page of the row](#the-page-of-a-row). |
-| A record | The key of the linked row. It opens the page of that row when a workflow works on its record. |
+| A record | The key of the linked row. It opens the page of that row if it has one. |
 | `many` with a record | The number of rows that the field lists. |
 | `many` with a plain type | The values, joined by commas. |
 
@@ -1517,9 +1521,9 @@ underscore into a space and capitalizes the first letter, so `compared_at` is
 "Compared at". The title of a list is the name of its record. The table of an
 `ask` step titles its columns the same way.
 
-Under the list, a form adds a row: "Add Peer". For a record that another record
-lists, the form is on the page of the row that lists it, when the add takes the
-field that links to that row. The form sends the add action of
+If the record has an add action, a form such as "Add Peer" goes under the
+list. If the add takes a link to the row that lists the record, the form
+goes on the page of that row. The form sends the add action of
 the record, with one field for each value of the body of the add, in the
 order of the body, as [Install an App file](#install-an-app-file) says. The
 label and the `help` of each field are those of the body. A required value is
@@ -1574,14 +1578,19 @@ home page instead.
 
 ### The page of a row
 
-Each row of a record that a workflow of the file works on has a page, at
-`/<app>/<record>/<id>`. The key cell of the home page opens it, and so does a
-decision on the Dashboard. The title of the page is the key of the row, or the
-name of the record and the id of the row for a record with no key. The page
+Each row has a page at `/<app>/<record>/<id>` if a workflow of the file works
+on its record or the record has an `editable` field. The key cell in a list
+and a link to the row open its page. A decision on the Dashboard also opens
+the page. The title of the page is the key of the row, or the name of the
+record and the id of the row for a record with no key. The page
 of a row that holds a sign-in opens only for the person who signed in. For
 anyone else it says that no such row exists.
 
-The page shows the work of the row in one part that updates while runs move:
+When no workflow works on the record, the page shows the fields, the rows
+that the row lists and the edit form. It has no status, question or runs.
+
+When a workflow works on the record, the page shows the work of the row in
+one part that updates while runs move:
 
 - Where the work on the row stands, as the status cell of the home page shows
   it, and then each field of the row with its cell, in the order of the file. A
@@ -1591,8 +1600,8 @@ The page shows the work of the row in one part that updates while runs move:
   someone deleted shows "The file is gone."
 - The question of an `ask` step that waits on the row, with its answer.
 - For each `many` field that lists a record, a table of the rows that it lists,
-  in the `columns` of the listed record. A row of a record that no workflow
-  works on has no page, so its key opens nothing and it has no `status`. A list
+  in the `columns` of the listed record. The key opens the page of the listed
+  row if it has one. Only a record that a workflow works on has `status`. A list
   of a record that a workflow works on is a part of its own after the runs. It
   updates while runs move on its rows. Under it is the form that adds a row to
   the list, such as "Add Peer". The form has no field for the link to this row,
@@ -1610,8 +1619,9 @@ runs `onDemand` has a form that starts it on the row. Its button is the
 `label` of the workflow, or "Start" and its name. Each input starts with its
 `default`. An input named like a field starts empty, and a start that leaves
 it empty takes the value of the row. A workflow whose inputs hold rows inside a
-row has no form. Remove asks first, cancels the runs of the row that still
-go, and opens the home page.
+row has no form. Only a record that a workflow works on has Remove.
+Remove asks first, cancels the runs of the row that still go, and opens the
+home page.
 
 When the `python` package of the file declares a page with `subject=` for a
 record, that page is the page of its rows instead.
