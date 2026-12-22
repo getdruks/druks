@@ -53,6 +53,7 @@ class ServiceResponse(Schema):
     install_url: str
     is_oauth: bool
     scopes: list[str]
+    identity_scopes: list[str]
     used_by: list[str]
     # The apps and the Workflow files that a person lets run on a sign-in of the service.
     sign_in_apps: list[str]
@@ -72,6 +73,7 @@ class ServiceResponse(Schema):
         managed_by: str = "",
         install_url: str = "",
     ) -> "ServiceResponse":
+        client = service.Authentication.get_client()
         return cls(
             slug=service.slug,
             title=service.title,
@@ -87,6 +89,7 @@ class ServiceResponse(Schema):
             install_url=install_url,
             is_oauth=service.Authentication.has_sign_in(),
             scopes=list(service.scopes()),
+            identity_scopes=list(client.identity_scopes) if client else [],
             used_by=[declaration.label for declaration in service.declarations()],
             sign_in_apps=service.list_sign_in_apps(),
             shared_apps=service.list_shared_apps(),

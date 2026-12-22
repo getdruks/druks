@@ -2,7 +2,7 @@ import { QueryClient, QueryClientProvider } from '@tanstack/react-query'
 import { act, cleanup, fireEvent, render, screen } from '@testing-library/react'
 import { afterEach, describe, expect, it, vi } from 'vitest'
 
-import type { Service } from '../api/types'
+import type { Connection, Service } from '../api/types'
 import { ServicesPane } from './SettingsPanes'
 
 const PEM = '-----BEGIN RSA PRIVATE KEY-----\nline-one\nline-two\n-----END RSA PRIVATE KEY-----'
@@ -43,6 +43,7 @@ const disconnected: Service = {
   installUrl: '',
   isOauth: false,
   scopes: [],
+  identityScopes: [],
   usedBy: [],
   signInApps: [],
   sharedApps: [],
@@ -88,10 +89,24 @@ const pasteOnly: Service = {
   installUrl: '',
   isOauth: false,
   scopes: [],
+  identityScopes: [],
   usedBy: [],
   signInApps: [],
   sharedApps: [],
   connections: [],
+}
+
+const signIn: Connection = {
+  id: 'sign-in-1',
+  provider: 'github',
+  scopes: [],
+  apps: [],
+  identity: { login: 'octocat' },
+  identityStatus: null,
+  identityError: null,
+  connectedAt: '2026-09-05T08:00:00Z',
+  revokedAt: null,
+  revokedReason: '',
 }
 
 function stubFetch(states: Service[][]) {
@@ -156,25 +171,13 @@ describe('ServicesPane', () => {
   })
 
   it('lets a person choose the apps that run on a sign-in', async () => {
-    const signIn = {
-      id: 'sign-in-1',
-      provider: 'github',
-      scopes: [],
-      apps: ['removed-long-ago'],
-      identity: { login: 'octocat' },
-      identityStatus: null,
-      identityError: null,
-      connectedAt: '2026-09-05T08:00:00Z',
-      revokedAt: null,
-      revokedReason: '',
-    }
     const service = {
       ...connected,
       isOauth: true,
       usedBy: ['reply-to-email.github'],
       signInApps: ['digest', 'reply-to-email'],
       sharedApps: ['digest'],
-      connections: [signIn],
+      connections: [{ ...signIn, apps: ['removed-long-ago'] }],
     }
     const fetchMock = stubFetch([[service]])
     renderPane(false)
@@ -191,6 +194,27 @@ describe('ServicesPane', () => {
       '/api/oauth/connections/sign-in-1/apps',
       JSON.stringify({ apps: ['digest'] }),
     ])
+  })
+
+  it('offers Reconnect on a live sign-in only when it lacks a permission of an app', async () => {
+    const open = vi.fn()
+    vi.stubGlobal('open', open)
+    stubFetch([[{
+      ...connected,
+      isOauth: true,
+      scopes: ['email', 'mail.read', 'offline_access'],
+      identityScopes: ['email', 'offline_access'],
+      connections: [
+        { ...signIn, scopes: ['https://provider.example/email', 'mail.read'] },
+        { ...signIn, id: 'sign-in-2', scopes: ['https://provider.example/email'] },
+      ],
+    }]])
+    renderPane(false)
+    fireEvent.click(await screen.findByRole('button', { name: 'View GitHub' }))
+
+    fireEvent.click(screen.getByRole('button', { name: 'Reconnect' }))
+
+    expect(open).toHaveBeenCalledWith('/api/oauth/github/connect?connection=sign-in-2')
   })
 
   it('confirms service removal and refreshes its connection state', async () => {

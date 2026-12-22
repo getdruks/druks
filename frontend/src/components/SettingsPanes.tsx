@@ -1166,8 +1166,11 @@ function ServiceAccess({ service }: { service: Service }) {
       .catch((e) => setError(e instanceof Error ? e.message : String(e)))
       .finally(() => setBusy(false))
   }
+  // A provider can grant an identity scope under another name, or leave it out of its answer.
   const missingScopes = (connection: Connection) =>
-    service.scopes.filter((scope) => !connection.scopes?.includes(scope))
+    service.scopes.filter(
+      (scope) => !service.identityScopes.includes(scope) && !connection.scopes?.includes(scope),
+    )
   const live = service.connections.filter((connection) => !connection.revokedAt)
   const revoked = service.connections.filter((connection) => connection.revokedAt)
 

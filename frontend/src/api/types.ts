@@ -1160,6 +1160,7 @@ export interface Service {
   installUrl: string
   isOauth: boolean
   scopes: string[]
+  identityScopes: string[]
   usedBy: string[]
   /** The apps and the Workflow files that a person lets run on a sign-in of the service. */
   signInApps: string[]

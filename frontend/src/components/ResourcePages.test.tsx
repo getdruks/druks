@@ -173,6 +173,7 @@ describe('Account grant groups', () => {
         installUrl: '',
         isOauth: true,
         scopes: [],
+        identityScopes: [],
         usedBy: ['inbox_manager'],
         signInApps: [],
         sharedApps: [],
