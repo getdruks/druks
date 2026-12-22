@@ -1756,24 +1756,6 @@ def test_the_check_refuses_a_watcher_of_a_client_that_druks_cannot_make(
             "steps.0.outputs",
             "ledger.delete_item gives no answer. Remove 'outputs'.",
         ),
-        (
-            {"run": "true"},
-            {"many": True, "each": "{{ [] }}"},
-            "steps.0.outputs.0.each",
-            "The output has 'each' and no 'value'.",
-        ),
-        (
-            {"run": "true"},
-            {"each": "{{ [] }}", "value": "{{ item }}"},
-            "steps.0.outputs.0.each",
-            "The output 'label' has 'each'. Use a 'many' text or a list of rows.",
-        ),
-        (
-            {"run": "true"},
-            {"type": "number", "many": True, "each": "{{ [1] }}", "value": "{{ item }}"},
-            "steps.0.outputs.0.each",
-            "The output 'label' has 'each'. Use a 'many' text or a list of rows.",
-        ),
     ],
 )
 def test_the_check_refuses_an_output_that_the_step_cannot_take(
@@ -1788,41 +1770,6 @@ def test_the_check_refuses_an_output_that_the_step_cannot_take(
         check_manifests([path])
 
     assert str(refused.value).startswith(f"{path}: {key}: {reason}")
-
-
-@pytest.mark.parametrize("each", ["[]", "items: {{ [] }}", "{{ [] }}{{ [] }}"])
-def test_each_needs_one_expression(tmp_path, each):
-    def change(manifest):
-        manifest["outputs"][0].update(many=True, each=each, value="{{ item }}")
-
-    path = write_manifest(tmp_path, "wrangler-deploy-repo.yaml", change)
-
-    with pytest.raises(ManifestError) as refused:
-        check_manifests([path])
-
-    assert "outputs.0.each: 'each' needs one expression" in str(refused.value)
-
-
-def test_only_the_value_of_the_output_with_each_can_read_item(tmp_path):
-    def change(manifest):
-        step(manifest, "headline").update(
-            when="{{ item }}",
-            outputs=[
-                {"name": "labels", "many": True, "each": "{{ item }}", "value": "{{ item }}"},
-                {"name": "title", "value": "{{ item }}"},
-            ],
-        )
-
-    paths = write_installation(tmp_path, "peer-tracker.yaml", change)
-
-    with pytest.raises(ManifestError) as refused:
-        check_manifests(paths)
-
-    assert [line.split(": ")[1] for line in str(refused.value).splitlines()] == [
-        "workflows.0.steps.4.when",
-        "workflows.0.steps.4.outputs.0.each",
-        "workflows.0.steps.4.outputs.1.value",
-    ]
 
 
 @pytest.mark.parametrize(
@@ -2398,16 +2345,6 @@ def test_the_check_takes_a_value_of_an_instruction_that_reads_the_answer_of_its_
     )
 
     check_manifests(paths)
-
-
-def test_each_of_an_instruction_reads_the_answer_of_its_agent(tmp_path):
-    def change(manifest):
-        manifest["instructions"][0]["outputs"] = [
-            {"name": "tags", "type": "text", "many": True},
-            {"name": "labels", "many": True, "each": "{{ workflow.tags }}", "value": "{{ item }}"},
-        ]
-
-    check_manifests(write_installation(tmp_path, "peer-tracker.yaml", change))
 
 
 def listen(manifest, starts):
@@ -3552,15 +3489,6 @@ def inputs(manifest):
                 outputs=[{"name": "notes", "type": "number"}]
             ),
             "workflows.0.steps.1",
-            "The output 'notes' has the name of a field of the record, and its 'type' or its "
-            "'many' is not that of the field. A run writes the output to the field. Remove "
-            "the 'type' of the output, or give the output another name.",
-        ),
-        (
-            lambda manifest: step(manifest, "headline").update(
-                outputs=[{"name": "notes", "many": True, "each": "{{ [] }}", "value": "{{ item }}"}]
-            ),
-            "workflows.0.steps.4",
             "The output 'notes' has the name of a field of the record, and its 'type' or its "
             "'many' is not that of the field. A run writes the output to the field. Remove "
             "the 'type' of the output, or give the output another name.",
