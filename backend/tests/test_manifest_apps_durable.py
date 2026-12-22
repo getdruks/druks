@@ -769,8 +769,7 @@ workflows:
         link.shared:
           inputs:
             link: >-
-              {{ event.text | regex_search('https://' ~ (event.host | regex_escape) ~ '/[^ ]+')
-                 | regex_replace('%2[Ff]', '/') }}
+              {{ event.text | regex_search('https://' ~ (event.host | regex_escape) ~ '/[^ ]+') }}
     inputs:
       - {name: link, type: text}
       - {name: tag, type: text}
@@ -780,17 +779,14 @@ workflows:
     steps:
       - name: reject
         needs: [pattern]
-        fail: "Rejected {{ workflow.link | regex_replace(workflow.pattern, '*') }}."
+        fail: "Rejected {{ workflow.link | regex_search(workflow.pattern) }}."
       - name: read_file
         when: >-
-          {{ workflow.link | regex_replace('[?&]', ' ')
-             | regex_search(' tag=' ~ (workflow.tag | regex_escape) ~ '$') is not none }}
+          {{ workflow.link
+             | regex_search('[?&]tag=' ~ (workflow.tag | regex_escape) ~ '$') is not none }}
         outputs:
           - name: file_id
-            value: >-
-              {{ workflow.link
-                 | regex_replace('[?&]tag=' ~ (workflow.tag | regex_escape) ~ '$', '')
-                 | regex_search('/d/([^/]+)|[?&]id=(.+)') }}
+            value: "{{ workflow.link | regex_search('/d/([^/?]+)|[?&]id=([^&]+)') }}"
 """
 
 # The webhook ``Pushes`` publishes the events that these files save. A test gives each issue
@@ -3589,7 +3585,7 @@ async def test_lookup_starts_a_run_on_the_row_named_by_two_event_values(runtime,
 async def test_an_event_finds_a_link_and_the_step_reads_the_file_id_for_the_exact_tag(runtime):
     kind = "hear_pushes.read_link"
     before = await list_run_ids(runtime, kind)
-    text = "https://filesXtest/d/wrong?tag=a+b https://files.test/path%2Fd%2fabc?tag=a+b"
+    text = "https://filesXtest/d/wrong?tag=a+b https://files.test/d/abc?tag=a+b"
 
     await deliver("link.shared", host="files.test", text=text, tag="a+b")
 

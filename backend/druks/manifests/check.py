@@ -173,15 +173,10 @@ def parse_template(text, key):
         return
 
     for call in template.find_all(nodes.Filter):
-        if call.name not in ("regex_search", "regex_replace"):
-            continue
-        keywords = {argument.key: argument.value for argument in call.kwargs}
-        pattern = call.args[0] if call.args else keywords.get("pattern")
-
-        match pattern:
-            case nodes.Const(value=str() as literal):
+        match call:
+            case nodes.Filter(name="regex_search", args=[nodes.Const(value=str() as pattern)]):
                 try:
-                    compile_pattern(literal)
+                    compile_pattern(pattern)
                 except jinja2.TemplateRuntimeError as error:
                     yield key, f"Line {call.lineno}: {error}. Correct the pattern."
     return template, undeclared

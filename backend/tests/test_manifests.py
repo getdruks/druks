@@ -1214,7 +1214,7 @@ def call(manifest, name, **arguments):
         (
             "peer-tracker.yaml",
             lambda manifest: manifest["instructions"][0].update(
-                prompt="{{ record.repo | regex_replace(pattern='*', replacement='') }}"
+                prompt="{{ record.repo | regex_search('*') }}"
             ),
             "instructions.0.prompt",
             "Line 1: Druks cannot compile the pattern '*' (nothing to repeat",
@@ -4179,9 +4179,7 @@ async def test_a_search_with_no_match_gives_none():
 
 async def test_the_regex_filters_read_an_empty_value_as_empty_text():
     template = get_template_from_text(
-        "{{ workflow.link | regex_search('^$') == '' and "
-        "workflow.link | regex_replace('^$', 'empty') == 'empty' and "
-        "workflow.link | regex_escape == '' }}",
+        "{{ workflow.link | regex_search('^$') == '' and workflow.link | regex_escape == '' }}",
         is_typed=True,
     )
 
