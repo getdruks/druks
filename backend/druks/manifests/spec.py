@@ -535,7 +535,6 @@ class Output(Value):
 
 class StepOutput(Output):
     source: str = pydantic.Field("", alias="from", min_length=1)
-    removes: Slug = ""
 
 
 Inputs = Annotated[list[Input], AfterValidator(refuse_a_name_twice)]
@@ -609,6 +608,8 @@ class WorkflowStep(Part):
     arguments: dict[str, JsonValue] = pydantic.Field({}, alias="with")
     once: bool = False
     fail: str = pydantic.Field("", min_length=1)
+    remove: Slug = ""
+    where: str = pydantic.Field("", min_length=1)
     # Each service whose sign-in the box or the call gets, with a dot and a name of what
     # its token can do when the service gives such names: ``gmail.read``, or ``github``.
     access: list[str] = []
@@ -630,20 +631,31 @@ class WorkflowStep(Part):
             "uses": self.uses,
             "call": self.call,
             "fail": self.fail,
+            "remove": self.remove,
         }
         ways = [way for way, value in given.items() if value]
         if len(ways) > 1:
             raise PydanticCustomError(
                 "step_ways",
                 "The step has {ways}. A step has one of 'run', 'instruction', 'ask', 'uses', "
-                "'call' and 'fail'. Keep one of them.",
+                "'call', 'fail' and 'remove'. Keep one of them.",
                 {"ways": " and ".join(f"'{way}'" for way in ways)},
+            )
+        if self.where and not self.remove:
+            raise PydanticCustomError(
+                "where_without_remove",
+                "The step has 'where' and no 'remove'. Name a list in 'remove' or remove 'where'.",
+            )
+        if self.remove and not self.where:
+            raise PydanticCustomError(
+                "remove_without_where",
+                "The step has 'remove' and no 'where'. Give a condition in 'where'.",
             )
         if not ways and not (self.outputs and all(output.value for output in self.outputs)):
             raise PydanticCustomError(
                 "step_ways",
-                "The step has none of 'run', 'instruction', 'ask', 'uses', 'call' and 'fail'. "
-                "Add one of them, or give each output of the step a 'value'.",
+                "The step has none of 'run', 'instruction', 'ask', 'uses', 'call', 'fail' "
+                "and 'remove'. Add one of them, or give each output of the step a 'value'.",
             )
         if self.arguments and not self.call:
             raise PydanticCustomError(
@@ -652,13 +664,6 @@ class WorkflowStep(Part):
                 "Add 'call', or remove 'with'.",
             )
         for output in self.outputs:
-            if output.removes and not (self.run or output.value):
-                raise PydanticCustomError(
-                    "removes_without_run_or_value",
-                    "The output '{name}' has 'removes'. Give it a 'value' or print the "
-                    "keys in a script.",
-                    {"name": output.name},
-                )
             if output.source and not self.call:
                 raise PydanticCustomError(
                     "from_without_call",
@@ -716,6 +721,12 @@ class WorkflowStep(Part):
             raise PydanticCustomError(
                 "fail_with_outputs",
                 "The step has 'fail' and 'outputs'. A 'fail' step ends the run. Remove 'outputs'.",
+            )
+        if self.remove and self.outputs:
+            raise PydanticCustomError(
+                "remove_with_outputs",
+                "The step has 'remove' and 'outputs'. A 'remove' step gives no value. "
+                "Remove 'outputs', or move them to another step.",
             )
         if self.shell and not self.run:
             raise PydanticCustomError(

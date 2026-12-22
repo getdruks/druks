@@ -31,7 +31,7 @@ import inspect
 import logging
 import posixpath
 import sys
-from collections.abc import Awaitable, Callable
+from collections.abc import Awaitable, Callable, Sequence
 from datetime import UTC, datetime
 from pathlib import Path
 from types import ModuleType, NoneType
@@ -82,7 +82,7 @@ from druks.workflows import AskReply, Workflow, step
 from druks.workspaces import RepoWorkspace
 
 from . import actions, constants, pages, python_types, schemas, spec
-from .check import get_event_reads, is_cron
+from .check import get_field_reads, is_cron
 from .contracts import ManifestOutput, StoredFile
 from .datastructures import NoBox
 from .exceptions import StartRefusedError, StepCheckError, StepStoppedError
@@ -655,6 +655,11 @@ def declare_step(
 
     A step with ``fail`` ends the run with the text of its template as the reason.
 
+    For a step with ``remove``, ``step.<name>`` reads ``where`` once for each row in the
+    list and keeps the keys of the rows that match. ``step.<name>.write`` removes
+    those rows by key. A check gives the matching rows of the sample as ``removed``
+    and removes no row.
+
     A step with ``run``, and a step with only ``value`` outputs, is two methods.
     ``step.<name>`` fills each output that has a ``value`` before a box starts. An empty
     value fills nothing, as an output that a script leaves out. A step with ``run`` then
@@ -727,8 +732,7 @@ def declare_step(
     like one of ``columns``, Druks writes only a value that differs from what the step
     read. The checkpoint of each try keeps those values for replay. An answer named like a
     ``many`` field of ``record`` that lists a record saves the rows of that field, as
-    ``save_rows`` says. An output with ``removes`` gives the keys of rows to remove from
-    the list that it names. A step that ran answers its outputs as ``answer``, what the feed
+    ``save_rows`` says. A step that ran answers its outputs as ``answer``, what the feed
     line of the step names as ``written``, and what ``list_change_starts`` gives for its
     change of the row as ``starts``.
 
@@ -794,6 +798,9 @@ def declare_step(
         for field in (record.fields if record else [])
         if field.many and field.type in records
     }
+    if workflow_step.remove:
+        listed = records[lists[workflow_step.remove].type]
+        key_name = next(field.name for field in listed.fields if field.key)
     file_needs = []
     for need in workflow_step.needs:
         field = spec.find_field(record, records, need.split("."))
@@ -831,11 +838,12 @@ def declare_step(
         if not (is_first_try and await get_skip_reason(given)):
             return await shape(self, given, acting), original
 
-    async def is_true(key: str, text: str, given: dict) -> bool:
-        template = get_template_from_text(text, is_typed=True)
+    boolean = pydantic.TypeAdapter(bool)
+
+    async def is_true(key: str, template: jinja2.Template, given: dict) -> bool:
         try:
             value = await template.render_async(**given)
-            return pydantic.TypeAdapter(bool).validate_python(value)
+            return boolean.validate_python(value)
         except constants.TEMPLATE_ERRORS as error:
             raise FatalError(
                 f"The step '{workflow_step.name}' cannot read '{key}' as a boolean: {error}. "
@@ -850,12 +858,21 @@ def declare_step(
                 read_value(need, given, link_names)
             ):
                 return f"one of its needs is empty: {', '.join(workflow_step.needs)}"
-        if workflow_step.when and not await is_true("when", workflow_step.when, given):
-            return "'when' is false"
+        if workflow_step.when:
+            when = get_template_from_text(workflow_step.when, is_typed=True)
+
+            if not await is_true("when", when, given):
+                return "'when' is false"
         # A step acts as nobody when its ``actor`` names no user.
         if actor and not read_value(actor, given, link_names):
             return "'actor' names no user"
         return ""
+
+    async def list_rows_to_remove(given: dict) -> list[dict]:
+        where = get_template_from_text(workflow_step.where, is_typed=True)
+        # A sample can leave the list out.
+        rows = given["record"].get(workflow_step.remove) or []
+        return [row for row in rows if await is_true("where", where, given | {"row": row})]
 
     async def read_actor(self: Workflow, values: dict) -> dict | None:
         given, _ = await read_given(self, values)
@@ -994,6 +1011,7 @@ def declare_step(
         *,
         original: dict,
         approval: dict | None = None,
+        keys_to_remove: Sequence = (),
     ) -> dict:
         failure = f"The step '{workflow_step.name}' of the workflow '{self.kind}'"
         answer = {}
@@ -1013,28 +1031,10 @@ def declare_step(
                 # ast-grep-ignore: rule-2
                 if name in lists and rows is not None:
                     listed_rows[name] = rows
-        removals: dict[tuple[str, str], set] = {}
-
-        for output in workflow_step.outputs:
-            if output.removes and (texts := answer.get(output.name)):
-                listed = records[lists[output.removes].type]
-                key = next(field for field in listed.fields if field.key)
-                key_type = python_types.value_type(key, records)
-                # A text that does not fit the key names no row.
-                key_set = pydantic.TypeAdapter(set[pydantic.OnErrorOmit[key_type]])
-                keys = key_set.validate_python(texts)
-
-                for saved in listed_rows.get(output.removes, []):
-                    if saved[key.name] in keys:
-                        raise FatalError(
-                            f"{failure} saves and removes the key '{saved[key.name]}' "
-                            f"in '{output.removes}'. Save the row or remove it."
-                        )
-                removals.setdefault((output.removes, key.name), set()).update(keys)
         written = []
         starts = []
 
-        if fields or listed_rows or removals:
+        if fields or listed_rows or keys_to_remove:
             module = sys.modules[type(self).__module__]
             # One transaction, so a row that Druks refuses leaves each field and each
             # row of the step as it was.
@@ -1072,24 +1072,21 @@ def declare_step(
                         changed=changed,
                         failure=failure,
                     )
-                # DBOS stops runs outside this transaction. Finish all saves first.
-                for (name, key_name), keys in removals.items():
-                    listed = records[lists[name].type]
+                if keys_to_remove:
+                    name = workflow_step.remove
                     model = getattr(module, listed.name)
                     table = model.__table__
                     owner_link = table.c[f"_{models.snake_name(record.name)}_id"]
                     query = (
                         select(model)
-                        .where(owner_link == row.id, table.c[key_name].in_(keys))
+                        .where(owner_link == row.id, table.c[key_name].in_(keys_to_remove))
                         .with_for_update()
                     )
 
                     if rows := (await session.scalars(query)).all():
                         count = await actions.remove_rows(session, module, listed, records, rows)
-                        list_counts.setdefault(name, {})["removed"] = count
-                        changed.setdefault((record.name, row.id), {record.name}).add(
-                            f"{record.name}.{name}"
-                        )
+                        list_counts[name] = {"removed": count}
+                        changed[record.name, row.id] = {record.name, f"{record.name}.{name}"}
                 for name, counts in list_counts.items():
                     if any(counts.values()):
                         saved = ", ".join(
@@ -1304,6 +1301,9 @@ def declare_step(
 
         if inputs := await read(self, values, acting, is_first_try=is_first_try):
             given, original = inputs
+            if workflow_step.remove:
+                rows = await list_rows_to_remove(given)
+                return {"keys": [row[key_name] for row in rows]}
             answers = await answer(self, given, acting)
             return {
                 "original": original,
@@ -1313,6 +1313,8 @@ def declare_step(
             }
 
     async def write_answers(self: Workflow, ran: dict, values: dict) -> dict:
+        if workflow_step.remove:
+            return await write(self, [], original={}, keys_to_remove=ran["keys"])
         checked_answers = [
             model.model_validate(dumped)
             for model, dumped in zip(answer_models, ran["answers"], strict=True)
@@ -1321,7 +1323,8 @@ def declare_step(
 
         if repeat := workflow_step.repeat:
             given, _ = await read_given(self, values | result["answer"])
-            result["is_ready"] = await is_true("until", repeat.until, given)
+            until = get_template_from_text(repeat.until, is_typed=True)
+            result["is_ready"] = await is_true("until", until, given)
         return result
 
     async def write_approval(self: Workflow, approval: dict) -> dict:
@@ -1465,6 +1468,8 @@ def declare_step(
         )
 
     async def try_script(self: Workflow, given: dict) -> dict:
+        if workflow_step.remove:
+            return {"answer": {"removed": await list_rows_to_remove(given)}}
         answers = {}
         for checked in await answer(self, given):
             answers |= checked.model_dump(mode="json", exclude_unset=True)
@@ -1473,7 +1478,8 @@ def declare_step(
             if record:
                 fields = {name: value for name, value in answers.items() if name in column_names}
                 given["record"] = given["record"] | fields
-            await is_true("until", repeat.until, given)
+            until = get_template_from_text(repeat.until, is_typed=True)
+            await is_true("until", until, given)
         return {"answer": answers}
 
     async def try_agent(self: Workflow, given: dict) -> dict:
@@ -2102,7 +2108,7 @@ async def fill_event_values(
             text = templates[entry.name]
 
             # The check refuses a read of a field that the event does not have.
-            if get_event_reads(jinja2.Environment().parse(text)) <= event.keys():
+            if get_field_reads(jinja2.Environment().parse(text), "event") <= event.keys():
                 values[entry.name] = await fill_event_value(text, entry, given)
         elif entry.name in event:
             values[entry.name] = event[entry.name]
