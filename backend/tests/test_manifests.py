@@ -1213,6 +1213,14 @@ def call(manifest, name, **arguments):
         ),
         (
             "peer-tracker.yaml",
+            lambda manifest: manifest["instructions"][0].update(
+                prompt="{{ record.repo | regex_replace(pattern='*', replacement='') }}"
+            ),
+            "instructions.0.prompt",
+            "Line 1: Druks cannot compile the pattern '*' (nothing to repeat",
+        ),
+        (
+            "peer-tracker.yaml",
             lambda manifest: manifest["instructions"][0].update(prompt='{% include "other.md" %}'),
             "instructions.0.prompt",
             "Line 1 reads another template. A prompt or a value reads only record, workflow, "
@@ -2336,6 +2344,10 @@ def test_the_check_refuses_a_step_file_whose_sign_in_is_no_key_of_the_row(tmp_pa
     [
         ({"to_default_branch": True}, "The format has no key 'to_default_branch' here."),
         ({"when": "{{ event.repo "}, "Line 1 is not a template"),
+        (
+            {"when": "{{ event.repo | regex_search('[') is not none }}"},
+            "Line 1: Druks cannot compile the pattern '[' (unterminated character set",
+        ),
         ({"when": "{{ record.repo }}"}, "'record' names nothing."),
         ({"lookup": {"Peer.repo": "{{ workflow.repo }}"}}, "'workflow' names nothing."),
         ({"inputs": {"branch": "{{ workspace.path }}"}}, "'workspace' names nothing."),
@@ -4052,6 +4064,40 @@ async def test_a_value_reads_the_field_named_copy(is_typed, expected):
     template = get_template_from_text("{{ record.copy }}", is_typed=is_typed)
 
     assert await template.render_async(record={"copy": 0}) == expected
+
+
+@pytest.mark.parametrize(
+    ("pattern", "expected"),
+    [
+        ("/d/([^/]+)|[?&]id=([^&]+)", "abc"),
+        ("id=()([^&]+)", ""),
+    ],
+)
+async def test_a_search_gives_the_first_group_that_matched(pattern, expected):
+    template = get_template_from_text(
+        "{{ workflow.link | regex_search(workflow.pattern) }}", is_typed=True
+    )
+    workflow = {"link": "/open?id=abc&id=xyz", "pattern": pattern}
+
+    assert await template.render_async(workflow=workflow) == expected
+
+
+async def test_a_search_with_no_match_gives_none():
+    template = get_template_from_text("{{ record.text | regex_search('tag=') }}", is_typed=True)
+
+    assert await template.render_async(record={"text": "No link."}) is None
+
+
+async def test_the_regex_filters_read_an_empty_value_as_empty_text():
+    template = get_template_from_text(
+        "{{ workflow.link | regex_search('^$') == '' and "
+        "workflow.link | regex_replace('^$', 'empty') == 'empty' and "
+        "workflow.link | regex_escape == '' }}",
+        is_typed=True,
+    )
+
+    assert await template.render_async(workflow={"link": None})
+    assert await template.render_async(workflow={})
 
 
 async def test_a_time_field_as_text_compares_with_now_on_either_side():

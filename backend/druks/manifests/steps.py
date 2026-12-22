@@ -1144,7 +1144,9 @@ def declare_step(
             try:
                 reason = await template.render_async(**given)
             except constants.TEMPLATE_ERRORS as error:
-                raise FatalError(f"{failure} cannot fill 'fail'. Correct the template.") from error
+                raise FatalError(
+                    f"{failure} cannot fill 'fail': {error}. Correct the template."
+                ) from error
             raise FatalError(reason)
         checked_answers = await fill(self, given)
         if holder.run:

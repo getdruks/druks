@@ -22,6 +22,7 @@ from druks import registry, services
 from druks.apps.base import RESERVED_NAMES, RESERVED_SEGMENTS
 from druks.files import File
 from druks.models import Base, snake_name
+from druks.prompts.filters import add_regex_filters, compile_pattern
 from druks.secrets.enums import SecretKind
 from druks.settings import list_disabled_services
 from druks.webhooks import WebhookEvent
@@ -159,16 +160,31 @@ def get_event_reads(template: nodes.Template) -> set[str]:
 
 def parse_template(text, key):
     """The template and the names it reads that Jinja does not give. Yield a refusal
-    if Jinja cannot read the template."""
+    if Jinja cannot read the template or Python cannot compile a literal pattern."""
     environment = jinja2.Environment()
+    add_regex_filters(environment)
     try:
         template = environment.parse(text)
         # Jinja finds a filter or a test that does not exist only here.
         undeclared = meta.find_undeclared_variables(template) - set(environment.globals)
-        return template, undeclared
     except jinja2.TemplateSyntaxError as error:
         reason = error.message.rstrip(".")
         yield key, f"Line {error.lineno} is not a template: {reason}. Correct it."
+        return
+
+    for call in template.find_all(nodes.Filter):
+        if call.name not in ("regex_search", "regex_replace"):
+            continue
+        keywords = {argument.key: argument.value for argument in call.kwargs}
+        pattern = call.args[0] if call.args else keywords.get("pattern")
+
+        match pattern:
+            case nodes.Const(value=str() as literal):
+                try:
+                    compile_pattern(literal)
+                except jinja2.TemplateRuntimeError as error:
+                    yield key, f"Line {call.lineno}: {error}. Correct the pattern."
+    return template, undeclared
 
 
 def check_event_template(text, key, name, event_fields):
