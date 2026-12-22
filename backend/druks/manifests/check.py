@@ -147,13 +147,13 @@ def split_read(read) -> tuple[str, list[str]]:
                 return "", []
 
 
-def get_event_reads(template: nodes.Template) -> set[str]:
-    """The names that the template reads as ``event.<name>``."""
+def get_field_reads(template: nodes.Template, root: str) -> set[str]:
+    """The fields that the template reads from ``root`` by name."""
     fields = set()
     for read in template.find_all((nodes.Getattr, nodes.Getitem)):
-        root, path = split_read(read)
+        name, path = split_read(read)
 
-        if root == "event" and len(path) == 1:
+        if name == root and len(path) == 1:
             fields.add(path[0])
     return fields
 
@@ -203,7 +203,7 @@ def check_event_template(text, key, name, event_fields):
                 f"'{root}' names nothing. Read only event, now, duration and time. "
                 f"Name a field of '{name}' as event.<name>.",
             )
-        for field in sorted(get_event_reads(template) - event_fields):
+        for field in sorted(get_field_reads(template, "event") - event_fields):
             yield (
                 key,
                 f"The event '{name}' has no field '{field}'. Its fields are: "
@@ -211,13 +211,14 @@ def check_event_template(text, key, name, event_fields):
             )
 
 
-def check_template(text, key, records, uses):
+def check_template(text, key, records, uses, *, listed: spec.Record | None = None):
     """Yield a refusal for each name that the template reads and nothing gives: a name
     other than ``record``, ``workflow``, ``workspace``, ``now``, ``duration`` and ``time``, and a
-    ``workflow.<name>`` or ``record.<name>`` that no step gives. ``uses`` holds the record
-    and the values of each step that fills the template. A step that lacks a value
-    reads it as empty. Return the parsed template so a file argument can check what it
-    reads."""
+    ``workflow.<name>`` or ``record.<name>`` that no step gives. For ``where``, ``listed``
+    is the record that the field in ``remove`` lists. Only ``where`` reads its fields
+    as ``row.<name>``. ``uses`` holds the record and the values of each step that fills
+    the template. A step that lacks a value reads it as empty. Return the parsed
+    template so a file argument can check what it reads."""
     parsed = yield from parse_template(text, key)
 
     if parsed:
@@ -230,6 +231,16 @@ def check_template(text, key, records, uses):
                 f"Line {other.lineno} reads another template. A prompt or a value reads only "
                 "record, workflow, workspace, now, duration and time. Remove the line.",
             )
+        if listed:
+            undeclared.discard("row")
+            fields = {field.name for field in listed.fields}
+
+            for name in sorted(get_field_reads(template, "row") - fields):
+                yield (
+                    key,
+                    f"The record '{listed.name}' has no field '{name}'. "
+                    f"Name a field of '{listed.name}' as row.<name>.",
+                )
         # A name that the template sets itself, such as the name of a loop, is declared.
         for name in sorted(undeclared - constants.ROOTS):
             yield (
@@ -1930,6 +1941,35 @@ class Installation:
                 )
             if step.fail:
                 yield from check_template(step.fail, f"{key}.fail", records, [(record, values)])
+            if step.remove:
+                field = fields.get(step.remove)
+
+                if not record:
+                    yield (
+                        f"{key}.remove",
+                        f"The workflow '{workflow.name}' has no record. Use 'remove' "
+                        "in a workflow with a record.",
+                    )
+                elif not field or not field.many or field.type not in records:
+                    yield (
+                        f"{key}.remove",
+                        f"'{step.remove}' names no 'many' field of '{record.name}' "
+                        "that lists a record. Name a field that lists a record.",
+                    )
+                elif not find_key(records[field.type]):
+                    yield (
+                        f"{key}.remove",
+                        f"The record '{field.type}' has no key. Give '{field.type}' "
+                        "a field with 'key: true'.",
+                    )
+                else:
+                    yield from check_template(
+                        step.where,
+                        f"{key}.where",
+                        records,
+                        [(record, values)],
+                        listed=records[field.type],
+                    )
             approved = fields.get(step.approves)
             if approved and approved.type == "approval":
                 for name in approved.covers:
@@ -2050,44 +2090,6 @@ class Installation:
                         "or give the output another name.",
                     )
             for index, output in enumerate(step.outputs):
-                if output.removes:
-                    target = f"{key}.outputs.{index}.removes"
-                    field = fields.get(output.removes)
-
-                    if not record:
-                        yield (
-                            target,
-                            f"The workflow '{workflow.name}' has no record. Use 'removes' "
-                            "in a workflow with a record.",
-                        )
-                    elif not field or not field.many or field.type not in records:
-                        yield (
-                            target,
-                            f"'{output.removes}' names no 'many' field of '{record.name}' "
-                            "that lists a record. Name a field that lists a record.",
-                        )
-                    elif not find_key(records[field.type]):
-                        yield (
-                            target,
-                            f"The record '{field.type}' has no key. Give '{field.type}' "
-                            "a field with 'key: true'.",
-                        )
-                    if output.name in fields:
-                        yield (
-                            f"{key}.outputs.{index}.name",
-                            f"The output '{output.name}' has 'removes' and names a field "
-                            "of the record. Give the output another name.",
-                        )
-                    elif (declaration := spec.find_declaration(output, givers)) and (
-                        not declaration.many
-                        or declaration.fields
-                        or (declaration.type or "text") != "text"
-                    ):
-                        yield (
-                            target,
-                            f"The output '{output.name}' must give a list of keys. "
-                            "Use 'type: text' and 'many: true'.",
-                        )
                 if step.instruction and not output.value:
                     yield (
                         f"{key}.outputs.{index}",

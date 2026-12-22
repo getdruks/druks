@@ -730,7 +730,7 @@ def fields(manifest):
             lambda manifest: manifest["steps"][0].update(call="ledger.get_item"),
             "steps.0",
             "The step has 'run' and 'call'. A step has one of 'run', 'instruction', 'ask', "
-            "'uses', 'call' and 'fail'. Keep one of them.",
+            "'uses', 'call', 'fail' and 'remove'. Keep one of them.",
         ),
         (
             "peer-tracker.yaml",
@@ -1745,10 +1745,10 @@ def test_the_check_refuses_a_watcher_of_a_client_that_druks_cannot_make(
             "The output 'label' has both 'from' and 'value'.",
         ),
         (
-            {"call": "ledger.get_item", "with": {"item_id": "x"}},
+            {"run": "true"},
             {"many": True, "removes": "features"},
-            "steps.0",
-            "The output 'label' has 'removes'. Give it a 'value' or print the keys in a script.",
+            "steps.0.outputs.0.removes",
+            "The format has no key 'removes' here.",
         ),
         (
             {"call": "ledger.delete_item", "with": {"item_id": "x"}},
@@ -2643,48 +2643,94 @@ def test_the_check_accepts_a_many_field_that_loses_no_rows(tmp_path, change):
 
 
 @pytest.mark.parametrize(
-    ("has_key", "output", "reason"),
+    ("has_key", "removal", "key", "reason"),
     [
-        (True, {"removes": "missing"}, "'missing' names no 'many' field of 'Peer'"),
-        (True, {"removes": "product"}, "'product' names no 'many' field of 'Peer'"),
-        (True, {"removes": "tags"}, "'tags' names no 'many' field of 'Peer' that lists a record"),
-        (False, {}, "The record 'Feature' has no key"),
-        (True, {"many": False}, "Use 'type: text' and 'many: true'"),
-        (True, {"type": "number"}, "Use 'type: text' and 'many: true'"),
-        (True, {"name": "tags"}, "The output 'tags' has 'removes' and names a field"),
+        (
+            True,
+            {"remove": "missing", "where": "{{ true }}"},
+            ".remove",
+            "'missing' names no 'many' field of 'Peer'",
+        ),
+        (
+            True,
+            {"remove": "product", "where": "{{ true }}"},
+            ".remove",
+            "'product' names no 'many' field of 'Peer'",
+        ),
+        (
+            True,
+            {"remove": "tags", "where": "{{ true }}"},
+            ".remove",
+            "'tags' names no 'many' field of 'Peer' that lists a record",
+        ),
+        (
+            False,
+            {"remove": "features", "where": "{{ true }}"},
+            ".remove",
+            "The record 'Feature' has no key",
+        ),
+        (True, {"remove": "features"}, "", "The step has 'remove' and no 'where'."),
+        (True, {"where": "{{ true }}"}, "", "The step has 'where' and no 'remove'."),
+        (
+            True,
+            {"remove": "features", "where": "{{ true }}", "outputs": [{"name": "notes"}]},
+            "",
+            "The step has 'remove' and 'outputs'.",
+        ),
+        (
+            True,
+            {"remove": "features", "where": "{{ true }}", "run": "true"},
+            "",
+            "The step has 'run' and 'remove'.",
+        ),
+        (
+            True,
+            {"remove": "features", "where": "{{ row.repo }}"},
+            ".where",
+            "The record 'Feature' has no field 'repo'.",
+        ),
+        (
+            True,
+            {"remove": "features", "where": "{{ workflow.missing }}"},
+            ".where",
+            "'workflow.missing' names a value",
+        ),
+        (
+            True,
+            {"remove": "features", "where": "{{ true }}", "when": "{{ row.title }}"},
+            ".when",
+            "'row' names nothing.",
+        ),
     ],
 )
-def test_the_check_refuses_an_output_that_cannot_remove_rows(tmp_path, has_key, output, reason):
+def test_the_check_refuses_a_step_that_cannot_remove_rows(tmp_path, has_key, removal, key, reason):
     def change(manifest):
         list_features(manifest, key=has_key)
         fields(manifest).append({"name": "tags", "type": "text", "many": True})
-        step(manifest, "tabulate")["outputs"].append(
-            {"name": "dropped", "type": "text", "many": True, "removes": "features", **output}
-        )
+        manifest["workflows"][0]["steps"].append({"name": "drop", **removal})
 
     paths = write_installation(tmp_path, "peer-tracker.yaml", change)
 
     with pytest.raises(ManifestError) as refused:
         check_manifests(paths)
 
-    assert "workflows.0.steps.1.outputs.1." in str(refused.value)
-    assert reason in str(refused.value)
+    assert f"workflows.0.steps.5{key}: {reason}" in str(refused.value)
 
 
-def test_the_check_refuses_removes_in_a_workflow_with_no_record(tmp_path):
-    output = {"name": "dropped", "type": "text", "many": True, "removes": "features"}
+def test_the_check_refuses_remove_in_a_workflow_with_no_record(tmp_path):
+    drop = {"name": "drop", "remove": "features", "where": "{{ true }}"}
     path = write_manifest(
         tmp_path,
         "osv-scan-dependencies.yaml",
-        lambda manifest: manifest["steps"][0].update(outputs=[output]),
+        lambda manifest: manifest.update(steps=[drop]),
     )
 
     with pytest.raises(ManifestError) as refused:
         check_manifests([path])
 
     assert str(refused.value) == (
-        f"{path}: steps.0.outputs.0.removes: The workflow 'osv-scan-dependencies' has no "
-        "record. Use 'removes' in a workflow with a record."
+        f"{path}: steps.0.remove: The workflow 'osv-scan-dependencies' has no "
+        "record. Use 'remove' in a workflow with a record."
     )
 
 

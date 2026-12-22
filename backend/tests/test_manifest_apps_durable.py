@@ -153,7 +153,16 @@ workflows:
         outputs:
           - {name: label, optional: true}
           - {name: products, optional: true}
-          - {name: dropped, type: text, many: true, removes: products}
+  - name: drop_products
+    record: Desk
+    inputs:
+      - {name: repos, type: text, many: true}
+    steps:
+      - name: drop
+        needs: [repos]
+        when: "{{ record.label != 'Keep' }}"
+        remove: products
+        where: "{{ row.title == record.label and row.repo in workflow.repos }}"
   - name: read_product
     record: Product
     steps:
@@ -847,15 +856,11 @@ workflows:
   - name: drop_comments
     record: Entry
     inputs:
-      - {name: numbers, type: text, many: true}
+      - {name: numbers, type: number, many: true}
     steps:
       - name: drop
-        outputs:
-          - name: dropped
-            type: text
-            many: true
-            removes: comments
-            value: "{{ workflow.numbers }}"
+        remove: comments
+        where: "{{ row.number in workflow.numbers }}"
   - name: read_comments
     record: Entry
     runs:
@@ -1876,7 +1881,7 @@ async def test_a_script_that_gives_back_a_listed_approval_keeps_its_values(runti
 
     async def change_title(command, **kwargs):
         [row] = json.loads(kwargs["stdin"])["record"]["products"]
-        return printing({"products": [row | {"title": "New"}], "dropped": []})
+        return printing({"products": [row | {"title": "New"}]})
 
     box.script = AsyncMock(side_effect=change_title)
     run = await wait_for_the_end(runtime.engine, await update_desk.start(subject=desk))
@@ -1889,47 +1894,27 @@ async def test_a_script_that_gives_back_a_listed_approval_keeps_its_values(runti
     ]
 
 
-async def test_a_step_removes_only_the_named_row_of_its_own_list(runtime, box):
-    update_desk = get_workflow("run_peers.update_desk")
+async def test_remove_matches_rows_of_its_own_list_against_the_record_and_the_run(runtime):
+    drop = get_workflow("run_peers.drop_products")
     product = get_workflow("run_peers.read_product").subject
-    desk = await add_row(runtime.engine, update_desk.subject, code="tools")
-    other = await add_row(runtime.engine, update_desk.subject, code="other")
-    await add_row(runtime.engine, product, repo="first", _desk_id=desk.id)
-    await add_row(runtime.engine, product, repo="second", _desk_id=desk.id)
-    await add_row(runtime.engine, product, repo="first", _desk_id=other.id)
-    answer = {"products": [{"repo": "new"}], "dropped": ["first"]}
-    box.script = AsyncMock(return_value=printing(answer))
+    desk = await add_row(runtime.engine, drop.subject, code="tools", label="Old")
+    other = await add_row(runtime.engine, drop.subject, code="other")
+    await add_row(runtime.engine, product, repo="first", title="Old", _desk_id=desk.id)
+    await add_row(runtime.engine, product, repo="second", title="New", _desk_id=desk.id)
+    await add_row(runtime.engine, product, repo="third", title="Old", _desk_id=desk.id)
+    await add_row(runtime.engine, product, repo="fourth", title="Old", _desk_id=desk.id)
+    await add_row(runtime.engine, product, repo="first", title="Old", _desk_id=other.id)
 
-    run = await wait_for_the_end(runtime.engine, await update_desk.start(subject=desk))
+    run_id = await drop.start({"repos": ["first", "second", "third"]}, subject=desk)
+    run = await wait_for_the_end(runtime.engine, run_id)
 
     assert (run.state, run.failure) == (RunState.FINISHED, None)
     assert await list_rows(runtime.engine, product, "repo", _desk_id=desk.id) == [
         ("second",),
-        ("new",),
+        ("fourth",),
     ]
     assert await list_rows(runtime.engine, product, "repo", _desk_id=other.id) == [("first",)]
-    assert await list_feed_lines(runtime, "fields.written", desk) == [
-        "update: products (1 removed, 1 added)"
-    ]
-
-
-async def test_a_step_that_saves_and_removes_one_key_fails_and_changes_nothing(runtime, box):
-    update_desk = get_workflow("run_peers.update_desk")
-    product = get_workflow("run_peers.read_product").subject
-    desk = await add_row(runtime.engine, update_desk.subject, code="conflict", label="Old")
-    await add_row(runtime.engine, product, repo="first", _desk_id=desk.id)
-    answer = {"label": "New", "products": [{"repo": "new"}], "dropped": ["first", "new"]}
-    box.script = AsyncMock(return_value=printing(answer))
-
-    run = await wait_for_the_end(runtime.engine, await update_desk.start(subject=desk))
-
-    assert (run.state, run.failure) == (
-        RunState.FAILED,
-        "The step 'update' of the workflow 'run_peers.update_desk' saves and removes "
-        "the key 'new' in 'products'. Save the row or remove it.",
-    )
-    assert await list_rows(runtime.engine, update_desk.subject, "label", id=desk.id) == [("Old",)]
-    assert await list_rows(runtime.engine, product, "repo", _desk_id=desk.id) == [("first",)]
+    assert await list_feed_lines(runtime, "fields.written", desk) == ["drop: products (2 removed)"]
 
 
 async def test_a_listed_row_keeps_each_field_that_the_answer_leaves_out(runtime, box):
@@ -2657,8 +2642,8 @@ async def test_a_remove_cancels_the_live_runs_of_the_row_and_of_its_listed_rows_
     monkeypatch.setattr(read, "run_multistep", wait)
     monkeypatch.setattr(runtime.workflow, "run_multistep", wait)
     peers = runtime.workflow.subject
-    update_desk = get_workflow("run_peers.update_desk")
-    desk = await add_row(runtime.engine, update_desk.subject, code=source)
+    drop = get_workflow("run_peers.drop_products")
+    desk = await add_row(runtime.engine, drop.subject, code=source)
     product = await add_row(runtime.engine, read.subject, repo="getdruks/druks", _desk_id=desk.id)
     peer = await add_row(runtime.engine, peers, repo="getdruks/drukbox", _product_id=product.id)
     run_ids = [
@@ -2667,8 +2652,8 @@ async def test_a_remove_cancels_the_live_runs_of_the_row_and_of_its_listed_rows_
     ]
 
     if source == "step":
-        box.script = AsyncMock(return_value=printing({"dropped": ["getdruks/druks"]}))
-        run = await wait_for_the_end(runtime.engine, await update_desk.start(subject=desk))
+        run_id = await drop.start({"repos": ["getdruks/druks"]}, subject=desk)
+        run = await wait_for_the_end(runtime.engine, run_id)
         assert (run.state, run.failure) == (RunState.FINISHED, None)
     else:
         async with asgi_client(admin_api()) as client:
@@ -3713,19 +3698,20 @@ async def test_an_event_maps_a_field_even_when_the_list_skips_the_event(runtime,
     assert await list_rows(runtime.engine, module.Comment, "number", _entry_id=entry["id"]) == []
 
 
-async def test_a_key_that_names_no_row_changes_nothing(runtime, box):
+async def test_remove_changes_nothing_when_where_matches_no_row(runtime, box):
     answering_scripts(box)
     drop = get_workflow("log_issues.drop_comments")
     comment = get_workflow("log_issues.review_comment").subject
     entry = await add_row(runtime.engine, drop.subject, url="https://issues/keep")
     await add_row(runtime.engine, comment, number=1, _entry_id=entry.id)
 
-    run_id = await drop.start({"numbers": ["2", "unknown"]}, subject=entry)
+    run_id = await drop.start({"numbers": [2]}, subject=entry)
     run = await wait_for_the_end(runtime.engine, run_id)
 
     assert (run.state, run.failure) == (RunState.FINISHED, None)
     assert await list_rows(runtime.engine, comment, "number", _entry_id=entry.id) == [(1,)]
     assert await list_feed_lines(runtime, "fields.written", entry) == []
+    assert await list_feed_lines(runtime, "step.skipped", entry) == []
     assert await list_ended_runs(runtime, READ_COMMENTS, entry) == []
 
 
@@ -3736,7 +3722,7 @@ async def test_a_step_that_removes_a_row_starts_the_workflow_that_names_the_list
     entry = await add_row(runtime.engine, drop.subject, url="https://issues/drop")
     await add_row(runtime.engine, comment, number=1, _entry_id=entry.id)
 
-    run_id = await drop.start({"numbers": ["1"]}, subject=entry)
+    run_id = await drop.start({"numbers": [1]}, subject=entry)
     await wait_for_the_end(runtime.engine, run_id)
 
     [started] = await list_ended_runs(runtime, READ_COMMENTS, entry)
@@ -4560,6 +4546,34 @@ async def test_check_step_says_why_when_failed_on_the_sample(runtime):
             {"record": {"due": "Monday"}},
             file="watch-contenders.yaml",
         )
+
+
+@pytest.mark.parametrize(
+    ("repos", "reason"),
+    [([], "one of its needs is empty: repos"), (["first"], "'when' is false")],
+)
+async def test_check_step_skips_remove_before_it_reads_where(runtime, repos, reason):
+    sample = {"record": {"label": "Keep"}, "workflow": {"repos": repos}}
+
+    assert await check_step("drop_products.drop", sample) == {"skipped": reason}
+
+
+async def test_check_step_gives_the_rows_of_the_sample_that_match_where(runtime):
+    kept = {"repo": "first", "title": "New"}
+    removed = {"repo": "second", "title": "Old"}
+    sample = {
+        "record": {"label": "Old", "products": [kept, removed]},
+        "workflow": {"repos": ["first", "second"]},
+    }
+
+    assert await check_step("drop_products.drop", sample) == {"answer": {"removed": [removed]}}
+
+
+async def test_check_step_refuses_where_when_the_sample_cannot_give_a_boolean(runtime):
+    sample = {"record": {"comments": [{"number": 1}]}, "workflow": {"numbers": 1}}
+
+    with pytest.raises(FatalError, match="cannot read 'where' as a boolean"):
+        await check_step("drop_comments.drop", sample, file="log-issues.yaml")
 
 
 async def test_check_step_refuses_repeat_when_the_sample_cannot_give_a_boolean(runtime, box):

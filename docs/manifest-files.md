@@ -91,12 +91,16 @@ First the check decides what one file can decide by itself:
   `.inf`.
 - A name is in its list once. No two fields of a record have one name, and no
   two inputs, no two outputs and no two `fields` of an input or an output.
-- A step has exactly one of `run`, `instruction`, `ask`, `uses`, `call` and `fail`,
-  or none of them when each of its outputs has a `value`. `shell` needs `run`,
-  and `with` needs `call`. A step with `ask`, `uses` or `fail` has no `outputs`.
+- A step has exactly one of `run`, `instruction`, `ask`, `uses`, `call`, `fail`
+  and `remove`, or none of them when each of its outputs has a `value`.
+  `shell` needs `run`, and `with` needs `call`. A step with `ask`, `uses`,
+  `fail` or `remove` has no `outputs`.
   Only a step of a workflow and an event in `onEvent` take `when`. Only a step
   with `call` or `run` takes [`repeat`](#repeat-a-step). It needs `until`,
   `every` and `times`.
+- A step with `remove` has a `where`, and only that step takes `where`.
+  `remove` names a `many` field of the record of the workflow that lists a
+  record with a key.
 - Each output of a step with `instruction` has a `value`. The agent answers
   only the outputs of the instruction.
 - An instruction has a `prompt`, or `skills` and no `prompt`.
@@ -216,13 +220,15 @@ app, a service of Druks that `druks.toml` does not turn off or a Service file.
   or a field that the step approves.
   The check refuses each other type, `started_at` and `since`, and a name
   through a `many` field.
-- A prompt, a `value`, each text in `with`, the `when` of a step, `until` and
-  `fail` are templates. They read only `record`, `workflow`, `workspace` and
-  `now`, and can call `duration` and `time`. Each `workflow.<name>` in one is an
-  input, an output of an earlier step, `started_at` or `since`. In `until` it
-  can also be an output of the step itself. After an `ask` step it can also be
-  `answers`. The `value` of an output of an instruction can also read each
-  output that its agent answers. Each `record.<name>` is a field of the record.
+- A prompt, a `value`, each text in `with`, the `when` of a step, `where`,
+  `until` and `fail` are templates. They read only `record`, `workflow`,
+  `workspace` and `now`, and can call `duration` and `time`. Each
+  `workflow.<name>` in one is an input, an output of an earlier step,
+  `started_at` or `since`. In `until` it can also be an output of the step
+  itself. After an `ask` step it can also be `answers`. The `value` of an
+  output of an instruction can also read each output that its agent answers.
+  Each `record.<name>` is a field of the record. Only `where` can also read
+  `row`. Each `row.<name>` is a field of the listed record.
   A field, an input and an output can have the name of a method of a dict,
   such as `copy`: `{{ record.copy }}` reads the field. The check also
   refuses a template that does not parse, that names a filter or a test that
@@ -257,10 +263,6 @@ app, a service of Druks that `druks.toml` does not turn off or a Service file.
 - An output with a `type`, `choices` or `fields` that has the name of a field
   of the record has the `type` and the `many` of the field, because a run
   writes the output to the field.
-- Only a step of a workflow with a record takes an output with `removes`.
-  The output holds a `many` text that a script prints or a `value` gives.
-  Its name differs from each field name of the record. `removes` names a
-  `many` field of that record that lists a record with a key.
 - An output of an instruction with only a name gets one type from all the
   workflows that use the instruction. The check refuses the output when two
   of them give it another `type`, `choices`, `many`, limit or `fields`. Give
@@ -493,6 +495,8 @@ step once and reads `until` with its answer. It does not wait.
   default branch. An output named like a field is printed, not saved.
 - A step with `call` calls the client, as in a run, and prints the answer as
   JSON. A call that changes something in the service changes it.
+- A step with `remove` reads `where` for each row of the list in the sample,
+  and prints the rows for which it is true as `removed`. It removes no row.
 - A step with `instruction`, and a `uses` step on a Step file with a `prompt`,
   print the prompt that the agent would get, and the JSON schema of the answer
   that the step expects. The command calls no agent. A read of `workspace`,
@@ -764,12 +768,12 @@ is empty on the first run, and for a workflow with no record. A prompt, a
 `workflow.since`.
 
 In each template, `now` is the time in UTC when Druks reads the template. The
-`when`, the `with` and each `value` of one try read the same time. `until`
-reads the time after Druks writes the outputs. A replay keeps the time when
-Druks reuses the checkpoint that read it. Compare a `time` field, input or output directly
-with `now` on either side. To compare two fields, put one in `time(...)`, as in
-`{{ time(record.starts_at) < record.ends_at }}`. The function `time(text)`
-reads ISO 8601 text. A time with no offset is UTC.
+`when`, the `where`, the `with` and each `value` of one try read the same time.
+`until` reads the time after Druks writes the outputs. A replay keeps the time
+when Druks reuses the checkpoint that read it. Compare a `time` field, input
+or output directly with `now` on either side. To compare two fields, put one
+in `time(...)`, as in `{{ time(record.starts_at) < record.ends_at }}`. The
+function `time(text)` reads ISO 8601 text. A time with no offset is UTC.
 
 Add or subtract a `duration` in `days`, `hours`, `minutes` or `seconds`.
 Use `min` for the earlier time and `max` for the later one. For example,
@@ -781,7 +785,7 @@ name, such as `subject`.
 
 A run goes through the steps of its workflow from the top. Druks runs a `run`
 step, an `instruction` step, an `ask` step, a `uses` step, a `call` step, a `fail`
-step and a step with only `value` outputs.
+step, a `remove` step and a step with only `value` outputs.
 
 A step with `secrets` gives its box the secrets that it lists. Only a step
 with `run` or `instruction` takes `secrets`. A `uses` step on a Step file gives
@@ -921,34 +925,38 @@ empty it. A step cannot write an approval, even on a new row. An agent leaves
 out each approval. For a key that the step read, Druks writes only the fields
 that the step changed. A field that the answer leaves out keeps its value. A row
 with a new key is added, and each field that it leaves out is empty. Each other
-row stays. A key names a row only among the rows
+row stays, so no answer removes one row. A key names a row only among the rows
 of one owner row: the plan `team` of one Vendor and the plan `team` of another
 Vendor are two rows. A key twice in one answer fails the workflow. When the
 listed record has no key, the answer replaces the rows of the owner row, and a
 field that a row leaves out is empty. A row that lists rows itself saves them
-by the same rule, and a list that is null or left out changes no row.
+by the same rule, and a list that is null or left out changes no row. The step
+saves its fields and its rows together, or none of them. The feed line gives
+the count of each change, such as `research: plans (1 added, 1 updated)`.
 
-To remove rows by key, name the list in `removes`. Give the keys as texts.
-A script can print `{"dropped": ["team"]}` for this output.
+To remove rows, name the list in `remove` and give a condition in `where`.
+Here `tier` is a workflow input. The step removes each plan of that tier that
+has no summary.
 
 ```yaml
-outputs:
-  - {name: dropped, type: text, many: true, removes: plans}
+steps:
+  - name: drop_plans
+    remove: plans
+    where: "{{ not row.summary and row.tier == workflow.tier }}"
 ```
 
-You can also give the output a `value`, such as `"{{ ['team'] }}"`. Druks
-removes only the rows with those keys in the list of this owner. A key that
-names no row changes nothing. As with **Remove**, Druks stops the live runs
-of each row and of the rows it lists. Postgres deletes those rows together.
+Druks reads `where` as a boolean, once for each row in `record.plans`.
+It reads the same values as `when`, and `row` holds the fields of that plan.
+Druks removes each row for which `where` gives true. If another run already
+removed the row, the step does nothing for that key.
+
+As with **Remove**, Druks stops the live runs of each row and of the rows it
+lists. Postgres deletes all these rows together or none of them. DBOS stops
+runs outside this transaction. The feed line gives the count, such as
+`drop_plans: plans (1 removed)`. If no row goes, the step writes no feed line.
 Each removal changes the list on the owner row. In
 [`onRecordChange`](#a-change-of-a-row), name `Vendor` or `Vendor.plans`
 to start a workflow when a plan leaves this list.
-
-If one answer saves and removes the same key in one list, the run fails.
-The step saves its fields, saves its rows and removes its rows together,
-or does none of these. DBOS stops runs outside this transaction. The feed
-line gives the count of each change, such as
-`research: plans (1 removed, 1 added, 1 updated)`.
 
 A script can print a whole row or only its key and the fields that it changes.
 In the example on stdin, the plan has a null `summary` and the tier `team`.
@@ -1136,7 +1144,9 @@ approval covers as text with the label of the field.
 A step with a script, or with only `value` outputs, is two checkpoints of the
 run: `<kind>.step.<name>` holds what the script printed, and
 `<kind>.step.<name>.write` holds what the step wrote. A `call` step is two
-checkpoints too, and `<kind>.step.<name>` holds the answer of the call. An `ask`
+checkpoints too, and `<kind>.step.<name>` holds the answer of the call. For a
+`remove` step, the first checkpoint holds the keys of the rows to remove.
+The write uses these keys without reading `where` again. An `ask`
 step is the checkpoint `<kind>.step.<name>.read`, and the workflow then waits on
 the gate `ask`. With `approves`, the checkpoint `<kind>.step.<name>.write`
 saves the approval after Continue. A step with `actor` starts with one more checkpoint,
@@ -2813,8 +2823,8 @@ Know these things when you write `saves`:
 - An event writes over a field that a person edits or that a step writes, when
   the event gives it a value by name or through a template.
 - An event never removes a row. A person removes a row when a workflow works on
-  the record. The next event with that key adds the row again, and the
-  `onRecordAdd` workflows start again.
+  the record, and a step with `remove` removes rows of a list. The next event
+  with that key adds the row again, and the `onRecordAdd` workflows start again.
 - A workflow that runs `onRecordAdd` on the record and also names the event in
   `onEvent` gets two runs for the event that adds the row. A workflow that names
   the record in `onRecordChange` and the event in `onEvent` gets two runs for an
