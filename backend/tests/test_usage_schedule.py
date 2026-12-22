@@ -8,7 +8,7 @@ from conftest import (
     connect_provider,
     seed_note_run,
 )
-from druks.core.tasks import refresh_usage
+from druks.core.tasks import reap_usage_readings, refresh_usage
 from druks.db import db_session
 from druks.harnesses.datastructures import ParsedMetric, ParsedUsage
 from druks.harnesses.providers import AnthropicProvider, OpenAiProvider
@@ -16,6 +16,7 @@ from druks.models import Base
 from druks.secrets.models import VaultSecret
 from druks.testing import seed_call
 from druks.usage.models import UsageScrape
+from sqlalchemy import select
 
 NOW = datetime(2026, 9, 8, 12, tzinfo=UTC)
 
@@ -314,3 +315,13 @@ async def test_the_task_skips_a_token_the_usage_endpoint_refuses(druks_db, monke
 
     fetch_usage.assert_not_awaited()
     assert not await UsageScrape.latest_for(db_session(), "anthropic", inference_only.account_id)
+
+
+async def test_the_task_deletes_readings_older_than_30_days(subscription, monkeypatch) -> None:
+    await _scrape(subscription, NOW - timedelta(days=31))
+    recent = await _scrape(subscription, NOW - timedelta(days=29))
+    monkeypatch.setattr(Base, "utc_now", lambda: NOW)
+
+    await reap_usage_readings._function()
+
+    assert list(await db_session().scalars(select(UsageScrape.id))) == [recent.id]

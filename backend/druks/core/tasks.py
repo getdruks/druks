@@ -39,6 +39,11 @@ async def reap_browser_recordings() -> None:
     await BrowserRecording.reap(db_session())
 
 
+@task(every="0 * * * *")
+async def reap_usage_readings() -> None:
+    await UsageScrape.prune_older_than(db_session(), days=30)
+
+
 @task(every="*/15 * * * *")
 async def refresh_tokens() -> None:
     # Fifteen minutes keeps every token inside its refresh margin and does

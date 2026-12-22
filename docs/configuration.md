@@ -1422,7 +1422,7 @@ the key, whoever ran it, because the key belongs to the installation.
 Druks polls subscription usage every five minutes, with intervals up to one hour
 while values stay unchanged. An exhausted window waits for its reset unless an
 agent call finishes on the subscription. Manual refresh keeps a 60-second
-minimum between polls.
+minimum between polls. Druks deletes a usage reading 30 days after it takes it.
 
 When a provider refuses an agent call for a usage limit, Druks takes a new usage
 reading of the subscription, unless it has one from the last minute. An exhausted
