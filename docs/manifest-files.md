@@ -236,7 +236,7 @@ app, a service of Druks that `druks.toml` does not turn off or a Service file.
   `extends`. The prompt of an instruction can read a value that only some of
   the steps that use it have. The check refuses only a name that no such step
   gives, and a step that does not have the value reads it as empty.
-- All templates, including those under an event, can use these filters
+- All templates, including those under an event, can use two filters
   with Python regular expressions. The filters read an empty value as empty
   text. The check refuses a literal pattern that Python cannot compile.
   If a step builds such a pattern, the step fails. The failure gives the
@@ -245,8 +245,6 @@ app, a service of Druks that `druks.toml` does not turn off or a Service file.
     groups, it gives the first group that matched. If nothing matches,
     it gives `none`. For example, `{{ workflow.link | regex_search('/d/([^/]+)') }}`
     gives `abc` for `/d/abc/view`.
-  - `regex_replace(pattern, replacement)` replaces each match. For example,
-    `{{ 'a  b c' | regex_replace(' +', '-') }}` gives `a-b-c`.
   - `regex_escape` makes each character literal in a pattern. For example,
     `{{ record.text | regex_search('tag=' ~ (record.tag | regex_escape)) }}`
     looks for the exact text of the tag after `tag=`.

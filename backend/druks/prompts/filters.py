@@ -25,15 +25,9 @@ def regex_search(value: object, pattern: str) -> str | None:
         return match[0]
 
 
-def regex_replace(value: object, pattern: str, replacement: str) -> str:
-    return compile_pattern(pattern).sub(replacement, _regex_text(value))
-
-
 def regex_escape(value: object) -> str:
     return re.escape(_regex_text(value))
 
 
 def add_regex_filters(environment: Environment) -> None:
-    environment.filters.update(
-        regex_search=regex_search, regex_replace=regex_replace, regex_escape=regex_escape
-    )
+    environment.filters.update(regex_search=regex_search, regex_escape=regex_escape)
