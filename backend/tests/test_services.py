@@ -1526,6 +1526,7 @@ async def test_list_serves_the_connections_beside_the_declared_union(tmp_path, a
         assert before["isOauth"] is True
         assert before["connections"] == []
         assert before["scopes"] == ["openid", "posts.write", "profile.read"]
+        assert before["identityScopes"] == ["openid"]
         assert before["usedBy"] == ["night_watch.acme"]
 
         me = await Account.get_or_create(druks_db, "op@example.com")
