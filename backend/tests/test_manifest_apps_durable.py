@@ -763,6 +763,34 @@ workflows:
       - {name: paths, type: text, many: true, optional: true}
     steps:
       - {name: note, run: note}
+  - name: read_link
+    runs:
+      onEvent:
+        link.shared:
+          inputs:
+            link: >-
+              {{ event.text | regex_search('https://' ~ (event.host | regex_escape) ~ '/[^ ]+')
+                 | regex_replace('%2[Ff]', '/') }}
+    inputs:
+      - {name: link, type: text}
+      - {name: tag, type: text}
+      - {name: pattern, type: text, optional: true}
+    outputs:
+      - name: file_id
+    steps:
+      - name: reject
+        needs: [pattern]
+        fail: "Rejected {{ workflow.link | regex_replace(workflow.pattern, '*') }}."
+      - name: read_file
+        when: >-
+          {{ workflow.link | regex_replace('[?&]', ' ')
+             | regex_search(' tag=' ~ (workflow.tag | regex_escape) ~ '$') is not none }}
+        outputs:
+          - name: file_id
+            value: >-
+              {{ workflow.link
+                 | regex_replace('[?&]tag=' ~ (workflow.tag | regex_escape) ~ '$', '')
+                 | regex_search('/d/([^/]+)|[?&]id=(.+)') }}
 """
 
 # The webhook ``Pushes`` publishes the events that these files save. A test gives each issue
@@ -1426,6 +1454,12 @@ async def runtime(tmp_path_factory):
         is_fork: object
         author_is_bot: object
         author_can_write: object
+
+    class LinkShared(WebhookEvent):
+        name = "link.shared"
+        host: object
+        text: object
+        tag: object
 
     class IssueSaved(WebhookEvent):
         name = "issue.saved"
@@ -2252,6 +2286,17 @@ async def test_fail_ends_the_run_with_the_text_of_its_template(runtime):
         RunState.FAILED,
         "The time for past has passed. Set a later time.",
     )
+
+
+async def test_a_pattern_that_does_not_compile_fails_the_step_with_the_reason(runtime):
+    workflow = get_workflow("hear_pushes.read_link")
+    run_id = await workflow.start({"link": "/d/abc", "tag": "a", "pattern": "["}, subject=None)
+
+    run = await wait_for_the_end(runtime.engine, run_id)
+
+    assert run.state == RunState.FAILED
+    assert "cannot fill 'fail'" in run.failure
+    assert "pattern '[' (unterminated character set" in run.failure
 
 
 async def test_a_duration_moves_a_time_and_the_next_step_reads_it_as_a_time(runtime):
@@ -3568,6 +3613,19 @@ async def test_lookup_starts_a_run_on_the_row_named_by_two_event_values(runtime,
     assert published.state == RunState.FINISHED
     [read] = list_stdins(box, "publish")
     assert read["workflow"]["paths"] == ["index.html"]
+
+
+async def test_an_event_finds_a_link_and_the_step_reads_the_file_id_for_the_exact_tag(runtime):
+    kind = "hear_pushes.read_link"
+    before = await list_run_ids(runtime, kind)
+    text = "https://filesXtest/d/wrong?tag=a+b https://files.test/path%2Fd%2fabc?tag=a+b"
+
+    await deliver("link.shared", host="files.test", text=text, tag="a+b")
+
+    [run] = await list_new_runs(runtime, kind, before)
+    assert await (await get_dbos_client().retrieve_workflow_async(run.id)).get_result() == {
+        "file_id": "abc"
+    }
 
 
 async def test_a_missing_value_leaves_out_the_input_even_when_the_event_has_its_name(runtime, box):

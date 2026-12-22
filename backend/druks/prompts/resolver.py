@@ -18,6 +18,8 @@ from jinja2.sandbox import ImmutableSandboxedEnvironment
 from druks.apps.fetcher import fetch_file
 from druks.registry import iter_apps
 
+from .filters import add_regex_filters
+
 
 class PromptEnvironment(ImmutableSandboxedEnvironment):
     """A name after a dot reads a field before a method of the dictionary."""
@@ -89,7 +91,7 @@ def _environment(
     # A text that a manifest file writes reads a null as empty, as it reads a value that
     # the call does not give. The typed mode keeps a null.
     is_lenient_text = undefined is Undefined and not is_typed
-    return (TypedEnvironment if is_typed else PromptEnvironment)(
+    environment = (TypedEnvironment if is_typed else PromptEnvironment)(
         loader=PrefixLoader(_app_template_roots()),
         autoescape=False,
         undefined=undefined,
@@ -99,6 +101,12 @@ def _environment(
         lstrip_blocks=True,
         enable_async=True,
     )
+
+    # Only manifest templates get these filters. Anyone who can push to a repository
+    # can override a prompt, and Python's re has no time limit.
+    if undefined is Undefined:
+        add_regex_filters(environment)
+    return environment
 
 
 def _app_template_roots() -> dict[str, FileSystemLoader]:
