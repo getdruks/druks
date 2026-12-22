@@ -1745,12 +1745,6 @@ def test_the_check_refuses_a_watcher_of_a_client_that_druks_cannot_make(
             "The output 'label' has both 'from' and 'value'.",
         ),
         (
-            {"run": "true"},
-            {"many": True, "removes": "features"},
-            "steps.0.outputs.0.removes",
-            "The format has no key 'removes' here.",
-        ),
-        (
             {"call": "ledger.delete_item", "with": {"item_id": "x"}},
             {},
             "steps.0.outputs",

@@ -976,9 +976,9 @@ Druks removes each row for which `where` gives true. If another run already
 removed the row, the step does nothing for that key.
 
 As with **Remove**, Druks stops the live runs of each row and of the rows it
-lists. Postgres deletes all these rows together or none of them. DBOS stops
-runs outside this transaction. The feed line gives the count, such as
-`drop_plans: plans (1 removed)`. If no row goes, the step writes no feed line.
+lists. Postgres deletes all these rows together or none of them. The feed line
+gives the count, such as `drop_plans: plans (1 removed)`. If no row goes, the
+step writes no feed line.
 Each removal changes the list on the owner row. In
 [`onRecordChange`](#a-change-of-a-row), name `Vendor` or `Vendor.plans`
 to start a workflow when a plan leaves this list.
