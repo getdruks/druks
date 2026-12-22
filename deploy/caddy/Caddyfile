@@ -1,5 +1,13 @@
 {
 	admin off
+	# An identity edge adds headers that hold a signed token or an email.
+	# Caddy redacts only a few headers, so no log keeps request headers.
+	# The default logger writes the error log of each site.
+	log default {
+		format filter {
+			request>headers delete
+		}
+	}
 }
 
 http://:8000 {
@@ -7,7 +15,10 @@ http://:8000 {
 
 	log {
 		output stdout
-		format console
+		format filter {
+			wrap console
+			request>headers delete
+		}
 	}
 	header {
 		X-Content-Type-Options "nosniff"
