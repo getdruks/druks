@@ -34,7 +34,6 @@ MAX_LENGTHS = {"markdown": 64_000, "text": 2_000, "repository": 140}
 LONGEST_NAME = 63
 # What a prompt and a value read: record, workflow, workspace, now, duration and time.
 # Druks gives nothing else.
-# Only a value with 'each' can read 'item', so it is not a shared root.
 ROOTS = {"record", "workflow", "workspace", "now", "duration", "time"}
 EVENT_ROOTS = {"event", "now", "duration", "time"}
 # Jinja lets Python report an invalid operation on the values of an expression.

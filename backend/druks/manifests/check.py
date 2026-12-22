@@ -211,36 +211,31 @@ def check_event_template(text, key, name, event_fields):
             )
 
 
-def check_template(text, key, records, uses, *, has_item=False):
+def check_template(text, key, records, uses):
     """Yield a refusal for each name that the template reads and nothing gives: a name
     other than ``record``, ``workflow``, ``workspace``, ``now``, ``duration`` and ``time``, and a
     ``workflow.<name>`` or ``record.<name>`` that no step gives. ``uses`` holds the record
     and the values of each step that fills the template. A step that lacks a value
     reads it as empty. Return the parsed template so a file argument can check what it
-    reads. With ``has_item``, the template also reads ``item``."""
+    reads."""
     parsed = yield from parse_template(text, key)
 
     if parsed:
         template, undeclared = parsed
-        roots = "record, workflow, workspace, now, duration and time"
-
-        if has_item:
-            undeclared.discard("item")
-            names = f"This value reads only item, {roots}."
-        else:
-            names = f"A prompt or a value reads only {roots}."
         for other in template.find_all(
             (nodes.Include, nodes.Import, nodes.FromImport, nodes.Extends)
         ):
             yield (
                 key,
-                f"Line {other.lineno} reads another template. {names} Remove the line.",
+                f"Line {other.lineno} reads another template. A prompt or a value reads only "
+                "record, workflow, workspace, now, duration and time. Remove the line.",
             )
         # A name that the template sets itself, such as the name of a loop, is declared.
         for name in sorted(undeclared - constants.ROOTS):
             yield (
                 key,
-                f"'{name}' names nothing. {names} Name a field as record.<name>, and an input "
+                f"'{name}' names nothing. A prompt or a value reads only record, workflow, "
+                "workspace, now, duration and time. Name a field as record.<name>, and an input "
                 "or an earlier output as workflow.<name>.",
             )
         reads = list(template.find_all(nodes.Getattr))
@@ -264,33 +259,6 @@ def check_template(text, key, records, uses, *, has_item=False):
                     "workflow.<name>, and a field of the record as record.<name>.",
                 )
         return template
-
-
-def check_output_templates(output, key, records, uses, givers):
-    """Check the ``each`` and ``value`` templates of an output."""
-    if output.each:
-        target = f"{key}.each"
-        declaration = spec.find_declaration(output, givers) or output
-
-        if not declaration.many or (declaration.type or "text") not in {"text", *records}:
-            yield (
-                target,
-                f"The output '{output.name}' has 'each'. Use a 'many' text or a list of rows.",
-            )
-        template = yield from check_template(output.each, target, records, uses)
-
-        if template:
-            match template.body:
-                case [nodes.Output(nodes=[expression])]:
-                    is_expression = type(expression) is not nodes.TemplateData
-                case _:
-                    is_expression = False
-            if not is_expression:
-                yield target, "'each' needs one expression. Use a list such as {{ ['a', 'b'] }}."
-    if output.value:
-        yield from check_template(
-            output.value, f"{key}.value", records, uses, has_item=bool(output.each)
-        )
 
 
 def list_templates(value, key):
@@ -1391,7 +1359,7 @@ class Installation:
 
     def check_instructions(self, instructions, workflows, records):
         """Check each instruction once, against the steps of ``workflows`` that use it.
-        Its prompt and the templates of its outputs read what those steps have, and
+        Its prompt and each ``value`` of its outputs read what those steps have, and
         those workflows give the type of an output with only a name. Nothing gives a
         type to an output of an instruction that no step uses."""
         by_name = {instruction.name: instruction for instruction in instructions}
@@ -1438,14 +1406,17 @@ class Installation:
             )
             if instruction.prompt:
                 yield from check_template(instruction.prompt, f"{key}.prompt", records, uses)
-            # Druks fills the templates of the outputs after the agent answers.
+            # A ``value`` also reads the outputs that the agent answers, because Druks
+            # fills it after the answer.
             answered = {output.name for output in instruction.outputs if not output.value}
-            uses = [(record, values | answered) for record, values in uses]
-
             for index, output in enumerate(instruction.outputs):
-                yield from check_output_templates(
-                    output, f"{key}.outputs.{index}", records, uses, givers[0]
-                )
+                if output.value:
+                    yield from check_template(
+                        output.value,
+                        f"{key}.outputs.{index}.value",
+                        records,
+                        [(record, values | answered) for record, values in uses],
+                    )
                 yield from self.check_value(output, f"{key}.outputs.{index}", records)
                 found = [spec.find_declaration(output, each) for each in givers]
                 declarations = [declaration for declaration in found if declaration]
@@ -2068,12 +2039,7 @@ class Installation:
                         )
                 if (
                     field
-                    and (
-                        answer.type
-                        or answer.choices
-                        or answer.fields
-                        or (answer.each and answer.many)
-                    )
+                    and (answer.type or answer.choices or answer.fields)
                     and (answer.type or "text", answer.many) != (field.type or "text", field.many)
                 ):
                     yield (
@@ -2130,9 +2096,10 @@ class Installation:
                         "instruction. Move the output to the instruction, or give it a "
                         "'value'.",
                     )
-                yield from check_output_templates(
-                    output, f"{key}.outputs.{index}", records, [(record, values)], givers
-                )
+                if output.value:
+                    yield from check_template(
+                        output.value, f"{key}.outputs.{index}.value", records, [(record, values)]
+                    )
             if step.instruction and step.instruction not in named:
                 yield (
                     f"{key}.instruction",
@@ -2428,7 +2395,10 @@ class Installation:
                 yield from self.check_default(entry, entry, f"inputs.{index}", {})
         for index, output in enumerate(step.outputs):
             yield from self.check_sign_in_answer(output, f"outputs.{index}", {})
-            yield from check_output_templates(output, f"outputs.{index}", {}, [(None, values)], [])
+            if output.value:
+                yield from check_template(
+                    output.value, f"outputs.{index}.value", {}, [(None, values)]
+                )
         sign_ins = {
             entry.name: entry.type for entry in step.inputs if entry.type in self.sign_in_services
         }

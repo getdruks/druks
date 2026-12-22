@@ -143,7 +143,6 @@ records:
       - {name: title, type: text}
       - {name: approval, type: approval, of: [repo]}
       - {name: peers, type: Peer, many: true}
-      - {name: places, type: text, many: true}
       - {name: sightings, type: Sighting, many: true}
 workflows:
   - name: update_desk
@@ -155,35 +154,6 @@ workflows:
           - {name: label, optional: true}
           - {name: products, optional: true}
           - {name: dropped, type: text, many: true, removes: products}
-  - name: save_peers
-    record: Product
-    inputs:
-      - {name: repos, type: text, many: true}
-    outputs:
-      - name: peers
-    steps:
-      - name: save
-        outputs:
-          - name: peers
-            each: "{{ workflow.repos }}"
-            value: "{{ {'repo': item} }}"
-  - name: save_sightings
-    record: Product
-    outputs:
-      - name: places_seen
-    steps:
-      - name: save
-        outputs:
-          - name: sightings
-            each: "{{ record.places }}"
-            value: "{{ {'place': item} if item else none }}"
-      - name: read
-        outputs:
-          - name: places_seen
-            type: text
-            many: true
-            each: "{{ workflow.sightings }}"
-            value: "{{ item.place }}"
   - name: read_product
     record: Product
     steps:
@@ -1887,57 +1857,6 @@ async def test_an_answer_named_like_a_many_field_saves_its_rows_by_key(runtime, 
     assert await list_feed_lines(runtime, "fields.written", buyer) == [
         "read: plans (1 added, 1 updated)"
     ]
-
-
-@pytest.mark.parametrize(
-    ("repo", "places", "sightings"),
-    [
-        ("order", ["Oslo", "Lima"], [("Oslo",), ("Lima",)]),
-        ("omit", ["Pune", "", "Lima"], [("Pune",), ("Lima",)]),
-    ],
-)
-async def test_each_saves_one_row_for_each_text_that_gives_a_value(
-    runtime, repo, places, sightings
-):
-    save = get_workflow("run_peers.save_sightings")
-    sighting = sys.modules[save.__module__].Sighting
-    product = await add_row(runtime.engine, save.subject, repo=repo, places=places)
-
-    run = await wait_for_the_end(runtime.engine, await save.start(subject=product))
-
-    assert (run.state, run.failure) == (RunState.FINISHED, None)
-    assert await list_rows(runtime.engine, sighting, "place", _product_id=product.id) == sightings
-
-
-async def test_each_on_an_empty_list_gives_an_empty_answer_and_keeps_rows_with_keys(runtime):
-    save = get_workflow("run_peers.save_peers")
-    peers = runtime.workflow.subject
-    product = await add_row(runtime.engine, save.subject, repo="empty")
-    await add_row(runtime.engine, peers, repo="kept", _product_id=product.id)
-
-    run_id = await save.start({"repos": []}, subject=product)
-
-    assert await get_result(runtime.engine, run_id) == {"peers": []}
-    assert await list_rows(runtime.engine, peers, "repo", _product_id=product.id) == [("kept",)]
-
-
-async def test_each_reads_a_field_of_each_row_into_a_list_of_texts(runtime):
-    save = get_workflow("run_peers.save_sightings")
-    product = await add_row(runtime.engine, save.subject, repo="read", places=["Pune", "Oslo"])
-
-    run_id = await save.start(subject=product)
-
-    assert await get_result(runtime.engine, run_id) == {"places_seen": ["Pune", "Oslo"]}
-
-
-async def test_each_fails_the_run_when_the_expression_gives_no_list(runtime):
-    save = get_workflow("run_peers.save_sightings")
-    product = await add_row(runtime.engine, save.subject, repo="missing")
-
-    run = await wait_for_the_end(runtime.engine, await save.start(subject=product))
-
-    assert run.state == RunState.FAILED
-    assert "got no list from 'each' for 'sightings'" in run.failure
 
 
 async def test_a_script_that_gives_back_a_listed_approval_keeps_its_values(runtime, box):
