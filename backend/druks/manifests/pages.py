@@ -115,9 +115,9 @@ async def get_workflow_cards(module, workflows: dict, records: dict) -> tuple[li
     Also gives each service that the forms ask for a sign-in of, so the page can link
     to the sign-in. ``module`` holds the tables of the records of an App file."""
     services = {service.slug: service for service in registry.service_registry.declared()}
-    latest = await Run.list_latest_for_workflows(
-        db_session(), list(workflows), current_account_id.get(), limit=1
-    )
+    account_id = current_account_id.get()
+    account = await db_session().get(Account, account_id) if account_id else None
+    latest = await Run.list_latest_for_workflows(db_session(), list(workflows), account, limit=1)
     cards = []
     signs_in = {}
     for kind, workflow in workflows.items():

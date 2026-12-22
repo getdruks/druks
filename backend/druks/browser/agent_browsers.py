@@ -215,9 +215,7 @@ class AgentBrowser:
         # find different hosts in one address.
         if urlsplit(url).scheme not in ("http", "https") or not host or "\\" in url:
             raise exceptions.BrowserAddressInvalidError(url)
-        profile = await BrowserProfile.lookup(
-            session, account_id=conversation.account_id, host=host
-        )
+        profile = await BrowserProfile.lookup(session, account=conversation.account, host=host)
         if not (profile and profile.is_ready):
             site = profile.site if profile else BrowserProfile.get_site(host)
             ending = get_card_message(conversation, button="Sign in", action="signs in")
@@ -248,9 +246,7 @@ class AgentBrowser:
         )
         if not browser:
             return
-        profile = await BrowserProfile.lookup(
-            session, account_id=conversation.account_id, host=site
-        )
+        profile = await BrowserProfile.lookup(session, account=conversation.account, host=site)
         has_same_profile = (
             profile
             and profile.is_ready

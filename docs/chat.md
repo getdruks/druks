@@ -744,9 +744,9 @@ When the turn ends, Druks sends the blocks after the agent's text:
 - In WhatsApp and GitHub, the reply ends with the text form of the blocks.
 
 In Slack and Teams, Druks can show an image from a Druks file when the account
-of the conversation can use the app of the file. Everyone who can read the
-message can see that image. Druks sends a link to a screenshot of a browser
-recording because only some people can see the recording.
+of the conversation can open the file. Everyone who can read the message can see
+that image. Druks sends a link to a screenshot of a browser recording because only
+some people can see the recording.
 
 A turn can show blocks and ask a question. In Slack and Teams, one message
 holds the text, the blocks, the question, and its buttons or inputs. The
@@ -904,8 +904,9 @@ prompt for an ID it already accepted. A turn never runs twice.
 The bridge numbers the current turn's events and writes them to disk. Druks reads the
 events after its last position and streams them only to the owner's open pages. After a
 completed turn, Druks saves the adapter's session files as a Druks file. The next saved
-archive replaces the previous archive. A conversation that moves to another harness
-starts a fresh agent session and keeps its messages.
+archive replaces the previous archive. Only the people who can see a chat can open its
+files: this archive and the files that people send. A conversation that moves to
+another harness starts a fresh agent session and keeps its messages.
 
 Before each turn, the bridge compares the conversation's harness, instructions
 and MCP servers with the ones its adapter opened with. When the instructions or

@@ -265,7 +265,7 @@ async def browser_card(message_id: str):
     conversation, message = await get_browser_card(session, message_id, account)
     name = conversation.agent.name if conversation.agent else BOT_NAME
     host = message.browser_host
-    profile = await BrowserProfile.lookup(session, account_id=account.id, host=host)
+    profile = await BrowserProfile.lookup(session, account=account, host=host)
     site = profile.site if profile else BrowserProfile.get_site(host)
     is_ready = bool(profile and profile.is_ready)
     # The person signs in to a profile of their own, so only a shared profile that is
@@ -278,7 +278,7 @@ async def browser_card(message_id: str):
     ):
         text = f"{name} can use {whose} browser profile for {site} in this chat."
     # The agent can turn private after its reply.
-    elif conversation.agent and not account.can_talk_to(conversation.agent):
+    elif conversation.agent and not conversation.agent.is_visible_to(account):
         text = f"You can no longer talk to {name}, so it does not get a browser profile for {site}."
     elif await conversation.get_newest_message_id(session) == message.id:
         controls = [

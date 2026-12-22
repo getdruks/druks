@@ -671,7 +671,7 @@ async def deliver_pending(session: AsyncSession, conversation: Conversation) -> 
                 await session.refresh(conversation.agent)
                 services = conversation.agent.services
                 # The agent can change owner or turn private after the conversation began.
-                if not conversation.account.can_talk_to(conversation.agent):
+                if not conversation.agent.is_visible_to(conversation.account):
                     owner = await session.get(Account, conversation.agent.owner_id)
                     reason = PRIVATE_AGENT_MESSAGE.format(owner=owner.username)
                     raise ChatAgentRefusedError(f"The agent cannot answer: {reason}")
@@ -1275,7 +1275,7 @@ async def finish_turn(
         # The card asks the person for what the agent's last page needs, as the profile
         # stands now: a browser_sign_in after the page can have signed it out.
         profile = await BrowserProfile.lookup(
-            session, account_id=conversation.account_id, host=reply.browser_host
+            session, account=conversation.account, host=reply.browser_host
         )
         is_allowed = (
             profile
@@ -1470,7 +1470,7 @@ async def report_run(session: AsyncSession, run: Run, body: str, *, outcome: str
         )
         return
     # The agent can change owner or turn private after the conversation began.
-    if conversation.agent and not conversation.account.can_talk_to(conversation.agent):
+    if conversation.agent and not conversation.agent.is_visible_to(conversation.account):
         owner = await session.get(Account, conversation.agent.owner_id)
         text = REFUSED_RUN_MESSAGE.format(
             run=run.subject_key or run.kind,
@@ -1523,14 +1523,14 @@ async def accept_browser_card(
     call makes it when the person has none. Raises when a later message answered the
     card. Commits."""
     conversation, message = await get_browser_card(session, message_id, account)
-    if conversation.agent and not account.can_talk_to(conversation.agent):
+    if conversation.agent and not conversation.agent.is_visible_to(account):
         raise ObjectNotFound("agent", {"id": conversation.agent_id})
     host = message.browser_host
     # Under the lock, a card gives the turn back to the agent once.
     async with lock(f"chat:{conversation.id}:browser-card"):
         if await conversation.get_newest_message_id(session) != message.id:
             raise BrowserCardAnsweredError
-        profile = await BrowserProfile.lookup(session, account_id=account.id, host=host)
+        profile = await BrowserProfile.lookup(session, account=account, host=host)
         if profile and profile.is_ready:
             await BrowserPermission.allow(
                 session, conversation_id=conversation.id, profile_id=profile.id

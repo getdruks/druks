@@ -351,13 +351,13 @@ async def druks_client(druks_db: AsyncSession, tmp_path: Path) -> AsyncIterator[
 async def druks_redis() -> AsyncIterator[None]:
     if _discovery_error:
         raise _discovery_error
-    # Bind the test Redis directly rather than through get_client(), which dials
-    # whatever the application is configured to use. Flush on a fresh client and
-    # close it again, so the test body starts with none bound and every consumer
-    # dials on the loop it runs on — the previous test's loop is gone.
-    druks.redis._client = aioredis.from_url(TEST_REDIS_URL)
-    await druks.redis._client.flushdb()
-    await druks.redis.close_client()
+    # Flush on a client that only this fixture holds. Queued work of the test before
+    # can still run on the loop of DBOS, and a connection that it opens on a bound
+    # client cannot close on this loop. Leave none bound, so every consumer dials on
+    # the loop it runs on — the previous test's loop is gone.
+    async with aioredis.from_url(TEST_REDIS_URL) as client:
+        await client.flushdb()
+    druks.redis._client = None
     yield
 
 

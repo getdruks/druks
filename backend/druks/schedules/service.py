@@ -97,7 +97,7 @@ async def call_tool(schedule_id: str, item: dict | None = None) -> None:
             return
         conversation = schedule.conversation
         # The agent can change owner or turn private after the schedule was made.
-        if conversation.agent and not conversation.account.can_talk_to(conversation.agent):
+        if conversation.agent and not conversation.agent.is_visible_to(conversation.account):
             owner = await session.get(Account, conversation.agent.owner_id)
             raise ScheduleSkipped(PRIVATE_AGENT_MESSAGE.format(owner=owner.username))
         try:
@@ -124,7 +124,7 @@ async def report_skip(schedule_id: str, reason: str) -> str | None:
         if not schedule:
             return
         conversation = schedule.conversation
-        if conversation.agent and not conversation.account.can_talk_to(conversation.agent):
+        if conversation.agent and not conversation.agent.is_visible_to(conversation.account):
             notice = await conversation.create_message(
                 session,
                 REFUSED_MESSAGE.format(tool=schedule.tool, reason=reason),

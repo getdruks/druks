@@ -128,7 +128,7 @@ async def get_workflow_map(session: AsyncSession, account: Account) -> dict[str,
     manifests, problems = await asyncio.to_thread(folder.read_folder)
     counts = await session.execute(
         select(Run.kind, func.count())
-        .where(Run.state.in_(ACTIVE_STATES), Run.is_visible_to(account.id))
+        .where(Run.state.in_(ACTIVE_STATES), Run.is_visible_to(account))
         .group_by(Run.kind)
     )
     live = dict(counts.all())

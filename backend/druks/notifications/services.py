@@ -264,7 +264,7 @@ async def check_answerer(session: AsyncSession, run: Run, account_id: str | None
         await session.get(Conversation, run.conversation_id) if run.conversation_id else None
     )
     # Before the approver: an ask never opens a hidden run to another account.
-    if await run.is_hidden_from(account_id):
+    if await run.is_hidden_from(account):
         reason = OWNER_ONLY_MESSAGE.format(key=run.subject_key)
         # A link in a message names nobody, so the owner answers in Druks.
         if run_link := run.get_link():

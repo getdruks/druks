@@ -127,21 +127,23 @@ class BrowserProfile(Base, Uuid7Pk, SoftDelete):
         await self.session.flush()
 
     @classmethod
+    def is_visible_to(cls, account: Account) -> sqlalchemy.ColumnElement[bool]:
+        """The account's own profiles and the shared ones."""
+        return sqlalchemy.or_(cls.account_id == account.id, cls.is_shared)
+
+    @classmethod
     async def lookup(
-        cls, session: AsyncSession, *, account_id: str, host: str
+        cls, session: AsyncSession, *, account: Account, host: str
     ) -> "BrowserProfile | None":
         """The profile that serves ``host`` for the account: its own profile
         first, in any state, else the shared one. When two sites fit, the longest
         wins. The payload stays unloaded until a borrow reads it."""
         labels = host.lower().split(".")
         sites = [".".join(labels[index:]) for index in range(len(labels))]
-        is_own = cls.account_id == account_id
         return await session.scalar(
             select(cls)
             .options(defer(cls.payload))
-            .where(cls.is_active, cls.site.in_(sites), sqlalchemy.or_(is_own, cls.is_shared))
-            # A shared profile has no account, so is_own is null for it, and a null
-            # comes first in a descending order.
+            .where(cls.is_active, cls.site.in_(sites), cls.is_visible_to(account))
             .order_by(cls.is_shared, func.length(cls.site).desc())
             .limit(1)
         )
@@ -156,7 +158,7 @@ class BrowserProfile(Base, Uuid7Pk, SoftDelete):
             await session.scalars(
                 select(cls)
                 .options(defer(cls.payload))
-                .where(cls.is_active, sqlalchemy.or_(cls.account_id == account.id, cls.is_shared))
+                .where(cls.is_active, cls.is_visible_to(account))
                 .order_by(cls.site, cls.created_at)
             )
         )
@@ -174,7 +176,7 @@ class BrowserProfile(Base, Uuid7Pk, SoftDelete):
             .where(
                 cls.id == profile_id,
                 cls.is_active,
-                sqlalchemy.or_(cls.account_id == account.id, cls.is_shared),
+                cls.is_visible_to(account),
             )
         )
         if not profile:
@@ -380,7 +382,7 @@ class BrowserRecording(Base, Uuid7Pk):
             Conversation.in_current_scope(),
         )
         can_see_run = sqlalchemy.and_(
-            Run.kind.in_(await account.list_workflow_names()), Run.is_visible_to(account.id)
+            Run.kind.in_(await account.list_workflow_names()), Run.is_visible_to(account)
         )
         has_no_source = sqlalchemy.and_(cls.conversation_id.is_(None), cls.agent_call_id.is_(None))
         can_delete = sqlalchemy.or_(
@@ -404,7 +406,7 @@ class BrowserRecording(Base, Uuid7Pk):
             .outerjoin(Run, Run.id == AgentCall.run_id)
             .where(
                 cls.last_step_at > Base.utc_now() - timedelta(days=constants.RECORDING_DAYS),
-                sqlalchemy.or_(cls.profile_id.is_(None), BrowserProfile.is_shared, owns_profile),
+                sqlalchemy.or_(cls.profile_id.is_(None), BrowserProfile.is_visible_to(account)),
                 sqlalchemy.or_(
                     can_see_chat, can_see_run, sqlalchemy.and_(has_no_source, owns_profile)
                 ),

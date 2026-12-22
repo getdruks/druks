@@ -411,6 +411,30 @@ async def test_a_reply_shows_a_druks_image_of_its_blocks_as_the_slack_file_it_up
 
 
 @pytest.mark.usefixtures("tmp_data_dir")
+async def test_a_reply_never_uploads_an_image_from_another_persons_chat(card, druks_db, slack):
+    ana = await Account.get_or_create(druks_db, "ana@example.com")
+    ben = await Account.get_or_create(druks_db, "ben@example.com")
+    photo = await File.create(
+        name="rack.png",
+        content_type="image/png",
+        content=b"png bytes",
+        app="chat",
+        uploaded_by=ben.id,
+    )
+    chat = await Conversation.create(druks_db, account_id=ben.id)
+    await chat.create_message(druks_db, "Look at this", file=photo)
+    image = ui.Image(url=photo.url, alternative_text="Rack 3.")
+
+    await reply_in_slack(
+        druks_db, card, ana, None, blocks=[image.model_dump(mode="json", by_alias=True)]
+    )
+
+    [(method, post)] = slack
+    assert method == "chat.postMessage"
+    assert "slack_file" not in json.dumps(post["blocks"])
+
+
+@pytest.mark.usefixtures("tmp_data_dir")
 async def test_a_reply_never_uploads_the_picture_of_a_browser_recording(card, druks_db, slack):
     ana = await Account.get_or_create(druks_db, "ana@example.com")
     recording = BrowserRecording(

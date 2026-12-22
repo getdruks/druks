@@ -418,13 +418,13 @@ async def test_lookup_serves_subdomains_and_the_longest_site_wins(person):
         ("www.journal.example", profile),
         ("example", None),
     ):
-        assert await BrowserProfile.lookup(db_session(), account_id=person.id, host=host) is found
+        assert await BrowserProfile.lookup(db_session(), account=person, host=host) is found
 
     deeper = await BrowserProfile.create(
         db_session(), account=person, site="www.journal.example", is_read_only=True
     )
     assert (
-        await BrowserProfile.lookup(db_session(), account_id=person.id, host="www.journal.example")
+        await BrowserProfile.lookup(db_session(), account=person, host="www.journal.example")
         is deeper
     )
 

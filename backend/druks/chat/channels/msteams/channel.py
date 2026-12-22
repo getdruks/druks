@@ -153,7 +153,7 @@ class MsteamsChannel(Channel):
             agent = await Agent.lookup(session, activity["text"].partition(tag)[2].lstrip(",: \n"))
         if not agent and thread_id:
             agent = await Conversation.get_thread_owner(session, row, thread_id=thread_id)
-        if agent and not account.can_talk_to(agent):
+        if agent and not agent.is_visible_to(account):
             # A reply with no tag gets no refusal, because it can be for a person in the
             # thread.
             if is_addressed:

@@ -375,5 +375,5 @@ async def test_only_its_account_sees_a_run_that_writes_the_text_of_an_agent(druk
     other = await Account.get_or_create(druks_db, "other@example.com")
     run = await seed_run(druks_db, kind=kind, account_id=owner.id, state="finished")
 
-    assert await run.is_hidden_from(other.id)
-    assert not await run.is_hidden_from(owner.id)
+    assert await run.is_hidden_from(other)
+    assert not await run.is_hidden_from(owner)

@@ -4426,12 +4426,8 @@ async def test_the_newest_run_of_a_workflow_is_the_newest_that_the_caller_may_se
     shared = await seed_run(druks_db, kind="mail_latest.sort_mail", subject=row, account_id=bo.id)
     owned = await seed_run(druks_db, kind="mail_latest.sort_mail", subject=row, account_id=ana.id)
 
-    for_ana = await Run.list_latest_for_workflows(
-        druks_db, ["mail_latest.sort_mail"], ana.id, limit=1
-    )
-    for_bo = await Run.list_latest_for_workflows(
-        druks_db, ["mail_latest.sort_mail"], bo.id, limit=1
-    )
+    for_ana = await Run.list_latest_for_workflows(druks_db, ["mail_latest.sort_mail"], ana, limit=1)
+    for_bo = await Run.list_latest_for_workflows(druks_db, ["mail_latest.sort_mail"], bo, limit=1)
 
     assert [run.id for run in for_ana["mail_latest.sort_mail"]] == [owned.id]
     assert [run.id for run in for_bo["mail_latest.sort_mail"]] == [shared.id]

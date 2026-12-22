@@ -325,14 +325,14 @@ class Run(Base):
                 Conversation.agent_id == agent_id,
                 Conversation.is_active,
                 cls.kind.in_(workflows),
-                cls.is_visible_to(account.id),
+                cls.is_visible_to(account),
             )
             .order_by(cls.created_at.desc(), cls.id.desc())
             .options(selectinload(cls.agent_calls))
         )
         if waiting:
             current = cls.get_open_subjects(
-                workflows=workflows, include_subjectless=True, account_id=account.id
+                workflows=workflows, include_subjectless=True, account=account
             )
             current = current.with_only_columns(current.selected_columns.run_id).order_by(None)
             statement = statement.where(cls.id.in_(current), cls.needs_answer_from(account))
@@ -343,7 +343,7 @@ class Run(Base):
         """The Dashboard's waiting rule, including unattended work of the default account."""
         approver = cls.input_request["approver"].as_string()
         return sqlalchemy.and_(
-            cls.is_visible_to(account.id),
+            cls.is_visible_to(account),
             cls.state == RunState.PARKED,
             cls.input_requested_at.is_not(None),
             cls.input_request["presentation"].as_string() != "",
@@ -429,9 +429,9 @@ class Run(Base):
 
     @classmethod
     async def list_latest_for_workflows(
-        cls, session: AsyncSession, workflows: Sequence[str], account_id: str | None, limit: int
+        cls, session: AsyncSession, workflows: Sequence[str], account: Account | None, limit: int
     ) -> dict[str, list["Run"]]:
-        """The ``limit`` newest runs of each workflow of ``workflows`` that ``account_id``
+        """The ``limit`` newest runs of each workflow of ``workflows`` that ``account``
         may see, newest first, keyed by kind, in one statement. A workflow with no record
         has no subject, so its newest run speaks for it."""
         latest = (
@@ -441,7 +441,7 @@ class Run(Base):
                 .over(partition_by=cls.kind, order_by=(cls.created_at.desc(), cls.id.desc()))
                 .label("rank"),
             )
-            .where(cls.kind.in_(workflows), cls.is_visible_to(account_id))
+            .where(cls.kind.in_(workflows), cls.is_visible_to(account))
             .subquery()
         )
         statement = (
@@ -457,9 +457,9 @@ class Run(Base):
 
     @classmethod
     async def list_latest_started_by(
-        cls, session: AsyncSession, workflows: Sequence[str], account_id: str
+        cls, session: AsyncSession, workflows: Sequence[str], account: Account
     ) -> dict[str, "Run"]:
-        """The newest run of each workflow of ``workflows`` that ``account_id`` started by
+        """The newest run of each workflow of ``workflows`` that ``account`` started by
         itself, keyed by kind. A schedule, an event and another workflow start a run for an
         account too. Such a run has a schedule or a depth."""
         runs = await session.scalars(
@@ -467,8 +467,8 @@ class Run(Base):
             .join(workflow_status, workflow_status.c.workflow_uuid == cls.id)
             .where(
                 cls.kind.in_(workflows),
-                cls.account_id == account_id,
-                cls.is_visible_to(account_id),
+                cls.account_id == account.id,
+                cls.is_visible_to(account),
                 cls.schedule_id.is_(None),
                 workflow_status.c.schedule_name.is_(None),
                 workflow_status.c.attributes["depth"].as_integer().is_(None),
@@ -558,9 +558,9 @@ class Run(Base):
         workflows: Sequence[str] | None = None,
         states: Sequence[RunState] = OPEN_STATES,
         include_subjectless: bool = False,
-        account_id: str | None,
+        account: Account | None,
     ) -> Select:
-        """Current runs per kind and subject that the account ``account_id`` sees, as
+        """Current runs per kind and subject that ``account`` sees, as
         ``is_visible_to`` says. The query ranks them before it filters by state."""
         state = state_expression(cls.id, cls.input_gate).label("state")
         attributes = workflow_status.c.attributes
@@ -600,7 +600,7 @@ class Run(Base):
             driving = driving.where(cls.kind.in_(workflows))
         if not include_subjectless:
             driving = driving.where(subject_id.is_not(None))
-        driving = driving.where(cls.is_visible_to(account_id)).subquery()
+        driving = driving.where(cls.is_visible_to(account)).subquery()
         latest_call_id = (
             select(AgentCall.id)
             .where(AgentCall.run_id == driving.c.run_id)
@@ -677,17 +677,17 @@ class Run(Base):
             if workflow.subject and workflow.subject.owner_id is not None
         ]
 
-    async def is_hidden_from(self, account_id: str | None) -> bool:
-        """Whether ``is_visible_to`` hides the run from the account ``account_id``. A read
-        of a hidden run answers as for a run that does not exist."""
+    async def is_hidden_from(self, account: Account | None) -> bool:
+        """Whether ``is_visible_to`` hides the run from ``account``. A read of a hidden run
+        answers as for a run that does not exist."""
         return not await self.session.scalar(
-            select(Run.is_visible_to(account_id)).where(Run.id == self.id)
+            select(Run.is_visible_to(account)).where(Run.id == self.id)
         )
 
     @classmethod
-    def is_visible_to(cls, account_id: str | None) -> sqlalchemy.ColumnElement:
-        """The runs that the account ``account_id`` can see, which is None for a person with
-        no account. Only its own account sees a run that works on a row of one account, a
+    def is_visible_to(cls, account: Account | None) -> sqlalchemy.ColumnElement:
+        """The runs that ``account`` can see, which is None for a person with no account.
+        Only its own account sees a run that works on a row of one account, a
         run that writes the text of an agent for the editor, or a task of a private agent or
         of a draft. Another workflow that a private agent starts can concern more people,
         such as an approver, so the agent hides none of its runs."""
@@ -711,7 +711,7 @@ class Run(Base):
             .exists()
         )
         return sqlalchemy.or_(
-            cls.account_id == account_id,
+            cls.account_id == (account.id if account else None),
             sqlalchemy.and_(
                 cls.kind.not_in(personal_kinds),
                 sqlalchemy.or_(cls.kind != RunTask.kind, sqlalchemy.not_(is_from_private_agent)),

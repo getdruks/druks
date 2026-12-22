@@ -7,6 +7,7 @@ import sqlalchemy
 from sqlalchemy import ColumnElement, ForeignKey, Select, case, func, null, select, text, union_all
 from sqlalchemy.dialects.postgresql import JSONB
 from sqlalchemy.ext.asyncio import AsyncSession
+from sqlalchemy.ext.hybrid import hybrid_method
 from sqlalchemy.orm import Mapped, mapped_column
 
 from druks.accounts.enums import AccountKind
@@ -86,6 +87,17 @@ class Agent(Model, Uuid7Pk, SoftDelete):
         name = f"You are {self.name}." if self.name else ""
         return "\n\n".join(part for part in (name, self.description, self.instructions) if part)
 
+    @hybrid_method
+    def is_visible_to(self, account: Account) -> bool:
+        """Whether the account can see the agent, and so talk to it. Only its owner sees a
+        private one."""
+        return not self.is_private or self.owner_id == account.id
+
+    @is_visible_to.inplace.expression
+    @classmethod
+    def _is_visible_to(cls, account: Account) -> ColumnElement[bool]:
+        return sqlalchemy.or_(cls.is_private.is_(False), cls.owner_id == account.id)
+
     @classmethod
     async def list_for_account(cls, session: AsyncSession, account: Account) -> list["Agent"]:
         return list(
@@ -94,7 +106,7 @@ class Agent(Model, Uuid7Pk, SoftDelete):
                 .where(
                     cls.is_active,
                     cls.kind == AgentKind.PUBLISHED,
-                    sqlalchemy.or_(cls.is_private.is_(False), cls.owner_id == account.id),
+                    cls.is_visible_to(account),
                 )
                 .order_by(cls.name)
             )
@@ -109,7 +121,7 @@ class Agent(Model, Uuid7Pk, SoftDelete):
                 cls.id == agent_id,
                 cls.is_active,
                 cls.kind == AgentKind.PUBLISHED,
-                sqlalchemy.or_(cls.is_private.is_(False), cls.owner_id == account.id),
+                cls.is_visible_to(account),
             )
         )
         if agent:
@@ -340,7 +352,7 @@ class Agent(Model, Uuid7Pk, SoftDelete):
                 not agent
                 or agent.published_id
                 or (agent.kind == AgentKind.DRAFT and not conversation)
-                or (agent.kind == AgentKind.PUBLISHED and not editor.can_talk_to(agent))
+                or (agent.kind == AgentKind.PUBLISHED and not agent.is_visible_to(editor))
             ):
                 raise ObjectNotFound("agent", {"id": agent_id})
             if agent.kind == AgentKind.PUBLISHED:
@@ -367,7 +379,7 @@ class Agent(Model, Uuid7Pk, SoftDelete):
         draft.harness = harness
         draft.model = model
         draft.is_private = is_private
-        if not editor.can_talk_to(draft):
+        if not draft.is_visible_to(editor):
             owner = await session.get(Account, owner_id)
             raise PermissionDenied(PRIVATE_AGENT_MESSAGE.format(owner=owner.username))
         if not start_over:

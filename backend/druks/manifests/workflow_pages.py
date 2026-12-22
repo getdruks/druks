@@ -47,8 +47,8 @@ async def list_rows(
     file."""
     manifests = [file["workflow"] for file in files]
     names = [manifest.name for manifest in manifests]
-    runs = await Run.list_latest_for_workflows(session, names, account.id, limit=RUNS_PAGE)
-    own_runs = await Run.list_latest_started_by(session, names, account.id)
+    runs = await Run.list_latest_for_workflows(session, names, account, limit=RUNS_PAGE)
+    own_runs = await Run.list_latest_started_by(session, names, account)
     reconnects = await list_reconnects(session, account, manifests, runs)
     waiting = await session.execute(
         select(Run.kind, Run.id)
@@ -137,7 +137,7 @@ async def list_runs_before(
         select(Run)
         .where(
             Run.kind == name,
-            Run.is_visible_to(account.id),
+            Run.is_visible_to(account),
             tuple_(Run.created_at, Run.id) < (cursor.created_at, cursor.id),
         )
         .order_by(Run.created_at.desc(), Run.id.desc())
@@ -260,7 +260,7 @@ async def get_week(session: AsyncSession, account: Account, name: str) -> dict[s
         .where(
             Run.kind == name,
             Run.created_at >= datetime.now(UTC) - timedelta(days=7),
-            Run.is_visible_to(account.id),
+            Run.is_visible_to(account),
         )
     )
     return dict(week.mappings().one())

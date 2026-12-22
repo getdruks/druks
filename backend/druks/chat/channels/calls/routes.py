@@ -9,12 +9,12 @@ from druks.accounts.models import Account
 from druks.api.dependencies import SessionDep
 from druks.chat.enums import BotAccess, ConversationSource
 from druks.chat.models import Conversation
-from druks.exceptions import ObjectNotFound, PermissionDenied
+from druks.exceptions import ObjectNotFound
 from druks.registry import get_app
 from druks.secrets.models import VaultSecret
 from druks.services.twilio import Twilio
 from druks.settings import get_settings
-from druks.teams.dependencies import require_named_app_access
+from druks.teams.dependencies import check_app, require_named_app_access
 
 from .channel import CallsChannel
 from .exceptions import CallsLinkError
@@ -30,15 +30,8 @@ async def require_number_access(
     an unknown number."""
     connection = await Twilio.get_connection(session, request.path_params["number_id"])
     if connection:
-        try:
-            app = get_app(connection.identity["app"])
-        except KeyError as error:
-            raise ObjectNotFound("number", {"id": connection.id}) from error
-        if not await account.can_use_app(app):
-            raise PermissionDenied(
-                f"{account.username} cannot use the app {app.name}. Ask an admin to add "
-                f"{account.username} to a team that lists the app."
-            )
+        not_found_error = ObjectNotFound("number", {"id": connection.id})
+        await check_app(account, connection.identity["app"], not_found_error)
 
 
 @router.get(
