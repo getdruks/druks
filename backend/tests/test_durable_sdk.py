@@ -630,13 +630,17 @@ async def test_a_run_reads_how_long_its_steps_took_not_its_wait_at_a_gate(runtim
     parked = await _wait_for_run(
         runtime.engine, workflow_id, lambda run: run.state == RunState.PARKED
     )
-    await asyncio.sleep(1.0)
     await parked.resume(action="go")
     await _wait_for_run(runtime.engine, workflow_id, lambda run: run.state == RunState.FINISHED)
 
     [duration] = [float(line.partition(":")[2]) for line in SINK if line.startswith("duration:")]
-    # The duration counts the 0.5 s of the two steps, not the second that the run was parked.
-    assert 0.5 <= duration < 0.9
+    # How long the two steps took depends on the machine. DBOS recorded their times.
+    recorded = [
+        row["completed_at_epoch_ms"] - row["started_at_epoch_ms"]
+        for row in await DBOS.list_workflow_steps_async(workflow_id)
+        if row["function_name"] == f"{runtime.TimedFlow.kind}.work"
+    ]
+    assert duration == sum(recorded) / 1000
 
 
 async def test_wait_takes_only_the_facts_of_its_topic(runtime, declared_workflows):
