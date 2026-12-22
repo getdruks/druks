@@ -40,7 +40,7 @@ def commented(notification_id: int, comment_id: str, **fields) -> dict:
     return notification(notification_id, generatedActivity=comment_urn, **fields)
 
 
-def comment(comment_id: str, text: str, actor: str = MEMBER) -> httpx.Response:
+def comment(comment_id: str, text: str, actor: str = MEMBER, **fields) -> httpx.Response:
     return httpx.Response(
         200,
         json={
@@ -51,6 +51,7 @@ def comment(comment_id: str, text: str, actor: str = MEMBER) -> httpx.Response:
             "lastModified": {"actor": actor, "time": CREATED},
             "message": {"attributes": [], "text": text},
             "object": ACTIVITY,
+            **fields,
         },
     )
 
@@ -159,13 +160,17 @@ async def test_a_delivery_without_the_signature_of_linkedin_is_refused_before_an
     assert (comments.read, published) == ([], [])
 
 
-async def test_a_delivery_publishes_only_the_comments_of_other_people_on_the_page(
+async def test_a_delivery_skips_comments_of_the_page_that_answer_no_other_person(
     tmp_path, druks_db, comments, published
 ):
     comments.answers = {
         "7001": comment("7001", "Where can I buy it?"),
         "7004": comment("7004", "Thank you all!", actor=PAGE),
+        "7005": comment(
+            "7005", "See our shop.", actor=PAGE, parentComment=f"urn:li:comment:({ACTIVITY},7004)"
+        ),
         "7006": comment("7006", "Does it ship to Lisbon?", actor="urn:li:person:pwo82E2v"),
+        "7008": comment("7008", "We have a shop in Lisbon."),
     }
     events = delivery(
         tmp_path,
@@ -176,12 +181,13 @@ async def test_a_delivery_publishes_only_the_comments_of_other_people_on_the_pag
         commented(5, "7005", action="ADMIN_COMMENT"),
         commented(6, "7006"),
         commented(7, "7007", action="COMMENT_EDIT"),
+        commented(8, "7008", action="ADMIN_COMMENT"),
     )
 
     response = await events.respond(druks_db)
 
     assert (response.status_code, json.loads(response.body)) == (200, {"accepted": True})
-    assert comments.read == ["7001", "7004", "7006"]
+    assert comments.read == ["7001", "7004", "7005", "7004", "7006", "7008"]
     assert [(name, event["comment_id"]) for name, event in published] == [
         ("linkedin.comment_received", "7001"),
         ("linkedin.comment_received", "7006"),
@@ -235,6 +241,42 @@ async def test_a_comment_publishes_its_fields_and_the_share_when_linkedin_decora
                 "comment_id": "7002",
             },
         ),
+    ]
+
+
+@pytest.mark.parametrize("action", ["COMMENT", "ADMIN_COMMENT"])
+async def test_a_reply_of_the_page_publishes_in_the_conversation_of_the_other_person(
+    tmp_path, druks_db, comments, published, action
+):
+    comments.answers = {
+        "7001": comment(
+            "7001", "Where can I buy it?", created={"actor": MEMBER, "time": CREATED - 60000}
+        ),
+        "7002": comment(
+            "7002", "In our shop.", actor=PAGE, parentComment=f"urn:li:comment:({ACTIVITY},7001)"
+        ),
+    }
+    reply = commented(2, "7002", action=action, decoratedSourcePost={"entity": SHARE})
+
+    await delivery(tmp_path, reply).respond(druks_db)
+
+    assert published == [
+        (
+            "linkedin.comment_received",
+            {
+                "conversation_key": "linkedin:2414183:f49f2kf0",
+                "message_id": "7002",
+                "network": "linkedin",
+                "account": "2414183",
+                "person": "f49f2kf0",
+                "direction": "out",
+                "kind": "comment",
+                "text": "In our shop.",
+                "sent_at": datetime(2026, 12, 18, 9, 5, 2, 431000, tzinfo=UTC),
+                "live_post": f"linkedin:{SHARE}",
+                "comment_id": "7002",
+            },
+        )
     ]
 
 

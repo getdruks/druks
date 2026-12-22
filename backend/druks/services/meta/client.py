@@ -1,4 +1,5 @@
 from typing import ClassVar
+from urllib.parse import quote
 
 import httpx
 
@@ -59,6 +60,16 @@ class MetaAccountsClient(MetaClient):
     def __init__(self, access_tokens: dict[str, str]) -> None:
         self.access_tokens = access_tokens
         self.headers = {}
+
+    async def get_comment(self, account: str, comment_id: str, *, fields: str) -> dict:
+        """Read the comment ``comment_id`` on a post of the account ``account``.
+        ``fields`` names the fields to read, separated by commas."""
+        return await self.request(
+            "GET",
+            f"/{quote(comment_id, safe='')}",
+            headers=self.get_headers(account),
+            params={"fields": fields},
+        )
 
     async def send_private_reply(self, account: str, comment_id: str, text: str) -> dict:
         """Send ``text`` in a message to the person who wrote the comment ``comment_id`` on a

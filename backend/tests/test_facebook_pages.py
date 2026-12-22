@@ -35,6 +35,7 @@ OTHER_PAGE = "109842381203385"
 PERSON = "6893720454003318"
 POST = "122101736312345678"
 COMMENT = f"{POST}_1294852117843170"
+PARENT = f"{POST}_1294852117843169"
 MESSAGE = "m_Wd4Nq0aRb2tPMWn9n4Q2eQ"
 EVENTS = "/_external/facebook_pages/events/"
 CONFIGURATION = f"""[manager]
@@ -426,12 +427,29 @@ async def test_a_body_that_the_manager_forwards_twice_publishes_once(installed, 
 
 
 @pytest.mark.usefixtures("manager_keys")
-async def test_a_new_comment_publishes_with_its_post_and_its_time(installed, published):
-    body = commented()
+@pytest.mark.parametrize(
+    ("body", "direction"),
+    [
+        (commented(), "in"),
+        (commented(author=PAGE, parent_id=PARENT), "out"),
+    ],
+    ids=["comment", "reply of the Page"],
+)
+async def test_a_comment_publishes_in_the_conversation_of_the_other_person(
+    installed, meta, published, body, direction
+):
+    if direction == "out":
+        meta.answers.append(httpx.Response(200, json={"id": PARENT, "from": {"id": PERSON}}))
 
     async with asgi_client(configure_app_for_test(settings=installed)) as client:
         await client.post(EVENTS, content=body, headers=signed(body))
 
+    if direction == "out":
+        [read] = meta.requests
+        assert (str(read.url), read.headers["Authorization"]) == (
+            f"{GRAPH}/{PARENT}?fields=from",
+            f"Bearer token-{PAGE}",
+        )
     assert published == [
         (
             "facebook_pages.message_received",
@@ -441,7 +459,7 @@ async def test_a_new_comment_publishes_with_its_post_and_its_time(installed, pub
                 "network": "facebook",
                 "account": PAGE,
                 "person": PERSON,
-                "direction": "in",
+                "direction": direction,
                 "kind": "comment",
                 "text": "How much is it?",
                 "sent_at": datetime(2026, 12, 18, 9, 5, 2, tzinfo=UTC),
@@ -450,6 +468,18 @@ async def test_a_new_comment_publishes_with_its_post_and_its_time(installed, pub
             },
         )
     ]
+
+
+@pytest.mark.usefixtures("manager_keys")
+async def test_a_reply_of_the_page_to_itself_publishes_nothing(installed, meta, published):
+    meta.answers = [httpx.Response(200, json={"id": PARENT, "from": {"id": PAGE}})]
+    body = commented(author=PAGE, parent_id=PARENT)
+
+    async with asgi_client(configure_app_for_test(settings=installed)) as client:
+        response = await client.post(EVENTS, content=body, headers=signed(body))
+
+    assert response.json() == {"accepted": True}
+    assert (published, meta.answers) == ([], [])
 
 
 @pytest.mark.usefixtures("manager_keys")

@@ -229,17 +229,24 @@ of the account:
 | `network` | `instagram` |
 | `account` | The ID of the Instagram account |
 | `person` | The ID of the other person |
-| `direction` | `in`, or `out` for a message that the account sent |
+| `direction` | `in` when the other person writes. `out` when the account answers a comment or sends a message. |
 | `kind` | `comment` or `dm` |
 | `text` | The text of the comment or the message |
 | `sent_at` | The time of the comment or the message |
 | `live_post` | `instagram:` and the ID of the post of a comment, such as `instagram:17918195224117851`. Empty for a message. |
-| `comment_id` | The ID of the comment, to answer it. Empty for a message. |
+| `comment_id` | The ID of the comment or reply. Empty for a message. |
 
 Meta's notification of a comment has no time of the comment, so Druks reads the
-`timestamp` of the comment from Meta. A comment that the account wrote
-publishes nothing. Meta also sends each message that the account sends. Druks
-publishes it with the direction `out`, and `person` is the person who gets it.
+`timestamp` of the comment from Meta. When the account answers a comment,
+Druks reads the author of the
+[comment](https://developers.facebook.com/documentation/instagram-platform/instagram-graph-api/reference/ig-comment)
+that it answered. Druks uses the ID of that author for `person` and in
+`conversation_key`. The event keeps the ID, text and time of the reply.
+Druks skips comments that the account writes directly on a post or in reply
+to its own comments.
+
+Meta also sends each message that the account sends. Druks publishes it with
+the direction `out`, and `person` is the person who gets it.
 A comment or a message with no text, such as a GIF or a photo alone, publishes
 nothing. See the
 [webhooks of Instagram](https://developers.facebook.com/documentation/instagram-platform/webhooks).
@@ -257,7 +264,8 @@ kind: Workflow
 name: answer-a-comment
 runs:
   onEvent:
-    instagram.message_received: {}
+    instagram.message_received:
+      when: "{{ event.direction == 'in' and event.kind == 'comment' }}"
 inputs:
   - {name: account, type: text, optional: true}
   - {name: comment_id, type: text, optional: true}
@@ -290,8 +298,9 @@ Druks does not check Meta's rules itself. See
 ### Instagram in a Python app
 
 `Instagram.get_client()`, from `druks.services.instagram`, gives the client of
-the accounts of the card, with the grant of the install. Its calls are
-`send_private_reply` and `reply_to_comment`, as above. When Meta refuses a
+the accounts of the card, with the grant of the install. Besides the two
+replies, `get_comment(account, comment_id, fields="timestamp")` reads the
+time of a comment. Use `fields="from"` to read its author. When Meta refuses a
 request, or the account is not an account of the card, the client raises
 `MetaError`, from `druks.services.meta`. Its message names the request, and
 Meta's status, message, and details.
@@ -367,14 +376,18 @@ with these values:
 - For a comment, `message_id` and `comment_id` are both the ID of the comment,
   and `sent_at` is the time of the comment. Meta gives the post as
   `<page ID>_<post ID>`, and `live_post` is `facebook:<post ID>`.
+  The direction is `in` when another person comments. When the Page answers
+  that [comment](https://developers.facebook.com/documentation/pages-api/comments-mentions),
+  the direction is `out`. Druks puts the reply in the conversation of the
+  person who wrote the comment.
 - For a message, `kind` is `dm`, and `live_post` and `comment_id` are empty.
   Meta also sends each message that the Page sends. Druks publishes it with the
   direction `out`, and `person` is the person who gets it.
 
 Of the changes of `feed`, only a new comment publishes: the `item` `comment`
-with the `verb` `add`. A comment that the Page wrote publishes nothing. A
-comment or a message with no text, such as a photo or a sticker alone,
-publishes nothing. See the
+with the `verb` `add`. Druks skips comments that the Page writes directly on
+a post or in reply to its own comments. A comment or a message with no text,
+such as a photo or a sticker alone, publishes nothing. See the
 [webhooks of Pages](https://developers.facebook.com/docs/graph-api/webhooks/getting-started/webhooks-for-pages/).
 
 ### Answer a Page comment from a step
@@ -397,7 +410,7 @@ Each call gives the ID that Meta gives the message or the reply as
 ### Facebook Pages in a Python app
 
 `FacebookPages.get_client()`, from `druks.services.facebook_pages`, gives the
-client of the Pages of the card, with the grant of the install. Its calls are
-`send_private_reply` and `reply_to_comment`, as above. When Meta refuses a
-request, or the Page is not a Page of the card, the client raises `MetaError`,
-from `druks.services.meta`.
+client of the Pages of the card, with the grant of the install. Besides the two
+replies, `get_comment(account, comment_id, fields="from")` reads the author
+of a comment. When Meta refuses a request, or the Page is not a Page of the
+card, the client raises `MetaError`, from `druks.services.meta`.

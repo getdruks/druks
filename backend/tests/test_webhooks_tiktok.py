@@ -19,13 +19,15 @@ SECRET = "tiktok-app-secret"
 TOKEN = "act.tiktok-access-token"
 ACCOUNT = "_000abPL1cJIdVefgDhGijkl2mFn3AB0abY4"
 PERSON = "+ABc1D2/E0fGhijklMNOrD34vDW/zDiZUNRH5Jyahue6OcA7b8ZpwnqXV9u1Uh+k"
+OWNER = "+BCd2E3/F1gHijklMNOpqE45wEX/aEjAVOSJ6Kzbivf7PdB8c9AqxorYW0v2Vi+l"
 COMMENT = "7247303576418566913"
+PARENT = "7235861947622916866"
 POST = "7203946942097902849"
 # 2026-12-18T09:05:02.431Z, in milliseconds.
 WRITTEN = 1797584702431
 
 
-def commented(action: str = "insert") -> dict:
+def commented(action: str = "insert", **fields) -> dict:
     return {
         "comment_id": int(COMMENT),
         "video_id": int(POST),
@@ -34,6 +36,7 @@ def commented(action: str = "insert") -> dict:
         "unique_identifier": PERSON,
         "timestamp": WRITTEN,
         "text": "Where can I buy it?",
+        **fields,
     }
 
 
@@ -56,14 +59,15 @@ def listed(*comments: dict) -> httpx.Response:
     return httpx.Response(200, json={"code": 0, "message": "OK", "request_id": "r", "data": data})
 
 
-def comment(post_id: str = POST, owner: bool = False) -> dict:
+def comment(comment_id: str = COMMENT, owner: bool = False, **fields) -> dict:
     return {
-        "comment_id": COMMENT,
-        "video_id": post_id,
-        "unique_identifier": PERSON,
+        "comment_id": comment_id,
+        "video_id": POST,
+        "unique_identifier": OWNER if owner else PERSON,
         "create_time": "1797584702",
         "text": "Where can I buy it?",
         "owner": owner,
+        **fields,
     }
 
 
@@ -171,6 +175,47 @@ async def test_a_new_comment_publishes_its_fields(tmp_path, druks_db, tiktok_api
     ]
 
 
+async def test_a_reply_of_the_account_publishes_in_the_conversation_of_the_other_person(
+    tmp_path, druks_db, tiktok_api, published
+):
+    reply = commented(
+        comment_type="reply",
+        parent_comment_id=int(PARENT),
+        unique_identifier=OWNER,
+        text="In our shop.",
+    )
+    tiktok_api.answers = [
+        listed(comment(owner=True, parent_comment_id=PARENT, text="In our shop.")),
+        listed(comment(comment_id=PARENT)),
+    ]
+
+    await delivery(tmp_path, "comment.update", reply).respond(druks_db)
+
+    assert [request.url.params["comment_ids"] for request in tiktok_api.requests] == [
+        f'["{COMMENT}"]',
+        f'["{PARENT}"]',
+    ]
+    assert published == [
+        (
+            "tiktok.comment_received",
+            {
+                "conversation_key": f"tiktok:{ACCOUNT}:{PERSON}",
+                "message_id": COMMENT,
+                "network": "tiktok",
+                "account": ACCOUNT,
+                "person": PERSON,
+                "direction": "out",
+                "kind": "comment",
+                "text": "In our shop.",
+                "sent_at": datetime(2026, 12, 18, 9, 5, 2, 431000, tzinfo=UTC),
+                "live_post": f"tiktok:{POST}",
+                "post_id": POST,
+                "comment_id": COMMENT,
+            },
+        )
+    ]
+
+
 async def test_a_high_intent_comment_publishes_its_fields_with_no_post(
     tmp_path, druks_db, tiktok_api, published
 ):
@@ -202,12 +247,20 @@ async def test_a_high_intent_comment_publishes_its_fields_with_no_post(
 @pytest.mark.parametrize(
     ("event", "content", "answers"),
     [
-        ("comment.update", commented(), [listed(comment(owner=True))]),
+        ("comment.update", commented(unique_identifier=OWNER), [listed(comment(owner=True))]),
+        (
+            "comment.update",
+            commented(comment_type="reply", parent_comment_id=int(PARENT), unique_identifier=OWNER),
+            [
+                listed(comment(owner=True, parent_comment_id=PARENT)),
+                listed(comment(owner=True, comment_id=PARENT)),
+            ],
+        ),
         ("im_receive_high_intent_comment", commented_with_high_intent(sender=ACCOUNT), []),
     ],
-    ids=["comment", "high-intent comment"],
+    ids=["no reply", "reply to the account itself", "high-intent comment"],
 )
-async def test_a_comment_of_the_account_publishes_nothing(
+async def test_a_comment_of_the_account_that_answers_no_other_person_publishes_nothing(
     tmp_path, druks_db, tiktok_api, published, event, content, answers
 ):
     tiktok_api.answers = answers

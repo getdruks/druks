@@ -29,26 +29,34 @@ class InstagramEvents(MetaEvents):
             (entry["id"], change["value"])
             for entry in entries
             for change in entry.get("changes", [])
-            if change["field"] == "comments"
+            if change["field"] == "comments" and "text" in change["value"]
         ]
         for account, comment in comments:
-            person = comment["from"]["id"]
-            # Meta leaves out the text of a comment with no text, such as a GIF alone.
-            if "text" in comment and person != account:
-                # The notification of a comment has no time of the comment.
-                written = await client.get_comment(account, comment["id"])
-                await MessageReceived(
-                    conversation_key=f"instagram:{account}:{person}",
-                    message_id=comment["id"],
-                    network="instagram",
-                    account=account,
-                    person=person,
-                    direction="in",
-                    kind="comment",
-                    text=comment["text"],
-                    sent_at=datetime.fromisoformat(written["timestamp"]).astimezone(UTC),
-                    live_post=f"instagram:{comment['media']['id']}",
-                    comment_id=comment["id"],
-                ).publish()
+            direction, person = "in", comment["from"]["id"]
+
+            if person == account:
+                if not (parent_id := comment.get("parent_id")):
+                    continue
+                parent = await client.get_comment(account, parent_id, fields="from")
+                direction, person = "out", parent["from"]["id"]
+
+                if person == account:
+                    continue
+
+            # The notification of a comment has no time of the comment.
+            written = await client.get_comment(account, comment["id"], fields="timestamp")
+            await MessageReceived(
+                conversation_key=f"instagram:{account}:{person}",
+                message_id=comment["id"],
+                network="instagram",
+                account=account,
+                person=person,
+                direction=direction,
+                kind="comment",
+                text=comment["text"],
+                sent_at=datetime.fromisoformat(written["timestamp"]).astimezone(UTC),
+                live_post=f"instagram:{comment['media']['id']}",
+                comment_id=comment["id"],
+            ).publish()
         await self.publish_messages(entries, "instagram", MessageReceived)
         return JSONResponse({"accepted": True})

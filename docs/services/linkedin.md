@@ -81,13 +81,15 @@ Druks checks the `X-LI-Signature` header of each delivery: the HMAC-SHA256 of
 `hmacsha256=` and the body, with the client secret of the card. It refuses a
 delivery without a valid signature with HTTP 401.
 
-A delivery holds up to 10 notifications. Druks keeps each `COMMENT`
-notification of the Page of the card, and reads its comment with the
+A delivery holds up to 10 notifications. Druks reads the comment of each
+`COMMENT` and `ADMIN_COMMENT` notification of the Page of the card with the
 [Comments API](https://learn.microsoft.com/en-us/linkedin/marketing/community-management/shares/comments-api).
-It publishes `linkedin.comment_received` for each comment that somebody other
-than the Page wrote. Another action, such as `LIKE` or `ADMIN_COMMENT`, a
-notification of another Page, and a comment of the Page publish nothing.
-LinkedIn notifies only the comments on public posts.
+Druks publishes `linkedin.comment_received` for a `COMMENT` from another
+member or Page. For both actions, Druks also publishes replies from your Page.
+Druks reads the author of the comment that your Page answered. It puts the
+reply in the conversation of that author. Druks skips comments that your Page
+writes directly on a post or in reply to its own comments. LinkedIn notifies
+only the comments on public posts.
 
 | Field | Value |
 | --- | --- |
@@ -95,11 +97,11 @@ LinkedIn notifies only the comments on public posts.
 | `message_id` | The ID of the comment |
 | `network` | `linkedin` |
 | `account` | The organization ID of the Page |
-| `person` | The ID of the member, or of another Page, that wrote the comment, such as `f49f2kf0` for `urn:li:person:f49f2kf0` |
-| `direction` | `in` |
+| `person` | The ID of the other member or Page, such as `f49f2kf0` for `urn:li:person:f49f2kf0` |
+| `direction` | `in` when another member or Page comments. `out` when your Page replies. |
 | `kind` | `comment` |
 | `text` | The text of the comment |
-| `sent_at` | The time when the person wrote the comment |
+| `sent_at` | The time of the comment or reply |
 | `live_post` | `linkedin:` and the URN of the share, such as `linkedin:urn:li:share:123`. Empty when LinkedIn leaves out the share. |
 | `comment_id` | The ID of the comment |
 
