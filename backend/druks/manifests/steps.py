@@ -655,6 +655,9 @@ def declare_step(
 
     A step with ``fail`` ends the run with the text of its template as the reason.
 
+    With ``each``, Druks fills ``value`` once for each ``item`` in the list. It keeps
+    the values in order and leaves out each null.
+
     A step with ``run``, and a step with only ``value`` outputs, is two methods.
     ``step.<name>`` fills each output that has a ``value`` before a box starts. An empty
     value fills nothing, as an output that a script leaves out. A step with ``run`` then
@@ -744,6 +747,7 @@ def declare_step(
     attribute = f"step.{workflow_step.name}"
     call_started = f"{attribute}.started"
     templates = {}
+    each = {output.name: output.each for output in outputs if output.each}
     filled_types = {}
     printed_types = {}
     file_outputs = set()
@@ -972,11 +976,31 @@ def declare_step(
             # the step makes the template when it runs, after every app is loaded.
             template = get_template_from_text(text, is_typed=is_typed)
             try:
+                if name in each:
+                    source = get_template_from_text(each[name], is_typed=True)
+                    items = await source.render_async(**given)
+
+                    if type(items) is not list:
+                        raise FatalError(
+                            f"{failure} got no list from 'each' for '{name}'. "
+                            "Give 'each' an expression that gives a list."
+                        )
+                    values = []
+
+                    for item in items:
+                        value = await template.render_async(item=item, **given)
+
+                        # An empty text is an item. Only null leaves it out.
+                        # ast-grep-ignore: rule-2
+                        if value is not None:
+                            values.append(value)
+                    filled[name] = values
+                    continue
                 value = await template.render_async(**given)
             except constants.TEMPLATE_ERRORS as error:
                 raise FatalError(
-                    f"{failure} did not fill its output '{name}': {error}. Correct the "
-                    "'value' of the output."
+                    f"{failure} did not fill its output '{name}': {error}. "
+                    "Correct the template of the output."
                 ) from error
             if not (jinja2.is_undefined(value) or value in (None, "")):
                 filled[name] = value

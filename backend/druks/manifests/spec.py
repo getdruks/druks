@@ -527,9 +527,22 @@ class Input(Value):
 class Output(Value):
     name: ValueName
     value: str | None = None
+    each: Annotated[str, pydantic.StringConstraints(strip_whitespace=True, min_length=1)] = ""
+
+    @field_validator("each")
+    @classmethod
+    def require_value(cls, each: str, info: ValidationInfo) -> str:
+        if not info.data.get("value"):
+            raise PydanticCustomError(
+                "each_without_value",
+                "The output has 'each' and no 'value'. Give it a 'value' for each item.",
+            )
+        return each
 
     @property
     def is_typed(self) -> bool:
+        if self.each:
+            return super().is_typed or "many" in self.model_fields_set
         return super().is_typed or bool(self.value)
 
 

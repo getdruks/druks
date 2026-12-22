@@ -215,13 +215,14 @@ app, a service of Druks that `druks.toml` does not turn off or a Service file.
   or a field that the step approves.
   The check refuses each other type, `started_at` and `since`, and a name
   through a `many` field.
-- A prompt, a `value`, each text in `with`, the `when` of a step, `until` and
+- A prompt, `each`, a `value`, each text in `with`, the `when` of a step, `until` and
   `fail` are templates. They read only `record`, `workflow`, `workspace` and
   `now`, and can call `duration` and `time`. Each `workflow.<name>` in one is an
   input, an output of an earlier step, `started_at` or `since`. In `until` it
   can also be an output of the step itself. After an `ask` step it can also be
-  `answers`. The `value` of an output of an instruction can also read each
-  output that its agent answers. Each `record.<name>` is a field of the record.
+  `answers`. On an output of an instruction, `each` and `value` can also read
+  each output that the agent answers. Only the `value` of an output with
+  `each` can read `item`. Each `record.<name>` is a field of the record.
   A field, an input and an output can have the name of a method of a dict,
   such as `copy`: `{{ record.copy }}` reads the field. The check also
   refuses a template that does not parse, that names a filter or a test that
@@ -237,8 +238,10 @@ app, a service of Druks that `druks.toml` does not turn off or a Service file.
   output of the workflow names it.
 - An output with only a name has the name of a field of the record, or of a
   typed output that a step, its instruction, its Step file or its Workflow
-  file gives. An output is typed when it has a `type`, `choices`, `fields` or a
-  `value`.
+  file gives. An output with `type`, `choices` or `fields` is typed. A `value`
+  alone gives the type `text`. With `each`, give `many: true` for a list of
+  texts, or omit both `type` and `many` to take them from the field or
+  typed output of the same name.
 - An output with a `type`, `choices` or `fields` that has the name of a field
   of the record has the `type` and the `many` of the field, because a run
   writes the output to the field.
@@ -838,7 +841,8 @@ steps:
 Druks fills an output that has a `value` itself, before the box of the step
 starts. The template reads `record` and `workflow`, as the JSON below holds
 them, so it reads the answers of the steps above and not those of its own
-step. No box exists then, so a `value` reads `workspace` as empty. An output with a `value` and no `type` is a `text`. What the output
+step. No box exists then, so a `value` reads `workspace` as empty. An output
+with only a name and a `value` is a `text`. What the output
 takes depends on its type:
 
 ```yaml
@@ -858,10 +862,26 @@ steps:
   and a missing value read as an empty text there.
 
 Druks checks a filled value as it checks an answer of a script. A value that
-does not fit fails the workflow, and the failure names the step and the output. An
-value that is null, missing or an empty text fills nothing: the workflow fails when
-the output is not `optional`. A
-filled value goes where an answer goes.
+does not fit fails the workflow, and the failure names the step and the output.
+Without `each`, a null, a missing value or an empty text fills nothing. If the
+output is not `optional`, the workflow fails. A filled value goes where an
+answer goes.
+
+An output with `each` and `value` gives a `many` text or a list of rows.
+`each` takes one expression that gives a list. It reads the same names as
+`value` except for `item`. In this example, `accounts` is a `many` text field
+and `account_posts` is a `many` field that lists rows.
+
+```yaml
+outputs:
+  - name: account_posts
+    each: "{{ record.accounts }}"
+    value: "{{ {'tag': record.post_id ~ '-' ~ item, 'account': item} }}"
+```
+
+Druks reads `value` once for each `item` in the order of the list. For a row,
+`item.account` reads its `account` field. If `value` gives `none`, Druks leaves
+that item out. An empty list gives an empty output.
 
 A `run` step runs its script in a box of its own: with `bash`, or with
 `python3` when `shell` is `python`. Nothing on disk passes from one step to the
