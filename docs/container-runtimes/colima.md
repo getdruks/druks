@@ -7,12 +7,11 @@ icon: "apple"
 
 [Full local setup](/full-local) on macOS needs a Docker host. [Docker Desktop](/container-runtimes/docker-desktop) is one option. Colima is a valid, open source alternative to Docker Desktop. Colima runs the Docker daemon in a Linux VM. The Compose services use `network_mode: host`, so "the host" is that VM, not your Mac. Colima forwards the ports that the VM listens on to your Mac.
 
-Three installer defaults assume Docker Desktop. On Colima they behave as follows:
+Two installer defaults assume Docker Desktop. On Colima they behave as follows:
 
 | Default | Docker Desktop | Colima |
 | --- | --- | --- |
 | `DRUKS_DOCKER_GID=0` | The mounted Docker socket has group `root` | The socket has the VM's `docker` group. Add it, see step 2 |
-| `[sandbox].proxy_url = "http://172.17.0.1:8880"` | `172.17.0.1` is the bridge gateway | Same gateway. No change |
 | `DRUKS_WEB_BIND_HOST=0.0.0.0` | Port publishing follows Docker Desktop's settings | Colima listens on `*:8001` on the Mac. See [ports and exposure](#ports-and-exposure) |
 
 ## Prerequisites
@@ -63,8 +62,6 @@ docker compose exec web druks doctor --sandbox
 ```
 
 The `sandbox_e2e` check creates a real sandbox container through the socket. A wrong group fails this check.
-
-Colima's default `bridge` gateway is `172.17.0.1`. Thus, the default `[sandbox].proxy_url` works.
 
 ## Ports and exposure
 

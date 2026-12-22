@@ -101,6 +101,18 @@ main() {
     docker pull -q "$BACKEND_IMAGE" >/dev/null
   fi
 
+  # Sandbox containers reach the host at the IPv4 gateway of Docker's bridge
+  # network. OrbStack does not use Docker's default address for it. Docker 28
+  # and older can answer without one, and setup then writes the default.
+  SETUP_ARGS=(--provider "$PROVIDER" --home "$HOME")
+  if [ "$PROVIDER" = "docker" ] && [ ! -f druks.toml ]; then
+    for GATEWAY in $(docker network inspect bridge --format '{{range .IPAM.Config}}{{println .Gateway}}{{end}}'); do
+      if [[ "$GATEWAY" == *.*.*.* ]]; then
+        SETUP_ARGS+=(--set "sandbox.proxy_url=http://$GATEWAY:8880")
+      fi
+    done
+  fi
+
   # TOML setup and .env render. ``druks setup`` decides the required values:
   # exit 0 is boot-ready, exit 3 is gaps. A gaps exit still renders .env. The
   # compose-plane keys below are thus written before each exit path. The
@@ -110,7 +122,7 @@ main() {
   set +e
   docker run --rm --user "$(id -u):$(id -g)" \
     -v "$INSTALL_DIR:/bootstrap" "$BACKEND_IMAGE" \
-    druks setup /bootstrap/.env --provider "$PROVIDER" --home "$HOME"
+    druks setup /bootstrap/.env "${SETUP_ARGS[@]}"
   setup_rc=$?
   set -e
   if [ "$setup_rc" != 0 ] && [ "$setup_rc" != 3 ]; then

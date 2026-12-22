@@ -10,7 +10,7 @@ The local shape keeps every component on one machine:
 browser -> Druks :8001 -> Drukbox :8780 -> Docker sandbox containers
                          \
                           -> SSH from Druks to each container
-sandbox container -> secrets proxy 172.17.0.1:8880 -> secrets exchange 127.0.0.1:8781
+sandbox container -> secrets proxy :8880 -> secrets exchange 127.0.0.1:8781
 sandbox container -> https://druks.internal/mcp via the secrets proxy -> Druks 127.0.0.1:8001/mcp
 ```
 
@@ -56,8 +56,9 @@ The local shape needs no authored values, so the first run goes all the way:
 - It starts Druks, Postgres, Redis, Drukbox, its janitor, the secrets exchange,
   and the secrets proxy. Postgres listens on `127.0.0.1:5432` and Redis on
   `127.0.0.1:6379`. Drukbox listens on `127.0.0.1:8780`. The exchange
-  listens on `127.0.0.1:8781`. The proxy listens on `172.17.0.1:8880`, where
-  sandbox containers reach it.
+  listens on `127.0.0.1:8781`. The proxy listens on the gateway of Docker's
+  `bridge` network, by default `172.17.0.1:8880`, where sandbox containers
+  reach it.
 - It uses `COMPOSE_FILE=compose.yaml:compose.override.yaml` and
   `COMPOSE_PROFILES=proxy`, without Caddy.
 - A sandbox container cannot dial Druks on `127.0.0.1:8001`. It reaches
