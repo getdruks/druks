@@ -205,15 +205,15 @@ A change to this secret requires a new MCP sign-in. See
 ## Services of Druks
 
 [Services](services.md) lists each service that Druks ships. Druks loads a service
-when an enabled app uses it or when you enable it in `druks.toml`. GitHub, Slack,
-Microsoft Teams, and Twilio are in every installation. Linear and Jira come with
-`software_factory`.
+when an enabled app or a [manifest file](manifest-files.md) uses it, or when you
+enable it in `druks.toml`. GitHub, Slack, Microsoft Teams, and Twilio are in every
+installation. Linear and Jira come with `software_factory`.
 
 When `druks setup` creates `druks.toml`, it enables each service that ships a
 [watcher](manifest-files.md#a-watcher-file). Setup leaves the service tables of
 an existing file as they are.
 
-To add a service that no enabled app uses, turn it on:
+To add a service that no enabled app and no manifest file uses, turn it on:
 
 ```toml
 [services.stripe]
@@ -1533,7 +1533,7 @@ Druks provisions a VM.
 | `sandbox.registry_host`, `sandbox.registry_username`, `sandbox.registry_password` | Access to private sandbox images on one registry host, for example `ghcr.io`. Set the three together. The password is the secret [`REGISTRY_PASSWORD`](#secrets-of-an-installation). See [Drukbox](https://github.com/getdruks/drukbox/blob/main/docs/deploy.md#private-image-registry) |
 | `sandbox.template_repository` | The repository path on that host where Drukbox publishes sandbox templates. The exe provider requires it |
 | `[sandbox.host_limits]` | Hosts per provider, one `<provider> = <count>` line each, for example `exe = 28`. A provider not named has no limit. At the limit Drukbox refuses a create. The run then waits for a slot in the phase `queued_for_vm`, up to one host lease |
-| `sandbox.proxy_url` | The secrets proxy, at the address that a sandbox dials. The docker shape sets `http://172.17.0.1:8880`. docker-sbx leaves it empty. A sandbox that sends through the proxy reaches `/mcp` at `https://druks.internal/mcp` ([`urls.mcp_url`](#public-urls-and-access-control)) |
+| `sandbox.proxy_url` | The secrets proxy, at the address that a sandbox dials. The docker shape sets the gateway of Docker's `bridge` network, by default `http://172.17.0.1:8880`. docker-sbx leaves it empty. A sandbox that sends through the proxy reaches `/mcp` at `https://druks.internal/mcp` ([`urls.mcp_url`](#public-urls-and-access-control)) |
 | `sandbox.issuer_url` | The issuer base URL that the secrets exchange dials. The default is `http://127.0.0.1:8001`. For a Drukbox on another server, set the address of the Druks host that Drukbox reaches. The installer then serves the issuer route there ([the issuer listener](deployment.md#the-issuer-listener)) |
 
 `DRUKS_SANDBOX_KEYS_DIR` sets the per-host SSH private-key directory. It has

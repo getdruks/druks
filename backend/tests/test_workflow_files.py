@@ -14,6 +14,7 @@ from druks.accounts.context import current_account_id
 from druks.accounts.dependencies import current_account, current_session_account
 from druks.accounts.models import Account
 from druks.apps import App, loader
+from druks.durable.dbos_state import workflow_status
 from druks.manifests.routes import router
 from druks.manifests.workflow_map import get_workflow_map
 from druks.manifests.workflow_pages import list_texts
@@ -25,6 +26,7 @@ from druks.signals import subscribe
 from druks.testing import asgi_client, seed_run
 from druks.webhooks import WebhookEvent
 from fastapi import FastAPI
+from sqlalchemy import update
 
 SCAN = """\
 apiVersion: druks/v1
@@ -640,6 +642,34 @@ async def test_the_page_of_a_workflow_gives_the_first_input_of_each_run_that_has
     assert page["inputs"] == {started.id: 3, other.id: 6}
     assert page["yourLastRun"]["id"] == started.id
     assert page["lastInputs"] == {"depth": 3}
+
+
+async def test_the_page_says_what_started_each_run_that_no_person_started(manifests, druks_db):
+    admin = await Account.get_or_create(druks_db, "admin@example.com")
+    (manifests / "sweep.yaml").write_text(SWEEP)
+    (manifests / "step.yaml").write_text(HELLO)
+    loader.load_installed_apps()
+    name = "nightly-sweep-repos"
+    pushed = {"attributes": {"started_by": "webhook"}}
+    facts = {
+        # A retry copies the attributes of the run.
+        "retry": pushed | {"forked_from": "push"},
+        f"sched-{name}-2026-12-22T03:00:00+00:00": {"schedule_name": name},
+        f"sched-{name}-trigger-2026-12-22T09:00:00+00:00": {"schedule_name": name},
+        "push": pushed,
+    }
+    for run_id, values in facts.items():
+        await seed_run(druks_db, kind=name, run_id=run_id, account_id=admin.id, state="finished")
+        await druks_db.execute(
+            update(workflow_status).where(workflow_status.c.workflow_uuid == run_id).values(values)
+        )
+
+    async with read_page_as(admin) as client:
+        page = (await client.get(f"/api/workflows/{name}")).json()
+
+    started_by = {run["id"]: run["startedBy"] for run in page["runs"]}
+    assert list(map(started_by.get, facts)) == [None, "schedule", None, "webhook"]
+    assert page["yourLastRun"]["id"] == "retry"
 
 
 async def test_the_page_of_a_workflow_pages_back_to_its_oldest_run(manifests, druks_db):

@@ -264,12 +264,12 @@ Drukbox services put the value into the request:
   accepts requests from anyone.
 
 `[sandbox].proxy_url` is the address a sandbox dials. The docker shape sets
-`http://172.17.0.1:8880`, the Docker bridge gateway. A remote shape sets the
-address of the Druks host that its sandboxes reach. On exe that is the tailnet
-address of the Druks box, and the tailnet policy needs one grant from
-`tag:sandbox` to that box on `tcp:8880`. The proxy is the only connection from
-a sandbox to the Druks host. docker-sbx runs no proxy and leaves the value
-empty.
+the gateway of Docker's `bridge` network, by default `http://172.17.0.1:8880`.
+A remote shape sets the address of the Druks host that its sandboxes reach. On
+exe that is the tailnet address of the Druks box, and the tailnet policy needs
+one grant from `tag:sandbox` to that box on `tcp:8880`. The proxy is the only
+connection from a sandbox to the Druks host. docker-sbx runs no proxy and
+leaves the value empty.
 
 The proxy writes its CA into the `secrets_proxy_ca` volume at its first start.
 The Drukbox API mounts the volume read-only and reads the public certificate

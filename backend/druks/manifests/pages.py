@@ -97,7 +97,7 @@ async def get_home_page(app: type[App], manifest: spec.App) -> ui.Page:
             for service in signs_in
         ]
         sections.append(ui.Section(name="workflows", title="Workflows", blocks=[*cards, *links]))
-    return ui.Page(app.name.replace("_", " "), description=app.description, blocks=sections)
+    return ui.Page(app.title, description=app.description, blocks=sections)
 
 
 def find_owner_link(

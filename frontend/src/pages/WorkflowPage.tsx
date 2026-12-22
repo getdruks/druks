@@ -340,7 +340,7 @@ function SignIns({ slug, title, name, busy, act }: {
 }
 
 /** A run: the first input of the workflow or else the time, what it waits on or why it
- * failed, who started it, how long it took, and its cost. */
+ * failed, what or who started it, how long it took, and its cost. */
 function RunLine({ run, workflow, named, username }: { run: WorkflowRun; workflow: WorkflowDetail; named: string; username: string }) {
   const [look, Icon, word] = LOOKS[run.state]
   const value = workflow.inputs[run.id]
@@ -352,11 +352,12 @@ function RunLine({ run, workflow, named, username }: { run: WorkflowRun; workflo
   if (run.state === 'parked') sub = `${waits}: ${run.requestLabel}`
   if (look === 'running') sub = step < 0 ? 'Running.' : `Running. Step ${step + 1} of ${steps.length}, ${workflowLabel(steps[step]!.name)}`
   if (run.state === 'finished') sub = `Finished. ${workflow.results[run.id] ?? ''}`
+  const person = `${run.username === username ? 'you' : run.username}${run.conversationId ? ' in Chat' : ''}`
   return (
     <li>
       <span className={`wf-state wf-state--${look}`}><Icon size={16} aria-label={run.state === 'parked' ? waits : word} /></span>
       <div><Link href={`/runs/${run.id}`}>{value == null ? named : String(value)}</Link>{sub && <span className={`wf-sub${isFailed(run) ? ' wf-bad' : ''}`}>{sub}</span>}</div>
-      <span className="wf-at">{relTimeFromIso(run.createdAt)}<span className="wf-sub">started by {run.username === username ? 'you' : run.username}{run.conversationId ? ' in Chat' : ''}</span></span>
+      <span className="wf-at">{relTimeFromIso(run.createdAt)}<span className="wf-sub">started by {run.startedBy ? `a ${run.startedBy}` : person}</span></span>
       <span className="wf-num wf-took">{dur((Date.parse(run.updatedAt) - Date.parse(run.createdAt)) / 1000)}</span>
       <span className="wf-num">{money(workflow.costs[run.id] ?? 0)}</span>
     </li>

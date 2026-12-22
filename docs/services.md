@@ -6,8 +6,8 @@ icon: "plug"
 
 A service is a system outside Druks that Druks or an app acts on, such as
 GitHub or Gmail. Each service has a card in **Settings → Connections →
-Services**. A service is in an installation when an enabled app uses it or
-`druks.toml` turns it on. See
+Services**. A service is in an installation when an enabled app or a manifest
+file uses it, or when `druks.toml` turns it on. See
 [Services of Druks](/configuration#services-of-druks).
 
 | Service | Slug | How it connects | Host |

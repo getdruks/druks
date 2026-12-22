@@ -44,6 +44,7 @@ def read_folder() -> tuple[dict[str, spec.Manifest], dict[str, int]]:
             problems[path.name] = 1
         except UnicodeDecodeError:
             continue
+    check.register_named_services(manifests)
     manifests.update(check.read_service_watchers(manifests))
     if manifests:
         installation = check.Installation(manifests, lint=False)

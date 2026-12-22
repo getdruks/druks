@@ -52,6 +52,8 @@ class WorkflowRun(Schema):
     username: str = pydantic.Field(validation_alias=pydantic.AliasPath("account", "username"))
     # The chat whose agent started the run.
     conversation_id: str | None
+    # What started the run, or None when a person did.
+    started_by: str | None
 
 
 class WorkflowRow(Schema):

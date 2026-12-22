@@ -140,8 +140,9 @@ def discover_apps() -> None:
 
 def discover_services() -> None:
     """Import the webhooks of each service of ``druks.services`` that is in the
-    installation: one that an app imports, or one that druks.toml names. A service that
-    nothing uses stays out, with the library that it needs."""
+    installation: one that an app imports, or one that druks.toml names. The check of the
+    manifest files adds each one that a file names. A service that nothing uses stays out,
+    with the library that it needs."""
     for info in pkgutil.iter_modules(services.__path__, prefix="druks.services."):
         if info.ispkg and info.name in sys.modules:
             registry.autodiscover(info.name)

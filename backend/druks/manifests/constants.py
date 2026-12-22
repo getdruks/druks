@@ -24,6 +24,9 @@ FACTS = {"started_at", "since"}
 RECORD_NAME = r"[A-Za-z][A-Za-z0-9_]*"
 # A repository of GitHub: the characters that GitHub allows in an owner and in a name.
 REPOSITORY = r"[A-Za-z0-9_-]+/[A-Za-z0-9._-]+"
+# The keys of a file whose text is the slug of a service, or starts with it: ``gmail``,
+# ``gmail.read``, ``gmail.get_message``. An event in ``onEvent`` starts with it too.
+SERVICE_KEYS = {"type", "call", "watches", "access", "secrets"}
 HOST = r"[a-z0-9]([a-z0-9-]*[a-z0-9])?(\.[a-z0-9]([a-z0-9-]*[a-z0-9])?)+"
 # The length of a value of each type that gives no ``maxLength``.
 MAX_LENGTHS = {"markdown": 64_000, "text": 2_000, "repository": 140}

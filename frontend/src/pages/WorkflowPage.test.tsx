@@ -11,7 +11,7 @@ const account = { id: 'a1', username: 'ana', isDefault: true, role: 'member' as 
 
 function run(index: number): WorkflowRun {
   const at = new Date(Date.UTC(2026, 11, 18, 12, 0) - index * 60_000).toISOString()
-  return { id: `r${index}`, state: 'finished', createdAt: at, updatedAt: at, failure: null, requestLabel: null, username: 'ana', conversationId: null }
+  return { id: `r${index}`, state: 'finished', createdAt: at, updatedAt: at, failure: null, requestLabel: null, username: 'ana', conversationId: null, startedBy: null }
 }
 
 const workflow: WorkflowDetail = {
@@ -31,7 +31,7 @@ describe('WorkflowPage', () => {
   it('shows more runs, then the older ones page by page, until the oldest', async () => {
     vi.spyOn(api, 'readWorkflow').mockResolvedValue(workflow)
     const older = vi.spyOn(api, 'readWorkflowRuns').mockResolvedValue({
-      runs: [run(10), run(11), run(12)], inputs: {}, results: { r12: 'The oldest tip' }, currentSteps: {}, costs: {}, nextCursor: null,
+      runs: [run(10), run(11), { ...run(12), startedBy: 'watcher' }], inputs: {}, results: { r12: 'The oldest tip' }, currentSteps: {}, costs: {}, nextCursor: null,
     })
     render(
       <QueryClientProvider client={new QueryClient({ defaultOptions: { queries: { retry: false } } })}>
@@ -49,6 +49,8 @@ describe('WorkflowPage', () => {
 
     expect(await screen.findByText('Finished. The oldest tip')).toBeTruthy()
     expect(list()).toHaveLength(13)
+    expect(within(list()[11]!).getByText('started by you')).toBeTruthy()
+    expect(within(list()[12]!).getByText('started by a watcher')).toBeTruthy()
     expect(older).toHaveBeenCalledWith('daily-tip-note', 'r9')
     expect(screen.queryByRole('button', { name: 'Show more' })).toBeNull()
   })
