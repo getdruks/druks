@@ -3119,6 +3119,7 @@ async def test_a_finished_workflow_file_starts_listeners_with_no_row_and_a_retry
             ).where(workflow_status.c.workflow_uuid.in_([scan_id, filing.id, retry.id]))
         )
     assert dict(depths.all()) == {scan_id: None, filing.id: 1, retry.id: 1}
+    assert (filing.started_by, retry.started_by) == ("workflow", None)
 
 
 async def test_a_called_workflow_that_fails_fails_its_caller_and_a_retry_calls_it_again(
@@ -3266,6 +3267,7 @@ async def test_a_push_starts_the_workflow_on_the_row_of_its_key_and_one_with_no_
     [noted] = await list_new_runs(runtime, NOTE, notes)
     assert [run.state for run in (published, noted)] == [RunState.FINISHED] * 2
     assert (published.account_id, noted.account_id) == (ana.id, ana.id)
+    assert (published.started_by, noted.started_by) == ("webhook", "webhook")
     # 'branch' is a field of Site, so the run reads it from the row, and the push writes
     # nothing to the row.
     [read] = list_stdins(box, "publish")
@@ -4190,7 +4192,7 @@ async def test_a_watcher_of_a_service_file_polls_with_its_key_and_starts_the_wor
     ]
     assert (await get_position(runtime, orders_api.card.id, ORDERS)).position == "c2"
     [confirmed] = await list_new_runs(runtime, CONFIRM_ORDER, before)
-    assert confirmed.state == RunState.FINISHED
+    assert (confirmed.state, confirmed.started_by) == (RunState.FINISHED, "watcher")
     assert [each["workflow"]["order_id"] for each in list_stdins(box, "confirm")] == ["o-7"]
 
 

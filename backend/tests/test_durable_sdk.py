@@ -15,10 +15,10 @@ from dbos import error as dbos_error
 from dbos._error import DBOSQueueDeduplicatedError
 from druks import exceptions, registry
 from druks.accounts.context import (
-    Actor,
+    Delivery,
     current_account_id,
-    current_actor,
     current_conversation_id,
+    current_delivery,
 )
 from druks.accounts.dependencies import current_account, current_session_account
 from druks.accounts.enums import Role
@@ -1369,16 +1369,16 @@ async def test_an_event_actor_account_wins_over_the_supplied_account(runtime):
             account_id=actor_id,
             refresh_token="actor-token",
             scopes=[],
-            identity={"authority": "https://provider.example", "subject": "person-1"},
+            identity={"authority": "https://github.com", "subject": "person-1"},
             identity_status=IdentityStatus.RESOLVED,
         )
-    token = current_actor.set(Actor(authority="https://provider.example", user_id="person-1"))
+    token = current_delivery.set(Delivery("github", "1", "person-1"))
     try:
         workflow_id = await runtime.RecordFeedback.start(
             subject=None, account_id=supplied_id, repo="owner/event-actor"
         )
     finally:
-        current_actor.reset(token)
+        current_delivery.reset(token)
 
     assert (await _get_run(runtime.engine, workflow_id)).account_id == actor_id
 
@@ -1389,25 +1389,25 @@ async def test_an_unknown_event_actor_cannot_use_a_listed_app(runtime, monkeypat
 
     supplied_id = await _get_or_create_account_id(runtime.engine, "listed-assignee@example.com")
     monkeypatch.setattr(Team, "exists_for_app", classmethod(exists_for_app))
-    token = current_actor.set(Actor(authority="https://provider.example", user_id="nobody"))
+    token = current_delivery.set(Delivery("github", "1", "nobody"))
     try:
         with pytest.raises(PermissionDenied):
             await runtime.RecordFeedback.start(
                 subject=None, account_id=supplied_id, repo="owner/unknown-listed"
             )
     finally:
-        current_actor.reset(token)
+        current_delivery.reset(token)
 
 
 async def test_an_unknown_event_actor_uses_the_supplied_account_for_an_open_app(runtime):
     supplied_id = await _get_or_create_account_id(runtime.engine, "open-assignee@example.com")
-    token = current_actor.set(Actor(authority="https://provider.example", user_id="nobody"))
+    token = current_delivery.set(Delivery("github", "1", "nobody"))
     try:
         workflow_id = await runtime.RecordFeedback.start(
             subject=None, account_id=supplied_id, repo="owner/unknown-open"
         )
     finally:
-        current_actor.reset(token)
+        current_delivery.reset(token)
 
     assert (await _get_run(runtime.engine, workflow_id)).account_id == supplied_id
 
@@ -1487,6 +1487,8 @@ async def test_apply_schedules_resolves_operator_overrides(runtime):
     async with session_scope(runtime.engine) as session:
         history = await session.execute(latest_invocations(["durable_sdk.daily_sweep"], limit=8))
     assert [row.run for row in history] == [invocation]
+    # The read knows Run now by the id that DBOS gives to its run.
+    assert (await _get_run(runtime.engine, invocation)).started_by is None
     assert (await DBOS.get_schedule_async("durable_sdk.daily_sweep"))["status"] == "PAUSED"
 
     async with session_scope(runtime.engine) as session:

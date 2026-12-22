@@ -33,6 +33,7 @@ from druks.durable.dbos_state import (
     operation_outputs,
     retry_chain,
     retry_from_expression,
+    started_by_expression,
     state_expression,
     subject_attribute_expression,
     subject_filter,
@@ -129,6 +130,7 @@ class Run(Base):
     # Stopping a schedule must not erase the origin of its runs.
     schedule_id: Mapped[str | None] = mapped_column(default=None)
     schedule_item: Mapped[dict | None] = mapped_column(JSONB(none_as_null=True))
+    started_by: Mapped[str | None] = column_property(started_by_expression(id, schedule_id))
     # The run's agent calls in execution order. Druks never lazy-loads them. The reads
     # that hand a row to the status or the timeline eager-load them in one query.
     agent_calls: Mapped[list["AgentCall"]] = relationship(
@@ -461,7 +463,7 @@ class Run(Base):
     ) -> dict[str, "Run"]:
         """The newest run of each workflow of ``workflows`` that ``account`` started by
         itself, keyed by kind. A schedule, an event and another workflow start a run for an
-        account too. Such a run has a schedule or a depth."""
+        account too. Run now does not record who pressed it."""
         runs = await session.scalars(
             select(cls)
             .join(workflow_status, workflow_status.c.workflow_uuid == cls.id)
@@ -469,9 +471,8 @@ class Run(Base):
                 cls.kind.in_(workflows),
                 cls.account_id == account.id,
                 cls.is_visible_to(account),
-                cls.schedule_id.is_(None),
+                cls.started_by.is_(None),
                 workflow_status.c.schedule_name.is_(None),
-                workflow_status.c.attributes["depth"].as_integer().is_(None),
             )
             .distinct(cls.kind)
             .order_by(cls.kind, cls.created_at.desc(), cls.id.desc())

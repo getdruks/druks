@@ -25,6 +25,7 @@ const FAILED: WorkflowRun = {
   requestLabel: null,
   username: 'mei',
   conversationId: null,
+  startedBy: null,
 }
 
 function row(name: string, changes: Partial<WorkflowRow> = {}): WorkflowRow {

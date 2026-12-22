@@ -188,6 +188,30 @@ def retry_from_expression(run_id: sa.ColumnElement) -> sa.ColumnElement:
     )
 
 
+def started_by_expression(
+    run_id: sa.ColumnElement, schedule_id: sa.ColumnElement
+) -> sa.ColumnElement:
+    """What started this run: a schedule, a watcher, a webhook or a workflow. NULL when a
+    person did, and for a run that a cron's dispatch() or a row's timer started, which only
+    an app has."""
+    run = workflow_status.c
+    # DBOS gives the run of Run now an id that starts this way.
+    is_run_now = sa.func.starts_with(run_id, "sched-" + run.schedule_name + "-trigger-")
+    return (
+        sa.select(
+            sa.case(
+                # A person starts both. A retry copies the attributes of the first run.
+                (run.forked_from.is_not(None) | is_run_now, None),
+                (run.schedule_name.is_not(None) | schedule_id.is_not(None), "schedule"),
+                else_=run.attributes["started_by"].as_string(),
+            )
+        )
+        .where(run.workflow_uuid == run_id)
+        .correlate_except(workflow_status)
+        .scalar_subquery()
+    )
+
+
 def retry_chain(run_id: str) -> sa.Select:
     """The run's id and the id of every run it was forked from, back to the first."""
     chain = sa.select(sa.literal(run_id, sa.String).label("run_id")).cte(recursive=True)

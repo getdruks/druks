@@ -3,12 +3,11 @@ import hmac
 
 import pytest
 from conftest import snapshot_webhooks
-from druks.accounts.context import Actor, current_actor
+from druks.accounts.context import Delivery, current_delivery
 from druks.database import configure_session
 from druks.db import db_session
 from druks.exceptions import PermissionDenied
 from druks.registry import event_registry, webhook_registry
-from druks.services.linear.client import LINEAR_AUTHORITY
 from druks.settings import Settings, configure_settings
 from druks.signals import subscribe
 from druks.testing import TEST_DATABASE_URL
@@ -433,17 +432,20 @@ def test_a_delivery_names_its_person_while_the_handler_runs(settings):
         def get_action(self):
             return "ping"
 
+        def get_delivery_key(self):
+            return "1"
+
         def get_actor_id(self):
             return "person-1"
 
         async def on_ping(self):
-            seen.append(current_actor.get())
+            seen.append(current_delivery.get())
             return JSONResponse({"ok": True})
 
     with _client_for(Hook, settings=settings) as client:
         response = client.post("/_external/linear/person/", json={})
     assert response.status_code == 200
-    assert seen == [Actor(authority=LINEAR_AUTHORITY, user_id="person-1")]
+    assert seen == [Delivery("linear", "1", "person-1")]
 
 
 def test_failed_commit_releases_claim_so_retry_reprocesses(settings):

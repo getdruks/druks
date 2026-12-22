@@ -46,8 +46,8 @@ from uuid_utils import uuid7
 from druks import ui
 from druks.accounts.context import (
     current_account_id,
-    current_actor,
     current_conversation_id,
+    current_delivery,
     current_schedule_id,
     current_schedule_item,
 )
@@ -1894,9 +1894,11 @@ class Workflow:
         """The account that a new run starts as. It must be able to use the workflow.
         During a webhook delivery that names a person, the run starts as that person's account,
         also when the caller passes another ``account_id``."""
-        if actor := current_actor.get():
+        delivery = current_delivery.get()
+        if delivery and delivery.actor_id:
+            authority = service_registry.get(delivery.provider).Authentication.get_authority()
             if owner_id := await VaultSecret.get_owner_id(
-                session, authority=actor.authority, subject=actor.user_id
+                session, authority=authority, subject=delivery.actor_id
             ):
                 account_id = owner_id
             elif cls.app and await Team.exists_for_app(session, get_app(cls.app)):
@@ -2028,7 +2030,10 @@ class Workflow:
                 if waiting_id:
                     return waiting_id
             depth = 0
+            started_by = None
+            delivery = current_delivery.get()
             if starter := current_workflow.get(None):
+                started_by = "watcher" if "watcher" in vars(type(starter)) else "workflow"
                 # A start stamps the depth of a run once, and a retry copies it, so a replay
                 # reads the same number.
                 depth = 1 + (
@@ -2039,6 +2044,8 @@ class Workflow:
                     )
                     or 0
                 )
+            elif delivery:
+                started_by = "webhook"
             if cls._max_depth and depth > cls._max_depth:
                 raise FatalError(
                     f"The workflow '{cls.kind}' did not start, because a chain of {depth} runs "
@@ -2079,6 +2086,13 @@ class Workflow:
                 # A retry is a DBOS fork. It copies the attributes, so the run keeps its
                 # depth.
                 options.setdefault("attributes", {})["depth"] = depth
+            if started_by:
+                options.setdefault("attributes", {})["started_by"] = started_by
+            if delivery:
+                options.setdefault("attributes", {})["delivery"] = {
+                    "provider": delivery.provider,
+                    "key": delivery.key,
+                }
             if cls._fingerprint:
                 # A retry is a DBOS fork, so it keeps the fingerprint of the file it started on.
                 options.setdefault("attributes", {})["fingerprint"] = cls._fingerprint
