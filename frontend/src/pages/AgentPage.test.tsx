@@ -207,17 +207,6 @@ describe('AgentPage', () => {
     await waitFor(() => expect(screen.getByRole('switch')).toHaveProperty('disabled', false))
   })
 
-  it('disables Chat with a reason when an admin opens another owner’s private agent', async () => {
-    vi.mocked(api.agent).mockResolvedValue({ ...agent, isPrivate: true, ownerId: member.id, owner: member })
-    mount()
-    expect(await screen.findByRole('button', { name: 'Chat' })).toHaveProperty('disabled', true)
-    expect(screen.getByText('Only the owner can talk to this private agent.')).toBeTruthy()
-    expect(screen.queryByRole('button', { name: 'New schedule' })).toBeNull()
-    expect(screen.queryByRole('link', { name: 'New chat' })).toBeNull()
-    expect(screen.getByText('Only Mei Chen')).toBeTruthy()
-    expect(screen.getAllByRole('link', { name: 'Edit' })).toHaveLength(2)
-  })
-
   it('keeps the page usable without Slack and after a secondary read fails', async () => {
     vi.mocked(api.agent).mockResolvedValue({ ...agent, channelName: null, billing: null })
     vi.mocked(api.agentSchedules).mockRejectedValueOnce(new Error('Server error'))

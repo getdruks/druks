@@ -12,7 +12,7 @@ import { Markdown } from '../components/Markdown'
 import { Page } from '../components/Page'
 import { ScheduleWindow } from '../components/ScheduleWindow'
 import { RelTime } from '../components/RelTime'
-import { canEditAgent, canTalkToAgent, serviceSignIn } from '../lib/agents'
+import { canEditAgent, serviceSignIn } from '../lib/agents'
 import { cronWords, scheduleCadence } from '../lib/cron'
 import { calendarDaysSince, clockTime, initials, money } from '../lib/format'
 import { harnessLabel, payerLabel } from '../lib/harnessDisplay'
@@ -165,7 +165,6 @@ export function AgentPage({ id, account }: { id: string; account: Account }) {
   const schedules = schedulesQuery.data ?? []
   const opened = schedules.find((schedule) => schedule.id === open)
   const canEdit = agent && canEditAgent(account, agent)
-  const canChat = agent && canTalkToAgent(account, agent)
   const chatPath = `/chat?agent=${encodeURIComponent(id)}`
   const handle = `@Druks ${agent?.name ?? ''}`
 
@@ -231,14 +230,14 @@ export function AgentPage({ id, account }: { id: string; account: Account }) {
         <h1>{agent.name}</h1>
         <p>{agent.description}</p>
         <div className="agents-detail-meta">
-          <span className="druks-badge druks-badge--tinted">{agent.isPrivate ? <Lock size={16} aria-hidden="true" /> : <Users size={16} aria-hidden="true" />}{agent.isPrivate ? agent.ownerId === account.id ? 'Only you' : `Only ${agent.owner.username}` : 'Everyone'}</span>
+          <span className="druks-badge druks-badge--tinted">{agent.isPrivate ? <Lock size={16} aria-hidden="true" /> : <Users size={16} aria-hidden="true" />}{agent.isPrivate ? 'Only you' : 'Everyone'}</span>
           {agent.channelName && <span className="druks-badge druks-badge--tinted"><Hash size={16} aria-hidden="true" />{agent.channelName}</span>}
           {agent.ownerId !== account.id && <span className="agents-person"><span className="druks-avatar druks-avatar--small" aria-hidden="true">{initials(agent.owner.username)}</span><span>Owned by {agent.owner.username}</span></span>}
           <span className="agents-week">{created && !agent.activity.lastAskAt ? 'New · no runs yet' : <>Last 7 days: <strong>{agent.activity.runs}</strong> {agent.activity.runs === 1 ? 'run' : 'runs'} · <strong>{money(agent.activity.costUsd)}</strong> · <strong>{agent.activity.people}</strong> {agent.activity.people === 1 ? 'person' : 'people'}</>}</span>
         </div>
       </div>
       <div className="agents-detail-actions">
-        {canChat ? <Link className="druks-button druks-button--primary" href={chatPath}><MessageSquare size={16} aria-hidden="true" />Chat</Link> : <Button variant="primary" disabled aria-describedby="chat-reason"><MessageSquare size={16} aria-hidden="true" />Chat</Button>}
+        <Link className="druks-button druks-button--primary" href={chatPath}><MessageSquare size={16} aria-hidden="true" />Chat</Link>
         {canEdit && <>
           <Link className="druks-button" href={`/agents/${id}/edit`}><Pencil size={16} aria-hidden="true" />Edit</Link>
           <Button variant="quiet" iconOnly aria-label="More" title="More" aria-expanded={Boolean(menu)} disabled={Boolean(busy)} onClick={(event) => setMenu(menu ? null : event.currentTarget)}><Ellipsis size={16} aria-hidden="true" /></Button>
@@ -250,10 +249,9 @@ export function AgentPage({ id, account }: { id: string; account: Account }) {
         </Menu>}
       </div>
     </header>
-    {!canChat && <p id="chat-reason" className="agents-about-note">Only the owner can talk to this private agent.</p>}
     {error && <p role="alert" className="mcp-error">{error}</p>}
     {agentQuery.isError && <p role="alert">Could not refresh this agent. {agentQuery.error.message} <Button onClick={() => void agentQuery.refetch()}>Try again</Button></p>}
-    {created && canChat && <div className="druks-callout druks-callout--success agents-callout agents-detail-callout" role="status">
+    {created && <div className="druks-callout druks-callout--success agents-callout agents-detail-callout" role="status">
       <CircleCheck size={20} aria-hidden="true" /><div><strong>{agent.name} is ready</strong><span>Talk to it in Chat, or write {handle} in any Slack channel.{agent.channelName && ` In #${agent.channelName}, @Druks alone reaches it.`}</span></div>
       <Link className="druks-button druks-button--primary druks-button--compact" href={chatPath}>Chat now</Link>
     </div>}
@@ -266,7 +264,7 @@ export function AgentPage({ id, account }: { id: string; account: Account }) {
       <section className="druks-panel agents-card" aria-labelledby="agent-schedules">
         <div className="druks-section-header">
           <h2 id="agent-schedules">Schedules</h2>
-          {canChat && <Button size="compact" aria-label="New schedule" onClick={() => setOpen('new')}><Plus size={16} aria-hidden="true" />New</Button>}
+          <Button size="compact" aria-label="New schedule" onClick={() => setOpen('new')}><Plus size={16} aria-hidden="true" />New</Button>
         </div>
         {schedulesQuery.isPending && <p role="status">Loading schedules…</p>}
         {schedulesQuery.isError && <p role="alert">Could not load the schedules. <Button onClick={() => void schedulesQuery.refetch()}>Try again</Button></p>}
@@ -292,7 +290,7 @@ export function AgentPage({ id, account }: { id: string; account: Account }) {
       <section className="druks-panel agents-card" aria-labelledby="agent-chat">
         <div className="druks-section-header">
           <h2 id="agent-chat">Your chat</h2>
-          {canChat && <Link className="druks-button druks-button--compact" aria-label="New chat" href={`/chat/new?agent=${encodeURIComponent(id)}`}><Plus size={16} aria-hidden="true" />New</Link>}
+          <Link className="druks-button druks-button--compact" aria-label="New chat" href={`/chat/new?agent=${encodeURIComponent(id)}`}><Plus size={16} aria-hidden="true" />New</Link>
         </div>
         {chats.isPending && <p role="status">Loading chats…</p>}
         {chats.isError && <p role="alert">Could not load your chats. <Button onClick={() => void chats.refetch()}>Try again</Button></p>}
@@ -334,7 +332,7 @@ export function AgentPage({ id, account }: { id: string; account: Account }) {
         {!canEdit && <p className="agents-about-note">Only {agent.owner.username} and the admins can change it. Duplicate it to make your own version.</p>}
       </section>
     </aside></div>
-    {(opened || (open === 'new' && canChat)) && <ScheduleWindow key={open} agentId={id}
+    {(opened || open === 'new') && <ScheduleWindow key={open} agentId={id}
       entry={opened ? scheduleEntry(opened, account.id === opened.accountId || account.role === 'admin') : undefined}
       onClose={() => setOpen('')} />}
     {deleting && <AgentDeleteDialog agent={agent} account={account} onClose={() => setDeleting(false)} onDeleted={() => navigate('/agents')} />}

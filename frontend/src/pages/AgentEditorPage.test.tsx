@@ -335,16 +335,17 @@ it('lists every model with its reason when none can run the agent', async () => 
   await waitFor(() => expect(within(menu).getAllByText('Connect a subscription in Settings → Providers.')).toHaveLength(4))
 })
 
-it('uses the billing of the owner when an admin edits and changes the owner', async () => {
-  vi.mocked(api.agent).mockResolvedValue({ ...agent, isPrivate: true, channelId: null })
-  const update = vi.spyOn(api, 'updateAgent').mockResolvedValue(agent)
-  renderEditor(admin, agent.id)
-  expect(await screen.findByText("Only member@example.com can use it, so it runs on member@example.com's Claude plan.")).toBeTruthy()
-  expect(screen.getByRole('radio', { name: /^Only the owner/ })).toHaveProperty('checked', true)
+it('leaves the agent when an admin makes it private for its new owner', async () => {
+  const update = vi.spyOn(api, 'updateAgent').mockResolvedValue({ ...agent, isPrivate: true, channelId: null, ownerId: other.id })
+  const { location } = renderEditor(admin, agent.id)
+  fireEvent.click(await screen.findByRole('radio', { name: /^Only the owner/ }))
+  expect(await screen.findByText("Only member@example.com will use it, so it will run on member@example.com's Claude plan.")).toBeTruthy()
   fireEvent.change(screen.getByLabelText('Owner'), { target: { value: other.id } })
   await waitFor(() => expect(api.agentBilling).toHaveBeenCalledWith(expect.objectContaining({ ownerId: other.id, isPrivate: true })))
   fireEvent.click(screen.getByRole('button', { name: 'Save changes' }))
   await waitFor(() => expect(update).toHaveBeenCalledWith(agent.id, expect.objectContaining({ ownerId: other.id })))
+  // An admin does not see another person's private agent.
+  await waitFor(() => expect(location.history.at(-1)).toBe('/agents'))
 })
 
 it('lists only chosen skills and adds, searches, removes, and cancels in the dialog', async () => {

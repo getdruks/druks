@@ -11,7 +11,6 @@ from druks.accounts.dependencies import current_admin_account, current_session_a
 from druks.accounts.enums import AccountKind
 from druks.accounts.models import Account
 from druks.agents import schemas
-from druks.agents.constants import PRIVATE_AGENT_MESSAGE
 from druks.agents.models import Agent
 from druks.api.dependencies import SessionDep
 from druks.chat import service as chat_service
@@ -420,9 +419,6 @@ async def create_agent_schedule(
     account: Account = Depends(current_session_account),
 ) -> dict[str, str]:
     agent = await Agent.get_for_account(session, agent_id, account)
-    if not account.can_talk_to(agent):
-        owner = await session.get(Account, agent.owner_id)
-        raise PermissionDenied(PRIVATE_AGENT_MESSAGE.format(owner=owner.username))
     if room:
         conversation = await schedule_service.get_room_channel().create_room_conversation(
             session, account_id=account.id, agent_id=agent.id, room=room

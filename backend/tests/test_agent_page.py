@@ -198,19 +198,11 @@ async def test_a_schedule_uses_the_current_chat_or_creates_an_empty_one(
         assert len(chats) == 3
 
 
-@pytest.mark.parametrize(
-    ("is_private", "viewer_name"), [(False, "member"), (True, "member"), (True, "admin")]
-)
 async def test_agent_reads_keep_other_chats_and_hidden_runs_private(
-    tmp_path: Path, druks_db, page_agent, monkeypatch, is_private: bool, viewer_name: str
+    tmp_path: Path, druks_db, page_agent, monkeypatch
 ):
     agent, owner = page_agent
-    owner.role = "member"
-    agent.is_private = is_private
-    member = await Account.get_or_create(druks_db, "member@example.com")
-    admin = await Account.get_or_create(druks_db, "admin@example.com")
-    admin.role = "admin"
-    viewer = {"member": member, "admin": admin}[viewer_name]
+    viewer = await Account.get_or_create(druks_db, "member@example.com")
     conversation = await Conversation.create(
         druks_db, account_id=owner.id, body="Private title", agent_id=agent.id
     )
@@ -248,19 +240,51 @@ async def test_agent_reads_keep_other_chats_and_hidden_runs_private(
             client.get(f"/api/agents/{agent.id}{part}", headers={IDENTITY_HEADER: viewer.username})
             for part in ("", "/conversations", "/schedules", "/waiting")
         ]
-    expected_status = 404 if is_private and viewer_name == "member" else 200
-    assert [response.status_code for response in responses] == [expected_status] * 4
-    if expected_status == 200:
-        for response in responses:
-            assert "Private reply" not in response.text
-            assert "Private argument" not in response.text
-            assert conversation.id not in response.text
-        assert responses[1].json() == []
-        assert responses[2].json()[0]["forEach"] == [{"item": "acme/api"}]
-        assert responses[2].json()[0]["results"] == [None]
-        assert responses[2].json()[0]["task"] == "Private task"
-        assert not responses[2].json()[0]["isEnabled"]
-        assert not responses[2].json()[0]["nextRunAt"]
+    assert [response.status_code for response in responses] == [200] * 4
+    for response in responses:
+        assert "Private reply" not in response.text
+        assert "Private argument" not in response.text
+        assert conversation.id not in response.text
+    assert responses[1].json() == []
+    assert responses[2].json()[0]["forEach"] == [{"item": "acme/api"}]
+    assert responses[2].json()[0]["results"] == [None]
+    assert responses[2].json()[0]["task"] == "Private task"
+    assert not responses[2].json()[0]["isEnabled"]
+    assert not responses[2].json()[0]["nextRunAt"]
+
+
+async def test_only_its_account_sees_a_task_of_a_private_agent(
+    tmp_path: Path, druks_db, page_agent
+):
+    agent, _ = page_agent
+    owner = await Account.get_or_create(druks_db, "asker@example.com")
+    admin = await Account.get_or_create(druks_db, "admin@example.com")
+    admin.role = "admin"
+    agent.owner_id = owner.id
+    conversation = await Conversation.create(
+        druks_db, account_id=owner.id, body="Check it", agent_id=agent.id
+    )
+    task = await seed_run(druks_db, kind="chat.run_task", account_id=owner.id, state="finished")
+    note_run = await seed_note_run(druks_db, account_id=owner.id, state="finished")
+    for run in (task, note_run):
+        run.conversation_id = conversation.id
+
+    with header_client(tmp_path) as client:
+
+        async def read_as(account):
+            await druks_db.flush()
+            return [
+                client.get(
+                    f"/api/runs/{run.id}", headers={IDENTITY_HEADER: account.username}
+                ).status_code
+                for run in (task, note_run)
+            ]
+
+        assert await read_as(admin) == [200, 200]
+        agent.is_private = True
+        # Another workflow can concern more people than the chat does.
+        assert await read_as(admin) == [404, 200]
+        assert await read_as(owner) == [200, 200]
 
 
 async def test_schedule_switch_admits_its_owner_and_admin_but_not_the_agent_owner(
@@ -343,3 +367,13 @@ async def test_schedules_keep_their_source_without_slack_or_a_task(
     assert row["room"] == ("#security" if is_room else None)
     assert not row["task"]
     assert "Private DM" not in response.text
+
+
+@pytest.mark.parametrize("kind", ["chat.draft_agent", "chat.improve_instructions"])
+async def test_only_its_account_sees_a_run_that_writes_the_text_of_an_agent(druks_db, kind: str):
+    owner = await Account.get_or_create(druks_db, "owner@example.com")
+    other = await Account.get_or_create(druks_db, "other@example.com")
+    run = await seed_run(druks_db, kind=kind, account_id=owner.id, state="finished")
+
+    assert await run.is_hidden_from(other.id)
+    assert not await run.is_hidden_from(owner.id)

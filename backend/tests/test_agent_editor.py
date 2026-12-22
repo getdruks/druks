@@ -106,7 +106,7 @@ async def test_private_save_stops_other_accounts_schedules_and_clears_the_channe
         usage = client.get(f"{url}/usage", headers=headers)
         forbidden = client.get(f"{url}/usage", headers={IDENTITY_HEADER: other.username})
         result = client.put(url, json={**update, "isPrivate": True}, headers=headers)
-        remaining = client.get(f"{url}/usage", headers=headers)
+        remaining = client.get(f"{url}/usage", headers={IDENTITY_HEADER: owner.username})
 
     assert usage.status_code == 200
     assert usage.json()["channelName"] == "security"

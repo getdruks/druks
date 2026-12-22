@@ -56,12 +56,12 @@ async def require_named_app_access(app: str, account: Account = Depends(current_
 async def require_run_access(
     request: Request, session: SessionDep, account: Account = Depends(current_account)
 ) -> None:
-    """The caller must be able to use the run's workflow, and own the row that the run works
-    on when that row belongs to one account. The route answers an unknown run."""
+    """The caller must be able to use the run's workflow, and see the run, as
+    ``Run.is_visible_to`` says. The route answers an unknown run."""
     run = await session.get(Run, request.path_params["run"])
     if run:
         workflow = run.workflow
-        if not workflow or run.is_hidden_from(account.id):
+        if not workflow or await run.is_hidden_from(account.id):
             raise ObjectNotFound("run", {"id": run.id})
         if not await account.can_use_workflow(workflow):
             raise PermissionDenied(
@@ -78,7 +78,7 @@ async def require_call_access(
     call = await session.get(AgentCall, request.path_params["call"])
     if call:
         workflow = call.run.workflow
-        if not workflow or call.run.is_hidden_from(account.id):
+        if not workflow or await call.run.is_hidden_from(account.id):
             raise ObjectNotFound("agent call", {"id": call.id})
         if not await account.can_use_workflow(workflow):
             raise PermissionDenied(
@@ -96,7 +96,7 @@ async def require_artifact_access(
     if artifact:
         call = await AgentCall.get(session, artifact.agent_call_id)
         workflow = call.run.workflow
-        if not workflow or call.run.is_hidden_from(account.id):
+        if not workflow or await call.run.is_hidden_from(account.id):
             raise ObjectNotFound("artifact", {"id": artifact.id})
         if not await account.can_use_workflow(workflow):
             raise PermissionDenied(
@@ -146,7 +146,7 @@ async def require_notification_access(
         if (
             not workflow
             or (workflow.app and workflow.app not in app_registry)
-            or run.is_hidden_from(account.id)
+            or await run.is_hidden_from(account.id)
         ):
             raise ObjectNotFound("notification", {"id": notification.id})
         if not await account.can_use_workflow(workflow):

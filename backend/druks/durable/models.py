@@ -677,18 +677,45 @@ class Run(Base):
             if workflow.subject and workflow.subject.owner_id is not None
         ]
 
-    def is_hidden_from(self, account_id: str | None) -> bool:
-        """Whether the account ``account_id`` must not see the run, which is None for a
-        person with no account: the run works on a row of another account. A read of a
-        hidden run answers as for a run that does not exist."""
-        return self.kind in self._list_owned_kinds() and self.account_id != account_id
+    async def is_hidden_from(self, account_id: str | None) -> bool:
+        """Whether ``is_visible_to`` hides the run from the account ``account_id``. A read
+        of a hidden run answers as for a run that does not exist."""
+        return not await self.session.scalar(
+            select(Run.is_visible_to(account_id)).where(Run.id == self.id)
+        )
 
     @classmethod
     def is_visible_to(cls, account_id: str | None) -> sqlalchemy.ColumnElement:
-        """The runs that ``is_hidden_from`` does not hide from ``account_id``, as SQL, for
-        a read that lists runs."""
+        """The runs that the account ``account_id`` can see, which is None for a person with
+        no account. Only its own account sees a run that works on a row of one account, a
+        run that writes the text of an agent for the editor, or a task of a private agent or
+        of a draft. Another workflow that a private agent starts can concern more people,
+        such as an approver, so the agent hides none of its runs."""
+        # The agent and chat modules import the durable package. These imports cannot be at
+        # the top.
+        from druks.agents.enums import AgentKind  # noqa: PLC0415
+        from druks.agents.models import Agent  # noqa: PLC0415
+        from druks.chat.models import Conversation  # noqa: PLC0415
+        from druks.chat.workflows import DraftAgent, ImproveInstructions, RunTask  # noqa: PLC0415
+
+        personal_kinds = [*cls._list_owned_kinds(), DraftAgent.kind, ImproveInstructions.kind]
+
+        is_from_private_agent = (
+            select(Conversation.id)
+            .join(Agent, Agent.id == Conversation.agent_id)
+            .where(
+                Conversation.id == cls.conversation_id,
+                sqlalchemy.or_(Agent.is_private, Agent.kind == AgentKind.DRAFT),
+            )
+            .correlate(cls)
+            .exists()
+        )
         return sqlalchemy.or_(
-            cls.kind.not_in(cls._list_owned_kinds()), cls.account_id == account_id
+            cls.account_id == account_id,
+            sqlalchemy.and_(
+                cls.kind.not_in(personal_kinds),
+                sqlalchemy.or_(cls.kind != RunTask.kind, sqlalchemy.not_(is_from_private_agent)),
+            ),
         )
 
     def is_answerable_by(self, account: Account) -> bool:
