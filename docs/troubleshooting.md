@@ -326,8 +326,20 @@ changed while the run went on". Druks posts the cancel to the chat that started
 the run and updates the status message of the run. Start the workflow again.
 
 A run of a Python workflow, or the cron run of a file workflow with no record, has
-no such check. When its code changed under it, its replay can fail with no
-failure on the run. See [Update and redeploy](deployment.md#update-and-redeploy).
+no such check. See [Update and redeploy](deployment.md#update-and-redeploy).
+
+### A run fails because the code of its workflow changed
+
+After a restart, DBOS replays each live run on the new code. When the new code
+has another step at a place where the run recorded a step, the run fails.
+Within five minutes, Druks records the failure: "The code of the workflow
+changed while the run went on". The failure names the step that the run
+recorded and the step that the code now runs at its place. Druks clears the
+run's ask and tells the person, as for any failed run.
+
+**Retry** starts the run again at that step, on the new code. The steps before
+it keep their results. Druks records the failure only for a run that failed in
+the last day and that nobody retried before then.
 
 ### A run fails at its repository
 

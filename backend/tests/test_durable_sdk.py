@@ -39,10 +39,11 @@ from druks.chat.constants import (
 )
 from druks.chat.dependencies import current_conversation
 from druks.chat.models import Conversation, Message, Reminder
+from druks.core.tasks import record_step_changes
 from druks.database import configure_session, get_session, session_scope
 from druks.db import atomic, db_session
 from druks.durable import FatalError, Run, RunState, WorkflowError, engine, get_run_phase
-from druks.durable.constants import REPLACED_FAILURE
+from druks.durable.constants import REPLACED_FAILURE, STEP_CHANGED_FAILURE
 from druks.durable.dbos_state import latest_invocations, workflow_status
 from druks.durable.engine import (
     _workflow_schedules,
@@ -62,6 +63,7 @@ from druks.harnesses.exceptions import HarnessTimeoutError
 from druks.mcp.constants import RIG_SERVER_NAME
 from druks.mcp.server import create_mcp_app
 from druks.models import StoredSubject
+from druks.notifications.models import Notification
 from druks.registry import Registry, iter_apps
 from druks.sandbox import Sandbox
 from druks.sandbox.datastructures import AgentResult
@@ -866,6 +868,192 @@ async def test_a_fatal_error_fails_the_run_with_its_reason(runtime):
         runtime.engine, workflow_id, lambda run: run.state == RunState.FAILED
     )
     assert failed.failure == "closed at review"
+
+
+async def _replay_on(workflow_id: str, flow: type[Workflow], body, monkeypatch) -> None:
+    """Replay the run on ``body`` as its new code, as a recovery after a restart does."""
+    monkeypatch.setattr(flow, "run_multistep", body)
+    await DBOS.cancel_workflow_async(workflow_id)
+    await DBOS.resume_workflow_async(workflow_id)
+
+
+async def _record_step_changes(engine) -> None:
+    async with session_scope(engine):
+        await record_step_changes._function()
+
+
+class Review(Gate):
+    name = "review"
+    action: str = ""
+
+
+async def test_a_run_whose_steps_changed_while_it_waited_fails_with_the_reason(
+    runtime, declared_workflows, monkeypatch
+):
+    calls = []
+
+    class ChangedFlow(Workflow):
+        subject = Widget
+
+        @step
+        async def prepare(self) -> None:
+            calls.append("prepare")
+
+        @step
+        async def plan(self) -> None:
+            calls.append("plan")
+
+        @step
+        async def implement(self) -> None:
+            calls.append("implement")
+
+        async def run_multistep(self) -> None:
+            await self.prepare()
+            await self.plan()
+            await self.implement()
+            await Review.wait()
+
+    async def implement_first(self) -> None:
+        await self.prepare()
+        await self.implement()
+        await self.plan()
+        await Review.wait()
+
+    workflow_id = await ChangedFlow.start(subject=Widget(id=232323))
+    await _wait_for_run(runtime.engine, workflow_id, lambda run: run.input_gate == "review")
+    await _replay_on(workflow_id, ChangedFlow, implement_first, monkeypatch)
+    await _wait_for_run(runtime.engine, workflow_id, lambda run: run.state == RunState.FAILED)
+
+    await _record_step_changes(runtime.engine)
+    await _record_step_changes(runtime.engine)
+
+    failed = await _wait_for_run(runtime.engine, workflow_id, lambda run: run.failure)
+    assert failed.input_gate is None
+    assert failed.failure == STEP_CHANGED_FAILURE.format(
+        recorded="durable_sdk.changed_flow.plan",
+        expected="durable_sdk.changed_flow.implement",
+    )
+    async with get_session(runtime.engine) as session:
+        notifications = await session.scalars(
+            select(Notification).where(Notification.run_id == workflow_id)
+        )
+        [notification] = notifications
+        assert failed.failure in notification.body
+        events = await session.scalars(
+            select(Event.type).where(Event.payload["run"].astext == workflow_id)
+        )
+        assert list(events).count("workflow.failed") == 1
+
+    async with session_scope(runtime.engine) as session:
+        retry_id = await (await session.get(Run, workflow_id)).retry()
+    await _wait_for_run(runtime.engine, retry_id, lambda run: run.input_gate == "review")
+    assert calls == ["prepare", "plan", "implement", "implement", "plan"]
+
+
+async def test_the_retry_of_a_run_whose_own_error_met_a_changed_step_fails_with_that_error(
+    runtime, declared_workflows, monkeypatch
+):
+    class RefusingFlow(Workflow):
+        subject = Widget
+
+        @step
+        async def plan(self) -> None:
+            pass
+
+        async def run_multistep(self) -> None:
+            await self.plan()
+            await Review.wait()
+
+    async def refuse(self) -> None:
+        await self.plan()
+        raise FatalError("the plan is out of date")
+
+    workflow_id = await RefusingFlow.start(subject=Widget(id=242424))
+    await _wait_for_run(runtime.engine, workflow_id, lambda run: run.input_gate == "review")
+    await _replay_on(workflow_id, RefusingFlow, refuse, monkeypatch)
+    await _wait_for_run(runtime.engine, workflow_id, lambda run: run.state == RunState.FAILED)
+    await _record_step_changes(runtime.engine)
+    await _wait_for_run(runtime.engine, workflow_id, lambda run: run.failure)
+
+    async with session_scope(runtime.engine) as session:
+        retry_id = await (await session.get(Run, workflow_id)).retry()
+    retried = await _wait_for_run(
+        runtime.engine, retry_id, lambda run: run.state == RunState.FAILED
+    )
+    assert retried.failure == "the plan is out of date"
+
+
+async def test_a_retried_or_day_old_run_on_a_changed_step_is_not_recorded(
+    runtime, declared_workflows, monkeypatch
+):
+    class PlannedFlow(Workflow):
+        subject = Widget
+
+        @step
+        async def plan(self) -> None:
+            pass
+
+        @step
+        async def implement(self) -> None:
+            pass
+
+        async def run_multistep(self) -> None:
+            await self.plan()
+            await Review.wait()
+
+    async def implement_first(self) -> None:
+        await self.implement()
+        await Review.wait()
+
+    retried_id = await PlannedFlow.start(subject=Widget(id=252525))
+    old_id = await PlannedFlow.start(subject=Widget(id=262626))
+    for workflow_id in (retried_id, old_id):
+        await _wait_for_run(runtime.engine, workflow_id, lambda run: run.input_gate == "review")
+    for workflow_id in (retried_id, old_id):
+        await _replay_on(workflow_id, PlannedFlow, implement_first, monkeypatch)
+        await _wait_for_run(runtime.engine, workflow_id, lambda run: run.state == RunState.FAILED)
+    async with session_scope(runtime.engine) as session:
+        await (await session.get(Run, retried_id)).retry()
+    a_day_ago = int((datetime.now(UTC) - timedelta(days=1, minutes=1)).timestamp() * 1000)
+    with runtime.schema_engine.begin() as connection:
+        connection.execute(
+            text("UPDATE dbos.workflow_status SET updated_at = :at WHERE workflow_uuid = :id"),
+            {"at": a_day_ago, "id": old_id},
+        )
+
+    async with session_scope(runtime.engine) as session:
+        listed = [run.id for run in await Run.list_step_changed(session)]
+    assert retried_id not in listed
+    assert old_id not in listed
+
+
+async def test_a_run_fails_with_the_changed_step_of_a_run_that_it_waited_for(
+    runtime, declared_workflows
+):
+    calls = []
+
+    class WaitingFlow(Workflow):
+        @step
+        async def plan(self) -> None:
+            calls.append("plan")
+
+        async def run_multistep(self) -> None:
+            await self.plan()
+            # A run that waits for another run gets the other run's error from its result.
+            raise dbos_error.DBOSUnexpectedStepError(
+                "other-run", 99, "other.implement", "other.plan"
+            )
+
+    workflow_id = await WaitingFlow.start(subject=None)
+
+    failed = await _wait_for_run(
+        runtime.engine, workflow_id, lambda run: run.state == RunState.FAILED
+    )
+    assert "other.plan" in failed.failure
+    async with session_scope(runtime.engine) as session:
+        retry_id = await (await session.get(Run, workflow_id)).retry()
+    await _wait_for_run(runtime.engine, retry_id, lambda run: run.state == RunState.FAILED)
+    assert calls == ["plan", "plan"]
 
 
 async def test_signed_out_run_fails_and_marks_the_profile_stale(runtime, declared_workflows):

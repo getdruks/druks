@@ -80,6 +80,8 @@ from druks.durable.constants import (
     NOTIFICATIONS_QUEUE,
     REPLACED_FAILURE,
     RUN_QUEUE,
+    STEP_CHANGED_FAILURE,
+    STEP_CHANGED_WORKFLOW,
     SUBJECT_RUN_QUEUE,
     TASK_QUEUE,
 )
@@ -1099,6 +1101,49 @@ async def _broadcast_fatal(error: FatalError) -> None:
     await DBOS.run_step_async(StepOptions(name=error.broadcast_topic, **_IO_RETRIES), _fan_out)
 
 
+async def _record_failure(
+    workflow_id: str,
+    *,
+    subject: dict | None,
+    conversation_id: str | None,
+    failure: str,
+    code: str,
+) -> None:
+    facts = {**_GATE_CLEARED, "failure": failure, "failure_code": code}
+    await _emit_run_event(workflow_id, RunState.FAILED, subject=subject, facts=facts)
+    if conversation_id:
+        post = partial(report_failure, failure=failure)
+        await _post_to_chat(workflow_id, name="chat.report_failure", post=post)
+    await _notify_failure(workflow_id, subject=subject, failure=failure)
+
+
+@DBOS.workflow(name=STEP_CHANGED_WORKFLOW)
+async def record_step_change(run_id: str) -> None:
+    """Record the failure of a run whose replay met a step that the code of its workflow
+    no longer has at that place. ``Run.record_step_change`` queues it by name."""
+    step_change = await DBOS.run_step_async(
+        StepOptions(name="run.step_changed", **_IO_RETRIES), _read_step_change, run_id
+    )
+    await _record_failure(
+        run_id,
+        subject=step_change["subject"],
+        conversation_id=step_change["conversation_id"],
+        failure=step_change["failure"],
+        code="",
+    )
+
+
+async def _read_step_change(run_id: str) -> dict:
+    async with step_session() as session:
+        run = await session.get(Run, run_id)
+        _, _, expected, recorded = (await run.get_step_change()).inputs
+        return {
+            "subject": await run.get_subject(),
+            "conversation_id": run.conversation_id,
+            "failure": STEP_CHANGED_FAILURE.format(recorded=recorded, expected=expected),
+        }
+
+
 async def _execute_run(
     workflow_id: str,
     kind: str,
@@ -1130,23 +1175,28 @@ async def _execute_run(
         span.record_exception(error)
         if code:
             span.set_attribute("druks.failure_code", code)
-        facts = {**_GATE_CLEARED, "failure": str(error), "failure_code": code}
-        await _emit_run_event(workflow_id, RunState.FAILED, subject=subject, facts=facts)
-        if conversation_id:
-            post = partial(report_failure, failure=str(error))
-            await _post_to_chat(workflow_id, name="chat.report_failure", post=post)
-        await _notify_failure(workflow_id, subject=subject, failure=str(error))
+        await _record_failure(
+            workflow_id,
+            subject=subject,
+            conversation_id=conversation_id,
+            failure=str(error),
+            code=code,
+        )
 
     await _emit_run_event(workflow_id, RunState.RUNNING, subject=subject)
     try:
         result = await body()
-    # A replay that meets a step it did not record there records nothing: each step that
-    # it runs meets the same mismatch.
     except (
         dbos_error.DBOSAwaitedWorkflowCancelledError,
         dbos_error.DBOSWorkflowCancelledError,
-        dbos_error.DBOSUnexpectedStepError,
     ):
+        raise
+    # A replay that meets a step it did not record there records nothing: a step that it
+    # runs can meet the same mismatch. record_step_change records it from outside. A
+    # parent gets the mismatch of a run that it waited for, and its own steps still fit.
+    except dbos_error.DBOSUnexpectedStepError as error:
+        if error.inputs[0] != workflow_id:
+            await record_failed(error, code="")
         raise
     except FatalError as error:
         await record_failed(error, code=error.code)
