@@ -117,6 +117,8 @@
 .wf-setup dd { display: grid; gap: 4px; min-width: 0; margin: 0; }
 .wf-setup small { color: var(--druks-color-text-tertiary); font-size: 12.5px; }
 .wf-setup code { font-size: 13px; overflow-wrap: anywhere; }
+.wf-sign-in { display: flex; align-items: center; justify-content: space-between; gap: 8px; margin-top: 4px; overflow-wrap: anywhere; }
+.wf-sign-in .wf-switch { flex: none; min-width: 66px; }
 
 .wf-callout { display: grid; grid-template-columns: 20px minmax(0, 1fr) auto; align-items: center; gap: 14px; margin-bottom: 24px; padding: 16px 18px; border-color: color-mix(in oklch, var(--druks-color-status-danger) 28%, var(--druks-color-border-default)); }
 .wf-callout > svg { color: var(--druks-color-status-danger); }

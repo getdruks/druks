@@ -11,6 +11,7 @@ import { Fields } from '../druksui/Fields'
 import { useAction, useFieldState } from '../druksui/Form'
 import { Page } from '../components/Page'
 import { StepList } from '../components/WorkflowParts'
+import { connectionIdentity, toggleApp } from '../lib/connections'
 import { connectPath, editPath, eventWords, isFailed, LOOKS, STATE_NOTES, workflowEventsQuery, workflowLabel } from '../lib/workflows'
 import { Blocks } from '../druksui/Blocks'
 import { GateControls } from '../druksui/GateControls'
@@ -186,7 +187,7 @@ function WorkflowBody({ workflow, account }: { workflow: WorkflowDetail; account
                   const field = form?.fields.find((one) => one.name === input?.name)
                   return field?.field === 'select'
                     ? <span key={slug}>{title}{field.options.length > 0 && <small>With your sign-in</small>}</span>
-                    : <a key={slug} className="druks-action-link" href={connectPath(slug, manifest.name)}>Connect a {title} sign-in</a>
+                    : <SignIns key={slug} slug={slug} title={title} name={manifest.name} busy={busy} act={act} />
                 })}</dd></div>
               )}
               {workflow.file && <div><dt>File</dt><dd><code>{workflow.file}</code>{workflow.changedAt && <small>Changed {relTimeFromIso(workflow.changedAt)}</small>}</dd></div>}
@@ -304,6 +305,38 @@ function StartForm({ workflow, form }: { workflow: WorkflowDetail, form: Extract
       </div> : <p className="wf-note">You can also ask @Druks for it, in Chat or in Slack.</p>}
     </form>
   </>
+}
+
+/** The person's sign-ins to a service. An event of a sign-in starts the workflow only while
+ * its switch is on. A workflow that Druks has not loaded yet has no switch. */
+function SignIns({ slug, title, name, busy, act }: {
+  slug: string; title: string; name: string; busy: boolean
+  act: (action: () => Promise<unknown>, after: () => Promise<unknown>) => Promise<void>
+}) {
+  const queryClient = useQueryClient()
+  const services = useQuery({ queryKey: ['services'], queryFn: api.services })
+  const service = services.data?.find((one) => one.slug === slug)
+  const connections = service?.connections.filter((connection) => !connection.revokedAt) ?? []
+  if (services.data && !connections.length) return <a className="druks-action-link" href={connectPath(slug, name)}>Connect a {title} sign-in</a>
+  return (
+    <span>
+      {title}
+      {service?.signInApps.includes(name) && connections.map((connection) => {
+        const identity = connectionIdentity(connection) ?? new Date(connection.connectedAt).toLocaleDateString()
+        const isOn = connection.apps.includes(name)
+        return (
+          <label key={connection.id} className="wf-sign-in">
+            <span>{identity}</span>
+            <span className="wf-switch">
+              <input type="checkbox" className="druks-switch" role="switch" aria-label={`Run this workflow on ${identity}`} checked={isOn} disabled={busy}
+                onChange={() => void act(() => toggleApp(service, connection, name), () => queryClient.invalidateQueries({ queryKey: ['services'] }))} />
+              {isOn ? 'On' : 'Off'}
+            </span>
+          </label>
+        )
+      })}
+    </span>
+  )
 }
 
 /** A run: the first input of the workflow or else the time, what it waits on or why it
