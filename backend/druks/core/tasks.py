@@ -114,6 +114,12 @@ async def cancel_stale_parked_runs() -> None:
         await run.cancel(failure=STALE_PARKED_FAILURE)
 
 
+@task(every="*/5 * * * *")
+async def record_step_changes() -> None:
+    for run in await Run.list_step_changed(db_session()):
+        await run.record_step_change()
+
+
 @task(every="0 6 * * *")
 async def refresh_catalogs() -> None:
     for provider in get_providers():

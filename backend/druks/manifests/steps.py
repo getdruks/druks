@@ -1446,7 +1446,8 @@ def declare_step(
             try:
                 called_outputs = await called.get_result()
             except dbos_error.DBOSUnexpectedStepError:
-                # The mismatch of a replay is of this run, and the run reports it.
+                # The run records a mismatch of the called run. A task records the mismatch of
+                # this run.
                 raise
             except dbos_error.DBOSAwaitedWorkflowCancelledError as error:
                 raise FatalError(
