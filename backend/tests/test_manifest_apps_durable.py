@@ -128,6 +128,7 @@ records:
   - name: Sighting
     fields:
       - {name: place, type: text}
+      - {name: is_confirmed, type: boolean}
   - name: Desk
     fields:
       - {name: code, type: text, key: true}
@@ -170,6 +171,26 @@ workflows:
         run: read
         outputs:
           - name: sightings
+  - name: save_peers
+    record: Product
+    inputs:
+      - {name: number, type: number, optional: true}
+      - {name: score, type: number, optional: true}
+    steps:
+      - name: save
+        outputs:
+          - name: peers
+            value:
+              - repo: "{{ workflow.number }}"
+                stars: "{{ workflow.score }}"
+              - repo: new
+                stars: 0
+          - name: sightings
+            value:
+              - {place: Oslo, is_confirmed: false}
+      - name: review
+        when: "{{ workflow.score is none }}"
+        ask: [peers]
   - name: check_peer
     record: Peer
     steps:
@@ -1862,6 +1883,50 @@ async def test_an_answer_named_like_a_many_field_saves_its_rows_by_key(runtime, 
     assert await list_feed_lines(runtime, "fields.written", buyer) == [
         "read: plans (1 added, 1 updated)"
     ]
+
+
+async def test_a_list_of_maps_saves_rows_by_the_name_of_the_record_field(runtime):
+    save = get_workflow("run_peers.save_peers")
+    product = await add_row(runtime.engine, save.subject, repo="getdruks/scores")
+
+    run_id = await save.start({"number": 12, "score": 4.5}, subject=product)
+    run = await wait_for_the_end(runtime.engine, run_id)
+
+    assert (run.state, run.failure) == (RunState.FINISHED, None)
+    assert await list_rows(
+        runtime.engine, runtime.workflow.subject, "repo", "stars", _product_id=product.id
+    ) == [("12", 4.5), ("new", 0)]
+
+
+async def test_an_empty_template_in_a_map_keeps_the_field_of_a_known_row(runtime):
+    save = get_workflow("run_peers.save_peers")
+    product = await add_row(runtime.engine, save.subject, repo="getdruks/known")
+    peers = runtime.workflow.subject
+    await add_row(runtime.engine, peers, repo="17", stars=8, _product_id=product.id)
+
+    run_id = await save.start({"number": 17}, subject=product)
+    _, ask = await wait_for_the_ask(runtime.engine, run_id)
+    await answer_the_ask(runtime.engine, run_id, "continue", {})
+    run = await wait_for_the_end(runtime.engine, run_id)
+
+    assert (run.state, run.failure) == (RunState.FINISHED, None)
+    assert ask["context"][0]["rows"][0]["cells"][1]["text"] == ""
+    assert await list_rows(runtime.engine, peers, "repo", "stars", _product_id=product.id) == [
+        ("17", 8),
+        ("new", 0),
+    ]
+
+
+async def test_a_map_that_fills_no_key_fails_before_the_step_saves_rows(runtime):
+    save = get_workflow("run_peers.save_peers")
+    product = await add_row(runtime.engine, save.subject, repo="getdruks/no-key")
+    peers = runtime.workflow.subject
+
+    run = await wait_for_the_end(runtime.engine, await save.start(subject=product))
+
+    assert run.state == RunState.FAILED
+    assert "peers.0.repo: Field required" in run.failure
+    assert await list_rows(runtime.engine, peers, "repo", _product_id=product.id) == []
 
 
 async def test_a_script_that_gives_back_a_listed_approval_keeps_its_values(runtime, box):
@@ -4537,6 +4602,18 @@ async def test_check_step_reads_a_sample_time_and_reports_a_false_condition(runt
     )
 
     assert tried == {"skipped": "'when' is false"}
+
+
+async def test_check_step_fills_each_template_of_a_map_with_the_type_of_its_field(runtime):
+    tried = await check_step("save_peers.save", {"workflow": {"number": 12, "score": 4.5}})
+
+    assert tried["answer"]["peers"][0] == {"repo": "12", "stars": 4.5}
+
+
+async def test_check_step_keeps_a_false_boolean_in_a_listed_row(runtime):
+    tried = await check_step("save_peers.save", {"workflow": {"number": 17}})
+
+    assert tried["answer"]["sightings"][0]["is_confirmed"] is False
 
 
 async def test_check_step_says_why_when_failed_on_the_sample(runtime):

@@ -286,6 +286,47 @@ def list_templates(value, key):
                 yield from list_templates(inner_value, f"{key}.{index}")
 
 
+def check_output_value(output, key, declaration, records, uses):
+    """Yield a refusal for each template in the ``value`` of ``output`` at ``key``, as
+    ``check_template`` gives them. ``uses`` holds the record and the values of each step
+    that fills the output. A list of maps gives one row for each map, so yield a refusal
+    when ``declaration``, the part that gives the type of the output, is no ``many`` list
+    of a record of ``records``. Yield one for each key of a map that names no field of
+    that record, or a field that no ``value`` can give. ``declaration`` is None when
+    nothing gives the type, and the output takes its own refusal for that."""
+    for path, text in list_templates(output.value, key):
+        yield from check_template(text, path, records, uses)
+
+    if type(output.value) is list and declaration:
+        record = records.get(declaration.type)
+
+        if declaration.many and record:
+            fields = {field.name: field for field in record.fields}
+
+            for index, row in enumerate(output.value):
+                for name in row:
+                    if name not in fields:
+                        yield (
+                            f"{key}.{index}.{name}",
+                            f"The record '{record.name}' has no field '{name}'. "
+                            f"Name a field of '{record.name}'.",
+                        )
+                    elif fields[name].type in ("file", "approval"):
+                        yield (
+                            f"{key}.{index}.{name}",
+                            f"The field '{name}' of the record '{record.name}' has the type "
+                            f"'{fields[name].type}'. A 'value' gives no value of that type. "
+                            "Remove the key.",
+                        )
+        else:
+            yield (
+                key,
+                f"A list of maps gives rows, and the output '{output.name}' does not list "
+                "the rows of a record. Give the output the name of a 'many' field that "
+                "lists a record, or give 'value' one text.",
+            )
+
+
 class Installation:
     """The manifests that one Druks holds together, and what a name in them can point
     to: a Step file, a Workflow file, a service with its secret fields and its client, and
@@ -1421,16 +1462,18 @@ class Installation:
             # fills it after the answer.
             answered = {output.name for output in instruction.outputs if not output.value}
             for index, output in enumerate(instruction.outputs):
+                found = [spec.find_declaration(output, each) for each in givers]
+                declarations = [declaration for declaration in found if declaration]
                 if output.value:
-                    yield from check_template(
-                        output.value,
+                    yield from check_output_value(
+                        output,
                         f"{key}.outputs.{index}.value",
+                        # The check refuses givers that differ below, so the first one counts.
+                        declarations[0] if declarations else None,
                         records,
                         [(record, values | answered) for record, values in uses],
                     )
                 yield from self.check_value(output, f"{key}.outputs.{index}", records)
-                found = [spec.find_declaration(output, each) for each in givers]
-                declarations = [declaration for declaration in found if declaration]
                 if len(declarations) < len(found):
                     yield (
                         f"{key}.outputs.{index}",
@@ -2099,8 +2142,12 @@ class Installation:
                         "'value'.",
                     )
                 if output.value:
-                    yield from check_template(
-                        output.value, f"{key}.outputs.{index}.value", records, [(record, values)]
+                    yield from check_output_value(
+                        output,
+                        f"{key}.outputs.{index}.value",
+                        spec.find_declaration(output, givers),
+                        records,
+                        [(record, values)],
                     )
             if step.instruction and step.instruction not in named:
                 yield (
@@ -2398,8 +2445,8 @@ class Installation:
         for index, output in enumerate(step.outputs):
             yield from self.check_sign_in_answer(output, f"outputs.{index}", {})
             if output.value:
-                yield from check_template(
-                    output.value, f"outputs.{index}.value", {}, [(None, values)]
+                yield from check_output_value(
+                    output, f"outputs.{index}.value", output, {}, [(None, values)]
                 )
         sign_ins = {
             entry.name: entry.type for entry in step.inputs if entry.type in self.sign_in_services
@@ -2582,8 +2629,9 @@ def list_named_services(value, key):
             if key == "on_event":
                 yield from (name.partition(".")[0] for name in value)
             for name, inner_value in value.items():
-                # The arguments of a call are the values of its author.
-                if name != "arguments":
+                # The arguments of a call and the maps of a ``value`` hold the data of
+                # the author. A key such as ``type`` names no service there.
+                if name not in ("arguments", "value"):
                     yield from list_named_services(inner_value, name)
         case list():
             for inner_value in value:

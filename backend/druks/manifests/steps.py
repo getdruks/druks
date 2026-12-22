@@ -661,10 +661,12 @@ def declare_step(
     and removes no row.
 
     A step with ``run``, and a step with only ``value`` outputs, is two methods.
-    ``step.<name>`` fills each output that has a ``value`` before a box starts. An empty
-    value fills nothing, as an output that a script leaves out. A step with ``run`` then
-    runs its script in a box of its own. The box gets the file of each ``file`` field
-    that ``needs`` names, also through one link, and the field gives its ``path`` there.
+    ``step.<name>`` fills each output that has a ``value`` before a box starts. In a
+    list of maps, each map is one row, and the step fills each template with the type
+    of its field. An empty value fills nothing, as an output or a field that a script
+    leaves out. A step with ``run`` then runs its script in a box of its own. The box
+    gets the file of each ``file`` field that ``needs`` names, also through one link,
+    and the field gives its ``path`` there.
     The script reads what the step read as JSON on stdin, and prints one JSON object with
     the outputs that have no ``value``. A ``file`` output that gives a path in the box is
     a new file, which Druks stores before it releases the box. ``step.<name>.write`` takes
@@ -773,10 +775,7 @@ def declare_step(
         if declaration.type == "file":
             file_outputs.add(output.name)
         if output.value:
-            templates[output.name] = (
-                output.value,
-                bool(declaration.many or declaration.fields or declaration.type in constants.TYPED),
-            )
+            templates[output.name] = (output.value, declaration)
             filled_types[output.name] = typed
         else:
             printed_types[output.name] = typed
@@ -984,18 +983,19 @@ def declare_step(
     async def fill(self: Workflow, given: dict) -> list[pydantic.BaseModel]:
         failure = f"The step '{workflow_step.name}' of the workflow '{self.kind}'"
         filled = {}
-        for name, (text, is_typed) in templates.items():
-            # The environment of the templates holds the apps of the installation, so
-            # the step makes the template when it runs, after every app is loaded.
-            template = get_template_from_text(text, is_typed=is_typed)
+        for name, (template, declaration) in templates.items():
             try:
-                value = await template.render_async(**given)
+                if type(template) is list:
+                    fields = {field.name: field for field in records[declaration.type].fields}
+                    value = [await fill_row(row, fields, given) for row in template]
+                else:
+                    value = await fill_template(template, declaration, given)
             except constants.TEMPLATE_ERRORS as error:
                 raise FatalError(
                     f"{failure} did not fill its output '{name}': {error}. Correct the "
                     "'value' of the output."
                 ) from error
-            if not (jinja2.is_undefined(value) or value in (None, "")):
+            if has_value(value):
                 filled[name] = value
         try:
             return [filled_model.model_validate(filled)] if templates else []
@@ -1724,6 +1724,32 @@ async def get_box_secrets(
     return tuple(secrets)
 
 
+def has_value(value) -> bool:
+    """A missing value, a null and an empty text fill no output or field."""
+    return not jinja2.is_undefined(value) and value not in (None, "")
+
+
+async def fill_template(text: str, entry: spec.Field | spec.Value, given: dict):
+    """Fill a template with the type of the field, input or output that takes it."""
+    is_typed = bool(entry.many or entry.fields or entry.type in constants.TYPED)
+    # The environment of the templates holds the apps of the installation, so Druks
+    # makes the template at each fill, after every app is loaded.
+    template = get_template_from_text(text, is_typed=is_typed)
+    return await template.render_async(**given)
+
+
+async def fill_row(row: spec.RowValue, fields: dict[str, spec.Field], given: dict) -> dict:
+    """Fill one row of a listed record. Leave out each field that its template does not fill."""
+    filled = {}
+
+    for name, value in row.items():
+        if type(value) is str:
+            value = await fill_template(value, fields[name], given)
+        if has_value(value):
+            filled[name] = value
+    return filled
+
+
 async def fill_argument(value, given: dict, *, annotation=inspect.Parameter.empty):
     """Fill one argument of ``with``. Only the whole argument has the annotation of the
     client. A template inside a list or an object always gives text."""
@@ -1798,7 +1824,7 @@ def get_asked(
                             [
                                 # False and 0 are values.
                                 # ast-grep-ignore: rule-2
-                                "" if row[field.name] is None else str(row[field.name])
+                                "" if row.get(field.name) is None else str(row[field.name])
                                 for field in fields
                             ]
                         )
@@ -2087,13 +2113,6 @@ async def event_matches(when: str, given: dict) -> bool:
     return True
 
 
-async def fill_event_value(text: str, entry: spec.Field | spec.Input, given: dict):
-    """Fill a template as a ``value`` of the type of the field or input."""
-    is_typed = bool(entry.many or entry.fields or entry.type in constants.TYPED)
-    template = get_template_from_text(text, is_typed=is_typed)
-    return await template.render_async(**given)
-
-
 async def fill_event_values(
     entries: list[spec.Field] | list[spec.Input],
     templates: dict[str, str],
@@ -2109,7 +2128,7 @@ async def fill_event_values(
 
             # The check refuses a read of a field that the event does not have.
             if get_field_reads(jinja2.Environment().parse(text), "event") <= event.keys():
-                values[entry.name] = await fill_event_value(text, entry, given)
+                values[entry.name] = await fill_template(text, entry, given)
         elif entry.name in event:
             values[entry.name] = event[entry.name]
     return values
@@ -2121,7 +2140,7 @@ async def get_event_key(
     """The name that gives the key of the row and its value."""
     if lookup:
         [(name, text)] = lookup.items()
-        return name, await fill_event_value(text, field, given)
+        return name, await fill_template(text, field, given)
     return field.name, given["event"].get(field.name)
 
 

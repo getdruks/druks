@@ -220,7 +220,7 @@ app, a service of Druks that `druks.toml` does not turn off or a Service file.
   or a field that the step approves.
   The check refuses each other type, `started_at` and `since`, and a name
   through a `many` field.
-- A prompt, a `value`, each text in `with`, the `when` of a step, `where`,
+- A prompt, each text in `value` or `with`, the `when` of a step, `where`,
   `until` and `fail` are templates. They read only `record`, `workflow`,
   `workspace` and `now`, and can call `duration` and `time`. Each
   `workflow.<name>` in one is an input, an output of an earlier step,
@@ -258,8 +258,12 @@ app, a service of Druks that `druks.toml` does not turn off or a Service file.
   output of the workflow names it.
 - An output with only a name has the name of a field of the record, or of a
   typed output that a step, its instruction, its Step file or its Workflow
-  file gives. An output is typed when it has a `type`, `choices`, `fields` or a
-  `value`.
+  file gives. An output is typed when it has a `type`, `choices`, `fields` or
+  a text `value`. An output with a name and a list of maps in `value` takes
+  its type as an output with only a name does.
+- A `value` with a list of maps is on an output that is `many` and has the
+  type of a record. Each key of a map names a field of that record that is
+  no `file` and no approval.
 - An output with a `type`, `choices` or `fields` that has the name of a field
   of the record has the `type` and the `many` of the field, because a run
   writes the output to the field.
@@ -309,7 +313,7 @@ app, a service of Druks that `druks.toml` does not turn off or a Service file.
   workflows. An instruction has at most one `markdown` output, because one
   call keeps one document.
 - An instruction that no step uses gives each of its outputs a `type` or a
-  `value`, because no workflow gives the type. This holds in an App file and
+  text `value`, because no workflow gives the type. This holds in an App file and
   in a Workflow file.
 - No workflows start each other with no end. A workflow starts each other
   workflow that names its record in `onRecordChange`, each workflow that
@@ -855,10 +859,12 @@ steps:
 ```
 
 Druks fills an output that has a `value` itself, before the box of the step
-starts. The template reads `record` and `workflow`, as the JSON below holds
+starts. Each template reads `record` and `workflow`, as the JSON below holds
 them, so it reads the answers of the steps above and not those of its own
-step. No box exists then, so a `value` reads `workspace` as empty. An output with a `value` and no `type` is a `text`. What the output
-takes depends on its type:
+step. No box exists then, so a `value` reads `workspace` as empty.
+
+A `value` is a text or a list of maps. A text is one template.
+An output with only a name and a text `value` has the type `text`.
 
 ```yaml
 steps:
@@ -876,11 +882,32 @@ steps:
 - An output of each other type takes the text that the template gives. A null
   and a missing value read as an empty text there.
 
+A list of maps gives the rows of a `many` output that has the type of a
+record. Here the field `plans` of the record lists rows of the record `Plan`.
+The output has only a name, so it takes its type and its `many` from that
+field.
+
+```yaml
+outputs:
+  - name: plans
+    value:
+      - code: "{{ workflow.code }}"
+        summary: "{{ workflow.summary }}"
+```
+
+Each map gives one row. Each key names a field of the record `Plan`. Druks
+fills each text as a template of the type of that field, by the rules above.
+A number or a boolean keeps its value. Use one template for a list inside
+a row. The check refuses an empty map, an empty list, a key that names no
+field, and a key that names a `file` field or an approval.
+
 Druks checks a filled value as it checks an answer of a script. A value that
-does not fit fails the workflow, and the failure names the step and the output. An
-value that is null, missing or an empty text fills nothing: the workflow fails when
-the output is not `optional`. A
-filled value goes where an answer goes.
+does not fit fails the workflow, and the failure names the step and the output.
+A value that is null, missing or an empty text fills nothing. The workflow
+fails when the output is not `optional`. In a map, Druks leaves out the field
+that the template does not fill. A plan with a known `code` then keeps its
+`summary` if the template gives no summary. A new plan has an empty summary.
+A filled value goes where an answer goes.
 
 A `run` step runs its script in a box of its own: with `bash`, or with
 `python3` when `shell` is `python`. Nothing on disk passes from one step to the
