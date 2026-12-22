@@ -2347,6 +2347,102 @@ def test_the_check_takes_a_value_of_an_instruction_that_reads_the_answer_of_its_
     check_manifests(paths)
 
 
+@pytest.mark.parametrize(
+    "value",
+    [
+        1,
+        {"title": "app"},
+        [],
+        [{}],
+        ["title"],
+        [{"title": None}],
+        [{"title": []}],
+        [{"title": {"text": "a"}}],
+    ],
+)
+def test_the_file_refuses_an_empty_map_or_list_and_a_value_of_the_wrong_form(tmp_path, value):
+    path = write_manifest(
+        tmp_path,
+        "wrangler-deploy-repo.yaml",
+        lambda manifest: manifest["outputs"][0].update(value=value),
+    )
+
+    with pytest.raises(ManifestError) as refused:
+        check_manifests([path])
+
+    assert str(refused.value).startswith(f"{path}: outputs.0.value: The 'value' does not fit")
+
+
+@pytest.mark.parametrize(
+    ("output", "key", "reason"),
+    [
+        (
+            {"name": "tags", "type": "text", "many": True, "value": [{"title": "app"}]},
+            "",
+            "'tags' does not list the rows of a record",
+        ),
+        (
+            {"name": "product", "value": [{"name": "app"}]},
+            "",
+            "'product' does not list the rows of a record",
+        ),
+        (
+            {"name": "features", "value": [{"title": "app"}, {"titel": "web"}]},
+            ".1.titel",
+            "The record 'Feature' has no field 'titel'. Name a field of 'Feature'.",
+        ),
+        (
+            {"name": "features", "value": [{"title": "app", "notes": "{{ workflow.breif }}"}]},
+            ".0.notes",
+            "'workflow.breif' names a value",
+        ),
+    ],
+)
+def test_the_check_refuses_a_map_that_does_not_fit_the_output(tmp_path, output, key, reason):
+    def change(manifest):
+        list_features(manifest, key=True, answer=False)
+        step(manifest, "tabulate")["outputs"] = [output]
+
+    paths = write_installation(tmp_path, "peer-tracker.yaml", change)
+
+    with pytest.raises(ManifestError) as refused:
+        check_manifests(paths)
+
+    [refusal] = str(refused.value).splitlines()
+    assert f"workflows.0.steps.1.outputs.0.value{key}: " in refusal
+    assert reason in refusal
+
+
+def test_the_check_refuses_a_map_that_gives_a_file(tmp_path):
+    def change(manifest):
+        list_features(manifest, key=True, answer=False)
+        manifest["records"][2]["fields"].append({"name": "proof", "type": "file"})
+        step(manifest, "tabulate")["outputs"] = [
+            {"name": "features", "value": [{"title": "app", "proof": "{{ workflow.brief }}"}]}
+        ]
+
+    paths = write_installation(tmp_path, "peer-tracker.yaml", change)
+
+    with pytest.raises(ManifestError) as refused:
+        check_manifests(paths)
+
+    assert (
+        "workflows.0.steps.1.outputs.0.value.0.proof: The field 'proof' of the record "
+        "'Feature' has the type 'file'. A 'value' gives no value of that type."
+    ) in str(refused.value)
+
+
+def test_a_map_of_an_instruction_reads_the_answer_of_its_agent(tmp_path):
+    def change(manifest):
+        list_features(manifest, key=True, answer=False)
+        manifest["instructions"][0]["outputs"] = [
+            {"name": "notes", "type": "text"},
+            {"name": "features", "value": [{"title": "{{ workflow.notes }}"}]},
+        ]
+
+    check_manifests(write_installation(tmp_path, "peer-tracker.yaml", change))
+
+
 def listen(manifest, starts):
     """Give the app one workflow for each name of ``starts``, on the record and with
     the ``runs`` that the name maps to. A workflow with no record takes none. Product

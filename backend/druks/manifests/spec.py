@@ -524,13 +524,29 @@ class Input(Value):
     default: JsonValue = None
 
 
+RowValue = Annotated[dict[str, str | bool | int | float], pydantic.Field(min_length=1)]
+
+
 class Output(Value):
     name: ValueName
-    value: str | None = None
+    value: str | Annotated[list[RowValue], pydantic.Field(min_length=1)] | None = None
+
+    @field_validator("value", mode="wrap")
+    @classmethod
+    def refuse_a_wrong_value(cls, value, handler):
+        try:
+            return handler(value)
+        except pydantic.ValidationError as error:
+            raise PydanticCustomError(
+                "output_value",
+                "The 'value' does not fit an output. Give a text or a list of one or more "
+                "maps. Give each map one or more fields. Each field holds a text, a boolean "
+                "or a number.",
+            ) from error
 
     @property
     def is_typed(self) -> bool:
-        return super().is_typed or bool(self.value)
+        return super().is_typed or (type(self.value) is str and bool(self.value))
 
 
 class StepOutput(Output):
