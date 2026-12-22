@@ -994,7 +994,8 @@ The script can print this row to change only the tier.
 If another run wrote a summary after the step read the plan, that summary
 stays. Only the change of `tier` counts as an update of the plan. Druks starts
 no workflow for `summary`. The same rule applies to an instruction, a `call`
-and a step with only `value` outputs.
+and a step with only `value` outputs. A step with `uses` reads only its
+inputs, so Druks writes each answer of that step.
 
 The workflow fails, and the failure names the step, when the script exits with an
 error, or when a step with `outputs` prints no JSON or an answer that does not

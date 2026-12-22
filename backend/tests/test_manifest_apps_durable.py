@@ -2101,31 +2101,6 @@ async def test_a_step_fills_its_value_outputs_with_their_types_and_the_next_step
     assert await get_result(runtime.engine, run.id) == {"price": "12 USD"}
 
 
-async def test_a_value_output_compares_with_the_row_read_before_a_replay(runtime, box, monkeypatch):
-    price = get_workflow("run_peers.price_peer")
-    peer = await add_row(runtime.engine, price.subject, repo="getdruks/reprice", stars=5)
-    answering_scripts(box)
-    get_link_columns = actions.get_link_columns
-    stopped = AsyncMock(side_effect=[asyncio.CancelledError()])
-    monkeypatch.setattr(actions, "get_link_columns", stopped)
-
-    run_id = await price.start({"amount": 5}, subject=peer)
-    async with asyncio.timeout(15):
-        while not stopped.await_count:
-            await asyncio.sleep(0.05)
-    monkeypatch.setattr(actions, "get_link_columns", get_link_columns)
-    table = price.subject.__table__
-    async with session_scope(runtime.engine) as session:
-        await session.execute(update(table).where(table.c.id == peer.id).values(stars=8))
-    await DBOS.resume_workflow_async(run_id)
-    run = await wait_for_the_end(runtime.engine, run_id)
-
-    assert (run.state, run.failure) == (RunState.FINISHED, None)
-    [close] = list_stdins(box, "cat")
-    assert (close["record"]["stars"], close["workflow"]["stars"]) == (8, 5)
-    assert await list_feed_lines(runtime, "fields.written", peer) == []
-
-
 async def test_a_step_with_an_empty_need_is_skipped_and_the_step_below_runs(runtime, box):
     box.script = AsyncMock(return_value=printing({}))
 

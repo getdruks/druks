@@ -335,15 +335,14 @@ def declare_edit(
         old_key = str(existing)
         try:
             async with session.begin_nested():
-                columns = await get_columns(session, module, record, records, given)
-                changed = await update_columns(
+                changed = await update_row(
                     session,
                     module,
                     manifest.workflows,
                     record,
                     records,
                     row_id=row_id,
-                    columns=columns,
+                    values=given,
                 )
         except IntegrityError as error:
             key = next(field.name for field in record.fields if field.key)
@@ -802,36 +801,32 @@ async def list_empty_needs(
     return empty
 
 
-async def get_columns(
+async def update_row(
     session: AsyncSession,
     module: ModuleType,
+    workflows: list[spec.AppWorkflow],
     record: spec.Record,
     records: dict[str, spec.Record],
-    values: dict,
     *,
-    original: dict | None = None,
-) -> dict:
-    """The columns that ``values`` gives for one row of ``record``. A link gives the key of
-    a row, a ``user`` field gives a username, and a ``file`` field gives a file as
-    ``get_file_columns`` takes it. For a step, leave out each value that equals the
-    value that the step read in ``original``."""
+    row_id: int,
+    values: dict,
+) -> dict[tuple[str, int], set[str]]:
+    """Write ``values``, by the names of the fields of ``record``, to its row with the id
+    ``row_id``. A link gives the key of a row, a ``user`` field gives a username, and a
+    ``file`` field gives a file as ``get_file_columns`` takes it. Druks writes only the
+    columns whose value differs, as ``is_changed`` says, and sets the timers of the
+    columns that it writes, as ``set_timers`` says.
+    Give the names that match in ``onRecordChange`` for each changed row. A move
+    between lists also changes both owner rows."""
     table = getattr(module, record.name).__table__
-    app = registry.get_app_by_module(module.__name__)
     links = [field for field in record.fields if field.type in records and not field.many]
-    linked = await get_link_columns(
-        session, module, table, links, records, values, original=original
-    )
-    columns = {
-        field.name: values[field.name]
-        for field in record.fields
-        if field.type not in records and field.name in values
-    }
+    columns = values | await get_link_columns(session, module, table, links, records, values)
+    app = registry.get_app_by_module(module.__name__)
     columns |= await get_user_columns(session, app, record, values)
     columns |= await get_file_columns(session, app, record, values)
-
-    if original:
-        columns = get_changed_columns(columns, original)
-    return columns | linked
+    return await update_columns(
+        session, module, workflows, record, records, row_id=row_id, columns=columns
+    )
 
 
 async def update_columns(
@@ -844,11 +839,10 @@ async def update_columns(
     row_id: int,
     columns: dict,
 ) -> dict[tuple[str, int], set[str]]:
-    """Write the columns that differ and give the changes for ``onRecordChange``.
-    A move between lists also changes both owner rows."""
+    """Write the columns that differ and give the changes for ``onRecordChange``."""
     table = getattr(module, record.name).__table__
     stored = (await session.execute(select(table).where(table.c.id == row_id))).mappings().one()
-    differing = get_changed_columns(columns, stored)
+    differing = {name: value for name, value in columns.items() if is_changed(value, stored[name])}
     changed = {}
 
     if differing:
@@ -864,10 +858,6 @@ async def update_columns(
                     if owner_id:
                         changed[owner.name, owner_id] = {owner.name, f"{owner.name}.{field.name}"}
     return changed
-
-
-def get_changed_columns(columns: dict, stored) -> dict:
-    return {name: value for name, value in columns.items() if is_changed(value, stored[name])}
 
 
 def get_changed_names(record: spec.Record, columns: dict, stored=None) -> set[str]:
@@ -1112,8 +1102,6 @@ async def get_link_columns(
     links: list[spec.Field],
     records: dict[str, spec.Record],
     row: dict,
-    *,
-    original: dict | None = None,
 ) -> dict:
     """The columns that the links of ``row`` write. A link gives the key of a row, and
     its column takes the id of that row. A record that lists the linked record keeps
@@ -1127,11 +1115,10 @@ async def get_link_columns(
             row_id = await get_linked_row_id(
                 session, module, records[link.type], link.name, row[link.name]
             )
-        if not original or is_changed(row_id, original[link.name]):
-            columns[link.name] = row_id
-            owner_link = f"_{models.snake_name(link.type)}_id"
-            if owner_link in table.c:
-                columns[owner_link] = row_id
+        columns[link.name] = row_id
+        owner_link = f"_{models.snake_name(link.type)}_id"
+        if owner_link in table.c:
+            columns[owner_link] = row_id
     return columns
 
 
