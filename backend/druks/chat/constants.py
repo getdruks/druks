@@ -169,6 +169,11 @@ REFUSED_RUN_MESSAGE = "Your run {run} {outcome}. The agent does not tell you its
 # The workflow that posts a cancelled run's report to its chat, by the name a run queues it.
 POST_CANCEL_WORKFLOW = "chat.post_cancel"
 CANCEL_TURNS_WORKFLOW = "chat.cancel_turns"
+# The workflow that sends a saved reply to its channel, by the name a turn queues it.
+DELIVER_REPLY_WORKFLOW = "chat.deliver_reply"
+# How long Druks keeps the count of a reply's pieces that its channel took. A send that
+# runs again after a refusal or a restart skips them.
+SENT_PIECES_SECONDS = 24 * 60 * 60
 # A channel turn that ends with no answer gets this once; the next empty turn fails.
 NO_ANSWER_MESSAGE = (
     "[Internal: Your turn ended with no answer for the person. Write the answer now from "

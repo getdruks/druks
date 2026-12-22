@@ -15,7 +15,7 @@ from urllib.parse import urlsplit
 from zoneinfo import ZoneInfo
 
 import asyncssh
-from dbos import DBOS, StepOptions
+from dbos import DBOS, EnqueueOptions, StepOptions
 from pydantic_core import to_json
 from sqlalchemy import select, update
 from sqlalchemy.ext.asyncio import AsyncSession
@@ -27,7 +27,8 @@ from druks.accounts.models import Account
 from druks.agents.constants import PRIVATE_AGENT_MESSAGE
 from druks.browser.exceptions import BrowserCardAnsweredError
 from druks.browser.models import BrowserPermission, BrowserProfile
-from druks.durable.engine import step_session
+from druks.durable.constants import NOTIFICATIONS_QUEUE
+from druks.durable.engine import enqueue_in_transaction, step_session
 from druks.durable.models import Run
 from druks.durable.schemas import get_display_label
 from druks.exceptions import ObjectNotFound
@@ -94,6 +95,7 @@ from .constants import (
     CHAT_KEY_NAME,
     CONFIRMATIONS,
     CONVERSATION_HEADER,
+    DELIVER_REPLY_WORKFLOW,
     DELIVERY_FAILED_MESSAGE,
     FAILURE_MESSAGE,
     INTERNAL_MESSAGES_PROMPT,
@@ -454,9 +456,9 @@ async def deliver_turns(conversation_id: str) -> None:
         await deliver_pending(session, conversation)
 
 
-async def end_turns(conversation_id: str, error_message: str) -> str | None:
+async def end_turns(conversation_id: str, error_message: str) -> None:
     """Give the pending messages the failed state; a delivered turn runs on. On a
-    live channel, also save a reply that says so, and return its id."""
+    live channel, also save a reply that says so and queue its send."""
     async with step_session() as session:
         conversation = await session.get(Conversation, conversation_id)
         messages = await conversation.end_pending_messages(session, MessageState.FAILED)
@@ -476,7 +478,7 @@ async def end_turns(conversation_id: str, error_message: str) -> str | None:
                 role=MessageRole.ASSISTANT,
                 reply_to=newest_message,
             )
-            return reply.id
+            await queue_reply(session, reply)
 
 
 async def send_reply(conversation_id: str, reply_id: str) -> None:
@@ -489,23 +491,44 @@ async def send_reply(conversation_id: str, reply_id: str) -> None:
                 conversation_id,
             )
             return
+        # A person who took the chat over after the turn ended answers it instead.
+        if await conversation.is_held(session):
+            logger.info(
+                "Druks does not send reply %s to held conversation %s.", reply_id, conversation_id
+            )
+            return
         reply = await session.get(Message, reply_id)
         await conversation.channel.send_reply(session, conversation, reply)
 
 
+@DBOS.workflow(name=DELIVER_REPLY_WORKFLOW)
+async def deliver_reply(conversation_id: str, reply_id: str) -> None:
+    await DBOS.run_step_async(
+        StepOptions(name="chat.deliver.reply", retries_allowed=True, max_attempts=5),
+        send_reply,
+        conversation_id,
+        reply_id,
+    )
+
+
+async def queue_reply(session: AsyncSession, reply: Message) -> None:
+    """Queue the send of a saved reply to its channel, in the session's transaction. The
+    turn commits the reply and its send together, so a refused send runs again on its own
+    and the turn does not run again."""
+    options: EnqueueOptions = {
+        "workflow_name": DELIVER_REPLY_WORKFLOW,
+        "queue_name": NOTIFICATIONS_QUEUE,
+        "workflow_id": f"{DELIVER_REPLY_WORKFLOW}:{reply.id}",
+    }
+    await enqueue_in_transaction(session, options, reply.conversation_id, reply.id)
+
+
 async def record_failed(conversation_id: str, error_message: str) -> None:
-    reply_id = await DBOS.run_step_async(
+    await DBOS.run_step_async(
         StepOptions(name="chat.deliver.failed"), end_turns, conversation_id, error_message
     )
     await reset_live_stream(conversation_id)
     await publish(conversation_id, {"type": "error", "detail": error_message})
-    if reply_id:
-        await DBOS.run_step_async(
-            StepOptions(name="chat.deliver.reply", retries_allowed=True, max_attempts=5),
-            send_reply,
-            conversation_id,
-            reply_id,
-        )
 
 
 async def acknowledge_pending(session: AsyncSession, conversation: Conversation) -> None:
@@ -1049,7 +1072,6 @@ async def _interrupt_turn(
     web chat shows its own Interrupted state, and the reply only when it names the cause."""
     messages = await conversation.end_turn(session, MessageState.INTERRUPTED)
     person_messages = [message for message in messages if not message.is_internal]
-    reply = None
     if person_messages and not await conversation.is_held(session):
         newest = max(person_messages, key=lambda message: (message.created_at, message.id))
         # Only an operator can change a credential, so only they get the cause and its link.
@@ -1072,11 +1094,10 @@ async def _interrupt_turn(
                 role=MessageRole.ASSISTANT,
                 reply_to=newest,
             )
+            if conversation.connection:
+                await queue_reply(session, reply)
     await session.commit()
-    # Before the send: a refused send must not leave a stale stream.
     await reset_live_stream(conversation.id)
-    if reply and conversation.connection:
-        await conversation.channel.send_reply(session, conversation, reply)
 
 
 async def get_turn_usage(session: AsyncSession, status: dict) -> tuple[float, int]:
@@ -1316,13 +1337,6 @@ async def finish_turn(
         session_file = File(path=status["archivePath"])
         await bridge.host.save_files(session, [session_file], app="chat")
         await conversation.set_session_file(session, session_file)
-    await session.commit()
-    await redis.delete(
-        question_key(conversation.id, message.id),
-        blocks_key(conversation.id, message.id),
-        starts_key,
-    )
-    await reset_live_stream(conversation.id)
     # A person who took the chat over during the turn answers it instead.
     if (
         conversation.connection
@@ -1346,18 +1360,22 @@ async def finish_turn(
                 fields=ask["fields"] or None,
             )
             await queue_send(session, notification)
-            await session.commit()
         elif reply.answer or reply.blocks:
-            await conversation.channel.send_reply(session, conversation, reply)
+            await queue_reply(session, reply)
         elif message.body == NO_ANSWER_MESSAGE:
             failure = await conversation.create_message(
                 session, DELIVERY_FAILED_MESSAGE, role=MessageRole.ASSISTANT, reply_to=message
             )
-            await session.commit()
-            await conversation.channel.send_reply(session, conversation, failure)
+            await queue_reply(session, failure)
         else:
             await conversation.create_message(session, NO_ANSWER_MESSAGE, is_internal=True)
-            await session.commit()
+    await session.commit()
+    await redis.delete(
+        question_key(conversation.id, message.id),
+        blocks_key(conversation.id, message.id),
+        starts_key,
+    )
+    await reset_live_stream(conversation.id)
 
 
 async def report_result(session: AsyncSession, run: Run, *, result) -> str | None:

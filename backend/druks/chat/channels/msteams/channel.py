@@ -336,13 +336,12 @@ class MsteamsChannel(Channel):
                 controls=[],
             )
         else:
-            source_ids = [
-                await delivery.post(
-                    chat_id, reply.answer[start : start + constants.MESSAGE_TEXT_LIMIT]
-                )
-                for start in range(0, len(reply.answer), constants.MESSAGE_TEXT_LIMIT)
-            ]
-            reply.source_id = source_ids[0]
+            async for piece in reply.iter_unsent_pieces(constants.MESSAGE_TEXT_LIMIT):
+                source_id = await delivery.post(chat_id, piece)
+                # A send that runs again skips this piece, so its id is saved now.
+                if not reply.source_id:
+                    reply.source_id = source_id
+                    await session.commit()
         await session.commit()
 
     @classmethod
