@@ -887,18 +887,22 @@ each limit. An output that the script leaves out fails the workflow, unless the
 output is `optional`. A step with no `outputs` can print nothing. Each answer
 stays in the workflow, and a later step reads it as `workflow.<name>`.
 
-An answer named like a field of the record goes to that field when the step
-ends. With `repeat`, each try counts as one step for writes, feed lines and
-[starts by a change](#a-change-of-a-row). A link field takes the key of a row.
-A `file` field takes the path of a
-file in the box, as [A file in a row](#a-file-in-a-row) says. The feed of the row shows one
+Druks reads the row before the step starts. When the step ends, Druks writes
+an answer to the field of the same name only if the answer differs from what
+the step read. A null empties a field that held a value. With `repeat`, each
+try compares its answer with what it read. Each try counts as one step for
+writes, feed lines and [starts by a change](#a-change-of-a-row). A link field
+takes the key of a row. A `file` field takes the path of a file in the box, as
+[A file in a row](#a-file-in-a-row) says. The feed of the row shows one
 "Fields written" line for each step that wrote fields, with the step and the
 names of the fields, such as `score: stars`.
 
 An answer named like a `many` field that lists a record saves its rows by the
 key of the listed record. A row holds its key, and it can leave out each other
-field. A row with a known key takes each value that the new row holds, and
-keeps each field that the new row leaves out. A null empties a field. A row
+field. A script can give back an approval as the step read it or give null to
+empty it. A step cannot write an approval, even on a new row. An agent leaves
+out each approval. For a key that the step read, Druks writes only the fields
+that the step changed. A field that the answer leaves out keeps its value. A row
 with a new key is added, and each field that it leaves out is empty. Each other
 row stays. A key names a row only among the rows
 of one owner row: the plan `team` of one Vendor and the plan `team` of another
@@ -929,17 +933,18 @@ or does none of these. DBOS stops runs outside this transaction. The feed
 line gives the count of each change, such as
 `research: plans (1 removed, 1 added, 1 updated)`.
 
-Druks reads the row before the script starts, and saves the answer after it
-ends. Another run can change a listed row in between, and a field that the
-answer holds replaces that change. So print only the key and the fields that
-the step changes:
+A script can print a whole row or only its key and the fields that it changes.
+In the example on stdin, the plan has a null `summary` and the tier `team`.
+The script can print this row to change only the tier.
 
 ```json
-{"plans": [{"code": "team", "tier": "enterprise"}]}
+{"plans": [{"code": "team", "summary": null, "tier": "enterprise"}]}
 ```
 
-An agent answers each field of each row except an approval, so its answer
-replaces each field that it answers.
+If another run wrote a summary after the step read the plan, that summary
+stays. Only the change of `tier` counts as an update of the plan. Druks starts
+no workflow for `summary`. The same rule applies to an instruction, a `call`
+and a step with only `value` outputs.
 
 The workflow fails, and the failure names the step, when the script exits with an
 error, or when a step with `outputs` prints no JSON or an answer that does not

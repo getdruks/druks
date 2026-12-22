@@ -48,9 +48,10 @@ def value_type(
     by its id. ``is_answer`` types the value as a step or an agent answers it: a file is
     the path of a new file in the box, the value of a stored file that the step read, or
     null, which empties the field. ``is_partial`` types a row of a ``many`` entry as a
-    step prints it: the row holds its key, and each other field only when the step
-    writes it. The contract of an agent has no default, so an agent answers each field
-    except an approval. A script can only empty an approval with null."""
+    step prints it. The row holds its key and can hold any other field. A script can
+    give back an approval as the step read it or empty it with null. Only the write
+    can compare it with the approval that the step read. The contract of an agent
+    has no default, so an agent answers each field except an approval."""
     fields = entry.fields
     is_listed = entry.many and entry.type in records
     if is_listed:
@@ -58,7 +59,9 @@ def value_type(
     if fields:
         values = {}
         for field in fields:
-            if field.type == "approval" and not is_partial:
+            if field.type == "approval":
+                if is_partial:
+                    values[field.name] = (pydantic.JsonValue, None)
                 continue
             column = value_type(field, records, is_answer=is_answer, is_partial=is_partial)
             if field.is_required:
