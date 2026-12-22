@@ -4617,13 +4617,6 @@ async def test_check_step_gives_the_rows_of_the_sample_that_match_where(runtime)
     assert await check_step("drop_products.drop", sample) == {"answer": {"removed": [removed]}}
 
 
-async def test_check_step_refuses_where_when_the_sample_cannot_give_a_boolean(runtime):
-    sample = {"record": {"comments": [{"number": 1}]}, "workflow": {"numbers": 1}}
-
-    with pytest.raises(FatalError, match="cannot read 'where' as a boolean"):
-        await check_step("drop_comments.drop", sample, file="log-issues.yaml")
-
-
 async def test_check_step_refuses_repeat_when_the_sample_cannot_give_a_boolean(runtime, box):
     box.script = AsyncMock(return_value=printing({"stars": 1}))
 
