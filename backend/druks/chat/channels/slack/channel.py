@@ -362,17 +362,16 @@ class SlackChannel(Channel):
                 thread_ts=thread_ts,
                 **sender,
             )
+            reply.source_id = f"{posted['channel']}:{posted['ts']}"
         else:
-            posted, *_ = [
-                await client.post_markdown(
-                    room or conversation.user_id,
-                    reply.answer[start : start + MARKDOWN_TEXT_LIMIT],
-                    thread_ts=thread_ts,
-                    **sender,
+            async for piece in reply.iter_unsent_pieces(MARKDOWN_TEXT_LIMIT):
+                posted = await client.post_markdown(
+                    room or conversation.user_id, piece, thread_ts=thread_ts, **sender
                 )
-                for start in range(0, len(reply.answer), MARKDOWN_TEXT_LIMIT)
-            ]
-        reply.source_id = f"{posted['channel']}:{posted['ts']}"
+                # A send that runs again skips this piece, so its id is saved now.
+                if not reply.source_id:
+                    reply.source_id = f"{posted['channel']}:{posted['ts']}"
+                    await session.commit()
         await session.commit()
 
     @classmethod

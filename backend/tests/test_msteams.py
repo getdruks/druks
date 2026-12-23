@@ -15,6 +15,7 @@ from druks.accounts.models import Account
 from druks.agents.constants import PRIVATE_AGENT_MESSAGE
 from druks.agents.models import Agent
 from druks.chat import service
+from druks.chat.channels.msteams import delivery as msteams_delivery
 from druks.chat.channels.msteams.channel import MsteamsChannel
 from druks.chat.channels.msteams.constants import LINK_KEY
 from druks.chat.enums import ConversationSource, MessageRole
@@ -506,6 +507,31 @@ async def test_a_reply_posts_extended_markdown_in_pieces_and_records_its_teams_i
     ]
     assert {request.headers["Authorization"] for request in teams} == {"Bearer at-bot"}
     assert {request.url.host for request in teams} == {"smba.trafficmanager.net"}
+    assert reply.source_id == f"{CHAT}:2000"
+
+
+async def test_a_reply_sent_again_after_a_refusal_posts_no_piece_twice(
+    card, druks_db, teams, monkeypatch
+):
+    ana = await Account.get_or_create(druks_db, "ana@example.com")
+    conversation = await create_conversation(druks_db, card, ana)
+    reply = await conversation.create_message(druks_db, "a" * 20_001, role=MessageRole.ASSISTANT)
+    post = msteams_delivery.post
+    refusals = [DeliveryError("Teams HTTP 429")]
+
+    async def refuse_the_second_piece_once(chat_id, text):
+        if text == "a" and refusals:
+            raise refusals.pop()
+        return await post(chat_id, text)
+
+    monkeypatch.setattr(msteams_delivery, "post", refuse_the_second_piece_once)
+    with pytest.raises(DeliveryError):
+        await MsteamsChannel.send_reply(druks_db, conversation, reply)
+
+    await MsteamsChannel.send_reply(druks_db, conversation, reply)
+
+    posts = [json.loads(request.content) for request in teams if "/activities" in request.url.path]
+    assert [len(post["text"]) for post in posts] == [20_000, 1]
     assert reply.source_id == f"{CHAT}:2000"
 
 

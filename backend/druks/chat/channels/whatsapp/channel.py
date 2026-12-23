@@ -47,8 +47,10 @@ class WhatsAppChannel(Channel):
         is_self_chat = conversation.user_id == conversation.connection.identity["user_id"]
         text = f"[Druks] {reply.answer}" if is_self_chat else reply.answer
         client = await Waha.get_client(session, conversation.connection)
-        reply.source_id = await client.new_message_id()
-        await session.commit()
+        # A send that runs again keeps the id, so Druks knows each copy as its own.
+        if not reply.source_id:
+            reply.source_id = await client.new_message_id()
+            await session.commit()
         chat_id = conversation.thread_id or conversation.user_id
         tags = dict.fromkeys(re.findall(r"@(\d+)\b", text))
         mentions = [await client.get_chat_id_for_tag(digits) for digits in tags]

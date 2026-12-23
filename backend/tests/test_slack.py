@@ -28,6 +28,7 @@ from druks.chat.enums import ConversationKind, ConversationSource, MessageRole, 
 from druks.chat.exceptions import ChannelHasNoThreadsError, ChatSandboxGone
 from druks.chat.models import Automation, Conversation, Message
 from druks.chat.routes import read_file, read_thread, require_tag
+from druks.database import session_scope
 from druks.files import File
 from druks.mcp.enums import Toolkit
 from druks.mcp.inbound import get_druks_mcp_server
@@ -373,6 +374,10 @@ async def test_a_reply_with_blocks_goes_out_as_one_message_of_its_text_and_slack
             "usage": {},
         },
     )
+    # The turn queues the send of its reply. DBOS runs this step.
+    await druks_db.refresh(conversation, ["messages"])
+    monkeypatch.setattr(service, "step_session", session_scope)
+    await service.send_reply(conversation.id, conversation.messages[-1].id)
 
     [(method, sent)] = slack
     assert (method, sent["channel"], sent["thread_ts"]) == ("chat.postMessage", "C1", "1.0")
@@ -509,11 +514,7 @@ async def test_a_turn_shows_that_the_agent_works_under_its_thread_until_it_ends(
 
     await follow_interrupted_turn(druks_db, conversation, monkeypatch, source_id="C1:12.0")
 
-    assert [method for method, _ in slack] == [
-        "assistant.threads.setStatus",
-        "chat.postMessage",
-        "assistant.threads.setStatus",
-    ]
+    assert [method for method, _ in slack] == ["assistant.threads.setStatus"] * 2
     assert statuses(slack) == [("C1", "10.0", "is working…"), ("C1", "10.0", "")]
 
 
@@ -591,7 +592,7 @@ async def test_a_failed_status_only_logs_and_the_turn_goes_on(
             druks_db, conversation, monkeypatch, source_id="C1:12.0"
         )
 
-    assert [method for method, _ in slack] == ["chat.postMessage"]
+    assert slack == []
     assert message.state == MessageState.INTERRUPTED
     failures = [
         record for record in caplog.records if "could not show the status" in record.message

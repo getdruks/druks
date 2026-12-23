@@ -14,8 +14,11 @@ from druks.accounts.context import (
 )
 from druks.accounts.models import Account
 from druks.apps import App
+from druks.chat import service as chat_service
 from druks.chat.channels.slack import channel as slack_channel
+from druks.chat.channels.slack.constants import MARKDOWN_TEXT_LIMIT
 from druks.chat.channels.slack.delivery import get_blocks
+from druks.chat.constants import DELIVER_REPLY_WORKFLOW
 from druks.chat.enums import ConversationSource, MessageRole, MessageState
 from druks.chat.forms import parse_fields
 from druks.chat.models import Conversation, Message
@@ -46,11 +49,13 @@ from druks.secrets.datastructures import Audience
 from druks.secrets.models import VaultSecret
 from druks.services.slack import Slack
 from druks.services.slack import webhooks as slack_webhooks
+from druks.services.slack.client import SlackClient
 from druks.settings import Settings, configure_settings, get_settings
 from druks.testing import configure_app_for_test, init_db, make_settings, worker_name
 from druks.workflows import Gate, OperatorReply, Run, Workflow, YesNo
 from fastapi.testclient import TestClient
 from pydantic import BaseModel, Field
+from slack_sdk.errors import SlackApiError
 from sqlalchemy import NullPool, create_engine, select, text
 from sqlalchemy.ext.asyncio import create_async_engine
 from sqlalchemy.orm import Session
@@ -1355,6 +1360,48 @@ async def _wait_workflow(runtime, workflow_id: str, statuses=("SUCCESS", "ERROR"
             return status
         await asyncio.sleep(0.1)
     raise AssertionError(f"workflow {workflow_id} is still {status}")
+
+
+async def test_a_reply_that_slack_refuses_once_reaches_the_person_once(runtime, monkeypatch):
+    first_piece, second_piece = "a" * MARKDOWN_TEXT_LIMIT, "b"
+    posts = []
+    refusals = [SlackApiError("ratelimited", {"ok": False, "error": "ratelimited"})]
+
+    async def post_markdown(self, channel, text, **values):
+        # Slack takes the first piece and refuses the second one once.
+        if posts and refusals:
+            raise refusals.pop()
+        posts.append(text)
+        return {"channel": channel, "ts": f"1700000000.00040{len(posts)}"}
+
+    monkeypatch.setattr(SlackClient, "post_markdown", post_markdown)
+
+    async def create():
+        await _install_slack()
+        account = await Account.get_default(db_session())
+        conversation = Conversation(
+            account_id=account.id,
+            source=ConversationSource.SLACK,
+            user_id="U31",
+            thread_id="C9:1700000000.000400",
+        )
+        db_session().add(conversation)
+        await db_session().flush()
+        reply = await conversation.create_message(
+            db_session(), first_piece + second_piece, role=MessageRole.ASSISTANT
+        )
+        await chat_service.queue_reply(db_session(), reply)
+        return reply
+
+    reply = await _seed(runtime, create)
+
+    assert await _wait_workflow(runtime, f"{DELIVER_REPLY_WORKFLOW}:{reply.id}") == "SUCCESS"
+    assert posts == [first_piece, second_piece]
+    session = get_session(runtime.engine)
+    try:
+        assert (await session.get(Message, reply.id)).source_id == "C9:1700000000.000401"
+    finally:
+        await session.close()
 
 
 @pytest.mark.parametrize("ask", [CHOICES, FORM], ids=["choices", "form"])

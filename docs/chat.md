@@ -880,7 +880,8 @@ states: `pending`, `deferred`, `delivered`, `replied`, `interrupted`,
 `cancelled`, and `failed`. A `delivered` message is the one the agent is
 answering. A `deferred` message is an internal message that waits for the
 agent's next turn and starts none. Redis stores the delivery locks, the read
-positions, the live events, and the question and the blocks of the running turn.
+positions, the live events, the question and the blocks of the running turn, and
+the count of a reply's pieces that its channel took.
 The bridge determines whether a turn runs.
 
 Delivery and Stop each use a conditional Postgres update from `pending`.
@@ -923,6 +924,17 @@ runs in it. The next turn starts the current one.
 The agent keeps its process in the sandbox. Each delivery is a DBOS workflow.
 When Druks starts again, DBOS runs an interrupted delivery again. It follows
 the turn from the last read position and saves the reply.
+
+### A channel refuses the reply
+
+Druks saves a channel's reply and queues its send in one transaction. This also
+applies to the notice that a turn stopped. When Slack, Teams, WhatsApp, or GitHub
+refuses the send, the send runs again, up to five attempts. The turn does not run
+again. A long reply goes out in pieces, and a send that runs again skips the pieces
+that the channel took. A message that the channel took without a confirmation is
+sent again, so the person can get it twice. After the last attempt, the reply is
+only in the web chat. When a person takes the chat over before the send, Druks
+does not send the reply.
 
 ### The bridge or sandbox dies mid-turn
 

@@ -1,3 +1,4 @@
+from collections.abc import AsyncIterator
 from contextlib import suppress
 from datetime import UTC, datetime, timedelta
 from typing import TYPE_CHECKING
@@ -28,6 +29,7 @@ from druks.files.models import FileRecord
 from druks.mcp.constants import DRUKS_SERVER_NAME
 from druks.models import Base, Model
 from druks.notifications.models import Notification
+from druks.redis import get_client
 from druks.registry import channel_registry, get_app, service_registry
 from druks.secrets.models import VaultSecret
 from druks.user_settings.models import InstallationSettings
@@ -38,6 +40,7 @@ from .constants import (
     MODEL_CARD_PAGE,
     ONBOARDING_STEPS,
     ONBOARDING_TITLE,
+    SENT_PIECES_SECONDS,
     SHOWN_PAGE_ADDRESS,
     TEAMMATE_ONBOARDING_STEPS,
     TEAMMATE_WELCOME_MESSAGE,
@@ -160,6 +163,17 @@ class Message(Base, Uuid7Pk):
         notes."""
         start = max((call["textOffset"] for call in self.tool_calls), default=0)
         return self.body[start:]
+
+    async def iter_unsent_pieces(self, size: int) -> AsyncIterator[str]:
+        """The pieces of the answer, ``size`` characters each, from the first piece that the
+        channel has not taken. A piece counts as taken when the channel asks for the next
+        one. So a send that runs again after a refusal posts no piece twice."""
+        key = f"chat:{self.conversation_id}:sent-pieces:{self.id}"
+        redis = get_client()
+        taken = int(await redis.get(key) or 0)
+        for start in range(taken * size, len(self.answer), size):
+            yield self.answer[start : start + size]
+            await redis.set(key, start // size + 1, ex=SENT_PIECES_SECONDS)
 
     def get_tool_arguments(self, tool: str) -> dict:
         """The arguments of the reply's last call to the Druks tool ``tool``, also of a call

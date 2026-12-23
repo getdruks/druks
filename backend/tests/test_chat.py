@@ -42,6 +42,7 @@ from druks.chat.constants import (
     BRIDGE_VERSION,
     CHAT_KEY_NAME,
     CONVERSATION_HEADER,
+    DELIVER_REPLY_WORKFLOW,
     DELIVERY_FAILED_MESSAGE,
     INTERNAL_MESSAGES_PROMPT,
     INTERRUPTED_MESSAGE,
@@ -166,6 +167,18 @@ async def conversation(druks_db, monkeypatch):
 async def list_messages(session, conversation):
     await session.refresh(conversation, ["messages"])
     return conversation.messages
+
+
+async def list_queued_replies(session):
+    """The replies whose send to a channel a turn queued, oldest first."""
+    workflow_ids = await session.scalars(
+        select(workflow_status.c.workflow_uuid)
+        .where(workflow_status.c.workflow_uuid.startswith(f"{DELIVER_REPLY_WORKFLOW}:"))
+        .order_by(workflow_status.c.created_at)
+    )
+    return [
+        await session.get(Message, workflow_id.partition(":")[2]) for workflow_id in workflow_ids
+    ]
 
 
 @pytest.fixture
@@ -719,8 +732,6 @@ async def test_a_channel_turn_with_no_answer_is_asked_once(druks_db, conversatio
         secrets={},
     )
     await druks_db.commit()
-    send_reply = AsyncMock()
-    monkeypatch.setattr(channel_registry.get("slack"), "send_reply", send_reply)
     monkeypatch.setattr(Conversation, "is_held", AsyncMock(return_value=False))
     tool_calls = [{"toolCallId": "tool-1", "textOffset": 14}]
     monkeypatch.setattr(
@@ -746,24 +757,22 @@ async def test_a_channel_turn_with_no_answer_is_asked_once(druks_db, conversatio
 
     await service.finish_turn(druks_db, conversation, message, Bridge(None), status)
 
-    send_reply.assert_not_awaited()
+    assert await list_queued_replies(druks_db) == []
     asked = await conversation.get_unanswered_message(druks_db)
     assert (asked.is_internal, asked.state, asked.body) == (True, "pending", NO_ANSWER_MESSAGE)
 
     assert await asked.mark_delivered(druks_db)
     await service.finish_turn(druks_db, conversation, asked, Bridge(None), status)
 
-    failure = send_reply.await_args.args[2]
+    [failure] = await list_queued_replies(druks_db)
     assert (failure.body, failure.reply_to) == (DELIVERY_FAILED_MESSAGE, asked.id)
     assert not await conversation.get_unanswered_message(druks_db)
 
 
 async def _follow_interrupted(druks_db, conversation, monkeypatch, *, error, **status):
     """Follow a turn that the bridge reports interrupted, carrying ``error``. ``status``
-    replaces fields of the bridge's status. Returns the patched channel send_reply and the
-    turn's message."""
-    send_reply = AsyncMock()
-    monkeypatch.setattr(channel_registry.get("slack"), "send_reply", send_reply)
+    replaces fields of the bridge's status. Returns the replies whose send the turn queued
+    and the turn's message."""
     message = await conversation.get_unanswered_message(druks_db)
     assert await message.mark_delivered(druks_db)
     await druks_db.commit()
@@ -788,18 +797,17 @@ async def _follow_interrupted(druks_db, conversation, monkeypatch, *, error, **s
     monkeypatch.setattr(Bridge, "request", request)
     await service.follow_turn(druks_db, conversation, message, Bridge(None))
     await druks_db.refresh(message)
-    return send_reply, message
+    return await list_queued_replies(druks_db), message
 
 
 async def test_an_interrupted_channel_turn_tells_the_person(
     druks_db, slack_conversation, monkeypatch
 ):
-    send_reply, message = await _follow_interrupted(
+    [reply], message = await _follow_interrupted(
         druks_db, slack_conversation, monkeypatch, error="the box went away"
     )
 
     assert message.state == MessageState.INTERRUPTED
-    reply = send_reply.await_args.args[2]
     assert (reply.body, reply.reply_to, reply.role) == (
         INTERRUPTED_MESSAGE,
         message.id,
@@ -815,11 +823,11 @@ async def test_a_usage_limit_interrupt_names_the_limit_and_links_providers(
         "get_settings",
         lambda: SimpleNamespace(urls=SimpleNamespace(endpoint="https://druks.example/")),
     )
-    send_reply, _ = await _follow_interrupted(
+    [reply], _ = await _follow_interrupted(
         druks_db, slack_conversation, monkeypatch, error="Claude hit its usage limit"
     )
 
-    assert send_reply.await_args.args[2].body == (
+    assert reply.body == (
         f"{USAGE_LIMIT_INTERRUPTED_MESSAGE} Open https://druks.example/settings/providers"
     )
 
@@ -830,11 +838,11 @@ async def test_a_non_operator_usage_limit_interrupt_gets_the_plain_message(
     # Only an operator can change a credential, so a non-operator is not pointed at Providers.
     slack_conversation.account.kind = AccountKind.BOT
     await druks_db.commit()
-    send_reply, _ = await _follow_interrupted(
+    [reply], _ = await _follow_interrupted(
         druks_db, slack_conversation, monkeypatch, error="Claude hit its usage limit"
     )
 
-    assert send_reply.await_args.args[2].body == INTERRUPTED_MESSAGE
+    assert reply.body == INTERRUPTED_MESSAGE
 
 
 async def test_a_refused_key_tells_the_web_chat_and_links_providers(druks_db, monkeypatch):
@@ -845,7 +853,7 @@ async def test_a_refused_key_tells_the_web_chat_and_links_providers(druks_db, mo
     )
     operator = await Account.get_or_create(druks_db, "op@example.com")
     conversation = await Conversation.create(druks_db, account_id=operator.id, body="hi")
-    send_reply, message = await _follow_interrupted(
+    queued, message = await _follow_interrupted(
         druks_db,
         conversation,
         monkeypatch,
@@ -853,7 +861,7 @@ async def test_a_refused_key_tells_the_web_chat_and_links_providers(druks_db, mo
         harness="opencode",
     )
 
-    send_reply.assert_not_awaited()
+    assert queued == []
     reply = await druks_db.scalar(select(Message).where(Message.reply_to == message.id))
     assert reply.body == (
         f"{AUTH_INTERRUPTED_MESSAGE} Open https://druks.example/settings/providers"
@@ -863,7 +871,7 @@ async def test_a_refused_key_tells_the_web_chat_and_links_providers(druks_db, mo
 async def test_an_error_of_an_earlier_turn_does_not_name_the_limit(
     druks_db, slack_conversation, monkeypatch
 ):
-    send_reply, _ = await _follow_interrupted(
+    [reply], _ = await _follow_interrupted(
         druks_db,
         slack_conversation,
         monkeypatch,
@@ -871,13 +879,13 @@ async def test_an_error_of_an_earlier_turn_does_not_name_the_limit(
         messageId="an-earlier-message",
     )
 
-    assert send_reply.await_args.args[2].body == INTERRUPTED_MESSAGE
+    assert reply.body == INTERRUPTED_MESSAGE
 
 
 async def test_a_channel_turn_with_no_bridge_state_tells_the_person(
     druks_db, slack_conversation, monkeypatch
 ):
-    send_reply, message = await _follow_interrupted(
+    [reply], message = await _follow_interrupted(
         druks_db,
         slack_conversation,
         monkeypatch,
@@ -888,14 +896,12 @@ async def test_a_channel_turn_with_no_bridge_state_tells_the_person(
     )
 
     assert message.state == MessageState.INTERRUPTED
-    assert send_reply.await_args.args[2].body == INTERRUPTED_MESSAGE
+    assert reply.body == INTERRUPTED_MESSAGE
 
 
 async def test_a_channel_turn_whose_sandbox_is_gone_tells_the_person(
     druks_db, slack_conversation, monkeypatch
 ):
-    send_reply = AsyncMock()
-    monkeypatch.setattr(channel_registry.get("slack"), "send_reply", send_reply)
     message = await slack_conversation.get_unanswered_message(druks_db)
     assert await message.mark_delivered(druks_db)
     await druks_db.commit()
@@ -905,19 +911,19 @@ async def test_a_channel_turn_whose_sandbox_is_gone_tells_the_person(
 
     await service.deliver_pending(druks_db, slack_conversation)
 
-    reply = send_reply.await_args.args[2]
+    [reply] = await list_queued_replies(druks_db)
     assert (reply.body, reply.reply_to) == (INTERRUPTED_MESSAGE, message.id)
 
 
 async def test_an_interrupted_web_turn_posts_no_channel_reply(druks_db, conversation, monkeypatch):
     # A web conversation has no connection, so it keeps its own Interrupted state and the
     # backend posts nothing to a channel.
-    send_reply, message = await _follow_interrupted(
+    queued, message = await _follow_interrupted(
         druks_db, conversation, monkeypatch, error="Claude hit its usage limit"
     )
 
     assert message.state == MessageState.INTERRUPTED
-    send_reply.assert_not_awaited()
+    assert queued == []
 
 
 async def test_an_interrupted_turn_that_closed_on_an_internal_note_tells_the_person(
@@ -925,8 +931,6 @@ async def test_an_interrupted_turn_that_closed_on_an_internal_note_tells_the_per
 ):
     # A failed voice-note turn ends on an internal note. The reply still goes to the person's
     # message, as the failure path does, so they do not wait on a reply that never comes.
-    send_reply = AsyncMock()
-    monkeypatch.setattr(channel_registry.get("slack"), "send_reply", send_reply)
     person = await slack_conversation.get_unanswered_message(druks_db)
     assert await person.mark_delivered(druks_db)
     note = await slack_conversation.create_message(druks_db, "[Internal: note]", is_internal=True)
@@ -952,7 +956,7 @@ async def test_an_interrupted_turn_that_closed_on_an_internal_note_tells_the_per
     monkeypatch.setattr(Bridge, "request", request)
     await service.follow_turn(druks_db, slack_conversation, person, Bridge(None))
 
-    reply = send_reply.await_args.args[2]
+    [reply] = await list_queued_replies(druks_db)
     assert (reply.body, reply.reply_to) == (INTERRUPTED_MESSAGE, person.id)
 
 
@@ -1178,8 +1182,6 @@ async def test_only_a_channel_that_refuses_the_form_refuses_it(
 async def test_a_question_goes_out_with_the_reply_as_one_message(
     druks_db, slack_conversation, monkeypatch, asked, actions, fields, body, offset, reply
 ):
-    send_reply = AsyncMock()
-    monkeypatch.setattr(channel_registry.get("slack"), "send_reply", send_reply)
     tool_calls = [{"toolCallId": "ask-1", "textOffset": offset}]
     monkeypatch.setattr(
         Bridge,
@@ -1205,7 +1207,7 @@ async def test_a_question_goes_out_with_the_reply_as_one_message(
         },
     )
 
-    send_reply.assert_not_awaited()
+    assert await list_queued_replies(druks_db) == []
     [question] = await druks_db.scalars(select(Notification))
     assert (question.conversation_id, question.account_id, question.run_id) == (
         slack_conversation.id,
@@ -1346,8 +1348,6 @@ async def test_the_conversation_read_gives_a_reply_its_question(druks_db, conver
 async def test_a_reply_where_no_inputs_show_ends_with_the_numbered_fields(
     druks_db, slack_conversation, monkeypatch
 ):
-    send_reply = AsyncMock()
-    monkeypatch.setattr(channel_registry.get("slack"), "send_reply", send_reply)
     monkeypatch.setattr(channel_registry.get("slack"), "has_inputs", False)
     tool_calls = [{"toolCallId": "ask-1", "textOffset": 13}]
     reply = ("Let me check.I read both.", tool_calls)
@@ -1387,7 +1387,7 @@ async def test_a_reply_where_no_inputs_show_ends_with_the_numbered_fields(
     # Only a web reply keeps its question for the web chat's controls.
     assert not saved.question
     assert not list(await druks_db.scalars(select(Notification)))
-    send_reply.assert_awaited_once()
+    assert await list_queued_replies(druks_db) == [saved]
 
 
 @pytest.mark.parametrize(
@@ -1396,8 +1396,6 @@ async def test_a_reply_where_no_inputs_show_ends_with_the_numbered_fields(
 async def test_a_stopped_or_held_turn_sends_no_form(
     druks_db, slack_conversation, monkeypatch, status, is_held
 ):
-    send_reply = AsyncMock()
-    monkeypatch.setattr(channel_registry.get("slack"), "send_reply", send_reply)
     monkeypatch.setattr(Conversation, "is_held", AsyncMock(return_value=is_held))
     tool_calls = [{"toolCallId": "ask-1", "textOffset": 13}]
     reply = ("Let me check.I read both.", tool_calls)
@@ -1427,7 +1425,7 @@ async def test_a_stopped_or_held_turn_sends_no_form(
 
     assert (await list_messages(druks_db, slack_conversation))[-1].body == reply[0]
     assert not list(await druks_db.scalars(select(Notification)))
-    send_reply.assert_not_awaited()
+    assert await list_queued_replies(druks_db) == []
 
 
 @pytest.mark.parametrize("is_internal", [False, True], ids=["person", "druks"])
@@ -1812,8 +1810,6 @@ async def test_an_unconfirmed_start_replaces_the_form_and_only_the_person_can_an
 ):
     conversation = slack_conversation
     conversation.source = source
-    send_reply = AsyncMock()
-    monkeypatch.setattr(conversation.channel, "send_reply", send_reply)
     monkeypatch.setattr(DBOS, "start_workflow_async", AsyncMock())
     message = await start_turn(druks_db, conversation)
     await record_question(conversation, message, FORM)
@@ -1828,13 +1824,13 @@ async def test_an_unconfirmed_start_replaces_the_form_and_only_the_person_can_an
     notices = list(await druks_db.scalars(select(Notification)))
     if status == "cancelled":
         assert not reply.unconfirmed_starts and not notices
-        send_reply.assert_not_awaited()
+        assert await list_queued_replies(druks_db) == []
         return
     assert reply.unconfirmed_starts == [start]
     if source == "whatsapp":
         assert not notices
         assert reply.body.endswith(f"{question}\n\nReply yes to start.")
-        send_reply.assert_awaited_once()
+        assert await list_queued_replies(druks_db) == [reply]
         return
     [notice] = notices
     assert notice.body.endswith(question)

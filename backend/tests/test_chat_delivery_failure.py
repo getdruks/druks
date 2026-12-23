@@ -8,11 +8,12 @@ from druks.accounts.enums import AccountKind
 from druks.accounts.models import Account
 from druks.agents.models import Agent
 from druks.chat import service
-from druks.chat.constants import DELIVERY_FAILED_MESSAGE
+from druks.chat.constants import DELIVER_REPLY_WORKFLOW, DELIVERY_FAILED_MESSAGE
 from druks.chat.enums import MessageRole, MessageState
 from druks.chat.exceptions import ChatBridgeError
 from druks.chat.models import Conversation, Message
 from druks.database import session_scope
+from druks.durable.dbos_state import workflow_status
 from druks.files.datastructures import File
 from druks.files.models import FileRecord
 from druks.harnesses.exceptions import HarnessNotConnectedError
@@ -34,7 +35,6 @@ async def test_a_failed_delivery_ends_the_pending_messages_and_replies_on_a_live
     delivered.state = MessageState.DELIVERED
     pending = await conversation.create_message(druks_db, "And its logs")
     conversation.source = source
-    send_reply = AsyncMock()
     if source != "web":
         connection = await VaultSecret.store(
             druks_db,
@@ -44,7 +44,6 @@ async def test_a_failed_delivery_ends_the_pending_messages_and_replies_on_a_live
             secrets={},
         )
         conversation.connection_id = connection.id
-        monkeypatch.setattr(channel_registry.get(source), "send_reply", send_reply)
     await druks_db.commit()
 
     async def run_inline(options, function, *args):
@@ -65,13 +64,43 @@ async def test_a_failed_delivery_ends_the_pending_messages_and_replies_on_a_live
     replies = list(
         await druks_db.scalars(select(Message).where(Message.role == MessageRole.ASSISTANT))
     )
+    queued = list(
+        await druks_db.scalars(
+            select(workflow_status.c.workflow_uuid).where(
+                workflow_status.c.workflow_uuid.startswith(f"{DELIVER_REPLY_WORKFLOW}:")
+            )
+        )
+    )
     if source == "web" or held:
-        assert replies == []
-        send_reply.assert_not_awaited()
+        assert (replies, queued) == ([], [])
     else:
         [reply] = replies
         assert reply.reply_to == pending.id
-        assert send_reply.await_args.args[2].id == reply.id
+        assert queued == [f"{DELIVER_REPLY_WORKFLOW}:{reply.id}"]
+
+
+async def test_a_queued_reply_goes_to_no_chat_that_a_person_took_over(druks_db, monkeypatch):
+    account = await Account.get_or_create(druks_db, "op@example.com")
+    conversation = await Conversation.create(druks_db, account_id=account.id, body="Read the run")
+    conversation.source = "slack"
+    connection = await VaultSecret.store(
+        druks_db,
+        service_registry.get("slack").secret_kind,
+        Audience.service("slack"),
+        identity={},
+        secrets={},
+    )
+    conversation.connection_id = connection.id
+    reply = await conversation.create_message(druks_db, "Done.", role=MessageRole.ASSISTANT)
+    await druks_db.commit()
+    send_reply = AsyncMock()
+    monkeypatch.setattr(channel_registry.get("slack"), "send_reply", send_reply)
+    monkeypatch.setattr(service, "step_session", session_scope)
+    monkeypatch.setattr(Conversation, "is_held", AsyncMock(return_value=True))
+
+    await service.send_reply(conversation.id, reply.id)
+
+    send_reply.assert_not_awaited()
 
 
 AGENT = {

@@ -51,6 +51,7 @@ from druks.chat.models import Conversation, Reminder
 from druks.chat.routes import create_reminder, start_conversation
 from druks.chat.schemas import ConversationResponse, ReminderResponse
 from druks.chat.tasks import send_due_reminders
+from druks.database import session_scope
 from druks.harnesses.claude import ClaudeHarness
 from druks.mcp.enums import Toolkit
 from druks.mcp.server import _is_visible, _validate_agent_tools
@@ -359,6 +360,34 @@ async def test_only_self_chat_replies_have_a_prefix(druks_db, waha, sender, pref
     assert waha.calls[-1][2]["text"] == f"{prefix}Your ticket is open."
     await druks_db.refresh(reply)
     assert reply.body == "Your ticket is open."
+
+
+async def test_a_reply_sent_again_after_a_refusal_keeps_its_whatsapp_id(druks_db, waha):
+    owner = await bot_account(druks_db)
+    connection = await link(druks_db, owner)
+    conversation = await Conversation.get_or_create_for_user(
+        druks_db, connection, owner.id, **user(ANA)
+    )
+    reply = await conversation.create_message(
+        druks_db, "Your ticket is open.", role=MessageRole.ASSISTANT
+    )
+    refusals = [httpx.ConnectError("refused")]
+
+    async def refuse_once():
+        if refusals:
+            raise refusals.pop()
+
+    waha.handlers[("POST", "/api/sendText")] = refuse_once
+    with pytest.raises(httpx.ConnectError):
+        await WhatsAppChannel.send_reply(druks_db, conversation, reply)
+    waha.answers[("GET", "/api/session_one/new-message-id")] = {"id": "REPLY2"}
+
+    await WhatsAppChannel.send_reply(druks_db, conversation, reply)
+
+    sent = [values["id"] for method, path, values in waha.calls if path == "/api/sendText"]
+    assert sent == ["REPLY1", "REPLY1"]
+    await druks_db.refresh(reply)
+    assert reply.source_id == "REPLY1"
 
 
 @pytest.mark.parametrize(
@@ -749,6 +778,10 @@ async def test_one_turn_answers_every_pending_message_and_knows_its_own_reply(
     monkeypatch.setattr(bot_service.DBOS, "enqueue_workflow_async", pause)
 
     await service.deliver_pending(druks_db, conversation)
+    # The turn queues the send of its reply. DBOS runs this step.
+    await druks_db.refresh(conversation, ["messages"])
+    monkeypatch.setattr(service, "step_session", session_scope)
+    await service.send_reply(conversation.id, conversation.messages[-1].id)
 
     await druks_db.refresh(conversation, ["messages"])
     *asked, reply = conversation.messages
