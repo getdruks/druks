@@ -171,10 +171,12 @@ blockers, and leave `acceptance_criteria` empty: each ticket gets its own plan w
 Druks creates the tickets after the approval, so do not create them yourself.{% else %}Leave it
 empty.{% endif %}
 
-ASSIGNEE RESOLUTION — the `assignee_github_login` schema field. Resolve the ticket
-assignee's GitHub login via the github MCP from their name
+ASSIGNEE RESOLUTION — the `assignee_github_login` schema field.{% if build.assignee_github_login %}
+Report null: Druks already knows the assignee's GitHub login. Do not search for it.{% else %}
+Resolve the ticket assignee's GitHub login via the github MCP from their name
 `{{ build.assignee_name or "(unknown)" }}` or email
 `{{ build.assignee_email or "(unknown)" }}` (user search; pick the
 candidate whose profile clearly matches). Report the login string, or `null` when
-nothing resolves convincingly — never guess. Druks uses it to request their
-review at the parks that await a human; do not request reviewers yourself.
+nothing resolves convincingly — never guess.{% endif %}
+Druks requests the assignee's review at the parks that await a human; do not request
+reviewers yourself.

@@ -4,6 +4,7 @@ from unittest.mock import AsyncMock
 
 import pytest
 from conftest import connect_service
+from druks.accounts.models import Account
 from druks.contrib.software_factory import subscribers  # noqa: F401 (the import registers them)
 from druks.contrib.software_factory.app import SoftwareFactory
 from druks.contrib.software_factory.contracts import ReviewWork
@@ -18,7 +19,10 @@ from druks.contrib.software_factory.tasks import follow_blocker
 from druks.contrib.software_factory.ticketing.base import Tracker
 from druks.contrib.software_factory.workflows import Build
 from druks.events.models import Event
+from druks.secrets.datastructures import Audience
+from druks.secrets.models import VaultSecret
 from druks.services.exceptions import ServiceNotConnectedError
+from druks.services.github.client import GITHUB_AUTHORITY
 from druks.services.github.exceptions import GitHubRebaseError
 from druks.signals import publish
 from druks.testing import seed_run
@@ -819,3 +823,51 @@ async def test_a_review_wakes_the_build_that_waits_for_its_blocker(druks_db, mon
     Build.answer.assert_awaited_once_with(
         item, "pr.changed", action="request_changes", reviewer="paulo", body="Rename it."
     )
+
+
+@pytest.mark.parametrize("login", ["ana-gh", None])
+async def test_dispatch_names_the_assignees_login_from_their_own_github_sign_in(
+    druks_db, monkeypatch, login
+) -> None:
+    await _connect_github()
+    assignee = await Account.get_or_create(druks_db, "ana@example.com")
+    if login:
+        await VaultSecret.connect(
+            druks_db,
+            Audience.service("github"),
+            account_id=assignee.id,
+            refresh_token="ghr",
+            scopes=[],
+            identity={"authority": GITHUB_AUTHORITY, "subject": "100", "login": login},
+        )
+    item = await make_test_work_item(repo="o/r", title="t", ticket_key="ACME-90")
+    tracker = _FakeTracker(blocked_by={})
+    tracker.get_account_id = AsyncMock(return_value=assignee.id)
+    _use_tracker(monkeypatch, tracker)
+    started = []
+
+    async def fake_start(cls, **kwargs):
+        started.append(kwargs)
+        return "run-x"
+
+    monkeypatch.setattr(Build, "start", classmethod(fake_start))
+
+    await _dispatch(item)
+
+    assert started[0]["assignee_github_login"] == login
+
+
+async def test_the_assignee_review_asks_the_login_that_druks_resolved(druks_db, monkeypatch):
+    github = SimpleNamespace(request_pull_request_reviewers=AsyncMock())
+    monkeypatch.setattr(
+        "druks.contrib.software_factory.workflows.Github.get_client",
+        AsyncMock(return_value=github),
+    )
+    monkeypatch.setattr(Build, "pr_number", 7)
+    build = Build()
+    build.input = Build._run_input_model(assignee_github_login="ana-gh")
+    build.subject = await make_test_work_item(repo="o/r", title="t", ticket_key="ACME-91")
+
+    await build.request_assignee_review()
+
+    github.request_pull_request_reviewers.assert_awaited_once_with("o/r", 7, ["ana-gh"])

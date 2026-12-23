@@ -23,6 +23,7 @@ class BuildPromptContext:
     source: str
     assignee_name: str | None
     assignee_email: str | None
+    assignee_github_login: str | None
     related_repos: list[ProjectRepo]
     skills: list[Skill]
     blockers: list[dict]
