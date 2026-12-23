@@ -525,6 +525,18 @@ async def _wait_for_phase(workflow_id: str, phase: str) -> None:
             await asyncio.sleep(0.1)
 
 
+async def _wait_for_notifications(engine, run_id: str) -> list[Notification]:
+    async with asyncio.timeout(15):
+        while True:
+            async with get_session(engine) as session:
+                rows = await session.scalars(
+                    select(Notification).where(Notification.run_id == run_id)
+                )
+                if notifications := list(rows):
+                    return notifications
+            await asyncio.sleep(0.1)
+
+
 async def _get_or_create_account_id(engine, email: str) -> str:
     async with session_scope(engine) as session:
         return (await Account.get_or_create(session, email)).id
@@ -937,12 +949,10 @@ async def test_a_run_whose_steps_changed_while_it_waited_fails_with_the_reason(
         recorded="durable_sdk.changed_flow.plan",
         expected="durable_sdk.changed_flow.implement",
     )
+    # record_step_change commits the failure in one step and the notification in a later one.
+    [notification] = await _wait_for_notifications(runtime.engine, workflow_id)
+    assert failed.failure in notification.body
     async with get_session(runtime.engine) as session:
-        notifications = await session.scalars(
-            select(Notification).where(Notification.run_id == workflow_id)
-        )
-        [notification] = notifications
-        assert failed.failure in notification.body
         events = await session.scalars(
             select(Event.type).where(Event.payload["run"].astext == workflow_id)
         )
