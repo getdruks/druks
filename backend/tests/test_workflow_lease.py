@@ -34,6 +34,7 @@ async def test_active_lease_renews_the_host_and_identity_then_stops(druks_db, mo
             raise SandboxUnavailableError("control plane unavailable")
         if len(expiries) == 3:
             renewed.set()
+        return SimpleNamespace(id=host_id, expires_at=expires_at.isoformat())
 
     api = SimpleNamespace(renew_host=renew, aclose=AsyncMock())
     monkeypatch.setattr(client.Client, "_api", lambda self: api)

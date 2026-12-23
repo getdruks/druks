@@ -170,11 +170,11 @@ async def test_a_call_from_a_hook_leaves_the_tool_to_the_hooked_agent(
 @pytest.mark.parametrize(
     ("sandbox", "machine"),
     [
-        (SANDBOX, Machine(provider="exe")),
-        (replace(SANDBOX, machine="big"), Machine(provider="exe", cpu=8, memory_gb=16)),
+        (SANDBOX, Machine(provider="exe", name="standard")),
+        (replace(SANDBOX, machine="big"), Machine(provider="exe", cpu=8, memory_gb=16, name="big")),
         (
             replace(SANDBOX, machine="hetzner-big"),
-            Machine(provider="hetzner", instance_type="cx53"),
+            Machine(provider="hetzner", instance_type="cx53", name="hetzner-big"),
         ),
         (replace(SANDBOX, provider="docker"), Machine(provider="docker")),
     ],

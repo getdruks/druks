@@ -455,7 +455,7 @@ def test_the_installation_image_is_the_base_on_the_default_machine_s_provider(us
 
 @pytest.mark.parametrize(
     ("provider", "machine"),
-    [(None, Machine(provider="exe")), ("docker", Machine(provider="docker"))],
+    [(None, Machine(provider="exe", name="standard")), ("docker", Machine(provider="docker"))],
     ids=["default_machine", "sandbox_provider_wins"],
 )
 async def test_warm_lease_uses_workflow_template(
@@ -540,7 +540,7 @@ async def test_ephemeral_lease_uses_workflow_template_and_env(druks_db, monkeypa
     resolve.assert_awaited_once_with(sandbox)
     assert calls == [
         {
-            "machine": Machine(provider="exe"),
+            "machine": Machine(provider="exe", name="standard"),
             "idempotency_key": "run-1:summarize",
             "secrets": {},
             "template": "template-1",

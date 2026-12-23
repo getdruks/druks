@@ -6,6 +6,7 @@ from pathlib import Path
 
 import pytest
 from conftest import connect_provider
+from dbos import DBOS
 from drukbox_sdk import SandboxHost as SandboxHostRecord
 from drukbox_sdk import Secret
 from drukbox_sdk.exceptions import (
@@ -20,17 +21,20 @@ from drukbox_sdk.exceptions import (
 )
 from druks.accounts.models import Account
 from druks.db import db_session
+from druks.durable.models import Run
 from druks.harnesses.exceptions import HarnessSandboxProvisioningError, Retry
 from druks.harnesses.providers import AnthropicProvider
+from druks.models import Base
 from druks.sandbox import credentials, layout, repo
 from druks.sandbox.client import sandbox_client
 from druks.sandbox.constants import SANDBOX_HOST_LEASE_SECONDS
 from druks.sandbox.datastructures import Credentials, HomeCopy, HomeFile
 from druks.sandbox.exceptions import ExecFailed, HostGone, SandboxUnreachable
-from druks.sandbox.models import SandboxIdentity, SecretRef
-from druks.settings import Machine
+from druks.sandbox.models import SandboxBox, SandboxIdentity, SecretRef
+from druks.settings import Machine, Sandbox
 from druks.testing import seed_run
 from druks_field_notes.workflows import Summarize
+from sqlalchemy import delete, select
 
 NO_MACHINE = Machine(provider="")
 
@@ -111,6 +115,8 @@ class _FakeAPI:
     delete_raises: Exception | None = None
     # For the attach() tests. The provider answers 404 for a host that Druks still holds.
     get_host_raises: Exception | None = None
+    # What renew_host answers. The default answers the host with its lease capped.
+    renew_record: SandboxHostRecord | None = None
 
     async def create_host(
         self,
@@ -159,20 +165,24 @@ class _FakeAPI:
         expires_at: datetime | None = None,
     ) -> SandboxHostRecord:
         self.renewed.append((host_id, expires_at))
-        return _record(host_id=host_id)
+        return self.renew_record or _record(host_id=host_id)
 
 
 def _record(
     status: str = "active",
     host_id: str = "host-xyz",
     last_error: str = "",
+    provider: str = "exe.dev",
+    expires_at: datetime | None = None,
 ) -> SandboxHostRecord:
+    # Drukbox caps the lease of a host at its maximum lifetime, here an hour.
+    expires_at = expires_at or datetime.now(UTC) + timedelta(hours=1)
     return SandboxHostRecord(
         id=host_id,
         name="x",
         service_account="admin",
         status=status,
-        provider="exe.dev",
+        provider=provider,
         image="ghcr.io/.../sandbox:test",
         external_ssh_host=f"{host_id}.ts.net",
         external_ssh_port=22,
@@ -185,7 +195,7 @@ def _record(
         created_at="2026-05-28T12:00:00+00:00",
         updated_at="2026-05-28T12:00:00+00:00",
         activated_at="2026-05-28T12:00:02+00:00",
-        expires_at=None,
+        expires_at=expires_at.isoformat(),
         instance_type=None,
         disk_gb=None,
         egress="all",
@@ -532,6 +542,7 @@ async def test_acquire_releases_host_when_helper_upload_fails(
         "The helper upload failed after create_host. "
         "acquire must roll back the host that it created."
     )
+    assert (await _get_box()).ended_at
 
 
 @pytest.mark.parametrize(
@@ -838,6 +849,232 @@ async def test_release_swallows_sdk_delete_failure(
     await sandbox_client.release(host_id="host-xyz")
 
     assert api.deleted_ids == ["host-xyz"]
+
+
+_MACHINES = Sandbox(
+    provider="exe.dev",
+    machines={
+        "big": Machine(provider="docker-sbx", cpu=8, memory_gb=16),
+        "hetzner-big": Machine(provider="hetzner", instance_type="cx42"),
+    },
+    machine="big",
+)
+
+
+async def _get_box() -> SandboxBox:
+    return await db_session().scalar(
+        select(SandboxBox)
+        .where(SandboxBox.host_id == "host-xyz")
+        .execution_options(populate_existing=True)
+    )
+
+
+@pytest.mark.parametrize(
+    ("machine", "recorded"),
+    [
+        pytest.param(_MACHINES.get_machine(), ("big", "docker-sbx", "", 8, 16), id="default"),
+        pytest.param(
+            _MACHINES.get_machine(machine="hetzner-big"),
+            ("hetzner-big", "hetzner", "cx42", None, None),
+            id="named",
+        ),
+        pytest.param(
+            _MACHINES.get_machine(provider="docker"), ("", "docker", "", None, None), id="provider"
+        ),
+    ],
+)
+async def test_acquire_records_the_box_on_its_machine(
+    machine: Machine,
+    recorded: tuple,
+    patched_real_sandbox: list[_FakeSandbox],
+    patched_sandbox_api: list[_FakeAPI],
+):
+    # Drukbox makes the box on the provider that Druks names.
+    record = _record(provider=recorded[1])
+    api = _FakeAPI(create_record=record)
+    patched_sandbox_api.append(api)
+
+    async with sandbox_client.acquire(machine=machine):
+        pass
+
+    box = await _get_box()
+    assert (box.machine, box.provider, box.instance_type, box.cpu, box.memory_gb) == recorded
+    assert box.expires_at == datetime.fromisoformat(record.expires_at)
+    assert not box.run_id
+    assert not box.ended_at
+
+
+async def test_the_box_starts_when_druks_asks_for_it(
+    monkeypatch: pytest.MonkeyPatch,
+    patched_real_sandbox: list[_FakeSandbox],
+    patched_sandbox_api: list[_FakeAPI],
+):
+    """The time that Drukbox takes to make the box counts."""
+    api = _FakeAPI(create_record=_record())
+    patched_sandbox_api.append(api)
+    create_host = api.create_host
+    provisioned_at = datetime.now(UTC) + timedelta(minutes=3)
+
+    async def slow_create_host(**fields):
+        record = await create_host(**fields)
+        monkeypatch.setattr(Base, "utc_now", lambda: provisioned_at)
+        return record
+
+    api.create_host = slow_create_host
+
+    async with sandbox_client.acquire(machine=NO_MACHINE):
+        pass
+
+    asked_at = api.created_expires_at[0] - timedelta(seconds=SANDBOX_HOST_LEASE_SECONDS)
+    assert (await _get_box()).started_at == asked_at
+
+
+async def test_the_box_records_the_provider_that_drukbox_chose(
+    patched_real_sandbox: list[_FakeSandbox],
+    patched_sandbox_api: list[_FakeAPI],
+):
+    patched_sandbox_api.append(_FakeAPI(create_record=_record(provider="exe.dev")))
+
+    async with sandbox_client.acquire(machine=NO_MACHINE):
+        pass
+
+    assert (await _get_box()).provider == "exe.dev"
+
+
+async def test_a_retry_that_gets_the_same_box_back_keeps_its_first_row(
+    monkeypatch: pytest.MonkeyPatch,
+    patched_real_sandbox: list[_FakeSandbox],
+    patched_sandbox_api: list[_FakeAPI],
+):
+    api = _FakeAPI(create_record=_record())
+    patched_sandbox_api.append(api)
+    async with sandbox_client.acquire(machine=NO_MACHINE):
+        pass
+    first = await _get_box()
+    started_at, expires_at = first.started_at, first.expires_at
+    later = datetime.now(UTC) + timedelta(minutes=10)
+    monkeypatch.setattr(Base, "utc_now", lambda: later)
+    api.create_record = _record(expires_at=later + timedelta(hours=1))
+
+    async with sandbox_client.acquire(machine=NO_MACHINE):
+        pass
+
+    [box] = await db_session().scalars(select(SandboxBox).execution_options(populate_existing=True))
+    assert (box.started_at, box.expires_at) == (started_at, expires_at)
+
+
+async def test_the_box_of_a_run_outlives_the_run(
+    monkeypatch: pytest.MonkeyPatch,
+    patched_real_sandbox: list[_FakeSandbox],
+    patched_sandbox_api: list[_FakeAPI],
+):
+    patched_sandbox_api.append(_FakeAPI(create_record=_record()))
+    await seed_run(db_session(), kind=Summarize.kind, run_id="run-1")
+    monkeypatch.setattr(DBOS, "workflow_id", "run-1")
+
+    async with sandbox_client.acquire(machine=NO_MACHINE):
+        pass
+
+    assert (await _get_box()).run_id == "run-1"
+    await db_session().execute(delete(Run).where(Run.id == "run-1"))
+    assert not (await _get_box()).run_id
+
+
+async def test_a_workflow_that_is_not_a_run_gives_its_box_no_run(
+    monkeypatch: pytest.MonkeyPatch,
+    patched_real_sandbox: list[_FakeSandbox],
+    patched_sandbox_api: list[_FakeAPI],
+):
+    patched_sandbox_api.append(_FakeAPI(create_record=_record()))
+    monkeypatch.setattr(DBOS, "workflow_id", "chat-delivery")
+
+    async with sandbox_client.acquire(machine=NO_MACHINE):
+        pass
+
+    assert not (await _get_box()).run_id
+
+
+async def test_a_renewal_moves_the_expiry_of_the_box_to_the_lease_that_drukbox_stored(
+    patched_real_sandbox: list[_FakeSandbox],
+    patched_sandbox_api: list[_FakeAPI],
+):
+    renewed = _record(expires_at=datetime.now(UTC) + timedelta(hours=2))
+    patched_sandbox_api.append(_FakeAPI(create_record=_record(), renew_record=renewed))
+    async with sandbox_client.acquire(machine=NO_MACHINE):
+        pass
+
+    await sandbox_client.set_expiry(
+        host_id="host-xyz", expires_at=datetime.now(UTC) + timedelta(hours=5)
+    )
+
+    assert (await _get_box()).expires_at == datetime.fromisoformat(renewed.expires_at)
+
+
+async def test_a_renewal_after_the_release_keeps_the_expiry(
+    patched_real_sandbox: list[_FakeSandbox],
+    patched_sandbox_api: list[_FakeAPI],
+):
+    renewed = _record(expires_at=datetime.now(UTC) + timedelta(hours=2))
+    patched_sandbox_api.append(_FakeAPI(create_record=_record(), renew_record=renewed))
+    async with sandbox_client.acquire(machine=NO_MACHINE):
+        pass
+    await sandbox_client.release(host_id="host-xyz")
+    expires_at = (await _get_box()).expires_at
+
+    await sandbox_client.set_expiry(host_id="host-xyz", expires_at=datetime.now(UTC))
+
+    assert (await _get_box()).expires_at == expires_at
+
+
+async def test_a_release_ends_the_box(
+    patched_real_sandbox: list[_FakeSandbox],
+    patched_sandbox_api: list[_FakeAPI],
+):
+    patched_sandbox_api.append(_FakeAPI(create_record=_record()))
+    async with sandbox_client.acquire(machine=NO_MACHINE):
+        pass
+
+    await sandbox_client.release(host_id="host-xyz")
+
+    box = await _get_box()
+    assert box.started_at <= box.ended_at <= datetime.now(UTC)
+    assert box.ended_at < box.expires_at
+
+
+async def test_a_second_release_keeps_the_end_of_the_box(
+    monkeypatch: pytest.MonkeyPatch,
+    patched_real_sandbox: list[_FakeSandbox],
+    patched_sandbox_api: list[_FakeAPI],
+):
+    patched_sandbox_api.append(_FakeAPI(create_record=_record()))
+    async with sandbox_client.acquire(machine=NO_MACHINE):
+        pass
+    await sandbox_client.release(host_id="host-xyz")
+    ended_at = (await _get_box()).ended_at
+    later = datetime.now(UTC) + timedelta(minutes=10)
+    monkeypatch.setattr(Base, "utc_now", lambda: later)
+
+    await sandbox_client.release(host_id="host-xyz")
+
+    assert (await _get_box()).ended_at == ended_at
+
+
+async def test_a_box_released_after_its_lease_ends_at_its_expiry(
+    monkeypatch: pytest.MonkeyPatch,
+    patched_real_sandbox: list[_FakeSandbox],
+    patched_sandbox_api: list[_FakeAPI],
+):
+    """Drukbox reaped the box at the end of its lease, before Druks released it."""
+    patched_sandbox_api.append(_FakeAPI(create_record=_record()))
+    async with sandbox_client.acquire(machine=NO_MACHINE):
+        pass
+    later = datetime.now(UTC) + timedelta(hours=2)
+    monkeypatch.setattr(Base, "utc_now", lambda: later)
+
+    await sandbox_client.release(host_id="host-xyz")
+
+    box = await _get_box()
+    assert box.ended_at == box.expires_at
 
 
 async def _identity() -> SandboxIdentity:

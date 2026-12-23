@@ -4,26 +4,26 @@ from datetime import datetime, timedelta
 from secrets import token_urlsafe
 from typing import TYPE_CHECKING
 
-from drukbox_sdk import Issuer
-from sqlalchemy import ForeignKey, ForeignKeyConstraint, Index, LargeBinary, select, update
+from drukbox_sdk import Issuer, SandboxHost
+from sqlalchemy import ForeignKey, ForeignKeyConstraint, Index, LargeBinary, func, select, update
 from sqlalchemy.dialects.postgresql import JSONB
+from sqlalchemy.dialects.postgresql import insert as pg_insert
 from sqlalchemy.ext.asyncio import AsyncSession
 from sqlalchemy.orm import Mapped, contains_eager, mapped_column, relationship, selectinload
 
 from druks.core.models import Uuid7Pk
 from druks.database import get_session
+from druks.durable.models import Run
 from druks.mcp.constants import BEARER_HEADER, BEARER_PREFIX
 from druks.models import Base
 from druks.secrets.enums import SecretKind
 from druks.secrets.models import VaultSecret
-from druks.settings import get_settings
+from druks.settings import Machine, get_settings
 
 from .constants import SANDBOX_HOST_LEASE_SECONDS
 from .exceptions import IdentityDenied
 
 if TYPE_CHECKING:
-    from druks.durable.models import Run
-
     from .datastructures import SandboxSecret
 
 # The lifetime the exchange gives an answer without expires_at. A
@@ -191,7 +191,7 @@ class SandboxIdentity(Base, Uuid7Pk):
     run_id: Mapped[str | None] = mapped_column(
         ForeignKey("durable_runs.id", ondelete="CASCADE"), default=None
     )
-    run: Mapped["Run | None"] = relationship(lazy="raise")
+    run: Mapped[Run | None] = relationship(lazy="raise")
     scoped_to: Mapped[str]
     # Bound once Drukbox returns the box. One box holds one identity.
     host_id: Mapped[str | None] = mapped_column(unique=True)
@@ -428,3 +428,78 @@ class SandboxIdentity(Base, Uuid7Pk):
             for ref in row.secret_refs
             if ref.secret_id == secret_id and (not only_stale or ref.is_stale)
         ]
+
+
+class SandboxBox(Base, Uuid7Pk):
+    """One box that Drukbox made for Druks: its machine and how long it ran. Drukbox
+    forgets a host when the host goes away, and a box can have no identity, so this row
+    is the only record of a box's lifetime."""
+
+    __tablename__ = "sandbox_boxes"
+
+    host_id: Mapped[str] = mapped_column(unique=True)
+    # A deleted run leaves the box's usage.
+    run_id: Mapped[str | None] = mapped_column(ForeignKey("durable_runs.id", ondelete="SET NULL"))
+    # The machine as Druks sent it to Drukbox. The name is its key in [sandbox.machines],
+    # and empty for a box whose sandbox names only a provider.
+    machine: Mapped[str]
+    # The provider that Drukbox ran the box on. Drukbox picks one when Druks names none.
+    provider: Mapped[str]
+    instance_type: Mapped[str]
+    cpu: Mapped[int | None]
+    memory_gb: Mapped[int | None]
+    started_at: Mapped[datetime]
+    # The lease that Drukbox stored. Drukbox can cap it below the lease that Druks asked for.
+    expires_at: Mapped[datetime]
+    ended_at: Mapped[datetime | None]
+
+    @classmethod
+    async def start(
+        cls,
+        session: AsyncSession,
+        host: SandboxHost,
+        *,
+        run_id: str | None,
+        machine: Machine,
+        started_at: datetime,
+    ) -> None:
+        """Record a box that Drukbox returned, from the time that Druks asked for it. A
+        retry that gets the same box back keeps the first row. A workflow that is not a
+        run, such as Chat's delivery, gives no run."""
+        await session.execute(
+            pg_insert(cls)
+            .values(
+                host_id=host.id,
+                run_id=select(Run.id).where(Run.id == run_id).scalar_subquery(),
+                machine=machine.name,
+                provider=host.provider,
+                instance_type=machine.instance_type,
+                cpu=machine.cpu,
+                memory_gb=machine.memory_gb,
+                started_at=started_at,
+                expires_at=datetime.fromisoformat(host.expires_at),
+            )
+            .on_conflict_do_nothing(index_elements=["host_id"])
+        )
+        await session.commit()
+
+    @classmethod
+    async def set_expiry(cls, session: AsyncSession, host: SandboxHost) -> None:
+        """Move the expiry of a box that has not ended to the lease that Drukbox renewed."""
+        await session.execute(
+            update(cls)
+            .where(cls.host_id == host.id, cls.ended_at.is_(None))
+            .values(expires_at=datetime.fromisoformat(host.expires_at))
+        )
+        await session.commit()
+
+    @classmethod
+    async def end(cls, session: AsyncSession, host_id: str) -> None:
+        """End the box now, or at its expiry if that is earlier: Drukbox reaps a box at
+        the end of its lease, and Druks can release it later. A second end keeps the first."""
+        await session.execute(
+            update(cls)
+            .where(cls.host_id == host_id, cls.ended_at.is_(None))
+            .values(ended_at=func.least(Base.utc_now(), cls.expires_at))
+        )
+        await session.commit()

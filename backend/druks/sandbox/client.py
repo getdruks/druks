@@ -22,9 +22,11 @@ from drukbox_sdk.exceptions import (
 from sqlalchemy.ext.asyncio import AsyncSession
 from uuid_utils import uuid7
 
+from druks.database import get_session
 from druks.durable.activity import set_run_phase
 from druks.durable.engine import _step_engine, step_session
 from druks.harnesses.exceptions import HarnessSandboxProvisioningError
+from druks.models import Base
 from druks.settings import Machine, get_settings
 
 from .constants import (
@@ -43,7 +45,7 @@ from .exceptions import (
 )
 from .host import Host
 from .layout import get_helper_script_path
-from .models import SandboxIdentity
+from .models import SandboxBox, SandboxIdentity
 
 logger = logging.getLogger(__name__)
 
@@ -128,11 +130,12 @@ class Client:
             deadline = datetime.now(UTC) + timedelta(seconds=wait_seconds)
             try:
                 while True:
+                    requested_at = Base.utc_now()
                     try:
                         record = await api.create_host(
                             cpu=machine.cpu,
                             env=env,
-                            expires_at=datetime.now(UTC) + lease,
+                            expires_at=requested_at + lease,
                             idempotency_key=key,
                             image=image or None,
                             instance_type=machine.instance_type or None,
@@ -165,6 +168,14 @@ class Client:
                     await identity.revoke()
                 raise
             logger.info("sandbox host created id=%s", record.id)
+            async with get_session(_step_engine()) as session:
+                await SandboxBox.start(
+                    session,
+                    record,
+                    run_id=DBOS.workflow_id,
+                    machine=machine,
+                    started_at=requested_at,
+                )
             if identity:
                 await identity.bind(record.id, lease_seconds=lease_seconds)
             key_path = settings.sandbox_keys_dir / record.id
@@ -273,6 +284,14 @@ class Client:
             logger.exception("failed to revoke the identity of sandbox host %s", host_id)
 
     @staticmethod
+    async def _end_box(host_id: str) -> None:
+        try:
+            async with get_session(_step_engine()) as session:
+                await SandboxBox.end(session, host_id)
+        except Exception:  # noqa: BLE001 — never raises
+            logger.exception("failed to record the end of sandbox host %s", host_id)
+
+    @staticmethod
     async def _best_effort_delete(api: SandboxAPI, host_id: str) -> None:
         await Client._revoke_identity(host_id)
         try:
@@ -281,6 +300,7 @@ class Client:
             pass
         except (SandboxAPIError, SandboxUnavailableError):
             logger.exception("rollback delete failed for host %s", host_id)
+        await Client._end_box(host_id)
 
     @asynccontextmanager
     async def attach(self, *, host_id: str) -> AsyncIterator[Host]:
@@ -392,12 +412,15 @@ class Client:
                 logger.warning("refresh of %s on box %s failed: %s", name, host_id, error)
 
     async def set_expiry(self, *, host_id: str, expires_at: datetime) -> None:
-        """Set the box lease. The SDK raises if the box does not exist."""
+        """Set the box lease and the expiry of its record. The SDK raises if the box does
+        not exist."""
         api = self._api()
         try:
-            await api.renew_host(host_id, expires_at=expires_at)
+            record = await api.renew_host(host_id, expires_at=expires_at)
         finally:
             await api.aclose()
+        async with get_session(_step_engine()) as session:
+            await SandboxBox.set_expiry(session, record)
 
     @asynccontextmanager
     async def lease(self, *, host_id: str) -> AsyncIterator[None]:
@@ -450,6 +473,7 @@ class Client:
                 pass
             except Exception:  # noqa: BLE001 — never raises
                 logger.exception("failed to delete sandbox host %s", host_id)
+            await self._end_box(host_id)
             key_path = settings.sandbox_keys_dir / host_id
             try:
                 key_path.unlink(missing_ok=True)
