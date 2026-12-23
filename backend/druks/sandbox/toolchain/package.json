@@ -2,9 +2,9 @@
   "name": "druks-sandbox-harnesses",
   "private": true,
   "dependencies": {
-    "@anthropic-ai/claude-code": "2.1.347",
+    "@anthropic-ai/claude-code": "2.1.348",
     "@earendil-works/pi-coding-agent": "1.10.0",
-    "@openai/codex": "0.177.4",
+    "@openai/codex": "0.178.0",
     "@opencode/cli": "2.5.1",
     "pi-mcp-adapter": "7.0.1"
   }
