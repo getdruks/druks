@@ -1419,6 +1419,45 @@ workflow runs and chat turns on your subscriptions. A provider added by key gets
 row when someone ran on its key today. That row counts every run and chat turn on
 the key, whoever ran it, because the key belongs to the installation.
 
+An admin can read the usage of the whole installation at
+`GET /api/usage/instance?since=<ISO time>&until=<ISO time>`. Each time needs an
+offset. The route lists the agent calls, the chat turns, and the sandbox boxes that
+ended at or after `since` and before `until`. `until` is optional, and its default is
+now. A future `until` reads as now. The route returns ids, names, times, tokens, and costs only. It returns no prompt,
+transcript, or subject. Read a long history in windows of a day or less, so that each
+answer stays small.
+
+```json
+{
+  "calls": [{"id": "0193...", "harness": "claude", "model": "anthropic/claude-opus-4-5",
+             "agent": "software_factory.implement", "workflow": "software_factory.build",
+             "status": "succeeded", "isAbandoned": false,
+             "startedAt": "2026-12-23T10:00:00Z", "endedAt": "2026-12-23T10:04:00Z",
+             "tokens": {"input": 1200, "cachedInput": 800, "cacheCreation": 300,
+                        "output": 400, "reasoning": 0},
+             "costUsd": "0.1234"}],
+  "turns": [{"id": "0193...", "harness": "claude", "model": "anthropic/claude-opus-4-5",
+             "startedAt": "2026-12-23T10:00:00Z", "endedAt": "2026-12-23T10:00:20Z",
+             "tokens": null, "tokenCount": 0, "costUsd": "0.0100"}],
+  "boxes": [{"id": "host-...", "machine": "large", "provider": "hetzner",
+             "instanceType": "cx42", "cpu": null, "memoryGb": null, "hasRun": true,
+             "startedAt": "2026-12-23T09:59:00Z", "endedAt": "2026-12-23T10:05:00Z"}]
+}
+```
+
+- A call's `workflow` is the kind of its run. Its `harness` is null when Druks did not
+  record one. Its `tokens` are null when the call reported none, and its `costUsd` is
+  null when it has no cost.
+- A call is abandoned when its step ran again, or when its run ended while the call was
+  still running. The second kind ends at the run's last update, so its length is not
+  exact.
+- A turn starts when Druks sends it to the agent and ends when the agent settles. A turn
+  that has not ended is not listed.
+- A box's `id` is its Drukbox host id. A box ends when Druks releases it, or at its
+  expiry once that has passed. `hasRun` is false for a box of a chat or of a deleted
+  run.
+- Each `costUsd` is in USD, a decimal string with four decimal places.
+
 Druks polls subscription usage every five minutes, with intervals up to one hour
 while values stay unchanged. An exhausted window waits for its reset unless an
 agent call finishes on the subscription. Manual refresh keeps a 60-second

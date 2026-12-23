@@ -52,6 +52,26 @@ def test_codex_prices_and_counts_each_sessions_growth():
     assert CodexHarness.get_token_usage(usage, before=usage, prices=prices) == (0.0, None)
 
 
+def test_codex_counts_no_negative_growth_of_a_session():
+    previous = {"main.jsonl": {"model": "gpt-5.5", "tokens": {"input_tokens": 30_000}}}
+    usage = {
+        "main.jsonl": {"model": "gpt-5.5", "tokens": {"input_tokens": 20_000, "output_tokens": 300}}
+    }
+    prices = {"gpt-5.5": {"input": 1.25, "output": 10.0}}
+
+    cost, tokens = CodexHarness.get_token_usage(usage, before=previous, prices=prices)
+
+    assert cost == pytest.approx(0.003)
+    assert tokens == {
+        "input_tokens": 0,
+        "output_tokens": 300,
+        "cached_input_tokens": 0,
+        "cache_creation_tokens": 0,
+        "reasoning_tokens": 0,
+        "total_tokens": 300,
+    }
+
+
 @pytest.mark.parametrize("state", ["replied", "interrupted"])
 async def test_turns_keep_their_cost_and_increase_the_agents_weekly_cost(druks_db, state):
     person = await Account.get_or_create(druks_db, "person@example.com")

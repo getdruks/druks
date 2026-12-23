@@ -5,7 +5,16 @@ from secrets import token_urlsafe
 from typing import TYPE_CHECKING
 
 from drukbox_sdk import Issuer, SandboxHost
-from sqlalchemy import ForeignKey, ForeignKeyConstraint, Index, LargeBinary, func, select, update
+from sqlalchemy import (
+    ForeignKey,
+    ForeignKeyConstraint,
+    Index,
+    LargeBinary,
+    func,
+    select,
+    text,
+    update,
+)
 from sqlalchemy.dialects.postgresql import JSONB
 from sqlalchemy.dialects.postgresql import insert as pg_insert
 from sqlalchemy.ext.asyncio import AsyncSession
@@ -436,6 +445,9 @@ class SandboxBox(Base, Uuid7Pk):
     is the only record of a box's lifetime."""
 
     __tablename__ = "sandbox_boxes"
+    # When a box ended: its release, or else its expiry. The usage of the installation reads
+    # the boxes that ended in a window.
+    __table_args__ = (Index("sandbox_boxes_end_idx", text("coalesce(ended_at, expires_at)")),)
 
     host_id: Mapped[str] = mapped_column(unique=True)
     # A deleted run leaves the box's usage.

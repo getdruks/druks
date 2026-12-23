@@ -995,6 +995,8 @@ class AgentCall(Base, Uuid7Pk):
     __table_args__ = (
         Index("agent_calls_run_idx", "run_id"),
         Index("agent_calls_subscription_finished_idx", "subscription_id", "finished_at"),
+        # The usage of the installation reads the calls that finished in a window.
+        Index("agent_calls_finished_idx", "finished_at"),
         CheckConstraint(
             "(subscription_id IS NOT NULL) <> (api_key_id IS NOT NULL)",
             name="agent_calls_billing_source_check",
@@ -1043,6 +1045,12 @@ class AgentCall(Base, Uuid7Pk):
         if self.run.is_active:
             return AgentCallStatus.RUNNING
         return AgentCallStatus.ABANDONED
+
+    @property
+    def ended_at(self) -> datetime | None:
+        # A call that its run left running ended with the run, so its length is not exact.
+        if self.live_status != AgentCallStatus.RUNNING:
+            return self.finished_at or self.run.updated_at
 
     @property
     def token_usage(self) -> dict[str, int] | None:

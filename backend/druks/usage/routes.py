@@ -1,12 +1,14 @@
 from datetime import UTC, datetime, timedelta
 
 from fastapi import APIRouter, Depends
+from pydantic import AwareDatetime
 from sqlalchemy.ext.asyncio import AsyncSession
 
-from druks.accounts.dependencies import current_account
+from druks.accounts.dependencies import current_account, current_admin_account
 from druks.accounts.models import Account
 from druks.api.dependencies import SessionDep
 from druks.core.utils.time import operator_local_day
+from druks.durable.enums import AgentCallStatus
 from druks.harnesses.directory import list_providers
 from druks.harnesses.providers import Provider, get_providers
 from druks.secrets.datastructures import Audience
@@ -14,10 +16,18 @@ from druks.secrets.enums import SecretKind
 from druks.secrets.models import VaultSecret
 from druks.settings import get_settings
 from druks.usage.models import UsageScrape
-from druks.usage.reads import list_finished_calls, list_finished_turns
+from druks.usage.reads import (
+    list_ended_boxes,
+    list_ended_calls,
+    list_ended_turns,
+    list_finished_calls,
+    list_finished_turns,
+)
 from druks.usage.schemas import (
+    UsageAgentCall,
     UsageHistoryPoint,
     UsageHistoryResponse,
+    UsageInstanceResponse,
     UsageMetricSummary,
     UsageProviderHistory,
     UsageProviderSummary,
@@ -188,6 +198,41 @@ async def get_usage_today(
             )
             for name in (names if has_unattributed else ids)
         ],
+    )
+
+
+@router.get(
+    "/instance",
+    response_model=UsageInstanceResponse,
+    response_model_by_alias=True,
+    dependencies=[Depends(current_admin_account)],
+)
+async def get_usage_instance(
+    session: SessionDep, since: AwareDatetime, until: AwareDatetime | None = None
+) -> UsageInstanceResponse:
+    """The agent calls, chat turns and sandbox boxes of the whole installation that ended
+    at or after ``since`` and before ``until``. A missing or future ``until`` reads as now."""
+    now = datetime.now(UTC)
+    until = min(until or now, now)
+    return UsageInstanceResponse(
+        calls=[
+            UsageAgentCall(
+                id=call.id,
+                harness=call.harness,
+                model=call.model,
+                agent=call.agent,
+                workflow=call.run.kind,
+                status=call.live_status,
+                is_abandoned=call.live_status == AgentCallStatus.ABANDONED,
+                started_at=call.started_at,
+                ended_at=call.ended_at,
+                tokens=call.token_usage,
+                cost_usd=cost_usd,
+            )
+            for call, cost_usd in await list_ended_calls(session, since=since, until=until)
+        ],
+        turns=await list_ended_turns(session, since=since, until=until),
+        boxes=await list_ended_boxes(session, since=since, until=until),
     )
 
 

@@ -962,6 +962,7 @@ cloudflare = [
 [package.dev-dependencies]
 dev = [
     { name = "druks", extra = ["amazon-s3", "cloudflare"] },
+    { name = "jsonschema" },
     { name = "opentelemetry-test-utils" },
     { name = "pyjwt", extra = ["crypto"] },
     { name = "pyright" },
@@ -1020,6 +1021,7 @@ provides-extras = ["amazon-s3", "cloudflare"]
 [package.metadata.requires-dev]
 dev = [
     { name = "druks", extras = ["amazon-s3", "cloudflare"] },
+    { name = "jsonschema", specifier = ">=4.26.0" },
     { name = "opentelemetry-test-utils", specifier = ">=0.66b2" },
     { name = "pyjwt", extras = ["crypto"], specifier = ">=2.15.1" },
     { name = "pyright", specifier = ">=1.1.411" },

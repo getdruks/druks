@@ -334,7 +334,11 @@ class CodexHarness(Harness):
         for filename, session in usage.items():
             previous = before.get(filename, {}).get("tokens", {})
             counts = _normalize_usage(
-                {name: count - previous.get(name, 0) for name, count in session["tokens"].items()}
+                # A file whose totals shrank adds no tokens, never a negative count.
+                {
+                    name: max(count - previous.get(name, 0), 0)
+                    for name, count in session["tokens"].items()
+                }
             )
             session_cost, metadata = _price(counts, model=session["model"], prices=prices)
             cost += session_cost or 0.0

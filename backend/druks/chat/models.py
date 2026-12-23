@@ -65,6 +65,12 @@ class Message(Base, Uuid7Pk):
             "delivered_at",
             postgresql_where=text("model IS NOT NULL"),
         ),
+        # The usage of the installation reads the turns that ended in a window.
+        Index(
+            "chat_messages_turn_finished_idx",
+            "turn_finished_at",
+            postgresql_where=text("turn_finished_at IS NOT NULL"),
+        ),
     )
 
     conversation_id: Mapped[str] = mapped_column(

@@ -1,6 +1,7 @@
 from datetime import datetime
+from decimal import Decimal
 
-from pydantic import Field
+from pydantic import ConfigDict, Field
 
 from druks.schemas import Schema
 
@@ -105,3 +106,64 @@ class UsageTodayResponse(Schema):
     day: str
     timezone: str
     providers: list[UsageProviderToday]
+
+
+class UsageTokens(Schema):
+    """Tokens by kind, read from the shape of ``normalize_token_usage``."""
+
+    input: int = Field(validation_alias="input_tokens")
+    cached_input: int = Field(validation_alias="cached_input_tokens")
+    cache_creation: int = Field(validation_alias="cache_creation_tokens")
+    output: int = Field(validation_alias="output_tokens")
+    reasoning: int = Field(validation_alias="reasoning_tokens")
+
+
+class UsageAgentCall(Schema):
+    id: str
+    # None on a call from before Druks recorded its harness.
+    harness: str | None
+    model: str
+    agent: str
+    # The kind of the call's run.
+    workflow: str
+    status: str
+    is_abandoned: bool
+    started_at: datetime
+    ended_at: datetime
+    tokens: UsageTokens | None
+    cost_usd: Decimal | None
+
+
+class UsageTurn(Schema):
+    model_config = ConfigDict(from_attributes=True)
+
+    id: str
+    harness: str | None
+    model: str | None
+    started_at: datetime
+    ended_at: datetime
+    tokens: UsageTokens | None
+    token_count: int
+    cost_usd: Decimal
+
+
+class UsageBox(Schema):
+    model_config = ConfigDict(from_attributes=True)
+
+    # The id that Drukbox gave the box, which the box's agent calls name.
+    id: str
+    machine: str
+    provider: str
+    instance_type: str
+    cpu: int | None
+    memory_gb: int | None
+    has_run: bool
+    started_at: datetime
+    ended_at: datetime
+
+
+class UsageInstanceResponse(Schema):
+    # What ended in the window, without a prompt, a transcript, a run's name or its subject.
+    calls: list[UsageAgentCall]
+    turns: list[UsageTurn]
+    boxes: list[UsageBox]

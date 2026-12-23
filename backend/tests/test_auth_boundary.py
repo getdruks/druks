@@ -166,6 +166,7 @@ ADMIN_API_ROUTES = {
     ("POST", "/api/skills/upload"),
     ("PATCH", "/api/settings"),
     ("PATCH", "/api/settings/apps"),
+    ("GET", "/api/usage/instance"),
 }
 
 # These writes also admit a personal token.
