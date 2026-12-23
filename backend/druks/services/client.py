@@ -6,7 +6,9 @@ from typing import ClassVar
 import httpx
 
 from druks.exceptions import DruksError
+from druks.redis import get_client
 
+from .constants import SENT_MESSAGE_PREFIX, SENT_MESSAGE_TTL_SECONDS
 from .exceptions import ServiceConnectError
 
 logger = logging.getLogger(__name__)
@@ -27,6 +29,18 @@ class ServiceClient:
     headers: dict[str, str]
     timeout = httpx.Timeout(30.0, connect=5.0)
     calls: ClassVar[tuple[str, ...]] = ()
+
+    async def remember_sent(self, message_id: str) -> None:
+        """Keep the ID of a message that a call of this client sent."""
+        key = f"{SENT_MESSAGE_PREFIX}{self.name}:{message_id}"
+        await get_client().set(key, "1", ex=SENT_MESSAGE_TTL_SECONDS)
+
+    async def has_sent(self, message_id: str) -> bool:
+        """Whether a call of this client sent the message ``message_id``. The client has
+        the ID only after the provider answers the request that sent the message, and a
+        provider can deliver the event of the message before that."""
+        key = f"{SENT_MESSAGE_PREFIX}{self.name}:{message_id}"
+        return bool(await get_client().exists(key))
 
     async def send(self, method: str, path: str, **values) -> httpx.Response:
         """The provider's answer to one request, such as the bytes of a file. A refusal raises

@@ -85,4 +85,5 @@ class TiktokClient(ServiceClient):
                 "text": text,
             },
         )
+        await self.remember_sent(reply["comment_id"])
         return {"reply_id": reply["comment_id"]}

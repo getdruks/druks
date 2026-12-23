@@ -2104,10 +2104,13 @@ async def start_on_event(name: str, /, **published) -> None:
     await start_from_trigger(listed, f"The event {name}")
 
 
-async def event_matches(when: str, given: dict) -> bool:
-    """Whether the event meets the condition in ``when``."""
-    if when:
-        template = get_template_from_text(when, is_typed=True)
+async def event_matches(entry: spec.OnEvent, given: dict) -> bool:
+    """Whether ``entry`` takes the event. It takes the event of a bot only with
+    ``includeBots``. Then the event must meet the condition in ``when``."""
+    if given["event"].get("author_is_bot") and not entry.include_bots:
+        return False
+    if entry.when:
+        template = get_template_from_text(entry.when, is_typed=True)
         value = await template.render_async(**given)
         try:
             return pydantic.TypeAdapter(bool).validate_python(value)
@@ -2150,8 +2153,9 @@ async def get_event_key(
 async def take_event(session: AsyncSession, name: str, published: dict) -> list[dict]:
     """Save the rows of the event ``name`` with the values ``published``, and list what
     the event starts, each start as ``start_listed`` takes it. A workflow takes the
-    event when it has no ``when`` or its ``when`` gives true. A ``when`` or a ``lookup`` that
-    fails skips the workflow and gives one log line.
+    event when it has no ``when`` or its ``when`` gives true, and the event of a bot only
+    with ``includeBots``. A ``when`` or a ``lookup`` that fails skips the workflow and
+    gives one log line.
 
     Each record with ``saves``, in the order of the records of its file, saves one row
     as ``save_row`` says. The event of a watcher names its sign-in in ``sign_in``. Such an
@@ -2208,7 +2212,7 @@ async def take_event(session: AsyncSession, name: str, published: dict) -> list[
         record = listener.records[manifest.record] if manifest.record else None
         key = record and next(field for field in record.fields if field.key)
         try:
-            if not await event_matches(run.when, given):
+            if not await event_matches(run, given):
                 continue
             lookup = await get_event_key(run.lookup, key, given) if key else None
         except constants.TEMPLATE_ERRORS as error:
@@ -2289,8 +2293,9 @@ async def save_row(
 ) -> list[dict]:
     """Save one row of ``record``, a record of the App file of ``app``, from the event
     ``name`` with the values ``published``, and list what the row starts, each start as
-    ``start_listed`` takes it. A false ``when`` skips the record. A template that fails
-    or a ``when`` that gives no boolean skips the record and gives one log line. Each
+    ``start_listed`` takes it. A false ``when`` skips the record, and so does the event
+    of a bot without ``includeBots``. A template that fails or a ``when`` that gives no
+    boolean skips the record and gives one log line. Each
     field without a template and named like a field of the event takes its value, read
     as the type of the field, when the delivery has it, also when it is empty. A ``many``
     field that lists a record, a ``user`` field, a ``file`` field and an approval take
@@ -2326,7 +2331,7 @@ async def save_row(
     save = record.saves.on_event[name]
     fields = [field for field in record.fields if field.takes_event_value(records)]
     try:
-        if not await event_matches(save.when, given):
+        if not await event_matches(save, given):
             return []
         values = await fill_event_values(fields, save.fields, given)
         lookup = await get_event_key(save.lookup, owner_key_field, given) if owner else None

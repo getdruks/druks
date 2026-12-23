@@ -22,4 +22,5 @@ class InstagramClient(MetaAccountsClient):
             headers=self.get_headers(account),
             json={"message": text},
         )
+        await self.remember_sent(reply["id"])
         return {"message_id": reply["id"]}

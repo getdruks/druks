@@ -98,13 +98,15 @@ def delivery(tmp_path, event: str, content: dict, *, signature=sign, account=ACC
 @pytest.fixture(autouse=True)
 async def tiktok(declared_services, druks_db):
     # No app of the suite uses TikTok, so only these tests declare it.
-    service_registry.register(import_module("druks.services.tiktok").Tiktok)
+    service = import_module("druks.services.tiktok").Tiktok
+    service_registry.register(service)
     await install_service(
         "tiktok",
         access_token=TOKEN,
         identity={"business_id": ACCOUNT, "client_id": "7043848340043202562"},
         secrets={"client_secret": SECRET},
     )
+    return service
 
 
 @pytest.fixture
@@ -164,6 +166,7 @@ async def test_a_new_comment_publishes_its_fields(tmp_path, druks_db, tiktok_api
                 "account": ACCOUNT,
                 "person": PERSON,
                 "direction": "in",
+                "author_is_bot": False,
                 "kind": "comment",
                 "text": "Where can I buy it?",
                 "sent_at": datetime(2026, 12, 18, 9, 5, 2, 431000, tzinfo=UTC),
@@ -175,9 +178,18 @@ async def test_a_new_comment_publishes_its_fields(tmp_path, druks_db, tiktok_api
     ]
 
 
+@pytest.mark.parametrize("author_is_bot", [False, True], ids=["by hand", "by Druks"])
 async def test_a_reply_of_the_account_publishes_in_the_conversation_of_the_other_person(
-    tmp_path, druks_db, tiktok_api, published
+    tmp_path, druks_db, tiktok, tiktok_api, published, author_is_bot
 ):
+    if author_is_bot:
+        client = await tiktok.get_client()
+        tiktok_api.answers = [
+            httpx.Response(200, json={"code": 0, "data": {"comment_id": COMMENT}})
+        ]
+        await client.reply_to_comment(ACCOUNT, POST, PARENT, "In our shop.")
+        tiktok_api.requests.clear()
+
     reply = commented(
         comment_type="reply",
         parent_comment_id=int(PARENT),
@@ -205,6 +217,7 @@ async def test_a_reply_of_the_account_publishes_in_the_conversation_of_the_other
                 "account": ACCOUNT,
                 "person": PERSON,
                 "direction": "out",
+                "author_is_bot": author_is_bot,
                 "kind": "comment",
                 "text": "In our shop.",
                 "sent_at": datetime(2026, 12, 18, 9, 5, 2, 431000, tzinfo=UTC),

@@ -330,12 +330,13 @@ app, a service of Druks that `druks.toml` does not turn off or a Service file.
   with `onWorkflowFinished`, not with an event.
   `druks check manifest` loads the apps that the installation enables, as the
   start does, so it knows the events of their webhooks.
-- Each event in `runs.onEvent` takes only `when`, `lookup` and `inputs`. Each
-  event in `saves.onEvent` takes only `when`, `lookup` and `fields`. The check
-  refuses a template that does not parse or reads another template. Druks
-  gives each template only `event`, `now`, `duration` and `time`. In
-  `event.<name>`, the event has a field named `<name>`. The check stops at the
-  first name. A field of the event of a Watcher file takes any value.
+- Each event in `runs.onEvent` takes only `when`, `lookup`, `inputs` and
+  `includeBots`. Each event in `saves.onEvent` takes only `when`, `lookup`,
+  `fields` and `includeBots`. The check refuses a template that does not parse
+  or reads another template. Druks gives each template only `event`, `now`,
+  `duration` and `time`. In `event.<name>`, the event has a field named
+  `<name>`. The check stops at the first name. A field of the event of a
+  Watcher file takes any value.
 - Only a workflow with a record takes `lookup`. It has one entry for the key
   field of that record. Without `lookup`, the event has a field with the name
   of that key. Each line of `inputs` names an input of the workflow that is
@@ -2675,9 +2676,11 @@ Know two things when you write `onWorkflowFinished`:
 A record with `saves` keeps one row for each key that its events give. When a
 webhook of Druks publishes an event, Druks saves one row of each record of each
 enabled App file that names the event in `saves.onEvent` and whose `when` is
-true, in the order of the records in the file. Druks drops the same three
-kinds of event as [a workflow](#a-start-by-an-event) before it reads `when`,
-so a dropped event saves nothing. A record with `saves` needs no workflow.
+true, in the order of the records in the file. Druks drops the same kinds of
+event as for [a workflow](#a-start-by-an-event) before it reads `when`, so a
+dropped event saves nothing. A record takes the event of a bot only when its
+entry in `saves.onEvent` has `includeBots: true`. A record with `saves` needs
+no workflow.
 
 ```yaml
 records:
@@ -2693,10 +2696,10 @@ records:
         ticket.updated: {}
 ```
 
-Under each event, you can give `when`, `fields` and `lookup`. All three are
-optional. With `{}`, Druks takes each value by name. With `when`, Druks reads
-the template as it reads the `when` of a step. If it gives false, Druks saves
-no row of this record.
+Under each event, you can give `when`, `fields`, `lookup` and `includeBots`.
+All four are optional. With `{}`, Druks takes each value by name. With `when`,
+Druks reads the template as it reads the `when` of a step. If it gives false,
+Druks saves no row of this record.
 
 Druks gives the templates only `event`, `now`, `duration` and `time`. The value
 of `event` holds the fields of the event that the delivery has. In `when` and
@@ -2873,10 +2876,10 @@ events are those that a webhook declares as a `WebhookEvent` class;
 [Stripe facts](writing-an-app.md#stripe-facts) and
 [Tracker events](writing-an-app.md#tracker-events) list them.
 
-Under each event, you can give `when`, `lookup` and `inputs`. All three are
-optional. With `{}`, Druks takes the key and the inputs by name. With `when`,
-Druks reads the template as it reads the `when` of a step. If it gives false,
-the event does not start this workflow.
+Under each event, you can give `when`, `lookup`, `inputs` and `includeBots`.
+All four are optional. With `{}`, Druks takes the key and the inputs by name.
+With `when`, Druks reads the template as it reads the `when` of a step. If it
+gives false, the event does not start this workflow.
 
 ```yaml
 workflows:
@@ -2903,12 +2906,27 @@ workflows:
       - {name: note, run: note}
 ```
 
-Druks drops three kinds of event for each workflow before it reads `when`. A
-file cannot turn a drop off: an event whose `author_is_bot` is true (a comment or
-a review of a bot), an event whose `author_can_write` is false (a comment, a
-review or a pull request of a person who cannot write to the repository), and an
-event whose `is_fork` is true (a pull request from a fork). An event that does
-not have the field is not dropped by it.
+Druks drops two kinds of event for each workflow before it reads `when`, and a
+file cannot turn these drops off: an event whose `author_can_write` is false (a
+comment, a review or a pull request of a person who cannot write to the
+repository), and an event whose `is_fork` is true (a pull request from a fork).
+
+Druks also drops an event whose `author_is_bot` is true: a comment or a review
+of a bot, and a comment or a message that a step of Druks sent. Give
+`includeBots: true` under the event to take it. Druks then reads `when` as for
+each other event:
+
+```yaml
+runs:
+  onEvent:
+    github.pr_review_submitted:
+      includeBots: true
+      when: "{{ event.action == 'approve' }}"
+```
+
+`includeBots` is for the one event that it is under. An event that does not
+have one of the three fields, or has no value in it, is not dropped by that
+field.
 
 Druks gives the templates only `event`, `now`, `duration` and `time`. The value
 of `event` holds the fields of the event that the delivery has. In `when` and
@@ -2986,6 +3004,10 @@ Know these things when you write `onEvent`:
 - A push or a label of the bot of Druks itself is not dropped: these events
   have no field that names a bot. A workflow that pushes to the branch that it
   listens to starts itself again, one run at a time on a row.
+- With `includeBots: true`, a workflow also takes the event of each message
+  that its own steps send. A workflow that sends a message for each event that
+  it takes starts itself again without end. Give a `when` that takes only the
+  events that need an answer.
 - When a Python subscriber refuses the person of a delivery, the webhook rolls
   the delivery back and answers 200. The runs and the feed lines of the files in
   that delivery are lost too, and the provider does not send it again.
@@ -3121,9 +3143,9 @@ Each takes the event only for an app or a Workflow file that the sign-in lists. 
 Python subscriber of such an event
 takes the parameter `sign_in`. The event of a watcher on a card has no
 `sign_in`: each record with `saves` and each workflow with `onEvent` takes it as
-the event of a webhook. Druks drops an item that has `author_is_bot: true`,
-`author_can_write: false` or `is_fork: true`, as it drops such an event of a
-webhook.
+the event of a webhook. Druks drops an item that has `author_can_write: false`
+or `is_fork: true`, and an item that has `author_is_bot: true` for each entry
+without `includeBots: true`, as it drops such an event of a webhook.
 
 #### A watcher that calls a client
 
@@ -3271,11 +3293,12 @@ workflows:
 
 The input typed with the service takes the sign-in of the event. Each other
 input takes its value by name or from its template in `inputs` under the
-event. A workflow on a sign-in takes `when` and no `lookup`. The run belongs
-to the person who signed in, and only that person sees it. Each run waits
-for the run before it on the same sign-in, so the items of one sign-in run
-in their order. A step gives its box the sign-in when its `access` names the
-service of the input, as [The sign-in in a box](#the-sign-in-in-a-box) says.
+event. A workflow on a sign-in takes `when` and `includeBots`, and no `lookup`.
+The run belongs to the person who signed in, and only that person sees it. Each
+run waits for the run before it on the same sign-in, so the items of one
+sign-in run in their order. A step gives its box the sign-in when its `access`
+names the service of the input, as
+[The sign-in in a box](#the-sign-in-in-a-box) says.
 
 A sign-in is one thing, and each app uses it: no app keeps a record of it. The
 person who signed in chooses what runs on it. In Settings, under Services, each

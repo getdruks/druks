@@ -230,6 +230,7 @@ of the account:
 | `account` | The ID of the Instagram account |
 | `person` | The ID of the other person |
 | `direction` | `in` when the other person writes. `out` when the account answers a comment or sends a message. |
+| `author_is_bot` | True when a step of Druks sent the comment or the message with `reply_to_comment` or `send_private_reply`. False when a person wrote it. |
 | `kind` | `comment` or `dm` |
 | `text` | The text of the comment or the message |
 | `sent_at` | The time of the comment or the message |
@@ -250,8 +251,14 @@ the direction `out`, and `person` is the person who gets it.
 A comment or a message with no text, such as a GIF or a photo alone, publishes
 nothing. See the
 [webhooks of Instagram](https://developers.facebook.com/documentation/instagram-platform/webhooks).
-A workflow starts on the event with `onEvent`. See
+A workflow starts on the event with `onEvent`. An entry takes an event that
+has `author_is_bot: true` only with `includeBots: true`. See
 [A start by an event](/manifest-files#a-start-by-an-event).
+
+Druks keeps the ID of each comment and each message that a step sends.
+`author_is_bot` is true when the event has one of these IDs. Meta can send the
+event of a message before it answers the step that sent the message. That
+event has `author_is_bot: false`.
 
 ### Answer a comment from a step
 
@@ -382,7 +389,9 @@ with these values:
   person who wrote the comment.
 - For a message, `kind` is `dm`, and `live_post` and `comment_id` are empty.
   Meta also sends each message that the Page sends. Druks publishes it with the
-  direction `out`, and `person` is the person who gets it.
+  direction `out`, and `person` is the person who gets it. Meta names the app
+  that sent the message. `author_is_bot` is true when that app is the Meta app
+  of the card, also for a message that another program sends with that app.
 
 Of the changes of `feed`, only a new comment publishes: the `item` `comment`
 with the `verb` `add`. Druks skips comments that the Page writes directly on

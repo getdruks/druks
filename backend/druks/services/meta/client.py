@@ -81,6 +81,7 @@ class MetaAccountsClient(MetaClient):
             headers=self.get_headers(account),
             json={"recipient": {"comment_id": comment_id}, "message": {"text": text}},
         )
+        await self.remember_sent(sent["message_id"])
         return {"message_id": sent["message_id"]}
 
     def get_headers(self, account: str) -> dict[str, str]:

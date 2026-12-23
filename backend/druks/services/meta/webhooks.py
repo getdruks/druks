@@ -9,6 +9,8 @@ from fastapi.responses import PlainTextResponse, Response
 from druks.services import Service, ServiceNotConnectedError
 from druks.webhooks import Webhook, WebhookEvent, verify_hmac_sha256
 
+from .client import MetaAccountsClient
+
 
 class MessageEvent(WebhookEvent):
     """One shape on each network, so that an app answers each network with one workflow."""
@@ -19,6 +21,7 @@ class MessageEvent(WebhookEvent):
     account: str
     person: str
     direction: str
+    author_is_bot: bool
     kind: str
     text: str
     sent_at: datetime
@@ -63,7 +66,11 @@ class MetaEvents(Webhook):
         return self.data["object"]
 
     async def publish_messages(
-        self, entries: list[dict], network: str, event: type[MessageEvent]
+        self,
+        entries: list[dict],
+        network: str,
+        event: type[MessageEvent],
+        client: MetaAccountsClient,
     ) -> None:
         """Publish ``event`` for each message with a text in ``entries``, the entries of the
         accounts of the card. Meta sends the messages of Messenger and of Instagram in one
@@ -74,13 +81,19 @@ class MetaEvents(Webhook):
             for item in entry.get("messaging", [])
             if "text" in item.get("message", {})
         ]
+        # The client ID of the card is the ID of the Meta app.
+        app_id = (await self.service.get()).identity["client_id"]
         for account, item in messages:
             message = item["message"]
             # Meta also sends each message that the account sends, as an echo.
             if message.get("is_echo"):
                 direction, person = "out", item["recipient"]["id"]
+                # The echo of a message in Messenger names the app that sent the message.
+                # Meta documents no such field for a message in Instagram.
+                is_from_the_app = str(message.get("app_id", "")) == app_id
+                author_is_bot = is_from_the_app or await client.has_sent(message["mid"])
             else:
-                direction, person = "in", item["sender"]["id"]
+                direction, person, author_is_bot = "in", item["sender"]["id"], False
             await event(
                 conversation_key=f"{network}:{account}:{person}",
                 message_id=message["mid"],
@@ -88,6 +101,7 @@ class MetaEvents(Webhook):
                 account=account,
                 person=person,
                 direction=direction,
+                author_is_bot=author_is_bot,
                 kind="dm",
                 text=message["text"],
                 sent_at=datetime.fromtimestamp(item["timestamp"] / 1000, UTC),

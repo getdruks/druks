@@ -52,11 +52,12 @@ class InstagramEvents(MetaEvents):
                 account=account,
                 person=person,
                 direction=direction,
+                author_is_bot=direction == "out" and await client.has_sent(comment["id"]),
                 kind="comment",
                 text=comment["text"],
                 sent_at=datetime.fromisoformat(written["timestamp"]).astimezone(UTC),
                 live_post=f"instagram:{comment['media']['id']}",
                 comment_id=comment["id"],
             ).publish()
-        await self.publish_messages(entries, "instagram", MessageReceived)
+        await self.publish_messages(entries, "instagram", MessageReceived, client)
         return JSONResponse({"accepted": True})
