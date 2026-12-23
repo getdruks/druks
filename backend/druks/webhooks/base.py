@@ -17,7 +17,8 @@ from druks.exceptions import PermissionDenied
 from druks.registry import event_registry, service_registry, webhook_registry
 from druks.settings import Settings
 
-from .deliveries import mark_delivery, release_delivery
+from .constants import PROBE_HEADER
+from .deliveries import mark_delivery, mark_refusal, release_delivery
 from .exceptions import EventNameTakenError
 
 logger = logging.getLogger(__name__)
@@ -206,16 +207,26 @@ class Webhook:
 
         # The manager forwards a managed service's events with its own signature.
         service = service_registry.get(self.provider)
-        if service and service.is_managed():
-            authentic = await self.request_is_manager_signed()
-        else:
-            authentic = await self.request_is_authentic()
-        if not authentic:
-            raise HTTPException(
-                status_code=status.HTTP_401_UNAUTHORIZED,
-                detail="The webhook signature is not correct. Make sure that Druks trusts the "
-                "key or the secret that the sender signs with.",
-            )
+        try:
+            if service and service.is_managed():
+                authentic = await self.request_is_manager_signed()
+            else:
+                authentic = await self.request_is_authentic()
+            if not authentic:
+                raise HTTPException(
+                    status_code=status.HTTP_401_UNAUTHORIZED,
+                    detail="The webhook signature is not correct. Make sure that Druks trusts the "
+                    "key or the secret that the sender signs with.",
+                )
+        except HTTPException as error:
+            if (
+                error.status_code == status.HTTP_401_UNAUTHORIZED
+                and PROBE_HEADER not in self.request.headers
+                and service
+                and await service.is_set_up()
+            ):
+                await mark_refusal(service.slug)
+            raise
 
         provider = self.provider or self.path
         key = self.get_delivery_key()

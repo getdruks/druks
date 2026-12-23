@@ -2385,7 +2385,7 @@ async def test_a_uses_step_calls_the_prompt_of_its_step_file_and_a_later_step_re
     assert json.loads(box.script.await_args.kwargs["stdin"])["workflow"]["summary"] == "A peer."
 
 
-@pytest.fixture
+@pytest_asyncio.fixture(loop_scope="module")
 async def mailgun_card(runtime):
     """The card of the Service file mailgun with a pasted key, for one test."""
     async with session_scope(runtime.engine):
@@ -2617,7 +2617,7 @@ async def test_a_run_pins_the_head_of_its_repository_once_and_each_box_clones_it
     assert not any("github" in secrets for secrets in box.secrets)
 
 
-@pytest.fixture
+@pytest_asyncio.fixture(loop_scope="module")
 async def github_app(runtime, monkeypatch):
     """A GitHub App connected for one test, which covers each repository."""
 
@@ -4145,7 +4145,7 @@ ORDERS = "acme-new-orders"
 CONFIRM_ORDER = "confirm-new-orders"
 
 
-@pytest.fixture
+@pytest_asyncio.fixture(loop_scope="module")
 async def orders_api(runtime, monkeypatch):
     """The order API of Acme, with the key ``ord-key`` on the card of acme_orders and no
     position of its watcher. Each request takes the next of ``answers``."""
@@ -4509,7 +4509,7 @@ CREATED_POSTS = [
 ]
 
 
-@pytest.fixture
+@pytest_asyncio.fixture(loop_scope="module")
 async def postiz_api(runtime, monkeypatch):
     """The API of the Postiz of the card, with the key ``pz-key``. Each request takes the
     next of ``answers``."""
@@ -5181,7 +5181,7 @@ REPLIED = {"account": "ig-1", "comment_id": "17865799348089039", "text": "Thanks
 META_ACCOUNTS = {"instagram": "ig-1", "facebook_pages": "page-1"}
 
 
-@pytest.fixture
+@pytest_asyncio.fixture(loop_scope="module")
 async def meta_api(runtime, monkeypatch):
     """Meta, for the Instagram account ``ig-1`` and the Facebook Page ``page-1`` of the
     installs, whose grants hold the token of their Page. Each request takes the next of

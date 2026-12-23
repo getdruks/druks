@@ -145,7 +145,8 @@ Examine the webhook path:
 3. Make sure that the provider URL is
    `https://<host>/_external/<provider>/events/`.
 4. Make sure that its webhook secret matches the service configuration in
-   **Settings → Connections → Services**.
+   **Settings → Connections → Services**. For 24 hours, the card of the service shows
+   when Druks last refused a request because it could not verify the sender.
 5. Examine the provider delivery log and `docker compose logs web`.
 
 When you set `urls.webhook_host`, the doctor sends an unsigned GitHub probe and

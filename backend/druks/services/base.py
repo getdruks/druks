@@ -22,6 +22,7 @@ from druks.secrets.datastructures import Audience
 from druks.secrets.enums import SecretKind
 from druks.secrets.models import VaultSecret
 from druks.settings import get_settings
+from druks.webhooks.deliveries import clear_refusal
 
 from . import auth
 from .exceptions import (
@@ -764,4 +765,5 @@ class Service:
             await connection.revoke("service_disconnected")
         if row := await VaultSecret.lookup(session, cls.secret_kind, audience):
             await row.revoke("user")
+        await clear_refusal(cls.slug)
         await McpServer.remove_login(session, cls.mcp_host)

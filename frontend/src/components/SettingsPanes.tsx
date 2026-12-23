@@ -990,6 +990,14 @@ function ServiceDetail({
           {service.connectedAt && (
             <p className="svc-meta">Connected {new Date(service.connectedAt).toLocaleString()}</p>
           )}
+          {service.webhookRefusedAt && (
+            <div className="mcp-error" role="alert">
+              Druks refused a request to the {service.title} webhook on{' '}
+              {new Date(service.webhookRefusedAt).toLocaleString()}, because it could not verify the
+              sender. Make sure that the webhook secret is the same on both sides. This message goes
+              away 24 hours after the last refusal.
+            </div>
+          )}
           {service.isOauth && <ServiceAccess service={service} />}
           {isAdmin && !formOpen && (
             <div className="svc-actions">

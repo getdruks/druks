@@ -60,6 +60,7 @@ class ServiceResponse(Schema):
     # The apps of sign_in_apps that show the items of a sign-in to the people of the app.
     shared_apps: list[str]
     connections: list[ConnectionResponse]
+    webhook_refused_at: datetime | None
 
     @classmethod
     def from_row(
@@ -72,6 +73,7 @@ class ServiceResponse(Schema):
         managed: bool = False,
         managed_by: str = "",
         install_url: str = "",
+        webhook_refused_at: datetime | None = None,
     ) -> "ServiceResponse":
         client = service.Authentication.get_client()
         return cls(
@@ -94,4 +96,5 @@ class ServiceResponse(Schema):
             sign_in_apps=service.list_sign_in_apps(),
             shared_apps=service.list_shared_apps(),
             connections=connections or [],
+            webhook_refused_at=webhook_refused_at,
         )

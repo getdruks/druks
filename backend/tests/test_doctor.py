@@ -581,7 +581,7 @@ def test_webhook_ingress_passes_on_druks_401(tmp_path: Path, monkeypatch) -> Non
     monkeypatch.setattr(
         doctor.httpx,
         "post",
-        lambda url, content, timeout: httpx.Response(401),
+        lambda url, content, headers, timeout: httpx.Response(401),
     )
     settings = make_settings(tmp_path, urls={"webhook_host": "hooks.example.com"})
 
@@ -596,7 +596,7 @@ def test_webhook_ingress_fails_on_foreign_404(tmp_path: Path, monkeypatch) -> No
     monkeypatch.setattr(
         doctor.httpx,
         "post",
-        lambda url, content, timeout: httpx.Response(404, headers={"server": "nginx"}),
+        lambda url, content, headers, timeout: httpx.Response(404, headers={"server": "nginx"}),
     )
     settings = make_settings(tmp_path, urls={"webhook_host": "hooks.example.com"})
 
