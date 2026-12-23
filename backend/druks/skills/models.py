@@ -1,14 +1,17 @@
 from collections.abc import Collection
 from datetime import datetime
+from pathlib import Path
 
 from sqlalchemy import Boolean, ForeignKey, String, select
 from sqlalchemy.ext.asyncio import AsyncSession
 from sqlalchemy.orm import Mapped, mapped_column, relationship
 
 from druks.core.models import Uuid7Pk
+from druks.locks import lock
 from druks.models import Base
+from druks.skills.constants import COLLECTION_LOCK_PREFIX
 from druks.skills.datastructures import InstalledSkill
-from druks.skills.install import remove_files
+from druks.skills.install import fetch_collection, parse_source, remove_files
 
 # The source of a collection that an admin uploaded, before the name of its folder.
 UPLOAD_SOURCE_PREFIX = "upload:"
@@ -37,6 +40,37 @@ class SkillCollection(Base, Uuid7Pk):
     async def get_for_source(cls, session: AsyncSession, source: str) -> "SkillCollection | None":
         result = await session.execute(select(cls).where(cls.source == source))
         return result.scalar_one_or_none()
+
+    @classmethod
+    async def get_for_repo(
+        cls, session: AsyncSession, host: str, repo: str
+    ) -> "SkillCollection | None":
+        """The collection that reads ``repo`` on ``host``. The source is the URL as the admin
+        typed it, and GitHub and GitLab ignore case in a path, so case does not count."""
+        for collection in await cls.list_all(session):
+            if not collection.is_upload:
+                source_host, source_repo = parse_source(collection.source)
+                if source_host == host and source_repo.lower() == repo.lower():
+                    return collection
+        return None
+
+    @classmethod
+    async def sync(
+        cls, session: AsyncSession, collection_id: str, skills_dir: Path
+    ) -> "SkillCollection | None":
+        """Read the repository of the collection again and take its skills. None when the
+        collection is gone. Each sync and removal of a collection commits before it lets the
+        next one start, so the next reads the skills and files that it left."""
+        async with lock(f"{COLLECTION_LOCK_PREFIX}{collection_id}"):
+            collection = await session.get(cls, collection_id, populate_existing=True)
+            if collection:
+                reserved_names = await Skill.installed_names(session) - {
+                    skill.name for skill in collection.skills
+                }
+                contents = await fetch_collection(collection.source, skills_dir, reserved_names)
+                await collection.replace_skills(contents.skills)
+                await session.commit()
+        return collection
 
     @classmethod
     async def create(

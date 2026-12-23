@@ -85,6 +85,15 @@ BRANCH_PIPELINE = {
     },
     "merge_request": None,
 }
+PUSH = {
+    "object_kind": "push",
+    "ref": "refs/heads/main",
+    "user_username": "ana",
+    "project": {**PROJECT, "default_branch": "main"},
+    "commits": [],
+}
+# A push to another branch than the default one.
+BRANCH_PUSH = {**PUSH, "ref": "refs/heads/fix-login"}
 APP_FILE = """
 apiVersion: druks/v1
 kind: App
@@ -158,6 +167,8 @@ async def test_gitlab_delivering_an_event_again_publishes_it_one_time(
         ("3c4d5e6f-7a8b-4c9d-8e0f-1a2b3c4d5e6f", MERGE_REQUEST),
         ("9e0f1a2b-3c4d-4e5f-8a6b-7c8d9e0f1a2b", PIPELINE),
         ("5a6b7c8d-9e0f-4a1b-8c2d-3e4f5a6b7c8d", BRANCH_PIPELINE),
+        ("1b2c3d4e-5f6a-4b7c-8d9e-0f1a2b3c4d5e", PUSH),
+        ("6f7a8b9c-0d1e-4f2a-8b3c-4d5e6f7a8b9c", BRANCH_PUSH),
     ]:
         body = json.dumps(payload).encode()
         sent_at = int(time.time())
@@ -182,6 +193,8 @@ async def test_gitlab_delivering_an_event_again_publishes_it_one_time(
         ("gitlab.merge_request_changed", {**project, **merge_request}),
         ("gitlab.pipeline_changed", {**project, **pipeline, "merge_request_iid": 16}),
         ("gitlab.pipeline_changed", {**project, **branch_pipeline, "merge_request_iid": None}),
+        ("gitlab.repo_pushed", {**project, "to_default_branch": True}),
+        ("gitlab.repo_pushed", {**project, "to_default_branch": False}),
     ]
 
 

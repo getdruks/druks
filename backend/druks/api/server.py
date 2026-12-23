@@ -76,7 +76,6 @@ from druks.settings import (
     load_settings,
     setup_logging,
 )
-from druks.skills.routes import router as skills_router
 from druks.teams.routes import router as teams_router
 from druks.tracing import init_tracing, instrument_app
 from druks.ui.exceptions import PageReadError
@@ -395,7 +394,6 @@ app.include_router(settings_router, dependencies=_identity_gate)
 app.include_router(apps_router, dependencies=_identity_gate)
 app.include_router(service_identities_router, dependencies=_identity_gate)
 app.include_router(oauth_router, dependencies=_identity_gate)
-app.include_router(skills_router, dependencies=_identity_gate)
 app.include_router(mcp_router, dependencies=_identity_gate)
 app.include_router(notifications_router, dependencies=_identity_gate)
 app.include_router(events_router, dependencies=_identity_gate)

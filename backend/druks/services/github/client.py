@@ -742,19 +742,24 @@ class GitHubClient:
         return base64.b64decode(content).decode()
 
     async def download_tarball(self, repo: str) -> bytes:
-        """Gzipped tarball of ``repo``'s default branch."""
+        """Gzipped tarball of the head commit of ``repo``'s default branch."""
         owner, name = repo.split("/", 1)
-        response = await self._github.rest.repos.async_download_tarball_archive(owner, name, "")
+        # GitHub serves the tarball of a branch from a cache for some seconds after a push, and
+        # the tarball of a commit as it is.
+        sha = await self.get_head_commit(repo)
+        response = await self._github.rest.repos.async_download_tarball_archive(owner, name, sha)
         return response.content
 
 
 async def download_public_tarball(repo: str) -> bytes:
-    """Gzipped tarball of a *public* repo's default branch.
+    """Gzipped tarball of the head commit of a *public* repo's default branch.
     Fetched anonymously — no App installation, unlike ``GitHubClient``, which acts
-    with an installation's token and so reaches only the repos the App is on."""
+    with an installation's token and so reaches only the repos the App is on. It reads
+    the commit first, as ``GitHubClient.download_tarball`` does."""
     owner, name = repo.split("/", 1)
     async with GitHub(timeout=DEFAULT_TIMEOUT, auto_retry=RETRY_SERVER_ERROR) as github:
-        response = await github.rest.repos.async_download_tarball_archive(owner, name, "")
+        sha = (await github.rest.repos.async_get_commit(owner, name, "HEAD")).parsed_data.sha
+        response = await github.rest.repos.async_download_tarball_archive(owner, name, sha)
         return response.content
 
 

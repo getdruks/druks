@@ -52,6 +52,13 @@ describe('SkillsPane', () => {
     expect(await screen.findByText(/synced 5m ago/)).toBeTruthy()
   })
 
+  it('names the hosts that a collection can come from', () => {
+    stubFetch([])
+    renderPane()
+    expect(screen.getAllByText(/GitHub, GitLab.com or Forgejo/)).toHaveLength(2)
+    expect(screen.getByPlaceholderText('git.example.com/org/repo')).toBeTruthy()
+  })
+
   it('uploads only the files of the skill folders, with their paths', async () => {
     const fetchMock = stubFetch([])
     renderPane()

@@ -1389,8 +1389,8 @@ def test_a_text_output_with_no_max_length_takes_the_length_of_its_type(manifests
 
 
 def test_an_instruction_with_skills_and_no_prompt_follows_its_skills(manifests):
-    (manifests / "skills.yaml").write_text(
-        APP_FILE.replace("peer_tracker", "skills")
+    (manifests / "pricing.yaml").write_text(
+        APP_FILE.replace("peer_tracker", "pricing")
         + textwrap.dedent("""
             instructions:
               - name: price
@@ -1401,7 +1401,7 @@ def test_an_instruction_with_skills_and_no_prompt_follows_its_skills(manifests):
     )
     loader.load_installed_apps()
 
-    assert get_instruction("skills.price").prompt_text == (
+    assert get_instruction("pricing.price").prompt_text == (
         "Follow the skills pricing-research, tables. Give the answer that the schema asks for."
     )
 

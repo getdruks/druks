@@ -1,6 +1,6 @@
 import os
 import subprocess
-from contextlib import asynccontextmanager
+from contextlib import asynccontextmanager, nullcontext
 from types import SimpleNamespace
 from typing import Any
 from unittest.mock import AsyncMock, Mock, call
@@ -92,6 +92,29 @@ async def test_get_merge_commit_reads_the_sha_of_the_merge() -> None:
 
     _, variables = github.async_graphql.await_args.args
     assert variables == {"owner": "o", "name": "r", "number": 81}
+
+
+@pytest.mark.parametrize("is_public", [False, True])
+async def test_a_tarball_is_of_the_head_commit(monkeypatch, is_public) -> None:
+    repos = SimpleNamespace(
+        async_get_commit=AsyncMock(
+            return_value=SimpleNamespace(parsed_data=SimpleNamespace(sha="head-sha"))
+        ),
+        async_download_tarball_archive=AsyncMock(return_value=SimpleNamespace(content=b"tarball")),
+    )
+    github = SimpleNamespace(rest=SimpleNamespace(repos=repos))
+
+    if is_public:
+        monkeypatch.setattr(github_api, "GitHub", lambda **_: nullcontext(github))
+        archive = await github_api.download_public_tarball("ClawHaven/example")
+    else:
+        archive = await _TestGitHubClient(github).download_tarball("ClawHaven/example")
+
+    assert archive == b"tarball"
+    repos.async_get_commit.assert_awaited_once_with("ClawHaven", "example", "HEAD")
+    repos.async_download_tarball_archive.assert_awaited_once_with(
+        "ClawHaven", "example", "head-sha"
+    )
 
 
 async def test_enable_auto_merge_uses_squash_mutation() -> None:

@@ -488,7 +488,16 @@ The Skills page shows the reason under its title. See
 | Skill names already installed: … | Another collection has a skill with that name. Rename the skill, or remove that collection. |
 | A folder named … is already uploaded. | Press **Upload again** on its card, or remove it first. |
 | This collection comes from a folder. Press Upload again. | An uploaded collection has no repository to sync. |
-| This collection comes from GitHub. Press Sync now. | A GitHub collection reads its repository, not a folder. |
+| This collection comes from a repository. Press Sync now. | A collection of a repository reads its repository, not a folder. |
+| Not a repository on github.com, gitlab.com or …: … | Give the URL of a repository on GitHub, GitLab.com, or the host on the Forgejo card. |
+| gitlab.com needs the service gitlab. Turn it on with [services.gitlab] in druks.toml. | Turn on GitLab, then connect its card. See [GitLab](services/gitlab.md). |
+| Not a repository on github.com or gitlab.com: …. A Forgejo host needs the service forgejo. Turn it on with [services.forgejo] in druks.toml. | Check the host of the URL. A host other than GitHub and GitLab.com is a Forgejo host: turn on Forgejo, then connect its card. See [Forgejo](services/forgejo.md). |
+
+When the skills of a repository do not change after a push, check that Druks
+receives the push events of the repository: the GitHub App is installed on it,
+or its GitLab or Forgejo webhook sends pushes. Druks starts the sync a few
+seconds after the last push. A sync that Druks refused, or that could not reach the
+repository, sends each admin a notification with the reason.
 
 ## A browser profile does not work
 

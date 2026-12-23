@@ -3,18 +3,19 @@ from contextlib import contextmanager
 from pathlib import Path
 
 from fastapi import APIRouter, Body, Depends, HTTPException, UploadFile, status
-from githubkit.exception import RequestFailed, RequestTimeout
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from druks.accounts.dependencies import current_admin_account
 from druks.api.dependencies import SessionDep, SettingsDep
 from druks.files.constants import MAX_UPLOAD_BYTES
+from druks.locks import lock
 
 from . import install
+from .constants import COLLECTION_LOCK_PREFIX
 from .models import UPLOAD_SOURCE_PREFIX, Skill, SkillCollection
 from .schemas import CollectionResponse, SkillResponse
 
-router = APIRouter(prefix="/api/skills", tags=["skills"])
+router = APIRouter()
 
 
 @router.get("", response_model=list[CollectionResponse])
@@ -77,13 +78,10 @@ async def sync_collection(
             status_code=422, detail="This collection comes from a folder. Press Upload again."
         )
     with _install_errors(settings.skills_dir):
-        contents = await install.fetch_collection(
-            collection.source,
-            settings.skills_dir,
-            await Skill.installed_names(session) - {skill.name for skill in collection.skills},
-        )
-    await collection.replace_skills(contents.skills)
-    return collection
+        synced = await SkillCollection.sync(session, collection_id, settings.skills_dir)
+    if not synced:
+        raise HTTPException(status_code=404, detail=f"Collection {collection_id!r} not found")
+    return synced
 
 
 @router.post(
@@ -97,7 +95,7 @@ async def upload_collection_again(
     collection = await _get_collection(session, collection_id)
     if not collection.is_upload:
         raise HTTPException(
-            status_code=422, detail="This collection comes from GitHub. Press Sync now."
+            status_code=422, detail="This collection comes from a repository. Press Sync now."
         )
     folder_files = await _read_folder(files)
     with _install_errors(settings.skills_dir):
@@ -131,12 +129,15 @@ async def set_skill_enabled(
 
 @router.delete("/{collection_id}", status_code=204, dependencies=[Depends(current_admin_account)])
 async def remove_collection(session: SessionDep, collection_id: str) -> None:
-    collection = await session.get(SkillCollection, collection_id)
-    if not collection:
-        raise HTTPException(status_code=404, detail=f"Collection {collection_id!r} not found")
-    for skill in collection.skills:
-        install.remove_files(skill.path)
-    await collection.delete()
+    # Under the lock of a sync, so that a sync that waits does not write the files back.
+    async with lock(f"{COLLECTION_LOCK_PREFIX}{collection_id}"):
+        collection = await session.get(SkillCollection, collection_id)
+        if not collection:
+            raise HTTPException(status_code=404, detail=f"Collection {collection_id!r} not found")
+        for skill in collection.skills:
+            install.remove_files(skill.path)
+        await collection.delete()
+        await session.commit()
 
 
 async def _get_collection(session: AsyncSession, collection_id: str) -> SkillCollection:
@@ -161,7 +162,7 @@ async def _read_folder(files: list[UploadFile]) -> dict[str, bytes]:
 def _install_errors(skills_dir: Path) -> Iterator[None]:
     try:
         yield
-    except (ValueError, RequestFailed, RequestTimeout) as error:
+    except install.FETCH_ERRORS as error:
         raise HTTPException(status_code=422, detail=str(error)) from error
     except OSError as error:
         # A write failure (missing/unwritable skills_dir, disk full) is a server

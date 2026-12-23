@@ -1,21 +1,34 @@
+import asyncio
 import io
 import tarfile
 from datetime import UTC, datetime
+from importlib import import_module
 from pathlib import Path
 from types import SimpleNamespace
 from typing import Any
+from unittest.mock import AsyncMock, MagicMock
 
 import httpx
 import pytest
+from druks.accounts.enums import Role
+from druks.accounts.models import Account
 from druks.db import db_session
+from druks.durable.constants import TASK_QUEUE
+from druks.locks import lock
+from druks.notifications.models import Notification
+from druks.registry import service_registry
 from druks.services.github.exceptions import GitHubAppNotInstalledError
+from druks.settings import get_settings
+from druks.signals import publish
+from druks.skills import constants as skills
 from druks.skills import install as install_mod
 from druks.skills import routes as routes_mod
+from druks.skills import subscribers, tasks
 from druks.skills.datastructures import CollectionContents, InstalledSkill
 from druks.skills.models import Skill, SkillCollection
 from druks.testing import configure_app_for_test, make_settings
 from fastapi.testclient import TestClient
-from githubkit.exception import RequestFailed
+from githubkit.exception import RequestError, RequestFailed
 from githubkit.response import Response
 
 
@@ -149,13 +162,26 @@ async def test_fetch_collection_rejects_path_traversal(tmp_path, monkeypatch):
         await _fetch("https://github.com/owner/repo", tmp_path)
 
 
-def test_scheme_less_github_url_accepted():
-    assert install_mod._parse_github_repo("github.com/owner/repo") == "owner/repo"
+@pytest.mark.parametrize(
+    ("url", "source"),
+    [
+        ("github.com/owner/repo", ("github.com", "owner/repo")),
+        ("https://www.github.com/owner/repo.git", ("github.com", "owner/repo")),
+        ("https://github.com/owner/repo/tree/main/skills", ("github.com", "owner/repo")),
+        ("https://gitlab.com/acme/tools/skills", ("gitlab.com", "acme/tools/skills")),
+        ("https://gitlab.com/acme/skills/-/tree/main", ("gitlab.com", "acme/skills")),
+        ("https://www.gitlab.com/acme/skills", ("gitlab.com", "acme/skills")),
+        ("https://Git.Example.com/acme/skills/src/branch/main", ("git.example.com", "acme/skills")),
+        ("https://www.example.com/acme/skills", ("www.example.com", "acme/skills")),
+    ],
+)
+def test_a_source_is_the_host_and_the_path_of_its_repository(url, source):
+    assert install_mod.parse_source(url) == source
 
 
-def test_non_github_url_rejected():
-    with pytest.raises(ValueError, match="GitHub"):
-        install_mod._parse_github_repo("https://gitlab.com/owner/repo")
+def test_a_source_with_no_repository_is_refused():
+    with pytest.raises(ValueError, match="Not a repository URL"):
+        install_mod.parse_source("https://github.com/owner")
 
 
 async def test_collection_create_get_cascade_delete(druks_db):
@@ -560,7 +586,7 @@ def test_sync_and_upload_again_name_the_other_button(tmp_path, monkeypatch):
     )
     assert (upload.status_code, upload.json()["detail"]) == (
         422,
-        "This collection comes from GitHub. Press Sync now.",
+        "This collection comes from a repository. Press Sync now.",
     )
     assert listed == {github_id: False, upload_id: True}
 
@@ -572,3 +598,328 @@ async def test_github_import_reads_only_the_skill_folders(tmp_path, monkeypatch)
     )
     contents = await _fetch("https://github.com/owner/repo", tmp_path)
     assert [skill.name for skill in contents.skills] == ["alpha"]
+
+
+@pytest.fixture
+def gitlab(declared_services, monkeypatch):
+    # No app of the suite uses GitLab, so only the tests that need it declare it.
+    module = import_module("druks.services.gitlab")
+    service_registry.register(module.Gitlab)
+    card = SimpleNamespace(identity={}, secrets={"api_key": "glpat-secret-gitlab-token"})
+    monkeypatch.setattr(module.Gitlab, "get", AsyncMock(return_value=card))
+    return module
+
+
+def _service_answers(monkeypatch, *answers: httpx.Response) -> list[httpx.Request]:
+    """The service: each request takes the next of ``answers``. Returns the requests."""
+    requests: list[httpx.Request] = []
+    queued = list(answers)
+
+    def handle(request: httpx.Request) -> httpx.Response:
+        requests.append(request)
+        return queued.pop(0)
+
+    async def handle_async_request(self, request):
+        return await httpx.MockTransport(handle).handle_async_request(request)
+
+    monkeypatch.setattr(httpx.AsyncHTTPTransport, "handle_async_request", handle_async_request)
+    return requests
+
+
+async def test_a_gitlab_collection_reads_the_default_branch_with_the_token(
+    tmp_path, monkeypatch, gitlab
+):
+    archive = _tarball("skills-main-abc", {"alpha/SKILL.md": _skill_md("alpha")})
+    requests = _service_answers(monkeypatch, httpx.Response(200, content=archive))
+
+    contents = await _fetch("https://gitlab.com/acme/tools/skills", tmp_path)
+
+    assert contents.name == "acme/tools/skills"
+    assert [skill.name for skill in contents.skills] == ["alpha"]
+    [request] = requests
+    assert str(request.url) == (
+        "https://gitlab.com/api/v4/projects/acme%2Ftools%2Fskills/repository/archive.tar.gz"
+    )
+    assert request.headers["authorization"] == "Bearer glpat-secret-gitlab-token"
+
+
+async def test_a_refusal_of_gitlab_refuses_the_collection(tmp_path, monkeypatch, gitlab):
+    _service_answers(monkeypatch, httpx.Response(404, json={"message": "404 Project Not Found"}))
+
+    with pytest.raises(ValueError, match="404 Project Not Found"):
+        await _fetch("https://gitlab.com/acme/skills", tmp_path)
+
+
+async def test_a_gitlab_collection_needs_gitlab_on(tmp_path, declared_services):
+    service_registry._items.pop("gitlab", None)
+
+    with pytest.raises(ValueError, match=r"Turn it on with \[services.gitlab\]"):
+        await _fetch("https://gitlab.com/acme/skills", tmp_path)
+
+
+@pytest.fixture
+def forgejo(declared_services, monkeypatch):
+    # No app of the suite uses Forgejo, so only the tests that need it declare it.
+    module = import_module("druks.services.forgejo")
+    service_registry.register(module.Forgejo)
+    card = SimpleNamespace(identity={"host": "git.example.com"}, secrets={"api_key": "fj-token"})
+    monkeypatch.setattr(module.Forgejo, "get", AsyncMock(return_value=card))
+    return module
+
+
+async def test_a_forgejo_collection_reads_the_default_branch_with_the_token(
+    tmp_path, monkeypatch, forgejo
+):
+    archive = _tarball("skills", {"alpha/SKILL.md": _skill_md("alpha")})
+    requests = _service_answers(
+        monkeypatch,
+        httpx.Response(200, json={"full_name": "acme/skills", "default_branch": "trunk"}),
+        httpx.Response(200, content=archive),
+    )
+
+    contents = await _fetch("https://git.example.com/acme/skills", tmp_path)
+
+    assert contents.name == "acme/skills"
+    assert [skill.name for skill in contents.skills] == ["alpha"]
+    assert [str(request.url) for request in requests] == [
+        "https://git.example.com/api/v1/repos/acme/skills",
+        "https://git.example.com/api/v1/repos/acme/skills/archive/trunk.tar.gz",
+    ]
+    assert {request.headers["authorization"] for request in requests} == {"token fj-token"}
+
+
+async def test_a_refusal_of_forgejo_refuses_the_collection(tmp_path, monkeypatch, forgejo):
+    _service_answers(
+        monkeypatch, httpx.Response(404, json={"message": "The target couldn't be found."})
+    )
+
+    with pytest.raises(ValueError, match="The target couldn't be found."):
+        await _fetch("https://git.example.com/acme/skills", tmp_path)
+
+
+async def test_a_collection_on_another_host_than_forgejo_is_refused(tmp_path, forgejo):
+    with pytest.raises(
+        ValueError, match="Not a repository on github.com, gitlab.com or git.example.com"
+    ):
+        await _fetch("https://codeberg.org/acme/skills", tmp_path)
+
+
+async def test_a_collection_on_another_host_needs_forgejo_on(tmp_path, declared_services):
+    service_registry._items.pop("forgejo", None)
+
+    with pytest.raises(
+        ValueError,
+        match=r"Not a repository on github.com or gitlab.com: .* Turn it on with "
+        r"\[services.forgejo\]",
+    ):
+        await _fetch("https://git.example.com/acme/skills", tmp_path)
+
+
+async def _add_collection(monkeypatch, skills_dir: Path) -> SkillCollection:
+    """The collection of github.com/owner/repo, with the skill alpha."""
+    source = "https://github.com/owner/repo"
+    _patch_download(monkeypatch, _tarball("root", {"alpha/SKILL.md": _skill_md("alpha")}))
+    contents = await _fetch(source, skills_dir)
+    return await SkillCollection.create(
+        db_session(), source=source, name=contents.name, skills=contents.skills
+    )
+
+
+# alpha, and beta, which is new to the collection.
+TWO_SKILLS = {"alpha/SKILL.md": _skill_md("alpha"), "beta/SKILL.md": _skill_md("beta")}
+
+
+def _patch_debouncer(monkeypatch) -> MagicMock:
+    debouncer = MagicMock()
+    debouncer.return_value.debounce_async = AsyncMock()
+    monkeypatch.setattr(subscribers, "DebouncerClient", debouncer)
+    return debouncer
+
+
+@pytest.mark.parametrize(
+    ("source", "event", "facts"),
+    [
+        (
+            "https://github.com/Owner/Repo",
+            "github.repo_pushed",
+            {"repo": "owner/repo", "paths": []},
+        ),
+        (
+            "https://gitlab.com/acme/tools/skills",
+            "gitlab.repo_pushed",
+            {"project_id": 42, "project_path": "acme/tools/skills"},
+        ),
+        (
+            "https://git.example.com/acme/skills",
+            "forgejo.repo_pushed",
+            {"repo": "acme/skills"},
+        ),
+    ],
+    ids=["github", "gitlab", "forgejo"],
+)
+async def test_a_push_to_the_default_branch_waits_for_the_pushes_after_it(
+    druks_db, tmp_path, monkeypatch, forgejo, source, event, facts
+):
+    collection = await _add_collection(monkeypatch, tmp_path)
+    collection.source = source
+    await druks_db.flush()
+    debouncer = _patch_debouncer(monkeypatch)
+
+    await publish(event, **facts, to_default_branch=False)
+    assert debouncer.call_count == 0
+    await publish(event, **facts, to_default_branch=True)
+
+    [(_client, options), timeout] = [debouncer.call_args.args, debouncer.call_args.kwargs]
+    assert options == {"workflow_name": "skills.sync_skill_collection", "queue_name": TASK_QUEUE}
+    assert timeout == {"debounce_timeout_sec": skills.SYNC_DELAY_LIMIT_SECONDS}
+    debouncer.return_value.debounce_async.assert_awaited_once_with(
+        collection.id, skills.SYNC_DELAY_SECONDS, {"collection_id": collection.id}
+    )
+
+
+async def test_a_push_to_the_same_path_on_another_host_queues_nothing(
+    druks_db, tmp_path, monkeypatch
+):
+    await _add_collection(monkeypatch, tmp_path)
+    debouncer = _patch_debouncer(monkeypatch)
+
+    await publish(
+        "gitlab.repo_pushed", project_id=42, project_path="owner/repo", to_default_branch=True
+    )
+
+    assert debouncer.call_count == 0
+
+
+async def test_a_sync_after_a_push_takes_the_new_skills(druks_db, monkeypatch, tmp_data_dir):
+    skills_dir = get_settings().skills_dir
+    collection = await _add_collection(monkeypatch, skills_dir)
+    _patch_download(
+        monkeypatch,
+        _tarball("root", TWO_SKILLS),
+    )
+
+    await tasks.sync_skill_collection._function(collection_id=collection.id)
+
+    assert [skill.name for skill in collection.skills] == ["alpha", "beta"]
+    assert (skills_dir / "beta" / "SKILL.md").exists()
+
+
+def _refused_with_a_clash(monkeypatch) -> None:
+    _patch_download(
+        monkeypatch,
+        _tarball("root", TWO_SKILLS),
+    )
+
+
+def _refused_by_github(monkeypatch) -> None:
+    async def fake_download(repo):
+        request = httpx.Request("GET", "https://api.github.com/repos/owner/repo/tarball")
+        raise RequestFailed(Response(httpx.Response(502, request=request), Any))
+
+    monkeypatch.setattr(install_mod, "download_public_tarball", fake_download)
+
+
+def _github_out_of_reach(monkeypatch) -> None:
+    async def fake_download(repo):
+        raise RequestError(httpx.ConnectError("Name or service not known"))
+
+    monkeypatch.setattr(install_mod, "download_public_tarball", fake_download)
+
+
+@pytest.mark.parametrize(
+    ("refuse", "reason"),
+    [
+        (_refused_with_a_clash, "Skill names already installed: beta"),
+        (_refused_by_github, "502"),
+        (_github_out_of_reach, "Name or service not known"),
+    ],
+    ids=["clash", "download", "network"],
+)
+async def test_a_refused_sync_keeps_the_skills_and_tells_each_admin_once(
+    druks_db, monkeypatch, tmp_data_dir, refuse, reason
+):
+    skills_dir = get_settings().skills_dir
+    collection = await _add_collection(monkeypatch, skills_dir)
+    await SkillCollection.create(
+        druks_db,
+        source="upload:other",
+        name="other",
+        skills=[InstalledSkill(name="beta", description="", path="/p/beta", content_hash="b")],
+    )
+    accounts = []
+    for email, role in [
+        ("ana@example.com", Role.ADMIN),
+        ("bo@example.com", Role.ADMIN),
+        ("cy@example.com", Role.MEMBER),
+    ]:
+        account = await Account.get_or_create(druks_db, email)
+        account.role = role
+        accounts.append(account)
+    await druks_db.flush()
+    refuse(monkeypatch)
+
+    await tasks.sync_skill_collection._function(collection_id=collection.id)
+    await tasks.sync_skill_collection._function(collection_id=collection.id)
+
+    assert [skill.name for skill in collection.skills] == ["alpha"]
+    received = [
+        await Notification.list_for_account(druks_db, account.id, reason=skills.SYNC_FAILED_REASON)
+        for account in accounts
+    ]
+    assert [len(notifications) for notifications in received] == [1, 1, 0]
+    body = received[0][0].body
+    assert body.startswith(
+        "A push to owner/repo did not update its skills, so they stay as they were. "
+    )
+    assert reason in body
+
+
+async def test_a_sync_that_waits_for_a_removal_finds_the_collection_gone(
+    druks_db, monkeypatch, tmp_data_dir
+):
+    skills_dir = get_settings().skills_dir
+    collection = await _add_collection(monkeypatch, skills_dir)
+    collection_id = collection.id
+
+    async with lock(f"{skills.COLLECTION_LOCK_PREFIX}{collection_id}"):
+        waiting = asyncio.create_task(SkillCollection.sync(druks_db, collection_id, skills_dir))
+        await asyncio.sleep(0.5)
+        assert not waiting.done()
+        for skill in collection.skills:
+            install_mod.remove_files(skill.path)
+        await collection.delete()
+
+    assert await waiting is None
+    assert not (skills_dir / "alpha").exists()
+
+
+async def test_a_removal_waits_for_a_sync_of_the_collection(
+    druks_db, druks_client, monkeypatch, tmp_data_dir
+):
+    collection = await _add_collection(monkeypatch, get_settings().skills_dir)
+
+    async with lock(f"{skills.COLLECTION_LOCK_PREFIX}{collection.id}"):
+        removal = asyncio.create_task(druks_client.delete(f"/api/skills/{collection.id}"))
+        await asyncio.sleep(0.5)
+        assert not removal.done()
+
+    assert (await removal).status_code == 204
+
+
+async def test_a_sync_now_that_waits_for_a_removal_answers_not_found(
+    druks_db, druks_client, monkeypatch, tmp_data_dir
+):
+    skills_dir = get_settings().skills_dir
+    collection = await _add_collection(monkeypatch, skills_dir)
+    collection_id = collection.id
+
+    async with lock(f"{skills.COLLECTION_LOCK_PREFIX}{collection_id}"):
+        sync = asyncio.create_task(druks_client.post(f"/api/skills/{collection_id}/sync"))
+        await asyncio.sleep(0.5)
+        assert not sync.done()
+        for skill in collection.skills:
+            install_mod.remove_files(skill.path)
+        await collection.delete()
+
+    assert (await sync).status_code == 404
+    assert not (skills_dir / "alpha").exists()
