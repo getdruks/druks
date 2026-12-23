@@ -483,29 +483,22 @@ export function renameValue(text: string, path: FilePath, name: string, { giver,
   return next
 }
 
-/** The filters of the start that ``event`` has no field for. */
-export function lostFilters({ onEvent = {} }: WorkflowDraft['runs'], event?: WorkflowEventChoice) {
-  const fields = event?.inputs.map((input) => input.name) ?? []
-  return Object.values(onEvent).flatMap((filters) => Object.keys(filters)).filter((name) => !fields.includes(name))
-}
-
-function changeEvent(text: string, name: string, lost: string[]) {
+function changeEvent(text: string, name: string) {
   const { key } = (documentOf(text).getIn(['runs', 'onEvent'], true) as YAMLMap<Node, Node>).items[0]!
   const [start, end] = key.range!
-  const renamed = rightEdit(text, (document) => {
+  return rightEdit(text, (document) => {
     (document.getIn(['runs', 'onEvent']) as YAMLMap).items[0]!.key = document.createNode(name)
   }, text.slice(0, start) + inline(name) + text.slice(end))
-  return lost.reduce((next, filter) => writeValue(next, ['runs', 'onEvent', name, filter], null), renamed)
 }
 
-/** The text with another start. ``event`` is the choice that ``value`` names for ``onEvent``. It
- * keeps the filters on the fields that it has too. */
+/** The text with another start. ``event`` is the choice that ``value`` names for ``onEvent``.
+ * Another event keeps the keys under the event that it replaces. */
 export function changeStart(text: string, key: StartKind, value: string | boolean, event?: WorkflowEventChoice) {
   const { runs } = readWorkflow(text)!
   const starts: Partial<Record<StartKind, unknown>> = { onEvent: { [String(value)]: {} }, onWorkflowFinished: [value] }
   const hasEvent = Object.keys(runs.onEvent ?? {}).length > 0
   let next = key === 'onEvent' && hasEvent
-    ? changeEvent(text, String(value), lostFilters(runs, event))
+    ? changeEvent(text, String(value))
     : writeValue(text, ['runs', key], starts[key] ?? value)
   for (const other of ['onEvent', 'onSchedule', 'onWorkflowFinished']) {
     if (other !== key && other in runs) next = writeValue(next, ['runs', other], null)

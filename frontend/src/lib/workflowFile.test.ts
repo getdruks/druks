@@ -129,10 +129,20 @@ steps: [
     const called = event.replace('run: date', 'call: shop.send, with: {post: {to: ["{{ workflow.items }}"]}}')
     expect(declareInputs(called, steps(event), steps(called))).toBe(called + '  - {name: items, type: number, many: true, optional: true}\n')
 
-    const sold = 'kind: Workflow\nruns: {onEvent: {shop.sold: {items: tea, note: gift}}}\nsteps: [{name: print, outputs: [{name: items, value: tea}]}, {name: read, run: echo .workflow.items}]\n'
-    expect(changeStart(sold, 'onEvent', 'shop.returned', events['shop.returned'])).toBe(sold.replace('sold: {items: tea, note: gift}', 'returned: {items: tea}'))
+    const sold = 'kind: Workflow\nruns: {onEvent: {shop.sold: {when: "{{ event.items }}", includeBots: true}}}\nsteps: [{name: print, outputs: [{name: items, value: tea}]}, {name: read, run: echo .workflow.items}]\n'
+    expect(changeStart(sold, 'onEvent', 'shop.returned', events['shop.returned'])).toBe(sold.replace('shop.sold', 'shop.returned'))
     const described = writeValue(sold, ['description'], 'Print it')
     expect(declareInputs(described, steps(sold), steps(described))).toBe(described)
+  })
+
+  it('makes an input optional for another event only when no line of inputs under the event fills it', () => {
+    const event = { service: 'Shop', label: null, schedule: null, signIn: null, watcher: null, inputs: [] }
+    const events = { 'shop.sold': event, 'shop.returned': event }
+    const steps = (text: string) => workflowSteps(readWorkflow(text)!, events, {})
+    const sold = 'kind: Workflow\nruns: {onEvent: {shop.sold: {inputs: {buyer: "{{ event.name }}"}}}}\ninputs: [{name: buyer, type: text}, {name: note, type: text}]\nsteps: []\n'
+    const returned = changeStart(sold, 'onEvent', 'shop.returned', event)
+    expect(declareInputs(returned, steps(sold), steps(returned)))
+      .toBe(sold.replace('shop.sold', 'shop.returned').replace('note, type: text', 'note, type: text, optional: true'))
   })
 
   it.each(['steps: [', 'steps: [draft]', 'steps: &steps []', 'steps: [{<<: {name: read}}]', 'runs: {onEvent: []}'])(

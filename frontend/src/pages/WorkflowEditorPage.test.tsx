@@ -237,6 +237,20 @@ describe('WorkflowEditorPage', () => {
     expect(screen.getByRole('radio', { name: 'Mail arrives' })).toBeTruthy()
   })
 
+  it('keeps the keys under an event for another event, and names them when the start is no event any more', async () => {
+    const text = `${SAMPLE}runs:\n  onEvent:\n    outlook_mail.email_received:\n      when: "{{ event.subject }}"\n      includeBots: true\n`
+    vi.spyOn(api, 'readWorkflowFile').mockResolvedValue({ ...SAVED, text })
+    vi.spyOn(api, 'checkWorkflowFile').mockResolvedValue(VALID)
+    renderEditor(<WorkflowEditPage />, '/workflows/edit?file=scan.yaml')
+
+    fireEvent.click(await screen.findByText('When a new email arrives in Outlook'))
+    fireEvent.click(screen.getByRole('radio', { name: 'A new email arrives in Junk Email' }))
+    expect(screen.getByText('The start has changed.')).toBeTruthy()
+    expect(screen.getByText('The file also has when, includeBots. A change here keeps them.')).toBeTruthy()
+    fireEvent.change(screen.getByLabelText('How it starts'), { target: { value: 'onSchedule' } })
+    expect(screen.getByText('The start has changed. The file no longer has when, includeBots.')).toBeTruthy()
+  })
+
   it('shows the access of a service step, and changes the access of a script behind Change', async () => {
     const text = `${SAMPLE.replace('run: echo', 'call: google_drive.get_file, access: [google_drive.read]')}runs:\n  onEvent:\n    google_drive.file_created: {}\n`
     vi.spyOn(api, 'readWorkflowFile').mockResolvedValue({ ...SAVED, text })

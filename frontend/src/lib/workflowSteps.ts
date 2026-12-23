@@ -133,12 +133,13 @@ function fitInputs(text: string, before: WorkflowSteps, after: WorkflowSteps) {
   const oldSignIn = before.event?.signIn
   const runsAfter = after.previousNames.length > 0
   const hasOnlyForm = !after.event && !runsAfter && runs.onSchedule === undefined
+  const mapped = Object.values(runs.onEvent ?? {}).flatMap((entry) => Object.keys(entry.inputs ?? {}))
   let next = text
   // From the last one, so that a removal does not move the inputs that are left.
   for (let index = inputs.length - 1; index >= 0; index--) {
     const { name, type, optional } = inputs[index]!
     if (signIn && type === signIn.slug) continue
-    const isGiven = after.supplied.some((entry) => entry.name === name)
+    const isGiven = mapped.includes(name) || after.supplied.some((entry) => entry.name === name)
     const wasGiven = before.file.runs.onDemand || before.supplied.some((entry) => entry.name === name)
     const isLost = wasGiven && !isGiven && !runs.onDemand
       // The form cannot tell whether such a script reads it.
