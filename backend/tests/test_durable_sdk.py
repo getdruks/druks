@@ -1,6 +1,7 @@
 import asyncio
 import contextlib
 import os
+from dataclasses import replace
 from datetime import UTC, datetime, timedelta
 from operator import attrgetter
 from types import SimpleNamespace
@@ -60,6 +61,7 @@ from druks.durable.models import AgentCall, Artifact
 from druks.events.models import Event
 from druks.exceptions import PermissionDenied, SessionNotBoundError
 from druks.harnesses.exceptions import HarnessTimeoutError
+from druks.harnesses.registry import get_harnesses
 from druks.mcp.constants import RIG_SERVER_NAME
 from druks.mcp.server import create_mcp_app
 from druks.models import StoredSubject
@@ -1288,6 +1290,31 @@ async def test_an_agent_call_is_recorded_on_its_run_with_its_accounts_subscripti
     assert recorded[0].subscription.account_id == account_id
     assert not recorded[0].api_key_id
     assert held == [False, False]
+
+
+@pytest.mark.parametrize("harness", get_harnesses(), ids=attrgetter("name"))
+async def test_an_agent_call_keeps_the_name_of_the_harness_that_ran_it(
+    runtime, monkeypatch, harness
+):
+    get_config = Instruction._get_config
+
+    async def _get_config(self, *args, **kwargs):
+        config = await get_config(self, *args, **kwargs)
+        return replace(config, harness_class=harness, model=harness.default_model)
+
+    monkeypatch.setattr(Instruction, "_get_config", _get_config)
+    monkeypatch.setattr(
+        "druks.sandbox.client.Client.ephemeral",
+        _fake_ephemeral_returning({"action": "ship"}, seen=[], held=[]),
+    )
+    monkeypatch.setattr("druks.workflows.get_template", _fake_template)
+
+    workflow_id = await runtime.AgentFlow.start(subject=None, repo="owner/app")
+    await _wait_for_run(runtime.engine, workflow_id, lambda run: run.state == RunState.FINISHED)
+    async with get_session(runtime.engine) as session:
+        [call] = await session.scalars(select(AgentCall).where(AgentCall.run_id == workflow_id))
+
+    assert call.harness == harness.name
 
 
 async def test_body_level_agent_output_lands_on_the_journal(runtime, monkeypatch):

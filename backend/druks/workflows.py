@@ -3051,6 +3051,7 @@ class Instruction:
                         call_id=call_id,
                         run_id=workflow_id,
                         model=model,
+                        harness=harness.name,
                         agent=self.id,
                         host_id=runner.host_id,
                         subscription_id=subscription_id,

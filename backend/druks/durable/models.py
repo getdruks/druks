@@ -1005,6 +1005,9 @@ class AgentCall(Base, Uuid7Pk):
     # knows what ran it. Cost analysis reads it. The id can name no current harness
     # once ids churn.
     model: Mapped[str] = mapped_column(String)
+    # The name of the harness that ran the call, such as "claude" or "codex". Usage counts
+    # calls by it.
+    harness: Mapped[str | None] = mapped_column(String)
     # The run this LLM call ran in. ON DELETE CASCADE. A call never outlives it.
     run_id: Mapped[str] = mapped_column(ForeignKey("durable_runs.id", ondelete="CASCADE"))
     run: Mapped["Run"] = relationship(back_populates="agent_calls", lazy="joined")
@@ -1091,6 +1094,7 @@ class AgentCall(Base, Uuid7Pk):
         call_id: str,
         run_id: str,
         model: str,
+        harness: str,
         agent: str,
         host_id: str,
         subscription_id: str | None,
@@ -1121,6 +1125,7 @@ class AgentCall(Base, Uuid7Pk):
                     run_id=run_id,
                     agent=agent,
                     model=model,
+                    harness=harness,
                     sandbox_host_id=host_id,
                     subscription_id=subscription_id,
                     api_key_id=api_key_id,
