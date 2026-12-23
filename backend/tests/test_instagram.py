@@ -482,6 +482,7 @@ async def test_a_comment_publishes_in_the_conversation_of_the_other_person(
                 "account": ACCOUNT,
                 "person": PERSON,
                 "direction": direction,
+                "author_is_bot": False,
                 "kind": "comment",
                 "text": "How much is it?",
                 "sent_at": datetime(2026, 12, 18, 9, 5, 2, tzinfo=UTC),
@@ -499,6 +500,26 @@ async def test_a_comment_publishes_in_the_conversation_of_the_other_person(
         f"{GRAPH}/{COMMENT}?fields=timestamp",
         f"Bearer token-{PAGE}",
     )
+
+
+@pytest.mark.usefixtures("manager_keys")
+async def test_a_public_reply_from_druks_has_a_bot_as_its_author(
+    installed, instagram, meta, published
+):
+    sender = await instagram.get_client()
+    meta.answers = [
+        httpx.Response(200, json={"id": COMMENT}),
+        httpx.Response(200, json={"id": PARENT, "from": {"id": PERSON}}),
+        httpx.Response(200, json={"timestamp": "2026-12-18T09:05:02+0000", "id": COMMENT}),
+    ]
+    await sender.reply_to_comment(ACCOUNT, PARENT, "In our shop.")
+    body = commented(author=ACCOUNT, parent_id=PARENT, text="In our shop.")
+
+    async with asgi_client(configure_app_for_test(settings=installed)) as client:
+        await client.post(EVENTS, content=body, headers=signed(body))
+
+    [(_, event)] = published
+    assert event["author_is_bot"] is True
 
 
 @pytest.mark.usefixtures("manager_keys")
@@ -552,6 +573,7 @@ async def test_a_message_publishes_with_the_other_person_and_its_direction(
                 "account": ACCOUNT,
                 "person": PERSON,
                 "direction": direction,
+                "author_is_bot": False,
                 "kind": "dm",
                 "text": "Is it in stock?",
                 "sent_at": datetime(2026, 12, 18, 9, 5, 2, 431000, tzinfo=UTC),
@@ -560,3 +582,20 @@ async def test_a_message_publishes_with_the_other_person_and_its_direction(
             },
         )
     ]
+
+
+@pytest.mark.usefixtures("manager_keys")
+async def test_the_echo_of_a_private_reply_from_druks_has_a_bot_as_its_author(
+    installed, instagram, meta, published
+):
+    sender = await instagram.get_client()
+    message_id = "aWdfZAG1faXRlbToxOklH"
+    meta.answers = [httpx.Response(200, json={"recipient_id": PERSON, "message_id": message_id})]
+    await sender.send_private_reply(ACCOUNT, COMMENT, "In our shop.")
+    body = messaged(ACCOUNT, PERSON, is_echo=True, mid=message_id, text="In our shop.")
+
+    async with asgi_client(configure_app_for_test(settings=installed)) as client:
+        await client.post(EVENTS, content=body, headers=signed(body))
+
+    [(_, event)] = published
+    assert event["author_is_bot"] is True

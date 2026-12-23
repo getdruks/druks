@@ -102,6 +102,7 @@ another account publishes nothing.
 | `account` | The business ID of the account |
 | `person` | The `unique_identifier` of the other person |
 | `direction` | `in` when another person comments. `out` when the account replies. A high-intent event always has `in`. |
+| `author_is_bot` | True when a step of Druks sent the comment with `reply_to_comment`. False when a person wrote it. Only on `tiktok.comment_received`. |
 | `kind` | `comment` |
 | `text` | The text of the comment |
 | `sent_at` | The time of the event, as TikTok gives it |
@@ -112,7 +113,8 @@ another account publishes nothing.
 TikTok's high-intent event names no post, so `tiktok.high_intent_comment_received`
 has none. Both events about one comment have the same `comment_id`.
 
-A workflow starts on the event with `onEvent`. See
+A workflow starts on the event with `onEvent`. An entry takes an event that
+has `author_is_bot: true` only with `includeBots: true`. See
 [A start by an event](/manifest-files#a-start-by-an-event).
 
 TikTok can send an event more than once. Druks claims each event of each

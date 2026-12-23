@@ -37,6 +37,8 @@ POST = "122101736312345678"
 COMMENT = f"{POST}_1294852117843170"
 PARENT = f"{POST}_1294852117843169"
 MESSAGE = "m_Wd4Nq0aRb2tPMWn9n4Q2eQ"
+# Meta's app for the inbox of a Page, where a person writes a message by hand.
+PAGE_INBOX_APP = 263902037430900
 EVENTS = "/_external/facebook_pages/events/"
 CONFIGURATION = f"""[manager]
 name = "Manager"
@@ -460,6 +462,7 @@ async def test_a_comment_publishes_in_the_conversation_of_the_other_person(
                 "account": PAGE,
                 "person": PERSON,
                 "direction": direction,
+                "author_is_bot": False,
                 "kind": "comment",
                 "text": "How much is it?",
                 "sent_at": datetime(2026, 12, 18, 9, 5, 2, tzinfo=UTC),
@@ -537,6 +540,7 @@ async def test_a_message_publishes_with_the_other_person_and_its_direction(
                 "account": PAGE,
                 "person": PERSON,
                 "direction": direction,
+                "author_is_bot": False,
                 "kind": "dm",
                 "text": "Is it in stock?",
                 "sent_at": datetime(2026, 12, 18, 9, 5, 2, 431000, tzinfo=UTC),
@@ -545,3 +549,40 @@ async def test_a_message_publishes_with_the_other_person_and_its_direction(
             },
         )
     ]
+
+
+@pytest.mark.usefixtures("manager_keys")
+@pytest.mark.parametrize(
+    ("app_id", "author_is_bot"),
+    [(int(CLIENT_ID), True), (PAGE_INBOX_APP, False)],
+    ids=["from the Meta app of the card", "from the inbox of the Page"],
+)
+async def test_the_echo_of_a_message_has_a_bot_as_its_author_when_the_app_of_the_card_sent_it(
+    installed, published, app_id, author_is_bot
+):
+    body = messaged(PAGE, PERSON, is_echo=True, app_id=app_id)
+
+    async with asgi_client(configure_app_for_test(settings=installed)) as client:
+        await client.post(EVENTS, content=body, headers=signed(body))
+
+    [(_, event)] = published
+    assert event["author_is_bot"] is author_is_bot
+
+
+@pytest.mark.usefixtures("manager_keys")
+async def test_a_public_reply_from_druks_has_a_bot_as_its_author(
+    installed, facebook_pages, meta, published
+):
+    sender = await facebook_pages.get_client()
+    meta.answers = [
+        httpx.Response(200, json={"id": COMMENT}),
+        httpx.Response(200, json={"id": PARENT, "from": {"id": PERSON}}),
+    ]
+    await sender.reply_to_comment(PAGE, PARENT, "In our shop.")
+    body = commented(author=PAGE, parent_id=PARENT, message="In our shop.")
+
+    async with asgi_client(configure_app_for_test(settings=installed)) as client:
+        await client.post(EVENTS, content=body, headers=signed(body))
+
+    [(_, event)] = published
+    assert event["author_is_bot"] is True

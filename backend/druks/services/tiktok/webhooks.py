@@ -25,6 +25,7 @@ class CommentReceived(WebhookEvent):
     account: str
     person: str
     direction: str
+    author_is_bot: bool
     kind: str
     text: str
     sent_at: datetime
@@ -121,6 +122,7 @@ class TiktokEvents(Webhook):
             account=account,
             person=person,
             direction=direction,
+            author_is_bot=direction == "out" and await client.has_sent(comment_id),
             kind="comment",
             text=self.content["text"],
             sent_at=datetime.fromtimestamp(self.content["timestamp"] / 1000, UTC),

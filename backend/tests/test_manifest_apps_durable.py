@@ -741,6 +741,7 @@ workflows:
       onEvent:
         site.pushed:
           when: "{{ event.to_default_branch }}"
+        site.forked: {includeBots: true}
         site.tagged:
           lookup:
             Site.repo: "{{ event.owner }}/{{ event.project }}"
@@ -844,6 +845,9 @@ records:
     saves:
       onEvent:
         issue.saved: {}
+        issue.filed:
+          includeBots: true
+          when: "{{ event.kind == 'bug' }}"
         issue.commented:
           fields:
             last_author: "{{ event.author }}"
@@ -3593,19 +3597,25 @@ async def test_a_failed_input_template_gives_one_feed_line_on_the_row(runtime, b
     assert line.startswith(f"publish_site on row {site.id}: ") and "not iterable" in line
 
 
-async def test_druks_drops_a_fork_a_bot_and_a_person_who_cannot_write_for_each_workflow(
-    runtime, box
-):
+async def test_only_the_workflow_that_includes_bots_takes_their_events(runtime, box):
     answering_scripts(box)
+    site = await add_site(runtime, "acme/drops", note="ready")
     notes = await list_run_ids(runtime, NOTE)
-    allowed = {"repo": "acme/drops", "is_fork": False, "author_is_bot": False}
+    facts = {"repo": "acme/drops", "is_fork": False, "author_can_write": True}
 
-    for dropped in ({"is_fork": True}, {"author_is_bot": True}, {"author_can_write": False}):
-        await deliver("site.forked", **{**allowed, "author_can_write": True, **dropped})
-    await deliver("site.forked", **allowed, author_can_write=True)
+    for dropped in ({"is_fork": True}, {"author_can_write": False}):
+        await deliver("site.forked", author_is_bot=False, **facts | dropped)
+    assert await list_ended_runs(runtime, PUBLISH, site) == []
 
+    await deliver("site.forked", author_is_bot=True, **facts)
+    [published] = await list_ended_runs(runtime, PUBLISH, site)
+    assert published.state == RunState.FINISHED
+    assert await list_new_runs(runtime, NOTE, notes) == []
+
+    await deliver("site.forked", author_is_bot=None, **facts)
     [noted] = await list_new_runs(runtime, NOTE, notes)
     assert noted.state == RunState.FINISHED
+    assert len(await list_ended_runs(runtime, PUBLISH, site)) == 2
 
 
 async def test_an_empty_need_a_value_that_does_not_fit_and_a_refused_account_are_lines(
@@ -3696,8 +3706,9 @@ async def test_a_known_key_writes_the_values_that_differ_and_starts_the_change_w
     assert len(await list_ended_runs(runtime, TRIAGE, issue)) == 1
 
 
-async def test_a_false_when_and_each_dropped_kind_save_nothing(runtime, box):
+async def test_only_the_record_that_includes_bots_saves_their_events_when_they_match(runtime, box):
     answering_scripts(box)
+    entry = sys.modules[get_workflow(READ_COMMENTS).__module__].Entry
     filed = {
         "kind": "bug",
         "brief": "b",
@@ -3706,19 +3717,23 @@ async def test_a_false_when_and_each_dropped_kind_save_nothing(runtime, box):
         "author_is_bot": False,
         "author_can_write": True,
     }
-    dropped = [
-        {"kind": "question"},
-        {"is_fork": True},
-        {"author_is_bot": True},
-        {"author_can_write": False},
-    ]
+    dropped = [{"kind": "question"}, {"is_fork": True}, {"author_can_write": False}]
 
     for number, facts in enumerate(dropped):
-        await deliver("issue.filed", url=f"https://issues/dropped-{number}", **filed | facts)
-    await deliver("issue.filed", url="https://issues/filed", **filed)
+        url = f"https://issues/dropped-{number}"
+        await deliver("issue.filed", url=url, **filed | facts)
+        assert not await get_saved(runtime, entry, url)
+        assert not await get_issue(runtime, url)
 
-    for number in range(len(dropped)):
-        assert not await get_issue(runtime, f"https://issues/dropped-{number}")
+    url = "https://issues/bot"
+    bot = {**filed, "url": url, "author_is_bot": True}
+    await deliver("issue.filed", **bot | {"kind": "question"})
+    assert not await get_saved(runtime, entry, url)
+    await deliver("issue.filed", **bot)
+    assert await get_saved(runtime, entry, url)
+    assert not await get_issue(runtime, url)
+
+    await deliver("issue.filed", url="https://issues/filed", **filed)
     assert await get_issue(runtime, "https://issues/filed")
 
 

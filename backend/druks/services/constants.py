@@ -8,3 +8,8 @@ OAUTH_CONNECT_STATE_TTL_SECONDS = 600
 # trip, then fail loudly.
 OAUTH_MINT_WAIT_INTERVAL_SECONDS = 0.2
 OAUTH_MINT_WAIT_ATTEMPTS = 150
+
+SENT_MESSAGE_PREFIX = "druks:sent:"
+# The ID must stay for each delivery of its event. TikTok sends a failed delivery again
+# for up to 72 hours, and Meta for up to 36 hours.
+SENT_MESSAGE_TTL_SECONDS = 7 * 24 * 60 * 60

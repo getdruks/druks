@@ -382,10 +382,12 @@ class Field(Entry):
 
 
 class OnEvent(Part):
-    """The condition and the key of a row that an event gives."""
+    """The condition and the key of a row that an event gives. With ``includeBots``, the
+    entry also takes the event of a bot."""
 
     when: str = pydantic.Field("", min_length=1)
     lookup: dict[str, str] = {}
+    include_bots: bool = False
 
     @field_validator("lookup")
     @classmethod

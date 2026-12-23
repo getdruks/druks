@@ -2070,7 +2070,8 @@ A review that approves a pull request or asks for changes publishes
 `reviewer`, `author_is_bot`, `author_can_write`, `body`, and `is_latest_commit`.
 `action` is `approve` or `request_changes`. A review with only comments publishes
 nothing. Reviews come from people and from bots. Filter with `author_is_bot=False`
-to get people only. An App or Workflow file never gets the review of a bot.
+to get people only. An App or Workflow file gets the review of a bot only
+under an event with [`includeBots: true`](manifest-files.md#a-start-by-an-event).
 `is_latest_commit` is true when the review is of the head commit of the pull
 request. A dismissed review publishes `github.pr_review_dismissed` with `repo`,
 `pr_number`, `branch`, `reviewer`, `dismissed_by`, and `is_latest_commit`.

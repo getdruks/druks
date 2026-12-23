@@ -38,10 +38,10 @@ ROOTS = {"record", "workflow", "workspace", "now", "duration", "time"}
 EVENT_ROOTS = {"event", "now", "duration", "time"}
 # Jinja lets Python report an invalid operation on the values of an expression.
 TEMPLATE_ERRORS = (TemplateError, TypeError, ValueError, ArithmeticError, LookupError)
-# Druks drops an event with one of these values before it reads ``when``: a comment
-# or a review of a bot, the work of a person who cannot write to the repository, and
-# a pull request from a fork. An event without the field is not dropped by it.
-DROPPED_EVENTS = {"author_is_bot": True, "author_can_write": False, "is_fork": True}
+# Druks drops an event with one of these values before it reads an entry: the work of a
+# person who cannot write to the repository, and a pull request from a fork. No entry
+# turns these off. An event without the field is not dropped by it.
+DROPPED_EVENTS = {"author_can_write": False, "is_fork": True}
 # Each linter reads one script on stdin. It takes no configuration file, so a script
 # gets the same findings in each folder and on each machine.
 RUFF = ["ruff", "check", "--isolated", "--output-format", "json", "-"]

@@ -56,11 +56,12 @@ class FacebookPagesEvents(MetaEvents):
                 account=account,
                 person=person,
                 direction=direction,
+                author_is_bot=direction == "out" and await client.has_sent(comment["comment_id"]),
                 kind="comment",
                 text=comment["message"],
                 sent_at=datetime.fromtimestamp(comment["created_time"], UTC),
                 live_post=f"facebook:{comment['post_id'].rpartition('_')[2]}",
                 comment_id=comment["comment_id"],
             ).publish()
-        await self.publish_messages(entries, "facebook", MessageReceived)
+        await self.publish_messages(entries, "facebook", MessageReceived, client)
         return JSONResponse({"accepted": True})
