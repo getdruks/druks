@@ -13,12 +13,8 @@ class Forgejo(Service):
     can reach."""
 
     title = "Forgejo"
-    description = (
-        "An access token of a Forgejo host. As a Forgejo user that is a member of only the "
-        "repositories that your apps use, open Settings → Applications, and generate a token "
-        "with the scopes read:repository and read:user. Paste the token as the API key here. "
-        "To receive the events of a repository, paste the secret of its webhook."
-    )
+    description = "Reads repositories on a Forgejo host and receives their pushes."
+    docs = "https://docs.druks.ai/services/forgejo#connect-an-access-token"
     host = "{host}"
     required = False
 

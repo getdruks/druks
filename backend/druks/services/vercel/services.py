@@ -11,13 +11,8 @@ class Vercel(Service):
     """The installation's Vercel team. Its access token acts for the Vercel user who made it,
     on each project that the scope of the token reaches."""
 
-    description = (
-        "An access token of a Vercel user, scoped to one team. In Vercel, open "
-        "[Account Tokens](https://vercel.com/account/tokens) and name the token. Under Scope, "
-        "select the team of your projects, then All Projects. Choose an expiration, click "
-        "Create, and paste the token as the API key here. Copy the team ID from the team's "
-        "Settings → General."
-    )
+    description = "Reads projects and deployments in Vercel, and creates previews."
+    docs = "https://docs.druks.ai/services/vercel#connect-an-access-token"
     host = "api.vercel.com"
     required = False
 

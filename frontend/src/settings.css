@@ -114,7 +114,7 @@
 .service-card { display: flex; min-width: 0; flex-direction: column; gap: var(--druks-spacing-content-gap); padding: var(--druks-spacing-dialog-inset-block) var(--druks-spacing-control-inline); }
 .service-card-heading { display: flex; align-items: flex-start; gap: var(--druks-spacing-control-inline-compact); }
 .service-card-icon { inline-size: var(--druks-size-icon-large); block-size: var(--druks-size-icon-large); flex: none; color: var(--druks-color-accent); stroke-width: var(--druks-size-icon-stroke-medium); }
-.service-card-title { display: flex; min-width: 0; flex: 1; align-items: center; justify-content: space-between; gap: var(--druks-spacing-content-gap); }
+.service-card-title { display: flex; min-width: 0; flex: 1; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: var(--druks-spacing-content-gap); }
 .service-card-title h3 { margin: 0; color: var(--druks-color-text-primary); font-size: 18px; font-weight: 500; }
 .service-card-status { flex: none; }
 .service-card-description { color: var(--druks-color-text-secondary); }

@@ -9,14 +9,8 @@ class Asana(Service):
     """The installation's Asana user. Its personal access token acts as that user, with each
     permission of the user, in each workspace of the user."""
 
-    description = (
-        "A personal access token of an Asana user. The token acts as that user, with each "
-        "permission of the user, in each workspace of the user. A project ID does not narrow "
-        "it. So make an Asana user for your apps, and add it only to the projects that your "
-        "apps use. Sign in to Asana as that user, open the "
-        "[developer console](https://app.asana.com/0/my-apps), click + Create new token, and "
-        "name the token. Paste the token as the API key here."
-    )
+    description = "Reads, creates and updates tasks in Asana."
+    docs = "https://docs.druks.ai/services/asana#connect-a-personal-access-token"
     host = "app.asana.com"
     required = False
 

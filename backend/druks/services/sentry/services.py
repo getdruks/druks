@@ -9,13 +9,8 @@ class Sentry(Service):
     """The installation's Sentry connection. The token of an internal integration reaches each
     project of its organization, with each permission of the integration."""
 
-    description = (
-        "An internal integration of your Sentry organization. An owner or a manager of the "
-        "organization creates it in Sentry, under Settings → Custom Integrations. Under "
-        "Permissions, give it Read on Organization and Read on Issue & Event. Give it Read & "
-        "Write on Issue & Event only when an app resolves or changes issues. Save it, and "
-        "paste its token as the API key here. A DSN is not an API key."
-    )
+    description = "Reads and updates issues in Sentry."
+    docs = "https://docs.druks.ai/services/sentry#connect-an-internal-integration"
     host = "sentry.io"
     required = False
 

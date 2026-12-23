@@ -32,6 +32,7 @@ const disconnected: Service = {
   slug: 'github',
   title: 'GitHub',
   description: 'The GitHub App druks acts as.',
+  docs: 'https://docs.example/github',
   required: true,
   connected: false,
   managed: false,
@@ -61,6 +62,7 @@ const pasteOnly: Service = {
   slug: 'gmail',
   title: 'Google OAuth client',
   description: 'The OAuth client every mailbox authenticates against.',
+  docs: 'https://docs.example/gmail',
   required: true,
   connected: false,
   managed: false,
@@ -444,19 +446,27 @@ describe('ServicesPane', () => {
     stubFetch([[waiting], [ready]])
     renderPane()
 
-    expect(await screen.findByText('Not installed')).toBeTruthy()
-    fireEvent.click(screen.getByRole('button', { name: 'Configure Slack' }))
-    expect(screen.getByText('Install').getAttribute('href')).toBe(waiting.installUrl)
-    expect(screen.queryByRole('button', { name: 'Connect Slack' })).toBeNull()
-    expect(screen.queryByText('Create Slack App')).toBeNull()
+    const install = await screen.findByRole('link', { name: 'Install Slack' })
+    expect(install.getAttribute('href')).toBe(waiting.installUrl)
+    expect(screen.getByText('Managed by Manager')).toBeTruthy()
+    expect(screen.queryByRole('button', { name: 'Configure Slack' })).toBeNull()
 
     act(() => {
       new BroadcastChannel('druks-service-connect').postMessage('slack')
     })
 
-    expect(await screen.findByText('Acme')).toBeTruthy()
-    expect(screen.getByText('Managed by Manager')).toBeTruthy()
+    fireEvent.click(await screen.findByRole('button', { name: 'Configure Slack' }))
+    expect(screen.getByText('Acme')).toBeTruthy()
     expect(screen.queryByText('Create Slack App')).toBeNull()
+  })
+
+  it.each([true, false])('links to how to connect unless the service is managed: %j', async (managed) => {
+    stubFetch([[{ ...pasteOnly, connected: true, managed }]])
+    renderPane()
+
+    fireEvent.click(await screen.findByRole('button', { name: `Configure ${pasteOnly.title}` }))
+    const link = screen.queryByRole('link', { name: `How to connect ${pasteOnly.title}` })
+    expect(link?.getAttribute('href')).toBe(managed ? undefined : pasteOnly.docs)
   })
 
   it('offers the Teams app package on a connected Microsoft Teams card', async () => {

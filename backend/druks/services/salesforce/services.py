@@ -13,16 +13,8 @@ class Salesforce(Service):
     app of the org. A sign-in acts as its Salesforce user, with the scopes that the apps of the
     installation ask for."""
 
-    description = (
-        "An external client app of your Salesforce org, a production org or a sandbox, that "
-        "people log in through. A Salesforce admin creates it in Setup: External Client App "
-        "Manager, then New External Client App. Enable OAuth, add the callback URL: the address "
-        "of this dashboard, then /api/oauth/callback, and select the OAuth scopes api, "
-        "refresh_token, openid, profile and email. Paste the My Domain name of the org, the "
-        "Consumer Key as the client ID, and the Consumer Secret as the client secret here. Each "
-        "person then logs in to Salesforce in Settings, and Druks reads and changes what that "
-        "person can reach."
-    )
+    description = "Queries and writes records in Salesforce. Each person signs in."
+    docs = "https://docs.druks.ai/services/salesforce#connect-an-external-client-app"
     host = "{my_domain}.my.salesforce.com"
     required = False
 

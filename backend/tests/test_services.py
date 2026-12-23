@@ -2,8 +2,10 @@ import hashlib
 import hmac
 import html
 import json
+import re
 from dataclasses import replace
 from datetime import UTC, datetime, timedelta
+from pathlib import Path
 from types import SimpleNamespace
 from urllib.parse import parse_qsl, urlparse
 
@@ -1583,3 +1585,19 @@ async def test_next_rejects_anything_but_a_bare_path(tmp_path, acme, druks_db):
                 "/api/oauth/acme/connect", params={"next": hostile}, follow_redirects=False
             )
             assert response.status_code == 422, hostile
+
+
+def test_docs_of_each_service_names_a_heading_that_exists():
+    root = Path(__file__).resolve().parents[2]
+    links = {
+        link
+        for module in (root / "backend/druks").rglob("services.py")
+        for link in re.findall(r'docs = "https://docs\.druks\.ai/(.+)"', module.read_text())
+    }
+
+    assert links
+    for link in links:
+        page, anchor = link.split("#")
+        headings = re.findall(r"^#+ (.+)$", (root / f"docs/{page}.md").read_text(), re.MULTILINE)
+        slugs = {re.sub(r"[^\w -]", "", heading.lower()).replace(" ", "-") for heading in headings}
+        assert anchor in slugs, link

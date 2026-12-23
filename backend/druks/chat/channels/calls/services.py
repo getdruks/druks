@@ -5,6 +5,7 @@ from druks.services import Service, ServiceConnectError, auth
 
 class Voice(Service):
     description = "The voice model that answers phone calls."
+    docs = "https://docs.druks.ai/configuration#calls"
     required = False
 
     class Authentication(auth.Authentication):

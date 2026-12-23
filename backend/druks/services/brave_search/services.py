@@ -9,16 +9,8 @@ class BraveSearch(Service):
     """The installation's Brave Search API key. It reaches each endpoint of the plan of the key,
     and Brave bills each successful request of the key to that plan."""
 
-    description = (
-        "An API key of the Search plan of your Brave Search API account. On the "
-        "[API Keys](https://api-dashboard.search.brave.com/app/keys) page of the dashboard, "
-        "click Add API Key, and name the key for Druks. Brave gives a key no permissions: the "
-        "key reaches each endpoint of its plan, and Brave bills each successful request to the "
-        "plan. Set a monthly limit on the plan under "
-        "[Usage limits](https://api-dashboard.search.brave.com/app/subscriptions/usage-limits). "
-        "Druks checks the key with one search, which Brave bills as one request. Paste the key "
-        "as the API key here."
-    )
+    description = "Searches the web with Brave Search."
+    docs = "https://docs.druks.ai/services/brave-search#connect-an-api-key"
     host = "api.search.brave.com"
     required = False
 

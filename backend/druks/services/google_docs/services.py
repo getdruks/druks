@@ -14,14 +14,10 @@ GOOGLE_DOCS_WRITE_SCOPE = "https://www.googleapis.com/auth/documents"
 
 class GoogleDocs(GoogleOauth):
     description = (
-        "A Google Cloud OAuth client that people sign in to their documents through. In "
-        "Google Cloud Console, enable the Google Docs API, and create an OAuth 2.0 "
-        "Client ID of type Web application. Add the authorized redirect URI: the address "
-        "of this dashboard, then /api/oauth/callback. Paste the ID and the secret here. "
-        "Google restricts the drive scope of google_docs.write: on the OAuth consent "
-        "screen, leave Publishing status as Testing, and add each person who signs in "
-        "as a Test user."
+        "Reads and writes documents in Google Docs. Each person signs in to their own Google "
+        "account."
     )
+    docs = "https://docs.druks.ai/services/google#connect-a-google-cloud-oauth-client"
     host = "docs.googleapis.com"
     required = False
 

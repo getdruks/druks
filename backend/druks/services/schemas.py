@@ -42,6 +42,7 @@ class ServiceResponse(Schema):
     slug: str
     title: str
     description: str
+    docs: str
     required: bool
     connected: bool
     managed: bool
@@ -78,6 +79,7 @@ class ServiceResponse(Schema):
             slug=service.slug,
             title=service.title,
             description=service.description,
+            docs=service.docs,
             required=service.required,
             connected=connected,
             managed=managed,

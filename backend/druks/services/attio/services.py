@@ -9,15 +9,8 @@ class Attio(Service):
     """The installation's Attio workspace. Its access token acts as the whole workspace, with
     each scope of the token."""
 
-    description = (
-        "An access token of your Attio workspace. A workspace admin creates it in Attio: "
-        "Workspace settings, then Developers, then + New access token. Give it the scopes "
-        "that your apps need: record_permission:read and object_configuration:read to find "
-        "records, list_entry:read-write and list_configuration:read to add records to a list, "
-        "and note:read-write to add notes. Give it record_permission:read-write in place of "
-        "record_permission:read only when an app makes or changes records. Paste the access "
-        "token as the API key here."
-    )
+    description = "Reads and writes records, lists and notes in your Attio workspace."
+    docs = "https://docs.druks.ai/services/attio#connect-an-access-token"
     host = "api.attio.com"
     required = False
 

@@ -8,18 +8,10 @@ from .client import SharepointClient
 class Sharepoint(MicrosoftOauth):
     title = "SharePoint"
     description = (
-        "A Microsoft Entra app registration that people sign in to their SharePoint sites "
-        "through. In the Microsoft Entra admin center, register an app for the accounts in "
-        "this organizational directory only. Add the platform Web with the redirect URI: the "
-        "address of this dashboard, then /api/oauth/callback. Under API permissions, add the "
-        "delegated Microsoft Graph permissions User.Read, offline_access and Sites.Read.All. "
-        "Add Sites.ReadWrite.All only when an app makes or changes list items. Neither needs "
-        "admin consent, unless your tenant does not let people consent to apps. Add a client "
-        "secret. Paste the Directory (tenant) ID, the Application (client) ID and the secret "
-        "here. A token reaches each site that the person can open, not only the site that an "
-        "app names. Each token of a sign-in holds each Sites permission that the person "
-        "consented to, so use this app registration for this card only."
+        "Reads and writes list items in SharePoint. Each person signs in to their own Microsoft "
+        "account."
     )
+    docs = "https://docs.druks.ai/services/microsoft#connect-a-microsoft-entra-app-registration"
     host = "graph.microsoft.com"
     required = False
 

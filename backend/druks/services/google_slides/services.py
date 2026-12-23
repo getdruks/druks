@@ -13,11 +13,10 @@ GOOGLE_SLIDES_WRITE_SCOPE = "https://www.googleapis.com/auth/presentations"
 
 class GoogleSlides(GoogleOauth):
     description = (
-        "A Google Cloud OAuth client that people sign in to their presentations through. In "
-        "Google Cloud Console, enable the Google Slides API, and create an OAuth 2.0 "
-        "Client ID of type Web application. Add the authorized redirect URI: the address "
-        "of this dashboard, then /api/oauth/callback. Paste the ID and the secret here."
+        "Reads and writes presentations in Google Slides. Each person signs in to their own "
+        "Google account."
     )
+    docs = "https://docs.druks.ai/services/google#connect-a-google-cloud-oauth-client"
     host = "slides.googleapis.com"
     required = False
 

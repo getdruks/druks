@@ -4,14 +4,8 @@ from druks.services import Service, auth
 
 
 class Zoom(Service):
-    description = (
-        "A Zoom OAuth app that people sign in to their recordings through. In the Zoom App "
-        "Marketplace, build a General app that the user manages. Add the redirect URL: the "
-        "address of this dashboard, then /api/oauth/callback. Add the scope user:read:user, "
-        "and each scope that your apps need, such as "
-        "cloud_recording:read:list_user_recordings. A sign-in holds each scope of the "
-        "app. Paste the client ID and the client secret here."
-    )
+    description = "Reads the recordings of Zoom meetings. Each person signs in to their own Zoom."
+    docs = "https://docs.druks.ai/configuration#zoom"
     host = "api.zoom.us"
     required = False
 

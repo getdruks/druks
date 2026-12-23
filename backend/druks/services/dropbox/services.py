@@ -6,15 +6,8 @@ from .exceptions import DropboxError
 
 class Dropbox(Service):
     # No host: Dropbox answers on two hosts, and a box sends a sign-in to one host only.
-    description = (
-        "A Dropbox app that people sign in to their Dropbox through. In the Dropbox App "
-        "Console, create an app with Scoped access and the access type Full Dropbox. Under "
-        "OAuth 2, add the redirect URI: the address of this dashboard, then "
-        "/api/oauth/callback. Under Permissions, enable account_info.read and each scope that "
-        "your apps need: files.metadata.read, files.metadata.write, files.content.read and "
-        "files.content.write. "
-        "Paste the App key as the client ID and the App secret as the client secret here."
-    )
+    description = "Reads and uploads files in Dropbox. Each person signs in to their own Dropbox."
+    docs = "https://docs.druks.ai/services/dropbox#connect-a-dropbox-app"
     required = False
 
     class Authentication(auth.Authentication):

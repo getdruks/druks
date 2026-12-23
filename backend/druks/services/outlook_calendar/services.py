@@ -7,17 +7,10 @@ from .client import OutlookCalendarClient
 
 class OutlookCalendar(MicrosoftOauth):
     description = (
-        "A Microsoft Entra app registration that people sign in to their Outlook calendar "
-        "through. In the Microsoft Entra admin center, register an app for the accounts "
-        "in this organizational directory only. Add the platform Web with the redirect "
-        "URI: the address of this dashboard, then /api/oauth/callback. Under API "
-        "permissions, add the delegated Microsoft Graph permissions User.Read, "
-        "offline_access and Calendars.Read. Add Calendars.ReadWrite only when an app makes "
-        "or changes events. Add a client secret. Paste the Directory (tenant) ID, the "
-        "Application (client) ID and the secret here. Each token of a sign-in holds each "
-        "Calendars permission that the person consented to, so use this app registration "
-        "for this card only."
+        "Reads and writes events in Outlook Calendar. Each person signs in to their own "
+        "Microsoft account."
     )
+    docs = "https://docs.druks.ai/services/microsoft#connect-a-microsoft-entra-app-registration"
     host = "graph.microsoft.com"
     required = False
 

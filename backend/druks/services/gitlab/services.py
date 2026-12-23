@@ -14,14 +14,10 @@ class Gitlab(Service):
 
     title = "GitLab"
     description = (
-        "An access token of GitLab. In the project that your apps use, open Settings → Access "
-        "tokens, and add a project access token with the role Reporter. On GitLab.com, project "
-        "access tokens need Premium or Ultimate. On the Free tier of GitLab.com, add a personal "
-        "access token as a GitLab user that is a member of only the projects that your apps "
-        "use. Give the token the scope read_api, or api when an app makes issues or notes. "
-        "Paste the token as the API key here. To receive the events of a project, paste the "
-        "signing token of its webhook."
+        "Reads projects, issues, merge requests and pipelines in GitLab, and writes issues and "
+        "notes."
     )
+    docs = "https://docs.druks.ai/services/gitlab#connect-an-access-token"
     host = "gitlab.com"
     required = False
 

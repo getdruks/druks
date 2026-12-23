@@ -11,11 +11,9 @@ GOOGLE_ANALYTICS_READ_SCOPE = "https://www.googleapis.com/auth/analytics.readonl
 
 class GoogleAnalytics(GoogleOauth):
     description = (
-        "A Google Cloud OAuth client that people sign in to Google Analytics through. In "
-        "Google Cloud Console, enable the Google Analytics Data API, and create an OAuth 2.0 "
-        "Client ID of type Web application. Add the authorized redirect URI: the address of "
-        "this dashboard, then /api/oauth/callback. Paste the ID and the secret here."
+        "Reads reports from Google Analytics. Each person signs in to their own Google account."
     )
+    docs = "https://docs.druks.ai/services/google#connect-a-google-cloud-oauth-client"
     host = "analyticsdata.googleapis.com"
     required = False
 

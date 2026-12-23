@@ -14,13 +14,10 @@ logger = logging.getLogger(__name__)
 class Linkedin(Service):
     title = "LinkedIn"
     description = (
-        "Your LinkedIn developer app, with the Community Management API, and your Page. In the "
-        "Auth tab of the app, add the redirect URL: the address of this dashboard, then "
-        "/api/oauth/callback. Paste the ID of the app, the organization ID of the Page, the "
-        "Client ID and the Primary Client Secret here, and save. In the Webhooks tab of the "
-        "app, register the address /_external/linkedin/events/ of Druks. Then click Install, "
-        "and approve as an administrator of the Page. Druks sends nothing to the Page."
+        "Receives the comments on the posts of your LinkedIn Page. Click Install, and approve as "
+        "an administrator of the Page."
     )
+    docs = "https://docs.druks.ai/services/linkedin#connect-the-page"
     required = False
 
     class Settings(BaseModel):

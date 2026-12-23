@@ -11,14 +11,8 @@ class Clickup(Service):
     of that person, with that person's permissions."""
 
     title = "ClickUp"
-    description = (
-        "A personal API token of a ClickUp account. Sign in to ClickUp as the person that your "
-        "apps act as. Click the avatar at the upper right, then Settings, then Apps. Under API "
-        "Token, click Generate, then Copy. The token acts as that person, in each workspace of "
-        "the person, with each permission of the person. ClickUp gives no token with less, so "
-        "pick a person who reaches only the lists that your apps use. Paste the token as the "
-        "API key here."
-    )
+    description = "Reads, creates and updates tasks in ClickUp."
+    docs = "https://docs.druks.ai/services/clickup#connect-a-personal-api-token"
     host = "api.clickup.com"
     required = False
 

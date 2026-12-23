@@ -10,14 +10,8 @@ class Hunter(Service):
     as the user who made it, and each search and verification spends the credits of the
     user's team."""
 
-    description = (
-        "An API key of a Hunter user. Sign in to Hunter as the user whose credits your apps "
-        "spend, open the [API keys](https://hunter.io/api-keys) page, and create a key for "
-        "Druks. Hunter gives a key no permissions: the key reaches each endpoint of the Hunter "
-        "API, and spends the credits of the team. A domain search costs 1 credit for each 10 "
-        "addresses that it returns, a found email 1 credit, and a verification 0.5 credit. "
-        "The Free plan includes 50 credits a month. Paste the key as the API key here."
-    )
+    description = "Finds and verifies business email addresses with Hunter."
+    docs = "https://docs.druks.ai/services/hunter#connect-an-api-key"
     host = "api.hunter.io"
     required = False
 

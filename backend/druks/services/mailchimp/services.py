@@ -9,13 +9,8 @@ class Mailchimp(Service):
     """The installation's Mailchimp account. Its API key acts as the user who created it, with
     each permission of the role of that user, in the whole account."""
 
-    description = (
-        "An API key of your Mailchimp account. A user with the role Manager, Admin or Owner "
-        "creates it in Mailchimp: click the profile icon, then Profile, then Extras → API "
-        "keys, then Create A Key. The key acts as that user, with each permission of the role "
-        "of the user, in the whole account. A key that Mailchimp makes on or after June 22, "
-        "2026 expires one year after Mailchimp makes it. Paste the key as the API key here."
-    )
+    description = "Keeps audience members and drafts campaigns in Mailchimp."
+    docs = "https://docs.druks.ai/services/mailchimp#connect-an-api-key"
     host = "api.mailchimp.com"
     required = False
 

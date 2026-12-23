@@ -157,7 +157,9 @@ url = "http://control.example/_instance/<uuid>/waha"
 
 Here the key is the file `services.waha.api_key`. Druks logs and skips a table
 for a service that Druks does not have and that no installed app declares. Druks does not start when a table
-holds an invalid field. Each managed card shows **Managed by configuration**.
+holds an invalid field. Each managed card shows **Managed by configuration**. When the
+service needs an install at its provider, the card shows **Install** until an
+administrator completes it.
 
 Druks reads the tables at startup. Restart Druks after a change. A change to a
 plain field ends every sign-in of the service, and people sign in again. A new

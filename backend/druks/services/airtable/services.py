@@ -9,15 +9,8 @@ class Airtable(Service):
     """The installation's Airtable token. It acts as the person who made it, in each base that
     it reaches, with each of its scopes."""
 
-    description = (
-        "A personal access token of an Airtable account. Create it in Airtable's "
-        "[developer hub](https://airtable.com/create/tokens). Add the scope "
-        "data.records:read to read records, and schema.bases:read only when an app reads "
-        "the bases and their tables. Add data.records:write only when an app creates or "
-        "updates records. Under Access, add only the bases that your apps use. Paste the "
-        "token as the API key here. The token acts as the person who made it, with that "
-        "person's permission in each base."
-    )
+    description = "Reads and writes records in your Airtable bases."
+    docs = "https://docs.druks.ai/services/airtable#connect-a-personal-access-token"
     host = "api.airtable.com"
     required = False
 

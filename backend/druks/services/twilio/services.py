@@ -20,10 +20,8 @@ class Twilio(Service):
     """The Twilio account that provides the phone numbers. Each linked number has its own
     connection."""
 
-    description = (
-        "Your Twilio account. Druks answers calls on its phone numbers. The API key is the "
-        "Auth token in the Twilio Console."
-    )
+    description = "Your Twilio account. Druks answers calls on its phone numbers."
+    docs = "https://docs.druks.ai/configuration#calls"
     required = False
 
     class Settings(BaseModel):

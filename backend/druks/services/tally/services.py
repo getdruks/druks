@@ -9,13 +9,8 @@ class Tally(Service):
     """The installation's Tally connection. Its API key acts as the Tally user who made it, on
     each form that the user can open."""
 
-    description = (
-        "An API key of a Tally user. In Tally, open Settings, then "
-        "[API keys](https://tally.so/settings/api-keys), and click Create API key. The key "
-        "acts as that user, on each form that the user can open. Tally gives a key no "
-        "narrower permission. Paste the key as the API key here, and make up a webhook "
-        "signing secret, such as 32 random characters."
-    )
+    description = "Reads Tally forms and receives their submissions."
+    docs = "https://docs.druks.ai/services/tally#connect-an-api-key"
     host = "api.tally.so"
     required = False
 

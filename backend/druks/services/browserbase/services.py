@@ -9,12 +9,8 @@ class Browserbase(Service):
     """The installation's Browserbase project. Its API key acts on the whole project: it starts,
     reads and releases the browser sessions of the project, and makes its contexts."""
 
-    description = (
-        "The API key of a Browserbase project. Each project has one key, and the key acts on "
-        "the whole project. So have an admin of your Browserbase organization make a project "
-        "for your apps alone. Open the [Settings](https://www.browserbase.com/settings) of "
-        "that project in Browserbase, and copy the API key. Paste it as the API key here."
-    )
+    description = "Runs browsers in the cloud on Browserbase."
+    docs = "https://docs.druks.ai/services/browserbase#connect-an-api-key"
     host = "api.browserbase.com"
     required = False
 

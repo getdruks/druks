@@ -18,15 +18,8 @@ class Docusign(Service):
     installation. A sign-in acts as its Docusign user, with Docusign's scopes signature and
     extended."""
 
-    description = (
-        "An app of your Docusign account that people sign in through. On the Apps and Keys page "
-        "of the account, add a secret key to the app, and add the redirect URI: the address of "
-        "this dashboard, then /api/oauth/callback. For an account in production, promote the "
-        "integration key of the app with Go-Live first. Paste the API Account ID, the server of "
-        "the Account Base URI, the account server, the integration key as the client ID, and the "
-        "secret key as the client secret here. Each person then signs in to Docusign in "
-        "Settings, and Druks can do in the account what that person can do."
-    )
+    description = "Creates, sends and reads Docusign envelopes. Each person signs in."
+    docs = "https://docs.druks.ai/services/docusign#connect-an-app-of-the-account"
     host = "{server}.docusign.net"
     required = False
 

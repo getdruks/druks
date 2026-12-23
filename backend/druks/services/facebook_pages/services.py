@@ -13,11 +13,10 @@ class FacebookPages(MetaOauth):
 
     description = (
         "Your Facebook Pages. Druks receives the comments on their posts and their messages in "
-        "Messenger, and a workflow answers them. Paste the app ID of your Meta app as the "
-        "client ID, its app secret as the client secret, and a verify token. Click Install, "
-        "and sign in to Facebook as a person who manages each Page. Druks covers each Page "
-        "that the person manages."
+        "Messenger, and a workflow answers them. Click Install, and sign in to Facebook as a "
+        "person who manages each Page. Druks covers each Page that the person manages."
     )
+    docs = "https://docs.druks.ai/services/meta#connect-the-pages"
     required = False
 
     class Settings(BaseModel):

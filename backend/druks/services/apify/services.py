@@ -9,18 +9,8 @@ class Apify(Service):
     """The installation's Apify account. Its API token runs each Actor and reads each dataset
     that the permissions of the token reach."""
 
-    description = (
-        "An API token of your Apify account. In Apify Console, open [Settings > API & "
-        "Integrations](https://console.apify.com/settings/integrations), and select Create a "
-        "new token. Apify sets an expiration of 90 days by default. In Expiration, choose No "
-        "expiration, or paste a new token here before the old one expires. Turn on Limit "
-        "token permissions. Under Resource-specific permissions, add each Actor that your "
-        "apps run, with the Run permission. Add the account-level Run permission on Actors "
-        "only when an app chooses its Actor as it runs. Turn on Allow this token to access "
-        "default run storages, so that the token reads the dataset of each run that it "
-        "starts. Under Running Actors, select Restricted access, so that each run reaches "
-        "only what the token reaches. Paste the token as the API key here."
-    )
+    description = "Runs Apify Actors and reads their results."
+    docs = "https://docs.druks.ai/services/apify#connect-an-api-token"
     host = "api.apify.com"
     required = False
 

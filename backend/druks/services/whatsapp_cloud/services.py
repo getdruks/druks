@@ -11,13 +11,10 @@ class WhatsappCloud(Service):
 
     title = "WhatsApp Cloud API"
     description = (
-        "Meta's official WhatsApp Cloud API, for one business phone number. It is not the "
-        "WhatsApp of Chat, which links a number through WAHA. In Meta's Business settings, add "
-        "a system user, and assign it your Meta app and your WhatsApp Business account. "
-        "Generate its token for the app with the permission whatsapp_business_messaging. Paste "
-        "the token as the API key here, and the phone number ID from the API Setup page of the "
-        "app. To receive messages and statuses, also paste the app secret and a verify token."
+        "Sends and receives messages on one business phone number through Meta's WhatsApp Cloud "
+        "API. It is not the WhatsApp of Chat, which links a number through WAHA."
     )
+    docs = "https://docs.druks.ai/services/meta#connect-a-phone-number"
     host = "graph.facebook.com"
     required = False
 

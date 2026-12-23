@@ -2440,7 +2440,9 @@ The platform also reports the state through `druks doctor`. The class name is
 the identity. Druks derives the slug from it (`Gmail` → `gmail`,
 `GoogleCalendar` → `google_calendar`) and derives the card heading from the
 slug. Set `title` only when the provider writes its name another way, such as
-`title = "GitHub"`:
+`title = "GitHub"`. `description` says in one sentence what the
+service does. `docs` is the URL of the page that says how to connect it. The card
+links to that page, unless the service is [managed](configuration.md#managed-services):
 
 ```python
 from pydantic import BaseModel, Field, SecretStr
@@ -2449,7 +2451,8 @@ from druks.services import Service, ServiceConnectError, auth
 
 
 class Gmail(Service):
-    description = "The appliance's own OAuth client. Every mailbox authenticates against it."
+    description = "Reads and sends mail in Gmail. Each person signs in to their own mailbox."
+    docs = "https://docs.example.com/gmail"
 
     class Authentication(auth.Authentication):
         sign_in = auth.SignIn(
@@ -2509,9 +2512,6 @@ async def verify(cls, settings: Settings) -> dict:
 
 If the appliance is healthy without the service, set `required = False` on the
 class. Doctor then reports a note, not an error that asks for setup.
-
-The card renders `description` as Markdown. The description can then link to a
-setup guide.
 
 Name the service for the integration that your app uses (`Gmail`), not for the
 provider (`Google`). A second integration on the same provider declares its own

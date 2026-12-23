@@ -164,6 +164,7 @@ describe('Account grant groups', () => {
         managedBy: '',
         title: 'Gmail',
         description: 'Connect mailboxes.',
+        docs: '',
         required: true,
         connected: true,
         connectedAt: account.connectedAt,

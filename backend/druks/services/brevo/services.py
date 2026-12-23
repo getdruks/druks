@@ -9,15 +9,8 @@ class Brevo(Service):
     """The installation's Brevo account. Its API key acts on the whole account, with each
     permission of the key."""
 
-    description = (
-        "An API key of your Brevo account. On the "
-        "[API keys](https://app.brevo.com/settings/keys/api) page of Brevo, click Generate a "
-        "new API key, and choose Restricted access. Give the key Read on Account, which Druks "
-        "reads to check the key. Give it All on Contacts when an app makes or changes "
-        "contacts, or Read when an app only reads them. Give it All on Transactional email "
-        "when an app sends email. Brevo sends only from a sender that you added and verified "
-        "in Brevo. Paste the key as the API key here."
-    )
+    description = "Sends email and keeps contacts in your Brevo account."
+    docs = "https://docs.druks.ai/services/brevo#connect-an-api-key"
     host = "api.brevo.com"
     required = False
 

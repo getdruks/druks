@@ -17,15 +17,8 @@ class Supabase(Service):
     project, which bypasses Row Level Security."""
 
     # No host: the secret key bypasses Row Level Security, so no box holds it.
-    description = (
-        "A Supabase project. In the [Supabase dashboard](https://supabase.com/dashboard), "
-        "open the project, then Settings → API Keys, and create a secret key for Druks. Paste "
-        "the Project URL from the Connect dialog of the project, and the secret key as the API "
-        "key here. The publishable key does not work. The secret key bypasses Row Level "
-        "Security: it reads and changes each table that the Data API exposes, each object in "
-        "Storage, and the users of the project. Druks keeps it on the app server, and no "
-        "sandbox gets it."
-    )
+    description = "Reads and writes tables and files in one Supabase project."
+    docs = "https://docs.druks.ai/services/supabase#connect-a-project"
     required = False
 
     class Settings(BaseModel):

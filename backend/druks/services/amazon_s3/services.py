@@ -11,12 +11,8 @@ class AmazonS3(Service):
     """The installation's access key of an IAM user. It acts in Amazon S3 with each permission of
     the policies of the user, on the buckets of one region."""
 
-    description = (
-        "An access key of an IAM user. In the [IAM console](https://console.aws.amazon.com/iam/), "
-        "give the user a policy that reaches only the buckets and prefixes of your apps. Then "
-        "open the Security credentials of the user, and choose Create access key. Paste the "
-        "access key ID and the region of the buckets here. The API key is the secret access key."
-    )
+    description = "Reads and writes files in your Amazon S3 buckets."
+    docs = "https://docs.druks.ai/services/aws#connect-an-access-key"
     required = False
 
     class Settings(BaseModel):

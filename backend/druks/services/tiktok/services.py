@@ -20,12 +20,10 @@ REFRESH_ENDPOINT = "https://business-api.tiktok.com/open_api/v1.3/tt_user/oauth2
 class Tiktok(Service):
     title = "TikTok"
     description = (
-        "Your developer app of the TikTok API for Business, and your TikTok account. In the "
-        "app, add the TikTok account holder redirect URL: the address of this dashboard, then "
-        "/api/oauth/callback/ with the slash. Paste the App ID as the Client ID and the Secret "
-        "as the Client secret here, and save. Then click Install, and approve as the TikTok "
-        "account."
+        "Receives and answers the comments on your TikTok posts. Click Install, and approve as "
+        "the TikTok account."
     )
+    docs = "https://docs.druks.ai/services/tiktok#connect-the-account"
     required = False
 
     class Authentication(auth.Authentication):

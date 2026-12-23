@@ -10,14 +10,8 @@ class Deepgram(Service):
     """The installation's Deepgram API key. It acts in its project with each permission of its
     role, and each transcription spends the credits of the project."""
 
-    description = (
-        "An API key of a Deepgram project. In the "
-        "[Deepgram Console](https://console.deepgram.com), select the project, open Settings, "
-        "then API Keys, and click Create a New API Key. Set Permissions to Member, the "
-        "narrowest role. A Member key can transcribe, and each transcription spends the "
-        "credits of the project. Druks reads the projects of the key to check it. Paste the key "
-        "as the API key here."
-    )
+    description = "Turns recordings into text with Deepgram."
+    docs = "https://docs.druks.ai/services/deepgram#connect-an-api-key"
     host = "api.deepgram.com"
     required = False
 

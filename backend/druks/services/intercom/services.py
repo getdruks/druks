@@ -9,16 +9,8 @@ class Intercom(Service):
     """The installation's Intercom app. Its access token acts with each permission of the
     app, on each conversation that the teammate who installed the app can open."""
 
-    description = (
-        "An app of your Intercom workspace. A teammate creates it in Intercom's "
-        "[Developer Hub](https://app.intercom.com/a/apps/_/developer-hub): under Your apps, "
-        "click New app, and pick the workspace. On the Authentication page of the app, give "
-        "the access token only the permissions Read one admin, Read conversations and Read "
-        "one user and one company. Add Write conversations only when an app replies to "
-        "conversations or adds notes. Paste the access token from the Authentication page "
-        "as the API key here. The token reaches only the conversations that the teammate "
-        "who installed the app can open."
-    )
+    description = "Reads and answers conversations in Intercom."
+    docs = "https://docs.druks.ai/services/intercom#connect-an-intercom-app"
     # The host of Intercom's US region. Intercom tries to route a request on it to the region
     # of the workspace.
     host = "api.intercom.io"

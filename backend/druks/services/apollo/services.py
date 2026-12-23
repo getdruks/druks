@@ -10,16 +10,8 @@ class Apollo(Service):
     as the longest-standing active admin of the workspace. Its enrichments and company
     searches spend Apollo credits."""
 
-    description = (
-        "An API key of your Apollo workspace. In Apollo, open Settings → Integrations → "
-        "[API Keys](https://developer.apollo.io/#/keys), and click Create new key. Leave Set as "
-        "master key off, and select api/v1/users/api_profile, which Druks checks the key with. "
-        "Select the endpoints that your apps call: api/v1/mixed_people/api_search, "
-        "api/v1/mixed_companies/search, api/v1/people/match and api/v1/organizations/enrich. "
-        "Choose Private as the integration type. Each request of the key acts as the "
-        "longest-standing active admin of the workspace. Its enrichments and company searches "
-        "spend Apollo credits. Paste the key as the API key here."
-    )
+    description = "Finds and enriches business contacts and companies in Apollo."
+    docs = "https://docs.druks.ai/services/apollo#connect-an-api-key"
     host = "api.apollo.io"
     required = False
 
