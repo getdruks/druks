@@ -1169,7 +1169,12 @@ returns the harness shapes and the secret refs for every MCP server of a
 sandbox: the workspace's servers and the enabled registry servers. With
 `services=`, it returns only the registry servers that the list names. Druks
 passes the list of a saved agent. An instruction that declares
-`include_mcp=False` gets none of them.
+`include_mcp=False` gets none of them. With `include_mcp=None`, a call as a saved
+agent gets them as with `include_mcp=True`, and a call with no saved agent gets
+none. `mcp=False` on a call gives it none of them. `mcp=` with a list keeps only
+the registry servers of the services that it names. Each name is a service that
+the saved agent lists, or the call fails before its sandbox starts. The `browser`
+and the `rig` servers stay.
 
 A workflow runs one command in a VM of its workspace with `exec`. The VM comes
 from the workflow's sandbox template and holds the workspace's secrets. The

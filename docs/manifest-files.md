@@ -162,6 +162,9 @@ app, a service of Druks that `druks.toml` does not turn off or a Service file.
   with `skills`, because the agent brings the skills. The check does not look
   for the agent. It has no database, so it also does not look for a skill. See
   [A workflow that a saved agent does](#a-workflow-that-a-saved-agent-does).
+- `mcp` is `false` or a list of slugs. Only a step that an agent answers takes
+  it, in a workflow with `agent`: an `instruction` step, or a `uses` step on a
+  Step file with a `prompt`.
 - No input and no output of a Step file has only a name. Each workflow that
   uses the file has its own record, so no field gives the type. The `default`
   of an input fits its type. A Step file with a `prompt` has at most one
@@ -705,8 +708,11 @@ Druks makes one instruction for each instruction of the file, with the id
 `<app>.<name>`, the `prompt` and the `description`. A prompt reads a value
 that the call does not give as empty. An instruction with `skills` and no
 `prompt` gets one fixed prompt: follow the skills. Settings lists it with each
-other instruction. Its agent gets no plugins and no MCP servers. Its box holds
-exactly the skills that it lists, and no skill when it lists none. A skill that
+other instruction. Its agent gets no plugins. It gets MCP servers only in a
+workflow with `agent`: see
+[A workflow that a saved agent does](#a-workflow-that-a-saved-agent-does).
+Its box holds exactly the skills that it lists, and no skill when it lists
+none. A skill that
 an admin enables later does not change it. If a listed skill is not added, or is
 disabled, the step fails before its box starts, and the failure names the
 skill. Installing a file adds no skill. The agent
@@ -2271,9 +2277,27 @@ call uses the harness and the model of the agent, and not those that Settings
 gives the instruction. Its box holds only the skills of the agent, so no
 instruction and no Step file of the workflow has `skills`. The box also holds
 the sign-ins of the account that the workflow runs for, only at the services
-that the agent lists. [Talk to an agent](chat.md#talk-to-an-agent) says who
-pays for a public agent. `druks check manifest --step` prints the prompt of
-the step without the name, the description and the instructions of the agent.
+that the agent lists. The call gets the MCP servers of these services too. A
+step of a workflow with no `agent` gets no MCP server.
+[Talk to an agent](chat.md#talk-to-an-agent) says who pays for a public agent.
+`druks check manifest --step` prints the prompt of the step without the name,
+the description and the instructions of the agent.
+
+A step that the agent answers takes `mcp`, which keeps fewer of these MCP
+servers. Use it on a step that reads untrusted content, such as a web page or
+an email, because that content can try to control the agent. `mcp: false`
+keeps no server. A list keeps only the servers of the services that it names,
+each by the slug of the service or the name of the MCP server:
+
+```yaml
+    steps:
+      - {name: read, instruction: read_feedback, mcp: false}
+      - {name: draft, instruction: draft_notes, mcp: [github]}
+```
+
+List only services that the agent lists. When the list names another one, the
+step fails before its box starts, and the failure names that service. A step
+that drives a browser keeps its `browser` server.
 
 A Workflow file takes `agent` too. A `uses` step on a Workflow file starts a
 workflow of its own, and the steps of that workflow work as the agent of that
@@ -2333,8 +2357,10 @@ steps:
 | `anonymous` | The browser opens with an empty profile, and nobody signs in. It has no `persist`. |
 
 The keys are those of `BrowserSession`. Druks starts PinchTab beside Chrome, and
-the agent drives the browser with the `browser` tools. The call gets no other
-MCP server, because the instruction of a manifest file gets none.
+the agent drives the browser with the `browser` tools. The call also gets the
+MCP servers of the agent of the workflow. A page can try to control the agent,
+so give a step that reads pages `mcp: false`, or only the servers that it
+needs: see [A workflow that a saved agent does](#a-workflow-that-a-saved-agent-does).
 
 Each instruction with `browser` has a browser session of its own, with the id
 of the instruction. The session of an App file belongs to its app. A Workflow

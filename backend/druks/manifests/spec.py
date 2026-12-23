@@ -633,10 +633,25 @@ class WorkflowStep(Part):
     # service of ``access`` the step acts with.
     actor: str | None = None
     secrets: list[str] = []
+    # The services of the agent of the workflow whose MCP servers the step keeps, or
+    # false for none. A step that reads untrusted content keeps only what it needs.
+    mcp: Literal[False] | list[Slug] | None = None
     needs: list[str] = []
     when: str = pydantic.Field("", min_length=1)
     repeat: Repeat | None = None
     outputs: Annotated[list[StepOutput], AfterValidator(refuse_a_name_twice)] = []
+
+    @field_validator("mcp", mode="wrap")
+    @classmethod
+    def refuse_a_wrong_mcp(cls, mcp, handler):
+        try:
+            return handler(mcp)
+        except pydantic.ValidationError as error:
+            raise PydanticCustomError(
+                "step_mcp",
+                "The 'mcp' of the step is not false or a list of slugs. Give false to keep "
+                "no MCP server, or list the slugs of the services that the step keeps.",
+            ) from error
 
     @model_validator(mode="after")
     def refuse_a_wrong_mix(self) -> "WorkflowStep":

@@ -6,7 +6,7 @@ import json
 import logging
 import random
 import subprocess
-from collections.abc import AsyncIterator, Awaitable, Callable, Mapping
+from collections.abc import AsyncIterator, Awaitable, Callable, Mapping, Sequence
 from contextlib import asynccontextmanager, nullcontext
 from contextvars import ContextVar
 from dataclasses import dataclass, field, replace
@@ -2382,8 +2382,10 @@ class Instruction:
     # that use no MCP server.
     include_plugins: bool = True
     # ``include_mcp=False`` gives the call no MCP server and its sandbox no
-    # server entry, for an instruction that reads untrusted content.
-    include_mcp: bool = True
+    # server entry, for an instruction that reads untrusted content. None gives a call
+    # as a saved agent the servers of that agent's services, and a call with no saved
+    # agent no server.
+    include_mcp: bool | None = True
     # The service secrets that the call's sandbox holds, ``(Acme.fields.api_key,)``.
     # Each is a placeholder that the secrets proxy replaces with the secret at the host of
     # the service.
@@ -2491,6 +2493,7 @@ class Instruction:
         agent_id: str | None = None,
         step: str | None = None,
         secrets: "tuple[ServiceField | SandboxSecret, ...]" = (),
+        mcp: Sequence[str] | Literal[False] | None = None,
         **context: object,
     ):
         """Run the instruction as a durable step in the current workflow. Return its parsed
@@ -2505,7 +2508,9 @@ class Instruction:
         instruction in a run are two checkpoints. With no ``step``, the checkpoint is
         ``<kind>.agent.<id>``. ``secrets`` names the secrets of this call, as
         ``Workflow.exec`` takes them. The sandbox holds them beside the secrets that the
-        instruction declares."""
+        instruction declares. ``mcp`` keeps only the MCP servers of the services that it
+        names, each a service that the saved agent lists. ``False`` keeps no MCP server.
+        The ``browser`` and the ``rig`` servers of the instruction stay."""
         _check_secrets(secrets)
         if not self.id:
             # A loose instruction belongs to no App. Its settings, its registry entry and the
@@ -2539,6 +2544,7 @@ class Instruction:
                     last_failure=last_failure,
                     step=step,
                     secrets=secrets,
+                    mcp=mcp,
                     **context,
                 )
 
@@ -2709,6 +2715,7 @@ class Instruction:
         last_failure: str = "",
         step: str | None = None,
         secrets: "tuple[ServiceField | SandboxSecret, ...]" = (),
+        mcp: Sequence[str] | Literal[False] | None = None,
         **context,
     ):
         """The raw execution: read what the call needs, provision or attach a host,
@@ -2824,15 +2831,31 @@ class Instruction:
                 workspace_class = workflow.workspace_class
                 workspace = workspace_class(subject)
                 agent = await Agent.get(session, id=agent_id) if agent_id else None
+                if agent and mcp:
+                    unlisted = [name for name in mcp if name not in agent.services]
+                    if unlisted:
+                        raise FatalError(
+                            f"instruction {self.id!r} got mcp with services that the agent "
+                            f"{agent.name!r} does not list: {', '.join(unlisted)}. A call keeps "
+                            "only services of its agent. Remove each one from mcp, or add it "
+                            "to the services of the agent."
+                        )
+                has_mcp = self.include_mcp
+                # ast-grep-ignore: rule-2 -- None differs from False: it follows the saved agent.
+                if self.include_mcp is None:
+                    # With no saved agent, the call would reach every registry server.
+                    has_mcp = bool(agent)
                 mcp_servers = ()
                 mcp_secret_refs = []
-                if self.include_mcp:
+                # ast-grep-ignore: rule-2 -- An empty mcp keeps no server, and None keeps all.
+                if has_mcp and (mcp is None or mcp):
                     mcp_servers, mcp_secret_refs = await workspace_class.get_all_mcp_servers(
                         session,
                         subject=subject,
                         account_id=workflow.account_id,
-                        # A saved agent reaches only the services that it lists.
-                        services=agent.services if agent else None,
+                        # A saved agent reaches only the services that it lists, and mcp
+                        # keeps only those that it names.
+                        services=mcp or (agent.services if agent else None),
                     )
                 if lent_browser:
                     server, secret = lent_browser

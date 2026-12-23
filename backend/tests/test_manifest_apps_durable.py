@@ -68,6 +68,7 @@ from druks.notifications.exceptions import AnswerNotAllowedError
 from druks.notifications.models import Notification
 from druks.notifications.services import get_rendered_ask, validate_in_app_answer
 from druks.registry import app_registry, get_workflow, service_registry
+from druks.sandbox.datastructures import McpServer
 from druks.sandbox.exceptions import SandboxDownloadError
 from druks.sandbox.host import Host
 from druks.sandbox.layout import get_files_root, get_repo_root, get_work_root
@@ -89,6 +90,7 @@ from druks.testing import asgi_client, init_db, worker_name
 from druks.webhooks import Webhook, WebhookEvent
 from druks.webhooks.router import router as webhooks_router
 from druks.workflows import Workflow
+from druks.workspaces import Workspace
 from fastapi import FastAPI
 from fastapi.responses import JSONResponse
 from sqlalchemy import NullPool, create_engine, delete, func, insert, select, update
@@ -367,7 +369,7 @@ instructions:
       - {name: peer, type: text}
 steps:
   - {name: pick, instruction: suggest}
-  - {name: describe, uses: describe-a-peer}
+  - {name: describe, uses: describe-a-peer, mcp: [notes]}
 """
 AGENT_STEP_FILE = """
 apiVersion: druks/v1
@@ -2527,6 +2529,8 @@ async def scout(runtime):
             description="Scouts peers.",
             instructions="Name only public repositories.",
             skills=["beta"],
+            # The names of MCP servers. A service with a sign-in adds facts to the prompt.
+            services=["tracker", "notes"],
             harness="claude",
             model="anthropic/claude-opus-4-7",
             owner_id=await session.scalar(select(Account.id).where(Account.is_default)),
@@ -2565,6 +2569,35 @@ async def test_each_agent_step_of_a_workflow_with_an_agent_runs_as_that_agent(ru
         ("beta",),
         ("beta",),
     ]
+
+
+async def test_each_agent_step_gets_the_mcp_servers_of_the_agent_that_its_mcp_keeps(
+    runtime, box, scout, monkeypatch
+):
+    servers = {
+        name: McpServer(name=name, url=f"https://{name}.example/mcp") for name in scout.services
+    }
+
+    async def resolve(session, *, subject, account_id, services):
+        return tuple(servers[name] for name in services), []
+
+    monkeypatch.setattr(Workspace, "get_all_mcp_servers", AsyncMock(side_effect=resolve))
+    box.run_agent = AsyncMock(
+        side_effect=[
+            make_agent_result({"peer": "getdruks/druks"}, agent="scout-a-peer.suggest"),
+            make_agent_result({"summary": "A peer."}, agent="describe-a-peer"),
+        ]
+    )
+
+    run_id = await get_workflow("scout-a-peer").start({"topic": "agents"}, subject=None)
+
+    run = await wait_for_the_end(runtime.engine, run_id)
+    assert (run.state, run.failure) == (RunState.FINISHED, None)
+    # The step with no 'mcp', then the step with 'mcp: [notes]'.
+    assert [
+        [server.name for server in call.kwargs["mcp_servers"]]
+        for call in box.run_agent.await_args_list
+    ] == [["tracker", "notes"], ["notes"]]
 
 
 async def test_a_workflow_whose_agent_is_private_fails_before_a_box(runtime, box, scout):

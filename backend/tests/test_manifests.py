@@ -837,6 +837,12 @@ def fields(manifest):
             "",
             "The step has 'browser' and 'run'",
         ),
+        (
+            "peer-tracker.yaml",
+            lambda manifest: step(manifest, "compare").update(mcp=True),
+            "workflows.0.steps.0.mcp",
+            "The 'mcp' of the step is not false or a list of slugs",
+        ),
     ],
 )
 def test_the_check_refuses_a_broken_copy_with_its_file_and_key(tmp_path, name, change, key, reason):
@@ -1514,6 +1520,30 @@ def call(manifest, name, **arguments):
             "workflows.0.steps.0.instruction",
             "The workflow has the agent 'release-manager', and the instruction 'compare' has "
             "'skills'. The agent brings the skills",
+        ),
+        (
+            "peer-tracker.yaml",
+            lambda manifest: (
+                manifest["workflows"][0].update(agent="release-manager"),
+                step(manifest, "tabulate").update(mcp=False),
+            ),
+            "workflows.0.steps.1.mcp",
+            "The step has 'mcp', and no agent answers it.",
+        ),
+        (
+            "peer-tracker.yaml",
+            lambda manifest: (
+                manifest["workflows"][0].update(agent="release-manager"),
+                step(manifest, "publish").update(mcp=["github"]),
+            ),
+            "workflows.0.steps.3.mcp",
+            "The step has 'mcp', and no agent answers it.",
+        ),
+        (
+            "peer-tracker.yaml",
+            lambda manifest: step(manifest, "compare").update(mcp=["github"]),
+            "workflows.0.steps.0.mcp",
+            "The step has 'mcp', and the workflow has no 'agent'.",
         ),
         (
             "acme-list-new-items.yaml",
@@ -2239,6 +2269,15 @@ inputs:
 access: [gmail.read]
 run: "true"
 """
+
+
+@pytest.mark.parametrize("mcp", [False, ["github"]])
+def test_the_check_takes_mcp_on_a_step_that_the_agent_of_its_workflow_answers(tmp_path, mcp):
+    def keep_servers(manifest):
+        manifest["workflows"][0].update(agent="release-manager")
+        step(manifest, "compare").update(mcp=mcp)
+
+    check_manifests(write_installation(tmp_path, "peer-tracker.yaml", keep_servers))
 
 
 def test_the_check_refuses_skills_on_a_step_file_that_a_workflow_with_an_agent_uses(tmp_path):
