@@ -78,6 +78,17 @@ def normalize_token_usage(metadata: dict[str, Any] | None) -> dict[str, int] | N
         if provider == "opencode":
             reasoning = metadata["reasoning_tokens"]
             output += reasoning
+    elif provider == "acp":
+        # A chat adapter's usage for a prompt. inputTokens leaves out the cache. The adapters
+        # differ on whether outputTokens holds the reasoning, so the output is what
+        # totalTokens holds beyond the input, and never less than outputTokens.
+        cached_input = _int(metadata.get("cachedReadTokens"))
+        cache_creation = _int(metadata.get("cachedWriteTokens"))
+        input_total = _int(metadata.get("inputTokens")) + cached_input + cache_creation
+        output = max(
+            _int(metadata.get("totalTokens")) - input_total, _int(metadata.get("outputTokens"))
+        )
+        reasoning = _int(metadata.get("thoughtTokens"))
     else:
         # Unknown provider — try the fields generously so a future
         # adapter that writes the canonical names just works.

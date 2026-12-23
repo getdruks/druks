@@ -16,6 +16,7 @@ from pydantic import (
     BeforeValidator,
     Field,
     SecretStr,
+    field_validator,
     model_validator,
 )
 from pydantic_settings import (
@@ -315,6 +316,8 @@ class Machine(BaseModel):
     cpu: int | None = Field(default=None, ge=1)
     memory_gb: int | None = Field(default=None, ge=1)
     instance_type: str = ""
+    # Its key in ``[sandbox.machines]``. Empty for a machine that names only a provider.
+    name: str = ""
 
     @model_validator(mode="after")
     def _sizes_one_way(self) -> "Machine":
@@ -347,6 +350,19 @@ class Sandbox(BaseModel):
     proxy_url: str = ""
     # Sized for the slowest provisioner.
     timeout: float = 180.0
+
+    @field_validator("machines")
+    @classmethod
+    def _names_machines_by_key(cls, machines: dict[str, Machine]) -> dict[str, Machine]:
+        for name, machine in machines.items():
+            if machine.name and machine.name != name:
+                raise ValueError(
+                    f"[sandbox.machines.{name}] has name = {machine.name!r}. A machine takes "
+                    "its name from its key. Remove name."
+                )
+        return {
+            name: machine.model_copy(update={"name": name}) for name, machine in machines.items()
+        }
 
     @model_validator(mode="after")
     def _names_declared_machines(self) -> "Sandbox":

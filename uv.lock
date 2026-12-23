@@ -896,14 +896,14 @@ wheels = [
 
 [[package]]
 name = "drukbox-python-sdk"
-version = "0.8.0"
+version = "0.9.0"
 source = { registry = "https://pypi.org/simple" }
 dependencies = [
     { name = "httpx" },
 ]
-sdist = { url = "https://files.pythonhosted.org/packages/56/d2/4616bd0655b9e0245288a8aee841e7421e2170eeed28f5067c38aec073bc/drukbox_python_sdk-0.8.0.tar.gz", hash = "sha256:194487020426bb11d7994076269125ab2810a5abf46c77b5b0d45eef7a9df021", size = 23215, upload-time = "2026-12-18T19:09:58.698Z" }
+sdist = { url = "https://files.pythonhosted.org/packages/e3/32/1bcfb5d8e2d58fa873db6abf734061ac59c8ced675a9d8b6398bbbf51a1f/drukbox_python_sdk-0.9.0.tar.gz", hash = "sha256:ebc122e510d8d2ebaf3c023d4fa1c4a747648c7a229b90685dc0c07165fe6d85", size = 24420, upload-time = "2026-12-23T20:28:11.201Z" }
 wheels = [
-    { url = "https://files.pythonhosted.org/packages/ed/ac/105826c94f1ecc1edf13020f36ad260d31cd3ab78b8387d8ea666d42845b/drukbox_python_sdk-0.8.0-py3-none-any.whl", hash = "sha256:0e8c745846c2f0f054922467acdb00b8a9245d52a2f63ed716203d39a5cd2c37", size = 14814, upload-time = "2026-12-18T19:09:57.582Z" },
+    { url = "https://files.pythonhosted.org/packages/f3/61/ace084ffc88edbc3d232f92a644fb9aab54406e2c66e376465d8587ed3da/drukbox_python_sdk-0.9.0-py3-none-any.whl", hash = "sha256:aa88c8cfb6f2c55abf092c2700c5123e316614fbed35a0329bcd078328f3639d", size = 15686, upload-time = "2026-12-23T20:28:10.038Z" },
 ]
 
 [[package]]
@@ -962,6 +962,7 @@ cloudflare = [
 [package.dev-dependencies]
 dev = [
     { name = "druks", extra = ["amazon-s3", "cloudflare"] },
+    { name = "jsonschema" },
     { name = "opentelemetry-test-utils" },
     { name = "pyjwt", extra = ["crypto"] },
     { name = "pyright" },
@@ -985,7 +986,7 @@ requires-dist = [
     { name = "croniter", specifier = ">=7.0.0" },
     { name = "cryptography", specifier = ">=48.0.1" },
     { name = "dbos", specifier = ">=3.7.0,<4" },
-    { name = "drukbox-python-sdk", specifier = ">=0.8.0" },
+    { name = "drukbox-python-sdk", specifier = ">=0.9.0" },
     { name = "fastapi", specifier = ">=0.165.0" },
     { name = "fastmcp", specifier = ">=4.2.6,<5" },
     { name = "githubkit", extras = ["auth-app"], specifier = ">=0.17.1" },
@@ -1020,6 +1021,7 @@ provides-extras = ["amazon-s3", "cloudflare"]
 [package.metadata.requires-dev]
 dev = [
     { name = "druks", extras = ["amazon-s3", "cloudflare"] },
+    { name = "jsonschema", specifier = ">=4.26.0" },
     { name = "opentelemetry-test-utils", specifier = ">=0.66b2" },
     { name = "pyjwt", extras = ["crypto"], specifier = ">=2.15.1" },
     { name = "pyright", specifier = ">=1.1.411" },

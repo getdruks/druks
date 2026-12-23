@@ -174,12 +174,14 @@ def test_druks_toml_refuses_a_secret_and_a_setting_of_the_environment(
             },
             "A machine with an instance_type takes no cpu or memory_gb",
         ),
+        (
+            {"machines": {"big": {"provider": "exe", "name": "small"}}},
+            "[sandbox.machines.big] has name = 'small'. A machine takes its name from its key.",
+        ),
     ],
-    ids=["default_without_machines", "instance_type_and_size"],
+    ids=["default_without_machines", "instance_type_and_size", "name_other_than_key"],
 )
-def test_sandbox_refuses_an_undeclared_default_machine_and_a_sized_instance_type(
-    tmp_path, sandbox, message
-):
+def test_sandbox_refuses_a_machine_that_druks_toml_declares_wrongly(tmp_path, sandbox, message):
     with pytest.raises(ValidationError, match=re.escape(message)):
         make_settings(tmp_path, sandbox=sandbox)
 
@@ -195,7 +197,7 @@ def test_sandbox_refuses_an_undeclared_default_machine_and_a_sized_instance_type
         ),
         (
             {"provider": "exe", "machines": {"big": {"provider": "hetzner"}}, "machine": "big"},
-            Machine(provider="hetzner"),
+            Machine(provider="hetzner", name="big"),
         ),
     ],
     ids=["nothing", "provider", "machines_without_a_default", "default_machine"],

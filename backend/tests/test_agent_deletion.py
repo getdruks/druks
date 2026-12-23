@@ -350,7 +350,7 @@ async def test_a_deleted_chats_last_turn_keeps_its_cost(druks_db, agent_and_owne
         conversation,
         message,
         bridge,
-        {"status": "cancelled", "cost": 0.42, "costBefore": 0, "usage": {}},
+        {"status": "cancelled", "harness": "claude", "cost": 0.42, "costBefore": 0, "usage": {}},
     )
     assert message.cost_usd == 0.42
     assert message.state == MessageState.CANCELLED

@@ -152,6 +152,8 @@ async def test_the_tool_makes_one_rig_for_the_run_and_binds_the_call_s_box(
     assert (made["template"], made["machine"]) == ("template-1", Machine(provider=""))
     # The tool answers in the time limit of the agent's CLI. It waits for no free machine.
     assert (made["idempotency_key"], made["wait_seconds"]) == ("run-1:rig", 0)
+    # The request runs outside the run's workflow, so the rig names its run.
+    assert made["run_id"] == "run-1"
     assert drukbox.bound == [("box-1", "rig-1"), ("box-1", "rig-1")]
 
 
@@ -170,11 +172,11 @@ async def test_a_call_from_a_hook_leaves_the_tool_to_the_hooked_agent(
 @pytest.mark.parametrize(
     ("sandbox", "machine"),
     [
-        (SANDBOX, Machine(provider="exe")),
-        (replace(SANDBOX, machine="big"), Machine(provider="exe", cpu=8, memory_gb=16)),
+        (SANDBOX, Machine(provider="exe", name="standard")),
+        (replace(SANDBOX, machine="big"), Machine(provider="exe", cpu=8, memory_gb=16, name="big")),
         (
             replace(SANDBOX, machine="hetzner-big"),
-            Machine(provider="hetzner", instance_type="cx53"),
+            Machine(provider="hetzner", instance_type="cx53", name="hetzner-big"),
         ),
         (replace(SANDBOX, provider="docker"), Machine(provider="docker")),
     ],

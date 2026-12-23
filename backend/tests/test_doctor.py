@@ -778,7 +778,12 @@ async def test_sandbox_e2e_exercises_dial_and_reattach(
     doctor.get_template_id.assert_awaited_once_with(Workflow.sandbox, wait=False)
     assert _named(results, "sandbox_e2e").detail.endswith("host host-doc on e2b")
     assert calls == [
-        ("acquire", Machine(provider="e2b"), "toolchain-template", {"druks_doctor": probe_key}),
+        (
+            "acquire",
+            Machine(provider="e2b", name="remote"),
+            "toolchain-template",
+            {"druks_doctor": probe_key},
+        ),
         ("acquire", ["echo", "doctor"], 30.0),
         ("acquire", ["sh", "-c", "command -v claude"], 30.0),
         ("acquire", ["sh", "-c", "command -v codex"], 30.0),
