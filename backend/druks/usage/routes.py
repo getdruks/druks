@@ -1,9 +1,11 @@
 from datetime import UTC, datetime, timedelta
 
-from fastapi import APIRouter, Depends
+from drukbox_sdk.exceptions import SandboxAPIError, SandboxUnavailableError
+from fastapi import APIRouter, Depends, HTTPException
+from pydantic import AwareDatetime
 from sqlalchemy.ext.asyncio import AsyncSession
 
-from druks.accounts.dependencies import current_account
+from druks.accounts.dependencies import current_account, current_admin_account
 from druks.accounts.models import Account
 from druks.api.dependencies import SessionDep
 from druks.core.utils.time import operator_local_day
@@ -14,10 +16,17 @@ from druks.secrets.enums import SecretKind
 from druks.secrets.models import VaultSecret
 from druks.settings import get_settings
 from druks.usage.models import UsageScrape
-from druks.usage.reads import list_finished_calls, list_finished_turns
+from druks.usage.reads import (
+    list_finished_calls,
+    list_finished_turns,
+    list_installation_boxes,
+    list_installation_calls,
+    list_installation_turns,
+)
 from druks.usage.schemas import (
     UsageHistoryPoint,
     UsageHistoryResponse,
+    UsageInstallationResponse,
     UsageMetricSummary,
     UsageProviderHistory,
     UsageProviderSummary,
@@ -135,7 +144,7 @@ async def get_usage_today(
     def add(bucket: dict, cost_usd: float | None, tokens: int, at: datetime) -> None:
         bucket["count"] += 1
         bucket["tokens"] += tokens
-        if cost_usd is not None:
+        if cost_usd:
             bucket["spend"] += cost_usd
             bucket["hours"][at.astimezone(timezone).hour] += cost_usd
 
@@ -164,7 +173,7 @@ async def get_usage_today(
                     key_spend[provider] = 0.0
                     runs[provider], chat[provider] = empty(), empty()
                 add(totals[provider], cost_usd, tokens, at)
-            if provider in key_spend and cost_usd is not None:
+            if provider in key_spend and cost_usd:
                 key_spend[provider] += cost_usd
 
     ids += sorted(added)
@@ -188,6 +197,31 @@ async def get_usage_today(
             )
             for name in (names if has_unattributed else ids)
         ],
+    )
+
+
+@router.get(
+    "/installation",
+    response_model=UsageInstallationResponse,
+    response_model_by_alias=True,
+    dependencies=[Depends(current_admin_account)],
+)
+async def get_usage_installation(
+    session: SessionDep, since: AwareDatetime, until: AwareDatetime | None = None
+) -> UsageInstallationResponse:
+    """The agent calls, chat turns and sandbox boxes of the whole installation that ended
+    at or after ``since`` and before ``until``. A missing or future ``until`` reads as now."""
+    now = datetime.now(UTC)
+    until = min(until or now, now)
+    try:
+        boxes = await list_installation_boxes(session, since=since, until=until)
+    except (SandboxAPIError, SandboxUnavailableError) as error:
+        # An answer without the boxes would read as a window with none.
+        raise HTTPException(502, f"Drukbox did not list the boxes: {error}") from error
+    return UsageInstallationResponse(
+        calls=await list_installation_calls(session, since=since, until=until),
+        turns=await list_installation_turns(session, since=since, until=until),
+        boxes=boxes,
     )
 
 
@@ -273,6 +307,5 @@ def _summarize(
 
 
 def _age_seconds(scraped_at: datetime | None, *, now: datetime) -> int | None:
-    if not scraped_at:
-        return
-    return max(0, int((now - scraped_at).total_seconds()))
+    if scraped_at:
+        return max(0, int((now - scraped_at).total_seconds()))

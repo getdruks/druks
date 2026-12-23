@@ -6,6 +6,7 @@ from pathlib import Path
 
 import pytest
 from conftest import connect_provider
+from dbos import DBOS
 from drukbox_sdk import SandboxHost as SandboxHostRecord
 from drukbox_sdk import Secret
 from drukbox_sdk.exceptions import (
@@ -101,6 +102,7 @@ class _FakeAPI:
     created_secrets: list[dict[str, Secret] | None] = field(default_factory=list)
     created_expires_at: list[datetime | None] = field(default_factory=list)
     created_egress: list[str | None] = field(default_factory=list)
+    created_labels: list[dict[str, str] | None] = field(default_factory=list)
     deleted_ids: list[str] = field(default_factory=list)
     renewed: list[tuple[str, datetime | None]] = field(default_factory=list)
     get_host_responses: list[SandboxHostRecord] = field(default_factory=list)
@@ -126,8 +128,10 @@ class _FakeAPI:
         secrets: dict[str, Secret] | None = None,
         template: str | None = None,
         egress: str | None = None,
+        labels: dict[str, str] | None = None,
     ) -> SandboxHostRecord:
         self.created_envs.append(env)
+        self.created_labels.append(labels)
         self.created_egress.append(egress)
         self.created_secrets.append(secrets)
         self.created_expires_at.append(expires_at)
@@ -838,6 +842,26 @@ async def test_release_swallows_sdk_delete_failure(
     await sandbox_client.release(host_id="host-xyz")
 
     assert api.deleted_ids == ["host-xyz"]
+
+
+async def test_acquire_labels_the_box_with_its_machine_and_its_run(
+    monkeypatch: pytest.MonkeyPatch,
+    patched_real_sandbox: list[_FakeSandbox],
+    patched_sandbox_api: list[_FakeAPI],
+):
+    api = _FakeAPI(create_record=_record())
+    patched_sandbox_api.append(api)
+    monkeypatch.setattr(DBOS, "workflow_id", "run-1")
+
+    async with sandbox_client.acquire(machine=Machine(provider="exe", name="big")):
+        pass
+    # A rig's box is made from a request of the rig tool, not from the run's workflow.
+    await sandbox_client.provision(machine=NO_MACHINE, run_id="run-2")
+
+    assert api.created_labels == [
+        {"druks.machine": "big", "druks.run": "run-1"},
+        {"druks.machine": "", "druks.run": "run-2"},
+    ]
 
 
 async def _identity() -> SandboxIdentity:

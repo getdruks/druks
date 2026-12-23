@@ -68,6 +68,11 @@ class Message(Base, Uuid7Pk):
             "delivered_at",
             postgresql_where=text("model IS NOT NULL"),
         ),
+        Index(
+            "chat_messages_turn_finished_idx",
+            "turn_finished_at",
+            postgresql_where=text("turn_finished_at IS NOT NULL"),
+        ),
     )
 
     conversation_id: Mapped[str] = mapped_column(
@@ -79,7 +84,8 @@ class Message(Base, Uuid7Pk):
     reply_to: Mapped[str | None] = mapped_column(ForeignKey("chat_messages.id", ondelete="CASCADE"))
     state: Mapped[str | None]
     tool_calls: Mapped[list[dict]] = mapped_column(JSONB, default=list)
-    # The harness that wrote a reply. Its ACP adapter gave the tool calls their shape.
+    # The harness that wrote a reply, whose ACP adapter gave the tool calls their shape, or
+    # that ran the turn that answered the message.
     harness: Mapped[str | None]
     # The question that a web reply asks: its prompt, and its choices or its fields.
     question: Mapped[dict | None] = mapped_column(JSONB, default=None)
@@ -102,13 +108,17 @@ class Message(Base, Uuid7Pk):
     cost_usd: Mapped[float] = mapped_column(default=0.0, server_default=text("0"))
     # The number of tokens of the turn that answered the message.
     token_count: Mapped[int] = mapped_column(default=0, server_default=text("0"))
+    # Those tokens by kind, in the shape of normalize_token_usage.
+    token_usage: Mapped[dict | None] = mapped_column(JSONB(none_as_null=True))
     # The model and the subscription that ran the turn that answered the message. The usage
     # page puts the turn's cost under the model's provider and the subscription's account.
     # A turn with a model and no subscription ran on an API key. A pending message has none.
     model: Mapped[str | None]
     subscription_id: Mapped[str | None] = mapped_column(ForeignKey("vault.id", ondelete="RESTRICT"))
     created_at: Mapped[datetime] = mapped_column(default=Base.utc_now)
+    # A turn starts when Druks delivers its messages, and finishes when the agent settles.
     delivered_at: Mapped[datetime | None]
+    turn_finished_at: Mapped[datetime | None]
 
     @classmethod
     async def list_open_questions(
@@ -235,6 +245,22 @@ class Message(Base, Uuid7Pk):
     @classmethod
     async def get_for_source_id(cls, session: AsyncSession, source_id: str) -> "Message | None":
         return await session.scalar(select(cls).where(cls.source_id == source_id))
+
+    def save_turn_usage(
+        self,
+        *,
+        cost_usd: float,
+        token_usage: dict[str, int] | None,
+        token_count: int,
+        harness: str,
+    ) -> None:
+        """Keep the usage of the turn that answered the message. ``token_count`` counts only
+        when the bridge reported no tokens by kind, as a bridge of an older Druks does."""
+        self.cost_usd, self.token_usage = cost_usd, token_usage
+        self.token_count = token_usage["total_tokens"] if token_usage else token_count
+        # A bridge that has started no session names no harness.
+        self.harness = harness or None
+        self.turn_finished_at = Base.utc_now()
 
     async def mark_delivered(self, session: AsyncSession) -> bool:
         """Mark the message delivered, unless a Stop cancelled it first."""

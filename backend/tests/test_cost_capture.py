@@ -388,6 +388,45 @@ def test_normalize_token_usage_anthropic_folds_cache_into_input_total():
     }
 
 
+def test_normalize_token_usage_acp_gives_no_negative_output():
+    # This adapter's total leaves out the cache.
+    metadata = {"provider": "acp", "inputTokens": 300, "cachedReadTokens": 600, "totalTokens": 400}
+
+    canonical = normalize_token_usage(metadata)
+
+    assert canonical == {
+        "input_tokens": 900,
+        "output_tokens": 0,
+        "cached_input_tokens": 600,
+        "cache_creation_tokens": 0,
+        "reasoning_tokens": 0,
+        "total_tokens": 900,
+    }
+
+
+def test_normalize_token_usage_acp_keeps_the_output_that_the_adapter_reported():
+    # This adapter's total leaves out the cache.
+    metadata = {
+        "provider": "acp",
+        "inputTokens": 300,
+        "cachedReadTokens": 600,
+        "outputTokens": 100,
+        "thoughtTokens": 50,
+        "totalTokens": 400,
+    }
+
+    canonical = normalize_token_usage(metadata)
+
+    assert canonical == {
+        "input_tokens": 900,
+        "output_tokens": 100,
+        "cached_input_tokens": 600,
+        "cache_creation_tokens": 0,
+        "reasoning_tokens": 50,
+        "total_tokens": 1_000,
+    }
+
+
 def test_normalize_token_usage_openai_keeps_input_and_output_inclusive():
     metadata = {
         "provider": "openai",

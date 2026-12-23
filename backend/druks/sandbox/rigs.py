@@ -123,7 +123,8 @@ class AgentRig:
             if not (rig_id := await self._renew()):
                 # The idempotency key names the run. A retry of this request then finds the
                 # same rig. The tool must answer in the time limit of the agent's CLI. Thus, it
-                # waits for no free machine.
+                # waits for no free machine. The request runs outside the run's workflow, so
+                # it names the run of the rig's box.
                 machine = get_settings().sandbox.get_machine(
                     provider=self.provider, machine=self.machine
                 )
@@ -134,6 +135,7 @@ class AgentRig:
                     lease_seconds=self.lease_seconds,
                     env=self.env or None,
                     wait_seconds=0,
+                    run_id=self.run_id,
                 )
                 rig_id = host.id
                 await host.aclose()
