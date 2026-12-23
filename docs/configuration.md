@@ -1423,9 +1423,9 @@ An admin can read the usage of the whole installation at
 `GET /api/usage/instance?since=<ISO time>&until=<ISO time>`. Each time needs an
 offset. The route lists the agent calls, the chat turns, and the sandbox boxes that
 ended at or after `since` and before `until`. `until` is optional, and its default is
-now. A future `until` reads as now. The route returns ids, names, times, tokens, and costs only. It returns no prompt,
-transcript, or subject. Read a long history in windows of a day or less, so that each
-answer stays small.
+now. A future `until` reads as now. The route returns ids, names, times, tokens, and
+costs only. It returns no prompt, transcript, or subject. Read a long history in windows
+of a day or less, so that each answer stays small.
 
 ```json
 {
@@ -1445,6 +1445,8 @@ answer stays small.
 }
 ```
 
+- A call's or a turn's `input` tokens include its `cachedInput` and its
+  `cacheCreation`, and its `output` includes its `reasoning`. Do not add them up.
 - A call's `workflow` is the kind of its run. Its `harness` is null when Druks did not
   record one. Its `tokens` are null when the call reported none, and its `costUsd` is
   null when it has no cost.
