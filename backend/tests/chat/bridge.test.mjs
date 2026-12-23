@@ -166,9 +166,16 @@ test("The bridge streams detached turns, isolates archives, cancels, and reloads
   const stoppedBeforeOutput = await until(() => status(id(7)), result => result.status === "cancelled");
   assert.deepEqual(stoppedBeforeOutput.usage, {});
   assert.equal(stoppedBeforeOutput.cost, 0);
-  assert.equal(stoppedBeforeOutput.tokenCount, 1100);
+  assert.deepEqual(stoppedBeforeOutput.promptUsage, { inputTokens: 1000, outputTokens: 100, totalTokens: 1100 });
   const nextStoppedBeforeStart = await request(port, { method: "cancel", conversationId: id(7), messageId: message(34) });
-  assert.equal(nextStoppedBeforeStart.tokenCount, 0);
+  assert.deepEqual(nextStoppedBeforeStart.promptUsage, {});
+  // The count that an older bridge saved for its last turn ends when the next turn begins.
+  const olderState = path.join(home, "work", "chat", id(8), "state.json");
+  await fs.mkdir(path.dirname(olderState), { recursive: true });
+  await fs.writeFile(olderState, JSON.stringify({ status: "replied", messageId: message(35), tokenCount: 1100 }));
+  assert.equal((await status(id(8))).tokenCount, 1100);
+  const afterOlderTurn = await request(port, { method: "cancel", conversationId: id(8), messageId: message(36) });
+  assert.equal(afterOlderTurn.tokenCount, undefined);
   assert.deepEqual((await request(port, { method: "events", conversationId: id(7), after: 0 })).events, []);
   assert.equal((await request(port, { method: "ping" })).version, "one");
   assert.equal((await request(port, start(id(1)))).ok, true);

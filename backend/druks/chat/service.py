@@ -34,6 +34,7 @@ from druks.exceptions import ObjectNotFound
 from druks.files.constants import MAX_UPLOAD_BYTES
 from druks.files.datastructures import File
 from druks.files.storage import get_file_storage
+from druks.harnesses.artifacts import normalize_token_usage
 from druks.harnesses.config import (
     AgentConfig,
     check_billing,
@@ -1079,11 +1080,13 @@ async def _interrupt_turn(
         await conversation.channel.send_reply(session, conversation, reply)
 
 
-async def get_turn_usage(session: AsyncSession, status: dict) -> tuple[float, int]:
-    """The turn's cost in dollars and its tokens. The cost is the growth of the session's
-    reported cost, or else the price of the tokens that its session files gained. The
-    tokens are those that the session files gained, or else those that the adapter
-    reported for the prompt."""
+async def get_turn_usage(
+    session: AsyncSession, status: dict
+) -> tuple[float, dict[str, int] | None]:
+    """The turn's cost in dollars and its tokens by kind. The cost is the growth of the
+    session's reported cost, or else the price of the tokens that its session files gained.
+    The tokens are those that the session files gained, or else those that the adapter
+    reported for the prompt. None when the turn used no tokens."""
     cost = status["cost"] - status["costBefore"]
     if status["usage"]:
         harness = get_harness(status["harness"])
@@ -1092,8 +1095,21 @@ async def get_turn_usage(session: AsyncSession, status: dict) -> tuple[float, in
             status["usage"], before=status["usageBefore"], prices=prices
         )
         return cost or file_cost, tokens
-    # A bridge of an older Druks that serves its last turn reports no tokens.
-    return cost, status.get("tokenCount", 0)
+    # The adapter's usage for the prompt. A bridge of an older Druks reports none.
+    return cost, normalize_token_usage({"provider": "acp", **status.get("promptUsage", {})})
+
+
+async def save_turn_usage(session: AsyncSession, message: Message, status: dict) -> None:
+    """Keep the usage of the turn that answered ``message``: its cost, its tokens by kind and
+    their number, its harness, and the time that the agent settled."""
+    message.cost_usd, message.token_usage = await get_turn_usage(session, status)
+    # A bridge of an older Druks reports only the number of the tokens, or no tokens at all.
+    message.token_count = (
+        message.token_usage["total_tokens"] if message.token_usage else status.get("tokenCount", 0)
+    )
+    # A bridge that has started no session names no harness.
+    message.harness = status["harness"] or None
+    message.turn_finished_at = Base.utc_now()
 
 
 async def follow_turn(
@@ -1127,7 +1143,7 @@ async def follow_turn(
                 return
             if status["status"] in ("missing", "interrupted"):
                 if status["status"] == "interrupted" and status["messageId"] == message.id:
-                    message.cost_usd, message.token_count = await get_turn_usage(session, status)
+                    await save_turn_usage(session, message, status)
                 # The bridge keeps the error of its last turn until the next one begins, so the
                 # error counts only when it belongs to this turn's message.
                 error = status.get("error", "") if status["messageId"] == message.id else ""
@@ -1198,7 +1214,7 @@ async def finish_turn(
     of the blocks, then the question and its numbered choices with their descriptions, or
     its numbered fields."""
     body, tool_calls = await bridge.reply(conversation.id, message.id)
-    message.cost_usd, message.token_count = await get_turn_usage(session, status)
+    await save_turn_usage(session, message, status)
     starts_key = unconfirmed_starts_key(conversation.id, message.id)
     conversation = await Conversation.get_locked(session, conversation.id)
     if not conversation.is_active:

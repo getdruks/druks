@@ -3,6 +3,7 @@ import json
 import logging
 import re
 import shlex
+from collections import Counter
 from collections.abc import Collection, Iterator
 from dataclasses import dataclass, fields
 from datetime import UTC, datetime
@@ -24,7 +25,7 @@ from druks.sandbox.models import SecretRef
 from druks.secrets.models import VaultSecret
 from druks.settings import get_settings
 
-from .artifacts import write_cost
+from .artifacts import normalize_token_usage, write_cost
 from .base import Harness
 from .datastructures import Manifest
 from .exceptions import (
@@ -325,20 +326,20 @@ class CodexHarness(Harness):
     @classmethod
     def get_token_usage(
         cls, usage: dict, *, before: dict, prices: dict[str, dict]
-    ) -> tuple[float, int]:
+    ) -> tuple[float, dict[str, int] | None]:
         """Price and count the growth of each session file's totals. Input includes cached
         tokens. A session on a model with no price adds no cost."""
         cost = 0.0
-        tokens = 0
+        tokens: Counter[str] = Counter()
         for filename, session in usage.items():
             previous = before.get(filename, {}).get("tokens", {})
             counts = _normalize_usage(
                 {name: count - previous.get(name, 0) for name, count in session["tokens"].items()}
             )
-            session_cost, _ = _price(counts, model=session["model"], prices=prices)
+            session_cost, metadata = _price(counts, model=session["model"], prices=prices)
             cost += session_cost or 0.0
-            tokens += counts.total_tokens
-        return cost, tokens
+            tokens.update(normalize_token_usage(metadata) or {})
+        return cost, dict(tokens) or None
 
     @classmethod
     def list_mcp_arguments(cls, tool_calls: list[dict], server: str, tool: str) -> list[dict]:

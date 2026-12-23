@@ -132,9 +132,10 @@ class Harness(ABC):
     @classmethod
     def get_token_usage(
         cls, usage: dict, *, before: dict, prices: dict[str, dict]
-    ) -> tuple[float, int]:
-        """The cost in dollars, at ``prices``, and the count of the tokens that the session
-        files gained over a turn."""
+    ) -> tuple[float, dict[str, int] | None]:
+        """The cost in dollars, at ``prices``, and the tokens by kind that the session files
+        gained over a turn, in the shape of ``normalize_token_usage``. None when they gained
+        none."""
         raise exceptions.HarnessError(f"{cls.name} prices no session files.")
 
     @classmethod
