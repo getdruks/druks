@@ -27,6 +27,15 @@ export const PagesContext = createContext<{
   operations: [],
 })
 
+export interface Tab {
+  href: string
+  label: string
+}
+
+// The tab of the app that the person last opened. A detail page links back to it.
+// Empty when there is none, as after a direct open.
+export const OpenedTabContext = createContext<Tab | undefined>(undefined)
+
 // The named region a block sits in, if any. An action that refreshes its region
 // reads this to know which one.
 export const RegionContext = createContext('')
@@ -93,6 +102,21 @@ export function tabsFor(pages: PageEntry[], root: PageEntry): PageEntry[] {
     .sort((first, second) => first.order - second.order)
   if (children.length === 0) return []
   return [root, ...children]
+}
+
+/** The tab at ``path``: an entry of the app's navigation, or a page of a tab strip.
+ * ``/notes/new`` is static, but it is no tab. */
+export function tabAt(
+  navigation: readonly (readonly [url: string, label: string, ...rest: unknown[]])[],
+  pages: PageEntry[],
+  path: string,
+): Tab | undefined {
+  const entry = navigation.find(([url]) => url === path)
+  if (entry) return { href: path, label: entry[1] }
+  const page = pages.find((candidate) => candidate.path === path)
+  if (!page) return undefined
+  const root = pages.find((candidate) => candidate.name === page.parent) ?? page
+  return tabsFor(pages, root).length ? { href: path, label: page.label } : undefined
 }
 
 /** A detail page has a route parameter in the path that it adds to its parent.

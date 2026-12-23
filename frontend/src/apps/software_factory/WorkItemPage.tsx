@@ -1,6 +1,6 @@
 import { Page } from '@druks/ui'
 import { useQuery, useQueryClient } from '@tanstack/react-query'
-import { useCallback, useMemo, useState } from 'react'
+import { useCallback, useContext, useMemo, useState } from 'react'
 import type { KeyboardEvent } from 'react'
 import { Link, useLocation } from 'wouter'
 
@@ -19,6 +19,7 @@ import { queryGate } from '../../components/QueryGate'
 import { CancelRun, RetryRun } from '../../components/RunControls'
 import { AppPagesProvider } from '../../druksui/AppPage'
 import { GateControls } from '../../druksui/GateControls'
+import { OpenedTabContext } from '../../druksui/pages'
 import { WatchBrowser } from '../../components/WatchBrowser'
 import { RunTranscript } from '../../components/RunTranscript'
 import { FilePane } from './AgentCallPage'
@@ -172,6 +173,7 @@ function WorkItemView({ data }: { data: WorkItemDetail }) {
 
   useTicker(status.live || runs.some(isRunning))
 
+  const openedTab = useContext(OpenedTabContext)
   const [selected, setSelected] = useState<string | null>(null)
   const selectedId = selected ?? targetRun
   const invalidRun = !selected && targetRun && !runs.some((run) => run.id === targetRun)
@@ -180,8 +182,8 @@ function WorkItemView({ data }: { data: WorkItemDetail }) {
 
   const crumb = (
     <div className="ins-crumb">
-      <Link href="/software_factory" className="ins-crumb-back">
-        ← work items
+      <Link href={openedTab?.href ?? '/software_factory'} className="ins-crumb-back">
+        ← {openedTab?.label ?? 'work items'}
       </Link>
     </div>
   )

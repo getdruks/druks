@@ -32,12 +32,15 @@ import {
   hrefUnder,
   isDetail,
   mergeRegions,
+  OpenedTabContext,
   pageFilterSearch,
   pageQueryKey,
   PagesContext,
   pageWatches,
   parentOf,
+  tabAt,
   tabsFor,
+  type Tab,
 } from './pages'
 import { SubjectStream } from './SubjectStream'
 
@@ -214,7 +217,15 @@ export function AppPage({ app, page }: { app: string; page: string }) {
   const family = root ? tabsFor(pages, root) : []
   const tabs = family.some((tab) => tab.name === page) ? family : []
   const parent = current && isDetail(pages, current) ? parentOf(pages, current) : undefined
-  const chrome = { app, page, location, parent, root, tabs }
+  const openedTab = useContext(OpenedTabContext)
+  let back: Tab | undefined
+  if (parent) {
+    const href = hrefUnder(location, parent)
+    // A parent that is no tab is closer to this page than the tab, so its link stays.
+    const parentTab = tabAt(installed?.navigation ?? [], pages, href)
+    back = parentTab && openedTab ? openedTab : { href, label: parent.label }
+  }
+  const chrome = { app, page, location, back, root, tabs }
 
   const redirect = snapshot.data?.redirect
   const destination = redirect ? hrefForLink(redirect, app, pages) : ''
@@ -366,7 +377,7 @@ function PageChrome({
   app,
   page,
   location,
-  parent,
+  back,
   root,
   tabs,
   snapshot,
@@ -375,7 +386,7 @@ function PageChrome({
   app: string
   page: string
   location: string
-  parent?: PageEntry
+  back?: Tab
   root?: PageEntry
   tabs: PageEntry[]
   snapshot?: PageSnapshot
@@ -386,11 +397,11 @@ function PageChrome({
   const { title = '…', description, controls, filters, status, parents, tabCounts } = snapshot ?? {}
   return (
     <>
-      {!parents?.length && parent && (
-        <RouteLink href={hrefUnder(location, parent)} className="breadcrumb dui-parent">
+      {!parents?.length && back && (
+        <RouteLink href={back.href} className="breadcrumb dui-parent">
           {/* The arrow points; it is not part of the link's name. */}
           <span aria-hidden="true">← </span>
-          {parent.label}
+          {back.label}
         </RouteLink>
       )}
       <div className="dui-page-head">
