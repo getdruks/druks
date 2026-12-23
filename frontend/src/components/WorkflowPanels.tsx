@@ -4,7 +4,7 @@ import { ArrowDown, ArrowLeft, ArrowUp, Pencil, Trash2, X } from 'lucide-react'
 import type { AgentListEntry, WorkflowEvents, WorkflowValue } from '../api/types'
 import { cronWords } from '../lib/cron'
 import {
-  changeStart, fileName, insertItem, lostFilters, moveStep, removeStep, renameStep, renameValue, writeValue, type FilePath, type StartKind,
+  changeStart, fileName, insertItem, moveStep, removeStep, renameStep, renameValue, writeValue, type FilePath, type StartKind,
 } from '../lib/workflowFile'
 import { addIndex, canAsk, condition, possibleReaders, STEP_KINDS, valueField, type Panel, type Problem, type StepRow, type WorkflowSteps } from '../lib/workflowSteps'
 import { eventWords, uncapitalize, workflowLabel } from '../lib/workflows'
@@ -158,7 +158,7 @@ function Start(props: PanelProps & { events: WorkflowEvents, timezone?: string }
   const { text, workflow, events, problems, timezone, onEdit, onYaml } = props
   const { file, event, eventNames, previousNames, startKind, hasManyStarts, supplied, files } = workflow
   const { runs } = file
-  // The file changes only with the event, so that a look at another service loses no filter.
+  // The file changes only with the event, so that a look at another service changes nothing.
   const [picked, setPicked] = useState<string | null>(null)
   const service = picked ?? event?.service
   const choices = Object.entries(events)
@@ -167,17 +167,17 @@ function Start(props: PanelProps & { events: WorkflowEvents, timezone?: string }
   const firstChoices = {
     onEvent: choices[0]?.[0], onSchedule: '0 9 * * 1', onDemand: true, onWorkflowFinished: workflows[0]?.name,
   }
-  const kept = extraKeys(runs, ['onEvent', 'onSchedule', 'onWorkflowFinished', 'onDemand'])
-  if (Object.values(runs.onEvent ?? {}).some((filters) => Object.keys(filters).length)) kept.push('onEvent filters')
+  const entryKeys = Object.values(runs.onEvent ?? {}).flatMap((entry) => Object.keys(entry))
+  const kept = [...extraKeys(runs, ['onEvent', 'onSchedule', 'onWorkflowFinished', 'onDemand']), ...entryKeys]
   if (runs.onDemand) kept.push(...file.inputs.flatMap((entry) => extraKeys(entry, ['name', 'type', 'many'])))
   else if (file.inputs.some((entry) => entry.type !== event?.signIn?.slug && !supplied.some((one) => one.name === entry.name))) kept.push('inputs')
 
   function change(key: StartKind, value: string | boolean) {
     setPicked(null)
     const next = key === 'onEvent' ? events[String(value)] : undefined
-    const lost = lostFilters(runs, next).map(workflowLabel).join(' and ')
+    const lost = key === 'onEvent' ? '' : entryKeys.join(', ')
     onEdit(changeStart(text, key, value, next), {
-      undo: `The start has changed.${lost && ` Its filter on ${lost} is gone.`}`,
+      undo: `The start has changed.${lost && ` The file no longer has ${lost}.`}`,
     })
   }
 
