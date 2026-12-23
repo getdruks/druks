@@ -9,14 +9,8 @@ class Webflow(Service):
     """The installation's Webflow site. Its site token reaches the one site that it was made
     for, with each scope of the token, in each collection of the site."""
 
-    description = (
-        "A site token of your Webflow site. A site administrator makes it. In Webflow, open "
-        "the settings of the site, then Apps & integrations, and scroll to API access. Click "
-        "Generate API token, and name the token. Choose the scope sites:read, which Druks "
-        "checks the token with, and the scopes that your apps need: cms:read to read "
-        "collections and items, and cms:write to create, change and publish items. The token "
-        "reaches each collection of the site. Paste the token as the API key here."
-    )
+    description = "Writes and publishes CMS items on your Webflow site."
+    docs = "https://docs.druks.ai/services/webflow#connect-a-site-token"
     host = "api.webflow.com"
     required = False
 

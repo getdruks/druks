@@ -11,11 +11,8 @@ class Postiz(Service):
     """One organization of a Postiz. Its API key acts as the whole organization, on each
     channel that it connected."""
 
-    description = (
-        "The public API key of one Postiz organization. In Postiz, open Settings, then "
-        "Developers, then Public API, and copy the key. Paste it as the API key here, with "
-        "the API URL of the Postiz."
-    )
+    description = "Schedules and publishes posts through your Postiz organization."
+    docs = "https://docs.druks.ai/services/postiz#connect-an-organization"
     # The API URL holds a path, /api on a Postiz that runs from its image, so get_host
     # reads the host out of it.
     host = "{api_url}"

@@ -33,19 +33,10 @@ SERVICE_URL_KEY = "msteams:service_url"
 
 class MicrosoftTeams(MicrosoftOauth):
     description = (
-        "A Microsoft Entra app registration that people sign in to their Microsoft Teams "
-        "channels through. In the Microsoft Entra admin center, register an app for the "
-        "accounts in this organizational directory only. Add the platform Web with the "
-        "redirect URI: the address of this dashboard, then /api/oauth/callback. Under API "
-        "permissions, add the delegated Microsoft Graph permissions User.Read, "
-        "offline_access, Team.ReadBasic.All, Channel.ReadBasic.All and ChannelMessage.Send. "
-        "Add ChannelMessage.Read.All only when an app reads messages. It needs admin consent: "
-        "an admin grants it for the tenant on the same page. Add a client secret. Paste the "
-        "Directory (tenant) ID, the Application (client) ID and the secret here. Each token "
-        "of a sign-in holds each Teams permission that the person consented to, so use this "
-        "app registration for this card only, not for another Microsoft card. The Druks bot "
-        "in Teams uses it too: see Set up the Microsoft Teams bot in the docs."
+        "Reads and sends messages in Microsoft Teams. Each person signs in to their own "
+        "Microsoft account, and the Druks bot answers in Teams."
     )
+    docs = "https://docs.druks.ai/services/microsoft#connect-a-microsoft-entra-app-registration"
     host = "graph.microsoft.com"
     required = False
 

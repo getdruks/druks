@@ -27,15 +27,10 @@ class Quickbooks(Service):
 
     title = "QuickBooks Online"
     description = (
-        "An app of yours on the Intuit Developer portal that people connect the company through. "
-        "In My Hub, then App dashboard, open the app, then Keys and credentials. Take the "
-        "Production keys for a company in production: Intuit shows them after it approves the "
-        "Production Key questionnaire. Take the Development keys for a sandbox company. Add a "
-        "redirect URI to the app: the address of this dashboard, then /api/oauth/callback. Paste "
-        "the company ID of QuickBooks, the API host of its environment, and the Client ID and "
-        "the Client secret here. Each person then connects the company in Settings, and Druks "
-        "reads and changes all of its accounting data as that person."
+        "Reads the records of a QuickBooks Online company and prepares estimates. "
+        "Each person signs in."
     )
+    docs = "https://docs.druks.ai/services/quickbooks#connect-an-app-of-intuit"
     host = "{api_host}"
     required = False
 

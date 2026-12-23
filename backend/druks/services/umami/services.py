@@ -21,6 +21,7 @@ class Umami(Service):
 
     slug = "umami"
     description = "The Umami instance for this installation's sites."
+    docs = "https://docs.druks.ai/services/umami#connect-an-umami-instance"
     required = False
 
     class Settings(BaseModel):

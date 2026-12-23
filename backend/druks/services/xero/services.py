@@ -17,14 +17,10 @@ class Xero(Service):
     installation ask for."""
 
     description = (
-        "An app of yours at Xero that people sign in through. In the Xero developer portal, open "
-        "My Apps, and create a web app. Give it the redirect URI: the address of this dashboard, "
-        "then /api/oauth/callback. Paste the name of the Xero organisation that Druks acts in, as "
-        "Xero shows it, and the client ID and a client secret of the app here. Each person then "
-        "signs in to Xero in Settings, and allows access to that organisation. Druks reads its "
-        "contacts and invoices, creates and changes contacts, and creates draft sales invoices, "
-        "as that person. It does not approve, send or pay an invoice."
+        "Reads contacts and invoices in Xero, and creates draft sales invoices. "
+        "Each person signs in."
     )
+    docs = "https://docs.druks.ai/services/xero#connect-an-app-of-yours"
     host = "api.xero.com"
     required = False
 

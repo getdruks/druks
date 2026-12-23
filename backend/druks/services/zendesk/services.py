@@ -17,15 +17,10 @@ class Zendesk(Service):
     install, with Zendesk's scopes read and tickets:write."""
 
     description = (
-        "An OAuth client of your Zendesk account. A Zendesk admin creates it in Admin Center: "
-        "Apps and integrations, then APIs, then OAuth clients. Choose the client kind "
-        "Confidential, and add the redirect URL: the address of this dashboard, then "
-        "/api/oauth/callback. Leave Allowed scopes empty, or give it read and tickets:write. "
-        "Paste the subdomain of the account, the Identifier as the client ID, and the Secret as "
-        "the client secret here. Then click Install, and approve as the Zendesk user that Druks "
-        "acts as. Druks reads and changes what that user can reach. Zendesk no longer creates "
-        "API tokens, so the card takes none."
+        "Reads, creates and updates tickets in Zendesk. Click Install, and approve as the "
+        "Zendesk user that Druks acts as."
     )
+    docs = "https://docs.druks.ai/services/zendesk#connect-an-oauth-client"
     host = "{subdomain}.zendesk.com"
     required = False
 

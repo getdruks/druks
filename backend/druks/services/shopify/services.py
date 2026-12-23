@@ -17,15 +17,10 @@ class Shopify(Service):
     store installed, with Shopify's scopes read_products, write_products and read_orders."""
 
     description = (
-        "An app of your store, made in Shopify's Dev Dashboard. In the Shopify admin, open "
-        "Settings, then Apps, then Develop apps, and build an app in the Dev Dashboard. In a "
-        "version of the app, add the address of this dashboard, then /api/oauth/callback, to "
-        "Allowed redirection URL(s), and give it the scopes read_products, write_products and "
-        "read_orders. Release the version. Paste the first part of the myshopify.com address "
-        "of the store, and the Client ID and the Client secret of the app here. Then click "
-        "Install, and install the app as a staff member of the store. Shopify no longer gives "
-        "a new app an access token that does not expire, so the card takes none."
+        "Reads the products and orders of your Shopify store, and updates products. Click "
+        "Install, and approve as a staff member of the store."
     )
+    docs = "https://docs.druks.ai/services/shopify#connect-an-app-of-the-store"
     host = "{shop}.myshopify.com"
     required = False
 

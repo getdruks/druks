@@ -14,13 +14,8 @@ class Wordpress(Service):
     user, with the capabilities of the role of the user."""
 
     title = "WordPress"
-    description = (
-        "An application password of a user of your WordPress site. The site must serve its "
-        "REST API over HTTPS. In wp-admin, open Users, edit the user that your apps act as, and "
-        "add an application password under Application Passwords. Give the user the Author "
-        "role, the narrowest role that can upload media and publish posts. Druks reads the user "
-        "of the password to check it. Paste the application password as the API key here."
-    )
+    description = "Drafts and publishes posts on your WordPress site."
+    docs = "https://docs.druks.ai/services/wordpress#connect-an-application-password"
     host = "{domain}"
     required = False
 

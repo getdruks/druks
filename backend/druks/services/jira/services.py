@@ -20,6 +20,7 @@ class Jira(Atlassian):
         "The Jira Cloud identity druks reads and updates tickets as; its webhook "
         "secret authenticates Automation deliveries. The API key is an Atlassian API token."
     )
+    docs = "https://docs.druks.ai/configuration#ticketing-integrations"
     required = False
     mcp_host = "mcp.atlassian.com"
 

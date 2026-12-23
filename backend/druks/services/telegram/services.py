@@ -12,15 +12,8 @@ class Telegram(Service):
 
     # No host: Telegram takes the token in the path of each request, and the secrets proxy
     # puts a secret only in a header.
-    description = (
-        "A Telegram bot. In Telegram, send /newbot to [@BotFather](https://t.me/BotFather), "
-        "and paste the token that it gives as the API key here. Make up a webhook secret "
-        "token of 1 to 256 letters, digits, _ and -, such as the output of "
-        "`openssl rand -hex 32`, and paste it too. A person must send the bot a message, or "
-        "add it to a group, before the bot can write there. In a group, the bot gets only "
-        "the commands and the replies for it, unless it is an admin or you send /setprivacy "
-        "to BotFather."
-    )
+    description = "Sends and receives messages in Telegram as a bot."
+    docs = "https://docs.druks.ai/services/telegram#connect-a-bot"
     required = False
 
     class Settings(BaseModel):

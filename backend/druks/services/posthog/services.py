@@ -12,15 +12,8 @@ class Posthog(Service):
     created it, with the scopes of the key, in the projects that the key reaches."""
 
     title = "PostHog"
-    description = (
-        "A personal API key of a PostHog user, and the project that your apps read. Sign in to "
-        "PostHog as the user that your apps act as. Open Settings, then Personal API keys, and "
-        "click + Create a personal API Key. Limit the key to the project, and give it only the "
-        "scopes project:read, insight:read and query:read. Paste the key as the API key here. "
-        "The project token does not work. The API host and the project ID are in the address "
-        "of the project in your browser: us.posthog.com and 12345 in "
-        "https://us.posthog.com/project/12345."
-    )
+    description = "Reads insights and runs queries in one PostHog project."
+    docs = "https://docs.druks.ai/services/posthog#connect-a-personal-api-key"
     host = "{api_host}"
     required = False
 

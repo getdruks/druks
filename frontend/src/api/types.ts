@@ -1151,6 +1151,7 @@ export interface Service {
   slug: string
   title: string
   description: string
+  docs: string
   required: boolean
   connected: boolean
   managed: boolean

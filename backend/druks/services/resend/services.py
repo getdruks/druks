@@ -15,15 +15,8 @@ class Resend(Service):
     """The installation's Resend team. Its API key sends email, and a key with full access also
     makes each other call of Resend's API."""
 
-    description = (
-        "An API key of your Resend team. On the [Domains](https://resend.com/domains) page of "
-        "Resend, add the domain that your apps send from, and verify it. On the "
-        "[API keys](https://resend.com/api-keys) page, create a key with the permission "
-        "Sending access, and restrict it to that domain. Choose Full access only when an app "
-        "makes other calls than a send. Paste the key as the API key here. To receive the "
-        "delivery events of Resend, add a webhook on the "
-        "[Webhooks](https://resend.com/webhooks) page, and paste its signing secret here."
-    )
+    description = "Sends email through Resend."
+    docs = "https://docs.druks.ai/services/resend#connect-an-api-key"
     host = "api.resend.com"
     required = False
 

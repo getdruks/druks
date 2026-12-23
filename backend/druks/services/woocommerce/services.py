@@ -14,15 +14,8 @@ class Woocommerce(Service):
     store, with the access of the key and the roles and capabilities of the user."""
 
     title = "WooCommerce"
-    description = (
-        "A REST API key of your WooCommerce store. The API key is the consumer secret of the "
-        "REST API key. In WordPress, open WooCommerce > Settings > Advanced > REST API, and add "
-        "a key. Select the WordPress user that your apps act as: the key acts with the roles and "
-        "capabilities of the user. Give the key Read/Write access, or Read access when your apps "
-        "only read. Copy the consumer secret before you leave the page, because WooCommerce "
-        "hides it afterward. Druks reads one order to check the key. Paste the consumer key "
-        "here, and the consumer secret as the API key."
-    )
+    description = "Reads orders and updates products in your WooCommerce store."
+    docs = "https://docs.druks.ai/services/woocommerce#connect-a-rest-api-key"
     host = "{store_domain}"
     required = False
 

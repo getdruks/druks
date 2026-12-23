@@ -288,10 +288,8 @@ class Github(GithubApp):
     person's sign-in through it links their GitHub account to their Druks account."""
 
     title = "GitHub"
-    description = (
-        "The GitHub App druks acts as. Create it from here, or paste an existing "
-        "App's credentials from the GitHub developer settings page."
-    )
+    description = "The GitHub App druks acts as."
+    docs = "https://docs.druks.ai/configuration#github"
     mcp_host = "api.githubcopilot.com"
 
     class Settings(GithubApp.Settings):

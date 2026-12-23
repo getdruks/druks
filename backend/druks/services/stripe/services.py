@@ -8,6 +8,7 @@ from druks.services.exceptions import ServiceConnectError
 class Stripe(Service):
     slug = "stripe"
     description = "Takes one-time payments for a site whose brief needs them."
+    docs = "https://docs.druks.ai/configuration#stripe"
     host = "api.stripe.com"
     required = False
 

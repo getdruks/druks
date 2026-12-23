@@ -11,14 +11,8 @@ class Elevenlabs(Service):
     key."""
 
     title = "ElevenLabs"
-    description = (
-        "An API key of your ElevenLabs workspace. In ElevenLabs, open "
-        "[API Keys](https://elevenlabs.io/app/developers/api-keys), and create a key. Keep "
-        "Restrict Key on. Give the key read access to User, which Druks checks the key with. "
-        "Give it the access that your apps need: Text to Speech, and read access to Voices and "
-        "Models. Set a credit limit on the key, so that it spends at most that many credits in "
-        "a month. Paste the key as the API key here."
-    )
+    description = "Turns text into speech with ElevenLabs."
+    docs = "https://docs.druks.ai/services/elevenlabs#connect-an-api-key"
     host = "api.elevenlabs.io"
     required = False
 

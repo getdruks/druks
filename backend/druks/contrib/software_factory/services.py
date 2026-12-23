@@ -10,9 +10,9 @@ class GithubReviewer(GithubApp):
 
     description = (
         "Optional: a second GitHub App, so reviews can approve pull requests. Without it, "
-        "reviews publish as comments from the operator App. "
-        "[Read the setup guide](https://docs.druks.ai/configuration#review-identity-optional)."
+        "reviews publish as comments from the operator App."
     )
+    docs = "https://docs.druks.ai/configuration#review-identity-optional"
     # docs/configuration.md lists these permissions — keep the two in step.
     manifest = {
         "name": "druks-reviewer",

@@ -15,14 +15,8 @@ class Fal(Service):
     account."""
 
     title = "fal"
-    description = (
-        "An API key of your fal account. Sign in to fal, and pick the account that pays for "
-        "your requests in the top-right corner of the dashboard: your own or a team. On the "
-        "[Keys](https://fal.ai/dashboard/keys) page, click Create Key. Choose the API preset, "
-        "or a custom policy with models:requests:submit, models:requests:read and "
-        "models:requests:cancel. The key acts as the account, and fal bills its requests to "
-        "the account. Paste the key as the API key here."
-    )
+    description = "Runs models on fal."
+    docs = "https://docs.druks.ai/services/fal#connect-an-api-key"
     host = "queue.fal.run"
     required = False
 

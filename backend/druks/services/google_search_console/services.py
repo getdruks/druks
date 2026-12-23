@@ -10,11 +10,10 @@ GOOGLE_SEARCH_CONSOLE_READ_SCOPE = "https://www.googleapis.com/auth/webmasters.r
 
 class GoogleSearchConsole(GoogleOauth):
     description = (
-        "A Google Cloud OAuth client that people sign in to Google Search Console through. In "
-        "Google Cloud Console, enable the Google Search Console API, and create an OAuth 2.0 "
-        "Client ID of type Web application. Add the authorized redirect URI: the address "
-        "of this dashboard, then /api/oauth/callback. Paste the ID and the secret here."
+        "Reads search traffic from Google Search Console. Each person signs in to their own "
+        "Google account."
     )
+    docs = "https://docs.druks.ai/services/google#connect-a-google-cloud-oauth-client"
     # Google's discovery document names this host for each call of the API. Its reference
     # pages name www.googleapis.com/webmasters/v3.
     host = "searchconsole.googleapis.com"

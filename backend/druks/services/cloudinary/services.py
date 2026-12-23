@@ -16,14 +16,8 @@ class Cloudinary(Service):
     """The installation's Cloudinary API key and its secret. The key acts in its product
     environment with the permissions of its role."""
 
-    description = (
-        "An API key of a Cloudinary product environment, with its secret. In the Cloudinary "
-        "Console, open Settings, then API Keys, and click Generate New API Key. The key acts "
-        "with its role, and folder roles can limit it to some folders. Druks reads the usage of "
-        "the product environment to check the key. Paste Cloudinary's API key as the Cloudinary "
-        "API key, and its API secret as the API key here. Change the API host only when "
-        "Cloudinary keeps the product environment in its EU or AP data center."
-    )
+    description = "Stores and delivers images and videos in Cloudinary."
+    docs = "https://docs.druks.ai/services/cloudinary#connect-an-api-key"
     host = "{api_host}"
     required = False
 

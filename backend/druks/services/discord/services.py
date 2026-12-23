@@ -10,14 +10,8 @@ class Discord(Service):
     """The installation's Discord bot. Its token acts as the bot in each server that added it,
     with the permissions of the bot in each channel."""
 
-    description = (
-        "A Discord bot. In the [Developer Portal](https://discord.com/developers/applications) "
-        "of Discord, create an app. On its Bot page, click Reset Token, and paste the token as "
-        "the API key here. To read the text of messages, turn on Message Content Intent on the "
-        "same page. On the Installation page, give Guild Install the scope bot and the "
-        "permissions View Channels, Read Message History, Send Messages and Attach Files. Then "
-        "open the install link, and add the bot to your server."
-    )
+    description = "Reads and sends messages in Discord as a bot."
+    docs = "https://docs.druks.ai/services/discord#connect-a-bot"
     host = "discord.com"
     required = False
 

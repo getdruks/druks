@@ -12,14 +12,10 @@ GOOGLE_SHEETS_WRITE_SCOPE = "https://www.googleapis.com/auth/spreadsheets"
 
 class GoogleSheets(GoogleOauth):
     description = (
-        "A Google Cloud OAuth client that people sign in to their spreadsheets through. In "
-        "Google Cloud Console, enable the Google Sheets API, and create an OAuth 2.0 "
-        "Client ID of type Web application. Add the authorized redirect URI: the address "
-        "of this dashboard, then /api/oauth/callback. Paste the ID and the secret here. "
-        "Google restricts the drive scope of google_sheets.write: on the OAuth consent "
-        "screen, leave Publishing status as Testing, and add each person who signs in "
-        "as a Test user."
+        "Reads and writes spreadsheets in Google Sheets. Each person signs in to their own "
+        "Google account."
     )
+    docs = "https://docs.druks.ai/services/google#connect-a-google-cloud-oauth-client"
     host = "sheets.googleapis.com"
     required = False
 

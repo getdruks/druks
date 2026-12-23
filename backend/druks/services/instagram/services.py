@@ -13,12 +13,11 @@ class Instagram(MetaOauth):
 
     description = (
         "The Instagram professional accounts of your Facebook Pages. Druks receives their "
-        "comments and messages, and a workflow answers them. Paste the app ID of your Meta app "
-        "as the client ID, its app secret as the client secret, and a verify token. Click "
-        "Install, and sign in to Facebook as a person who manages each Page. Druks covers each "
-        "Instagram account that is linked to a Page that the person manages. An account with "
-        "no Page cannot connect."
+        "comments and messages, and a workflow answers them. Click Install, and sign in to "
+        "Facebook as a person who manages each Page. Druks covers each Instagram account that "
+        "is linked to a Page that the person manages. An account with no Page cannot connect."
     )
+    docs = "https://docs.druks.ai/services/meta#connect-the-instagram-accounts"
     required = False
 
     class Settings(BaseModel):

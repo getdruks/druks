@@ -846,14 +846,18 @@ export function ServicesPane({ isAdmin }: { isAdmin: boolean }) {
                         : 'Service credentials'}
                     </p>
                     <div className="service-card-actions">
-                      <button
-                        type="button"
-                        className="druks-button"
-                        aria-label={`${isAdmin ? 'Configure' : 'View'} ${service.title}`}
-                        onClick={() => setSelectedSlug(service.slug)}
-                      >
-                        {isAdmin ? 'Configure' : 'View'}
-                      </button>
+                      {isAdmin && service.managed && !service.connected ? (
+                        <InstallLink service={service} />
+                      ) : (
+                        <button
+                          type="button"
+                          className="druks-button"
+                          aria-label={`${isAdmin ? 'Configure' : 'View'} ${service.title}`}
+                          onClick={() => setSelectedSlug(service.slug)}
+                        >
+                          {isAdmin ? 'Configure' : 'View'}
+                        </button>
+                      )}
                     </div>
                   </li>
                 )
@@ -867,8 +871,22 @@ export function ServicesPane({ isAdmin }: { isAdmin: boolean }) {
 }
 
 const statusLabel = (service: Service) => {
-  if (service.connected) return service.managed ? `Managed by ${service.managedBy || 'configuration'}` : undefined
-  return service.managed || service.installUrl ? 'Not installed' : undefined
+  if (service.managed) return `Managed by ${service.managedBy || 'configuration'}`
+  return !service.connected && service.installUrl ? 'Not installed' : undefined
+}
+
+function InstallLink({ service }: { service: Service }) {
+  return (
+    <a
+      className="druks-button druks-button--primary"
+      aria-label={`Install ${service.title}`}
+      href={service.installUrl}
+      target="_blank"
+      rel="noreferrer"
+    >
+      Install
+    </a>
+  )
 }
 
 function ServiceStatus({ connected, label }: { connected: boolean; label?: string }) {
@@ -968,6 +986,11 @@ function ServiceDetail({
           <ServiceStatus connected={service.connected} label={statusLabel(service)} />
         </div>
         <Markdown className="mcp-pane-sub" source={service.description} />
+        {isAdmin && !service.managed && service.docs && (
+          <a className="druks-action-link" href={service.docs} target="_blank" rel="noreferrer">
+            How to connect {service.title}
+          </a>
+        )}
       </header>
       {error && (
         <div className="mcp-error" role="alert">
@@ -1018,15 +1041,11 @@ function ServiceDetail({
         <section className="mcp-section">
           {service.managed ? (
             <div className="svc-actions">
-              <a className="druks-button druks-button--primary" href={service.installUrl} target="_blank" rel="noreferrer">
-                Install
-              </a>
+              <InstallLink service={service} />
             </div>
           ) : service.installUrl ? (
             <div className="svc-actions">
-              <a className="druks-button druks-button--primary" href={service.installUrl} target="_blank" rel="noreferrer">
-                Install
-              </a>
+              <InstallLink service={service} />
               {service.slug === 'slack' && createSlackApp}
               <button className="druks-button" onClick={() => setFormOpen(true)}>
                 Replace connection

@@ -27,6 +27,7 @@ class Waha(Service):
         "The WAHA server Druks reaches WhatsApp through. Druks uses this key only to "
         "create and delete a linked number's session and its session key."
     )
+    docs = "https://docs.druks.ai/configuration#whatsapp"
     required = False
 
     class Authentication(auth.Authentication):

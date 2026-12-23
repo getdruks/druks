@@ -9,15 +9,8 @@ class PeopleDataLabs(Service):
     """The installation's People Data Labs API key. It reaches each API that the plan of its
     account includes, and each match spends a credit of the account."""
 
-    description = (
-        "An API key of your People Data Labs account. Sign in to the "
-        "[API Dashboard](https://dashboard.peopledatalabs.com/api-keys), and click Account, "
-        "then API Keys. Copy the active key, or click Create New Key to make a key for Druks. "
-        "People Data Labs documents no permissions for a key: the key reaches each API that "
-        "the plan of the account includes, and each match spends a credit of the account. The "
-        "plan and the contract of the account set which fields an answer holds, the credits "
-        "and the rate limits. Paste the key as the API key here."
-    )
+    description = "Enriches people and companies with People Data Labs."
+    docs = "https://docs.druks.ai/services/people-data-labs#connect-an-api-key"
     host = "api.peopledatalabs.com"
     required = False
 

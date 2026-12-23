@@ -14,12 +14,8 @@ GMAIL_READONLY_SCOPE = "https://www.googleapis.com/auth/gmail.readonly"
 
 
 class Gmail(GoogleOauth):
-    description = (
-        "This install's Google Cloud OAuth client — the name on the consent "
-        "screen. In Google Cloud Console, enable the Gmail API, create an "
-        "OAuth 2.0 Client ID of type Web application, and add the authorized "
-        "redirect URI shown under Client ID. Paste the ID and secret here."
-    )
+    description = "Reads and sends mail in Gmail. Each person signs in to their own Google account."
+    docs = "https://docs.druks.ai/services/google#connect-a-google-cloud-oauth-client"
     required = False
     host = "gmail.googleapis.com"
 

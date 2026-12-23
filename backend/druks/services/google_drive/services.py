@@ -13,15 +13,9 @@ GOOGLE_DRIVE_FILE_SCOPE = "https://www.googleapis.com/auth/drive.file"
 
 class GoogleDrive(GoogleOauth):
     description = (
-        "A Google Cloud OAuth client that people sign in to their Google Drive through. In "
-        "Google Cloud Console, enable the Google Drive API, and create an OAuth 2.0 "
-        "Client ID of type Web application. Add the authorized redirect URI: the address "
-        "of this dashboard, then /api/oauth/callback. Paste the ID and the secret here. "
-        "Google restricts the drive.readonly scope of google_drive.read: on the OAuth "
-        "consent screen, leave Publishing status as Testing, and add each person who signs "
-        "in as a Test user. Google does not restrict the drive.file scope of "
-        "google_drive.files."
+        "Reads and uploads files in Google Drive. Each person signs in to their own Google account."
     )
+    docs = "https://docs.druks.ai/services/google#connect-a-google-cloud-oauth-client"
     host = "www.googleapis.com"
     required = False
 

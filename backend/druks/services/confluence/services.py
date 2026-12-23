@@ -11,15 +11,8 @@ class Confluence(Atlassian):
     """The installation's Atlassian account on one Confluence Cloud site. Its scoped API token
     acts with the scopes of the token, within the permissions of the account."""
 
-    description = (
-        "An Atlassian account and an API token with scopes of it. Druks reads and writes "
-        "Confluence pages as the account, through Atlassian's API gateway. In [API tokens]"
-        "(https://id.atlassian.com/manage-profile/security/api-tokens), select Create API token "
-        "with scopes, choose the app Confluence, and select the scopes read:space:confluence, "
-        "read:page:confluence and write:page:confluence. The cloud ID is cloudId at "
-        "https://<site>.atlassian.net/_edge/tenant_info. Druks reads one space of the site to "
-        "check the token. The API key is the API token."
-    )
+    description = "Reads and writes pages in Confluence."
+    docs = "https://docs.druks.ai/services/atlassian#connect-an-api-token"
     host = "api.atlassian.com"
     required = False
 

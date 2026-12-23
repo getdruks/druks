@@ -211,7 +211,11 @@ class Service:
     # The connect card's heading. Druks derives it from the slug. Set it only when the
     # provider writes its name another way, as ``GitHub`` does.
     title: ClassVar[str]
+    # What the service gives Druks. Every person who opens Services reads it.
     description: ClassVar[str] = ""
+    # The URL of the page that says how to connect the service. A managed card has nothing
+    # to paste, so it does not link to it.
+    docs: ClassVar[str] = ""
     # Whether doctor fails when this service is not connected.
     required: ClassVar[bool] = True
     # How the service authenticates: its nested ``Authentication``, found by name like

@@ -16,12 +16,8 @@ class Pipedrive(Service):
     """The installation's Pipedrive company. Its API token acts as one user of the company,
     with each permission of the user."""
 
-    description = (
-        "An API token of a user of your Pipedrive company. Sign in to Pipedrive as the user "
-        "whose access your apps need. Click the name of the account at the top right, then "
-        "Company settings → Personal preferences → API, and copy the API token. Paste it as "
-        "the API key here. The token acts as that user, with each permission of the user."
-    )
+    description = "Reads people and organizations in Pipedrive, and creates deals and activities."
+    docs = "https://docs.druks.ai/services/pipedrive#connect-an-api-token"
     host = "{company_domain}.pipedrive.com"
     required = False
 

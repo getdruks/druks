@@ -9,13 +9,8 @@ class Exa(Service):
     """The installation's Exa API key. It reaches each endpoint of the Exa API, and each of
     its requests spends the credits of its team."""
 
-    description = (
-        "An API key of your Exa team. Create a key for Druks on the "
-        "[API Keys](https://dashboard.exa.ai/api-keys) page of the Exa dashboard, and paste "
-        "it here. Exa gives a key no permissions: the key reaches each endpoint of the Exa "
-        "API, and spends the credits of the team up to the rate limits and the budgets of "
-        "the key and the team."
-    )
+    description = "Searches the web and reads pages with Exa."
+    docs = "https://docs.druks.ai/services/exa#connect-an-api-key"
     host = "api.exa.ai"
     required = False
 

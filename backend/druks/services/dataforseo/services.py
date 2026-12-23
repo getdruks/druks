@@ -13,13 +13,8 @@ class Dataforseo(Service):
     of its APIs, and each paid request spends the balance of the account."""
 
     title = "DataForSEO"
-    description = (
-        "The API login and API password of a DataForSEO account. In the DataForSEO dashboard, "
-        "open [API Access](https://app.dataforseo.com/api-access), and copy both. The API key "
-        "is the API password, not the password of the account. Each paid request spends the "
-        "balance of the account. Druks reads the user data of the account to check them, and "
-        "DataForSEO does not charge for it."
-    )
+    description = "Reads Google rankings and search volumes from DataForSEO."
+    docs = "https://docs.druks.ai/services/dataforseo#connect-an-api-login-and-api-password"
     host = "api.dataforseo.com"
     required = False
 

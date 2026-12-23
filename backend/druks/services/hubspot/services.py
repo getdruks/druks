@@ -10,15 +10,8 @@ class Hubspot(Service):
     object that its scopes name, in the whole HubSpot account."""
 
     title = "HubSpot"
-    description = (
-        "A service key of your HubSpot account. A super admin, or a user with the Developer "
-        "tools access permission, creates it in HubSpot under Development, then Keys, then "
-        "Service keys. Add the scopes crm.objects.contacts.read, which Druks needs to check "
-        "the key, and crm.objects.companies.read. Add crm.objects.deals.read and "
-        "crm.objects.deals.write only when an app makes or changes deals. Paste the key as "
-        "the API key here. The access token of a legacy private app with the same scopes "
-        "works too."
-    )
+    description = "Reads contacts and companies in HubSpot, and creates and updates deals."
+    docs = "https://docs.druks.ai/services/hubspot#connect-a-service-key"
     host = "api.hubapi.com"
     required = False
 

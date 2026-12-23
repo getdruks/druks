@@ -9,15 +9,8 @@ class Neon(Service):
     """The installation's Neon project. Its API key manages the branches of the project, and
     each other project that the key reaches."""
 
-    description = (
-        "A project-scoped API key of your Neon organization. An admin of the organization "
-        "opens Settings → API keys of the organization in the "
-        "[Neon Console](https://console.neon.tech), clicks Create new, selects Project-scoped, "
-        "and picks the project that your apps use. The key reads, changes and deletes each "
-        "branch, compute, database and Postgres role of that project, and reaches no other "
-        "project. Paste the key as the API key here. A personal or an organization API key "
-        "works too, but it reaches each project of its user or of the organization."
-    )
+    description = "Creates and deletes the database branches of one Neon project."
+    docs = "https://docs.druks.ai/services/neon#connect-a-project"
     host = "console.neon.tech"
     required = False
 

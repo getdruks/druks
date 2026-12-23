@@ -12,6 +12,7 @@ from .client import SLACK_AUTHORITY, SLACK_BOT_SCOPES, SlackClient
 
 class Slack(Service):
     description = "The Slack app that Druks answers as, in one workspace."
+    docs = "https://docs.druks.ai/configuration#slack"
     required = False
     # Each method of the Web API is at this host.
     host = "slack.com"

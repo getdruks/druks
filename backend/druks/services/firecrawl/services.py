@@ -9,12 +9,8 @@ class Firecrawl(Service):
     """The installation's Firecrawl team. Its API key acts for the whole team, and each scrape,
     map and crawl spends the credits of the team."""
 
-    description = (
-        "An API key of your Firecrawl team. In the Firecrawl dashboard, open "
-        "[API Keys](https://www.firecrawl.dev/app/api-keys) and create a key for Druks. A "
-        "Firecrawl key has no permissions: it acts for the whole team, and each scrape, map "
-        "and crawl spends the credits of the team. Paste the key as the API key here."
-    )
+    description = "Scrapes, maps and crawls websites with Firecrawl."
+    docs = "https://docs.druks.ai/services/firecrawl#connect-an-api-key"
     host = "api.firecrawl.dev"
     required = False
 

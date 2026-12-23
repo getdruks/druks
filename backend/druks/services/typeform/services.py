@@ -13,15 +13,8 @@ class Typeform(Service):
     """The installation's Typeform user. Its personal access token acts as that user, with
     each scope of the token."""
 
-    description = (
-        "A personal access token of a Typeform user. In Typeform, click Account in the menu "
-        "next to your name, then Personal tokens, then Generate a new token. Select the scope "
-        "accounts:read, which Druks checks the token with, and the scopes that your apps "
-        "need: forms:read, responses:read and webhooks:write. Paste the token as the API key "
-        "here, and make up a webhook signing secret, such as the output of "
-        "`openssl rand -hex 32`. Change the API host only when your account keeps its "
-        "responses in Typeform's EU Responses Data Center."
-    )
+    description = "Reads Typeform forms and receives their responses."
+    docs = "https://docs.druks.ai/services/typeform#connect-a-personal-access-token"
     host = "{api_host}"
     required = False
 

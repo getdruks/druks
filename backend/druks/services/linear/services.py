@@ -18,6 +18,7 @@ class Linear(Service):
         "The Linear identity druks reads and updates tickets as; its webhook "
         "secret verifies inbound deliveries."
     )
+    docs = "https://docs.druks.ai/configuration#ticketing-integrations"
     required = False
     mcp_host = "mcp.linear.app"
 

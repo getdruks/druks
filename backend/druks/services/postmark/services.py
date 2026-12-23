@@ -9,14 +9,8 @@ class Postmark(Service):
     """The installation's Postmark server. Its server API token sends email through each
     message stream of the server, and makes each other call of the server."""
 
-    description = (
-        "A Server API token of the Postmark server that your apps send from. Create a server "
-        "for Druks in Postmark, or open one. A Sandbox server accepts each email and delivers "
-        "none, so use one to test. On the Sender Signatures page, confirm the address or "
-        "verify the domain that your apps send from. On the API Tokens tab of the server, "
-        "copy a Server API token, and paste it as the API key here. Do not paste the Account "
-        "API token."
-    )
+    description = "Sends email through Postmark."
+    docs = "https://docs.druks.ai/services/postmark#connect-a-server-api-token"
     host = "api.postmarkapp.com"
     required = False
 

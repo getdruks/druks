@@ -9,14 +9,8 @@ class Replicate(Service):
     """The installation's Replicate account. Its API token runs models as the user or the
     organization of the account, and Replicate bills the predictions to that account."""
 
-    description = (
-        "An API token of your Replicate account. Sign in to Replicate with the account that "
-        "pays for your predictions. On the "
-        "[API tokens](https://replicate.com/account/api-tokens) page, create a token, and give "
-        "it a name such as Druks. The token acts as the user or the organization of the "
-        "account, and Replicate bills its predictions to the account. Paste the token as the "
-        "API key here."
-    )
+    description = "Runs models on Replicate."
+    docs = "https://docs.druks.ai/services/replicate#connect-an-api-token"
     host = "api.replicate.com"
     required = False
 

@@ -9,14 +9,8 @@ class Notion(Service):
     """The installation's Notion connection. Its API token reaches each page and data source
     that the workspace shares with the connection, with each capability of the connection."""
 
-    description = (
-        "An internal connection of your Notion workspace. A workspace owner creates it in "
-        "Notion's [Developer portal](https://app.notion.com/developers/connections). On its "
-        "Configuration tab, pick the capabilities that your apps need: Read content, Update "
-        "content and Insert content. Share each page and database that an app uses with the "
-        "connection: in Notion, click ••• at the top right of the page, then Add connections. "
-        "Paste the API token from the Configuration tab as the API key here."
-    )
+    description = "Reads and writes pages and databases in Notion."
+    docs = "https://docs.druks.ai/services/notion#connect-an-internal-connection"
     host = "api.notion.com"
     required = False
 

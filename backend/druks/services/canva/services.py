@@ -15,13 +15,9 @@ class Canva(Service):
     as its Canva user, with the scopes that the apps of the installation ask for."""
 
     description = (
-        "A public or private app of Canva that people sign in to their designs through. In "
-        "Canva's Developer Portal, under Outside Canva, add the address of this dashboard, then "
-        "/api/oauth/callback, to the redirect URLs, and select the scopes profile:read, "
-        "design:meta:read, design:content:read and design:content:write. Generate a client "
-        "secret. Paste the client ID and the client secret of the app here. Each person then "
-        "signs in to Canva in Settings, and Druks acts as that person."
+        "Creates, reads and exports Canva designs. Each person signs in to their own Canva."
     )
+    docs = "https://docs.druks.ai/services/canva#make-a-canva-app"
     host = "api.canva.com"
     required = False
 

@@ -9,13 +9,8 @@ class Tavily(Service):
     """The installation's Tavily API key. It reaches each endpoint of the Tavily API, and each
     of its requests spends the credits of its account."""
 
-    description = (
-        "An API key of your Tavily account. In the API Keys section of the "
-        "[Tavily dashboard](https://app.tavily.com/home), add a key for Druks, and set a "
-        "monthly limit on its credits. Tavily gives a key no permissions: the key reaches each "
-        "endpoint of the Tavily API, and spends the credits of the account up to the limits of "
-        "the key and the plan. Paste the key as the API key here."
-    )
+    description = "Searches the web and reads pages with Tavily."
+    docs = "https://docs.druks.ai/services/tavily#connect-an-api-key"
     host = "api.tavily.com"
     required = False
 

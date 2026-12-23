@@ -10,16 +10,8 @@ class Calendly(Service):
     each scope of the token. The token of an admin of an organization also reaches the
     scheduled events and the webhook subscriptions of the whole organization."""
 
-    description = (
-        "A personal access token of a Calendly user. In Calendly, open the Profile menu, then "
-        "Developer, then [Personal access tokens]"
-        "(https://calendly.com/app/developer?tab=personal_access_tokens), and click Create "
-        "personal access token. Select the scope users:read, which Druks checks the token "
-        "with, and the scopes that your apps need: event_types:read, scheduled_events:read, "
-        "scheduling_links:write and webhooks:write. The token of an organization admin also "
-        "reaches the events of each member. Paste the token as the API key here, and make up "
-        "a webhook signing key, such as the output of `openssl rand -hex 32`."
-    )
+    description = "Reads bookings and makes scheduling links in Calendly."
+    docs = "https://docs.druks.ai/services/calendly#connect-a-personal-access-token"
     host = "api.calendly.com"
     required = False
 
