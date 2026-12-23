@@ -14,7 +14,7 @@ import {
   type LucideIcon,
 } from 'lucide-react'
 import { Link, Redirect, Route, Router, Switch, useLocation, useRouter, type RouterProps } from 'wouter'
-import { navigate as browserNavigate } from 'wouter/use-browser-location'
+import { navigate as browserNavigate, useLocationProperty } from 'wouter/use-browser-location'
 
 import { api, identityApi } from './api/client'
 import type { Account, Identity, App as InstalledApp, PageSnapshot } from './api/types'
@@ -26,7 +26,7 @@ import { ActionMessageProvider } from './components/MessageBar'
 import { Page } from './components/Page'
 import { SettingsPages } from './components/SettingsPages'
 import { Sidebar } from './components/Sidebar'
-import { hrefForLink, pageFilterSearch, pageQueryKey, readPageSnapshot } from './druksui/pages'
+import { hrefForLink, OpenedTabContext, pageFilterSearch, pageQueryKey, readPageSnapshot, tabAt } from './druksui/pages'
 import { dashboardPoll } from './lib/dashboard'
 import { inboxWaitingQuery } from './lib/inbox'
 import { type ActionMessage, ActionMessageContext, AppPathContext } from './lib/shell'
@@ -76,6 +76,10 @@ function unfinishedOnboardingPath(identity: Identity | undefined): string | unde
   if (identity?.onboardingConversationId && identity.onboardingStepsDone !== onboardingSteps(identity.account).length)
     return `/chat/${identity.onboardingConversationId}`
   return undefined
+}
+
+function tabPath(tab: string | undefined): string {
+  return tab?.split('?')[0] ?? ''
 }
 
 export function App({ account }: { account: Account }) {
@@ -149,7 +153,8 @@ export function App({ account }: { account: Account }) {
       position.current += options?.replace ? 0 : 1
       navigate(to, {
         ...options,
-        state: { ...options?.state, druksPosition: position.current },
+        // The next page keeps the tab that the person opened this one from.
+        state: { druksTab: window.history.state?.druksTab, ...options?.state, druksPosition: position.current },
       })
       currentUrl.current = window.location.href
     }
@@ -312,7 +317,7 @@ function AppShell({
   const openApp = registered.find((entry) => entry.name === urlApp)
   // Activity lists the runs, so the page of a run belongs to Activity.
   const columnPath = location.startsWith('/runs/') ? '/events' : location
-  const matchesPage = (url: string) => columnPath === url || columnPath.startsWith(`${url}/`)
+  const matchesPage = (url: string, path = columnPath) => path === url || path.startsWith(`${url}/`)
   // The address of an app is no page of these two columns, also before the apps load and after
   // that read fails.
   const isActivity = ACTIVITY_PAGES.some(([url]) => matchesPage(url))
@@ -332,8 +337,38 @@ function AppShell({
   }
   const hasColumn = !isChat && !isChatSettings && pages.length > 1
   const pageUrls = pages.map(([url]) => url)
-  const matchingUrls = pageUrls.filter(matchesPage).sort((left, right) => right.length - left.length)
-  let currentPage = matchingUrls[0]
+  const urlsMatching = (path: string) => pageUrls
+    .filter((url) => matchesPage(url, path))
+    .sort((left, right) => right.length - left.length)
+  const matchingUrls = urlsMatching(columnPath)
+  const home = openApp && appHome(openApp.name)
+  // Each entry of the browser's history keeps the tab that the person opened its page from,
+  // with the filters of that tab. Back, Forward and a reload then show the same link back.
+  const keptTab: string | undefined = useLocationProperty(() => window.history.state?.druksTab)
+  let entryTab = keptTab
+  // Settings covers the page, and its entry keeps the tab for the way back.
+  if (rosterQuery.data && !isSettings) {
+    if (openApp && tabAt(pages, openApp.pages, location)) {
+      entryTab = search ? `${location}?${search}` : location
+    } else if (
+      // The tab ends when the person leaves the app, or opens a home that is no tab.
+      !openApp || location === home || appOwning(tabPath(keptTab), rosterQuery.data) !== openApp.name
+    ) {
+      entryTab = undefined
+    }
+  }
+  useEffect(() => {
+    if (entryTab !== keptTab) window.history.replaceState({ ...window.history.state, druksTab: entryTab }, '')
+  }, [entryTab, keptTab])
+  // The address of a row is outside the address of its list, so only the home of the app
+  // matches it. An address under another link of the column belongs to that link, whichever
+  // tab the person came from.
+  const isOutsideLists = matchingUrls.every((url) => url === home)
+  const tab = openApp && isOutsideLists ? tabAt(pages, openApp.pages, tabPath(entryTab)) : undefined
+  const openedTab = tab && entryTab ? { ...tab, href: entryTab } : undefined
+  // The settings of an app are no page of the column.
+  const isAppPage = openApp && !location.startsWith('/apps/')
+  let currentPage = (isAppPage && openedTab && urlsMatching(tabPath(entryTab))[0]) || matchingUrls[0]
   const openAppName = openApp?.name ?? ''
   const openPagePath = rawPath.slice(base.length + openAppName.length + 1)
   const openPageFilters = pageFilterSearch(search)
@@ -345,10 +380,8 @@ function AppShell({
     enabled: false,
   })
   const listLink = openPage.data?.parents?.[0]
-  const home = openApp && appHome(openApp.name)
-  // The address of a row is outside the address of its list, so only the home of the app
-  // matches it. The page of the row names the list first.
-  if (openApp && listLink && location !== home && matchingUrls.every((url) => url === home)) {
+  // The page of a row names its list first.
+  if (openApp && listLink && location !== home && isOutsideLists) {
     const listUrl = hrefForLink(listLink, openApp.name, openApp.pages)
     if (pageUrls.includes(listUrl)) currentPage = listUrl
   }
@@ -394,124 +427,126 @@ function AppShell({
     <Router base={base} hook={workLocation} searchHook={workQuery} aroundNav={aroundNav}>
       <main id="main-content" hidden={isSettings} tabIndex={-1} className="app-main" data-app={app}>
         <AppPathContext.Provider value={appPath}>
-          <Switch>
-            <Route path="/">
-              {setupPath ? <Redirect to={setupPath} replace /> : <InboxPage apps={rosterQuery.data} active={!isSettings} username={account.username} />}
-            </Route>
-            <Route path="/apps/:name/settings/:tab?">
-              {(params) => (
-                <SettingsPages
-                  account={account}
-                  unsavedFormRef={unsavedFormRef}
-                  appName={params.name}
-                  headingActions={isChatSettings ? (
-                    <Link
-                      href={chatReturnPath}
-                      className="druks-button druks-button--compact"
-                    >
-                      <ArrowLeft size={16} aria-hidden="true" />
-                      Back to Chat
-                    </Link>
-                  ) : undefined}
-                  active={!isSettings}
-                />
-              )}
-            </Route>
-            <Route path="/chat/:id?">
-              {(params) => <ChatPage id={params.id} account={account} />}
-            </Route>
-            <Route path="/usage">
-              <UsagePage />
-            </Route>
-            <Route path="/schedules">
-              <SchedulesPage isAdmin={isAdmin} />
-            </Route>
-            <Route path="/agents">
-              <AgentsPage account={account} />
-            </Route>
-            <Route path="/agents/new">
-              <AgentEditorPage account={account} />
-            </Route>
-            <Route path="/agents/:id/edit">
-              {(params) => <AgentEditorPage key={params.id} id={params.id} account={account} />}
-            </Route>
-            <Route path="/agents/:id">
-              {(params) => <AgentPage id={params.id} account={account} />}
-            </Route>
-            <Route path="/events">
-              <EventsPage />
-            </Route>
-            <Route path="/runs/:id">
-              {(params) => <RunPage id={params.id} />}
-            </Route>
-            <Route path="/workflows">
-              <WorkflowsPage isAdmin={isAdmin} />
-            </Route>
-            {isAdmin && (
-              <Route path="/watchers">
-                <WatchersPage username={account.username} />
+          <OpenedTabContext.Provider value={openedTab}>
+            <Switch>
+              <Route path="/">
+                {setupPath ? <Redirect to={setupPath} replace /> : <InboxPage apps={rosterQuery.data} active={!isSettings} username={account.username} />}
               </Route>
-            )}
-            {isAdmin && (
-              <Route path="/map">
-                <MapPage />
-              </Route>
-            )}
-            {/* Only an admin saves a workflow, so no other account gets the editor. */}
-            {isAdmin && (
-              <Route path="/workflows/new">
-                <WorkflowEditorPage />
-              </Route>
-            )}
-            {isAdmin && (
-              <Route path="/workflows/edit">
-                <WorkflowEditPage />
-              </Route>
-            )}
-            {isAdmin && (
-              <Route path="/workflows/steps/:name">
-                {(params) => <StepPage name={params.name} />}
-              </Route>
-            )}
-            <Route path="/workflows/:name">
-              {(params) => <WorkflowPage key={params.name} name={params.name} account={account} />}
-            </Route>
-            <Route path="/browsers">
-              <BrowsersPage isAdmin={isAdmin} />
-            </Route>
-            <Route path="/browsers/recordings">
-              <BrowsersPage isAdmin={isAdmin} recordings />
-            </Route>
-            <Route path="/browsers/recordings/:id">
-              {(params) => <RecordingPage key={params.id} id={params.id} />}
-            </Route>
-            <Route path="/browsers/profiles/:id/login">
-              {(params) => <LoginWindowPage id={params.id} />}
-            </Route>
-            {registered.flatMap(({ name }) =>
-              (getAppUI(name)?.routes ?? []).map((route) => (
-                <Route key={`${name}:${route.path}`} path={route.path}>
-                  {(params) => route.render(params as Record<string, string>)}
-                </Route>
-              )),
-            )}
-            <Route>
-              <Page>
-                {rosterQuery.isPending ? (
-                  <p role="status">Loading apps…</p>
-                ) : (
-                  <EmptyState
-                    glyph="∅"
-                    msg={
-                      rosterQuery.isError
-                        ? 'Could not load this app. Open All apps and select Try again.'
-                        : "No page matches this address, or you can't use its app. Ask an admin if you need it."
-                    }
+              <Route path="/apps/:name/settings/:tab?">
+                {(params) => (
+                  <SettingsPages
+                    account={account}
+                    unsavedFormRef={unsavedFormRef}
+                    appName={params.name}
+                    headingActions={isChatSettings ? (
+                      <Link
+                        href={chatReturnPath}
+                        className="druks-button druks-button--compact"
+                      >
+                        <ArrowLeft size={16} aria-hidden="true" />
+                        Back to Chat
+                      </Link>
+                    ) : undefined}
+                    active={!isSettings}
                   />
                 )}
-              </Page>
-            </Route>
-          </Switch>
+              </Route>
+              <Route path="/chat/:id?">
+                {(params) => <ChatPage id={params.id} account={account} />}
+              </Route>
+              <Route path="/usage">
+                <UsagePage />
+              </Route>
+              <Route path="/schedules">
+                <SchedulesPage isAdmin={isAdmin} />
+              </Route>
+              <Route path="/agents">
+                <AgentsPage account={account} />
+              </Route>
+              <Route path="/agents/new">
+                <AgentEditorPage account={account} />
+              </Route>
+              <Route path="/agents/:id/edit">
+                {(params) => <AgentEditorPage key={params.id} id={params.id} account={account} />}
+              </Route>
+              <Route path="/agents/:id">
+                {(params) => <AgentPage id={params.id} account={account} />}
+              </Route>
+              <Route path="/events">
+                <EventsPage />
+              </Route>
+              <Route path="/runs/:id">
+                {(params) => <RunPage id={params.id} />}
+              </Route>
+              <Route path="/workflows">
+                <WorkflowsPage isAdmin={isAdmin} />
+              </Route>
+              {isAdmin && (
+                <Route path="/watchers">
+                  <WatchersPage username={account.username} />
+                </Route>
+              )}
+              {isAdmin && (
+                <Route path="/map">
+                  <MapPage />
+                </Route>
+              )}
+              {/* Only an admin saves a workflow, so no other account gets the editor. */}
+              {isAdmin && (
+                <Route path="/workflows/new">
+                  <WorkflowEditorPage />
+                </Route>
+              )}
+              {isAdmin && (
+                <Route path="/workflows/edit">
+                  <WorkflowEditPage />
+                </Route>
+              )}
+              {isAdmin && (
+                <Route path="/workflows/steps/:name">
+                  {(params) => <StepPage name={params.name} />}
+                </Route>
+              )}
+              <Route path="/workflows/:name">
+                {(params) => <WorkflowPage key={params.name} name={params.name} account={account} />}
+              </Route>
+              <Route path="/browsers">
+                <BrowsersPage isAdmin={isAdmin} />
+              </Route>
+              <Route path="/browsers/recordings">
+                <BrowsersPage isAdmin={isAdmin} recordings />
+              </Route>
+              <Route path="/browsers/recordings/:id">
+                {(params) => <RecordingPage key={params.id} id={params.id} />}
+              </Route>
+              <Route path="/browsers/profiles/:id/login">
+                {(params) => <LoginWindowPage id={params.id} />}
+              </Route>
+              {registered.flatMap(({ name }) =>
+                (getAppUI(name)?.routes ?? []).map((route) => (
+                  <Route key={`${name}:${route.path}`} path={route.path}>
+                    {(params) => route.render(params as Record<string, string>)}
+                  </Route>
+                )),
+              )}
+              <Route>
+                <Page>
+                  {rosterQuery.isPending ? (
+                    <p role="status">Loading apps…</p>
+                  ) : (
+                    <EmptyState
+                      glyph="∅"
+                      msg={
+                        rosterQuery.isError
+                          ? 'Could not load this app. Open All apps and select Try again.'
+                          : "No page matches this address, or you can't use its app. Ask an admin if you need it."
+                      }
+                    />
+                  )}
+                </Page>
+              </Route>
+            </Switch>
+          </OpenedTabContext.Provider>
         </AppPathContext.Provider>
       </main>
     </Router>

@@ -1,3 +1,4 @@
+import { useContext } from 'react'
 import { Link } from 'wouter'
 
 import { subjectApi } from '../api/client'
@@ -7,6 +8,7 @@ import { Page } from '../components/Page'
 import { useRawLocation } from '../lib/useRawLocation'
 import { queryGate } from '../components/QueryGate'
 import { RunBlock } from '../components/RunBlock'
+import { OpenedTabContext } from '../druksui/pages'
 import { phaseLine } from '../lib/phase'
 import { useTimezone } from '../lib/preferences'
 import { summaryEntries } from '../lib/summary'
@@ -50,6 +52,7 @@ function SubjectDetail({
   search: string
 }) {
   const timezone = useTimezone()
+  const openedTab = useContext(OpenedTabContext)
   const target = new URLSearchParams(search)
   const selectedRun = target.get('run')
   const parkedAt = target.get('parkedAt') ?? undefined
@@ -78,8 +81,8 @@ function SubjectDetail({
   const now = phaseLine(data.status.phase, data.status.phaseEndsAt, timezone)
   const crumb = (
     <div className="ins-crumb">
-      <Link href={`/${app}`} className="ins-crumb-back">
-        ← {label}
+      <Link href={openedTab?.href ?? `/${app}`} className="ins-crumb-back">
+        ← {openedTab?.label ?? label}
       </Link>
     </div>
   )

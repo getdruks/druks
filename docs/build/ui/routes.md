@@ -64,4 +64,6 @@ Use only static top-level pages. The shell reads page names, labels, paths, pare
 
 A detail page links to the explicit parent, the longest matching path prefix or the landing page. Set `parents` to supply a different path.
 
+A page remembers the navigation page or tab of the app that the person opened it from, with its filters. The browser's Back button and a reload keep it. That page stays selected when the path of the open page is under no other navigation page, unless `parents` names a navigation page first. When the parent of the open page is a navigation page or a tab, the link opens the remembered one instead. A page opened from its address or from outside the app links to its parent.
+
 [Page API](/build/ui/api) · [Live updates](/build/ui/live)
