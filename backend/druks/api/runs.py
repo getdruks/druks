@@ -24,7 +24,7 @@ from druks.api.schemas import (
 from druks.chat.models import Conversation
 from druks.durable.enums import RunState
 from druks.durable.models import Artifact, Run
-from druks.durable.reads import get_run_response
+from druks.durable.reads import get_run_response, get_workflow_label
 from druks.manifests.workflow_pages import list_texts
 from druks.notifications.exceptions import AnswerNotAllowedError, InvalidChoiceError
 from druks.notifications.services import validate_in_app_answer
@@ -176,7 +176,9 @@ async def retry_run(
         conversation = await Conversation.get_locked(session, run.conversation_id)
         if not conversation.is_active:
             raise ConversationDeleted()
-    return RetryRunResponse(run=await run.retry())
+    label = get_workflow_label(run.workflow)
+    message = f"**{label}** started again."
+    return RetryRunResponse(run=await run.retry(), message=message)
 
 
 @router.get(

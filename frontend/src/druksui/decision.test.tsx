@@ -23,6 +23,8 @@ const gateControls = (id: string): Block => ({
     state: 'parked',
     run: id,
     kind: 'field_notes.summarize',
+    label: 'Summarize',
+    canRetry: false,
     agent: null,
     gate: 'review',
     failure: null,

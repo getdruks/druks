@@ -1,7 +1,7 @@
 import { createContext, type ReactNode } from 'react'
 import { getAppUI, type SubjectTarget } from '../apps/registry'
 
-import type { Block, Follows, Link, Operation, PageEntry, PageSnapshot } from '../api/types'
+import type { Block, Follows, Link, Operation, PageEntry, PageSnapshot, SubjectStatus } from '../api/types'
 
 export const AppPathContext = createContext<{ home: ReactNode; controls: ReactNode } | null>(null)
 
@@ -257,6 +257,13 @@ function replaceRegions(blocks: Block[], replacements: Map<string, Region>): Blo
   })
   if (changed) return next
   return blocks
+}
+
+export function workState(status?: SubjectStatus) {
+  if (!status?.state || status.state === 'finished') return status?.state
+  if (status.gate) return 'waiting'
+  if (status.state === 'failed' || status.state === 'cancelled' || status.state === 'orphaned') return 'stopped'
+  return 'working'
 }
 
 /** Runs with a decision control in this page, including nested cards and regions. */

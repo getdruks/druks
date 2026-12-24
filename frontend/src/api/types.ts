@@ -169,6 +169,8 @@ export interface SubjectStatus {
   // no prose. ``kind`` is the kind of the driving run. While the run runs, ``agent``
   // is the agent of its latest agent call.
   kind: string | null
+  label: string | null
+  canRetry: boolean
   agent: string | null
   // The gate of a parked run. The app maps it to its own words.
   gate: string | null
@@ -179,6 +181,7 @@ export interface SubjectStatus {
   // When Druks last took up this subject, and whose work it is. A subject that has a row
   // of its own keeps these facts in its columns.
   triggeredAt: string | null
+  // The last update of a finished, failed or cancelled run.
   finishedAt?: string | null
   accountUsername: string | null
   // The live phase of the driving run while it runs. The shell writes the words.

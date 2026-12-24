@@ -645,9 +645,7 @@ class SubjectStatus(PageValue):
 
 
 class GateControls(PageBlock):
-    """The operator's answer to what a subject waits on. The shell reads the
-    ask, the options, and the artifact. It shows nothing while the subject
-    waits on nothing."""
+    """The question that needs an answer or the failure that stopped work on a subject."""
 
     block: Literal["gate_controls"] = "gate_controls"
     subject: Subject

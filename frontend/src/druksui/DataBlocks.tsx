@@ -16,10 +16,9 @@ import { Markdown } from '../components/Markdown'
 import { RelTime } from '../components/RelTime'
 import { phaseLine } from '../lib/phase'
 import { useFormatters } from '../lib/preferences'
-import { workflowLabel } from '../lib/workflows'
 import { ActionButton } from './Form'
 import { LinkControl } from './LinkControl'
-import { HasTextFormContext } from './pages'
+import { HasTextFormContext, workState } from './pages'
 import { Image, Status } from './RunBlocks'
 
 // The plot's own coordinates. CSS gives it its real size.
@@ -66,13 +65,6 @@ export function Datum({ value }: { value: Value }) {
       )
     }
   }
-}
-
-function workState(status: SubjectStatusValue['status']) {
-  if (!status?.state || status.state === 'finished') return status?.state
-  if (status.gate) return 'waiting'
-  if (status.state === 'failed' || status.state === 'cancelled' || status.state === 'orphaned') return 'stopped'
-  return 'working'
 }
 
 /** The state of the work on one subject. It shows "Needs you" for an open question.
@@ -123,9 +115,7 @@ export function WorkflowLine({ status, description, cell = false }: {
 }) {
   const { absDay, absTime, clockTime } = useFormatters()
   const state = workState(status)
-  const { kind, triggeredAt, finishedAt } = status ?? {}
-  const name = kind?.split('.').at(-1)
-  const label = name && workflowLabel(name.toLowerCase())
+  const { label, triggeredAt, finishedAt } = status ?? {}
   let line: ReactNode = description
   if (label && state === 'working' && triggeredAt) {
     line = (

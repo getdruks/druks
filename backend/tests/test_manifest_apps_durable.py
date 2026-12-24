@@ -5581,9 +5581,7 @@ async def test_the_cell_and_the_list_show_only_the_person_and_time_while_the_val
     async def cell():
         async with session_scope(runtime.engine):
             page = await pages.get_record_page(app, app.manifest, record, post.id)
-        return next(
-            fact.value for fact in page.blocks[0].blocks[0].facts if fact.label == "Approval"
-        )
+        return next(fact.value for fact in page.iter_parts(ui.Fact) if fact.label == "Approval")
 
     async with asgi_client(admin_api()) as client:
         path = "/api/post_creatives/actions/records/placement"

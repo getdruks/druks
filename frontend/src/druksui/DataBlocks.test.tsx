@@ -52,6 +52,8 @@ function status(facts: Partial<SubjectStatus>): SubjectStatus {
     state: null,
     run: null,
     kind: null,
+    label: null,
+    canRetry: false,
     agent: null,
     gate: null,
     failure: null,
@@ -344,7 +346,7 @@ describe('values', () => {
   })
 
   it('names the working workflow and shows its exact start time on hover', () => {
-    const work = subjectStatus({ state: 'running', kind: 'tracker.scout_peer', triggeredAt: '2026-08-29T09:14:02Z' })
+    const work = subjectStatus({ state: 'running', kind: 'tracker.scan', label: 'Scout peer', triggeredAt: '2026-08-29T09:14:02Z' })
     vi.useFakeTimers({ toFake: ['Date'] })
     vi.setSystemTime(new Date('2026-08-29T09:16:02Z'))
     try {
@@ -362,7 +364,7 @@ describe('values', () => {
   })
 
   it('keeps the app word above the name of a workflow that just started', () => {
-    const work = subjectStatus({ state: 'scheduled', kind: 'tracker.make_roadmap', triggeredAt: new Date().toISOString() })
+    const work = subjectStatus({ state: 'scheduled', kind: 'tracker.make_roadmap', label: 'Make roadmap', triggeredAt: new Date().toISOString() })
     renderBlocks([{ block: 'list', title: '', items: [work] }])
 
     expect(screen.getByText('auditing').nextElementSibling?.textContent).toBe('Make roadmap · started just now')

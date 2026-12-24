@@ -721,7 +721,9 @@ async def get_record_page(
 
     for name, cell in zip(shown, cells, strict=True):
         facts.append(ui.Fact(fields[name].get_label(), cell))
-    details = [ui.Facts(facts)] if facts else []
+    details = [ui.GateControls(row)] if status else []
+    if facts:
+        details.append(ui.Facts(facts))
 
     for field in record.fields:
         value = None
@@ -734,8 +736,6 @@ async def get_record_page(
             if value.id not in lookups[field.name]:
                 shown_file = get_file_block(ui.FileSummary.model_validate(value))
             details.append(ui.Card(title=field.get_label(), blocks=[shown_file]))
-    if status:
-        details.append(ui.GateControls(row))
     blocks = [ui.Section(name="row", blocks=details)]
     blocks += await get_edit_blocks(module, record, records, lookups, row)
     controls = []

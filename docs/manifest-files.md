@@ -1643,8 +1643,9 @@ started. The page shows no badge when nothing needs an answer, nothing
 works and no failure is left. After success, the line names the last
 workflow to finish and shows when it finished.
 
-Overview shows the facts, the open question and a card for each nonempty
-`markdown` or `file` field. A link opens the page of the linked row.
+If the row needs a person to act, Overview starts with the
+[open question or failure](druks-ui.md#gates). It then shows the facts and a
+card for each nonempty `markdown` or `file` field. A link opens the page of the linked row.
 A `markdown` field shows as formatted text under its label. A `file` field
 shows under its label: an image, an MP4 video that plays in the page, or
 else a link that opens the file. A file that someone deleted shows "The

@@ -1,5 +1,5 @@
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query'
-import { act, cleanup, render, screen, waitFor, within } from '@testing-library/react'
+import { act, cleanup, fireEvent, render, screen, waitFor, within } from '@testing-library/react'
 import { afterEach, describe, expect, it, vi } from 'vitest'
 import { Route, Router, Switch } from 'wouter'
 import { memoryLocation } from 'wouter/memory-location'
@@ -10,12 +10,13 @@ import type { App, Block, PageSnapshot, SubjectStatus } from '../api/types'
 import { registerInstalledApps } from '../apps/installed'
 import { getAppUI } from '../apps/registry'
 import { waitingQuery } from '../lib/dashboard'
+import { ActionMessages } from './ActionBar'
 import { AppPage } from './AppPage'
 import { followedSubjects, mergeRegions } from './pages'
 
 vi.mock('../api/client', async () => {
   const real = await vi.importActual<typeof import('../api/client')>('../api/client')
-  const stubs = { listApps: vi.fn(), readPage: vi.fn(), getGate: vi.fn() }
+  const stubs = { listApps: vi.fn(), readPage: vi.fn(), getGate: vi.fn(), retryRun: vi.fn() }
   return { subjectApi: real.subjectApi, api: stubs }
 })
 vi.mock('../api/sse', () => ({ useSSE: vi.fn() }))
@@ -29,6 +30,7 @@ afterEach(() => {
   // A queued one-shot answer must not leak into the next test.
   listApps.mockReset()
   readPage.mockReset()
+  vi.mocked(api.retryRun).mockReset()
   sse.mockReset()
 })
 
@@ -135,7 +137,7 @@ function renderPage(first: PageSnapshot) {
   render(
     <QueryClientProvider client={queryClient}>
       <Router hook={hook}>
-        <AppPage app="field_notes" page="note" />
+        <ActionMessages><AppPage app="field_notes" page="note" /></ActionMessages>
       </Router>
     </QueryClientProvider>,
   )
@@ -159,13 +161,72 @@ describe('a row header', () => {
         working: 'Working',
         subject: NOTE_7,
         status: {
-          state: 'running', kind: 'field_notes.make_roadmap', run: '1', agent: null, gate: null,
+          state: 'running', kind: 'field_notes.plan', label: 'Make roadmap', run: '1', agent: null, gate: null,
           failure: null, reason: null, triggeredAt: new Date().toISOString(), accountUsername: null,
-          phase: null, phaseEndsAt: null, ...facts,
+          phase: null, phaseEndsAt: null, canRetry: false, ...facts,
         },
       },
     }
   }
+
+  function overview(facts: Partial<SubjectStatus>): PageSnapshot {
+    const page = row(facts)
+    page.blocks = [{ block: 'gate_controls', subject: NOTE_7, status: page.status!.status! }]
+    return page
+  }
+
+  it('shows the reason and the time since the workflow failed', async () => {
+    const finishedAt = new Date(Date.now() - 5 * 24 * 60 * 60 * 1000).toISOString()
+    renderPage(overview({ state: 'failed', failure: 'The file is missing.', finishedAt, canRetry: true }))
+
+    const title = await screen.findByRole('heading', { name: 'Make roadmap failed' })
+    const card = title.closest('section')!
+    expect(within(card).getByText('The file is missing.')).toBeTruthy()
+    expect(within(card).getByText('5 days ago').getAttribute('datetime')).toBe(finishedAt)
+    expect(within(card).getAllByRole('button').map(button => button.textContent)).toEqual(['Make roadmap again'])
+    expect(card.textContent).not.toMatch(/\brun\b/i)
+    expect(api.getGate).not.toHaveBeenCalled()
+  })
+
+  it.each([
+    ['failed', 'The file is missing.', 'The file is missing.'],
+    ['failed', null, 'Druks did not record a reason.'],
+    ['cancelled', 'Wrong file.', 'Wrong file.'],
+    ['cancelled', null, 'Someone cancelled this workflow.'],
+  ] as const)('explains %s with reason %s when the person cannot retry', async (state, failure, reason) => {
+    renderPage(overview({ state, failure }))
+
+    const title = await screen.findByRole('heading', { name: 'Make roadmap failed' })
+    const card = within(title.closest('section')!)
+    expect(card.getByText(reason)).toBeTruthy()
+    expect(card.queryByRole('button')).toBeNull()
+  })
+
+  it('starts the failed workflow again and refreshes the header and card with the reply', async () => {
+    renderPage(overview({ state: 'failed', run: 'failed-work', canRetry: true }))
+    const button = await screen.findByRole('button', { name: 'Make roadmap again' })
+    readPage.mockResolvedValue(overview({ state: 'scheduled', run: 'next' }))
+    vi.mocked(api.retryRun).mockResolvedValue({ run: 'next', message: '**Make roadmap** started again.' })
+    fireEvent.click(button)
+
+    const bar = await screen.findByRole('status')
+    expect(api.retryRun).toHaveBeenCalledWith('failed-work')
+    expect(bar.textContent).toBe('Make roadmap started again.')
+    expect(bar.querySelector('strong')?.textContent).toBe('Make roadmap')
+    expect(await screen.findByText('Working')).toBeTruthy()
+    expect(screen.queryByText('Make roadmap failed')).toBeNull()
+    expect(screen.queryByText('Make roadmap again')).toBeNull()
+  })
+
+  it('keeps the failure and shows the refusal when the retry fails', async () => {
+    renderPage(overview({ state: 'failed', canRetry: true }))
+    vi.mocked(api.retryRun).mockRejectedValue(new Error('The conversation was deleted.'))
+    fireEvent.click(await screen.findByRole('button', { name: 'Make roadmap again' }))
+
+    expect((await screen.findByRole('alert')).textContent).toBe('The conversation was deleted.')
+    expect(screen.getByText('Failed')).toBeTruthy()
+    expect(screen.getByText('Make roadmap failed')).toBeTruthy()
+  })
 
   it('refreshes a package header when the page also follows another subject', async () => {
     const other = { subjectType: 'note', subjectId: '9' }

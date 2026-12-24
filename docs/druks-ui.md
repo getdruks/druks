@@ -391,16 +391,16 @@ timeline of every run is there.
 
 ## Gates
 
-`GateControls` takes the subject that waits on the operator:
+`GateControls` shows what a subject needs from a person.
 
 ```python
 ui.GateControls(peer)
 ```
 
-The shell shows nothing while the subject waits on nothing. Otherwise it shows
-the questions, the options, the recommended choice, the context, the controls,
-the note, and the artifact. A question with no options shows a text box. The
-note box shows only when the gate declares `note`.
+The block stays empty unless the subject has an open question or a failure.
+For a question, the shell shows the options, the recommended choice, the
+context, the controls, the note and the artifact. A question with no options
+shows a text box. The note box shows only when the gate declares `note`.
 
 - The shell reads `GET /api/gates/{run}`.
 - The shell submits `POST /api/gates/{run}/answer`.
@@ -415,6 +415,18 @@ ancestor when it builds the page. Without the follow, an answered gate stays
 on screen.
 
 When the operator answers, the followed region refreshes. It then shows no controls.
+
+For a failure, the card shows the workflow label followed by "failed", the
+reason and how long ago work stopped. If Druks has no reason, the card says
+"Druks did not record a reason." For a cancellation, it shows the reason the
+person gave or "Someone cancelled this workflow."
+
+Only a failed workflow shows a button with its label followed by "again".
+The person must have access to the work and its workflow. If a conversation
+started the work, it must still be active. The button starts the workflow
+again at the step where it stopped. Druks
+[keeps the results of completed steps](concepts.md#durability-and-recovery).
+The card disappears and the page shows "Working".
 
 ## Where the work stands
 
@@ -441,11 +453,14 @@ one that finished last.
   phase takes its place, such as "Waiting for a sandbox slot…". The next line
   names the workflow and shows when it started, as in "Scout peer · started
   2 min ago". Hover over the time to see the exact time.
-- **Failed** means the work failed, stopped after a cancellation, or lost its
-  execution record. The next line gives the reason when one is available.
+- **Failed** means the work failed or stopped after a cancellation.
+  The next line gives the reason when one is available.
   When a workflow finishes successfully, it clears only its own failure.
 
 Otherwise the value is empty.
+
+`finishedAt` gives the time of the last update for work that finished, failed,
+or stopped after a cancellation. Otherwise it is `null`.
 
 `subjects()` on a block or a page gives the `(subject_type, subject_id)` of every
 `SubjectStatus` and `GateControls` inside it, at any depth. Druks gets the status
@@ -1797,7 +1812,7 @@ class GateControls:
 ```
 
 ```json
-{"block": "gate_controls", "subject": {"subjectType": "peer", "subjectId": "7"}, "status": {"state": "parked", "run": "run-6f0a", "kind": "reports.audit", "agent": null, "gate": "review", "failure": null, "reason": null, "triggeredAt": "2026-08-29T09:14:02Z", "finishedAt": null, "accountUsername": "operator", "phase": null, "phaseEndsAt": null}}
+{"block": "gate_controls", "subject": {"subjectType": "peer", "subjectId": "7"}, "status": {"state": "parked", "run": "run-6f0a", "kind": "reports.audit", "agent": null, "label": "Audit", "canRetry": false, "gate": "review", "failure": null, "reason": null, "triggeredAt": "2026-08-29T09:14:02Z", "finishedAt": null, "accountUsername": "operator", "phase": null, "phaseEndsAt": null}}
 ```
 
 The author writes `ui.GateControls(peer)`. Druks adds `status`, the status that
@@ -2130,7 +2145,7 @@ class SubjectStatus:
 ```
 
 ```json
-{"value": "subject_status", "subject": {"subjectType": "target", "subjectId": "7"}, "working": "auditing", "status": {"state": "failed", "run": "run-6f0a", "kind": "reports.audit", "agent": null, "gate": null, "failure": "The crawl timed out.", "reason": null, "triggeredAt": "2026-08-29T09:14:02Z", "accountUsername": "operator", "phase": null, "phaseEndsAt": null}}
+{"value": "subject_status", "subject": {"subjectType": "target", "subjectId": "7"}, "working": "auditing", "status": {"state": "failed", "run": "run-6f0a", "kind": "reports.audit", "agent": null, "label": "Audit", "canRetry": true, "gate": null, "failure": "The crawl timed out.", "reason": null, "triggeredAt": "2026-08-29T09:14:02Z", "finishedAt": "2026-08-29T09:16:02Z", "accountUsername": "operator", "phase": null, "phaseEndsAt": null}}
 ```
 
 The author writes `ui.SubjectStatus(target, working="auditing")`. Druks adds
