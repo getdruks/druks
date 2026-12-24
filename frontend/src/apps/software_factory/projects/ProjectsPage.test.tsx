@@ -352,6 +352,7 @@ describe('repository details', () => {
   it.each(['running', 'failed'] as const)('shows the %s run state', async (state) => {
     renderPage([project({ repos: [repo()] })], [{ summary: repo(), status: {
       state, run: 'run-1', kind: 'software_factory.profile', agent: null, gate: null,
+      label: 'Profile', canRetry: state === 'failed',
       failure: state === 'failed' ? 'GitHub access expired' : null, reason: null,
       triggeredAt: null, accountUsername: null, phase: null, phaseEndsAt: null,
     } }])

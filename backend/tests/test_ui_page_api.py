@@ -1,11 +1,19 @@
 from datetime import UTC, datetime
+from unittest.mock import AsyncMock
 
 import httpx
 import pytest
+from druks.accounts.models import Account
+from druks.api import runs
+from druks.chat.models import Conversation
 from druks.contrib.software_factory.workflows import PullRequestReview
+from druks.durable.dbos_state import workflow_status
+from druks.durable.models import Run
 from druks.testing import seed_run
 from druks_field_notes.models import Note
 from druks_field_notes.workflows import Summarize
+from sqlalchemy import update
+from test_manifest_apps import PAGE_RECORDS, add_mailbox, add_row, call_as, load_records
 
 
 @pytest.fixture
@@ -179,6 +187,117 @@ async def test_a_parked_run_puts_gate_controls_in_the_followed_region(
     assert controls["status"]["gate"] == "review"
 
 
+async def test_overview_starts_with_the_failure_of_a_shared_row(
+    manifests, declared_services, druks_db
+):
+    records = await load_records(manifests, druks_db, "peer_failure", PAGE_RECORDS)
+    peer_id = await add_row(druks_db, records.Peer, {"repo": "acme/site"})
+    peer = await druks_db.get(records.Peer, peer_id)
+    failed = await seed_run(
+        druks_db,
+        kind="peer_failure.compare_peer",
+        subject=peer,
+        state="failed",
+        failure="The file is missing.",
+    )
+    stopped = datetime(2099, 1, 2, tzinfo=UTC)
+    await druks_db.execute(
+        update(workflow_status)
+        .where(workflow_status.c.workflow_uuid == failed.id)
+        .values(updated_at=int(stopped.timestamp() * 1000))
+    )
+    await druks_db.refresh(failed, ["updated_at"])
+
+    async with call_as(await Account.get_or_create(druks_db, "ana@example.com")) as client:
+        page = (await client.get(f"/api/peer_failure/pages/peer/{peer_id}")).json()
+
+    controls = page["blocks"][0]["blocks"][0]
+    assert controls["block"] == "gate_controls"
+    status = controls["status"]
+    assert status["label"] == page["status"]["status"]["label"] == "Compare again"
+    assert status["failure"] == "The file is missing."
+    assert status["finishedAt"] == "2099-01-02T00:00:00Z"
+    assert status["canRetry"] is True
+
+
+async def test_a_page_keeps_the_failure_when_the_caller_cannot_access_the_workflow(
+    manifests, declared_services, druks_db
+):
+    ana, bo, row = await add_mailbox(manifests, druks_db, "mail_failure")
+    await seed_run(
+        druks_db,
+        kind="mail_failure.sort_mail",
+        subject=row,
+        account_id=bo.id,
+        state="failed",
+        failure="The folder is missing.",
+    )
+
+    async with call_as(ana) as client:
+        page = (await client.get(f"/api/mail_failure/pages/mailbox/{row.id}")).json()
+
+    status = page["blocks"][0]["blocks"][0]["status"]
+    assert status["failure"] == "The folder is missing."
+    assert status["canRetry"] is False
+
+
+async def test_the_note_page_shows_when_work_was_cancelled_without_offering_a_retry(
+    druks_client, druks_db, note
+):
+    await seed_run(
+        druks_db, kind=Summarize.kind, subject=note, state="cancelled", failure="Wrong note."
+    )
+
+    page = (await druks_client.get(f"/api/field_notes/pages/notes/{note.id}")).json()
+
+    [controls] = page["blocks"][2]["blocks"]
+    status = controls["status"]
+    assert status["failure"] == "Wrong note."
+    assert status["finishedAt"]
+    assert status["canRetry"] is False
+
+
+async def test_a_deleted_conversation_prevents_a_retry_on_the_note_page(
+    druks_client, druks_db, note
+):
+    failed = await seed_run(druks_db, kind=Summarize.kind, subject=note, state="failed")
+    conversation = await Conversation.create(druks_db, account_id=failed.account_id)
+    failed.conversation_id = conversation.id
+    conversation.deleted_at = datetime.now(UTC)
+    await druks_db.flush()
+
+    page = (await druks_client.get(f"/api/field_notes/pages/notes/{note.id}")).json()
+
+    [controls] = page["blocks"][2]["blocks"]
+    assert controls["status"]["canRetry"] is False
+
+
+async def test_the_retry_returns_the_new_id_and_names_only_the_workflow(
+    manifests, declared_services, druks_db, monkeypatch
+):
+    records = await load_records(manifests, druks_db, "peer_retry", PAGE_RECORDS)
+    peer_id = await add_row(druks_db, records.Peer, {"repo": "acme/site"})
+    peer = await druks_db.get(records.Peer, peer_id)
+    failed = await seed_run(druks_db, kind="peer_retry.compare_peer", subject=peer, state="failed")
+    monkeypatch.setattr(Run, "retry", AsyncMock(return_value="next"))
+
+    reply = await runs.retry_run(druks_db, failed.id)
+
+    assert reply.run == "next"
+    assert reply.message == "**Compare again** started again."
+
+
+async def test_the_retry_names_only_the_workflow_when_it_has_no_row(
+    druks_client, druks_db, monkeypatch
+):
+    failed = await seed_run(druks_db, kind=Summarize.kind, state="failed")
+    monkeypatch.setattr(Run, "retry", AsyncMock(return_value="next"))
+
+    reply = await druks_client.post(f"/api/runs/{failed.id}/retry")
+
+    assert reply.json() == {"run": "next", "message": "**Summarize** started again."}
+
+
 async def test_a_page_shows_where_the_work_on_each_subject_stands(
     druks_client: httpx.AsyncClient, druks_db, note: Note
 ):
@@ -193,6 +312,8 @@ async def test_a_page_shows_where_the_work_on_each_subject_stands(
     assert status["working"] == "summarizing"
     assert status["status"]["state"] == "failed"
     assert status["status"]["failure"] == "The model timed out."
+    assert status["status"]["label"] == "Summarize"
+    assert status["status"]["canRetry"] is True
 
 
 async def test_a_page_shows_only_its_own_apps_runs_on_a_subject(

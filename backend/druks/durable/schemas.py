@@ -160,12 +160,16 @@ class SubjectStatus(Schema):
     # The driving run's kind and, while running, its latest agent call's agent.
     kind: str | None = None
     agent: str | None = None
+    # The label of the workflow that drives this subject.
+    label: str | None = None
+    # Whether the caller can start this failed workflow again.
+    can_retry: bool = False
     # A parked run's gate identity. The app's UI maps it to its own words. The
     # ask's content rides the timeline's ``input_request``.
     gate: str | None = None
     # The driving run's message: a crash's error, or the reason the operator typed
     # at cancel. It is a message, not a state. Read ``state`` to tell failed from
-    # cancelled from orphaned. ``reason`` is its machine-readable classification
+    # cancelled. ``reason`` is its machine-readable classification
     # (``gate_timeout``): an unanswered gate, not a crash.
     failure: str | None = None
     reason: str | None = None
@@ -173,6 +177,7 @@ class SubjectStatus(Schema):
     # a row of its own keeps these in its own columns. One that is identity alone
     # has only the driving run, which is what everything above already comes from.
     triggered_at: datetime | None = None
+    # The last update of a finished, failed or cancelled run.
     finished_at: datetime | None = None
     account_username: str | None = None
     # The driving run's live phase while it runs: a start-up step, a wait, or the

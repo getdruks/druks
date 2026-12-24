@@ -44,6 +44,8 @@ const CATALOG: Block[] = [
       state: 'parked',
       run: 'run-6f0a',
       kind: 'field_notes.summarize',
+      label: 'Summarize',
+      canRetry: false,
       agent: null,
       gate: 'review',
       failure: null,

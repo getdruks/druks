@@ -3298,8 +3298,9 @@ Scroll position, focus, and half-filled inputs outside the region then survive.
 A region that follows a subject must have a name. That is how the shell finds
 it.
 
-`GateControls` takes the subject. The shell shows nothing while the subject
-waits on nothing. Otherwise it shows the ask, its options, its context, and its
+`GateControls` takes the subject. If no question is open, the shell shows a
+[card for failed work](druks-ui.md#gates) or nothing.
+Otherwise it shows the ask, its options, its context, and its
 artifact. It sends the operator's answer. A `GateControls` block must be
 inside something that follows a subject. Otherwise an answered gate stays on
 screen.

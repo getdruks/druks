@@ -3,7 +3,7 @@ import { Link as RouteLink } from 'wouter'
 
 import type { Action, Block, CardBlock } from '../api/types'
 import { Markdown } from '../components/Markdown'
-import { GateControls } from './GateControls'
+import { GateControls, WorkflowFailure } from './GateControls'
 import { Chart, Controls, Facts, ImageGallery, List, Metrics, Table } from './DataBlocks'
 import { ActionButton, Form, useAction } from './Form'
 import { LinkControl } from './LinkControl'
@@ -15,6 +15,7 @@ import {
   opensInNewTab,
   PagesContext,
   RegionContext,
+  workState,
 } from './pages'
 
 const CardsZoneContext = createContext('')
@@ -119,8 +120,11 @@ function BlockContent({ block }: { block: Block }) {
         />
       )
     case 'gate_controls':
-      if (!block.status.gate || !block.status.run) return null
       if (target && target.run !== block.status.run) return null
+      if (workState(block.status) === 'stopped') {
+        return <WorkflowFailure key={block.status.run} status={block.status} />
+      }
+      if (!block.status.gate || !block.status.run) return null
       return <GateControls run={block.status.run} expected={target?.parkedAt} />
     case 'timeline':
       return <Timeline title={block.title} items={block.items} />

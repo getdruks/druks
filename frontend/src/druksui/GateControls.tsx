@@ -1,12 +1,59 @@
-import { useQuery, useQueryClient } from '@tanstack/react-query'
-import { useState } from 'react'
+import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
+import { useContext, useState } from 'react'
 import { useLocation } from 'wouter'
 
 import { api, ApiError } from '../api/client'
+import type { SubjectStatus } from '../api/types'
+import { Button } from '../components/Control'
 import { EmptyState } from '../components/EmptyState'
+import { RelTime } from '../components/RelTime'
 import { InAppReview } from '../components/RunControls'
 import { refreshWaiting } from '../lib/dashboard'
+import { useFormatters } from '../lib/preferences'
 import { useRawLocation } from '../lib/useRawLocation'
+import { ActionMessageContext, PagesContext } from './pages'
+import './GateControls.css'
+
+export function WorkflowFailure({ status }: { status: SubjectStatus }) {
+  const { app } = useContext(PagesContext)
+  const { showMessage } = useContext(ActionMessageContext)
+  const { absTime } = useFormatters()
+  const queryClient = useQueryClient()
+  const retry = useMutation({
+    mutationFn: () => api.retryRun(status.run!),
+    async onSuccess({ message }) {
+      await queryClient.invalidateQueries({ queryKey: ['page', app] })
+      showMessage({ role: 'status', text: message })
+    },
+    onError(error) {
+      showMessage({ role: 'alert', text: error.message })
+    },
+  })
+  const { label, state, failure, finishedAt, canRetry } = status
+  let reason = failure
+  if (!reason) {
+    if (state === 'cancelled') reason = 'Someone cancelled this workflow.'
+    else reason = 'Druks did not record a reason.'
+  }
+  return (
+    <section className="dui-workflow-failure">
+      <header>
+        <h2>{label} failed</h2>
+        {finishedAt && (
+          <time dateTime={finishedAt} title={absTime(finishedAt)}>
+            <RelTime iso={finishedAt} inWords />
+          </time>
+        )}
+      </header>
+      <p>{reason}</p>
+      {canRetry && (
+        <Button variant="primary" size="compact" disabled={retry.isPending} onClick={() => retry.mutate()}>
+          {label} again
+        </Button>
+      )}
+    </section>
+  )
+}
 
 /** The operator's answer to a parked run. The answer echoes the gate's ``parkedAt``,
  * so the server rejects one for a round that has since changed. ``expected`` is the

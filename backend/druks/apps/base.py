@@ -313,10 +313,14 @@ class App:
     ) -> "dict[tuple[str, str], SubjectStatus]":
         """Where the work on each ``(subject_type, subject_id)`` stands, from the runs
         of this app alone."""
+        from druks.accounts import Account, current_account_id
         from druks.durable import reads
 
+        account = None
+        if account_id := current_account_id.get():
+            account = await session.get(Account, account_id)
         return await reads.get_statuses_for_subjects(
-            session, identities, workflows=cls.workflows.all()
+            session, identities, workflows=cls.workflows.all(), account=account
         )
 
     @classmethod
@@ -792,11 +796,15 @@ class App:
 
         async def board(session: AsyncSession, account_id: str | None) -> SubjectList:
             summaries = await cls._list_summaries(subject_class, account_id)
+            account = None
+            if account_id:
+                account = await session.get(Account, account_id)
             statuses = await reads.get_subject_statuses(
                 session,
                 subject_type,
                 [summary.id for summary in summaries],
                 workflows=cls.workflows.all(),
+                account=account,
             )
             return SubjectList(
                 rows=[
@@ -806,19 +814,20 @@ class App:
             )
 
         async def subject_response(
-            session: AsyncSession, subject_id: str, account_id: str, workflows: list[str]
+            session: AsyncSession, subject_id: str, account: Account, workflows: list[str]
         ) -> SubjectResponse | None:
             subject = await subject_class.get_or_none(id=subject_id)
             # A row of another account answers as a row that does not exist. A SQL
             # expression has no truth value.
             # ast-grep-ignore: rule-2
-            if subject and (subject_class.owner_id is None or subject.owner_id == account_id):
+            if subject and (subject_class.owner_id is None or subject.owner_id == account.id):
                 return await reads.get_subject_response(
                     session,
                     subject_type,
                     subject_id,
                     summary=subject.get_summary(),
                     workflows=workflows,
+                    account=account,
                 )
 
         @router.get("", response_model=SubjectList, response_model_by_alias=True)
@@ -851,7 +860,7 @@ class App:
 
             async def snapshot() -> SubjectResponse | None:
                 async with session_scope(engine) as session:
-                    return await subject_response(session, subject_id, account.id, workflows)
+                    return await subject_response(session, subject_id, account, workflows)
 
             return EventStream(stream(snapshot))
 
@@ -862,7 +871,7 @@ class App:
             session: SessionDep, subject_id: str, account: Account = Depends(current_account)
         ) -> SubjectResponse:
             response = await subject_response(
-                session, subject_id, account.id, await account.list_workflow_names()
+                session, subject_id, account, await account.list_workflow_names()
             )
             if not response:
                 raise HTTPException(

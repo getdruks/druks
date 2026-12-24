@@ -52,6 +52,8 @@ const status: SubjectResponse['status'] = {
   state: 'parked',
   run: 'newer',
   kind: 'notes.summarize',
+  label: 'Summarize',
+  canRetry: false,
   agent: null,
   gate: 'review',
   failure: null,

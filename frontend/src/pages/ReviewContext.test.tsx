@@ -68,6 +68,8 @@ const status: SubjectResponse['status'] = {
   state: 'parked',
   run: 'run-1',
   kind: 'notes.review',
+  label: 'Review',
+  canRetry: false,
   agent: null,
   gate: 'review',
   failure: null,

@@ -118,6 +118,8 @@ describe('InAppReview', () => {
                 state: 'parked',
                 run: 'run-123',
                 kind: 'field_notes.summarize',
+                label: 'Summarize',
+                canRetry: false,
                 agent: null,
                 gate: 'review',
                 failure: null,

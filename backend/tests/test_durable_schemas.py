@@ -29,55 +29,55 @@ def _run(
     )
 
 
-async def _status_of(runs):
+def _status_of(runs):
     # runs arrives newest-first, mirroring Run.list_for_subject.
-    return await _status(runs[0])
+    return _status(runs[0], retryable_runs=set())
 
 
-async def test_subject_state_takes_the_newest_run():
+def test_subject_state_takes_the_newest_run():
     runs = [
         _run("new", "software_factory.build", RunState.RUNNING),
         _run("old", "software_factory.build", RunState.PARKED),
     ]
-    assert (await _status_of(runs)).state == RunState.RUNNING
+    assert _status_of(runs).state == RunState.RUNNING
 
 
-async def test_subject_state_takes_a_newer_parked_run_over_an_older_running_one():
+def test_subject_state_takes_a_newer_parked_run_over_an_older_running_one():
     # Recency decides, not a hardcoded state preference.
     runs = [
         _run("new", "software_factory.build", RunState.PARKED),
         _run("old", "software_factory.build", RunState.RUNNING),
     ]
-    assert (await _status_of(runs)).state == RunState.PARKED
+    assert _status_of(runs).state == RunState.PARKED
 
 
-async def test_subject_state_uses_the_latest_outcome_once_every_run_is_terminal():
+def test_subject_state_uses_the_latest_outcome_once_every_run_is_terminal():
     runs = [
         _run("new", "software_factory.build", RunState.FINISHED),
         _run("old", "software_factory.build", RunState.FAILED),
     ]
-    assert (await _status_of(runs)).state == RunState.FINISHED
+    assert _status_of(runs).state == RunState.FINISHED
 
 
-async def test_status_surfaces_the_newest_active_runs_gate():
+def test_status_surfaces_the_newest_active_runs_gate():
     runs = [
         _run("new", "software_factory.build", RunState.PARKED, "review"),
         _run("old", "software_factory.build", RunState.PARKED, "review_work"),
     ]
-    assert (await _status_of(runs)).gate == "review"
+    assert _status_of(runs).gate == "review"
 
 
-async def test_status_carries_the_running_runs_kind_and_no_stale_gate():
+def test_status_carries_the_running_runs_kind_and_no_stale_gate():
     runs = [
         _run("new", "software_factory.build", RunState.RUNNING),
         _run("old", "software_factory.build", RunState.PARKED, "review"),
     ]
-    status = await _status_of(runs)
+    status = _status_of(runs)
     assert status.kind == "software_factory.build"
     assert not status.gate
 
 
-async def test_status_carries_the_latest_agent_call_agent():
+def test_status_carries_the_latest_agent_call_agent():
     runs = [
         _run(
             "new",
@@ -86,10 +86,10 @@ async def test_status_carries_the_latest_agent_call_agent():
             agent_calls=[AgentCall(agent="generate_plan"), AgentCall(agent="implement")],
         )
     ]
-    assert (await _status_of(runs)).agent == "implement"
+    assert _status_of(runs).agent == "implement"
 
 
-async def test_parked_status_carries_no_agent_even_when_the_run_has_calls():
+def test_parked_status_carries_no_agent_even_when_the_run_has_calls():
     # A parked run keeps its calls. The status never reads them. The fact stays
     # consistent with the board, where a parked row never queries them.
     runs = [
@@ -101,27 +101,27 @@ async def test_parked_status_carries_no_agent_even_when_the_run_has_calls():
             agent_calls=[AgentCall(agent="implement")],
         )
     ]
-    status = await _status_of(runs)
+    status = _status_of(runs)
     assert not status.agent
     assert status.gate == "review"
 
 
-async def test_status_carries_the_gate_timeout_reason():
+def test_status_carries_the_gate_timeout_reason():
     # The gate timeout's stamped failure_code rides the status as ``reason``. The
     # board renders the re-trigger hint from it instead of a bare "failed".
     runs = [
         _run("new", Summarize.kind, RunState.FAILED, failure_code=GateTimeout.code),
     ]
-    status = await _status_of(runs)
+    status = _status_of(runs)
     assert status.reason == GateTimeout.code
     assert status.kind == Summarize.kind
 
 
-async def test_status_carries_failure_but_no_reason_when_the_run_crashed():
+def test_status_carries_failure_but_no_reason_when_the_run_crashed():
     runs = [
         _run("new", Summarize.kind, RunState.FAILED, failure="boom"),
     ]
-    status = await _status_of(runs)
+    status = _status_of(runs)
     assert not status.reason
     assert status.failure == "boom"
 

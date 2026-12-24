@@ -28,6 +28,7 @@ class CancelRunResponse(Schema):
 
 class RetryRunResponse(Schema):
     run: str
+    message: str
 
 
 class RunDetailResponse(Schema):

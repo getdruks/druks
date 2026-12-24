@@ -352,7 +352,7 @@ export const api = {
   cancelRun: (runId: string, reason: string) =>
     postJSON<{ run: string; result: string }>(`/api/runs/${runId}/cancel`, { reason }),
   retryRun: (runId: string) =>
-    postJSON<{ run: string }>(`/api/runs/${runId}/retry`, undefined),
+    postJSON<{ run: string; message: string }>(`/api/runs/${runId}/retry`, undefined),
   listEvents: (params: EventFilters & { limit?: number; before?: string } = {}) => {
     const query = eventQuery(params)
     return getJSON<FeedResponse>(`/api/events${query ? `?${query}` : ''}`)
