@@ -231,6 +231,23 @@ def test_a_table_cell_can_hold_actions():
     assert [control["label"] for control in cell["controls"]] == ["Go", "Home"]
 
 
+def test_a_link_refuses_the_danger_tone():
+    with pytest.raises(ValidationError) as refused:
+        Link("Open", page="notes", tone="danger")
+
+    [error] = refused.value.errors()
+    assert (error["loc"], error["type"]) == (("tone",), "literal_error")
+
+
+@pytest.mark.parametrize("tone", ["default", "primary"])
+def test_a_link_sends_its_tone_to_the_page_and_keeps_its_text_form(tone):
+    link = Link("Open", url="https://example.com", tone=tone)
+
+    [control] = wire(link)
+    assert control["tone"] == tone
+    assert link.to_markdown() == "[Open](https://example.com)"
+
+
 def test_a_status_can_reach_the_thing_it_names():
     (facts,) = wire(
         Facts(
@@ -256,6 +273,7 @@ def test_a_status_can_reach_the_thing_it_names():
             "arguments": {},
             "url": "https://ada.example",
             "subject": None,
+            "tone": "default",
         },
     }
 

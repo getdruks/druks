@@ -62,7 +62,8 @@ async def test_the_landing_page_answers_at_the_bare_pages_path(druks_client: htt
     assert action["fields"][0]["name"] == "body"
     (cards,) = section["blocks"]
     assert cards["cards"] == []
-    assert cards["empty"]["controls"][0]["page"] == "new_note"
+    [write] = cards["empty"]["controls"]
+    assert (write["page"], write["tone"]) == ("new_note", "primary")
 
 
 async def test_a_page_projects_the_app_data(druks_client: httpx.AsyncClient, note: Note):
@@ -82,6 +83,7 @@ async def test_a_page_projects_the_app_data(druks_client: httpx.AsyncClient, not
         "arguments": {"note_id": str(note.id)},
         "url": "",
         "subject": None,
+        "tone": "default",
     }
 
 
@@ -361,4 +363,5 @@ async def test_the_history_page_shows_the_domain_and_points_at_the_platform(
         "arguments": {},
         "url": "",
         "subject": {"subjectType": "note", "subjectId": str(note.id)},
+        "tone": "default",
     }

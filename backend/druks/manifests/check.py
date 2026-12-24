@@ -838,6 +838,15 @@ class Installation:
                     owners.setdefault(field.type, {})[record.name] = field.name
         yield from self.check_app_name(app)
         yield from self.check_package(path, app)
+        for index, name in enumerate(app.navigation):
+            if name not in records or name not in records_with_pages:
+                yield (
+                    f"navigation.{index}",
+                    f"'{name}' names no record with a page. Name a record with a workflow "
+                    "or an editable field.",
+                )
+            elif name in app.navigation[:index]:
+                yield f"navigation.{index}", f"'{name}' occurs twice in navigation. Name it once."
         for number, record in enumerate(app.records):
             yield from self.check_record_name(path, app, number, record)
             for index, field in enumerate(record.fields):

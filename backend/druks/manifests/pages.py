@@ -18,77 +18,31 @@ from druks.exceptions import ObjectNotFound
 from druks.files.constants import INLINE_CONTENT_TYPES
 from druks.files.models import FileRecord
 from druks.ui.blocks import get_markdown_link
+from druks.ui.page import PageFunction, PageRoute
 
 from . import actions, python_types, spec
 from .datastructures import BodyEntry
 from .models import read_value
-from .schemas import RecordPage
+from .schemas import HomePage, RecordPage
 
 # What a cell and the page of a row show for a file that someone deleted.
 FILE_GONE = "The file is gone."
 
 
 async def get_home_page(app: type[App], manifest: spec.App) -> ui.Page:
-    """The home page of the App file of ``app``. It has one table for each record with
-    a page for each row, in the order of the file. A table of a record that a workflow
-    works on follows its rows and can have an add form. The ``columns`` of the record give
-    the columns, as ``list_columns`` says, and ``get_cells`` gives the cells of a row.
-
-    The page of a row shows the rows that it lists. The table here has only the rows of
-    the record that no such page shows, and it goes when there are none. The form goes
-    when the page of the owner row has it."""
-    module = sys.modules[f"{app.package}.manifest"]
+    """The home page of the App file of ``app``. Overview holds the workflows that
+    a person starts without a row. With one list and no such workflow, the home
+    page opens the only row that the caller sees, or shows the list otherwise."""
     records = {record.name: record for record in manifest.records}
-    subjects = manifest.subjects
-    records_with_pages = manifest.records_with_pages
-    account_id = current_account_id.get()
+    lists = manifest.list_names
+
+    if lists and not manifest.has_overview:
+        return await get_list_page(app, manifest, records[lists[0]], is_home=True)
+
     sections = []
-
-    for record in manifest.records:
-        if record.name not in records_with_pages:
-            continue
-        model = getattr(module, record.name)
-        columns = list_columns(record, subjects)
-        owners = [
-            owner
-            for owner in manifest.records
-            if owner.name in records_with_pages and owner.find_list_of(record)
-        ]
-        if owners:
-            owner_links = [f"_{models.snake_name(owner.name)}_id" for owner in owners]
-            statement = (
-                select(model)
-                .where(*[model.__table__.c[name].is_(None) for name in owner_links])
-                .order_by(model.updated_at.desc(), model.id.desc())
-                .limit(100)
-            )
-            rows = list(await db_session().scalars(statement))
-        else:
-            rows = await model.list_for_account(account_id)
-        blocks = []
-        if rows or not owners:
-            blocks.append(await get_table(module, record, records, manifest, columns, rows))
-        has_workflow = record.name in subjects
-
-        if has_workflow and not any(
-            find_owner_link(record, owner, manifest, records) for owner in owners
-        ):
-            blocks += await get_add_blocks(app, module, record, manifest, records, arguments={})
-        if blocks:
-            sections.append(
-                ui.Section(
-                    name=model.subject_type,
-                    title=record.get_list_label(),
-                    follows=model if has_workflow else None,
-                    blocks=blocks,
-                )
-            )
-    workflows = [
-        workflow
-        for workflow in manifest.workflows
-        if not workflow.record and workflow.runs.on_demand
-    ]
+    workflows = manifest.overview_workflows
     if workflows:
+        module = sys.modules[f"{app.package}.manifest"]
         cards, signs_in = await get_workflow_cards(module, workflows, records)
         links = [
             ui.Link(
@@ -97,7 +51,59 @@ async def get_home_page(app: type[App], manifest: spec.App) -> ui.Page:
             for service in signs_in
         ]
         sections.append(ui.Section(name="workflows", title="Workflows", blocks=[*cards, *links]))
-    return ui.Page(app.title, description=app.description, blocks=sections)
+    title = "Overview" if manifest.has_overview else app.title
+    return ui.Page(title, description=app.description, blocks=sections)
+
+
+def _pages_by_path(pages: Sequence[PageRoute]) -> dict[str, PageRoute]:
+    return {page.route: page for page in pages}
+
+
+def get_list_link(app: type[App], record: spec.Record) -> ui.Link:
+    """Open the page at the list path, also when the package declares it.
+    The list stays open even when the caller sees only one row."""
+    path = f"/{models.snake_name(record.name)}"
+    page = _pages_by_path(app.page_routes.all())[path]
+    return ui.Link(page.label, page=page.name)
+
+
+async def get_list_page(
+    app: type[App], manifest: spec.App, record: spec.Record, *, is_home: bool = False
+) -> ui.Page:
+    """The list of ``record`` shows at most 100 rows that the caller sees, newest
+    movement first. A table of a record that a workflow works on follows its rows
+    and can have an add form. The ``columns`` of the record give the columns, as
+    ``list_columns`` says, and ``get_cells`` gives the cells of a row.
+
+    The page of a row shows the rows that it lists. The list page includes those
+    rows too. The header links to the add page if it exists. Only the home page
+    opens the row when the caller sees exactly one."""
+    module = sys.modules[f"{app.package}.manifest"]
+    model = getattr(module, record.name)
+    rows = await model.list_for_account(current_account_id.get())
+    if is_home and len(rows) == 1:
+        [row] = rows
+        return HomePage(row.key, redirect=ui.Link(subject=row))
+
+    controls = []
+    pages = _pages_by_path(app.page_routes.all())
+
+    if page := pages.get(f"/{models.snake_name(record.name)}/add"):
+        controls.append(ui.Link(page.label, page=page.name, tone="primary"))
+    records = {each.name: each for each in manifest.records}
+    subjects = manifest.subjects
+    table = await get_table(module, record, records, manifest, list_columns(record, subjects), rows)
+    section = ui.Section(
+        name=model.subject_type,
+        follows=model if record.name in subjects else None,
+        blocks=[table],
+    )
+    return ui.Page(
+        record.get_list_label(),
+        description=record.description or "",
+        controls=controls,
+        blocks=[section],
+    )
 
 
 def find_owner_link(
@@ -165,13 +171,18 @@ async def get_add_blocks(
     manifest: spec.App,
     records: dict,
     arguments: dict[str, str],
+    *,
+    is_add_page: bool = False,
 ) -> list:
     """The form that adds a row of ``record``, with a field for each value of the body
     of its add, as ``get_form_field`` says, and under it a link that connects a sign-in
     for each service that the form asks for. A record with ``saves`` has no add. A form
     cannot give rows inside a row, so a record whose add takes them has no form: a form
     that leaves out a value would make an add that fails. The form sends ``arguments``
-    as they are, and has no field for them."""
+    as they are, and has no field for them.
+
+    On the add page the button goes in the header and opens the list after the add.
+    On the page of an owner row the form goes under the table."""
     if record.saves:
         return []
     entries = [
@@ -182,16 +193,18 @@ async def get_add_blocks(
     if holds_rows_in_a_row(entries):
         return []
     services = {service.slug: service for service in registry.service_registry.declared()}
-    label = record.get_label()
-    form = ui.Form(
-        title=f"Add {label}",
-        fields=[await get_form_field(module, entry, records, services) for entry in entries],
-        action=ui.Action(
-            label="Add",
-            operation=actions.get_record_operation("add", record),
-            arguments=arguments,
-        ),
-    )
+    title = f"Add {record.get_label().lower()}"
+    fields = [await get_form_field(module, entry, records, services) for entry in entries]
+    operation = actions.get_record_operation("add", record)
+
+    if is_add_page:
+        action = ui.Action(
+            label=title, operation=operation, tone="primary", link=get_list_link(app, record)
+        )
+        form = ui.Form(layout="inplace", fields=fields, action=action)
+    else:
+        action = ui.Action(label="Add", operation=operation, arguments=arguments)
+        form = ui.Form(title=title, fields=fields, action=action)
     return [form, *list_sign_in_links(app, entries, services)]
 
 
@@ -591,12 +604,54 @@ def discover(app: type[App], manifest: spec.App) -> list[ModuleType]:
     declare a row page for each record in ``manifest.records_with_pages``.
     A page of the package that names the record as its ``subject`` replaces that page.
     The package declares its pages when Druks imports
-    it, so Druks declares its own after. A second discover declares nothing."""
+    it, so Druks declares its own after. A second discover declares nothing.
+
+    Declare Overview when the app has several lists or a workflow that a person
+    starts without a row. Declare the lists in column order and the add pages
+    of records with an add form. Keep each page that the package declares at
+    the same path and the navigation that the package gives the app."""
     modules = super(app, app).discover()
     module = sys.modules[f"{app.package}.manifest"]
-    claimed = {page.subject.subject_type for page in app.page_routes.all() if page.subject}
+    declared = app.page_routes.all()
+    paths = _pages_by_path(declared)
+    claimed = {page.subject.subject_type for page in declared if page.subject}
     records_with_pages = manifest.records_with_pages
-    records = {record.name for record in manifest.records}
+    records = {record.name: record for record in manifest.records}
+
+    def declare_page(path: str, name: str, label: str, read: PageFunction) -> PageRoute:
+        if path in paths:
+            return paths[path]
+        read.__module__ = app.package
+        read.__name__ = name
+        return ui.page(path, label=label)(read)
+
+    async def read_overview() -> ui.Page:
+        return await get_home_page(app, manifest)
+
+    def declare_list(record: spec.Record) -> PageRoute:
+        name = models.snake_name(record.name)
+        title = f"Add {record.get_label().lower()}"
+
+        async def read_list() -> ui.Page:
+            return await get_list_page(app, manifest, record)
+
+        async def read_add() -> ui.Page:
+            link = get_list_link(app, record)
+            return ui.Page(
+                title,
+                parents=[link],
+                controls=[ui.Link("Cancel", page=link.page)],
+                blocks=await get_add_blocks(
+                    app, module, record, manifest, records, arguments={}, is_add_page=True
+                ),
+            )
+
+        listing = declare_page(f"/{name}", f"list:{name}", record.get_list_label(), read_list)
+        if record.name in manifest.subjects and not record.saves:
+            entries = actions.list_add_entries(record, manifest, records)
+            if not holds_rows_in_a_row(entries):
+                declare_page(f"/{name}/add", f"add:{name}", title, read_add)
+        return listing
 
     def reader(record: spec.Record, name: str, field: spec.Field | None = None):
         async def read_row(row_id: int, edit: str = "") -> ui.Page:
@@ -606,6 +661,16 @@ def discover(app: type[App], manifest: spec.App) -> list[ModuleType]:
         read_row.__name__ = name
         read_row.__module__ = app.package
         return read_row
+
+    navigation = []
+
+    if manifest.has_overview:
+        landing = declare_page("/", "app:overview", "Overview", read_overview)
+        navigation.append(landing.name)
+    for name in manifest.list_names:
+        navigation.append(declare_list(records[name]).name)
+    if "navigation" not in vars(app):
+        app.navigation = navigation
 
     for record in manifest.records:
         model = getattr(module, record.name)
@@ -627,8 +692,10 @@ async def get_parents(
     app: type[App], manifest: spec.App, record: spec.Record, row
 ) -> list[ui.Link]:
     """Follow the row that lists this row in a ``many`` field, then its owner, while
-    each has a page. The first link opens the app home and names the outermost list.
-    Each next link opens an owner row, outermost first."""
+    each has a page. Stop at the first record with a list page. The first link
+    opens that list. Each next link opens an owner row, outermost first."""
+    if record.name in manifest.list_names:
+        return [get_list_link(app, record)]
     module = sys.modules[f"{app.package}.manifest"]
     for owner in manifest.records:
         if owner.name not in manifest.records_with_pages or not owner.find_list_of(record):
@@ -638,7 +705,7 @@ async def get_parents(
             parent = await getattr(module, owner.name).get(id=owner_id)
             parents = await get_parents(app, manifest, owner, parent)
             return [*parents, ui.Link(str(parent), subject=parent)]
-    return [ui.Link(record.get_list_label(), url=f"/{app.name}")]
+    return []
 
 
 async def get_record_page(
@@ -730,14 +797,17 @@ async def get_record_page(
                 ui.Link("Edit", page=model.subject_type, arguments={**arguments, "edit": "1"})
             )
     if status and (inputs or not entries):
+        destination = ui.Link(url=f"/{app.name}")
+        if manifest.has_overview and record.name in manifest.list_names:
+            destination = get_list_link(app, record)
         controls.append(
             ui.Action(
-                label=f"Remove {record.get_label()}",
+                label=f"Remove {record.get_label().lower()}",
                 operation=actions.get_record_operation("remove", record),
                 arguments=arguments,
                 tone="danger",
                 confirm=f"Remove {row}? Druks stops the work on it.",
-                link=ui.Link(url=f"/{app.name}"),
+                link=destination,
             )
         )
     shown = [

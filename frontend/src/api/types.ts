@@ -385,6 +385,7 @@ export interface Link {
   arguments: Record<string, string>
   url: string
   subject: Follows | null
+  tone?: 'default' | 'primary'
 }
 
 // Where something stands. The app writes the word. The tone selects the presentation.
@@ -692,6 +693,7 @@ export interface Follows {
 // What a page function returned at one moment. It is the ``Page`` of the contract.
 export interface PageSnapshot {
   title: string
+  redirect?: Link
   status?: SubjectStatusValue | null
   parents?: Link[]
   tabCounts?: Record<string, number>

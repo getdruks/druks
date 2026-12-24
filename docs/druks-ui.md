@@ -1375,7 +1375,7 @@ class Card:
   "description": "Last answered 4 minutes ago.",
   "blocks": [{"block": "text", "text": "Healthy."}],
   "controls": [],
-  "link": {"block": "link", "label": "peer-7", "page": "peer", "arguments": {"peer_id": "7"}, "url": "", "subject": null},
+  "link": {"block": "link", "label": "peer-7", "page": "peer", "arguments": {"peer_id": "7"}, "url": "", "subject": null, "tone": "default"},
   "drag": {}
 }
 ```
@@ -1506,11 +1506,15 @@ class Link:
     arguments: dict[str, str] = {}
     url: str = ""
     subject: Follows | None = None
+    tone: Literal["default", "primary"] = "default"
 ```
 
 ```json
-{"block": "link", "label": "History", "page": "peer_history", "arguments": {"peer_id": "7"}, "url": "", "subject": null}
+{"block": "link", "label": "History", "page": "peer_history", "arguments": {"peer_id": "7"}, "url": "", "subject": null, "tone": "default"}
 ```
+
+When the shell draws a link as a button, `tone="primary"` gives it the look
+of a primary action. The tone has no effect on a text link.
 
 A link sets exactly one destination. `page` is another page of this app. `url`
 is an outside address. `subject` is the app's page for that subject. That page
@@ -2061,7 +2065,7 @@ class Table:
   "rows": [
     {
       "cells": [
-        {"value": "text", "text": "peer-7", "description": "", "link": {"block": "link", "label": "peer-7", "page": "peer", "arguments": {"peer_id": "7"}, "url": "", "subject": null}},
+        {"value": "text", "text": "peer-7", "description": "", "link": {"block": "link", "label": "peer-7", "page": "peer", "arguments": {"peer_id": "7"}, "url": "", "subject": null, "tone": "default"}},
         {"value": "number", "number": 12.0, "unit": "", "tone": "neutral"}
       ],
       "detail": "",

@@ -1,7 +1,7 @@
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query'
 import { act, cleanup, render, screen, waitFor } from '@testing-library/react'
 import { afterEach, describe, expect, it, vi } from 'vitest'
-import { Router } from 'wouter'
+import { Route, Router, Switch } from 'wouter'
 import { memoryLocation } from 'wouter/memory-location'
 
 import { api } from '../api/client'
@@ -69,20 +69,27 @@ function snapshot(blocks: Block[], follows: PageSnapshot['follows'] = null): Pag
   return { title: 'Note 7', description: '', controls: [], blocks, follows }
 }
 
-function renderPage(first: PageSnapshot, cached?: PageSnapshot) {
+function renderPage(first: PageSnapshot, cached?: PageSnapshot, path = '/notes/7') {
   listApps.mockResolvedValue(ROSTER)
   readPage.mockResolvedValue(first)
-  const { hook } = memoryLocation({ path: '/field_notes/notes/7' })
+  const { hook } = memoryLocation({ path: `/field_notes${path}` })
+  const destinations: string[] = []
   const queryClient = new QueryClient({ defaultOptions: { queries: { retry: false } } })
-  if (cached) queryClient.setQueryData(NOTE_KEY, cached)
+  if (cached) queryClient.setQueryData(pageQueryKey('field_notes', path, ''), cached)
   render(
     <QueryClientProvider client={queryClient}>
-      <Router hook={hook}>
-        <AppPage app="field_notes" page="note" />
+      <Router hook={hook} aroundNav={(navigate, to, options) => {
+        destinations.push(to)
+        navigate(to, options)
+      }}>
+        <Switch>
+          <Route path="/field_notes"><AppPage app="field_notes" page="" /></Route>
+          <Route><AppPage app="field_notes" page="note" /></Route>
+        </Switch>
       </Router>
     </QueryClientProvider>,
   )
-  return queryClient
+  return { queryClient, destinations }
 }
 
 // The snapshot handler the page gave one subject's stream. ``start`` leaves the
@@ -126,6 +133,49 @@ describe('a return to a cached page', () => {
   })
 })
 
+describe('a cached home with a redirect', () => {
+  function homeForNote(subjectId: string): PageSnapshot {
+    return {
+      ...snapshot([]),
+      title: `Note ${subjectId}`,
+      redirect: {
+        block: 'link', label: '', page: '', arguments: {}, url: '',
+        subject: { subjectType: 'note', subjectId },
+      },
+    }
+  }
+
+  function openCachedHome() {
+    const finish = holdNextRead()
+    const { destinations } = renderPage(snapshot([]), homeForNote('9'), '')
+    expect(screen.getByText('loading Field Notes')).toBeTruthy()
+    expect(readPage).toHaveBeenCalledExactlyOnceWith('field_notes', '')
+    expect(destinations).toEqual([])
+    return { finish, destinations }
+  }
+
+  it('shows the fresh list without opening the cached row', async () => {
+    const { finish, destinations } = openCachedHome()
+    const list = snapshot([{
+      block: 'table', title: '', columns: [{ label: 'Note', align: 'start' }], rows: [],
+      empty: { block: 'empty_state', title: 'No notes yet.', description: '', controls: [] },
+      select: '', actions: [],
+    }])
+    await act(async () => { finish({ ...list, title: 'Notes' }) })
+
+    await screen.findByText('No notes yet.')
+    expect(destinations).toEqual([])
+  })
+
+  it('opens only the row in the fresh home redirect', async () => {
+    const { finish, destinations } = openCachedHome()
+    await act(async () => { finish(homeForNote('7')) })
+
+    await screen.findByRole('heading', { name: 'Note 7' })
+    expect(destinations).toEqual(['/field_notes/note/7'])
+  })
+})
+
 describe('a read that is still in flight', () => {
   const cached = snapshot([{ block: 'text', text: 'Cached' }, region('decision', 'Waiting')])
   const whole = snapshot([{ block: 'text', text: 'Current' }, region('decision', 'Open')])
@@ -133,12 +183,12 @@ describe('a read that is still in flight', () => {
 
   it('keeps the newer subject when the whole page arrives last', async () => {
     const finish = holdNextRead()
-    const client = renderPage(changed, cached)
+    const { queryClient } = renderPage(changed, cached)
     expect(readPage).toHaveBeenCalledTimes(1)
     await fireSnapshot()
     await screen.findByText('Answered')
     await act(async () => { finish(whole) })
-    expect(client.getQueryData(NOTE_KEY)).toEqual(changed)
+    expect(queryClient.getQueryData(NOTE_KEY)).toEqual(changed)
   })
 
   it('applies the newer subject when the whole page arrives first', async () => {
@@ -153,7 +203,7 @@ describe('a read that is still in flight', () => {
 
   it('discards an older region when the subject of the page refreshes the whole page', async () => {
     const follows = { subjectType: 'notebook', subjectId: '1' }
-    const client = renderPage({ ...cached, follows })
+    const { queryClient } = renderPage({ ...cached, follows })
     await screen.findByText('Waiting')
     const finish = holdNextRead()
     start(1)
@@ -161,7 +211,7 @@ describe('a read that is still in flight', () => {
     await fireSnapshot(0)
     await screen.findByText('Answered')
     await act(async () => { finish({ ...whole, follows }) })
-    expect(client.getQueryData(NOTE_KEY)).toEqual({ ...changed, follows })
+    expect(queryClient.getQueryData(NOTE_KEY)).toEqual({ ...changed, follows })
   })
 
   it('drops a read that lands after a newer one', async () => {

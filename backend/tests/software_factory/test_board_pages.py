@@ -142,6 +142,7 @@ async def test_the_ticket_page_saves_in_place_and_opens_its_build(druks_client):
             "arguments": {},
             "url": "",
             "subject": {"subjectType": "work_item", "subjectId": str(item.id)},
+            "tone": "default",
         }
     ]
     columns = page["blocks"][0]

@@ -1501,17 +1501,34 @@ does not start. See
 
 ### The home page of an App file
 
-The home page of an App file has one list for each record that a workflow of
-the file works on or that has an `editable` field. The lists follow the order
-of the file. Each list shows the rows of its record, newest movement first,
+The `navigation` of an App file names the records that have a list page,
+in the order of the column.
+
+```yaml
+navigation: [Post, Conversation]
+```
+
+Name each record once. Its rows must have [a page](#the-page-of-a-row).
+A row has a page if a workflow works on the record or the record has an
+`editable` field. When `navigation` is absent or empty, Druks uses the records
+with a page that no record lists in a `many` field. The lists follow the order
+of the file.
+
+The app opens on **Overview** when it has more than one list or a workflow
+with no `record` that runs `onDemand`. With more than one page, the column
+shows Overview first, then the lists. In this example, the next two links
+are **Posts** and **Conversations**.
+
+With one list and no such workflow, the app has no column. It opens on the
+list. If the person who opens the app sees exactly one row, Druks opens
+that row instead. The list name in the path always opens the list.
+
+Each list shows the rows of its record, newest movement first,
 at most 100. A list of a record whose key is a sign-in shows only the rows of
 the person who reads it. A list updates while runs move on its rows.
-
 When a `many` field of another record lists the record, its rows are on
-[the page of the row](#the-page-of-a-row) that lists them, and not on the home
-page. The home page then has only the rows that no such page shows, and no list
-when there are none. This rule applies only when the rows of the record that
-holds the `many` field have a page.
+[the page of the row](#the-page-of-a-row) that lists them and on the list
+page of their record if it has one.
 
 `columns` gives the columns of the list and their order. Each is the name of a
 field, or `status`, which shows where the work on the row stands:
@@ -1553,8 +1570,12 @@ underscore into a space and capitalizes the first letter, so `compared_at` is
 "Compared at". Druks adds "s" to the record label for the list title. The table of an
 `ask` step titles its columns the same way.
 
-If the record has an add action, a form such as "Add Peer" goes under the
-list. If the add takes a link to the row that lists the record, the form
+If the record has an add form, the list header has a button such as
+**Add peer**. The form opens on its own page. **Cancel** opens the
+list without saving. **Add peer** opens the list with a message and the new
+row. If Druks refuses the add, the form keeps your inputs.
+
+If the add takes a link to the row that lists the record, the form also
 goes on the page of that row. The form sends the add action of
 the record, with one field for each value of the body of the add, in the
 order of the body, as [Install an App file](#install-an-app-file) says. The
@@ -1583,15 +1604,16 @@ An option of a sign-in shows its login and its email, such as
 "ana (ana@example.com)", and sends its login, else its email. When you have
 no sign-in to the service, the select is empty and its help says so. Under the
 form, a link such as "Connect a Gmail sign-in" opens the sign-in at the
-service, and the service sends you back to the home page, where the new
-sign-in is an option. Anything you typed in the form before is lost.
+service, and the service sends you back to the home page. The next time you
+open the form, the new sign-in is an option. Anything you typed in the
+form before is lost.
 
 When a field of an input with `fields` has `fields` of its own, the list has
 no form, because a form cannot hold rows inside a row, and a form that leaves
 out a value would make an add that fails. A record with `saves` has no add, so
 its list has no form either.
 
-Under the lists, a part "Workflows" holds each workflow of the file with no
+On Overview, a part "Workflows" holds each workflow of the file with no
 `record` that runs `onDemand`, in the order of the file. Each shows a form
 that starts it, with one field for each input, as the add form has. Each field
 starts with the `default` of its input. Its button is the `label` of the
@@ -1600,7 +1622,12 @@ that the form asks for. When the inputs hold rows inside a row, the part says
 "Start it from Chat: a form cannot hold its inputs." in place of the form.
 
 When the `python` package of the file declares a page at `/`, that page is the
-home page instead.
+home page instead. A page of the package at the path of a list, such as
+`/post` for `Post`, replaces that list page. A page of the package at
+`/<record>/add` replaces the add form, and the button shows the label of
+that page and opens it. When the home page shows the
+list, Druks still builds it from the App file. Druks keeps the navigation
+that the package gives the app.
 
 ### The page of a row
 
@@ -1619,7 +1646,7 @@ records:
       - {name: name, title: true}
 ```
 
-The `label` names one row. Here Druks shows "Add Post", "Remove Post" and
+The `label` names one row. Here Druks shows "Add post", "Remove post" and
 "Posts". With no label, Druks makes one from the record name.
 
 Give at most one field `title: true`. It holds one text, slug or repository.
@@ -1633,8 +1660,9 @@ Druks makes its value from the title. It keeps letters and digits, uses
 lower case and puts one hyphen between groups. "Pricing page" gives `pricing-page`. Druks marks the
 title if the key exists or the title has no letter or digit.
 
-The path above the title links to the list on the app home page. Each row
-that lists the next one adds a link. For example, "Posts / Launch video"
+The path above the title links to the list page of the record, even when
+another row lists this row. If the record has no list page, the path follows
+the row that lists it. For example, "Posts / Launch video"
 opens the list and the post. In an app with no column, the app name comes
 first, as in "Peer Tracker / Products".
 
@@ -1696,7 +1724,8 @@ the inputs keep what you typed.
 Only a record that a workflow works on has a Remove button. It appears in
 the header during an edit. If the row has no fields to edit, it appears
 on Overview. Remove asks first, cancels the runs of the row that still go,
-and opens the home page.
+and opens the home page. When the app has an Overview page and the record
+has a list page, Remove opens that list instead.
 
 When the `python` package of the file declares a page with `subject=` for a
 record, that page is the page of its rows instead.
@@ -1845,7 +1874,7 @@ A person gives a sign-in by its login at the service, or by its email when
 the service gives no login, such as `ana@example.com`, in the add, in an edit
 of the key and in an input of a start. Druks compares it with the sign-ins of the caller, with no case, and
 keeps the id of the one that matches. The value is never the sign-in of
-another person. The add form of the home page lists only the caller's
+another person. The add form lists only the caller's
 sign-ins, and links the page that connects a new one, as
 [The home page of an App file](#the-home-page-of-an-app-file) says. When no
 sign-in matches, the action is a 422 that lists the sign-ins of the caller:

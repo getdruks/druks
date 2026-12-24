@@ -1070,6 +1070,7 @@ class App(Manifest):
     icon: str | None = None
     description: str | None = None
     records: list[Record] = []
+    navigation: list[RecordName] = []
     # The id of an instruction and the kind of a workflow hold the name.
     instructions: Annotated[list[Instruction], AfterValidator(refuse_a_name_twice)] = []
     workflows: Annotated[list[AppWorkflow], AfterValidator(refuse_a_name_twice)] = []
@@ -1084,6 +1085,32 @@ class App(Manifest):
         return self.subjects | {
             record.name for record in self.records if any(field.editable for field in record.fields)
         }
+
+    @property
+    def list_names(self) -> list[str]:
+        """The records with a list page, in column order."""
+        if self.navigation:
+            return self.navigation
+        pages = self.records_with_pages
+        listed = {field.type for record in self.records for field in record.fields if field.many}
+        return [
+            record.name
+            for record in self.records
+            if record.name in pages and record.name not in listed
+        ]
+
+    @property
+    def overview_workflows(self) -> list[AppWorkflow]:
+        """The workflows that a person starts without a row."""
+        return [
+            workflow
+            for workflow in self.workflows
+            if not workflow.record and workflow.runs.on_demand
+        ]
+
+    @property
+    def has_overview(self) -> bool:
+        return len(self.list_names) > 1 or bool(self.overview_workflows)
 
 
 class Workflow(WorkflowPart, Manifest):
