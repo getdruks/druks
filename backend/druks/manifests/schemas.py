@@ -5,7 +5,13 @@ import pydantic
 from druks.apps.schemas import Operation
 from druks.durable.enums import RunState
 from druks.schemas import Schema
-from druks.ui import Page
+from druks.ui import Link, Page
+
+
+class HomePage(Page):
+    """The home of an App file opens its only visible row."""
+
+    redirect: Link
 
 
 class RecordPage(Page):

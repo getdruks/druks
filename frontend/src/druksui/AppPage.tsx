@@ -1,5 +1,14 @@
 import { useQuery, useQueryClient } from '@tanstack/react-query'
-import { useCallback, useEffect, useMemo, useRef, useState, type ReactNode } from 'react'
+import {
+  useCallback,
+  useContext,
+  useEffect,
+  useLayoutEffect,
+  useMemo,
+  useRef,
+  useState,
+  type ReactNode,
+} from 'react'
 import { Link as RouteLink, useLocation } from 'wouter'
 
 import { appLabel } from '../apps/registry'
@@ -15,8 +24,10 @@ import { Controls, SubjectStatus, WorkflowLine } from './DataBlocks'
 import { Fields } from './Fields'
 import { LinkControl } from './LinkControl'
 import {
+  ActionMessageContext,
   followedSubjects,
   gateRuns,
+  hrefForLink,
   hrefUnder,
   isDetail,
   mergeRegions,
@@ -124,12 +135,13 @@ function usePageSnapshot(app: string, path: string, filters: string) {
   }, [refresh])
 
   // A form with cached values could overwrite a later change.
+  // A cached redirect could open a row that is gone or no longer the only row.
   const cached = snapshot.data && !snapshot.isPlaceholderData && !snapshot.isFetchedAfterMount
-  const waitingForValues = cached && pageWaitsForFreshRead(snapshot.data.blocks)
-  const failed = waitingForValues && failure?.key === key
+  const needsFreshRead = cached && (!!snapshot.data.redirect || pageWaitsForFreshRead(snapshot.data.blocks))
+  const failed = needsFreshRead && failure?.key === key
   return {
-    data: snapshot.data,
-    isLoading: snapshot.isLoading || (waitingForValues && !failed),
+    data: needsFreshRead ? undefined : snapshot.data,
+    isLoading: snapshot.isLoading || (needsFreshRead && !failed),
     isError: failed || (!cached && snapshot.isError),
     error: failed ? failure.error : snapshot.error,
     reread,
@@ -175,6 +187,18 @@ export function AppPage({ app, page }: { app: string; page: string }) {
   const parent = current && isDetail(pages, current) ? parentOf(pages, current) : undefined
   const chrome = { app, page, location, parent, root, tabs }
 
+  const redirect = snapshot.data?.redirect
+  const destination = redirect ? hrefForLink(redirect, app, pages) : ''
+  const [, navigate] = useLocation()
+  const { message, showMessage } = useContext(ActionMessageContext)
+  useLayoutEffect(() => {
+    if (destination) {
+      navigate(destination, { replace: true })
+      if (message) showMessage(message, destination)
+    }
+  }, [destination, navigate, message, showMessage])
+
+  if (redirect) return null
   if (snapshot.isLoading) {
     const waiting = `loading ${appLabel(app)}`
     // The roster gives the tab labels while the page loads.

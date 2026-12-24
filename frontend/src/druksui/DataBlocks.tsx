@@ -172,8 +172,10 @@ export function Controls({ controls, header = false }: { controls: (Action | Lin
             return <ActionMenu key={index} menu={control} />
           case 'action':
             return <ActionButton key={index} action={control} header={header} />
-          case 'link':
-            return <LinkControl key={index} link={control} className={linkClass} />
+          case 'link': {
+            const className = control.tone === 'primary' ? `${linkClass} druks-button--primary` : linkClass
+            return <LinkControl key={index} link={control} className={className} />
+          }
         }
       })}
     </div>

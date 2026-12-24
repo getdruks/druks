@@ -259,6 +259,7 @@ class Link(PageBlock):
     arguments: dict[str, str] = Field(default_factory=dict)
     url: str = ""
     subject: Watched = None
+    tone: Literal["default", "primary"] = "default"
 
     def __init__(self, label: str = "", **data):
         super().__init__(label=label, **data)

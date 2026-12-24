@@ -2,14 +2,14 @@ import { QueryClient, QueryClientProvider } from '@tanstack/react-query'
 import { cleanup, fireEvent, render, screen, waitFor, within } from '@testing-library/react'
 import type { ContextType } from 'react'
 import { afterEach, describe, expect, it, vi } from 'vitest'
-import { Router } from 'wouter'
+import { Route, Router, Switch } from 'wouter'
 import { memoryLocation } from 'wouter/memory-location'
 
 import { api } from '../api/client'
 import type { App, PageSnapshot } from '../api/types'
 import { ActionMessages } from './ActionBar'
 import { AppPage } from './AppPage'
-import { AppPathContext } from './pages'
+import { ActionMessageContext, AppPathContext } from './pages'
 
 vi.mock('../api/client', () => ({
   api: { listApps: vi.fn(), readPage: vi.fn() },
@@ -81,7 +81,7 @@ const ROSTER = [
       },
     ],
   },
-] as App[]
+] as [App]
 
 function renderAt(
   location: string,
@@ -113,6 +113,54 @@ const NOTES: PageSnapshot = {
 }
 
 describe('a declared page', () => {
+  it('replaces the generated home with the only row and keeps its list reachable', async () => {
+    const memory = memoryLocation({ path: '/', record: true })
+    memory.navigate('/field_notes')
+    const client = new QueryClient()
+    const message = { role: 'status', text: 'First note removed.' } as const
+    const showMessage = vi.fn()
+    const list = { block: 'link', label: 'Notes', page: 'list:note', arguments: {}, url: '', subject: null } as const
+    listApps.mockResolvedValue([{
+      ...ROSTER[0],
+      navigation: [['/field_notes/note', 'Notes']],
+      pages: [
+        { name: 'list:note', label: 'Notes', path: '/field_notes/note', parent: '', subjectType: '', order: 0 },
+        { name: 'note', label: 'Overview', path: '/field_notes/note/{row_id}', parent: '', subjectType: 'note', order: 1 },
+        { name: 'note.history', label: 'History', path: '/field_notes/note/{row_id}/history', parent: 'note', subjectType: '', order: 2 },
+      ],
+    }])
+    readPage.mockImplementation(async (_app, path) => {
+      if (!path) return {
+        ...NOTES,
+        blocks: [],
+        redirect: { ...list, page: '', label: '', subject: { subjectType: 'note', subjectId: '7' } },
+      }
+      if (path === '/note/7') return { ...NOTES, title: 'Draft', parents: [list] }
+      return NOTES
+    })
+    render(
+      <QueryClientProvider client={client}>
+        <Router hook={memory.hook}>
+          <ActionMessageContext.Provider value={{ message, showMessage }}>
+            <Switch>
+              <Route path="/field_notes"><AppPage app="field_notes" page="" /></Route>
+              <Route path="/field_notes/note"><AppPage app="field_notes" page="list:note" /></Route>
+              <Route path="/field_notes/note/:row_id"><AppPage app="field_notes" page="note" /></Route>
+            </Switch>
+          </ActionMessageContext.Provider>
+        </Router>
+      </QueryClientProvider>,
+    )
+
+    await screen.findByRole('heading', { name: 'Draft' })
+    expect(memory.history).toEqual(['/', '/field_notes/note/7'])
+    expect(showMessage).toHaveBeenCalledWith(message, '/field_notes/note/7')
+    expect(screen.getByRole('link', { name: 'History' }).getAttribute('href')).toBe('/field_notes/note/7/history')
+    fireEvent.click(screen.getByRole('link', { name: 'Notes' }))
+    await screen.findByRole('heading', { name: 'Notes' })
+    expect(memory.history.at(-1)).toBe('/field_notes/note')
+  })
+
   it('reads the landing page at the app root', async () => {
     renderAt('/field_notes', 'notes', NOTES)
 
@@ -181,6 +229,25 @@ describe('a declared page', () => {
     const control = container.querySelector('.dui-page-head a.dui-action')
     expect(control?.textContent).toBe('Open composer')
     expect(control?.getAttribute('href')).toBe('https://example.com/compose')
+  })
+
+  it('applies the link tone to a header button and leaves a text link plain', async () => {
+    const link = {
+      block: 'link', label: 'Write a note', page: 'new_note', arguments: {}, url: '', subject: null, tone: 'primary',
+    } as const
+    renderAt('/field_notes', 'notes', {
+      ...NOTES,
+      controls: [link, { ...link, label: 'Cancel', page: 'notes', tone: 'default' }],
+      blocks: [{ ...link, label: 'Open composer' }],
+    })
+
+    const write = await screen.findByRole('link', { name: 'Write a note' })
+    expect(write.classList.contains('druks-button--primary')).toBe(true)
+    expect(write.classList.contains('druks-button--compact')).toBe(true)
+    const cancel = screen.getByRole('link', { name: 'Cancel' })
+    expect(cancel.classList.contains('druks-button--primary')).toBe(false)
+    const text = screen.getByRole('link', { name: 'Open composer' })
+    expect(text.classList.contains('druks-button--primary')).toBe(false)
   })
 
   it('reads a detail page at its own location', async () => {

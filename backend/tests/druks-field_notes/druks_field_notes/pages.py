@@ -47,7 +47,7 @@ async def notes():
                         empty=ui.EmptyState(
                             "No notes yet",
                             description="Write one and its gist appears here.",
-                            controls=[ui.Link("Write a note", page="new_note")],
+                            controls=[ui.Link("Write a note", page="new_note", tone="primary")],
                         ),
                     )
                 ],
