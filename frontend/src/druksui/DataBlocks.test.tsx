@@ -588,7 +588,7 @@ describe('Table', () => {
     const panel = screen.getByRole('complementary', { name: 'peer-7' })
     expect(table.contains(panel)).toBe(false)
     expect(within(table).getByRole('row', { current: true }).textContent).toBe('peer-7')
-    expect(within(table).getByRole('row', { name: /1,234/ }).tabIndex).toBe(-1)
+    expect(within(within(table).getByRole('row', { name: /1,234/ })).queryByRole('button')).toBeNull()
   })
 
   it('renders the Markdown heading and link in the detail', () => {
@@ -601,19 +601,31 @@ describe('Table', () => {
     )
   })
 
-  it.each([
-    { gesture: 'click', key: '' },
-    { gesture: 'Enter', key: 'Enter' },
-    { gesture: 'Space', key: ' ' },
-  ])('updates the detail and marks the current row on $gesture', ({ key }) => {
+  it('updates the detail and marks the current row on a press of the row', () => {
     renderBlocks([peers])
-    const row = screen.getByRole('row', { name: 'peer-9', current: false })
-    expect(row.tabIndex).toBe(0)
-    if (key) fireEvent.keyDown(row, { key })
-    else fireEvent.click(within(row).getByRole('rowheader'))
+    const row = screen.getByRole('row', { name: /peer-9/, current: false })
+    fireEvent.click(within(row).getByRole('rowheader'))
 
     expect(screen.getByRole('row', { current: true })).toBe(row)
     expect(screen.getByRole('complementary').textContent).toBe('Second peer')
+  })
+
+  it('gives the keyboard one button in the first cell, which opens the detail of the row', () => {
+    renderBlocks([peers])
+    const row = screen.getByRole('row', { name: /peer-9/ })
+    const cell = within(row).getByRole('rowheader')
+    const link = within(cell).getByRole('link', { name: 'peer-9' })
+    const button = within(cell).getByRole('button', { name: 'Show details for peer-9' })
+    expect(button.tagName).toBe('BUTTON')
+    expect(button.contains(link) || link.contains(button)).toBe(false)
+    // The row is no stop of its own, and it has no role of a button.
+    expect(row.hasAttribute('tabindex')).toBe(false)
+    fireEvent.click(button)
+
+    const panel = screen.getByRole('complementary', { name: 'peer-9' })
+    expect(button.getAttribute('aria-controls')).toBe(panel.id)
+    expect(screen.getByRole('row', { current: true })).toBe(row)
+    expect(panel.textContent).toBe('Second peer')
   })
 
   it('leaves the detail in place when a person uses a cell link', () => {
@@ -690,7 +702,7 @@ describe('Table', () => {
       expect(screen.getByRole('complementary').textContent).toBe('Detail 1')
       fireEvent.click(screen.getByRole('button', { name: 'Next' }))
       expect(screen.getByRole('complementary').textContent).toBe('Detail 11')
-      fireEvent.keyDown(screen.getByRole('row', { name: 'Peer 12' }), { key: 'Enter' })
+      fireEvent.click(screen.getByRole('button', { name: 'Show details for Peer 12' }))
       expect(screen.getByRole('complementary').textContent).toBe('Detail 12')
       fireEvent.click(screen.getByRole('button', { name: 'Previous' }))
       expect(screen.getByRole('complementary').textContent).toBe('Detail 1')

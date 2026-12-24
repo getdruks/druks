@@ -770,7 +770,7 @@ async def get_lookups(
             lookups[field.name] = dict(counts.all())
             continue
         ids = [actions.read_value(model, field.name, row) for row in rows]
-        linked_key = next(each.name for each in records[field.type].fields if each.key)
+        linked_key = records[field.type].key_field.name
         title_column = null()
         if title := records[field.type].title_field:
             title_column = linked.c[title.name]
@@ -1022,7 +1022,7 @@ async def get_record_page(
         select(model).where(model.id == row_id, model.is_visible_to(current_account_id.get()))
     )
     if not row:
-        raise ObjectNotFound(record.name, {"id": row_id})
+        raise ObjectNotFound(record.get_label(), {"id": row_id})
     records = {each.name: each for each in manifest.records}
     subjects = manifest.subjects
     records_with_pages = manifest.records_with_pages

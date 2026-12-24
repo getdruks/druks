@@ -231,21 +231,22 @@ describe('a row header', () => {
     expect(screen.queryByText('Make roadmap again')).toBeNull()
   })
 
-  it('keeps the failure and shows the refusal when the retry fails', async () => {
+  it('keeps the failure and shows the refusal when the conversation was deleted', async () => {
     renderPage(overview({ state: 'failed', canRetry: true }))
-    vi.mocked(api.retryRun).mockRejectedValue(new Error('The conversation was deleted.'))
+    const message = 'The conversation was deleted. Start a task from another chat.'
+    vi.mocked(api.retryRun).mockRejectedValue(new ApiError(message, 409, message, 'CONVERSATION_DELETED'))
     fireEvent.click(await screen.findByRole('button', { name: 'Make roadmap again' }))
 
-    expect((await screen.findByRole('alert')).textContent).toBe('The conversation was deleted.')
+    expect((await screen.findByRole('alert')).textContent).toBe(message)
     expect(screen.getByText('Failed')).toBeTruthy()
     expect(screen.getByText('Make roadmap failed')).toBeTruthy()
   })
 
-  it('says that the workflow already started again and reads the page after a 409', async () => {
+  it.each(['RUN_NOT_FAILED', 'RUN_NOT_LATEST', 'SUBJECT_BUSY'])('reports a restart and reads the page after %s', async (code) => {
     renderPage(overview({ state: 'failed', run: 'failed-work', canRetry: true }))
     const button = await screen.findByRole('button', { name: 'Make roadmap again' })
     readPage.mockResolvedValue(overview({ state: 'scheduled', run: 'next' }))
-    vi.mocked(api.retryRun).mockRejectedValue(new ApiError('Run failed-work is not the latest run.', 409, null))
+    vi.mocked(api.retryRun).mockRejectedValue(new ApiError('Conflict', 409, null, code))
     fireEvent.click(button)
 
     expect((await screen.findByRole('alert')).textContent).toBe('This workflow already started again.')

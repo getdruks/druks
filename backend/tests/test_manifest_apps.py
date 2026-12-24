@@ -4213,6 +4213,28 @@ async def test_an_edit_names_the_row_by_its_new_title(manifests, declared_servic
     assert overview["title"] == "Launch day"
 
 
+async def test_a_missing_row_page_uses_the_record_label(manifests, declared_services, druks_db):
+    await load_records(manifests, druks_db, "missing_post", POSTS)
+
+    async with asgi_client(mount_app_files()) as client:
+        page = (await client.get("/api/missing_post/pages/article/42")).json()
+
+    assert page["title"] == "No Post with id 42"
+
+
+async def test_chat_asks_to_start_a_workflow_of_an_app_file_by_its_label(
+    manifests, declared_services, druks_db
+):
+    labelled = POSTS.replace(
+        "  - name: write_post\n", "  - name: write_post\n    label: Draft a post\n"
+    )
+    await load_records(manifests, druks_db, "post_start", labelled)
+
+    write_post = get_app("post_start").workflows.get("post_start.write_post")
+
+    assert write_post._get_start_question() == "Start **Draft a post**?"
+
+
 async def test_a_remove_names_the_row_by_title(manifests, declared_services, druks_db):
     records = await load_records(manifests, druks_db, "post_remove", POSTS)
     post = await add_row(druks_db, records.Article, {"code": "launch", "name": "Launch video"})

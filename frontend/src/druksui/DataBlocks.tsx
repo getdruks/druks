@@ -1,3 +1,4 @@
+import { PanelRightOpen } from 'lucide-react'
 import { useContext, useEffect, useId, useRef, useState, type ReactNode } from 'react'
 
 import type {
@@ -440,6 +441,7 @@ export function Table({
   actions: Action[]
 }) {
   const titleId = useId()
+  const detailId = useId()
   const selectable = Boolean(select)
   const [askedPage, setAskedPage] = useState(1)
   const lastPage = Math.max(1, Math.ceil(rows.length / TABLE_PAGE_SIZE))
@@ -565,6 +567,7 @@ export function Table({
                 selected={chosen.includes(row.key)}
                 onSelect={toggle}
                 isCurrent={row === currentRow}
+                detailId={detailId}
                 onShowDetail={() => setDetailKey(rowKey(row, start + index))}
               />
             ))}
@@ -578,7 +581,7 @@ export function Table({
   return (
     <div className="dui-table-with-detail">
       {table}
-      <aside className="dui-row-detail druks-panel" aria-label={rowName(currentRow)} aria-live="polite">
+      <aside id={detailId} className="dui-row-detail druks-panel" aria-label={rowName(currentRow)} aria-live="polite">
         <Markdown source={currentRow.detail} />
       </aside>
     </div>
@@ -603,6 +606,7 @@ function Row({
   selected,
   onSelect,
   isCurrent,
+  detailId,
   onShowDetail,
 }: {
   row: TableRow
@@ -611,25 +615,18 @@ function Row({
   selected: boolean
   onSelect: (key: string, on: boolean) => void
   isCurrent: boolean
+  detailId: string
   onShowDetail: () => void
 }) {
+  const name = rowName(row)
   return (
     <tr
       data-selected={selected ? 'true' : undefined}
-      tabIndex={row.detail ? 0 : undefined}
       aria-current={isCurrent ? 'true' : undefined}
       onClick={(event) => {
         const target = event.target
         const control = target instanceof Element && target.closest('a, button, input, .dui-links')
         if (row.detail && !control) onShowDetail()
-      }}
-      onKeyDown={(event) => {
-        const isOnRow = row.detail && event.target === event.currentTarget
-        if (isOnRow && (event.key === 'Enter' || event.key === ' ')) {
-          // The browser scrolls the page on Space.
-          event.preventDefault()
-          onShowDetail()
-        }
       }}
     >
       {selectable && (
@@ -639,7 +636,7 @@ function Row({
             type="checkbox"
             checked={selected}
             onChange={(event) => onSelect(row.key, event.target.checked)}
-            aria-label={`Select ${rowName(row)}`}
+            aria-label={`Select ${name}`}
           />
         </td>
       )}
@@ -648,6 +645,17 @@ function Row({
         place === 0 ? (
           <th key={place} scope="row" data-align={columns[place]?.align}>
             <Datum value={cell} />
+            {row.detail && (
+              <button
+                type="button"
+                className="dui-show-detail druks-button druks-button--compact druks-button--icon-only"
+                aria-label={name ? `Show details for ${name}` : 'Show row details'}
+                aria-controls={detailId}
+                onClick={onShowDetail}
+              >
+                <PanelRightOpen aria-hidden="true" />
+              </button>
+            )}
           </th>
         ) : (
           <td key={place} data-align={columns[place]?.align}>

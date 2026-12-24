@@ -2135,8 +2135,9 @@ with an ellipsis.
 A row's `detail` is the sentence that it has no room for, such as the cause
 of a status or the reason for a verdict. The shell shows the detail as Markdown
 in a panel to the right of the table. Below 900 px, the panel goes under the
-table. The shell selects the first row with a detail. Click a row or press
-Enter on it to read its detail.
+table. The shell selects the first row with a detail. Click a row to read its
+detail. For the keyboard, the first cell of such a row holds a button that
+opens the detail.
 
 `select` names the argument that takes the selected row keys, as a list of
 strings. `actions` run on that list. They cannot collect fields. Set both or

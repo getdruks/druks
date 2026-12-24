@@ -981,10 +981,8 @@ def list_typed_values(workflow, records, instructions, step_files, workflow_file
 def holds_a_sign_in(record: "Record", records: dict[str, "Record"]) -> bool:
     """Whether a row of ``record`` holds a sign-in: its key is typed with a service. The
     check refuses each other field typed with a service, so the key is the only one."""
-    return any(
-        field.key and field.type and field.type not in constants.TYPES and field.type not in records
-        for field in record.fields
-    )
+    key = record.key_field
+    return bool(key and key.type and key.type not in constants.TYPES and key.type not in records)
 
 
 def list_user_sign_ins(workflow: "WorkflowPart") -> frozenset[str]:

@@ -610,7 +610,15 @@ async def deliver_command(
             except ValidationError:
                 run_id = str(result)
             if run := await session.get(Run, run_id):
-                answer = f"{run.workflow.get_label()} started."
+                label = run.workflow.get_label()
+                # A tool can answer with a run that was active before the command.
+                if run.created_at < message.created_at:
+                    answer = (
+                        f"{label} was active already. Druks started nothing new and did not "
+                        "use the values of this command."
+                    )
+                else:
+                    answer = f"{label} started."
                 if link := run.get_link():
                     answer += f" [Open the run]({link})"
             else:

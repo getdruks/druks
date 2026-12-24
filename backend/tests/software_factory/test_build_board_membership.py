@@ -60,8 +60,7 @@ async def test_history_holds_the_resolved_newest_verdict_first(druks_db):
 
 
 async def test_the_newest_run_speaks_for_the_item(druks_db):
-    # One rule, two implementations — the bulk board query and the per-subject
-    # status must name the same driving run or the board and its lanes disagree.
+    # The board and its lanes must use the same status run.
     item = await make_test_work_item(repo="ClawHaven/acme-app", title="two runs")
     await seed_build_run(druks_db, work_item_id=item.id, state="cancelled")
     await seed_build_run(druks_db, work_item_id=item.id, state="parked", input_gate="review")

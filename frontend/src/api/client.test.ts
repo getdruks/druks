@@ -58,9 +58,11 @@ describe('dashboard overview', () => {
 })
 
 describe('API error messages', () => {
-  it('shows a gateway conflict message without its JSON envelope', async () => {
+  it('keeps the code and message of a gateway conflict', async () => {
     failWith(409, 'Conflict', JSON.stringify({ code: 'stale_gate', message: 'This request has changed.', retryable: false }))
-    await expect(api.answerGate('run', { parkedAt: '2026-09-01T00:00:00Z', control: 'approve', answers: {}, note: '' })).rejects.toThrow('This request has changed.')
+    await expect(api.answerGate('run', {
+      parkedAt: '2026-09-01T00:00:00Z', control: 'approve', answers: {}, note: '',
+    })).rejects.toMatchObject({ code: 'stale_gate', message: 'This request has changed.' })
   })
 
   it('encodes a subject identity once for both its read and stream', () => {

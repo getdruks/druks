@@ -518,7 +518,7 @@ class Installation:
             # A record named like a service is refused by its name.
             and entry.type not in self.secret_fields
             and not entry.many
-            and not any(field.key for field in records[entry.type].fields)
+            and not records[entry.type].key_field
         ):
             # A value that links to one row holds the key of the row.
             yield (
@@ -1388,9 +1388,7 @@ class Installation:
             (f"records.{number}.fields.{index}", record, field, records[field.type])
             for number, record in enumerate(app.records)
             for index, field in enumerate(record.fields)
-            if field.many
-            and field.type in records
-            and not any(each.key for each in records[field.type].fields)
+            if field.many and field.type in records and not records[field.type].key_field
         ]
         for key, record, field, listed in keyless:
             loss = (

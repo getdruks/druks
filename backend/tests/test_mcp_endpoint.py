@@ -939,13 +939,25 @@ async def test_software_factory_start_opens_the_build_in_the_calling_chat(
     assert reply.body == f"Build started. [Open the run](https://druks.example.com/runs/{run.id})"
 
 
-async def test_a_command_whose_tool_answers_only_the_run_id_links_to_the_run(
-    account, druks_db, monkeypatch
+@pytest.mark.parametrize(
+    ("age", "answer"),
+    [
+        (timedelta(), "Write the gist started."),
+        (
+            timedelta(seconds=1),
+            "Write the gist was active already. Druks started nothing new and did not use "
+            "the values of this command.",
+        ),
+    ],
+)
+async def test_a_command_says_whether_it_started_the_linked_run(
+    account, druks_db, monkeypatch, age, answer
 ):
     set_endpoint("https://druks.example.com")
     run = await seed_note_run(druks_db)
     conversation = await Conversation.create(druks_db, account_id=account.id)
     command = await conversation.create_message(druks_db, "!field_notes.summarize")
+    run.created_at = command.created_at - age
     tool = ("field_notes_summarize", {"required": []})
     monkeypatch.setattr(chat, "get_chat_command", AsyncMock(return_value=tool))
     monkeypatch.setattr(chat, "run_tool", AsyncMock(return_value=run.id))
@@ -956,7 +968,7 @@ async def test_a_command_whose_tool_answers_only_the_run_id_links_to_the_run(
 
     await druks_db.refresh(conversation, ["messages"])
     link = f"https://druks.example.com/runs/{run.id}"
-    assert conversation.messages[-1].body == f"Write the gist started. [Open the run]({link})"
+    assert conversation.messages[-1].body == f"{answer} [Open the run]({link})"
 
 
 @pytest.mark.parametrize("result", ["Done", {"id": "ENG-831", "message": "Saved."}])

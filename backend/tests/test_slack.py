@@ -799,12 +799,12 @@ async def test_a_tagged_command_gets_a_reply_in_the_thread_without_an_agent_turn
 ):
     ana = await Account.get_or_create(druks_db, "ana@example.com")
     await link_person(druks_db, ana)
-    review = await seed_run(druks_db, kind=PullRequestReview.kind)
-    run_tool = AsyncMock(return_value=review.id)
-    monkeypatch.setattr(service, "run_tool", run_tool)
     command = f"!software_factory.review {values}"
     await receive(room_event(text=f"<@{BOT}> {command}"))
     [conversation] = await Conversation.list_for_connection(druks_db, card.id)
+    review = await seed_run(druks_db, kind=PullRequestReview.kind)
+    run_tool = AsyncMock(return_value=review.id)
+    monkeypatch.setattr(service, "run_tool", run_tool)
     await service.deliver_pending(druks_db, conversation)
     await druks_db.refresh(conversation, ["messages"])
     message, *notes, reply = conversation.messages
