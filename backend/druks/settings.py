@@ -471,6 +471,9 @@ class Settings(BaseSettings):
     database_max_overflow: int = Field(default=30, ge=0, alias="DRUKS_DATABASE_MAX_OVERFLOW")
     dbos_pool_size: int = Field(default=20, gt=0, alias="DRUKS_DBOS_POOL_SIZE")
 
+    # Signs each message between core and the apps box. ``druks apps serve`` needs it.
+    apps_box_secret: SecretStr = SecretStr("")
+
     # A secret, because the URL can carry the Redis password.
     redis_url: SecretStr = SecretStr("redis://127.0.0.1:6379/0")
     # Per-VM SSH keys when drukbox returns them; empty otherwise.
