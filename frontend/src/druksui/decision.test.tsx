@@ -202,7 +202,9 @@ const editForm: Block = {
 // The shell gives the router the query without its question mark.
 const useShellSearch = () => useLocationProperty(() => window.location.search.slice(1))
 
-function openRow(subjectType = 'post', search = '', rows?: Link[]) {
+const askControls = [{ id: 'continue', note_required: false }, { id: 'stop', note_required: false }]
+
+function openRow(subjectType = 'post', search = '', rows?: Link[], controls = askControls) {
   window.history.replaceState(null, '', `/posts/${subjectType}/1${search}`)
   vi.mocked(api.listApps).mockResolvedValue([])
   const listed = rows ?? (subjectType === 'post' ? questionLinks : questionLinks.slice(1))
@@ -225,7 +227,7 @@ function openRow(subjectType = 'post', search = '', rows?: Link[]) {
       ask: {
         presentation: 'in_app', label: id === 'post' ? 'Approve this post?' : 'Send the reply?',
         context: [{ block: 'text', text: 'The draft' }],
-        controls: [{ id: 'continue', note_required: false }, { id: 'stop', note_required: false }],
+        controls,
       },
     }
   })
@@ -324,6 +326,21 @@ it('opens the earlier row that still waits after the last question', async () =>
   await screen.findByRole('heading', { name: 'Approve this post?' })
   expect(window.location.pathname).toBe('/posts/post/1')
   expect(screen.getByRole('status').textContent).toBe('Answer sent for Dana.')
+})
+
+it('says that changes are requested after Request changes, and opens the next row', async () => {
+  openRow('reply', '', questionLinks, [
+    askControls[0]!, { id: 'request_changes', note_required: true }, askControls[1]!,
+  ])
+  fireEvent.click(await screen.findByRole('button', { name: 'Request changes' }))
+  fireEvent.change(screen.getByRole('textbox', { name: 'What must change?' }), { target: { value: 'Name the film.' } })
+  fireEvent.click(screen.getByRole('button', { name: 'Send request' }))
+
+  await screen.findByRole('heading', { name: 'Approve this post?' })
+  expect(api.answerGate).toHaveBeenCalledWith('reply', {
+    parkedAt, control: 'request_changes', answers: {}, note: 'Name the film.',
+  })
+  expect(screen.getByRole('status').textContent).toBe('Changes requested for Dana.')
 })
 
 it('opens no row whose question another person answered after the read of the list', async () => {
