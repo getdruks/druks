@@ -115,6 +115,7 @@ describe('NotificationBell', () => {
       theme: 'system',
       notificationChannelId: null,
       chatSubscription: null,
+      dockApps: null,
     })
     vi.mocked(api.listConnections).mockResolvedValue([])
     renderBell()

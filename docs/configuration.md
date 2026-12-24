@@ -364,8 +364,17 @@ its scheduled ticks.
 
 The API exposes installation settings at `GET/PATCH /api/settings` and your
 preferences at `GET/PATCH /api/settings/personal`. The personal route uses the
-authenticated account. It returns `timezone`, `theme`, `notificationChannelId`, and
-`chatSubscription`. `chatSubscription` is the provider of the subscription that runs your
+authenticated account. It returns `timezone`, `theme`, `notificationChannelId`,
+`chatSubscription`, and `dockApps`.
+
+`dockApps` lists the apps in your dock in order. Until you change the dock,
+`GET` returns `null` and the dock shows all your apps except the builtins.
+To change the dock, send the full list of app names in a `PATCH`. List each
+name only once. An empty list removes all app tiles. If you omit `dockApps`
+or send `null`, the dock stays as it is. The API stores the names you send.
+The dock shows only apps that you can use.
+
+`chatSubscription` is the provider of the subscription that runs your
 own chats with Chat: `anthropic`, `openai`, or `null`, which follows Chat's row. A
 `PATCH` without `chatSubscription` leaves it as it is, and `null` clears it. The route
 rejects a subscription that you have not connected. See

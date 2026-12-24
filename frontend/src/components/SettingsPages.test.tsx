@@ -335,6 +335,7 @@ function stubFetch(
           theme: 'system',
           notificationChannelId: null,
           chatSubscription: null,
+          dockApps: null,
         }
         if (init?.method === 'PATCH') {
           const changes = JSON.parse(String(init.body))
@@ -1088,7 +1089,7 @@ describe('settings resource and keyboard behavior', () => {
     expect(update).toHaveBeenCalledTimes(1)
     expect(update).toHaveBeenCalledWith({ timezone: 'Europe/Madrid' })
     await act(async () => {
-      finish({ timezone: 'Europe/Madrid', theme: 'system', notificationChannelId: null } as PersonalSettings)
+      finish({ timezone: 'Europe/Madrid', theme: 'system', notificationChannelId: null, chatSubscription: null, dockApps: null })
     })
     expect(
       (screen.getByRole('button', { name: 'Save changes' }) as HTMLButtonElement).disabled,
@@ -1819,6 +1820,7 @@ it('lists the subscriptions that you connected, and saves a choice or a clear', 
     theme: 'system',
     notificationChannelId: null,
     chatSubscription: 'openai',
+    dockApps: null,
   })
   renderSettings('/settings/personal')
   const chatSubscription = await screen.findByRole('combobox', { name: 'Chat model' })
@@ -1846,7 +1848,7 @@ it('focuses a personal field after preferences finish loading', async () => {
   renderSettings('/settings/personal?field=timezone')
   await screen.findByRole('heading', { name: 'Preferences' })
   expect(screen.queryByRole('combobox', { name: 'Timezone' })).toBeNull()
-  await act(async () => { finish({ timezone: 'UTC', theme: 'system', notificationChannelId: null, chatSubscription: null }) })
+  await act(async () => { finish({ timezone: 'UTC', theme: 'system', notificationChannelId: null, chatSubscription: null, dockApps: null }) })
   await waitFor(() => expect(document.activeElement?.id).toBe('personal-timezone'))
 })
 

@@ -59,11 +59,18 @@ that ships its own JavaScript sets `navigation` on the registration, or
 Import the module one time from `src/apps/index.ts`. The shell finds the
 registration and does not hardcode the app name.
 
-The dock links to Home, Chat, each installed app except the builtins, and
-Settings. All apps opens a list that you can search by name. Home opens the
-Dashboard at `/`. The Druks column links to Dashboard, Activity, Workflows,
+The dock links to Home, Chat, your apps, All apps, and Settings. Home opens
+the Dashboard at `/`. The Druks column links to Dashboard, Activity, Workflows,
 Agents, Schedules, Browsers, and Usage, each with its icon. The column of an app
 has no icons. Chat uses its own conversation list.
+
+At first, the dock shows all your apps except the builtins in registration
+order. Use the pin beside the app name or in **All apps** to keep an app at
+the end of the dock or remove it. An open app without a pin has a temporary
+tile below a line. **All apps** lets you search both groups by name. Drag a
+row in **In your dock** or use **Move up** and **Move down**. **Other apps**
+lists the remaining apps in alphabetical order. Each change saves your full
+order in [personal settings](../docs/configuration.md#personal-and-installation-settings).
 
 An app with two or more navigation links shows them in the column. Other
 apps show a link to the app home above the page title. Below 650 px, the

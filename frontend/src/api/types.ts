@@ -1186,6 +1186,7 @@ export interface PersonalSettings {
   notificationChannelId: string | null
   /** The provider of the subscription that runs your own chats with Chat. Null follows Chat's row in Settings → Bots. */
   chatSubscription: 'anthropic' | 'openai' | null
+  dockApps: string[] | null
 }
 
 /** A Slack channel that the bot is a member of. A person can send their notifications to it. */
@@ -1218,6 +1219,7 @@ export interface UpdatePersonalSettingsRequest {
   theme?: PersonalSettings['theme']
   notificationChannelId?: string | null
   chatSubscription?: PersonalSettings['chatSubscription']
+  dockApps?: PersonalSettings['dockApps']
 }
 
 export interface UpdateSettingsRequest {

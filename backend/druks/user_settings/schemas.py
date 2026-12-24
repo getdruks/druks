@@ -40,6 +40,7 @@ class PersonalSettingsResponse(Schema):
     theme: Theme
     notification_channel_id: str | None
     chat_subscription: Literal["anthropic", "openai"] | None
+    dock_apps: list[str] | None
 
 
 class SettingsResponse(Schema):
@@ -55,6 +56,12 @@ class SettingsResponse(Schema):
     default_timeout: int
 
 
+def validate_dock_apps(names: list[str]) -> list[str]:
+    if len(set(names)) != len(names):
+        raise ValueError("The dock has a repeated app name. List each app only once.")
+    return names
+
+
 class UpdatePersonalSettingsRequest(BaseModel):
     model_config = ConfigDict(extra="forbid")
 
@@ -67,6 +74,10 @@ class UpdatePersonalSettingsRequest(BaseModel):
     # Absent leaves the subscription unchanged. Null follows Chat's row in Settings → Bots again.
     chat_subscription: Literal["anthropic", "openai"] | None = Field(
         default=None, validation_alias="chatSubscription"
+    )
+    # Absent or null leaves the dock unchanged.
+    dock_apps: Annotated[list[str], AfterValidator(validate_dock_apps)] | None = Field(
+        default=None, validation_alias="dockApps"
     )
 
 
