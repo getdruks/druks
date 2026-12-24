@@ -30,6 +30,7 @@ import { hrefForLink, pageFilterSearch, pageQueryKey } from './druksui/pages'
 import { dashboardPoll, dashboardWaitingQuery } from './lib/dashboard'
 import { type ActionMessage, ActionMessageContext, AppPathContext } from './lib/shell'
 import { useRawLocation } from './lib/useRawLocation'
+import { workflowMapQuery } from './lib/workflows'
 import { EventsPage } from './pages/EventsPage'
 import { RunPage } from './pages/RunPage'
 import { DashboardPage } from './pages/DashboardPage'
@@ -346,19 +347,29 @@ function AppShell({
   const pin = openApp && personalQuery.data && (
     <DockPin app={openApp} pinnedApps={pinnedApps} onChange={changeDock} hasLabel={!hasColumn} />
   )
+  const canOpenAppSettings = account.role === 'admin' && Boolean(
+    openApp && settingsQuery.data?.apps.some((entry) => entry.name === openApp.name),
+  )
+  // Only the map of workflows says that an app is an App file, and a file changes only
+  // with a restart of Druks.
+  const workflowMap = useQuery({ ...workflowMapQuery, enabled: canOpenAppSettings, staleTime: Infinity })
   let settingsLink
-  if (openApp && account.role === 'admin' && settingsQuery.data?.apps.some((entry) => entry.name === openApp.name)) {
-    const appSettingsPath = `/apps/${openApp.name}/settings`
+  if (canOpenAppSettings && !workflowMap.isPending) {
+    const appSettingsPath = `/apps/${openAppName}/settings`
     const isAppSettings = location === appSettingsPath || location.startsWith(`${appSettingsPath}/`)
-    const label = isAppSettings ? `Back to ${title}` : `${title} app settings`
+    const hasAppFile = Boolean(workflowMap.data?.[`App:${openAppName}`]?.file)
+    // The gear of an App file opens a page of the app, so it stays a gear there.
+    const isBackLink = isAppSettings && !hasAppFile
+    const label = isBackLink ? `Back to ${title}` : `${title} app settings`
+    const settingsHome = hasAppFile ? `${appSettingsPath}/details` : appSettingsPath
     settingsLink = (
       <Link
-        href={isAppSettings ? appHome(openApp.name) : appSettingsPath}
+        href={isBackLink ? appHome(openAppName) : settingsHome}
         className="druks-button druks-button--quiet druks-button--compact druks-button--icon-only"
         aria-label={label}
         title={label}
       >
-        {isAppSettings ? <ArrowLeft aria-hidden="true" /> : <Settings aria-hidden="true" />}
+        {isBackLink ? <ArrowLeft aria-hidden="true" /> : <Settings aria-hidden="true" />}
       </Link>
     )
   }

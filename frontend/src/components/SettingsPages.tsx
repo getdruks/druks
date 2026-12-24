@@ -1,4 +1,5 @@
 import {
+  useContext,
   useEffect,
   useId,
   useLayoutEffect,
@@ -17,6 +18,7 @@ import {
   Cpu,
   KeyRound,
   Link as LinkIcon,
+  Pencil,
   Plus,
   ScrollText,
   Search,
@@ -38,14 +40,15 @@ import type {
   UpdatePersonalSettingsRequest,
   UpdateSettingsRequest,
 } from '../api/types'
-import { appLabel } from '../apps/registry'
+import { appHome, appLabel } from '../apps/registry'
 import { useTicker } from '../lib/useTicker'
 import { absTime } from '../lib/format'
 import { harnessColors } from '../lib/harnessColors'
 import { useThemePreference } from '../lib/preferences'
+import { AppPathContext } from '../lib/shell'
 import { ManifestDetails } from './ManifestDetails'
 import { Page } from './Page'
-import { workflowMapQuery } from '../lib/workflows'
+import { editPath, workflowMapQuery } from '../lib/workflows'
 import { PeoplePane } from './PeoplePane'
 import { PhonesPane } from './PhonesPane'
 import { TeamsPane } from './TeamsPane'
@@ -133,6 +136,7 @@ export function SettingsPages({
   active?: boolean
 }) {
   const [location, navigate] = useLocation()
+  const appPath = useContext(AppPathContext)
   const isAdmin = account.role === 'admin'
   const sections = SECTIONS.filter((entry) =>
     isAdmin || !['instructions', 'skills', 'teams'].includes(entry.id),
@@ -293,6 +297,8 @@ export function SettingsPages({
   const hasOptions = Boolean(
     app && (app.settings.length || app.workflows.some((workflow) => workflow.fields.length)),
   )
+  // Details stands alone on the page of an App file with no settings.
+  const hasAppTabs = Boolean(app?.bot || (hasOptions && hasInstructions) || (part?.file && (hasOptions || hasInstructions)))
   let paneSection = appTab
   if (!hasOptions && appTab === 'options') {
     if (hasInstructions) paneSection = 'instructions'
@@ -649,10 +655,24 @@ export function SettingsPages({
       >
         <Page inset>
           {paneSection === 'details' && part?.file ? (
-            <header className="wf-detail-head"><div>
-              <h1 ref={heading} tabIndex={-1}>{part.title}<span className="druks-badge">App</span></h1>
-              <p>{part.description}</p>
-            </div></header>
+            <>
+              {/* An app with no column has its name in the line over the page. */}
+              {!appPath && (
+                <nav className="nv-path" aria-label="App path">
+                  <Link href={appHome(part.name)}>{part.title}</Link>
+                </nav>
+              )}
+              <header className="wf-detail-head">
+                <div>
+                  <h1 ref={heading} tabIndex={-1}>{part.title}<span className="druks-badge">App</span></h1>
+                  <p>{part.description}</p>
+                </div>
+                <Link className="druks-button druks-button--compact" href={editPath(part.file)}>
+                  <Pencil size={16} aria-hidden="true" />
+                  Edit the file
+                </Link>
+              </header>
+            </>
           ) : section !== 'teams' && <PageHeading
             className="settings-page-heading"
             title={title}
@@ -669,8 +689,17 @@ export function SettingsPages({
           />}
           {appName && app && validAppPage && (
             <>
-              {(part?.file || app.bot || (hasOptions && hasInstructions)) && (
+              {hasAppTabs && (
                 <nav className="settings-tabs druks-tabs" aria-label="App settings sections">
+                  {part?.file && (
+                    <Link
+                      href={`/apps/${app.name}/settings/details`}
+                      className="druks-tab"
+                      aria-current={paneSection === 'details' ? 'page' : undefined}
+                    >
+                      Details
+                    </Link>
+                  )}
                   {hasOptions && (
                     <Link
                       href={`/apps/${app.name}/settings`}
@@ -705,12 +734,6 @@ export function SettingsPages({
                       aria-current={paneSection === 'channels' ? 'page' : undefined}
                     >
                       Channels
-                    </Link>
-                  )}
-                  {part?.file && (
-                    <Link href={`/apps/${app.name}/settings/details`} className="druks-tab"
-                      aria-current={paneSection === 'details' ? 'page' : undefined}>
-                      Details
                     </Link>
                   )}
                 </nav>

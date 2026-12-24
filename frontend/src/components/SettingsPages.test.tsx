@@ -13,6 +13,7 @@ import type {
   PersonalSettings,
   AppsSettingsResponse,
   UpdateAppsSettingsRequest,
+  WorkflowMapPart,
 } from '../api/types'
 
 vi.mock('../apps', () => ({}))
@@ -263,6 +264,11 @@ const defaultPreferences: PersonalSettings = {
   chatSubscription: null,
   dockApps: null,
 }
+const fieldNotes: WorkflowMapPart = {
+  kind: 'App', name: 'field_notes', title: 'Field Notes', description: 'Collect notes from the team.',
+  file: 'field-notes.yaml', uses: [], workflows: [], records: {}, problems: 0, agentId: null,
+  inputs: [], outputs: [], event: null, live: 0, isIdle: false, hasSignIn: false, isConnected: false,
+}
 
 function stubFetch(
   shouldRejectPatch = true,
@@ -281,6 +287,13 @@ function stubFetch(
     'fetch',
     vi.fn(async (input: string | URL | Request, init?: RequestInit) => {
       const path = String(input)
+      if (path === '/api/workflows/map' || path === '/api/workflows/events')
+        return new Response('{}')
+      if (path === '/api/workflows/files/field-notes.yaml')
+        return new Response(JSON.stringify({
+          kind: 'App', name: 'field_notes', text: 'kind: App\nname: field_notes\n',
+          changedAt: new Date(Date.now() - 9 * 86_400_000).toISOString(),
+        }))
       if (path === '/api/apps')
         return new Response(
           JSON.stringify(
@@ -537,13 +550,28 @@ describe('SettingsPages app fields', () => {
     expect(screen.getByRole('link', { name: 'Teams' })).toBeTruthy()
   })
 
-  it('hides an app settings link from a member', async () => {
+  it('shows the gear for an App file and reads the map only for an admin', async () => {
     stubFetch()
+    const map = vi.spyOn(api, 'readWorkflowMap').mockResolvedValue({ 'App:field_notes': fieldNotes })
     renderSettings('/field_notes', 'member')
 
     const path = await screen.findByRole('navigation', { name: 'App path' })
     expect(within(path).getByRole('link', { name: 'Field Notes' })).toBeTruthy()
     expect(screen.queryByRole('link', { name: 'Field Notes app settings' })).toBeNull()
+    expect(map).not.toHaveBeenCalled()
+
+    cleanup()
+    renderSettings('/field_notes')
+    fireEvent.click(await screen.findByRole('link', { name: 'Field Notes app settings' }))
+    expect(window.location.pathname).toBe('/apps/field_notes/settings/details')
+    const line = within(await screen.findByRole('navigation', { name: 'App path' }))
+    expect(line.getByRole('link', { name: 'Field Notes' }).getAttribute('href')).toBe('/field_notes')
+    expect(line.getByRole('button', { name: 'Keep Field Notes in the dock' })).toBeTruthy()
+    expect(line.getByRole('link', { name: 'Field Notes app settings' })).toBeTruthy()
+    const title = await screen.findByRole('heading', { level: 1 })
+    expect(within(title).getByText('App')).toBeTruthy()
+    expect(title.textContent).toContain('Field Notes')
+    expect(screen.getByText('Collect notes from the team.')).toBeTruthy()
   })
 
   it('treats shared and app settings addresses as unknown for a member', async () => {
@@ -1155,6 +1183,161 @@ describe('settings resource and keyboard behavior', () => {
     const heading = await screen.findByRole('heading', { name: 'Instructions' })
     expect(document.activeElement).toBe(heading)
     expect(drawer.hasAttribute('open')).toBe(false)
+  })
+})
+
+describe('App file settings', () => {
+  it('puts Details first and keeps Options at the settings address', async () => {
+    const app = {
+      ...appSettings.apps[2]!,
+      bot: 'field_notes.bot',
+      botAccess: 'public' as const,
+      instructions: [{ ...coder, name: 'field_notes.write' }, { ...coder, name: 'field_notes.bot' }],
+    }
+    stubFetch(true, undefined, { ...appSettings, apps: [app], channels: ['call'] })
+    vi.spyOn(api, 'readWorkflowMap').mockResolvedValue({ 'App:field_notes': fieldNotes })
+    renderSettings('/apps/field_notes/settings/details')
+    const tabs = within(await screen.findByRole('navigation', { name: 'App settings sections' }))
+    expect(tabs.getAllByRole('link').map((link) => [link.textContent, link.getAttribute('href')])).toEqual([
+      ['Details', '/apps/field_notes/settings/details'],
+      ['Options', '/apps/field_notes/settings'],
+      ['Instructions', '/apps/field_notes/settings/instructions'],
+      ['Bots', '/apps/field_notes/settings/bots'],
+      ['Channels', '/apps/field_notes/settings/channels'],
+    ])
+    expect(tabs.getByRole('link', { current: 'page' }).textContent).toBe('Details')
+    fireEvent.click(tabs.getByRole('link', { name: 'Options' }))
+    await screen.findByLabelText('Notebook')
+    expect(tabs.getByRole('link', { current: 'page' }).textContent).toBe('Options')
+  })
+
+  it('keeps Instructions open at the settings address when the app has no options', async () => {
+    const app = { ...appSettings.apps[2]!, settings: [], instructions: [{ ...coder, name: 'field_notes.write' }] }
+    stubFetch(true, undefined, { ...appSettings, apps: [app] })
+    vi.spyOn(api, 'readWorkflowMap').mockResolvedValue({ 'App:field_notes': fieldNotes })
+    renderSettings('/apps/field_notes/settings')
+    const tabs = within(await screen.findByRole('navigation', { name: 'App settings sections' }))
+    expect(tabs.getAllByRole('link').map((link) => link.textContent)).toEqual(['Details', 'Instructions'])
+    expect(tabs.getByRole('link', { current: 'page' }).textContent).toBe('Instructions')
+    expect(await screen.findByRole('region', { name: 'coder' })).toBeTruthy()
+  })
+
+  it('shows Details without a tab row when the file has no controls', async () => {
+    stubFetch(true, undefined, { ...appSettings, apps: [{ ...appSettings.apps[2]!, settings: [] }] })
+    vi.spyOn(api, 'readWorkflowMap').mockResolvedValue({ 'App:field_notes': fieldNotes })
+    renderSettings('/apps/field_notes/settings')
+    await screen.findByRole('heading', { name: 'Setup' })
+    expect(screen.queryByRole('navigation', { name: 'App settings sections' })).toBeNull()
+    expect(screen.queryByRole('button', { name: 'Save changes' })).toBeNull()
+  })
+
+  it('opens the App file for reading from the pencil beside the title', async () => {
+    stubFetch()
+    vi.spyOn(api, 'readWorkflowMap').mockResolvedValue({ 'App:field_notes': fieldNotes })
+    renderSettings('/apps/field_notes/settings/details')
+    const edit = await screen.findByRole('link', { name: 'Edit the file' })
+    expect(edit.getAttribute('href')).toBe('/workflows/edit?file=field-notes.yaml')
+    fireEvent.click(edit)
+    await screen.findByText('field_notes', { exact: false })
+    expect(screen.queryByRole('textbox')).toBeNull()
+  })
+
+  it('names the app over the title when the app has a column', async () => {
+    stubFetch()
+    vi.spyOn(api, 'listApps').mockResolvedValue([{
+      name: 'field_notes', description: '', icon: 'notebook', builtin: false, subjectTypes: [], hasFrontend: false,
+      navigation: [['/field_notes', 'Overview'], ['/field_notes/authors', 'Authors']], pages: [], operations: [],
+    }])
+    vi.spyOn(api, 'readWorkflowMap').mockResolvedValue({ 'App:field_notes': fieldNotes })
+    renderSettings('/apps/field_notes/settings/details')
+    const path = within(await screen.findByRole('navigation', { name: 'App path' }))
+    expect(path.getByRole('link', { name: 'Field Notes' }).getAttribute('href')).toBe('/field_notes')
+    expect(path.queryByRole('link', { name: 'Field Notes app settings' })).toBeNull()
+  })
+
+  it('shows what starts each workflow and counts the workflows', async () => {
+    stubFetch()
+    const workflow = { record: 'Note', steps: {}, uses: [], live: 0 }
+    vi.spyOn(api, 'readWorkflowMap').mockResolvedValue({
+      'App:field_notes': {
+        ...fieldNotes, records: { Note: ['title', 'archive_at'] },
+        workflows: [
+          { ...workflow, name: 'read_note', runs: { onRecordAdd: true, onDemand: true } },
+          { ...workflow, name: 'tag_note', runs: { onRecordAdd: true, onRecordChange: ['Note.title', 'Note.text'] } },
+          { ...workflow, name: 'send_note', runs: { onDemand: true } },
+          { ...workflow, name: 'archive', runs: { onSchedule: 'archive_at' } },
+          { ...workflow, name: 'count_notes', runs: { onSchedule: '0 9 * * *', onRecordChange: ['Tag.name'] } },
+          { ...workflow, name: 'keep', runs: {} },
+        ],
+      },
+    })
+    renderSettings('/apps/field_notes/settings/details')
+    const workflows = within((await screen.findByRole('heading', { name: 'Workflows inside 6' })).closest('section')!)
+    for (const [name, start] of [
+      ['Read note', 'When a Note is added, or from Start'],
+      ['Tag note', 'When a Note is added or changed'],
+      ['Send note', 'From Start, on a note'],
+      ['Archive', 'At the time in archive_at'],
+      ['Count notes', 'When a Tag changes · Every day at 09:00'],
+      ['Keep', 'Has no start'],
+    ] as const) {
+      const row = workflows.getByText(name).closest('li')!
+      expect(within(row).getByText(start)).toBeTruthy()
+    }
+  })
+
+  it('lists the fields of each record with both counts', async () => {
+    stubFetch()
+    vi.spyOn(api, 'readWorkflowMap').mockResolvedValue({
+      'App:field_notes': { ...fieldNotes, records: { Note: ['title', 'text'], Author: ['name'] } },
+    })
+    renderSettings('/apps/field_notes/settings/details')
+    const records = within((await screen.findByRole('heading', { name: 'Records 2' })).closest('section')!)
+    const [note, author] = records.getAllByRole('listitem')
+    expect(within(note!).getByText('Note')).toBeTruthy()
+    expect(within(note!).getByText('title, text')).toBeTruthy()
+    expect(within(note!).getByText('2 fields')).toBeTruthy()
+    expect(within(author!).getByText('Author')).toBeTruthy()
+    expect(within(author!).getByText('name')).toBeTruthy()
+    expect(within(author!).getByText('1 field')).toBeTruthy()
+    expect(screen.getByText('A record is a table')).toBeTruthy()
+  })
+
+  it('shows the agent, one sign-in note for the services and the file in Setup', async () => {
+    stubFetch()
+    const service = { ...fieldNotes, kind: 'Service' as const, file: null, hasSignIn: true }
+    vi.spyOn(api, 'readWorkflowMap').mockResolvedValue({
+      'App:field_notes': { ...fieldNotes, uses: ['Agent:writer', 'Service:mail', 'Service:calendar'] },
+      'Agent:writer': { ...fieldNotes, kind: 'Agent', name: 'writer', title: 'Team writer', agentId: 'writer', file: null },
+      'Service:mail': { ...service, name: 'mail', title: 'Mail' },
+      'Service:calendar': { ...service, name: 'calendar', title: 'Calendar' },
+    })
+    renderSettings('/apps/field_notes/settings/details')
+    const setup = within((await screen.findByRole('heading', { name: 'Setup' })).closest('section')!)
+    expect(setup.getByRole('link', { name: 'Team writer' }).getAttribute('href')).toBe('/agents/writer')
+    expect(setup.getByText('Mail')).toBeTruthy()
+    expect(setup.getByText('Calendar')).toBeTruthy()
+    expect(setup.getByText('With the sign-in of each person')).toBeTruthy()
+    expect(setup.getByText('field-notes.yaml')).toBeTruthy()
+    expect(await setup.findByText('2 lines · changed 9 days ago')).toBeTruthy()
+    fireEvent.click(screen.getByRole('button', { name: 'Show the file' }))
+    expect(screen.getByText('field_notes', { exact: false })).toBeTruthy()
+  })
+
+  it('keeps the sign-in with its service when another service uses a saved key', async () => {
+    stubFetch()
+    const service = { ...fieldNotes, kind: 'Service' as const, file: null, isConnected: true }
+    vi.spyOn(api, 'readWorkflowMap').mockResolvedValue({
+      'App:field_notes': { ...fieldNotes, uses: ['Service:mail', 'Service:calendar'] },
+      'Service:mail': { ...service, name: 'mail', title: 'Mail', hasSignIn: true },
+      'Service:calendar': { ...service, name: 'calendar', title: 'Calendar' },
+    })
+    renderSettings('/apps/field_notes/settings/details')
+    const setup = within((await screen.findByRole('heading', { name: 'Setup' })).closest('section')!)
+    const mail = setup.getByRole('link', { name: 'Mail' })
+    const calendar = setup.getByRole('link', { name: 'Calendar' })
+    expect(mail.nextElementSibling?.textContent).toBe('With the sign-in of each person')
+    expect(calendar.nextElementSibling?.textContent).toBe('The key is saved')
   })
 })
 
