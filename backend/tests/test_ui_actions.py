@@ -9,6 +9,7 @@ from druks.ui import (
     EmptyState,
     Form,
     Link,
+    Menu,
     MultiSelectField,
     MultiUploadField,
     Option,
@@ -333,6 +334,80 @@ def test_a_form_that_submits_on_change_cannot_have_extra_actions():
 def check(page: Page) -> None:
     for action in page.iter_parts(Action):
         action.check_operation("field_notes", OPERATIONS)
+
+
+def test_a_page_link_encodes_the_path_and_puts_the_other_arguments_in_the_query():
+    link = Link(page="note", arguments={"note_id": "a/b!", "edit": 1, "a+b": "a & b/#~*"})
+
+    assert link.get_address("field_notes", load_app("field_notes").pages()) == (
+        "/field_notes/notes/a%2Fb%21?edit=1&a%2Bb=a+%26+b%2F%23%7E*"
+    )
+
+
+def test_a_menu_writes_its_label_above_its_controls():
+    menu = Menu(
+        "Notes",
+        [
+            Action(label="Write", operation="write_note", url="https://example.com/new"),
+            Link("Open", url="https://example.com/notes"),
+        ],
+    )
+
+    assert menu.to_markdown() == (
+        "### Notes\n\n[Write](https://example.com/new) · [Open](https://example.com/notes)"
+    )
+
+
+def test_a_menu_needs_an_item():
+    with pytest.raises(ValueError, match="controls"):
+        Menu("Notes", [])
+
+
+def test_a_menu_refuses_another_menu():
+    inner = Menu("More", [Link("Home", url="/")])
+
+    with pytest.raises(ValueError, match="controls"):
+        Menu("Notes", [inner])
+
+
+def test_a_menu_cannot_go_in_a_card():
+    menu = Menu("Notes", [Link("Home", url="/")])
+
+    with pytest.raises(ValueError, match="controls"):
+        Card(controls=[menu])
+
+
+def test_a_menu_checks_the_placement_of_each_action():
+    action = Action(label="Write", operation="write_note", refresh="region")
+
+    with pytest.raises(ValueError, match="in no region"):
+        Page("Notes", controls=[Menu("More", [action])])
+
+
+def test_a_menu_checks_the_label_of_each_link():
+    with pytest.raises(ValueError, match="has no label"):
+        Page("Notes", controls=[Menu("More", [Link(url="/")])])
+
+
+def test_a_menu_checks_the_operation_of_each_action():
+    page = Page("Notes", controls=[Menu("More", [Action(label="Write", operation="nowhere")])])
+
+    with pytest.raises(ValueError, match="nowhere"):
+        check(page)
+
+
+def test_an_inplace_form_needs_a_submit_button():
+    with pytest.raises(ValueError, match="needs a button"):
+        Form(
+            layout="inplace", submit="change", action=Action(label="Write", operation="write_note")
+        )
+
+
+def test_a_page_refuses_a_second_inplace_form_inside_a_card():
+    form = Form(layout="inplace", action=Action(label="Write", operation="write_note"))
+
+    with pytest.raises(ValueError, match="more than one inplace form"):
+        Page("Notes", blocks=[form, Card(blocks=[form])])
 
 
 def test_an_action_must_name_one_of_the_app_operations():

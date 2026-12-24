@@ -22,7 +22,7 @@ export function WorkflowFailure({ status }: { status: SubjectStatus }) {
   const retry = useMutation({
     mutationFn: () => api.retryRun(status.run!),
     async onSuccess({ message }) {
-      await queryClient.invalidateQueries({ queryKey: ['page', app] })
+      await queryClient.invalidateQueries({ queryKey: ['page', app], type: 'active' })
       showMessage({ role: 'status', text: message })
     },
     onError(error) {

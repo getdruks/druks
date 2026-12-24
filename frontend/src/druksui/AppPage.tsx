@@ -1,5 +1,5 @@
 import { useQuery, useQueryClient } from '@tanstack/react-query'
-import { useMemo, useRef, type ReactNode } from 'react'
+import { useCallback, useEffect, useMemo, useRef, useState, type ReactNode } from 'react'
 import { Link as RouteLink, useLocation } from 'wouter'
 
 import { appLabel } from '../apps/registry'
@@ -23,14 +23,126 @@ import {
   pageFilterSearch,
   pageQueryKey,
   PagesContext,
+  pageWaitsForFreshRead,
+  pageWatches,
   parentOf,
   tabsFor,
 } from './pages'
 import { SubjectStream } from './SubjectStream'
+import './PageControls.css'
 
 // The wait before each attempt at one refresh. Three tries, then the page
-// keeps what it had until the subject changes again.
+// on screen keeps what it had. A page that waits for the read shows the error.
 const REFRESH_WAITS = [0, 300, 1200]
+const WHOLE_PAGE = 'page'
+
+function usePageSnapshot(app: string, path: string, filters: string) {
+  const queryClient = useQueryClient()
+  const key = useMemo(() => pageQueryKey(app, path, filters), [app, path, filters])
+  const readPage = useCallback(
+    () => (filters ? api.readPage(app, path, filters) : api.readPage(app, path)),
+    [app, path, filters],
+  )
+  const snapshot = useQuery({
+    queryKey: key,
+    queryFn: readPage,
+    // Keep focus while filtering. Other query changes can give the same
+    // path different actions, which must leave the screen at once.
+    placeholderData: (previous, query) => {
+      if (query?.queryKey[1] !== app || query.queryKey[2] !== path) return
+      const before = new URLSearchParams(query.queryKey[3])
+      const after = new URLSearchParams(filters)
+      for (const field of previous?.filters ?? []) {
+        before.delete(field.name)
+        after.delete(field.name)
+      }
+      return before.toString() === after.toString() ? previous : undefined
+    },
+    // Actions invalidate only open pages. A background refetch on return
+    // could land after a newer numbered read and overwrite it.
+    staleTime: Infinity,
+    refetchOnMount: false,
+  })
+
+  const sequence = useRef(0)
+  const pending = useRef(new Map<string, number>())
+  const reread = useCallback(async (subject?: Follows) => {
+    // A filter can show the previous page during the first read for its own key.
+    const current = queryClient.getQueryData<PageSnapshot>(key)
+    if (!current) return
+    const reads = pending.current
+    const watched = subject && !pageWatches(current, subject)
+      ? `${subject.subjectType}/${subject.subjectId}`
+      : WHOLE_PAGE
+    const mine = ++sequence.current
+    reads.set(watched, mine)
+    let lastError: unknown
+    for (const wait of REFRESH_WAITS) {
+      if (wait) await new Promise((resume) => setTimeout(resume, wait))
+      if (reads.get(watched) !== mine) return
+      let fresh: PageSnapshot
+      try {
+        fresh = await readPage()
+      } catch (error) {
+        lastError = error
+        continue
+      }
+      if (reads.get(watched) !== mine) return
+      // Every read returns the whole page. While the page needs a full
+      // refresh, a newer subject read can supply it first.
+      const previous = queryClient.getQueryData<PageSnapshot>(key)
+      const next = subject && previous && !reads.has(WHOLE_PAGE)
+        ? mergeRegions(previous, fresh, subject)
+        : fresh
+      reads.delete(watched)
+      if (next === fresh) {
+        for (const [name, number] of reads) {
+          if (number < mine) reads.delete(name)
+        }
+      }
+      queryClient.setQueryData(key, next)
+      // A snapshot can open, change, or close a gate on a run this page
+      // already shows, so the gates read themselves again.
+      void queryClient.invalidateQueries({ queryKey: ['gate'] })
+      if (subject) refreshWaiting(queryClient)
+      return
+    }
+    if (reads.get(watched) !== mine) return
+    reads.delete(watched)
+    if (!subject) throw lastError
+  }, [key, queryClient, readPage])
+
+  const [failure, setFailure] = useState<{ key: typeof key; error: unknown }>()
+  const refresh = useCallback(() => {
+    void reread().catch((error: unknown) => setFailure({ key, error }))
+  }, [key, reread])
+
+  useEffect(() => {
+    const reads = pending.current
+    refresh()
+    return () => reads.clear()
+  }, [refresh])
+
+  // A form with cached values could overwrite a later change.
+  const cached = snapshot.data && !snapshot.isPlaceholderData && !snapshot.isFetchedAfterMount
+  const waitingForValues = cached && pageWaitsForFreshRead(snapshot.data.blocks)
+  const failed = waitingForValues && failure?.key === key
+  return {
+    data: snapshot.data,
+    isLoading: snapshot.isLoading || (waitingForValues && !failed),
+    isError: failed || (!cached && snapshot.isError),
+    error: failed ? failure.error : snapshot.error,
+    reread,
+    refetch() {
+      if (failed) {
+        setFailure(undefined)
+        refresh()
+      } else {
+        void snapshot.refetch()
+      }
+    },
+  }
+}
 
 /** One page an app declared in Python, rendered by the shell. */
 export function AppPage({ app, page }: { app: string; page: string }) {
@@ -40,53 +152,14 @@ export function AppPage({ app, page }: { app: string; page: string }) {
   const run = query.get('run')
   const parkedAt = query.get('parkedAt')
   const target = run && parkedAt ? { run, parkedAt } : undefined
-  const queryClient = useQueryClient()
+  const [formActions, setFormActions] = useState<HTMLDivElement | null>(null)
   const roster = useQuery({ queryKey: ['apps'], queryFn: api.listApps, staleTime: 60_000 })
   const installed = roster.data?.find((entry) => entry.name === app)
   const pages = installed?.pages ?? []
   const operations = installed?.operations ?? []
   const path = location.slice(`/${app}`.length)
   const filters = pageFilterSearch(search)
-  const key = pageQueryKey(app, path, filters)
-  const snapshot = useQuery({
-    queryKey: key,
-    queryFn: () => (filters ? api.readPage(app, path, filters) : api.readPage(app, path)),
-    placeholderData: (previous, query) =>
-      query?.queryKey[1] === app && query.queryKey[2] === path ? previous : undefined,
-    // The stream is what keeps this page fresh. Without this, a background
-    // refetch would write the cache outside the numbered reads below and could
-    // land after a newer snapshot.
-    staleTime: Infinity,
-  })
-
-  // Every read gets a number, per subject: a read that lands after a newer read
-  // of the same subject is stale, while another subject's read is not.
-  const latest = useRef(new Map<string, number>())
-  async function reread(subject: Follows) {
-    const watched = `${subject.subjectType}/${subject.subjectId}`
-    const mine = (latest.current.get(watched) ?? 0) + 1
-    latest.current.set(watched, mine)
-    // The stream repeats nothing, so a read that fails would leave the page
-    // stale until the subject changes again. Back off and try again, still
-    // numbered, so a newer read still wins.
-    for (const wait of REFRESH_WAITS) {
-      if (wait) await new Promise((resume) => setTimeout(resume, wait))
-      const fresh = await (filters ? api.readPage(app, path, filters) : api.readPage(app, path)).catch(
-        () => undefined,
-      )
-      if (mine !== latest.current.get(watched)) return
-      if (fresh) {
-        queryClient.setQueryData(key, (previous?: PageSnapshot) =>
-          previous ? mergeRegions(previous, fresh, subject) : fresh,
-        )
-        // A snapshot can open, change, or close a gate on a run this page
-        // already shows, so the gates read themselves again.
-        void queryClient.invalidateQueries({ queryKey: ['gate'] })
-        refreshWaiting(queryClient)
-        return
-      }
-    }
-  }
+  const snapshot = usePageSnapshot(app, path, filters)
 
   const followed = useMemo(
     () => (snapshot.data ? followedSubjects(snapshot.data) : []),
@@ -104,9 +177,8 @@ export function AppPage({ app, page }: { app: string; page: string }) {
 
   if (snapshot.isLoading) {
     const waiting = `loading ${appLabel(app)}`
-    // The breadcrumb and the tabs come from the roster, which is already warm,
-    // so the page keeps its frame while the body arrives. A cold deeplink has
-    // no roster yet and waits bare.
+    // The roster gives the tab labels while the page loads.
+    // A cold deeplink has no roster yet and waits bare.
     if (!pages.length) {
       return (
         <Page inset className="dui-page">
@@ -127,7 +199,7 @@ export function AppPage({ app, page }: { app: string; page: string }) {
   }
 
   const split = hasSplit(snapshot.data.blocks)
-  const heading = <PageChrome {...chrome} snapshot={snapshot.data} />
+  const heading = <PageChrome {...chrome} snapshot={snapshot.data} setFormActions={setFormActions} />
 
   return (
     <AppSurface
@@ -143,10 +215,10 @@ export function AppPage({ app, page }: { app: string; page: string }) {
           key={`${subject.subjectType}/${subject.subjectId}`}
           app={app}
           subject={subject}
-          onSnapshot={reread}
+          onSnapshot={snapshot.reread}
         />
       ))}
-      <PagesContext.Provider value={{ app, pages, operations, target }}>
+      <PagesContext.Provider value={{ app, pages, operations, target, formActions }}>
         <Page
           inset
           parents={snapshot.data.parents}
@@ -201,6 +273,7 @@ function PageChrome({
   root,
   tabs,
   snapshot,
+  setFormActions,
 }: {
   app: string
   page: string
@@ -209,6 +282,7 @@ function PageChrome({
   root?: PageEntry
   tabs: PageEntry[]
   snapshot?: PageSnapshot
+  setFormActions?: (element: HTMLDivElement | null) => void
 }) {
   // The title is the app's to compute, so it is held rather than
   // guessed: a page label would show the wrong words first.
@@ -230,11 +304,10 @@ function PageChrome({
           </h1>
           <WorkflowLine status={status?.status} description={description} />
         </div>
-        {controls?.length ? (
-          <div className="dui-page-actions">
-            <Controls controls={controls} compact />
-          </div>
-        ) : null}
+        <div className="dui-page-actions">
+          {controls && <Controls controls={controls} header />}
+          <div className="dui-form-actions" ref={setFormActions} />
+        </div>
       </div>
       {tabs.length > 0 && root && (
         <nav className="druks-tabs dui-tabs" aria-label={`${appLabel(app)} page tabs`}>

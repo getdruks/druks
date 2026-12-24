@@ -82,6 +82,7 @@ AUTHOR_SURFACE = {
         "Link",
         "List",
         "Markdown",
+        "Menu",
         "Metric",
         "Metrics",
         "MultiSelectField",

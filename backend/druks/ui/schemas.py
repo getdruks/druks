@@ -8,7 +8,9 @@ from .blocks import (
     Action,
     Block,
     Columns,
+    Form,
     Link,
+    Menu,
     Part,
     SubjectStatus,
     Watched,
@@ -25,7 +27,7 @@ class Page(Schema):
     description: str = ""
     status: SubjectStatus | None = None
     parents: list[Link] = Field(default_factory=list)
-    controls: list[Action | Link] = Field(default_factory=list)
+    controls: list[Action | Link | Menu] = Field(default_factory=list)
     filters: list[PageField] = Field(default_factory=list)
     blocks: list[Block] = Field(default_factory=list)
     follows: Watched = None
@@ -41,6 +43,8 @@ class Page(Schema):
             self.status.check_placement(followed=followed, regions=regions)
         for part in [*self.parents, *self.controls, *self.blocks]:
             part.check_placement(followed=followed, regions=regions)
+        if sum(form.layout == "inplace" for form in self.iter_parts(Form)) > 1:
+            raise ValueError("The page has more than one inplace form. Give it only one.")
         splits = [part for part in self.iter_parts(Columns) if part.layout == "split"]
         sole = self.blocks[0] if len(self.blocks) == 1 else None
         if splits and not (len(splits) == 1 and sole is splits[0]):

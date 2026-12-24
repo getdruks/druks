@@ -121,6 +121,20 @@ async def test_a_static_child_of_the_landing_page_answers(druks_client: httpx.As
     assert response.json()["title"] == "Recent notes"
 
 
+async def test_the_new_note_menu_offers_an_action_and_a_link_to_the_inplace_form(
+    druks_client: httpx.AsyncClient,
+):
+    page = (await druks_client.get("/api/field_notes/pages/recent")).json()
+
+    [menu] = page["controls"]
+    assert (menu["block"], menu["label"]) == ("menu", "New note")
+    action, link = menu["controls"]
+    assert action["operation"] == "write_note"
+    assert link["page"] == "new_note"
+    editor = await druks_client.get("/api/field_notes/pages/notes/new", params=link["arguments"])
+    assert editor.json()["blocks"][-1]["layout"] == "inplace"
+
+
 async def test_a_page_of_plain_values_serves_typed_values(
     druks_client: httpx.AsyncClient, note: Note
 ):

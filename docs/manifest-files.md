@@ -1632,8 +1632,8 @@ that lists the next one adds a link. For example, "Posts / Launch video"
 opens the list and the post. In an app with no column, the app name comes
 first, as in "Peer Tracker / Products".
 
-When no workflow works on the record, the page shows the fields and edit form
-on Overview and the listed rows on their tabs. It has no status or question.
+When no workflow works on the record, the page shows the fields on Overview
+and the listed rows on their tabs. It has no status or question.
 
 The page updates when the [state](druks-ui.md#where-the-work-stands) of the
 row changes. An open question shows "Needs you". A failure shows "Failed".
@@ -1644,8 +1644,9 @@ works and no failure is left. After success, the line names the last
 workflow to finish and shows when it finished.
 
 If the row needs a person to act, Overview starts with the
-[open question or failure](druks-ui.md#gates). It then shows the facts and a
-card for each nonempty `markdown` or `file` field. A link opens the page of the linked row.
+[open question or failure](druks-ui.md#gates). On the left, Overview shows a
+card for each nonempty `markdown` or `file` field. **Details** shows the facts
+on the right. A link opens the page of the linked row.
 A `markdown` field shows as formatted text under its label. A `file` field
 shows under its label: an image, an MP4 video that plays in the page, or
 else a link that opens the file. A file that someone deleted shows "The
@@ -1659,18 +1660,37 @@ Druks shows the row count beside each table title. The table uses the
 the owner, it appears below the table. The form has no field for the link
 to this row, because it always sends this row.
 
-On Overview, a form edits the row when the record has an `editable` field. It has
-one field for each value of the edit, as the add form has, and each field
-starts with the value of the row. An upload starts empty, and an edit that
-leaves it empty keeps the file of the row. A button under the form removes the
-file of each `file` field that holds one. Under that, each workflow of the record that
-runs `onDemand` has a form that starts it on the row. Its button is the
-`label` of the workflow, or "Start" and its name. Each input starts with its
-`default`. An input named like a field starts empty, and a start that leaves
-it empty takes the value of the row. A workflow whose inputs hold rows inside a
-row has no form. Only a record that a workflow works on has a Remove button.
-It appears on Overview. Remove asks first, cancels the runs of the row that
-still go, and opens the home page.
+The Overview header has one button for the workflows of the record that
+start `onDemand`. For one workflow, the button shows its `label`, or "Start"
+and its name. For more than one, **Start** opens a menu. Each item shows
+the `label` or the name in words. Select a workflow with no inputs to start
+it at once. For a workflow with inputs, fill in the dialog and select the
+button with the same label. Each input starts with its `default`. An input
+named like a field starts empty, and a start that leaves it empty takes the
+value of the row. A workflow whose inputs hold rows inside a row has no form.
+
+When the record has an `editable` field, **Edit** opens Overview with
+`?edit=1`. The form appears on the left. It has one field for each value
+of the edit, as the add form has, and each field starts with the value of
+the row. Each long text and file has a card. Short fields share a card
+with each label above its input.
+**Details** keeps the facts that a person cannot edit. The open question or
+failure stays in place. Reloading the page opens the editor with the stored values.
+
+An upload starts empty, and an edit that leaves it empty keeps the file of
+the row. Each editable `file` field that holds a file has a separate button
+to remove it. The button appears after the form in the left column.
+A sign-in starts with the name of the row.
+
+During an edit, the header has **Cancel** and **Save**. It has no **Start**.
+**Cancel** returns to Overview without saving. **Save** returns to Overview
+with a message such as "**Launch video** saved." If Druks refuses the change,
+the inputs keep what you typed.
+
+Only a record that a workflow works on has a Remove button. It appears in
+the header during an edit. If the row has no fields to edit, it appears
+on Overview. Remove asks first, cancels the runs of the row that still go,
+and opens the home page.
 
 When the `python` package of the file declares a page with `subject=` for a
 record, that page is the page of its rows instead.
