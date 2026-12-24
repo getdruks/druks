@@ -1,5 +1,6 @@
 import {
   useCallback,
+  useContext,
   useEffect,
   useLayoutEffect,
   useMemo,
@@ -7,20 +8,20 @@ import {
   useState,
   type RefObject,
 } from 'react'
-import { useQuery } from '@tanstack/react-query'
+import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
 import { Activity, AppWindow, ArrowLeft, Bot, CalendarDays, ChartNoAxesCombined, LayoutGrid, Settings, Workflow } from 'lucide-react'
 import { Link, Redirect, Route, Router, Switch, useLocation, type RouterProps } from 'wouter'
 import { navigate as browserNavigate, useLocationProperty } from 'wouter/use-browser-location'
 
 import { api, identityApi } from './api/client'
-import type { Account, Identity } from './api/types'
+import type { Account, Identity, App as InstalledApp } from './api/types'
 import { onboardingSteps } from './chat/state'
 import type { UnsavedForm } from './components/settings'
-import { Dock } from './components/Dock'
+import { Dock, DockPin } from './components/Dock'
 import { EmptyState } from './components/EmptyState'
 import { Page } from './components/Page'
 import { ActionMessages } from './druksui/ActionBar'
-import { AppPathContext } from './druksui/pages'
+import { type ActionMessage, ActionMessageContext, AppPathContext } from './druksui/pages'
 import { SettingsPages } from './components/SettingsPages'
 import { Sidebar } from './components/Sidebar'
 import { EventsPage } from './pages/EventsPage'
@@ -267,6 +268,38 @@ function AppShell({
     )
     return registeredApps().flatMap(({ name }) => installed.get(name) ?? [])
   }, [rosterQuery.data])
+  const queryClient = useQueryClient()
+  const personal = useQuery({ queryKey: ['personalSettings'], queryFn: api.getPersonalSettings })
+  const { showMessage } = useContext(ActionMessageContext)
+  const allApps = useRef<HTMLDialogElement>(null)
+  const [refusal, setRefusal] = useState<ActionMessage | null>(null)
+  const saveDock = useMutation({
+    mutationFn: (apps: InstalledApp[]) => api.updatePersonalSettings({ dockApps: apps.map(({ name }) => name) }),
+    onSuccess(saved) {
+      queryClient.setQueryData(['personalSettings'], saved)
+      showMessage(null)
+      setRefusal(null)
+    },
+    onError() {
+      const message: ActionMessage = { role: 'alert', text: 'Could not save your dock. Try again.' }
+      if (allApps.current?.open) {
+        showMessage(null)
+        setRefusal(message)
+      } else {
+        showMessage(message)
+      }
+    },
+  })
+  const dockApps = personal.data?.dockApps
+  let pinnedApps: InstalledApp[]
+  if (dockApps === undefined) {
+    pinnedApps = []
+  } else if (dockApps === null) {
+    pinnedApps = registered
+  } else {
+    pinnedApps = dockApps.flatMap((name) => registered.find((app) => app.name === name) ?? [])
+  }
+  const changeDock = personal.data && !saveDock.isPending ? saveDock.mutate : undefined
   const defaultApp = registered[0]?.name
   const [lastApp, setLastApp] = useState<string | null>(null)
   const urlApp = appOwning(location, rosterQuery.data)
@@ -321,6 +354,9 @@ function AppShell({
     .filter((url) => location === url || location.startsWith(`${url}/`))
     .sort((left, right) => right.length - left.length)[0]
   const title = openApp ? appLabel(openApp.name) : 'Druks'
+  const pin = openApp && personal.data && (
+    <DockPin app={openApp} pinnedApps={pinnedApps} onChange={changeDock} showLabel={!hasColumn} />
+  )
   let settingsLink
   if (openApp && account.role === 'admin' && settingsQuery.data?.apps.some((entry) => entry.name === openApp.name)) {
     const appSettingsPath = `/apps/${openApp.name}/settings`
@@ -341,6 +377,7 @@ function AppShell({
   const appPath = openApp && !hasColumn && (
     <nav className="nv-path" aria-label="App path">
       <Link href={appHome(openApp.name)}>{title}</Link>
+      {pin}
       {settingsLink}
     </nav>
   )
@@ -353,6 +390,12 @@ function AppShell({
       <Sidebar home="/" showWord={hasColumn}>
         <Dock
           apps={registered}
+          pinnedApps={pinnedApps}
+          onChange={changeDock}
+          dialog={allApps}
+          refusal={refusal}
+          onCloseMessage={() => setRefusal(null)}
+          personal={personal}
           roster={rosterQuery}
           openApp={openApp}
           isChat={isChat || isChatSettings}
@@ -364,6 +407,7 @@ function AppShell({
             {openApp && (
               <div className="nv-panel-title">
                 <span title={title}>{title}</span>
+                {pin}
                 {settingsLink}
               </div>
             )}

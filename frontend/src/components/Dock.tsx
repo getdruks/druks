@@ -1,10 +1,15 @@
-import { useEffect, useRef, useState } from 'react'
+import { useEffect, useRef, useState, type RefObject } from 'react'
 import type { UseQueryResult } from '@tanstack/react-query'
-import { House, LayoutGrid, MessageSquare, Monitor, MonitorCheck, MonitorOff, Search, Settings } from 'lucide-react'
+import {
+  ChevronDown, ChevronUp, GripVertical, House, LayoutGrid, MessageSquare,
+  Monitor, MonitorCheck, MonitorOff, Pin, Search, Settings,
+} from 'lucide-react'
 import { Link, useLocation } from 'wouter'
 
-import type { App } from '../api/types'
+import type { App, PersonalSettings } from '../api/types'
 import { appHome, appLabel } from '../apps/registry'
+import { ActionBar } from '../druksui/ActionBar'
+import type { ActionMessage } from '../druksui/pages'
 import { useTimezone } from '../lib/preferences'
 import { useScreenWakeLock } from '../lib/useScreenWakeLock'
 import { AppGlyph } from './AppGlyph'
@@ -12,15 +17,53 @@ import { Button } from './Control'
 import { NotificationBell } from './NotificationBell'
 import { Tooltip } from './Tooltip'
 
+interface DockPreferences {
+  pinnedApps: App[]
+  onChange?: (apps: App[]) => void
+}
+
+export function DockPin({ app, pinnedApps, onChange, showLabel }: DockPreferences & {
+  app: App
+  showLabel?: boolean
+}) {
+  const isPinned = pinnedApps.includes(app)
+  const label = isPinned ? 'Pinned to the dock' : 'Keep in dock'
+  return (
+    <Button
+      variant="quiet-icon-toggle"
+      size="compact"
+      iconOnly={!showLabel || isPinned}
+      aria-label={`Keep ${appLabel(app.name)} in the dock`}
+      aria-pressed={isPinned}
+      title={label}
+      aria-disabled={!onChange || undefined}
+      onClick={() => onChange?.(isPinned ? pinnedApps.filter((entry) => entry !== app) : [...pinnedApps, app])}
+    >
+      <Pin size={15} fill={isPinned ? 'currentColor' : 'none'} aria-hidden="true" />
+      {showLabel && !isPinned && <span>{label}</span>}
+    </Button>
+  )
+}
+
 export function Dock({
   apps,
+  pinnedApps,
+  onChange,
+  dialog,
+  refusal,
+  onCloseMessage,
+  personal,
   roster,
   openApp,
   isChat,
   chatPath,
   username,
-}: {
+}: DockPreferences & {
   apps: App[]
+  dialog: RefObject<HTMLDialogElement | null>
+  refusal: ActionMessage | null
+  onCloseMessage: () => void
+  personal: UseQueryResult<PersonalSettings>
   roster: UseQueryResult<App[]>
   openApp?: App
   isChat: boolean
@@ -30,16 +73,85 @@ export function Dock({
   const [location] = useLocation()
   const timezone = useTimezone()
   const opener = useRef<HTMLButtonElement>(null)
-  const dialog = useRef<HTMLDialogElement>(null)
   const input = useRef<HTMLInputElement>(null)
   const [search, setSearch] = useState('')
   const [isOpen, setIsOpen] = useState(false)
   const filter = search.trim().toLowerCase()
-  const visibleApps = apps.filter(({ name }) => appLabel(name).toLowerCase().includes(filter))
+  const temporaryApp = openApp && !pinnedApps.includes(openApp) ? openApp : undefined
+  const tiles = temporaryApp ? [...pinnedApps, temporaryApp] : pinnedApps
+  const isLoading = roster.isPending || personal.isPending
+  const matches = (app: App) => appLabel(app.name).toLowerCase().includes(filter)
+  const visiblePins = pinnedApps.filter(matches)
+  const otherApps = apps
+    .filter((app) => !pinnedApps.includes(app) && matches(app))
+    .sort((left, right) => appLabel(left.name).localeCompare(appLabel(right.name)))
 
   useEffect(() => {
     if (dialog.current?.open) dialog.current.close()
-  }, [location])
+  }, [dialog, location])
+
+  function move(app: App, index: number) {
+    const order = pinnedApps.filter((entry) => entry !== app)
+    order.splice(index, 0, app)
+    onChange?.(order)
+  }
+
+  function appRow(app: App) {
+    const index = pinnedApps.indexOf(app)
+    const isPinned = index >= 0
+    const label = appLabel(app.name)
+    return (
+      <div
+        key={app.name}
+        className="nv-row"
+        draggable={isPinned && Boolean(onChange)}
+        onDragStart={(event) => {
+          event.dataTransfer.effectAllowed = 'move'
+          event.dataTransfer.setData('text/x-druks-app', app.name)
+        }}
+        onDragOver={(event) => {
+          if (isPinned) event.preventDefault()
+        }}
+        onDrop={(event) => {
+          event.preventDefault()
+          const name = event.dataTransfer.getData('text/x-druks-app')
+          const source = pinnedApps.find((entry) => entry.name === name)
+          if (isPinned && source && source !== app) move(source, index)
+        }}
+      >
+        {isPinned && <GripVertical size={14} aria-hidden="true" />}
+        <Link href={appHome(app.name)} draggable={false} onClick={() => dialog.current?.close()}>
+          <i aria-hidden="true"><AppGlyph name={app.icon} size={16} /></i>
+          <span>{label}<small>{app.description}</small></span>
+        </Link>
+        {isPinned && (
+          <div className="nv-move">
+            <Button
+              variant="quiet" size="compact" iconOnly
+              title="Move up"
+              aria-label={`Move ${label} up`}
+              disabled={index === 0}
+              aria-disabled={!onChange || undefined}
+              onClick={() => move(app, index - 1)}
+            >
+              <ChevronUp aria-hidden="true" />
+            </Button>
+            <Button
+              variant="quiet" size="compact" iconOnly
+              title="Move down"
+              aria-label={`Move ${label} down`}
+              disabled={index === pinnedApps.length - 1}
+              aria-disabled={!onChange || undefined}
+              onClick={() => move(app, index + 1)}
+            >
+              <ChevronDown aria-hidden="true" />
+            </Button>
+          </div>
+        )}
+        <DockPin app={app} pinnedApps={pinnedApps} onChange={onChange} />
+      </div>
+    )
+  }
 
   return (
     <>
@@ -54,11 +166,11 @@ export function Dock({
         </Link>
         <hr className="nv-rule" />
         <div className="nv-apps">
-          {apps.map((app) => (
+          {!isLoading && tiles.map((app) => (
             <Link
               key={app.name}
               href={appHome(app.name)}
-              className="nv-tile"
+              className={app === temporaryApp ? 'nv-tile nv-temporary' : 'nv-tile'}
               aria-current={openApp?.name === app.name ? 'page' : undefined}
               title={app.description}
             >
@@ -111,6 +223,7 @@ export function Dock({
         onClose={(event) => {
           event.stopPropagation()
           setIsOpen(false)
+          onCloseMessage()
           setSearch('')
           opener.current?.focus()
         }}
@@ -119,6 +232,7 @@ export function Dock({
         }}
       >
         <div>
+          {isOpen && refusal && <ActionBar message={refusal} onClose={onCloseMessage} />}
           <label className="druks-field">
             <Search size={15} aria-hidden="true" />
             <input
@@ -130,23 +244,30 @@ export function Dock({
               onChange={(event) => setSearch(event.target.value)}
             />
           </label>
-          {isOpen && (
+          {isOpen && isLoading && <p role="status">Loading apps…</p>}
+          {isOpen && !isLoading && (
             <div className="nv-results">
-              {visibleApps.map(({ name, icon, description }) => (
-                <Link
-                  key={name}
-                  href={appHome(name)}
-                  className="nv-row"
-                  onClick={() => dialog.current?.close()}
-                >
-                  <i aria-hidden="true"><AppGlyph name={icon} /></i>
-                  <span>{appLabel(name)}<small>{description}</small></span>
-                </Link>
-              ))}
-              {roster.isSuccess && !visibleApps.length && (
+              {personal.isError && (
+                <div role="alert">
+                  Could not load your dock.
+                  <Button onClick={() => void personal.refetch()}>Try again</Button>
+                </div>
+              )}
+              {visiblePins.length > 0 && (
+                <section aria-label="In your dock">
+                  <h2>In your dock · drag to change the order</h2>
+                  {visiblePins.map(appRow)}
+                </section>
+              )}
+              {otherApps.length > 0 && (
+                <section aria-label="Other apps">
+                  <h2>Other apps</h2>
+                  <div className="nv-two">{otherApps.map(appRow)}</div>
+                </section>
+              )}
+              {roster.isSuccess && !visiblePins.length && !otherApps.length && (
                 <p role="status">{filter ? 'No matching apps.' : 'No apps installed.'}</p>
               )}
-              {roster.isPending && <p role="status">Loading apps…</p>}
               {roster.isError && (
                 <div role="alert">
                   <p>Could not load installed apps.</p>

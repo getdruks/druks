@@ -6,7 +6,7 @@ import { Link } from 'wouter'
 
 import { App } from './App'
 import { api, identityApi } from './api/client'
-import type { Identity, App as InstalledApp } from './api/types'
+import type { Identity, App as InstalledApp, PersonalSettings } from './api/types'
 import { registerAppUI } from './apps/registry'
 import { Page } from './components/Page'
 import { ActionMessageContext } from './druksui/pages'
@@ -17,6 +17,8 @@ vi.mock('./api/client', () => ({
     listApps: vi.fn(),
     listNotifications: vi.fn().mockResolvedValue([]),
     getAppSettings: vi.fn(),
+    getPersonalSettings: vi.fn(),
+    updatePersonalSettings: vi.fn(),
   },
   identityApi: { me: vi.fn() },
 }))
@@ -159,7 +161,7 @@ function renderApp(path = '/notes', opened = identity) {
   client.setQueryData(['identity'], opened)
   render(
     <QueryClientProvider client={client}>
-      <App account={account} />
+      <App account={opened.account} />
     </QueryClientProvider>,
   )
   return client
@@ -170,11 +172,213 @@ afterEach(() => {
   vi.unstubAllGlobals()
 })
 
+let preferences: PersonalSettings
+
 beforeEach(() => {
+  preferences = { timezone: 'UTC', theme: 'system', notificationChannelId: null, chatSubscription: null, dockApps: null }
+  vi.mocked(api.getPersonalSettings).mockImplementation(async () => preferences)
+  vi.mocked(api.updatePersonalSettings).mockImplementation(async (changes) => {
+    preferences = { ...preferences, ...changes }
+    return preferences
+  })
   vi.mocked(identityApi.me).mockResolvedValue(identity)
   vi.mocked(api.listApps).mockResolvedValue(roster)
   vi.mocked(api.getAppSettings).mockResolvedValue({ allowedEfforts: [], apps: [], channels: [] })
   setViewport(1280)
+})
+
+function openAllApps() {
+  fireEvent.click(screen.getByRole('button', { name: 'All apps' }))
+  return within(screen.getByRole('dialog', { name: 'All apps' }))
+}
+
+function dockLinks() {
+  const dock = within(screen.getByRole('navigation', { name: 'Apps' }))
+  return dock.getAllByRole('link').map((link) => link.textContent)
+}
+
+async function reloadDock() {
+  cleanup()
+  renderApp('/')
+  const list = openAllApps()
+  await list.findByRole('link', { name: /Notes/ })
+  return list
+}
+
+describe('personal dock', () => {
+  it('waits for the account order before it shows app tiles', async () => {
+    let finish!: (settings: PersonalSettings) => void
+    vi.mocked(api.getPersonalSettings).mockReturnValueOnce(new Promise((resolve) => { finish = resolve }))
+    renderApp()
+    await screen.findByRole('heading', { name: 'Notes home' })
+    expect(dockLinks()).toEqual(['Home', 'Chat', 'Settings'])
+    await act(async () => finish({ ...preferences, dockApps: ['external', 'notes'] }))
+    await waitFor(() => expect(dockLinks()).toEqual(['Home', 'Chat', 'External', 'Notes', 'Settings']))
+  })
+
+  it('marks every app as pinned in All apps before the first change', async () => {
+    renderApp('/')
+    const list = openAllApps()
+    await list.findByRole('heading', { name: 'In your dock · drag to change the order' })
+    expect(list.getAllByRole('button', { pressed: true })).toHaveLength(roster.length)
+  })
+
+  it('lets a member unpin an app from its column', async () => {
+    renderApp('/notes', { ...identity, account: { ...account, role: 'member' } })
+    const column = within(await screen.findByRole('navigation', { name: 'Notes pages' }))
+    fireEvent.click(await column.findByRole('button', { name: 'Keep Notes in the dock', pressed: true }))
+    await column.findByRole('button', { name: 'Keep Notes in the dock', pressed: false })
+  })
+
+  it('shows an unpinned app below the pins until another app opens', async () => {
+    preferences.dockApps = ['external', 'headless']
+    renderApp('/notes')
+    const next = await screen.findByRole('link', { name: 'Headless' })
+    expect(dockLinks()).toEqual(['Home', 'Chat', 'External', 'Headless', 'Notes', 'Settings'])
+    fireEvent.click(next)
+    expect(dockLinks()).not.toContain('Notes')
+  })
+
+  it('saves the remaining order when the first change removes an app', async () => {
+    renderApp('/')
+    const list = openAllApps()
+    fireEvent.click(await list.findByRole('button', { name: 'Keep Notes in the dock', pressed: true }))
+    await list.findByRole('button', { name: 'Keep Notes in the dock', pressed: false })
+
+    const reloaded = await reloadDock()
+    expect(dockLinks()).toEqual(['Home', 'Chat', 'External', 'Headless', 'Settings'])
+    const others = within(reloaded.getByRole('region', { name: 'Other apps' }))
+    expect(others.getByRole('link').getAttribute('href')).toBe('/notes')
+  })
+
+  it('adds an app at the end from the line above its title', async () => {
+    preferences.dockApps = ['headless', 'notes']
+    vi.mocked(api.getAppSettings).mockResolvedValueOnce({
+      allowedEfforts: [], channels: [],
+      apps: [{ ...roster[1]!, bot: null, botAccess: null, instructions: [], workflows: [], settings: [] }],
+    })
+    renderApp('/external')
+    const path = within(await screen.findByRole('navigation', { name: 'App path' }))
+    const pin = await path.findByRole('button', { pressed: false })
+    expect(pin.textContent).toBe('Keep in dock')
+    expect(pin.nextElementSibling).toBe(path.getByRole('link', { name: 'External app settings' }))
+    fireEvent.click(pin)
+    await path.findByRole('button', { pressed: true })
+
+    await reloadDock()
+    expect(dockLinks()).toEqual(['Home', 'Chat', 'Headless', 'Notes', 'External', 'Settings'])
+  })
+
+  it('saves the full order when the first change is a drag', async () => {
+    renderApp('/')
+    const list = openAllApps()
+    const group = within(await list.findByRole('region', { name: 'In your dock' }))
+    const source = group.getByText('Headless').closest('[draggable="true"]')!
+    const target = group.getByText('Notes')
+    const data = new Map<string, string>()
+    const dataTransfer = { setData: data.set.bind(data), getData: data.get.bind(data) }
+    fireEvent.dragStart(source, { dataTransfer })
+    fireEvent.dragOver(target, { dataTransfer })
+    fireEvent.drop(target, { dataTransfer })
+    await waitFor(() => expect(group.getAllByRole('link')[0]?.getAttribute('href')).toBe('/headless'))
+
+    await reloadDock()
+    expect(dockLinks()).toEqual(['Home', 'Chat', 'Headless', 'Notes', 'External', 'Settings'])
+  })
+
+  it.each([
+    ['Move External up', ['External', 'Notes', 'Headless']],
+    ['Move External down', ['Notes', 'Headless', 'External']],
+  ] as const)('saves the full order with %s', async (name, order) => {
+    renderApp('/')
+    const list = openAllApps()
+    fireEvent.click(await list.findByRole('button', { name }))
+    await waitFor(() => expect(dockLinks()).toEqual(['Home', 'Chat', ...order, 'Settings']))
+
+    await reloadDock()
+    expect(dockLinks()).toEqual(['Home', 'Chat', ...order, 'Settings'])
+  })
+
+  it('keeps the dock empty after removal of the last pin in All apps', async () => {
+    preferences.dockApps = ['external']
+    renderApp('/')
+    const list = openAllApps()
+    fireEvent.click(await list.findByRole('button', { name: 'Keep External in the dock', pressed: true }))
+    await list.findByRole('button', { name: 'Keep External in the dock', pressed: false })
+
+    const reloaded = await reloadDock()
+    expect(dockLinks()).toEqual(['Home', 'Chat', 'Settings'])
+    const others = within(reloaded.getByRole('region', { name: 'Other apps' }))
+    expect(others.getAllByRole('link').map((link) => link.getAttribute('href'))).toEqual([
+      '/external', '/headless', '/notes',
+    ])
+  })
+
+  it('hides unavailable apps and keeps the full dock when pinning a search result', async () => {
+    preferences.dockApps = ['absent', 'headless']
+    renderApp('/')
+    const list = openAllApps()
+    await list.findByRole('region', { name: 'Other apps' })
+    expect(dockLinks()).toEqual(['Home', 'Chat', 'Headless', 'Settings'])
+    fireEvent.change(list.getByRole('searchbox'), { target: { value: 'Notes' } })
+    fireEvent.click(list.getByRole('button', { name: 'Keep Notes in the dock', pressed: false }))
+    await list.findByRole('button', { name: 'Keep Notes in the dock', pressed: true })
+    expect(preferences.dockApps).toEqual(['headless', 'notes'])
+  })
+
+  it('blocks pin and move actions while the dock saves', async () => {
+    let finish!: (settings: PersonalSettings) => void
+    const save = vi.mocked(api.updatePersonalSettings).mockClear()
+    save.mockReturnValueOnce(new Promise((resolve) => { finish = resolve }))
+    renderApp('/')
+    const list = openAllApps()
+    const pin = await list.findByRole('button', { name: 'Keep External in the dock' })
+    const move = list.getByRole('button', { name: 'Move External up' })
+    fireEvent.click(move)
+    await waitFor(() => expect(pin.getAttribute('aria-disabled')).toBe('true'))
+    expect(move.getAttribute('aria-disabled')).toBe('true')
+    fireEvent.click(pin)
+    fireEvent.click(move)
+    await act(async () => finish({ ...preferences, dockApps: ['external', 'notes', 'headless'] }))
+    await waitFor(() => expect(pin.hasAttribute('aria-disabled')).toBe(false))
+    expect(save).toHaveBeenCalledTimes(1)
+  })
+
+  it('shows a failed move only in All apps until the next save succeeds', async () => {
+    vi.mocked(api.updatePersonalSettings).mockRejectedValueOnce(new Error('Offline'))
+    renderApp('/external')
+    const list = openAllApps()
+    const move = await list.findByRole('button', { name: 'Move Notes down' })
+    fireEvent.click(move)
+    const bar = await list.findByRole('alert')
+    expect(bar.textContent).toBe('Could not save your dock. Try again.')
+    expect(screen.getAllByRole('alert', { hidden: true })).toEqual([bar])
+    expect(within(bar).getByRole('button', { name: 'Close the message' })).toBeTruthy()
+    expect(dockLinks()).toEqual(['Home', 'Chat', 'Notes', 'External', 'Headless', 'Settings'])
+
+    await waitFor(() => expect(move.hasAttribute('aria-disabled')).toBe(false))
+    fireEvent.click(move)
+    await waitFor(() => expect(dockLinks()).toEqual(['Home', 'Chat', 'External', 'Notes', 'Headless', 'Settings']))
+    expect(list.queryByRole('alert')).toBeNull()
+  })
+
+  it('shows a failed pin above the app path until the next save succeeds', async () => {
+    setViewport(375)
+    preferences.dockApps = []
+    vi.mocked(api.updatePersonalSettings).mockRejectedValueOnce(new Error('Offline'))
+    renderApp('/external')
+    const path = await screen.findByRole('navigation', { name: 'App path' })
+    const pin = await within(path).findByRole('button', { name: 'Keep External in the dock', pressed: false })
+    fireEvent.click(pin)
+    const bar = await screen.findByRole('alert')
+    expect(bar.textContent).toBe('Could not save your dock. Try again.')
+    expect(bar.nextElementSibling).toBe(path)
+
+    await waitFor(() => expect(pin.hasAttribute('aria-disabled')).toBe(false))
+    fireEvent.click(pin)
+    await within(path).findByRole('button', { pressed: true })
+    expect(screen.queryByRole('alert')).toBeNull()
+  })
 })
 
 describe('command center navigation', () => {

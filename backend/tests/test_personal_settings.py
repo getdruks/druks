@@ -45,6 +45,7 @@ async def test_account_creation_copies_defaults_once(tmp_path, druks_db, monkeyp
             "theme": "system",
             "notificationChannelId": None,
             "chatSubscription": None,
+            "dockApps": None,
         }
 
 
@@ -241,7 +242,13 @@ async def test_personal_api_is_scoped_and_does_not_retime_schedules(
         alice = {IDENTITY_HEADER: "alice@example.com"}
         bob = {IDENTITY_HEADER: "bob@example.com"}
         inherited = client.get("/api/settings/personal", headers=alice).json()
-        assert set(inherited) == {"timezone", "theme", "notificationChannelId", "chatSubscription"}
+        assert set(inherited) == {
+            "timezone",
+            "theme",
+            "notificationChannelId",
+            "chatSubscription",
+            "dockApps",
+        }
         assert inherited["theme"] == "system"
         saved_theme = client.patch("/api/settings/personal", headers=alice, json={"theme": "dark"})
         assert saved_theme.status_code == 200
@@ -263,6 +270,45 @@ async def test_personal_api_is_scoped_and_does_not_retime_schedules(
             ).status_code
             == 422
         )
+
+
+async def test_accounts_keep_their_own_dock_order(tmp_path, druks_db):
+    alice = {IDENTITY_HEADER: "alice@example.com"}
+    bob = {IDENTITY_HEADER: "bob@example.com"}
+    path = "/api/settings/personal"
+    names = ["software_factory", "uninstalled", "field_notes"]
+
+    with header_client(tmp_path) as client:
+        saved = client.patch(path, headers=alice, json={"dockApps": names})
+        assert saved.json()["dockApps"] == names
+        assert client.get(path, headers=bob).json()["dockApps"] is None
+        client.patch(path, headers=bob, json={"dockApps": []})
+        client.patch(path, headers=alice, json={"theme": "dark"})
+        assert client.get(path, headers=alice).json()["dockApps"] == names
+        assert client.get(path, headers=bob).json()["dockApps"] == []
+
+
+async def test_null_leaves_the_saved_dock_unchanged(tmp_path, druks_db):
+    path = "/api/settings/personal"
+    with settings_client(tmp_path) as client:
+        client.patch(path, json={"dockApps": ["field_notes"]})
+        response = client.patch(path, json={"dockApps": None})
+        assert response.json()["dockApps"] == ["field_notes"]
+
+
+@pytest.mark.parametrize(
+    ("names", "error"),
+    [
+        ("field_notes", "list_type"),
+        (["field_notes", 1], "string_type"),
+        (["field_notes", "field_notes"], "value_error"),
+    ],
+)
+async def test_the_dock_requires_a_list_of_unique_names(tmp_path, druks_db, names, error):
+    with settings_client(tmp_path) as client:
+        response = client.patch("/api/settings/personal", json={"dockApps": names})
+        assert response.status_code == 422
+        assert response.json()["detail"][0]["type"] == error
 
 
 @pytest.mark.parametrize(
