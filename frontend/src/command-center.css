@@ -62,10 +62,12 @@
 .nv-panel-title > span, .nv-path > a:first-child { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .nv-panel-title .druks-button { color: var(--druks-color-text-tertiary); }
 .nv-panel .sidebar-link { flex: none; min-height: 40px; padding: 8px 12px; font-size: 14px; overflow-wrap: anywhere; }
-.nv-path { display: flex; align-items: center; justify-content: space-between; flex: none; min-height: 36px; margin: calc(var(--page-top-padding) - 10px) var(--page-gutter) 1px; font-size: 13px; }
+/* The settings button needs a larger target without making the path taller. */
+.nv-path { display: flex; align-items: center; justify-content: space-between; flex: none; height: 15px; margin: 0 0 12px; font-size: 13px; }
 .nv-path > a:first-child { color: var(--druks-color-text-secondary); text-decoration: none; }
 .nv-path > a:first-child:hover { color: var(--druks-color-accent); text-decoration: underline; }
-.nv-path + .page-shell[data-inset="true"], .nv-path + .app-settings .page-shell[data-inset="true"] { padding-top: 0; }
+.page-shell[data-inset="false"] > :is(.dui-action-bar, .nv-path) { margin-inline: var(--page-gutter); }
+.page-shell[data-inset="false"] > :is(.dui-action-bar, .nv-path):first-child { margin-top: var(--page-top-padding); }
 
 .nv-pop {
   position: fixed;

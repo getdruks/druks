@@ -1085,7 +1085,7 @@ and request identity stay on the platform route.
 | `refresh: "page"` | The shell reads the whole page again. Default. |
 | `refresh: "region"` | The shell reads the nearest named `Section` around the action. |
 | `refresh: "none"` | The shell stays. |
-| `link` | The shell navigates there. `refresh` does not apply. |
+| `link` | The shell opens the destination and reads its data again. `refresh` does not apply. |
 
 `refresh: "region"` needs an owner. The owner is the nearest named `Section`
 that encloses the action. An action with no such ancestor and
@@ -1094,9 +1094,29 @@ that encloses the action. An action with no such ancestor and
 While the request runs, the shell shows a pending state and blocks a second
 submission of the same action.
 
+After success, the shell shows one green bar above the page title. If the
+action opens another app page, the bar appears on that page. The next action
+replaces the message. Close the bar or leave the page to clear it.
+A form with `submit="change"` shows no bar after success.
+
+The top-level `message` string in the answer supplies the sentence in the bar.
+Reserve this key for the person who pressed the button. Put the operation's
+own data under other keys. Use `**` around words to show them in bold.
+
+```json
+{"id": 7, "message": "**Field notes** saved."}
+```
+
+Without a message, the shell adds "done." after the button label. For
+example, a button with the label "Save" gives "Save done."
+
+If the operation refuses the action, the red bar shows its reason. The form
+keeps the values.
+
 A 422 answer carries the platform validation envelope. The shell maps each
-error whose `loc` ends with a field name to that field. It shows the others as
-form errors.
+error whose `loc` ends with a field name to that field. It shows the others
+in the bar. If each error has a field, the bar says "Correct the field that
+is marked."
 
 A `Link` navigates and never calls an operation:
 
@@ -2507,7 +2527,7 @@ Masking protects the screen. It does not protect the stored secret.
 
 A refusal never shows the server's words on a secret field. The shell shows a
 fixed line, because a validation message can quote the submitted value. It
-shows a fixed line on the form too, for a refusal that names no field on screen.
+shows a fixed line in the bar too, for a refusal that names no field on screen.
 Every other field keeps the server's own words.
 
 ### RowsField

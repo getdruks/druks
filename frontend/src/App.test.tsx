@@ -1,6 +1,6 @@
 import { act, cleanup, fireEvent, render, screen, waitFor, within } from '@testing-library/react'
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query'
-import type { ReactNode } from 'react'
+import { useContext, type ReactNode } from 'react'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { Link } from 'wouter'
 
@@ -8,6 +8,8 @@ import { App } from './App'
 import { api, identityApi } from './api/client'
 import type { Identity, App as InstalledApp } from './api/types'
 import { registerAppUI } from './apps/registry'
+import { Page } from './components/Page'
+import { ActionMessageContext } from './druksui/pages'
 
 vi.mock('./apps', () => ({}))
 vi.mock('./api/client', () => ({
@@ -48,14 +50,24 @@ vi.mock('./pages/WorkflowEditorPage', () => ({
   WorkflowEditPage: () => <h1>Workflow editor</h1>,
 }))
 vi.mock('./druksui/AppPage', () => ({
-  AppPage: ({ app }: { app: string }) => <h1>{app} home</h1>,
+  AppPage: ({ app }: { app: string }) => <Page inset><AppHome title={`${app} home`} /></Page>,
 }))
 vi.mock('./apps/InstalledAppHost', () => ({
-  InstalledAppHost: ({ name }: { name: string }) => <h1>{name} mounted</h1>,
+  InstalledAppHost: ({ name }: { name: string }) => <AppHome title={`${name} mounted`} />,
 }))
 vi.mock('./lib/useScreenWakeLock', () => ({
   useScreenWakeLock: () => ({ active: true, supported: true, error: null }),
 }))
+
+function AppHome({ title }: { title: string }) {
+  const { showMessage } = useContext(ActionMessageContext)
+  return (
+    <>
+      <h1>{title}</h1>
+      <button onClick={() => showMessage({ role: 'status', text: 'Saved.' })}>Save</button>
+    </>
+  )
+}
 
 const account = {
   id: 'operator',
@@ -227,7 +239,7 @@ describe('command center navigation', () => {
   it('opens the app column when the settings enable a second page', async () => {
     registerAppUI({
       name: 'inbox',
-      routes: [{ path: '/inbox', render: () => <h1>Inbox</h1> }],
+      routes: [{ path: '/inbox', render: () => <Page inset><h1>Inbox</h1></Page> }],
       navigationFor: (settings) => settings?.channels.length
         ? [['/inbox', 'Messages'], ['/inbox/channels', 'Channels']]
         : [['/inbox', 'Messages']],
@@ -273,6 +285,9 @@ describe('command center navigation', () => {
     expect(sidebar.getAllByRole('navigation')).toHaveLength(1)
     const line = screen.getByRole('navigation', { name: 'App path' })
     expect(within(line).getByRole('link', { name }).getAttribute('href')).toBe(path)
+    fireEvent.click(screen.getByRole('button', { name: 'Save' }))
+    const bar = within(screen.getByRole('main')).getByRole('status')
+    expect(bar.compareDocumentPosition(line) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy()
     expect(line.compareDocumentPosition(title) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy()
   })
 

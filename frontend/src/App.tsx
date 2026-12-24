@@ -19,6 +19,8 @@ import type { UnsavedForm } from './components/settings'
 import { Dock } from './components/Dock'
 import { EmptyState } from './components/EmptyState'
 import { Page } from './components/Page'
+import { ActionMessages } from './druksui/ActionBar'
+import { AppPathContext } from './druksui/pages'
 import { SettingsPages } from './components/SettingsPages'
 import { Sidebar } from './components/Sidebar'
 import { EventsPage } from './pages/EventsPage'
@@ -157,7 +159,9 @@ export function App({ account }: { account: Account }) {
 
   return (
     <Router base={ROUTER_BASE} aroundNav={aroundNav}>
-      <AppContexts account={account} unsavedFormRef={unsavedFormRef} aroundNav={aroundNav} />
+      <ActionMessages>
+        <AppContexts account={account} unsavedFormRef={unsavedFormRef} aroundNav={aroundNav} />
+      </ActionMessages>
     </Router>
   )
 }
@@ -334,6 +338,13 @@ function AppShell({
     )
   }
 
+  const appPath = openApp && !hasColumn && (
+    <nav className="nv-path" aria-label="App path">
+      <Link href={appHome(openApp.name)}>{title}</Link>
+      {settingsLink}
+    </nav>
+  )
+
   return (
     <div className="command-center" hidden={hidden}>
       <a className="skip-navigation" href="#main-content">
@@ -371,128 +382,124 @@ function AppShell({
         )}
       </Sidebar>
       <main id="main-content" tabIndex={-1} className="app-main" data-app={app ?? undefined}>
-        {openApp && !hasColumn && (
-          <nav className="nv-path" aria-label="App path">
-            <Link href={appHome(openApp.name)}>{title}</Link>
-            {settingsLink}
-          </nav>
-        )}
-        <Switch>
-          <Route path="/">
-            {setupPath ? <Redirect to={setupPath} replace /> : (
-              <DashboardPage
-                isAdmin={account.role === 'admin'}
-                apps={
-                  rosterQuery.data?.filter((entry) => !entry.builtin).map((entry) => entry.name) ?? []
-                }
-              />
-            )}
-          </Route>
-          <Route path="/apps/:name/settings/:tab?">
-            {(params) => (
-              <SettingsPages
-                account={account}
-                returnTo={appHome(params.name)}
-                unsavedFormRef={unsavedFormRef}
-                appName={params.name}
-                headingActions={isChatSettings ? (
-                  <Link
-                    href={chatReturnPath}
-                    className="druks-button druks-button--compact"
-                  >
-                    <ArrowLeft size={16} aria-hidden="true" />
-                    Back to Chat
-                  </Link>
-                ) : undefined}
-                active={!hidden}
-              />
-            )}
-          </Route>
-          <Route path="/chat/:id?">
-            {(params) => <ChatPage id={params.id} account={account} />}
-          </Route>
-          <Route path="/usage">
-            <UsagePage />
-          </Route>
-          <Route path="/schedules">
-            <SchedulesPage isAdmin={account.role === 'admin'} />
-          </Route>
-          <Route path="/agents">
-            <AgentsPage account={account} />
-          </Route>
-          <Route path="/agents/new">
-            <AgentEditorPage account={account} />
-          </Route>
-          <Route path="/agents/:id/edit">
-            {(params) => <AgentEditorPage key={params.id} id={params.id} account={account} />}
-          </Route>
-          <Route path="/agents/:id">
-            {(params) => <AgentPage id={params.id} account={account} />}
-          </Route>
-          <Route path="/events">
-            <EventsPage />
-          </Route>
-          <Route path="/runs/:id">
-            {(params) => <RunPage id={params.id} />}
-          </Route>
-          <Route path="/workflows">
-            <WorkflowsPage isAdmin={account.role === 'admin'} />
-          </Route>
-          {/* Only an admin saves a workflow, so no other account gets the editor. */}
-          {account.role === 'admin' && (
-            <Route path="/workflows/new">
-              <WorkflowEditorPage />
-            </Route>
-          )}
-          {account.role === 'admin' && (
-            <Route path="/workflows/edit">
-              <WorkflowEditPage />
-            </Route>
-          )}
-          {account.role === 'admin' && (
-            <Route path="/workflows/steps/:name">
-              {(params) => <StepPage name={params.name} />}
-            </Route>
-          )}
-          <Route path="/workflows/:name">
-            {(params) => <WorkflowPage key={params.name} name={params.name} account={account} />}
-          </Route>
-          <Route path="/browsers">
-            <BrowsersPage isAdmin={account.role === 'admin'} />
-          </Route>
-          <Route path="/browsers/recordings">
-            <BrowsersPage isAdmin={account.role === 'admin'} recordings />
-          </Route>
-          <Route path="/browsers/recordings/:id">
-            {(params) => <RecordingPage key={params.id} id={params.id} />}
-          </Route>
-          <Route path="/browsers/profiles/:id/login">
-            {(params) => <LoginWindowPage id={params.id} />}
-          </Route>
-          {registered.flatMap(({ name }) =>
-            (getAppUI(name)?.routes ?? []).map((route) => (
-              <Route key={`${name}:${route.path}`} path={route.path}>
-                {(params) => route.render(params as Record<string, string>)}
-              </Route>
-            )),
-          )}
-          <Route>
-            <Page>
-              {rosterQuery.isPending ? (
-                <p role="status">Loading apps…</p>
-              ) : (
-                <EmptyState
-                  glyph="∅"
-                  msg={
-                    rosterQuery.isError
-                      ? 'Could not load this app. Open All apps and select Try again.'
-                      : "No page matches this address, or you can't use its app. Ask an admin if you need it."
+        <AppPathContext.Provider value={appPath}>
+          <Switch>
+            <Route path="/">
+              {setupPath ? <Redirect to={setupPath} replace /> : (
+                <DashboardPage
+                  isAdmin={account.role === 'admin'}
+                  apps={
+                    rosterQuery.data?.filter((entry) => !entry.builtin).map((entry) => entry.name) ?? []
                   }
                 />
               )}
-            </Page>
-          </Route>
-        </Switch>
+            </Route>
+            <Route path="/apps/:name/settings/:tab?">
+              {(params) => (
+                <SettingsPages
+                  account={account}
+                  returnTo={appHome(params.name)}
+                  unsavedFormRef={unsavedFormRef}
+                  appName={params.name}
+                  headingActions={isChatSettings ? (
+                    <Link
+                      href={chatReturnPath}
+                      className="druks-button druks-button--compact"
+                    >
+                      <ArrowLeft size={16} aria-hidden="true" />
+                      Back to Chat
+                    </Link>
+                  ) : undefined}
+                  active={!hidden}
+                />
+              )}
+            </Route>
+            <Route path="/chat/:id?">
+              {(params) => <ChatPage id={params.id} account={account} />}
+            </Route>
+            <Route path="/usage">
+              <UsagePage />
+            </Route>
+            <Route path="/schedules">
+              <SchedulesPage isAdmin={account.role === 'admin'} />
+            </Route>
+            <Route path="/agents">
+              <AgentsPage account={account} />
+            </Route>
+            <Route path="/agents/new">
+              <AgentEditorPage account={account} />
+            </Route>
+            <Route path="/agents/:id/edit">
+              {(params) => <AgentEditorPage key={params.id} id={params.id} account={account} />}
+            </Route>
+            <Route path="/agents/:id">
+              {(params) => <AgentPage id={params.id} account={account} />}
+            </Route>
+            <Route path="/events">
+              <EventsPage />
+            </Route>
+            <Route path="/runs/:id">
+              {(params) => <RunPage id={params.id} />}
+            </Route>
+            <Route path="/workflows">
+              <WorkflowsPage isAdmin={account.role === 'admin'} />
+            </Route>
+            {/* Only an admin saves a workflow, so no other account gets the editor. */}
+            {account.role === 'admin' && (
+              <Route path="/workflows/new">
+                <WorkflowEditorPage />
+              </Route>
+            )}
+            {account.role === 'admin' && (
+              <Route path="/workflows/edit">
+                <WorkflowEditPage />
+              </Route>
+            )}
+            {account.role === 'admin' && (
+              <Route path="/workflows/steps/:name">
+                {(params) => <StepPage name={params.name} />}
+              </Route>
+            )}
+            <Route path="/workflows/:name">
+              {(params) => <WorkflowPage key={params.name} name={params.name} account={account} />}
+            </Route>
+            <Route path="/browsers">
+              <BrowsersPage isAdmin={account.role === 'admin'} />
+            </Route>
+            <Route path="/browsers/recordings">
+              <BrowsersPage isAdmin={account.role === 'admin'} recordings />
+            </Route>
+            <Route path="/browsers/recordings/:id">
+              {(params) => <RecordingPage key={params.id} id={params.id} />}
+            </Route>
+            <Route path="/browsers/profiles/:id/login">
+              {(params) => <LoginWindowPage id={params.id} />}
+            </Route>
+            {registered.flatMap(({ name }) =>
+              (getAppUI(name)?.routes ?? []).map((route) => (
+                <Route key={`${name}:${route.path}`} path={route.path}>
+                  {(params) => route.render(params as Record<string, string>)}
+                </Route>
+              )),
+            )}
+            <Route>
+              <Page>
+                {rosterQuery.isPending ? (
+                  <p role="status">Loading apps…</p>
+                ) : (
+                  <EmptyState
+                    glyph="∅"
+                    msg={
+                      rosterQuery.isError
+                        ? 'Could not load this app. Open All apps and select Try again.'
+                        : "No page matches this address, or you can't use its app. Ask an admin if you need it."
+                    }
+                  />
+                )}
+              </Page>
+            </Route>
+          </Switch>
+        </AppPathContext.Provider>
       </main>
     </div>
   )

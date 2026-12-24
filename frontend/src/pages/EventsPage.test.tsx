@@ -7,6 +7,7 @@ import { navigate } from 'wouter/use-browser-location'
 import { api, identityApi } from '../api/client'
 import type { App, FeedItem } from '../api/types'
 import { registerAppUI, targetQuery } from '../apps/registry'
+import { ActionMessages } from '../druksui/ActionBar'
 import { UserPreferencesProvider } from '../lib/preferences'
 import { EventsPage } from './EventsPage'
 import '../apps/software_factory/ui'
@@ -42,7 +43,7 @@ const settings = vi.spyOn(api, 'getPersonalSettings')
 function mount() {
   const client = new QueryClient({ defaultOptions: { queries: { retry: false } } })
   render(<QueryClientProvider client={client}><UserPreferencesProvider accountId="operator"><Router><Switch>
-    <Route path="/events"><EventsPage /></Route>
+    <Route path="/events"><ActionMessages><EventsPage /></ActionMessages></Route>
     <Route><h1>Owner page</h1><Link href="/events">Activity</Link></Route>
   </Switch></Router></UserPreferencesProvider></QueryClientProvider>)
   return client

@@ -3,7 +3,6 @@ import { useLocation } from 'wouter'
 
 import { EmptyState } from '../components/EmptyState'
 import { Markdown } from '../components/Markdown'
-import { Page } from '../components/Page'
 import { appAccent } from '../lib/appColors'
 import { appLabel, registeredApps } from './registry'
 
@@ -108,11 +107,7 @@ export function InstalledAppHost({ name }: { name: string }) {
   }, [location])
 
   if (error) {
-    return (
-      <Page>
-        <EmptyState glyph="✕" msg={`${appLabel(name)} failed to mount: ${error}`} />
-      </Page>
-    )
+    return <EmptyState glyph="✕" msg={`${appLabel(name)} failed to mount: ${error}`} />
   }
   return <div className="installed-app" ref={containerRef} />
 }

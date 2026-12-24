@@ -283,7 +283,13 @@ def declare_add(
         )
         started += await start_listeners(session, app, starts)
         not_started += change_not_started
-        return {"id": added.id, "key": added.key, "started": started, "not_started": not_started}
+        return {
+            "id": added.id,
+            "key": added.key,
+            "message": f"**{added.key}** added.",
+            "started": started,
+            "not_started": not_started,
+        }
 
     add.__doc__ = " ".join(filter(None, [f"Add a {record.name}.", record.description]))
     if listeners:
@@ -359,11 +365,18 @@ def declare_edit(
                     "another key."
                 )
             raise HTTPException(status.HTTP_409_CONFLICT, conflict) from error
+        # update_row uses an UPDATE statement, so the loaded row can still have the old key.
+        await session.refresh(existing)
         starts, not_started = await list_listeners(
             session, module, manifest.workflows, records, changed
         )
         started = await start_listeners(session, app, starts)
-        return {"id": row_id, "started": started, "not_started": not_started}
+        return {
+            "id": row_id,
+            "message": f"**{existing.key}** saved.",
+            "started": started,
+            "not_started": not_started,
+        }
 
     edit.__doc__ = " ".join(filter(None, [f"Edit a {record.name}.", record.description]))
     router.add_api_route(
@@ -403,7 +416,11 @@ def declare_remove(
             session, module, manifest.workflows, records, changed
         )
         started = await start_listeners(session, app, starts)
-        return {"started": started, "not_started": not_started}
+        return {
+            "message": f"**{row.key}** removed.",
+            "started": started,
+            "not_started": not_started,
+        }
 
     remove.__doc__ = " ".join(filter(None, [f"Remove a {record.name}.", record.description]))
     router.add_api_route(
@@ -621,25 +638,25 @@ def declare_start(
     body_model = python_types.create_model(f"start_{workflow.name}", body, schemas.ManifestInput)
     # A tool call with no arguments sends no body, so a start that requires no input
     # takes none.
-    body_parameter = (
-        Body()
-        if any(default is ... for _, default in body.values())
-        else Body(default_factory=body_model)
-    )
+    if any(default is ... for _, default in body.values()):
+        body_parameter = Body()
+    else:
+        body_parameter = Body(default_factory=body_model)
+    label = workflow.label or spec.make_label(workflow.name)
 
     async def start_run(
         session: AsyncSession, values: pydantic.BaseModel, row: models.StoredSubject | None
-    ) -> str:
+    ) -> dict[str, str]:
         try:
             await check_start(session, started, values.model_dump(), row)
         except StartRefusedError as error:
             reason = str(error)
             if error.needs:
                 names = ", ".join(f"'{need}'" for need in error.needs)
+                source = "the call or in the row" if record else "the call"
                 reason = (
                     f"The workflow '{workflow.name}' cannot start, because these needs are "
-                    f"empty: {names}. Give each a value in the call"
-                    f"{' or in the row' if record else ''}, then start the workflow again."
+                    f"empty: {names}. Give each a value in {source}, then start the workflow again."
                 )
             raise HTTPException(status.HTTP_422_UNPROCESSABLE_CONTENT, reason) from error
         # A start whose inputs are all empty gives no input, so it joins the run that waits.
@@ -648,29 +665,36 @@ def declare_start(
         filled = {name: value for name, value in values.model_dump().items() if value is not None}
         checked = await check_repositories(filled, declarations)
         given = await check_sign_ins(checked, declarations)
-        return await started.start(given, subject=row)
+        run_id = await started.start(given, subject=row)
+        message = f"**{label}** started."
+
+        if row:
+            message = f"**{label}** started for {row.key}."
+        return {"id": run_id, "message": message}
 
     if record:
 
         async def start(
             row_id: int, values: Annotated[body_model, body_parameter], session: SessionDep
-        ) -> str:
+        ) -> dict[str, str]:
             row = await get_row(session, started.subject, record, records, row_id)
             return await start_run(session, values, row)
 
         path = (
             f"/records/{models.snake_name(record.name)}/{{row_id}}/workflows/{workflow.name}/start"
         )
+        description = f"Start {workflow.name} on a {record.name}."
     else:
 
-        async def start(values: Annotated[body_model, body_parameter], session: SessionDep) -> str:
+        async def start(
+            values: Annotated[body_model, body_parameter], session: SessionDep
+        ) -> dict[str, str]:
             return await start_run(session, values, None)
 
         path = f"/workflows/{workflow.name}/start"
+        description = f"Start {workflow.name}."
 
-    start.__doc__ = workflow.description or (
-        f"Start {workflow.name} on a {record.name}." if record else f"Start {workflow.name}."
-    )
+    start.__doc__ = workflow.description or description
     if workflow.inputs:
         start.__doc__ += f" Inputs: {', '.join(entry.name for entry in workflow.inputs)}."
     router.add_api_route(

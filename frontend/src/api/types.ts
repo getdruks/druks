@@ -739,6 +739,11 @@ export interface WorkflowList {
   invalid: string[]
 }
 
+export interface WorkflowStart {
+  id: string
+  message: string
+}
+
 export interface WorkflowDetail extends WorkflowRow {
   start: PageSnapshot | null
   operations: Operation[]

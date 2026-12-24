@@ -1288,6 +1288,10 @@ no failed run for that workflow, and nothing starts it later by itself. A
 person starts it when it also runs `onDemand`, or another start of the
 workflow does.
 
+The add, edit, remove and start actions return a `message` for the
+[bar on the page](druks-ui.md#actions-and-links). The add, edit and remove
+name the row as its page does. They say "added", "saved" and "removed".
+
 The add answers 201 with the `id` and the key of the new row. `started` holds
 each workflow that started, with the id of its run. `not_started` holds each
 workflow that did not start, with its empty needs. Both lists are always in
@@ -1297,6 +1301,7 @@ the answer:
 {
   "id": 12,
   "key": "getdruks/druks",
+  "message": "**getdruks/druks** added.",
   "started": [{"workflow": "research_vendor", "run": "0197c2f4-6f0e-7c3a-9d53-2f1f5a1f0b11"}],
   "not_started": []
 }
@@ -1334,7 +1339,7 @@ are no change. The edit then starts the workflows that its change starts, as
 [a change of a row](#a-change-of-a-row) says. When it moves the row to the list
 of another row, it also changes the row that listed it before and the row that
 lists it now. The edit and its runs are one transaction. The edit answers 200
-with the `id`, and with `started` and `not_started` as in the add. An edit that
+with `id`, `message`, `started` and `not_started` as in the add. An edit that
 changes nothing answers both lists empty.
 
 Druks makes one remove action for each record that a workflow of the file
@@ -1351,7 +1356,7 @@ transaction of the delete, so a run stays cancelled when the delete fails.
 A removed row that a row lists changes that row, and the remove starts the
 workflows that the change starts, as [a change of a row](#a-change-of-a-row)
 says. A row that Postgres deletes with the row, and a link that Postgres
-empties, change nothing. The remove answers 200 with `started` and
+empties, change nothing. The remove answers 200 with `message`, `started` and
 `not_started`, as in the add.
 
 Druks makes one list action for each record of the file. The action is the
@@ -1438,11 +1443,15 @@ runs wait in the order of their starts
 start joins it. When the going run ends, the next waiting run goes. While a run
 goes, it gives the status of its workflow on the row,
 and an answer to its question goes to it. A start on another row, or of another
-workflow on this row, does not wait. The start answers 202 with the id of the
-new run, also when it waits:
+workflow on this row, does not wait. The start answers 202 with the `id` of the
+run and a `message`, also when the run waits. The message names the workflow
+by its label and gives the row when the workflow has one.
 
 ```json
-"0193f1d2-7c4e-7a10-9b5e-3f2a1c8d9e01"
+{
+  "id": "0193f1d2-7c4e-7a10-9b5e-3f2a1c8d9e01",
+  "message": "**Research vendor** started for getdruks/druks."
+}
 ```
 
 `druks init-db` makes and changes these tables. An App file has no migration

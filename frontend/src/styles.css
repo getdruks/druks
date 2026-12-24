@@ -1597,7 +1597,6 @@ a.dui-status:hover { text-decoration: underline; }
 
 .dui-form { margin: 16px 0; max-width: 520px; }
 .dui-form-desc { font-size: 13px; line-height: 18px; margin: 0 0 16px; }
-.dui-form-live .dui-action-note:empty { display: none; }
 .dui-form-prose { max-width: none; margin: 0; }
 .dui-form-prose .dui-field { margin-bottom: 8px; }
 .dui-form-prose .dui-field-label {
@@ -1667,7 +1666,6 @@ a.dui-status:hover { text-decoration: underline; }
 .dui-upload::file-selector-button:hover { background: var(--druks-color-surface-raised); color: var(--druks-color-text-primary); border-color: var(--druks-color-text-tertiary); }
 .dui-field-help { font-size: 12px; line-height: 16px; margin-top: 6px; }
 .dui-field-error { font-size: 12px; line-height: 16px; margin-top: 6px; color: var(--druks-color-status-danger); }
-.dui-form-error { font-size: 13px; line-height: 18px; color: var(--druks-color-status-danger); margin: 10px 0; }
 .dui-choices { display: flex; flex-wrap: wrap; gap: 12px 16px; }
 .dui-rows { display: grid; gap: 8px; justify-items: start; }
 .dui-rows-table { width: 100%; border-collapse: collapse; }
@@ -1704,8 +1702,29 @@ a.dui-status:hover { text-decoration: underline; }
 .dui-confirm { display: inline-flex; align-items: center; flex-wrap: wrap; gap: 8px; }
 .dui-confirm-ask { font-size: 13px; line-height: 18px; color: var(--druks-color-text-secondary); }
 
-.dui-action-note { font-size: 13px; line-height: 18px; color: var(--druks-color-status-success); margin: 0; }
-.dui-action-note:empty { display: none; }
+.dui-action-bar {
+  --dui-message-color: var(--druks-color-status-success);
+  display: flex; flex: none; align-items: center; gap: 10px; padding: 10px 14px; margin: 0 0 20px;
+  border: 1px solid var(--dui-message-color); border-radius: 8px;
+  background: var(--druks-color-status-success-surface);
+  font-size: 14px; line-height: 20px; overflow-wrap: anywhere;
+}
+.dui-action-bar[role="alert"] {
+  --dui-message-color: var(--druks-color-status-danger);
+  background: var(--druks-color-status-danger-surface);
+}
+.dui-action-bar > svg { flex: none; color: var(--dui-message-color); }
+.dui-action-bar strong { font-weight: 600; }
+.dui-action-bar button {
+  display: inline-flex; margin-left: auto; padding: 0; border: 0; background: none;
+  color: var(--druks-color-text-tertiary); cursor: pointer;
+}
+@media (max-width: 649px) {
+  .dui-action-bar button {
+    flex: none; width: 44px; height: 44px; margin: -14px -14px -14px auto;
+    align-items: center; justify-content: center;
+  }
+}
 
 .dui-action-broken { color: var(--druks-color-text-tertiary); text-decoration: line-through; cursor: help; }
 .dui-table .dui-link { min-height: 32px; }

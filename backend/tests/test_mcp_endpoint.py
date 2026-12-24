@@ -890,7 +890,10 @@ async def test_software_factory_start_opens_the_build_in_the_calling_chat(
         identity={"app_id": "1", "slug": "druks-operator"},
         secrets={"private_key": "operator-pem", "webhook_secret": "hook-secret"},
     )
-    conversation = await Conversation.create(druks_db, account_id=account.id, body="Run ENG-831")
+    set_endpoint("https://druks.example.com")
+    conversation = await Conversation.create(
+        druks_db, account_id=account.id, body="!software_factory.start ENG-831 acme/app"
+    )
 
     class _Tracker(Tracker):
         async def get_ticket(self, key):
@@ -922,27 +925,37 @@ async def test_software_factory_start_opens_the_build_in_the_calling_chat(
     async def _get_tracker(cls, source=None):
         return _Tracker(status_names={})
 
-    started_in = []
-
-    async def start(cls, **kwargs):
-        started_in.append(current_conversation_id.get())
-        return "build-run-id"
-
     monkeypatch.setattr(SoftwareFactory, "get_tracker", classmethod(_get_tracker))
-    monkeypatch.setattr(Build, "start", classmethod(start))
+    monkeypatch.setattr(Build, "start", classmethod(_START_WORKFLOW))
 
     async with live(app):
-        result = await server.run_tool(
-            druks_db,
-            conversation,
-            "software_factory_start",
-            {"ticket": "ENG-831", "repo": "acme/app"},
-            allowed_tools=Toolkit.ALL,
-            key_name=CHAT_KEY_NAME,
-        )
+        await chat.deliver_pending(druks_db, conversation)
 
-    assert result == "build-run-id"
-    assert started_in == [conversation.id]
+    [run] = await druks_db.scalars(select(Run))
+    assert run.conversation_id == conversation.id
+    await druks_db.refresh(conversation, ["messages"])
+    _, note, reply = conversation.messages
+    assert "**Build** started for ENG-831." in note.body
+    assert reply.body == f"Build started. [Open the run](https://druks.example.com/runs/{run.id})"
+
+
+@pytest.mark.parametrize("result", [{"id": "ENG-831"}, "Done", ["ENG-831"]])
+async def test_a_command_without_a_workflow_start_looks_up_no_run(
+    account, druks_db, monkeypatch, result
+):
+    conversation = await Conversation.create(druks_db, account_id=account.id)
+    command = await conversation.create_message(druks_db, "!tickets.latest")
+    tool = ("tickets_latest", {"required": []})
+    monkeypatch.setattr(chat, "get_chat_command", AsyncMock(return_value=tool))
+    monkeypatch.setattr(chat, "run_tool", AsyncMock(return_value=result))
+    lookup = AsyncMock(wraps=druks_db.get)
+    monkeypatch.setattr(druks_db, "get", lookup)
+
+    await chat.deliver_command(druks_db, conversation, command)
+
+    assert all(call.args[0] is not Run for call in lookup.await_args_list)
+    await druks_db.refresh(conversation, ["messages"])
+    assert conversation.messages[-1].body == "`!tickets.latest` is done."
 
 
 async def test_get_usage_reads_within_budget(app, pat_token):
@@ -1044,7 +1057,7 @@ async def test_a_chat_key_needs_a_chat_and_only_druks_starts_a_run(
         repeated = await client.post(path, headers=headers, json=values)
     assert repeated.status_code == 409
     [run] = await druks_db.scalars(select(Run))
-    assert run.id == started
+    assert run.id == started["id"]
 
 
 async def test_the_chat_keeps_the_whole_start_and_rolls_back_its_work(

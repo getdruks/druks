@@ -1,4 +1,7 @@
-import type { ReactNode } from 'react'
+import { useContext, type ReactNode } from 'react'
+
+import { ActionBar } from '../druksui/ActionBar'
+import { ActionMessageContext, AppPathContext } from '../druksui/pages'
 
 /**
  * Page — the shell every route renders its content inside.
@@ -24,9 +27,13 @@ interface PageProps {
 }
 
 export function Page({ children, className, header, scroll = 'page', inset = false }: PageProps) {
+  const { message, showMessage } = useContext(ActionMessageContext)
+  const appPath = useContext(AppPathContext)
   const cls = ['page-shell', className].filter(Boolean).join(' ')
   return (
     <div className={cls} data-scroll={scroll} data-inset={inset}>
+      {message && <ActionBar message={message} onClose={() => showMessage(null)} />}
+      {appPath}
       {header !== undefined && <div className="page-shell-header">{header}</div>}
       <div className="page-shell-body">{children}</div>
     </div>

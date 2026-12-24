@@ -1,11 +1,13 @@
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query'
 import { act, cleanup, fireEvent, render, screen, waitFor, within } from '@testing-library/react'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
-import { Router } from 'wouter'
+import { Route, Router, Switch } from 'wouter'
 import { memoryLocation } from 'wouter/memory-location'
 
 import { ApiError, api } from '../api/client'
 import type { Action, App, Block, Field, Operation, PageEntry, PageSnapshot } from '../api/types'
+import { Page } from '../components/Page'
+import { ActionMessages } from './ActionBar'
 import { AppPage } from './AppPage'
 import { Blocks } from './Blocks'
 import { PagesContext } from './pages'
@@ -55,17 +57,19 @@ afterEach(() => {
 function renderBlocks(blocks: Block[]) {
   const location = memoryLocation({ path: '/field_notes/notes/new', record: true })
   const queryClient = new QueryClient({ defaultOptions: { queries: { retry: false } } })
-  const rendered = render(
-    <QueryClientProvider client={queryClient}>
-      <Router hook={location.hook} searchHook={location.searchHook}>
-        <PagesContext.Provider
-          value={{ app: 'field_notes', pages: PAGES, operations: OPERATIONS }}
-        >
-          <Blocks blocks={blocks} />
-        </PagesContext.Provider>
-      </Router>
-    </QueryClientProvider>,
-  )
+  const rendered = render(<Blocks blocks={blocks} />, {
+    wrapper: ({ children }) => (
+      <QueryClientProvider client={queryClient}>
+        <Router hook={location.hook} searchHook={location.searchHook}>
+          <ActionMessages>
+            <PagesContext.Provider value={{ app: 'field_notes', pages: PAGES, operations: OPERATIONS }}>
+              <Page>{children}</Page>
+            </PagesContext.Provider>
+          </ActionMessages>
+        </Router>
+      </QueryClientProvider>
+    ),
+  })
   return { ...rendered, queryClient, location }
 }
 
@@ -82,7 +86,7 @@ const ROSTER: App[] = [
     subjectTypes: [],
     hasFrontend: false,
     navigation: [],
-    pages: [{
+    pages: [...PAGES, {
       name: 'new_note',
       label: 'new note',
       path: '/field_notes/notes/new',
@@ -98,17 +102,23 @@ function notePage(fields: Field[]): PageSnapshot {
   return { title: 'New note', description: '', controls: [], blocks: [form(fields)], follows: null }
 }
 
-function renderPage() {
+function renderPage(path = '/field_notes/notes/new') {
   listApps.mockResolvedValue(ROSTER)
-  const memory = memoryLocation({ path: '/field_notes/notes/new' })
+  const memory = memoryLocation({ path, record: true })
   const queryClient = new QueryClient({ defaultOptions: { queries: { retry: false } } })
-  return render(
+  const rendered = render(
     <QueryClientProvider client={queryClient}>
       <Router hook={memory.hook} searchHook={memory.searchHook}>
-        <AppPage app="field_notes" page="new_note" />
+        <ActionMessages>
+          <Switch>
+            <Route key="notes" path="/field_notes"><AppPage app="field_notes" page="notes" /></Route>
+            <Route key="new_note" path="/field_notes/notes/new"><AppPage app="field_notes" page="new_note" /></Route>
+          </Switch>
+        </ActionMessages>
       </Router>
     </QueryClientProvider>,
   )
+  return { ...rendered, memory }
 }
 
 function action(overrides: Partial<Action> = {}): Action {
@@ -380,6 +390,22 @@ describe('submitting a form', () => {
     expect(screen.getByRole('dialog', { name: 'Write a note' })).toBeTruthy()
   })
 
+  it('moves the message from the dialog to the page after a successful retry', async () => {
+    callOperation.mockRejectedValueOnce(new ApiError('Conflict', 409, 'This note exists.'))
+    renderBlocks([action({ fields: [BODY], refresh: 'none' })])
+    fireEvent.click(screen.getByRole('button', { name: 'Save' }))
+    fireEvent.click(dialogAction('Save'))
+
+    const dialog = screen.getByRole('dialog', { name: 'Save' })
+    expect((await within(dialog).findByRole('alert')).textContent).toBe('This note exists.')
+    fireEvent.change(within(dialog).getByLabelText(/Note/), { target: { value: 'New note' } })
+    fireEvent.click(dialogAction('Save'))
+
+    const bar = await screen.findByRole('status')
+    expect(bar.textContent).toBe('Save done.')
+    expect(bar.closest('dialog')).toBeNull()
+  })
+
   it('disables dialog dismissal while the action runs', async () => {
     let release = () => {}
     callOperation.mockReturnValueOnce(
@@ -436,7 +462,7 @@ describe('submitting a form', () => {
     expect(callOperation).toHaveBeenCalledWith('POST', '/api/field_notes/notes/7/gist', {
       body: 'Fan noise.',
     })
-    await waitFor(() => expect(screen.getByText('Clear the gist — done')).toBeTruthy())
+    await waitFor(() => expect(screen.getByText('Clear the gist done.')).toBeTruthy())
   })
 
   it('clears a field error from an extra action when Save then succeeds', async () => {
@@ -463,7 +489,7 @@ describe('submitting a form', () => {
     fireEvent.click(screen.getByRole('button', { name: 'Save' }))
 
     await waitFor(() => expect(screen.queryByText('Field required')).toBeNull())
-    expect(screen.getByText('Save — done')).toBeTruthy()
+    expect(screen.getByText('Save done.')).toBeTruthy()
   })
 
   it('does not send a second form action while the first is pending', async () => {
@@ -503,6 +529,34 @@ describe('submitting a form', () => {
     expect(callOperation).toHaveBeenCalledWith('POST', '/api/field_notes/notes', {
       body: 'Fan noise.',
     })
+  })
+
+  it('shows no bar after a live form succeeds', async () => {
+    callOperation.mockResolvedValueOnce({ message: 'Draft saved.' })
+    renderBlocks([form([BODY], action({ refresh: 'none' }), { submit: 'change' })])
+    const note = screen.getByLabelText(/Note/)
+    fireEvent.change(note, { target: { value: 'Draft' } })
+    await act(async () => { fireEvent.blur(note) })
+
+    expect(callOperation).toHaveBeenCalledOnce()
+    expect(screen.queryByRole('status')).toBeNull()
+  })
+
+  it('shows a live form refusal above the page title', async () => {
+    callOperation.mockRejectedValueOnce(new ApiError('Conflict', 409, 'This note is locked.'))
+    readPage.mockResolvedValue({
+      ...notePage([]),
+      blocks: [form([BODY], action(), { submit: 'change' })],
+    })
+    renderPage()
+    const note = await screen.findByLabelText(/Note/)
+    fireEvent.change(note, { target: { value: 'Draft' } })
+    fireEvent.blur(note)
+
+    const bar = await screen.findByRole('alert')
+    expect(bar.textContent).toBe('This note is locked.')
+    const title = screen.getByRole('heading', { level: 1 })
+    expect(bar.compareDocumentPosition(title) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy()
   })
 
   it('draws the title of a prose form as a text area that holds one line', async () => {
@@ -840,11 +894,11 @@ describe('submitting a form', () => {
         { loc: ['body', 'crates', 0, 'size', 'int'], msg: 'Input should be a valid integer' },
       ]),
     )
-    renderBlocks([form([CRATES], action({ refresh: 'none' }))])
+    const { container } = renderBlocks([form([CRATES], action({ refresh: 'none' }))])
 
     fireEvent.click(screen.getByRole('button', { name: 'Save' }))
 
-    expect(await screen.findByRole('alert')).toHaveProperty(
+    expect(await within(container.querySelector('form')!).findByRole('alert')).toHaveProperty(
       'textContent',
       'Row 1, Size: Input should be a valid integer',
     )
@@ -855,11 +909,14 @@ describe('submitting a form', () => {
       new ApiError('validation', 422, [{ loc: ['body', 'brief', 'size'], msg: 'Field required' }]),
     )
     const brief: Field = { ...CRATES, name: 'brief', label: 'Brief', value: [], maxRows: null, isMany: false }
-    renderBlocks([form([brief], action({ refresh: 'none' }))])
+    const { container } = renderBlocks([form([brief], action({ refresh: 'none' }))])
 
     fireEvent.click(screen.getByRole('button', { name: 'Save' }))
 
-    expect(await screen.findByRole('alert')).toHaveProperty('textContent', 'Size: Field required')
+    expect(await within(container.querySelector('form')!).findByRole('alert')).toHaveProperty(
+      'textContent',
+      'Size: Field required',
+    )
   })
 
   it('fills the path from the payload and sends what is left as the body', async () => {
@@ -912,13 +969,58 @@ describe('submitting a form', () => {
     expect(screen.getByText('Save')).toBeTruthy()
   })
 
+  it('shows the correction above the title and keeps the edit', async () => {
+    callOperation.mockRejectedValueOnce(
+      new ApiError('validation', 422, [{ loc: ['body', 'body'], msg: 'Use a shorter note.' }]),
+    )
+    readPage.mockResolvedValue(notePage([BODY]))
+    renderPage()
+    const note = await screen.findByLabelText(/Note/)
+    fireEvent.change(note, { target: { value: 'A long note' } })
+    fireEvent.click(screen.getByText('Save'))
+
+    const reason = await screen.findByText('Correct the field that is marked.')
+    const bar = reason.closest('[role="alert"]')!
+    const title = screen.getByRole('heading', { level: 1 })
+    expect(bar.compareDocumentPosition(title) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy()
+    expect(note.getAttribute('aria-describedby')?.split(' ')).toContain(screen.getByText('Use a shorter note.').id)
+    expect(note).toHaveProperty('value', 'A long note')
+  })
+
+  it('shows only the reasons with no field in the bar', async () => {
+    callOperation.mockRejectedValueOnce(new ApiError('validation', 422, [
+      { loc: ['body', 'body'], msg: 'Use a shorter note.' },
+      { loc: ['body', 'list'], msg: 'The list is full' },
+      { loc: ['body', 'source'], msg: 'Field required' },
+    ]))
+    readPage.mockResolvedValue(notePage([BODY]))
+    renderPage()
+    fireEvent.click(await screen.findByText('Save'))
+    const reason = await screen.findByText('list: The list is full; source: Field required')
+    expect(reason.closest('[role="alert"]')).toBeTruthy()
+    expect(reason.closest('form')).toBeNull()
+    expect(screen.getByText('Use a shorter note.')).toBeTruthy()
+  })
+
   it('shows a failure the operator can read when it belongs to no field', async () => {
     callOperation.mockRejectedValueOnce(new ApiError('the note service is down', 503, 'down'))
     renderBlocks([form([BODY], action({ refresh: 'none' }))])
 
     fireEvent.click(screen.getByText('Save'))
 
-    await waitFor(() => expect(screen.getByText('the note service is down')).toBeTruthy())
+    await waitFor(() => expect(screen.getByText('down')).toBeTruthy())
+  })
+
+  it('keeps the row on the page when an action fails', async () => {
+    callOperation.mockRejectedValueOnce(new ApiError('Conflict', 409, 'This note exists.'))
+    readPage.mockResolvedValue({ ...notePage([]), controls: [action()], blocks: [{ block: 'text', text: 'First note' }] })
+    renderPage()
+    await screen.findByText('First note')
+    fireEvent.click(screen.getByText('Save'))
+
+    expect((await screen.findByRole('alert')).textContent).toBe('This note exists.')
+    expect(screen.getByText('First note')).toBeTruthy()
+    expect(readPage).toHaveBeenCalledTimes(1)
   })
 
   it('leaves the typed value in place when the submit fails', async () => {
@@ -928,7 +1030,7 @@ describe('submitting a form', () => {
 
     fireEvent.click(screen.getByText('Save'))
 
-    await waitFor(() => expect(screen.getByText('the note service is down')).toBeTruthy())
+    await waitFor(() => expect(screen.getByText('down')).toBeTruthy())
     expect((screen.getByLabelText(/Note/) as HTMLInputElement).value).toBe('fix me and retry')
   })
 })
@@ -971,7 +1073,7 @@ describe('what an action does next', () => {
     )
   })
 
-  it('navigates to the link it carries, and refreshes nothing', async () => {
+  it('navigates to the link it carries without refreshing the source page', async () => {
     const { location, queryClient } = renderBlocks([
       form(
         [BODY],
@@ -987,6 +1089,99 @@ describe('what an action does next', () => {
 
     await waitFor(() => expect(location.history.at(-1)).toBe('/field_notes'))
     expect(invalidate).not.toHaveBeenCalled()
+  })
+
+  it('keeps the saved row in bold above the page without a timeout', async () => {
+    callOperation.mockResolvedValueOnce({ id: 7, message: '**First note** saved.' })
+    readPage.mockResolvedValue({ ...notePage([]), blocks: [action({ refresh: 'none' })] })
+    renderPage()
+    const save = await screen.findByText('Save')
+    vi.useFakeTimers()
+    try {
+      await act(async () => { fireEvent.click(save) })
+      act(() => { vi.advanceTimersByTime(4000) })
+    } finally {
+      vi.useRealTimers()
+    }
+    const bar = screen.getByRole('status')
+    expect(bar.textContent).toBe('First note saved.')
+    expect(bar.querySelector('strong')?.textContent).toBe('First note')
+    expect(bar.parentElement?.firstElementChild).toBe(bar)
+  })
+
+  it('keeps a closed message off the page after a reload', async () => {
+    readPage.mockResolvedValue(notePage([BODY]))
+    const { unmount, memory } = renderPage()
+    fireEvent.click(await screen.findByText('Save'))
+    fireEvent.click(await screen.findByRole('button', { name: 'Close the message' }))
+    expect(screen.queryByRole('status')).toBeNull()
+    unmount()
+    renderPage(memory.history.at(-1))
+    await screen.findByText('Save')
+    expect(screen.queryByRole('status')).toBeNull()
+  })
+
+  it('replaces a package operation message when a different control succeeds', async () => {
+    callOperation.mockResolvedValueOnce({ message: 'A copy is ready.' })
+    readPage.mockResolvedValue({
+      ...notePage([BODY]),
+      controls: [action({ label: 'Copy', refresh: 'none' })],
+    })
+    renderPage()
+    fireEvent.click(await screen.findByText('Copy'))
+    expect((await screen.findByRole('status')).textContent).toBe('A copy is ready.')
+    fireEvent.click(screen.getByText('Save'))
+    await waitFor(() => expect(screen.getByRole('status').textContent).toBe('Save done.'))
+  })
+
+  it('clears the message when the person leaves the page', async () => {
+    const { location } = renderBlocks([action({ refresh: 'none' })])
+    fireEvent.click(screen.getByText('Save'))
+    expect((await screen.findByRole('status')).textContent).toBe('Save done.')
+
+    act(() => location.navigate('/field_notes'))
+    act(() => location.navigate('/field_notes/notes/new'))
+    expect(screen.queryByRole('status')).toBeNull()
+  })
+
+  it('opens the cached list with the new row and its message', async () => {
+    const list: PageSnapshot = {
+      title: 'Notes', description: '', follows: null, blocks: [],
+      controls: [{ block: 'link', label: 'Add note', page: 'new_note', arguments: {}, url: '', subject: null }],
+    }
+    const link = { block: 'link', label: 'Notes', page: 'notes', arguments: {}, url: '', subject: null } as const
+    const add = { ...notePage([]), blocks: [form([BODY], action({ link }))] }
+    readPage
+      .mockResolvedValueOnce(list)
+      .mockResolvedValueOnce(add)
+      .mockResolvedValue({ ...list, blocks: [{ block: 'text', text: 'New entry' }] })
+    callOperation.mockResolvedValueOnce({ message: '**New entry** added.' })
+    const { memory } = renderPage('/field_notes')
+    fireEvent.click(await screen.findByText('Add note'))
+    fireEvent.change(await screen.findByLabelText(/Note/), { target: { value: 'New entry' } })
+    fireEvent.click(screen.getByText('Save'))
+
+    await screen.findByRole('heading', { name: 'Notes' })
+    expect((await screen.findByRole('status')).textContent).toBe('New entry added.')
+    expect(screen.getAllByText('New entry')).toHaveLength(2)
+    expect(memory.history.at(-1)).toBe('/field_notes')
+  })
+
+  it('keeps the remove message when the link gives the app address', async () => {
+    const remove = action({
+      label: 'Remove',
+      link: { block: 'link', label: '', page: '', arguments: {}, url: '/field_notes', subject: null },
+    })
+    readPage
+      .mockResolvedValueOnce({ ...notePage([]), controls: [remove] })
+      .mockResolvedValue({ title: 'Notes', description: '', controls: [], blocks: [], follows: null })
+    callOperation.mockResolvedValueOnce({ message: '**First note** removed.' })
+    const { memory } = renderPage()
+    fireEvent.click(await screen.findByRole('button', { name: 'Remove' }))
+
+    await screen.findByRole('heading', { name: 'Notes' })
+    expect(memory.history.at(-1)).toBe('/field_notes')
+    expect(screen.getByRole('status').textContent).toBe('First note removed.')
   })
 
   it('reads the page and swaps only the region it sits in', async () => {
@@ -1120,7 +1315,7 @@ describe('what an action does next', () => {
 
     fireEvent.click(screen.getByText('Save'))
 
-    await waitFor(() => expect(screen.getByText('Save — done')).toBeTruthy())
+    await waitFor(() => expect(screen.getByText('Save done.')).toBeTruthy())
     expect(assign).not.toHaveBeenCalled()
   })
 
@@ -1136,62 +1331,32 @@ describe('what an action does next', () => {
   })
 
   it('starts a refreshed form over when its fields change', () => {
-    const { rerender, queryClient, location } = renderBlocks([form([BODY], action({ refresh: 'none' }))])
+    const { rerender } = renderBlocks([form([BODY], action({ refresh: 'none' }))])
     fireEvent.change(screen.getByLabelText(/Note/), { target: { value: 'typed' } })
     expect((screen.getByLabelText(/Note/) as HTMLInputElement).value).toBe('typed')
 
-    rerender(
-      <QueryClientProvider client={queryClient}>
-        <Router hook={location.hook} searchHook={location.searchHook}>
-          <PagesContext.Provider
-            value={{ app: 'field_notes', pages: PAGES, operations: OPERATIONS }}
-          >
-            <Blocks
-              blocks={[form([{ ...BODY, name: 'summary', label: 'Summary' }], action())]}
-            />
-          </PagesContext.Provider>
-        </Router>
-      </QueryClientProvider>,
-    )
+    rerender(<Blocks blocks={[form([{ ...BODY, name: 'summary', label: 'Summary' }], action())]} />)
 
     expect((screen.getByLabelText(/Summary/) as HTMLInputElement).value).toBe('')
   })
 
   it('keeps a half-filled value across an unsolicited same-shape refresh', () => {
-    const { rerender, queryClient, location } = renderBlocks([form([BODY], action({ refresh: 'none' }))])
+    const { rerender } = renderBlocks([form([BODY], action({ refresh: 'none' }))])
     fireEvent.change(screen.getByLabelText(/Note/), { target: { value: 'half typed' } })
 
-    rerender(
-      <QueryClientProvider client={queryClient}>
-        <Router hook={location.hook} searchHook={location.searchHook}>
-          <PagesContext.Provider
-            value={{ app: 'field_notes', pages: PAGES, operations: OPERATIONS }}
-          >
-            <Blocks blocks={[form([{ ...BODY, value: 'a background value' }], action())]} />
-          </PagesContext.Provider>
-        </Router>
-      </QueryClientProvider>,
-    )
+    rerender(<Blocks blocks={[form([{ ...BODY, value: 'a background value' }], action())]} />)
 
     expect((screen.getByLabelText(/Note/) as HTMLInputElement).value).toBe('half typed')
   })
 
   it('shows the new declared value when a same-shape refresh arrives after a successful submit with no own refresh', async () => {
-    const { rerender, queryClient, location } = renderBlocks([form([BODY], action({ refresh: 'none' }))])
+    const { rerender } = renderBlocks([form([BODY], action({ refresh: 'none' }))])
     fireEvent.change(screen.getByLabelText(/Note/), { target: { value: 'operator typed' } })
     fireEvent.click(screen.getByText('Save'))
     await waitFor(() => expect(callOperation).toHaveBeenCalled())
 
     rerender(
-      <QueryClientProvider client={queryClient}>
-        <Router hook={location.hook} searchHook={location.searchHook}>
-          <PagesContext.Provider
-            value={{ app: 'field_notes', pages: PAGES, operations: OPERATIONS }}
-          >
-            <Blocks blocks={[form([{ ...BODY, value: 'background declared' }], action({ refresh: 'none' }))]} />
-          </PagesContext.Provider>
-        </Router>
-      </QueryClientProvider>,
+      <Blocks blocks={[form([{ ...BODY, value: 'background declared' }], action({ refresh: 'none' }))]} />,
     )
 
     expect((screen.getByLabelText(/Note/) as HTMLInputElement).value).toBe('background declared')
@@ -1487,10 +1652,11 @@ describe('an upload field', () => {
     const { container } = renderBlocks([form([PHOTO])])
     pick(container, new File(['jpeg bytes'], 'huge.jpg', { type: 'image/jpeg' }))
 
-    fireEvent.submit(container.querySelector('form')!)
+    const formElement = container.querySelector('form')!
+    fireEvent.submit(formElement)
 
     await waitFor(() =>
-      expect(screen.getByRole('alert').textContent).toContain('larger than 25 MB'),
+      expect(within(formElement).getByRole('alert').textContent).toContain('larger than 25 MB'),
     )
     expect(callOperation).not.toHaveBeenCalled()
     expect(container.querySelector('.dui-field-error')).toBeTruthy()
@@ -1576,9 +1742,12 @@ describe('a multi-upload field', () => {
 
     fireEvent.click(screen.getByRole('button', { name: 'Remove shopfront.jpg' }))
     expect(input.checkValidity()).toBe(false)
-    fireEvent.submit(container.querySelector('form')!)
+    const formElement = container.querySelector('form')!
+    fireEvent.submit(formElement)
 
-    await waitFor(() => expect(screen.getByRole('alert').textContent).toBe('Choose at least one file.'))
+    await waitFor(() =>
+      expect(within(formElement).getByRole('alert').textContent).toBe('Choose at least one file.'),
+    )
     expect(upload).not.toHaveBeenCalled()
     expect(callOperation).not.toHaveBeenCalled()
   })
@@ -1616,9 +1785,10 @@ describe('a multi-upload field', () => {
     const input = screen.getByLabelText('Photos')
     fireEvent.change(input, { target: { files: [SHOPFRONT, INTERIOR] } })
 
-    fireEvent.submit(container.querySelector('form')!)
+    const formElement = container.querySelector('form')!
+    fireEvent.submit(formElement)
 
-    const error = await screen.findByRole('alert')
+    const error = await within(formElement).findByRole('alert')
     expect(error.textContent).toContain('larger than 25 MB')
     expect(input.getAttribute('aria-invalid')).toBe('true')
     expect(input.getAttribute('aria-describedby')?.split(' ')).toContain(error.id)
@@ -1626,7 +1796,7 @@ describe('a multi-upload field', () => {
     expect(screen.getByText('shopfront.jpg')).toBeTruthy()
     expect(screen.getByText('interior.jpg')).toBeTruthy()
     fireEvent.click(screen.getByRole('button', { name: 'Remove interior.jpg' }))
-    fireEvent.submit(container.querySelector('form')!)
+    fireEvent.submit(formElement)
     await waitFor(() =>
       expect(callOperation).toHaveBeenCalledWith('POST', '/api/field_notes/notes', {
         photos: ['id-shopfront.jpg'],
