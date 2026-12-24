@@ -34,7 +34,7 @@ them, copy the same files from a newer release.
 
 `src/App.tsx` is the platform shell. It owns:
 
-- The work sidebar and searchable installed app roster
+- The dock, the page column, and the All apps list
 - Settings
 - Dashboard, Chat, Activity, Usage, Schedules, Agents, Browsers, and Workflows
 - Shared routing and fallback behavior.
@@ -53,18 +53,22 @@ content before the right column.
 
 Bundled app UI lives under `src/apps/<name>/`. Its module calls
 `registerAppUI()` with routes and an optional home path. A Python-page app
-declares subnav tabs on its backend class; the roster supplies them. An app
+declares navigation links on its backend class. The roster supplies them. An app
 that ships its own JavaScript sets `navigation` on the registration, or
-`navigationFor` when the tabs depend on settings.
+`navigationFor` when the links depend on settings.
 Import the module one time from `src/apps/index.ts`. The shell finds the
 registration and does not hardcode the app name.
 
-The work sidebar keeps the same destinations across app pages. The Dashboard
-opens at `/`. The links are one list: Dashboard, Chat, Activity, Usage, Schedules,
-Agents, Browsers, and Workflows. Apps come after it. App-declared navigation
-appears below the page header. Settings opens from the bottom of the sidebar.
-Below 650 px, a navigation button opens a modal drawer. Escape closes the drawer
-and returns focus to the button.
+The dock links to Home, Chat, each installed app except the builtins, and
+Settings. All apps opens a list that you can search by name. Home opens the
+Dashboard at `/`. The Druks column links to Dashboard, Activity, Workflows,
+Agents, Schedules, Browsers, and Usage, each with its icon. The column of an app
+has no icons. Chat uses its own conversation list.
+
+An app with two or more navigation links shows them in the column. Other
+apps show a link to the app home above the page title. Below 650 px, the
+navigation button opens the dock and column in a drawer. Escape closes the
+open list or drawer and returns focus to its button.
 
 The Dashboard shows members the Workflows table with their own latest runs
 when no app filter is active. The Workflows page at `/workflows` adds List and
@@ -75,7 +79,7 @@ The **Steps** and **YAML** tabs edit the same text. The editor reads events at
 
 Chat uses `/chat`, `/chat/new`, and `/chat/<id>`. Its conversation list and
 thread share the platform shell. Until the steps of Set up Druks are done, a
-visit that opens at `/` goes to that conversation, and Chat in the sidebar leads
+visit that opens at `/` goes to that conversation, and Chat in the dock leads
 to it. `/api/auth/me` gives the steps. The shell reads it again every ten seconds
 while a step is left, and the thread reads it again after each snapshot of Set up
 Druks. The thread receives ACP events through an
@@ -109,7 +113,7 @@ Each recording has one address for its live screen and its player. See
 [Browser](../docs/chat.md#browser) for permissions and retention.
 
 App settings use `/apps/<name>/settings` in the work context. A gear beside the
-app name in the header opens this route. Settings search also links to app settings.
+app name opens this route for an admin. Settings search also links to app settings.
 Options, Instructions, and Bots appear only when the app declares those controls. These
 sections share one app draft. Leaving the app form offers Save, Discard, and
 Stay. An App file also has a read-only Details tab for an admin at
