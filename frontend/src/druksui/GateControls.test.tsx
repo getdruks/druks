@@ -5,6 +5,7 @@ import { afterEach, describe, expect, it, vi } from 'vitest'
 import { api, ApiError } from '../api/client'
 import type { Gate } from '../api/types'
 import { GateControls } from './GateControls'
+import { ActionMessageContext } from './pages'
 
 vi.mock('../api/client', async (importOriginal) => ({
   ...(await importOriginal<typeof import('../api/client')>()),
@@ -173,6 +174,25 @@ describe('GateControls', () => {
     expect(await screen.findByText('Answer sent.')).toBeTruthy()
     expect(screen.queryByText('Approve')).toBeNull()
     await waitFor(() => expect(getGate).toHaveBeenCalledTimes(2))
+  })
+
+  it('warns and keeps the request when someone answered the round first', async () => {
+    getGate.mockResolvedValue(GATE)
+    answerGate.mockResolvedValue({ run: GATE.run, parkedAt: GATE.parkedAt, result: 'already_answered' })
+    const showMessage = vi.fn()
+    render(
+      <QueryClientProvider client={new QueryClient({ defaultOptions: { queries: { retry: false } } })}>
+        <ActionMessageContext.Provider value={{ message: null, showMessage }}>
+          <GateControls run={GATE.run} />
+        </ActionMessageContext.Provider>
+      </QueryClientProvider>,
+    )
+    fireEvent.click(await screen.findByText('Approve'))
+
+    await waitFor(() => expect(showMessage).toHaveBeenCalledWith({
+      role: 'alert', text: 'This input request has changed.',
+    }))
+    expect(screen.queryByText('Answer sent.')).toBeNull()
   })
 
   it('keeps a sent answer when the next read reports the gate closed', async () => {

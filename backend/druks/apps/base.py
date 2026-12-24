@@ -313,14 +313,11 @@ class App:
     ) -> "dict[tuple[str, str], SubjectStatus]":
         """Where the work on each ``(subject_type, subject_id)`` stands, from the runs
         of this app alone."""
-        from druks.accounts import Account, current_account_id
+        from druks.accounts import current_account_id
         from druks.durable import reads
 
-        account = None
-        if account_id := current_account_id.get():
-            account = await session.get(Account, account_id)
         return await reads.get_statuses_for_subjects(
-            session, identities, workflows=cls.workflows.all(), account=account
+            session, identities, workflows=cls.workflows.all(), account_id=current_account_id.get()
         )
 
     @classmethod
@@ -796,15 +793,12 @@ class App:
 
         async def board(session: AsyncSession, account_id: str | None) -> SubjectList:
             summaries = await cls._list_summaries(subject_class, account_id)
-            account = None
-            if account_id:
-                account = await session.get(Account, account_id)
             statuses = await reads.get_subject_statuses(
                 session,
                 subject_type,
                 [summary.id for summary in summaries],
                 workflows=cls.workflows.all(),
-                account=account,
+                account_id=account_id,
             )
             return SubjectList(
                 rows=[

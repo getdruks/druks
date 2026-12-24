@@ -12,7 +12,6 @@ import { DashboardPage } from './DashboardPage'
 
 vi.mock('../api/client', () => ({ api: {
   dashboardOverview: vi.fn(),
-  dashboardWaiting: vi.fn(),
   getPersonalSettings: vi.fn(),
   services: vi.fn().mockResolvedValue([
     { slug: 'notes_store', title: 'Notes Store', description: 'Keeps notes.', connected: false },
@@ -31,12 +30,6 @@ const empty: DashboardOverview = {
   questions: [], lastFinishedAt: null, lastFailedAt: null,
 }
 const overview = vi.mocked(api.dashboardOverview)
-const counts = vi.mocked(api.dashboardWaiting)
-
-function waitingOnNotes(total: number) {
-  counts.mockResolvedValue({ total, byApp: { notes: total }, byPage: {} })
-}
-
 const href = (link: HTMLElement) => new URL(link.getAttribute('href')!, window.location.origin)
 
 function section(total: number, state: DashboardRun['state']): DashboardSection {
@@ -62,7 +55,6 @@ function mount(apps: string[] = ['notes'], timezone = 'UTC') {
 beforeEach(() => {
   window.history.replaceState(null, '', '/')
   overview.mockReset().mockResolvedValue(empty)
-  counts.mockReset().mockResolvedValue({ total: 0, byPage: {}, byApp: {} })
   registerAppUI({
     name: 'notes', routes: [],
     subjectPath: ({ type, id }, target) => `/${type}/${id}${targetQuery(target)}`,
@@ -86,7 +78,6 @@ describe('Dashboard', () => {
     ['Running only', 0, 9, 0, 'Running work'],
     ['One item', 1, 0, 0, 'Needs you'],
   ] as const)('renders %s with exact totals and bounded previews', async (_, waiting, running, failed, primary) => {
-    counts.mockResolvedValue({ total: waiting, byApp: waiting ? { notes: waiting } : {}, byPage: {} })
     overview.mockResolvedValue({ ...empty,
       needsYou: section(waiting, 'parked'), running: section(running, 'running'), failed: section(failed, 'failed'),
     })
@@ -137,7 +128,6 @@ describe('Dashboard', () => {
   })
 
   it('puts the requested action first and preserves the exact run and request round', async () => {
-    waitingOnNotes(1)
     overview.mockResolvedValue({ ...empty, needsYou: { total: 1, rows: [pending] } })
     mount()
     const card = await screen.findByRole('article')
@@ -152,7 +142,6 @@ describe('Dashboard', () => {
   })
 
   it('uses artifact and input fallbacks and keeps external HTTP(S) destinations exact', async () => {
-    waitingOnNotes(4)
     const requestUrl = 'https://example.com/review?request=one&round=two'
     overview.mockResolvedValue({ ...empty, needsYou: { total: 4, rows: [
       { ...pending, requestLabel: null, artifactTitle: 'Confirm the date' },
@@ -172,7 +161,6 @@ describe('Dashboard', () => {
   })
 
   it('opens the run when no app page shows it, and keeps long context when a destination is unsafe', async () => {
-    counts.mockResolvedValue({ total: 3, byPage: {}, byApp: { notes: 2, no_route: 1 } })
     const subjectKey = 'A long subject '.repeat(16)
     const failure = 'The remote service did not accept the request. '.repeat(40)
     overview.mockResolvedValue({ ...empty, needsYou: { total: 3, rows: [
@@ -188,8 +176,7 @@ describe('Dashboard', () => {
       { ...pending, run: 'failed', subjectType: null, subjectId: null, state: 'failed', failure },
       { ...pending, run: 'orphaned', subjectType: null, subjectId: null, state: 'orphaned' },
     ] } })
-    counts.mockResolvedValue({ total: 0, byPage: {}, byApp: {} })
-    await act(() => client.invalidateQueries({ queryKey: ['dashboard'] }))
+    await act(() => client.invalidateQueries({ queryKey: ['dashboard', 'overview'] }))
     await screen.findByText(failure.trim())
     expect(screen.getByText('The workflow record is missing.')).toBeTruthy()
     expect(screen.getAllByRole('article')).toHaveLength(2)
@@ -214,7 +201,6 @@ describe('Dashboard', () => {
   })
 
   it('puts the questions of the chats first, each with the way to its chat', async () => {
-    counts.mockResolvedValue({ total: 2, byPage: {}, byApp: { notes: 1 } })
     overview.mockResolvedValue({ ...empty, needsYou: { total: 1, rows: [pending] }, questions: [{
       id: 'message-one', conversation: 'chat-one', title: 'Renewal prices', agent: 'Sales researcher',
       question: 'Which price do I quote to Fabrikam?', askedAt: '2026-09-01T00:00:00Z',
@@ -230,27 +216,7 @@ describe('Dashboard', () => {
     expect(screen.getByText('2 things are waiting on you.')).toBeTruthy()
   })
 
-  it('keeps the preview total for overflow when the dock count changes first', async () => {
-    waitingOnNotes(6)
-    overview.mockResolvedValue({ ...empty, needsYou: section(5, 'parked') })
-    mount()
-
-    expect(await screen.findByText('6 things are waiting on you.')).toBeTruthy()
-    expect(screen.getByText('1 more waiting')).toBeTruthy()
-  })
-
-  it('shows the filtered request when the app tile count is zero', async () => {
-    window.history.replaceState(null, '', '/?app=notes')
-    waitingOnNotes(0)
-    overview.mockResolvedValue({ ...empty, needsYou: { total: 1, rows: [pending] } })
-    mount()
-
-    expect(await screen.findByRole('heading', { name: 'Review this note' })).toBeTruthy()
-    expect(screen.getByText('1 thing is waiting on you.')).toBeTruthy()
-  })
-
   it('filters on the server and keeps the URL selection through refresh and Back', async () => {
-    counts.mockResolvedValue({ total: 2, byPage: {}, byApp: { other: 2 } })
     window.history.replaceState(null, '', '/?app=notes')
     const client = mount(['notes', 'other'])
     await screen.findByText('No current work for this app.')
@@ -260,13 +226,8 @@ describe('Dashboard', () => {
     await act(() => client.invalidateQueries({ queryKey: ['dashboard', 'overview'] }))
     expect(document.activeElement).toBe(filter)
     expect(filter.value).toBe('notes')
-    overview.mockResolvedValueOnce({ ...empty, needsYou: { total: 2, rows: [
-      { ...pending, app: 'other' },
-      { ...pending, app: 'other', run: 'run-two', subjectId: '8' },
-    ] } })
     fireEvent.change(filter, { target: { value: 'other' } })
     await waitFor(() => expect(overview).toHaveBeenLastCalledWith('other'))
-    await screen.findByText('2 things are waiting on you.')
     expect(window.location.search).toBe('?app=other')
     await act(async () => {
       window.history.replaceState(null, '', '/?app=notes')
@@ -288,7 +249,6 @@ describe('Dashboard', () => {
     const client = mount()
     expect((await screen.findByRole('alert')).textContent).toContain('No data is available.')
     expect(screen.queryByText('Nothing needs you right now.')).toBeNull()
-    waitingOnNotes(1)
     overview.mockResolvedValue({ ...empty, needsYou: { total: 1, rows: [pending] } })
     fireEvent.click(screen.getByRole('button', { name: 'Retry' }))
     await screen.findByRole('link', { name: 'Review' })
@@ -309,19 +269,7 @@ describe('Dashboard', () => {
     expect((screen.getByRole('combobox') as HTMLSelectElement).value).toBe('gone')
   })
 
-  it('offers Retry when the waiting count fails and the preview succeeds', async () => {
-    counts.mockRejectedValueOnce(new Error('Count unavailable'))
-    mount()
-
-    expect((await screen.findByRole('alert')).textContent).toContain('Count unavailable')
-    expect(screen.queryByText('Nothing needs you right now.')).toBeNull()
-    fireEvent.click(screen.getByRole('button', { name: 'Retry' }))
-
-    expect(await screen.findByText('Nothing needs you right now.')).toBeTruthy()
-  })
-
   it('refills a preview from the API and preserves focus on a remaining request', async () => {
-    waitingOnNotes(5)
     const before = section(5, 'parked')
     overview.mockResolvedValue({ ...empty, needsYou: before })
     const client = mount()
@@ -329,8 +277,7 @@ describe('Dashboard', () => {
     links[1]!.focus()
     const after = [...before.rows.slice(1), { ...pending, run: 'next', subjectKey: 'Next request' }]
     overview.mockResolvedValue({ ...empty, needsYou: { total: 4, rows: after } })
-    waitingOnNotes(4)
-    await act(() => client.invalidateQueries({ queryKey: ['dashboard'] }))
+    await act(() => client.invalidateQueries({ queryKey: ['dashboard', 'overview'] }))
     await screen.findByText('Next request')
     expect(screen.queryByText('parked subject 0')).toBeNull()
     expect(screen.queryByText('1 more waiting')).toBeNull()

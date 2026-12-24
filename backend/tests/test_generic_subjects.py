@@ -209,6 +209,17 @@ async def test_work_in_progress_takes_precedence_over_a_newer_failure(client, dr
     assert detail["status"]["run"] == active_run.id
 
 
+async def test_the_newest_run_of_a_workflow_gives_the_status(druks_db):
+    await _seed_run(druks_db, subject_id="1", state="parked", input_gate="review")
+    newest = await _seed_run(druks_db, subject_id="1", state="running")
+
+    statuses = await get_subject_statuses(druks_db, "thing", ["1"], workflows=[Flow])
+
+    status = statuses["1"]
+    assert (status.run, status.state, status.kind) == (newest.id, "running", Flow.kind)
+    assert not status.gate
+
+
 async def test_a_success_clears_only_its_own_workflows_failure(druks_db):
     await _seed_run(druks_db, subject_id="1", kind=Survey.kind, state="failed")
     cancellation = await _seed_run(druks_db, subject_id="1", kind=Flow.kind, state="cancelled")
@@ -425,6 +436,38 @@ async def test_a_subject_class_reads_only_its_own_apps_runs(druks_db):
     assert (await PullRequest(id="o/r#1").get_status()).run == review.id
     assert (statuses["o/r#1"].run, statuses["o/r#3"].run) == (review.id, None)
     assert [pull_request.id for pull_request in await PullRequest.list_open()] == ["o/r#1"]
+
+
+async def test_a_subject_class_reads_the_status_as_the_caller_sees_it(druks_db):
+    # The person whose run failed can start it again, on a page and in this read.
+    thing = await _seed_run(druks_db, subject_id="1", state="failed")
+    await _seed_run(druks_db, subject_type="ticket", subject_id="o/r#1", state="failed")
+
+    token = current_account_id.set(thing.account_id)
+    try:
+        things = await Thing.get_statuses([1])
+        ticket = await Ticket(id="o/r#1").get_status()
+    finally:
+        current_account_id.reset(token)
+
+    assert (things["1"].can_retry, ticket.can_retry) == (True, True)
+
+
+async def test_a_subject_is_open_while_its_status_is_a_failure(druks_db):
+    # A newer success of another workflow leaves the failure as the status, so the
+    # subject stays open. A newer success of the same workflow closes it.
+    failed = await _seed_run(druks_db, subject_type="ticket", subject_id="o/r#1", state="failed")
+    await _seed_run(
+        druks_db, subject_type="ticket", subject_id="o/r#1", kind=Survey.kind, state="finished"
+    )
+    await _seed_run(druks_db, subject_type="ticket", subject_id="o/r#2", state="failed")
+    await _seed_run(druks_db, subject_type="ticket", subject_id="o/r#2", state="finished")
+
+    statuses = await get_subject_statuses(druks_db, "ticket", ["o/r#1"], workflows=[Flow, Survey])
+    open_tickets = await Ticket.list_open(workflows=[Flow, Survey])
+
+    assert statuses["o/r#1"].run == failed.id
+    assert [ticket.id for ticket in open_tickets] == ["o/r#1"]
 
 
 async def test_the_board_and_its_stream_hand_the_caller_to_list_summaries(druks_db):

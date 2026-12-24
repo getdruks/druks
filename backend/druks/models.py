@@ -289,6 +289,7 @@ class StoredSubject(Model):
         return get_app_by_module(cls.__module__).workflows.all()
 
     async def get_status(self, *, workflow: "type[Workflow] | None" = None) -> "SubjectStatus":
+        from druks.accounts.context import current_account_id
         from druks.db import db_session
         from druks.durable.reads import get_subject_status
 
@@ -297,13 +298,18 @@ class StoredSubject(Model):
         else:
             workflows = self._list_app_workflows()
         return await get_subject_status(
-            db_session(), self.subject_type, str(self.id), workflows=workflows
+            db_session(),
+            self.subject_type,
+            str(self.id),
+            workflows=workflows,
+            account_id=current_account_id.get(),
         )
 
     @classmethod
     async def get_statuses(cls, subject_ids: Sequence[str | int]) -> "dict[str, SubjectStatus]":
         """Where a whole board stands, keyed by subject id — one read for the whole
         board, so a page listing rows does not ask once per row."""
+        from druks.accounts.context import current_account_id
         from druks.db import db_session
         from druks.durable.reads import get_subject_statuses
 
@@ -312,13 +318,14 @@ class StoredSubject(Model):
             cls.subject_type,
             [str(subject_id) for subject_id in subject_ids],
             workflows=cls._list_app_workflows(),
+            account_id=current_account_id.get(),
         )
 
     @classmethod
     async def list_open(
         cls, *, limit: int = 50, workflows: "Sequence[type[Workflow]] | None" = None
     ) -> list[Self]:
-        """The rows whose newest run hasn't handed off — still going, or failed and
+        """The rows whose status is still open — still going, or failed and
         wanting the operator. It counts the runs of its app's workflows, or of
         ``workflows`` when given. What an app's active view lists."""
         # Cycle: the durable read side is built on this module's Base.

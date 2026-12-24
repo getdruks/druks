@@ -94,7 +94,9 @@ class Subject:
 
     async def get_status(self, *, workflow: "type[Workflow] | None" = None) -> "SubjectStatus":
         """Where this subject stands across its app's workflows or for ``workflow`` alone.
-        An open question comes first, then work in progress, then a failure."""
+        A question for the caller comes first, then another open question, then work in
+        progress, then a failure."""
+        from druks.accounts.context import current_account_id
         from druks.durable.reads import get_subject_status
 
         if workflow:
@@ -102,13 +104,18 @@ class Subject:
         else:
             workflows = self._list_app_workflows()
         return await get_subject_status(
-            db_session(), self.subject_type, self.id, workflows=workflows
+            db_session(),
+            self.subject_type,
+            self.id,
+            workflows=workflows,
+            account_id=current_account_id.get(),
         )
 
     @classmethod
     async def get_statuses(cls, subject_ids: Sequence[str]) -> "dict[str, SubjectStatus]":
         """Where a whole board stands, keyed by subject id — one read for the whole
         board, so a page listing subjects does not ask once per row."""
+        from druks.accounts.context import current_account_id
         from druks.durable.reads import get_subject_statuses
 
         return await get_subject_statuses(
@@ -116,14 +123,15 @@ class Subject:
             cls.subject_type,
             list(subject_ids),
             workflows=cls._list_app_workflows(),
+            account_id=current_account_id.get(),
         )
 
     @classmethod
     async def list_open(
         cls, *, limit: int = 50, workflows: "Sequence[type[Workflow]] | None" = None
     ) -> list[Self]:
-        """The subjects of this class whose newest run hasn't handed off — still going,
-        or failed and wanting the operator. It counts the runs of its app's workflows,
+        """The subjects of this class whose status is still open — still going, or failed
+        and wanting the operator. It counts the runs of its app's workflows,
         or of ``workflows`` when given. What an app's active view lists when the subject
         is identity alone; a subject with rows of its own lists them with
         ``StoredSubject.list_open``."""

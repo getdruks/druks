@@ -9,6 +9,7 @@ from typing import TYPE_CHECKING, Literal
 from sqlalchemy import Engine, select
 from sqlalchemy.ext.asyncio import AsyncSession
 
+from druks.accounts.models import Account
 from druks.chat.models import Conversation
 from druks.database import session_scope
 from druks.durable.exceptions import AgentCallNotFound
@@ -32,7 +33,6 @@ from .schemas import (
 )
 
 if TYPE_CHECKING:
-    from druks.accounts.models import Account
     from druks.workflows import Workflow
 
 _TRANSCRIPT_POLL_SECONDS = 0.5
@@ -79,9 +79,10 @@ async def get_subject_status(
     subject_id: str,
     *,
     workflows: "Sequence[type[Workflow]]",
+    account_id: str | None = None,
 ) -> SubjectStatus:
     statuses = await get_statuses_for_subjects(
-        session, [(subject_type, subject_id)], workflows=workflows
+        session, [(subject_type, subject_id)], workflows=workflows, account_id=account_id
     )
     return statuses[(subject_type, subject_id)]
 
@@ -92,7 +93,7 @@ async def get_subject_statuses(
     subject_ids: list[str],
     *,
     workflows: "Sequence[type[Workflow]]",
-    account: "Account | None" = None,
+    account_id: str | None = None,
 ) -> dict[str, SubjectStatus]:
     """The status of every subject on a board, keyed by subject id — one driving-run
     read for the whole page."""
@@ -100,7 +101,7 @@ async def get_subject_statuses(
         session,
         [(subject_type, subject_id) for subject_id in subject_ids],
         workflows=workflows,
-        account=account,
+        account_id=account_id,
     )
     return {subject_id: statuses[(subject_type, subject_id)] for subject_id in subject_ids}
 
@@ -110,10 +111,15 @@ async def get_statuses_for_subjects(
     identities: list[tuple[str, str]],
     *,
     workflows: "Sequence[type[Workflow]]",
-    account: "Account | None" = None,
+    account_id: str | None = None,
 ) -> dict[tuple[str, str], SubjectStatus]:
     """The status of each ``(subject_type, subject_id)`` from the runs of
-    ``workflows``, keyed by it — one driving-run read for subjects of any type."""
+    ``workflows``, keyed by it — one driving-run read for subjects of any type.
+    ``account_id`` is the caller. Their question comes first, and only they get to
+    retry their failed run."""
+    account = None
+    if account_id:
+        account = await session.get(Account, account_id)
     driving_runs = await Run.get_latest_for_subjects(
         session, identities, workflows=[workflow.kind for workflow in workflows], account=account
     )
