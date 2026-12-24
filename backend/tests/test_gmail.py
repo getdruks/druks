@@ -2,6 +2,7 @@ import base64
 import json
 import sys
 import threading
+from email import message_from_bytes, policy
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from importlib import import_module
 from types import SimpleNamespace
@@ -9,6 +10,8 @@ from urllib.parse import parse_qs, urlsplit
 
 import pytest
 from druks.apps import loader
+from druks.files import File
+from druks.files.exceptions import FileTooLargeError
 from druks.manifests.check import check_manifests
 from druks.services import Connection
 
@@ -77,6 +80,9 @@ class Mailbox:
     def __init__(self, labels=None, page_size=100):
         self.labels = {"INBOX": "INBOX", "SPAM": "SPAM", **(labels or {})}
         self.messages = {}
+        self.threads = {}
+        self.signature = None
+        self.sent = []
         self.history = []
         self.history_id = 1000
         self.oldest_position = 1000
@@ -111,7 +117,18 @@ class Mailbox:
             return self.list_history(query)
         if resource == "messages" and message_id in self.messages:
             return 200, self.messages[message_id]
+        if resource == "threads" and message_id in self.threads:
+            return 200, {"messages": self.threads[message_id]}
+        if path == "settings/sendAs":
+            primary = {"sendAsEmail": "person@example.org", "isPrimary": True}
+            if self.signature:
+                primary["signature"] = self.signature
+            return 200, {"sendAs": [{"sendAsEmail": "alias@example.org"}, primary]}
         return 404, refusal(404, "Requested entity was not found.")
+
+    def send(self, message):
+        self.sent.append(message)
+        return 200, {"id": f"sent-{len(self.sent)}", "threadId": message.get("threadId", "new")}
 
     def list_history(self, query):
         start = int(query["startHistoryId"][0])
@@ -149,9 +166,16 @@ class GmailApi(BaseHTTPRequestHandler):
         self.server.requests.append((authorization, path, query))
         mailbox = self.server.mailboxes.get(authorization)
         if mailbox:
-            status, answer = mailbox.answer(path, query)
+            self.give(*mailbox.answer(path, query))
         else:
-            status, answer = 401, refusal(401, "Request had invalid authentication credentials.")
+            self.give(401, refusal(401, "Request had invalid authentication credentials."))
+
+    def do_POST(self) -> None:
+        mailbox = self.server.mailboxes[self.headers["Authorization"]]
+        message = json.loads(self.rfile.read(int(self.headers["Content-Length"])))
+        self.give(*mailbox.send(message))
+
+    def give(self, status, answer) -> None:
         body = json.dumps(answer).encode()
         self.send_response(status)
         self.send_header("Content-Type", "application/json")
@@ -451,3 +475,170 @@ async def test_list_new_messages_reads_each_new_mail_once_in_history_order(gmail
     assert [
         (path, query) for _, path, query in gmail_api.requests if path.startswith("messages/")
     ] == [(f"messages/{message_id}", fields) for message_id in ("b", "a", "deleted", "c")]
+
+
+def thread_mail(message_id, sender, recipient, sent_at, text, **headers):
+    """A mail of a thread as Gmail gives it, with ``sent_at`` in milliseconds."""
+    payload = part("text/plain", text)
+    headers = {"From": sender, "To": recipient, **headers}
+    payload["headers"] += [{"name": name, "value": value} for name, value in headers.items()]
+    return {
+        "id": message_id,
+        "threadId": "thread-1",
+        "internalDate": str(sent_at),
+        "payload": payload,
+    }
+
+
+def read_sent(message):
+    """The mail that ``message``, the body of a send request, holds in ``raw``."""
+    return message_from_bytes(base64.urlsafe_b64decode(message["raw"]), policy=policy.default)
+
+
+async def test_send_message_sends_a_new_mail_with_its_text_in_paragraphs_and_a_file(sign_in):
+    mailbox = Mailbox()
+    gmail = await sign_in(mailbox)
+    plan = File(name="plan.pdf", content_type="application/pdf", content=b"%PDF-1")
+
+    # A template of a manifest file can end a value with a line end.
+    sent = await gmail.send_message(
+        to="ann@example.org\n",
+        subject="The plan\n",
+        body="Hello Ann,\nthe plan is here.\n\nA & B agree.",
+        cc=["bob@example.org", "eve@example.org\n", ""],
+        attachment=plan,
+    )
+
+    assert sent == {"message_id": "sent-1", "thread_id": "new"}
+    [message] = mailbox.sent
+    assert "threadId" not in message
+    mail = read_sent(message)
+    assert (mail["To"], mail["Cc"], mail["Subject"], mail["In-Reply-To"]) == (
+        "ann@example.org",
+        "bob@example.org, eve@example.org",
+        "The plan",
+        None,
+    )
+    plain = mail.get_body(("plain",)).get_content()
+    assert plain.splitlines() == ["Hello Ann,", "the plan is here.", "", "A & B agree."]
+    assert mail.get_body(("html",)).get_content().strip() == (
+        "<p>Hello Ann,<br>the plan is here.</p><p>A &amp; B agree.</p>"
+    )
+    [attachment] = mail.iter_attachments()
+    assert (attachment.get_filename(), attachment.get_content_type()) == (
+        "plan.pdf",
+        "application/pdf",
+    )
+    assert attachment.get_content() == b"%PDF-1"
+
+
+async def test_send_message_refuses_a_file_over_the_size_that_gmail_sends(sign_in):
+    mailbox = Mailbox()
+    gmail = await sign_in(mailbox)
+    tour = File(name="tour.mp4", size=30_000_000, content_type="video/mp4")
+
+    with pytest.raises(FileTooLargeError, match="tour.mp4 exceeds"):
+        await gmail.send_message(
+            to="ann@example.org", subject="The tour", body="Here.", attachment=tour
+        )
+
+    assert not mailbox.sent
+
+
+async def test_send_message_replies_to_the_last_mail_of_a_thread_with_the_signature(
+    gmail_api, sign_in
+):
+    # A mail program reads a message ID only when it is whole on its line.
+    long_id = f"<{'2' * 80}@example.org>"
+    mailbox = Mailbox()
+    mailbox.signature = "<div><b>Ann Lee</b><br>Acme</div>"
+    mailbox.threads = {
+        "thread-1": [
+            {"payload": {"headers": [{"name": "Message-ID", "value": "<1@example.org>"}]}},
+            {
+                "payload": {
+                    "headers": [
+                        {"name": "Message-Id", "value": long_id},
+                        {"name": "References", "value": "<1@example.org>"},
+                    ]
+                }
+            },
+            {
+                "labelIds": ["DRAFT"],
+                "payload": {"headers": [{"name": "Message-ID", "value": "<draft@example.org>"}]},
+            },
+        ]
+    }
+    gmail = await sign_in(mailbox)
+
+    sent = await gmail.send_message(
+        to="bob@example.org",
+        subject="Re: The plan",
+        body="Thanks, Bob.",
+        thread_id="thread-1",
+        has_signature=True,
+    )
+
+    assert sent == {"message_id": "sent-1", "thread_id": "thread-1"}
+    [message] = mailbox.sent
+    assert message["threadId"] == "thread-1"
+    raw = base64.urlsafe_b64decode(message["raw"]).decode()
+    assert f"In-Reply-To: {long_id}\r\n" in raw
+    assert f"References: <1@example.org> {long_id}\r\n" in raw
+    mail = read_sent(message)
+    plain = mail.get_body(("plain",)).get_content()
+    assert plain.splitlines() == ["Thanks, Bob.", "", "Ann Lee", "Acme"]
+    assert mail.get_body(("html",)).get_content().strip() == (
+        "<p>Thanks, Bob.</p><div><b>Ann Lee</b><br>Acme</div>"
+    )
+    headers = {"format": ["metadata"], "metadataHeaders": ["Message-ID", "References"]}
+    assert [(path, query) for _, path, query in gmail_api.requests] == [
+        ("threads/thread-1", headers),
+        ("settings/sendAs", {}),
+    ]
+
+
+async def test_get_thread_gives_the_mails_of_a_thread_oldest_first(gmail_api, sign_in):
+    mailbox = Mailbox()
+    mailbox.threads = {
+        "thread-1": [
+            thread_mail(
+                "a",
+                "Ann <Ann@Example.org>",
+                "bob@example.org",
+                1798106400000,
+                "Hello Bob",
+                Cc="eve@example.org",
+                Subject="The plan",
+            ),
+            thread_mail(
+                "b",
+                "bob@example.org",
+                "",
+                1798110000000,
+                "Thanks, Ann",
+                Subject="Re: The plan",
+            ),
+            {
+                **thread_mail("c", "ann@example.org", "", 1798113600000, "Not sent"),
+                "labelIds": ["DRAFT"],
+            },
+        ]
+    }
+    gmail = await sign_in(mailbox)
+
+    assert await gmail.get_thread("thread-1") == {
+        "subject": "The plan",
+        "last_sender": "bob@example.org",
+        "body": (
+            "### ann@example.org to bob@example.org, eve@example.org, 2026-12-24 10:00 UTC\n\n"
+            "Hello Bob\n\n"
+            "### bob@example.org, 2026-12-24 11:00 UTC\n\n"
+            "Thanks, Ann"
+        ),
+    }
+    assert not await gmail.get_thread("deleted")
+    assert [(path, query) for _, path, query in gmail_api.requests] == [
+        ("threads/thread-1", {"format": ["full"]}),
+        ("threads/deleted", {"format": ["full"]}),
+    ]

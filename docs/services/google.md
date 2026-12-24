@@ -207,6 +207,72 @@ person deleted the mail before the step, the run fails, and the failure names
 the mail. See
 [A step that calls a client](/manifest-files#a-step-that-calls-a-client).
 
+### Send a mail and read a thread in a step
+
+A step sends a mail with `send_message` of the client. The mail goes out from
+the address of the sign-in:
+
+```yaml
+steps:
+  - name: send
+    once: true
+    call: gmail.send_message
+    actor: owner
+    access: [gmail.compose]
+    with:
+      to: "{{ record.email }}"
+      subject: "{{ record.subject }}"
+      body: "{{ workflow.draft }}"
+    outputs:
+      - {name: thread, type: text, from: thread_id}
+```
+
+| Argument | Value |
+| --- | --- |
+| `to` | Address of the recipient. Separate two or more addresses with a comma |
+| `subject` | Subject of the mail |
+| `body` | Plain text of the mail. An empty line starts a paragraph |
+| `cc` | Optional list of addresses that get a copy |
+| `attachment` | Optional file that the mail carries, of 25 MB or less |
+| `thread_id` | Optional Gmail thread ID. The mail is then a reply in that thread |
+| `has_signature` | With `true`, the mail ends with the signature that Gmail adds to a new mail from the address |
+
+Here `owner` is a `user` field of the record, and the mail goes out from the
+Gmail sign-in of that person: see
+[A step that acts as a user](/manifest-files#a-step-that-acts-as-a-user).
+The call gives the `message_id` and the `thread_id` of the mail. It needs
+`gmail.compose`. With `thread_id` or `has_signature: true`, it also reads the
+mailbox, so the step names `gmail.read` in `access` too. A reply answers the
+last mail of the thread. Give it the subject of the thread, because Gmail
+keeps a mail in a thread only when the subjects match. The mail gets no
+signature when Gmail adds none to a new mail from the address. Use
+`once: true`, so that a stop of Druks does not send the mail twice.
+
+A step reads a thread with `get_thread`. It needs `gmail.read`:
+
+```yaml
+steps:
+  - name: read
+    call: gmail.get_thread
+    actor: owner
+    access: [gmail.read]
+    with:
+      thread_id: "{{ record.thread }}"
+    outputs:
+      - {name: conversation, type: markdown, from: body}
+      - {name: subject, type: text, optional: true}
+      - {name: last_sender, type: text}
+```
+
+The call gives the `subject` of the first mail of the thread, the address of
+the sender of the last mail in `last_sender`, and each mail in `body`, the
+oldest first. For each mail, `body` has a heading with the sender, the
+recipients and the time in UTC, and then the text, as `get_message` reads it.
+A draft in the thread is no mail of it. `subject` is null when the first mail
+has no subject.
+When a person deleted the thread before the step, the run fails, and the
+failure names the thread.
+
 ## Start a workflow when a file is added to Google Drive
 
 Druks ships the watcher `google-drive-new-files`. A new `druks.toml` from
@@ -535,7 +601,8 @@ no status, and its `status_code` is `None`.
 ## Gmail in a Python app
 
 `Gmail.get_client(connection)`, from `druks.services.gmail`, gives the client
-of a sign-in. It follows the mailbox of the sign-in with these calls of the
+of a sign-in. It follows the mailbox of the sign-in, and sends mail from it,
+with these calls of the
 [Gmail API](https://developers.google.com/workspace/gmail/api/reference/rest):
 
 - `list_changes(position, kind=..., label=None, limit=50)`, which returns
@@ -550,8 +617,11 @@ of a sign-in. It follows the mailbox of the sign-in with these calls of the
   each as `get_message(message_id, has_body=False)` gives it, and the position
   after it
 - `get_message(message_id, *, has_body=True)`, one mail, or `None` when a
-  person deleted it. It is the step call of the client: see
+  person deleted it. It is a step call of the client: see
   [Read the body of a mail in a step](#read-the-body-of-a-mail-in-a-step)
+- `get_thread(thread_id)` and `send_message(to, subject, body, ...)`, the
+  other step calls of the client: see
+  [Send a mail and read a thread in a step](#send-a-mail-and-read-a-thread-in-a-step)
 - `get_label_id(label)`, Gmail's ID of the label that the mailbox shows under
   the name `label`, or `None` when the mailbox has no such label
 
@@ -593,8 +663,9 @@ snippet, and the dict has no `body`. It returns a dict with these keys:
 The client sends each request once, and does not try it again. When Google
 refuses a request, a call raises `GoogleError`. See
 [When Google refuses a request](#when-google-refuses-a-request). An answer of
-HTTP 404 is an error too, with two exceptions: Gmail no longer has the history
-after the position, or a person deleted the mail.
+HTTP 404 is an error too, with three exceptions: Gmail no longer has the
+history after the position, a person deleted the mail, or a person deleted the
+thread that `get_thread` reads.
 
 ## Google Analytics in a Python app
 
