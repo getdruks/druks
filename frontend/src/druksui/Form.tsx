@@ -51,6 +51,8 @@ export function Form({
 }: Omit<Extract<Block, { block: 'form' }>, 'block'>) {
   const { formActionsElement } = useContext(PagesContext)
   const isInPlace = layout === 'inplace'
+  // The edit of a row of an App file writes only the fields that it gets.
+  const isRowEdit = isInPlace && 'row_id' in action.arguments
   const id = useId()
   const formId = isInPlace ? id : undefined
   const fieldState = useFieldState(fields)
@@ -67,6 +69,18 @@ export function Form({
   function commit(next: Action, values: Payload) {
     edited.current = false
     void run.call(next, values)
+  }
+
+  function getValuesToSend() {
+    const { values, startingValues } = fieldState
+    if (!isRowEdit) return values
+    // A field that the person did not change keeps what a workflow or another person
+    // wrote to the row after the form opened.
+    return Object.fromEntries(
+      Object.entries(values).filter(
+        ([name, value]) => JSON.stringify(value) !== JSON.stringify(startingValues[name]),
+      ),
+    )
   }
 
   const buttons = !isLive && (
@@ -91,7 +105,7 @@ export function Form({
               className={actionButtonClass(extra.tone, isInPlace)}
               disabled={run.blocked}
               aria-busy={run.pending}
-              onClick={() => void run.call(extra, fieldState.values)}
+              onClick={() => void run.call(extra, getValuesToSend())}
             >
               {extra.label}
             </button>
@@ -108,7 +122,7 @@ export function Form({
       onSubmit={(event) => {
         event.preventDefault()
         if (isLive) return
-        void run.call(action, fieldState.values)
+        void run.call(action, getValuesToSend())
       }}
     >
       {title && <h3 className="dui-block-title">{title}</h3>}
@@ -416,21 +430,25 @@ export function useFieldState(fields: Field[]) {
   // edits so the next operation carries the fields that are on screen.
   const shape = fields.map((one) => `${one.field}:${one.name}`).join('|')
   const [known, setKnown] = useState(shape)
-  const [edits, setEdits] = useState<Payload | null>(null)
+  const [edits, setEdits] = useState<{ startingValues: Payload; values: Payload } | null>(null)
   const [resets, setResets] = useState(0)
-  const declared = Object.fromEntries(fields.map(startingValue))
-  const values = edits ?? declared
+  // The starting values are those that the person saw at their first change. A later
+  // read of the page does not replace them.
+  const startingValues = edits?.startingValues ?? Object.fromEntries(fields.map(startingValue))
+  const values = edits?.values ?? startingValues
   if (known !== shape) {
     setKnown(shape)
     setEdits(null)
   }
 
   return {
+    startingValues,
     values,
     resets,
-    change: (name: string, value: unknown) => setEdits({ ...values, [name]: value }),
+    change: (name: string, value: unknown) =>
+      setEdits({ startingValues, values: { ...values, [name]: value } }),
     fill: (next: Payload) => {
-      setEdits(next)
+      setEdits({ startingValues, values: next })
       setResets((count) => count + 1)
     },
     clear: () => {
@@ -570,7 +588,7 @@ export function useAction(fields: Field[] = [], {
     const payload: Payload = { ...values }
     const failures: Record<string, string> = {}
     for (const field of fields) {
-      if (field.field !== 'multi_upload') continue
+      if (field.field !== 'multi_upload' || !Object.hasOwn(values, field.name)) continue
       const files = values[field.name] as File[]
       if (field.isRequired && files.length === 0) {
         failures[field.name] = 'Choose at least one file.'

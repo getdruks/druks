@@ -1784,7 +1784,9 @@ A sign-in starts with the name of the row.
 
 During an edit, the header has **Cancel** and **Save**. It has no **Start**.
 **Cancel** returns to Overview without saving. **Save** returns to Overview
-with a message such as "**Launch video** saved." If Druks refuses the change,
+with a message such as "**Launch video** saved." **Save** sends only the
+fields that you changed. A field that a workflow or another person wrote
+during your edit keeps its new value. If Druks refuses the change,
 the inputs keep what you typed.
 
 Only a record that a workflow works on has a Remove button. It appears in
