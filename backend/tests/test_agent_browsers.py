@@ -27,6 +27,7 @@ from druks.browser.constants import (
 from druks.browser.enums import BrowserClient, BrowserProfilePayloadFormat, BrowserSessionStatus
 from druks.browser.exceptions import (
     AgentBrowserGoneError,
+    BrowserNoProfileError,
     BrowserNotAllowedError,
     BrowserOutsideTurnError,
     BrowserScheduleError,
@@ -513,6 +514,57 @@ async def test_a_chat_keeps_one_browser_for_each_site(druks_db, account, turn, b
     assert tokens == [atlas, beacon, beacon, atlas, atlas]
 
 
+async def test_an_anonymous_page_opens_in_the_chat_s_one_browser_with_no_profile(
+    druks_db, account, turn, boxes, chat
+):
+    profile = await make_profile(druks_db, account)
+    await allow(druks_db, turn, profile)
+
+    async def navigate(url, **arguments):
+        body = {"url": url, **arguments}
+        return await chat.post("/api/browser/navigate", headers=turn.headers, json=body)
+
+    opened = await navigate("https://forms.example/apply", anonymous=True)
+    read = await chat.get("/api/browser/text", headers=turn.headers)
+    await navigate("https://atlas.example/")
+    # A site with a profile opens with no profile too, when the agent asks for it.
+    await navigate("https://atlas.example/pricing", anonymous=True)
+    await chat.get("/api/browser/text", headers=turn.headers)
+
+    assert (opened.status_code, read.json()) == (200, {"text": "Atlas"})
+    assert "readOnly" not in opened.json()
+    no_profile_box, atlas = boxes.boxes
+    assert "DRUKS_BROWSER_SITE='*'" in no_profile_box.launch
+    assert "DRUKS_BROWSER_READ_ONLY" not in no_profile_box.launch
+    tokens = [
+        request.headers["authorization"]
+        for request in boxes.requests
+        if request.url.path != "/evaluate"
+    ]
+    opened_by = (no_profile_box, no_profile_box, atlas, no_profile_box, no_profile_box)
+    assert tokens == [token_of(box) for box in opened_by]
+    recorded = await druks_db.execute(
+        select(BrowserRecording.site, BrowserRecording.profile_id).order_by(BrowserRecording.id)
+    )
+    assert recorded.all() == [(None, None), ("atlas.example", profile.id)]
+
+
+async def test_the_browser_with_no_profile_reports_no_signed_out_profile(
+    druks_db, turn, boxes, chat
+):
+    await chat.post(
+        "/api/browser/navigate",
+        headers=turn.headers,
+        json={"url": "https://forms.example/apply", "anonymous": True},
+    )
+
+    reported = await chat.post("/api/browser/sign-in", headers=turn.headers)
+
+    assert reported.status_code == 409
+    assert reported.json()["detail"] == BrowserNoProfileError().args[0]
+    assert not boxes.released
+
+
 def token_of(box):
     return f"Bearer {box.launch.split('DRUKS_BROWSER_CLIENT_TOKEN=')[1].split()[0]}"
 
@@ -853,28 +905,29 @@ async def test_a_chat_in_a_channel_gets_the_place_when_druks_has_no_address(
     )
 
 
-def navigate_calls(url: str, status: str = "failed") -> dict[str, dict]:
+def navigate_calls(url: str, status: str = "failed", **arguments) -> dict[str, dict]:
     """A browser_navigate call of a reply, as the adapter of each harness reports it."""
+    arguments = {"url": url, **arguments}
     return {
         "claude": {
             "toolCallId": "navigate",
             "status": status,
             "_meta": {"claudeCode": {"toolName": "mcp__druks__browser_navigate"}},
-            "rawInput": {"url": url},
+            "rawInput": arguments,
             "textOffset": 0,
         },
         "codex": {
             "toolCallId": "navigate",
             "status": status,
             "_meta": {"is_mcp_tool_call": True},
-            "rawInput": {"server": "druks", "tool": "browser_navigate", "arguments": {"url": url}},
+            "rawInput": {"server": "druks", "tool": "browser_navigate", "arguments": arguments},
             "textOffset": 0,
         },
         "opencode": {
             "toolCallId": "navigate",
             "status": status,
             "title": "druks_browser_navigate",
-            "rawInput": {"url": url},
+            "rawInput": arguments,
             "textOffset": 0,
         },
     }
@@ -954,6 +1007,16 @@ async def test_a_reply_with_no_profile_for_the_site_asks_to_sign_in(
         "text": "Scout wants to use your browser profile for atlas.example in this chat.",
         "buttons": ["Not now", "Sign in"],
     }
+
+
+async def test_a_reply_whose_last_page_opened_with_no_profile_shows_no_card(
+    druks_db, turn, monkeypatch
+):
+    calls = navigate_calls("https://forms.example/apply", "completed", anonymous=True)
+
+    reply = await finish(druks_db, monkeypatch, turn, [calls["claude"]])
+
+    assert not reply.shown_page
 
 
 async def test_a_reply_in_a_channel_shows_the_card_to_the_web_chat(
@@ -1265,7 +1328,7 @@ async def test_simultaneous_tools_commit_one_recording(druks_db, account, turn, 
     profile = await make_profile(druks_db, account)
     await allow(druks_db, turn, profile)
     first = await AgentBrowser.navigate_in_chat(
-        druks_db, conversation=turn.conversation, url="https://atlas.example/"
+        druks_db, conversation=turn.conversation, url="https://atlas.example/", is_anonymous=False
     )
     second = await AgentBrowser.get_for_chat(druks_db, turn.conversation)
 

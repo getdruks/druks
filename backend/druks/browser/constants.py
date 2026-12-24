@@ -25,6 +25,9 @@ MAX_PLAYED_GAP_SECONDS = 3
 # An agent call's browser keeps only this Redis record, under the call's key:
 # the box and the bridge's token. The tools refuse the key once the record is gone.
 AGENT_BROWSER_KEY_PREFIX = "agent_browser:"
+# What names a browser with no site where a site is text: in the launcher's environment
+# and in the Redis keys of a chat. No site has this name.
+NO_SITE = "*"
 # A Chat browser ends this long after its last tool call: its Redis keys lapse.
 CHAT_BROWSER_IDLE_SECONDS = 15 * 60
 # The lease of its box is one minute longer, so a record never names a reaped box.

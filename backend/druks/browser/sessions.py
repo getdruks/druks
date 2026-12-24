@@ -12,6 +12,7 @@ from druks.accounts.context import current_account_id
 from druks.accounts.models import Account
 from druks.browser.constants import (
     CDP_CONNECT_TIMEOUT_SECONDS,
+    NO_SITE,
     SESSION_EXPORT_TIMEOUT_SECONDS,
     SESSION_LAUNCH_TIMEOUT_SECONDS,
 )
@@ -260,7 +261,7 @@ def get_launch_options(
     if client:
         env["DRUKS_BROWSER_CLIENT"] = client
         env["DRUKS_BROWSER_CLIENT_TOKEN"] = token
-        env["DRUKS_BROWSER_SITE"] = site or "*"
+        env["DRUKS_BROWSER_SITE"] = site or NO_SITE
     if is_recorded:
         env["DRUKS_BROWSER_RECORDED"] = "1"
     if read_only:
@@ -276,17 +277,19 @@ def get_launch_options(
 
 
 async def open_browser(
-    profile: BrowserProfile,
+    profile: BrowserProfile | None,
     *,
     env: dict[str, str],
     proxy: str,
     lease_seconds: int = SANDBOX_HOST_LEASE_SECONDS,
 ) -> str:
     """Start a browser with the profile's state that no block holds, for a web request
-    or a tool call, and return its host id. The caller releases the host, and Drukbox
+    or a tool call, and return its host id. With no profile, the browser has an empty
+    profile and no site. The caller releases the host, and Drukbox
     reaps it after ``lease_seconds``. A request is not a run, so it does not wait for a
     template build. It runs headed, as the sign-in window that made the login does: a
     site that sees one login from a headed and a headless browser can sign it out."""
+    site = profile and profile.site
     try:
         template = await get_template_id(BrowserSession.sandbox, wait=False)
         browser = await sandbox_client.provision(
@@ -296,10 +299,10 @@ async def open_browser(
             lease_seconds=lease_seconds,
         )
     except Exception as error:
-        raise BrowserLaunchError(profile.site, str(error)) from error
+        raise BrowserLaunchError(site, str(error)) from error
     try:
         await seed_state(browser, profile)
-        await launch(browser, profile.site, headless=False, env=env, proxy=proxy)
+        await launch(browser, site, headless=False, env=env, proxy=proxy)
     except BaseException:
         await sandbox_client.release(host_id=browser.id)
         raise
