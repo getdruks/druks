@@ -6,6 +6,7 @@ import type {
   Fact,
   ImageBlock,
   Link,
+  Menu,
   Metric,
   SubjectStatusValue,
   TableColumn,
@@ -16,7 +17,7 @@ import { Markdown } from '../components/Markdown'
 import { RelTime } from '../components/RelTime'
 import { phaseLine } from '../lib/phase'
 import { useFormatters } from '../lib/preferences'
-import { ActionButton } from './Form'
+import { ActionButton, ActionMenu } from './Form'
 import { LinkControl } from './LinkControl'
 import { HasTextFormContext, workState } from './pages'
 import { Image, Status } from './RunBlocks'
@@ -160,18 +161,21 @@ function TextDatum({
   return name
 }
 
-export function Controls({ controls, compact = false }: { controls: (Action | Link)[]; compact?: boolean }) {
-  const linkClass = compact ? 'dui-action druks-button druks-button--compact' : 'dui-action druks-button'
+export function Controls({ controls, header = false }: { controls: (Action | Link | Menu)[]; header?: boolean }) {
+  const linkClass = header ? 'dui-action druks-button druks-button--compact' : 'dui-action druks-button'
   if (controls.length === 0) return null
   return (
     <div className="dui-links">
-      {controls.map((control, index) =>
-        control.block === 'action' ? (
-          <ActionButton key={index} action={control} compact={compact} />
-        ) : (
-          <LinkControl key={index} link={control} className={linkClass} />
-        ),
-      )}
+      {controls.map((control, index) => {
+        switch (control.block) {
+          case 'menu':
+            return <ActionMenu key={index} menu={control} />
+          case 'action':
+            return <ActionButton key={index} action={control} header={header} />
+          case 'link':
+            return <LinkControl key={index} link={control} className={linkClass} />
+        }
+      })}
     </div>
   )
 }

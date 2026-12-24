@@ -3,7 +3,7 @@ from collections.abc import Iterable, Iterator, Sequence
 from datetime import UTC, datetime
 from decimal import Decimal
 from typing import TYPE_CHECKING, Annotated, Literal, TypeVar
-from urllib.parse import quote
+from urllib.parse import quote, urlencode
 
 from pydantic import (
     AfterValidator,
@@ -301,6 +301,13 @@ class Link(PageBlock):
                 # A link without an argument of its page's route has no address.
                 if page.name == self.page and set(page.parameters) <= set(self.arguments):
                     address = f"/{app}{page.get_path(self.arguments)}".rstrip("/")
+                    query = {
+                        name: value
+                        for name, value in self.arguments.items()
+                        if name not in page.parameters
+                    }
+                    if query:
+                        address += "?" + urlencode(query, safe="*").replace("~", "%7E")
         return address
 
     def to_markdown(self) -> str:
@@ -386,6 +393,24 @@ class Action(PageBlock):
         raise NoTextFormError(type(self).__name__)
 
 
+class Menu(PageBlock):
+    """A button in the page header that opens a list of actions and links."""
+
+    block: Literal["menu"] = "menu"
+    label: str = Field(min_length=1)
+    controls: list[Action | Link] = Field(min_length=1)
+
+    def __init__(self, label: str = "", controls: Sequence[Action | Link] = (), **data):
+        super().__init__(label=label, controls=controls, **data)
+
+    def check_placement(self, *, followed: bool, regions: set[str], region: str = "") -> None:
+        for control in self.controls:
+            control.check_placement(followed=followed, regions=regions, region=region)
+
+    def to_markdown(self) -> str:
+        return _titled(self.label, _controls(self.controls))
+
+
 class Form(PageBlock):
     """Inputs and the action that submits them. The shell sends the action's
     arguments and the field values as one object. ``extra_actions`` are more
@@ -399,7 +424,7 @@ class Form(PageBlock):
     action: Action
     extra_actions: list[Action] = Field(default_factory=list)
     submit: Literal["button", "change"] = "button"
-    layout: Literal["stack", "prose", "row"] = "stack"
+    layout: Literal["stack", "prose", "row", "inplace"] = "stack"
 
     def check_placement(self, *, followed: bool, regions: set[str], region: str = "") -> None:
         self.action.check_placement(followed=followed, regions=regions, region=region)
@@ -408,6 +433,8 @@ class Form(PageBlock):
 
     @model_validator(mode="after")
     def _one_name_for_each_value(self) -> "Form":
+        if self.layout == "inplace" and self.submit != "button":
+            raise ValueError('An inplace form needs a button. Set submit="button".')
         if self.action.fields or any(extra.fields for extra in self.extra_actions):
             raise ValueError(
                 f"form {self.title!r} has fields on its action. Put all form fields on the form."

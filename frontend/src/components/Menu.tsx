@@ -4,11 +4,13 @@ export function Menu({
   anchor,
   children,
   className,
+  align = 'start',
   onClose,
 }: {
   anchor: HTMLElement | null
   children: ReactNode
   className?: string
+  align?: 'start' | 'end'
   onClose: () => void
 }) {
   const menu = useRef<HTMLDivElement>(null)
@@ -22,8 +24,8 @@ export function Menu({
     const bounds = anchor.getBoundingClientRect()
     const menuHeight = menu.current ? menu.current.offsetHeight : 240
     const below = window.innerHeight - bounds.bottom
-    let left = bounds.left
     const menuWidth = menu.current ? menu.current.offsetWidth : 200
+    let left = align === 'end' ? bounds.right - menuWidth : bounds.left
     if (left + menuWidth > window.innerWidth - 12) left = window.innerWidth - menuWidth - 12
     // A menu that opens upward keeps its bottom edge at the anchor, so content that loads later grows it upward.
     setPosition(
@@ -31,7 +33,10 @@ export function Menu({
         ? { bottom: window.innerHeight - bounds.top + 4, left: Math.max(12, left) }
         : { top: bounds.bottom + 4, left: Math.max(12, left) },
     )
-  }, [anchor])
+  }, [anchor, align])
+  useLayoutEffect(() => {
+    if (position) menu.current?.querySelector<HTMLElement>('[role="menuitem"]')?.focus()
+  }, [position])
   useEffect(() => {
     const onDown = (event: MouseEvent) => {
       if (

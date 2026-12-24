@@ -20,7 +20,7 @@ page. Nothing else names these shapes.
 
 ## Terms
 
-The contract uses eight terms. Each one has one meaning.
+The contract uses nine terms. Each one has one meaning.
 
 | Term | Meaning |
 | --- | --- |
@@ -30,6 +30,7 @@ The contract uses eight terms. Each one has one meaning.
 | `Field` | One named input. An action collects it before it runs. A page filter collects it in the URL query. |
 | `Action` | A control that calls one of the app's operations. |
 | `Link` | A control that navigates. |
+| `Menu` | A button that opens a list of page controls. |
 | `operation` | The `operation_id` of an app route. |
 | `arguments` | The fixed values that an `Action` or a `Link` carries. |
 
@@ -51,7 +52,7 @@ Page  Follows                              the snapshot
 Text  Markdown  Quote  Section  Card       display and layout blocks
 Cards  Callout  Divider  EmptyState
 Stack  Columns
-Link  Action  Form                         controls
+Link  Action  Menu  Form                   controls
 Timeline  TimelineItem  Progress           run and artifact blocks
 ProgressStep  Image  Video  Files
 FileSummary  GateControls
@@ -316,11 +317,19 @@ A page function cannot do these things:
 - Cause an external effect
 - Depend on mutable process state.
 
-Druks reruns a page function on the first load, on an event, on a reconnect, on a
-manual refresh, and on a retry. Druks guarantees neither the call count nor the
-call order. Write the function so that a second call costs nothing.
+Druks reruns a page function on the first load, when a person returns to the
+page, on an event, on a reconnect, on a manual refresh, and on a retry. Druks
+guarantees neither the call count nor the call order. Write the function so
+that a second call costs nothing.
 
 ## Liveness
+
+When a person returns to a page, the shell reads it again. If the shell has
+a cached copy, it shows that copy during the read unless a form needs fresh
+values. The shell waits for every form with `layout="inplace"`, even if all
+fields are empty. For other layouts, it waits if a form field starts with a value.
+An action dialog does not wait for a fresh read.
+A page whose only inputs are its filters does not wait.
 
 A `Page` or a named region declares what it watches:
 
@@ -511,7 +520,7 @@ words.
 
 For a review's context, Druks gives each of these links its address from
 the pages of the app that asks, before it writes the text. A link to a page
-opens on the dashboard at `urls.endpoint`, with its arguments in the route. A
+opens on the dashboard at `urls.endpoint`, with its arguments in the path and query. A
 link to a subject opens on the page that the app declares for the subject's
 decisions, else on the subject's own page. A path such as the `/api/files/…`
 address of an image also uses the endpoint. An installation with no endpoint
@@ -1155,7 +1164,12 @@ A link that stands on its own needs a label. Druks rejects one without a label
 when it builds the page.
 
 A `page` names a declared page of the same app. `arguments` fills that page's
-route parameters. The shell resolves both against the page table. It shows a
+route parameters. Each other argument goes in the query string. For example,
+`ui.Link("Edit", page="peer", arguments={"peer_id": 7, "edit": 1})` opens
+`/night_watch/peers/7?edit=1`. The page function reads the query value with
+`async def peer(peer_id: int, edit: str = "")`.
+
+The shell resolves the page and its path against the page table. It shows a
 `Link` that it cannot resolve as broken, and names the page that it wanted. The
 rest of the page still renders.
 
@@ -1565,6 +1579,54 @@ operation answers exactly `{"url": "https://..."}`. The URL must be absolute
 `http` or `https`. An answer with any other field opens no page. `refresh`
 applies only when neither navigates.
 
+### Menu
+
+```python
+class Menu:
+    block: Literal["menu"] = "menu"
+    label: str
+    controls: list[Action | Link]
+```
+
+```python
+ui.Menu(
+    "Start",
+    [
+        ui.Action(label="Check prices", operation="check_prices"),
+        ui.Action(label="Compare peers", operation="compare_peers"),
+    ],
+)
+```
+
+```json
+{
+  "block": "menu",
+  "label": "Start",
+  "controls": [
+    {
+      "block": "action", "label": "Check prices", "operation": "check_prices",
+      "arguments": {}, "fields": [], "tone": "default", "confirm": "", "refresh": "page", "link": null
+    },
+    {
+      "block": "action", "label": "Compare peers", "operation": "compare_peers",
+      "arguments": {}, "fields": [], "tone": "default", "confirm": "", "refresh": "page", "link": null
+    }
+  ]
+}
+```
+
+Only `Page.controls` takes a `Menu`. The shell shows each menu as a primary
+button in the page header. Give it a label and a list of one or more `Action`
+or `Link` controls. A menu cannot contain another menu. Each item shows its
+label. An action with fields opens a dialog. Each item follows the same rules
+as a control in the page header.
+
+Enter opens the menu. The arrow keys move between items. Escape closes the
+menu and returns focus to the button.
+
+The text form puts the label in a heading and joins the text forms of the
+controls with ` · `. An action needs its page address for this to work.
+
 ### Form
 
 ```python
@@ -1576,7 +1638,7 @@ class Form:
     action: Action
     extra_actions: list[Action] = []
     submit: Literal["button", "change"] = "button"
-    layout: Literal["stack", "prose", "row"] = "stack"
+    layout: Literal["stack", "prose", "row", "inplace"] = "stack"
 ```
 
 ```python
@@ -1636,6 +1698,21 @@ first field is a `TextField`, it is the title. A long title wraps over several
 lines. A person cannot add a line break to it. `layout="row"` is a labeled
 property. A form cannot both submit on change and set `confirm` or
 `extra_actions`.
+
+With `layout="inplace"`, the shell puts the buttons of the form in the page
+header. Place the form where the inputs must appear in the body. Each
+`text_area`, `upload` and `multi_upload` has a card of its own. The field
+label is the card title. A Markdown field shows the source text and puts
+"Markdown" to the right of the title. The other fields share one card.
+The shell stacks them with each label above its input. The cards follow
+the order of `fields`. The shared card appears at its first field and
+keeps its fields in order.
+
+For example, when `edit == "1"`, return the form in place of the block that
+shows the values. Put a Cancel link in `Page.controls`. Set the action's
+`link` to open the page without the query after Save. A page can have only
+one such form, including forms inside other blocks. It must use
+`submit="button"`.
 
 ### Timeline
 
@@ -2251,7 +2328,8 @@ class TextAreaField:
 {"field": "text_area", "name": "body", "label": "Note", "value": "", "placeholder": "", "helpText": "", "isRequired": false, "rows": 4, "isMarkdown": false, "isList": false}
 ```
 
-`is_markdown=True` keeps the value as markdown source. The shell renders
+`is_markdown=True` keeps the value as markdown source. A form with
+`layout="inplace"` shows that source. In other layouts, the shell renders
 formatted text in place. A selection toolbar applies marks, headings, lists, and
 links. Submit sends markdown. Read-only `Markdown` blocks use the GFM renderer.
 
@@ -2609,7 +2687,7 @@ class Page:
     description: str = ""
     status: SubjectStatus | None = None
     parents: list[Link] = []
-    controls: list[Action | Link] = []
+    controls: list[Action | Link | Menu] = []
     filters: list[Field] = []
     blocks: list[Block] = []
     follows: Follows | None = None
@@ -2657,7 +2735,7 @@ actions. They do not call an operation.
 
 `Page`, `Section`, `Card`, `Callout`, and `EmptyState` all take `controls` the
 same way. `controls` is a list of `Action` and `Link`, in the order that the app
-wants them read.
+wants them read. A page can also have a [Menu](#menu).
 
 An `Action` calls one of the app's operations. A `Link` navigates. Both are
 things that an operator presses. They share the row. A `Card` can also take
@@ -2685,7 +2763,7 @@ dashboard fail.
 
 | Failure | Answer |
 | --- | --- |
-| A page function raises | The page API answers 500 and `PAGE_FAILED`. The answer names the app and the page. What the app's own code said stays in the process log. It can carry a query, a URL, or a credential. The shell shows an app-scoped error and a retry control. |
+| A page function raises | The page API answers 500 and `PAGE_FAILED`. The answer names the app and the page. What the app's own code said stays in the process log. It can carry a query, a URL, or a credential. The shell keeps a cached page that it shows on return. Otherwise it shows an app-scoped error and a retry control. |
 | A page answers with something that is not a `Page` | The same answer. It says what the page answered with. |
 | A payload fails validation | The shell shows an app-scoped error. It renders the rest of the dashboard. |
 | An unknown discriminator | The shell shows an app-scoped error and names the block. |

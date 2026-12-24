@@ -62,6 +62,19 @@ async def recent_notes():
     summarized = [note for note in recent if note.gist]
     return ui.Page(
         "Recent notes",
+        controls=[
+            ui.Menu(
+                "New note",
+                [
+                    ui.Action(
+                        label="Quick note",
+                        operation="write_note",
+                        fields=[ui.TextField(name="body", label="Note", is_required=True)],
+                    ),
+                    ui.Link("Open full page", page="new_note", arguments={"edit": 1}),
+                ],
+            )
+        ],
         blocks=[
             ui.Stack(
                 [
@@ -122,13 +135,14 @@ async def recent_notes():
 
 
 @ui.page("/notes/new")
-async def new_note():
+async def new_note(edit: str = ""):
     return ui.Page(
         "Write a note",
         blocks=[
             ui.Callout("An agent writes its gist.", tone="info", title="One line is enough"),
             ui.Divider(),
             ui.Form(
+                layout="inplace" if edit == "1" else "stack",
                 title="New note",
                 description="What did you see?",
                 fields=[

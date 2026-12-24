@@ -8,6 +8,7 @@ import { api } from '../api/client'
 import { useSSE } from '../api/sse'
 import type { App, Block, PageSnapshot } from '../api/types'
 import { AppPage } from './AppPage'
+import { pageQueryKey } from './pages'
 
 vi.mock('../api/client', async () => {
   const real = await vi.importActual<typeof import('../api/client')>('../api/client')
@@ -51,6 +52,7 @@ const ROSTER = [
 ] as App[]
 
 const NOTE_7 = { subjectType: 'note', subjectId: '7' }
+const NOTE_KEY = pageQueryKey('field_notes', '/notes/7', '')
 
 function region(name: string, text: string, follows = NOTE_7): Block {
   return {
@@ -67,18 +69,20 @@ function snapshot(blocks: Block[], follows: PageSnapshot['follows'] = null): Pag
   return { title: 'Note 7', description: '', controls: [], blocks, follows }
 }
 
-function renderPage(first: PageSnapshot) {
+function renderPage(first: PageSnapshot, cached?: PageSnapshot) {
   listApps.mockResolvedValue(ROSTER)
   readPage.mockResolvedValue(first)
   const { hook } = memoryLocation({ path: '/field_notes/notes/7' })
   const queryClient = new QueryClient({ defaultOptions: { queries: { retry: false } } })
-  return render(
+  if (cached) queryClient.setQueryData(NOTE_KEY, cached)
+  render(
     <QueryClientProvider client={queryClient}>
       <Router hook={hook}>
         <AppPage app="field_notes" page="note" />
       </Router>
     </QueryClientProvider>,
   )
+  return queryClient
 }
 
 // The snapshot handler the page gave one subject's stream. ``start`` leaves the
@@ -94,17 +98,77 @@ function fireSnapshot(which = 0) {
   })
 }
 
+function holdNextRead() {
+  let finish!: (value: PageSnapshot) => void
+  readPage.mockReturnValueOnce(new Promise((resolve) => { finish = resolve }))
+  return finish
+}
+
+describe('a return to a cached page', () => {
+  const cached = snapshot([{ block: 'text', text: 'Old note' }])
+  const fresh = snapshot([{ block: 'text', text: 'New note' }])
+
+  it('shows the cached page at once and refreshes it without a stream', async () => {
+    renderPage(fresh, cached)
+    expect(screen.getByText('Old note')).toBeTruthy()
+    await screen.findByText('New note')
+    expect(screen.queryByText('Old note')).toBeNull()
+    expect(readPage).toHaveBeenCalledTimes(1)
+  })
+
+  it('keeps the cached page while it retries a failed read', async () => {
+    readPage.mockRejectedValueOnce(new Error('Read failed'))
+    renderPage(fresh, cached)
+    await waitFor(() => expect(readPage).toHaveBeenCalledTimes(1))
+    expect(screen.getByText('Old note')).toBeTruthy()
+    await screen.findByText('New note')
+    expect(readPage).toHaveBeenCalledTimes(2)
+  })
+})
+
 describe('a read that is still in flight', () => {
+  const cached = snapshot([{ block: 'text', text: 'Cached' }, region('decision', 'Waiting')])
+  const whole = snapshot([{ block: 'text', text: 'Current' }, region('decision', 'Open')])
+  const changed = snapshot([{ block: 'text', text: 'Current' }, region('decision', 'Answered')])
+
+  it('keeps the newer subject when the whole page arrives last', async () => {
+    const finish = holdNextRead()
+    const client = renderPage(changed, cached)
+    expect(readPage).toHaveBeenCalledTimes(1)
+    await fireSnapshot()
+    await screen.findByText('Answered')
+    await act(async () => { finish(whole) })
+    expect(client.getQueryData(NOTE_KEY)).toEqual(changed)
+  })
+
+  it('applies the newer subject when the whole page arrives first', async () => {
+    renderPage(whole, cached)
+    const finish = holdNextRead()
+    start()
+    await screen.findByText('Open')
+    await act(async () => { finish(changed) })
+    await screen.findByText('Answered')
+    expect(screen.getByText('Current')).toBeTruthy()
+  })
+
+  it('discards an older region when the subject of the page refreshes the whole page', async () => {
+    const follows = { subjectType: 'notebook', subjectId: '1' }
+    const client = renderPage({ ...cached, follows })
+    await screen.findByText('Waiting')
+    const finish = holdNextRead()
+    start(1)
+    readPage.mockResolvedValueOnce({ ...changed, follows })
+    await fireSnapshot(0)
+    await screen.findByText('Answered')
+    await act(async () => { finish({ ...whole, follows }) })
+    expect(client.getQueryData(NOTE_KEY)).toEqual({ ...changed, follows })
+  })
+
   it('drops a read that lands after a newer one', async () => {
     renderPage(snapshot([region('decision', 'first')]))
     await waitFor(() => expect(screen.getByText('first')).toBeTruthy())
 
-    let releaseSlow: (value: PageSnapshot) => void = () => {}
-    readPage.mockReturnValueOnce(
-      new Promise<PageSnapshot>((resolve) => {
-        releaseSlow = resolve
-      }),
-    )
+    const releaseSlow = holdNextRead()
     start()
 
     readPage.mockResolvedValueOnce(snapshot([region('decision', 'newest')]))
@@ -126,12 +190,7 @@ describe('a read that is still in flight', () => {
 
     // The read for note 7 starts first and finishes last; note 9's read in
     // between must not discard it.
-    let releaseSeven: (value: PageSnapshot) => void = () => {}
-    readPage.mockReturnValueOnce(
-      new Promise<PageSnapshot>((resolve) => {
-        releaseSeven = resolve
-      }),
-    )
+    const releaseSeven = holdNextRead()
     start(0)
 
     readPage.mockResolvedValueOnce(

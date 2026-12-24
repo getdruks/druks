@@ -575,6 +575,12 @@ export type RowsField = FieldBase & {
   isMany: boolean
 }
 
+export interface Menu {
+  block: 'menu'
+  label: string
+  controls: (Action | Link)[]
+}
+
 // A control that calls one of the app's own operations. The shell finds the method
 // and the URL of the operation in the roster.
 export interface Action {
@@ -653,7 +659,7 @@ export type Block =
       action: Action
       extraActions: Action[]
       submit: 'button' | 'change'
-      layout: 'stack' | 'prose' | 'row'
+      layout: 'stack' | 'prose' | 'row' | 'inplace'
     }
   | CardBlock
   | {
@@ -690,7 +696,7 @@ export interface PageSnapshot {
   parents?: Link[]
   tabCounts?: Record<string, number>
   description: string
-  controls: (Action | Link)[]
+  controls: (Action | Link | Menu)[]
   filters?: Field[]
   blocks: Block[]
   follows: Follows | null
