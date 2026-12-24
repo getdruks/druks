@@ -59,10 +59,11 @@ that ships its own JavaScript sets `navigation` on the registration, or
 Import the module one time from `src/apps/index.ts`. The shell finds the
 registration and does not hardcode the app name.
 
-The dock links to Home, Chat, your apps, All apps, and Settings. Home opens
-the Dashboard at `/`. The Druks column links to Dashboard, Activity, Workflows,
-Agents, Schedules, Browsers, and Usage, each with its icon. The column of an app
-has no icons. Chat uses its own conversation list.
+The dock links to Home, Chat, Studio, your apps, All apps, and Settings.
+Home opens the Dashboard at `/` without a column. Studio opens Workflows at
+`/workflows`. Its column lists Workflows, Agents, Schedules, Browsers, Activity,
+and Usage, each with its icon. The page of a run marks Activity.
+The column of an app has no icons. Chat uses its own conversation list.
 
 The dock and the column share one read of `/api/dashboard/waiting`.
 While the window is active, the dock reads the counts every 30 seconds.
@@ -70,7 +71,7 @@ If the open page has `isRefreshedWithDock`, the shell reads it again with
 each new answer. Druks sets this flag on the Overview of an App file and
 on lists with more than 100 rows.
 `total` counts open questions for you, including questions in web chats.
-Home and Dashboard show this number. `byApp` gives the count on each app
+The Home tile shows this number. `byApp` gives the count on each app
 tile. For an App file, `byPage` gives the counts in the column by page path.
 They add up to the tile count. See
 [The home page of an App file](../docs/manifest-files.md#the-home-page-of-an-app-file)

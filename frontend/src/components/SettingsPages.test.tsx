@@ -1400,7 +1400,7 @@ describe('canonical app settings', () => {
         name: 'Discard',
       }),
     )
-    await screen.findByRole('link', { name: 'Dashboard', current: 'page' })
+    await screen.findByRole('link', { name: 'Home', current: 'page' })
     expect(window.location.pathname).toBe('/')
     expect(vi.mocked(fetch).mock.calls.some(([, init]) => init?.method === 'PATCH')).toBe(false)
   })

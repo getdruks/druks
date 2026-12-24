@@ -10,7 +10,7 @@ import {
 } from 'react'
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
 import {
-  Activity, AppWindow, ArrowLeft, Bot, CalendarDays, ChartNoAxesCombined, LayoutGrid, Settings, Workflow,
+  Activity, AppWindow, ArrowLeft, Bot, CalendarDays, ChartNoAxesCombined, Settings, Workflow,
   type LucideIcon,
 } from 'lucide-react'
 import { Link, Redirect, Route, Router, Switch, useLocation, useRouter, type RouterProps } from 'wouter'
@@ -52,16 +52,14 @@ import { appHome, appLabel, appOwning, getAppUI, registeredApps } from './apps/r
 
 const ROUTER_BASE = import.meta.env.BASE_URL.replace(/\/$/, '')
 const DOCK_SAVE_ERROR = 'Could not save your dock. Try again.'
-/** One link of the column: its address, its name, and for a page of Druks its icon and
- * the count that it shows. */
-type ColumnLink = readonly [url: string, name: string, icon?: LucideIcon, countKey?: 'total']
-const DRUKS_PAGES: readonly ColumnLink[] = [
-  ['/', 'Dashboard', LayoutGrid, 'total'],
-  ['/events', 'Activity', Activity],
+/** One link of the column: its address, its name, and for a page of Studio its icon. */
+type ColumnLink = readonly [url: string, name: string, icon?: LucideIcon]
+const STUDIO_PAGES: readonly ColumnLink[] = [
   ['/workflows', 'Workflows', Workflow],
   ['/agents', 'Agents', Bot],
   ['/schedules', 'Schedules', CalendarDays],
   ['/browsers', 'Browsers', AppWindow],
+  ['/events', 'Activity', Activity],
   ['/usage', 'Usage', ChartNoAxesCombined],
 ]
 
@@ -291,8 +289,7 @@ function AppShell({
       const isInField = event.target instanceof HTMLElement
         && (event.target.isContentEditable || event.target.matches('input, select, textarea'))
       if (event.key === 'Escape' && !isInField) {
-        const isBelowDashboard = DRUKS_PAGES.some(([url]) => url !== '/' && url === location)
-        const parent = ui?.parentPath?.(location) ?? (isBelowDashboard ? '/' : undefined)
+        const parent = ui?.parentPath?.(location)
         if (parent) {
           if (navCount.current > 0) window.history.back()
           else navigate(parent)
@@ -308,14 +305,15 @@ function AppShell({
   if (isChat && chatReturnPath !== location) setChatReturnPath(location)
   const isChatSettings = location === '/apps/chat/settings' || location.startsWith('/apps/chat/settings/')
   const openApp = registered.find((entry) => entry.name === urlApp)
-  // The address of an app is no page of Druks, also before the apps load and after that read fails.
-  const isDruksPage = location.startsWith('/runs/')
-    || DRUKS_PAGES.some(([url]) => location === url || location.startsWith(`${url}/`))
+  const isRun = location.startsWith('/runs/')
+  // The address of an app is no page of Studio, also before the apps load and after that read fails.
+  const isStudio = isRun
+    || STUDIO_PAGES.some(([url]) => location === url || location.startsWith(`${url}/`))
   let pages: readonly ColumnLink[] = []
   if (openApp) {
     pages = ui?.navigationFor?.(settingsQuery.data) ?? ui?.navigation ?? openApp.navigation
-  } else if (isDruksPage) {
-    pages = DRUKS_PAGES
+  } else if (isStudio) {
+    pages = STUDIO_PAGES
   }
   const hasColumn = !isChat && !isChatSettings && pages.length > 1
   const pageUrls = pages.map(([url]) => url)
@@ -323,6 +321,8 @@ function AppShell({
     .filter((url) => location === url || location.startsWith(`${url}/`))
     .sort((left, right) => right.length - left.length)
   let currentPage = matchingUrls[0]
+  // Activity lists the runs, so a run marks it.
+  if (isRun) currentPage = '/events'
   const openAppName = openApp?.name ?? ''
   // AppPage reads the open page and keeps it in the cache. The shell watches that entry
   // and reads nothing.
@@ -342,7 +342,7 @@ function AppShell({
     const listUrl = hrefForLink(listLink, openApp.name, openApp.pages)
     if (pageUrls.includes(listUrl)) currentPage = listUrl
   }
-  const title = openApp ? appLabel(openApp.name) : 'Druks'
+  const title = openApp ? appLabel(openApp.name) : 'Studio'
   const pin = openApp && personalQuery.data && (
     <DockPin app={openApp} pinnedApps={pinnedApps} onChange={changeDock} hasLabel={!hasColumn} />
   )
@@ -516,7 +516,8 @@ function AppShell({
           waiting={waitingQuery.data}
           roster={rosterQuery}
           openApp={openApp}
-          isHome={isDruksPage}
+          isHome={location === '/'}
+          isStudio={isStudio}
           isChat={isChat || isChatSettings}
           isSettings={isSettings}
           chatPath={chatPath}
@@ -532,7 +533,7 @@ function AppShell({
                 {settingsLink}
               </div>
             )}
-            {pages.map(([url, name, Icon, countKey]) => (
+            {pages.map(([url, name, Icon]) => (
               <Link
                 key={url}
                 href={url}
@@ -541,7 +542,7 @@ function AppShell({
               >
                 {Icon && <Icon size={17} aria-hidden="true" />}
                 {name}
-                <WaitingCount count={countKey ? waitingQuery.data?.[countKey] : waitingQuery.data?.byPage[url]} />
+                <WaitingCount count={waitingQuery.data?.byPage[url]} />
               </Link>
             ))}
           </nav>
