@@ -83,8 +83,9 @@ contains the built SPA and serves it from FastAPI.
 | `backend/druks/migrations/` | Core/bundled schema history |
 | `deploy/`, `scripts/` | Images, Compose, Caddy, setup, and deployment |
 
-The API process embeds DBOS and executes workflows. App modules register
-capabilities during boot, after DBOS initialization and before launch.
+The API process embeds DBOS and executes workflows. App modules declare their
+capabilities when they load. `launch()` registers the declared workflows with
+DBOS, then starts it.
 
 ## App test surface
 

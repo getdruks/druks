@@ -1,7 +1,9 @@
 import pytest
+from dbos._dbos import _get_or_create_dbos_registry
 from druks.accounts.models import Account
 from druks.apps import App
 from druks.core.tasks import refresh_tokens
+from druks.durable.engine import _workflow_schedules
 from druks.durable.enums import RunState
 from druks.durable.exceptions import WorkflowError
 from druks.durable.models import Run
@@ -9,7 +11,7 @@ from druks.durable.schemas import get_display_label
 from druks.events.models import Event
 from druks.registry import get_app_name, get_workflow
 from druks.sandbox import Sandbox
-from druks.workflows import Gate, Workflow, _log_run_event, step, task
+from druks.workflows import Gate, Workflow, _log_run_event, register_workflows, step, task
 from druks_field_notes.models import Note
 from sqlalchemy import select
 
@@ -76,6 +78,36 @@ def test_duplicate_task_name_is_rejected():
 
     with pytest.raises(WorkflowError, match="durable identity"):
         _task_in("collide_pkg.nested.tasks", other, name="clash")
+
+
+def test_a_task_cannot_take_the_name_of_a_declared_workflow():
+    _app("collide", "collide_pkg")
+    _workflow("Digest", "collide_pkg.workflows")
+
+    async def digest() -> None: ...
+
+    with pytest.raises(WorkflowError, match="durable identity"):
+        _task_in("collide_pkg.tasks", digest)
+
+
+def _dbos_names(app: str) -> set[str]:
+    names = _get_or_create_dbos_registry().workflow_info_map
+    return {name for name in names if name.startswith(f"{app}.")}
+
+
+def test_dbos_learns_a_workflow_when_druks_registers_it():
+    _app("ledger", "ledger_pkg")
+    sweep = _workflow("Sweep", "ledger_pkg.workflows", every="0 6 * * *")
+    assert not _dbos_names("ledger")
+
+    register_workflows()
+    assert _dbos_names("ledger") == {"ledger.sweep", "ledger.sweep.scheduled"}
+
+    # A second call takes the new subclass, and adds no second schedule for its parent.
+    type("DeepSweep", (sweep,), {"__module__": "ledger_pkg.workflows", "run": sweep.run})
+    register_workflows()
+    assert {"ledger.deep_sweep", "ledger.deep_sweep.scheduled"} < _dbos_names("ledger")
+    assert [workflow for workflow, _ in _workflow_schedules].count(sweep) == 1
 
 
 def test_task_input_is_typed():
