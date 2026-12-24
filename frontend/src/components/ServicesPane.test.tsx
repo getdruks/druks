@@ -49,6 +49,7 @@ const disconnected: Service = {
   signInApps: [],
   sharedApps: [],
   connections: [],
+  webhookRefusedAt: null,
 }
 
 const connected: Service = {
@@ -96,6 +97,7 @@ const pasteOnly: Service = {
   signInApps: [],
   sharedApps: [],
   connections: [],
+  webhookRefusedAt: null,
 }
 
 const signIn: Connection = {
@@ -487,6 +489,20 @@ describe('ServicesPane', () => {
     expect(await screen.findByText('Not installed')).toBeTruthy()
     fireEvent.click(screen.getByRole('button', { name: 'Configure Slack' }))
     expect(screen.getByText('Install').getAttribute('href')).toBe(installUrl)
+  })
+
+  it('shows a refused delivery', async () => {
+    const jira = {
+      ...pasteOnly,
+      slug: 'jira',
+      title: 'Jira',
+      connected: true,
+      webhookRefusedAt: '2026-12-22T10:00:00Z',
+    }
+    vi.stubGlobal('fetch', vi.fn(async () => new Response(JSON.stringify([jira]), { status: 200 })))
+    renderPane()
+    fireEvent.click(await screen.findByRole('button', { name: 'Configure Jira' }))
+    expect(screen.getByRole('alert').textContent).toContain('refused a request to the Jira webhook')
   })
 
   it.each(['Manager', ''])('locks a managed service with manager %j', async (managedBy) => {

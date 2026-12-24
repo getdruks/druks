@@ -23,6 +23,7 @@ from druks.services.oauth import OauthClient, complete_connect
 from druks.services.schemas import ConnectionResponse, ServiceResponse
 from druks.settings import get_settings
 from druks.signals import publish
+from druks.webhooks.deliveries import get_refused_at
 
 router = APIRouter(prefix="/api/services", tags=["services"])
 oauth_router = APIRouter(prefix="/api/oauth", tags=["oauth"])
@@ -48,6 +49,7 @@ async def list_services(session: SessionDep) -> list[ServiceResponse]:
                 managed=service.is_configured(),
                 managed_by=managed_by,
                 install_url=await service.get_install_url(),
+                webhook_refused_at=await get_refused_at(service.slug),
             )
         )
     return entries

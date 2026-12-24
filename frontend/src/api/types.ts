@@ -1170,6 +1170,8 @@ export interface Service {
   /** The apps of signInApps that show the items of a sign-in to each person who can use the app. */
   sharedApps: string[]
   connections: Connection[]
+  /** When Druks last refused a webhook delivery, in the last 24 hours. */
+  webhookRefusedAt: string | null
 }
 
 

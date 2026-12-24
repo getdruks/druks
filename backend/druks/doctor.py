@@ -57,6 +57,7 @@ from .settings import Settings, configure_settings, load_settings
 from .skills.models import Skill
 from .user_settings.reads import list_live_choices
 from .webhooks.base import Webhook
+from .webhooks.constants import PROBE_HEADER
 from .workflows import Workflow, _Task
 
 _MCP_PROBE_VARIABLE = "DRUKS_DOCTOR_KEY"
@@ -283,7 +284,7 @@ def check_webhook_ingress(settings: Settings) -> CheckResult:
         return CheckResult(name="webhook_ingress", ok=True, detail="not configured")
     url = f"https://{host}/_external/github/events/"
     try:
-        response = httpx.post(url, content=b"{}", timeout=10.0)
+        response = httpx.post(url, content=b"{}", headers={PROBE_HEADER: "1"}, timeout=10.0)
     except Exception as error:  # noqa: BLE001 — DNS/connect/TLS failures surface as fail
         return CheckResult(name="webhook_ingress", ok=False, detail=f"POST {url}: {error}")
     if response.status_code == 401:

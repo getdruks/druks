@@ -178,6 +178,7 @@ describe('Account grant groups', () => {
         usedBy: ['inbox_manager'],
         signInApps: [],
         sharedApps: [],
+        webhookRefusedAt: null,
         connections: [account],
       },
     ])
