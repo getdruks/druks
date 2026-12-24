@@ -182,7 +182,11 @@ def get_absolute_url(path: str) -> str:
 
 
 def _link(words: str, path: str) -> str:
-    if address := get_absolute_url(path):
+    return get_markdown_link(words, get_absolute_url(path))
+
+
+def get_markdown_link(words: str, address: str) -> str:
+    if address:
         # A bracket ends the words of a link.
         words = words.replace("[", "\\[").replace("]", "\\]")
         return f"[{words}]({address})"
@@ -1075,8 +1079,19 @@ class Table(PageBlock):
         # that selects rows has one only then.
         actions = _controls(self.actions)
         body = ""
+        details = []
         if self.rows:
-            cells = [[cell.to_markdown() for cell in row.cells] for row in self.rows]
+            cells = []
+            for number, row in enumerate(self.rows, start=1):
+                values = [cell.to_markdown() for cell in row.cells]
+                cells.append(values)
+                if not row.detail:
+                    continue
+                if row.detail.startswith(("# ", "## ", "### ", "#### ", "##### ", "###### ")):
+                    details.append(row.detail)
+                else:
+                    name = " ".join(values[0].splitlines()) if values else ""
+                    details.append(_titled(name or row.key or f"Row {number}", row.detail))
             body = _table(
                 [column.label for column in self.columns],
                 cells,
@@ -1084,7 +1099,7 @@ class Table(PageBlock):
             )
         elif self.empty:
             body = self.empty.to_markdown()
-        return _titled(self.title, _join([actions, body]))
+        return _titled(self.title, _join([actions, body, *details]))
 
 
 class List(PageBlock):

@@ -168,7 +168,7 @@ describe('values', () => {
     expect(live.getAttribute('title')).toBe('Opens in a new tab')
   })
 
-  it('holds actions in a table cell', () => {
+  it('lets a cell button ask for confirmation without choosing the row', () => {
     const action: Action = {
       block: 'action',
       label: 'Post',
@@ -176,7 +176,7 @@ describe('values', () => {
       arguments: {},
       fields: [],
       tone: 'primary',
-      confirm: '',
+      confirm: 'Post this note?',
       refresh: 'page',
       link: null,
     }
@@ -190,9 +190,10 @@ describe('values', () => {
             { label: 'Do', align: 'start' },
           ],
           rows: [
+            { cells: [TEXT, STATUS], detail: 'First peer', key: '' },
             {
-              cells: [TEXT, { value: 'controls', controls: [action] }],
-              detail: '',
+              cells: [NUMBER, { value: 'controls', controls: [action] }],
+              detail: 'Second peer',
               key: '',
             },
           ],
@@ -204,10 +205,15 @@ describe('values', () => {
       [{ id: 'write_note', method: 'POST', path: '/api/field_notes/notes' }],
     )
 
-    expect(screen.getByRole('button', { name: 'Post' })).toBeTruthy()
+    const button = screen.getByRole('button', { name: 'Post' })
+    expect(fireEvent.keyDown(button, { key: 'Enter' })).toBe(true)
+    fireEvent.click(button)
+
+    expect(screen.getByText('Post this note?')).toBeTruthy()
+    expect(screen.getByRole('complementary').textContent).toBe('First peer')
   })
 
-  it('sends the selected row keys with a table action', async () => {
+  it('sends the checked row keys without changing the open detail', async () => {
     const callOperation = vi.mocked(api.callOperation)
     callOperation.mockResolvedValue(undefined)
     const action: Action = {
@@ -228,10 +234,10 @@ describe('values', () => {
           title: 'Peers',
           columns: [{ label: 'Peer', align: 'start' }],
           rows: [
-            { cells: [TEXT], detail: '', key: '7' },
+            { cells: [TEXT], detail: 'First peer', key: '7' },
             {
               cells: [{ value: 'text', text: 'peer-9', description: '', link: null }],
-              detail: '',
+              detail: 'Second peer',
               key: '9',
             },
           ],
@@ -246,7 +252,10 @@ describe('values', () => {
     const park = screen.getByRole('button', { name: 'Park' })
     expect((park as HTMLButtonElement).disabled).toBe(true)
     fireEvent.click(screen.getByRole('checkbox', { name: 'Select peer-7' }))
-    fireEvent.click(screen.getByRole('checkbox', { name: 'Select peer-9' }))
+    const checkbox = screen.getByRole('checkbox', { name: 'Select peer-9' })
+    fireEvent.keyDown(checkbox, { key: 'Enter' })
+    fireEvent.click(checkbox)
+    expect(screen.getByRole('complementary').textContent).toBe('First peer')
     expect((park as HTMLButtonElement).disabled).toBe(false)
     fireEvent.click(park)
 
@@ -450,6 +459,37 @@ describe('values', () => {
 })
 
 describe('Table', () => {
+  const peers: Block = {
+    block: 'table',
+    title: 'Peers',
+    columns: [{ label: 'Peer', align: 'start' }],
+    rows: [
+      { cells: [TEXT], detail: '## First peer\n\n[Open the note](/field_notes/notes/7)', key: '' },
+      {
+        cells: [
+          {
+            value: 'text',
+            text: 'peer-9',
+            description: '',
+            link: {
+              block: 'link',
+              label: '',
+              page: 'note',
+              arguments: { note_id: '9' },
+              url: '',
+              subject: null,
+            },
+          },
+        ],
+        detail: 'Second peer',
+        key: '',
+      },
+    ],
+    empty: null,
+    select: '',
+    actions: [],
+  }
+
   it('shows the app words when it has no rows, and none of its own', () => {
     renderBlocks([
       {
@@ -530,28 +570,55 @@ describe('Table', () => {
     expect(container.querySelectorAll('td')[0]?.getAttribute('data-align')).toBe('end')
   })
 
-  it('folds a row detail away until it is asked for', () => {
+  it('opens the first row that has a detail and skips a row without one', () => {
+    const plain = { cells: [NUMBER], detail: '', key: '' }
+    renderBlocks([{ ...peers, rows: [plain, ...peers.rows] }])
+
+    const table = screen.getByRole('table')
+    const panel = screen.getByRole('complementary', { name: 'peer-7' })
+    expect(table.contains(panel)).toBe(false)
+    expect(within(table).getByRole('row', { current: true }).textContent).toBe('peer-7')
+    expect(within(table).getByRole('row', { name: /1,234/ }).tabIndex).toBe(-1)
+  })
+
+  it('renders the Markdown heading and link in the detail', () => {
+    renderBlocks([peers])
+
+    const panel = screen.getByRole('complementary')
+    expect(within(panel).getByRole('heading', { name: 'First peer' })).toBeTruthy()
+    expect(within(panel).getByRole('link', { name: 'Open the note' }).getAttribute('href')).toBe(
+      '/field_notes/notes/7',
+    )
+  })
+
+  it.each(['click', 'Enter'])('moves the detail and the row mark on %s', (gesture) => {
+    renderBlocks([peers])
+    const row = screen.getByRole('row', { name: 'peer-9', current: false })
+    expect(row.tabIndex).toBe(0)
+    if (gesture === 'click') fireEvent.click(within(row).getByRole('rowheader'))
+    else fireEvent.keyDown(row, { key: 'Enter' })
+
+    expect(screen.getByRole('row', { current: true })).toBe(row)
+    expect(screen.getByRole('complementary').textContent).toBe('Second peer')
+  })
+
+  it('leaves the detail in place when a person uses a cell link', () => {
+    renderBlocks([peers])
+    const link = screen.getByRole('link', { name: 'peer-9' })
+    expect(fireEvent.keyDown(link, { key: 'Enter' })).toBe(true)
+    fireEvent.click(link)
+
+    expect(link.getAttribute('href')).toBe('/field_notes/notes/9')
+    expect(screen.getByRole('row', { current: true }).textContent).toBe('peer-7')
+  })
+
+  it('shows a panel only for the table with details', () => {
     renderBlocks([
-      {
-        block: 'table',
-        title: '',
-        columns: [{ label: 'Peer', align: 'start' }],
-        rows: [
-          {
-            cells: [{ value: 'text', text: 'peer-7', description: '', link: null }],
-            detail: 'the GitHub App has no access to this repository',
-            key: '',
-          },
-        ],
-        empty: null,
-        select: '',
-        actions: [],
-      },
+      { ...peers, title: 'Totals', rows: [{ cells: [NUMBER], detail: '', key: '' }] },
+      peers,
     ])
 
-    expect(screen.queryByText(/no access/)).toBeNull()
-    fireEvent.click(screen.getByRole('button', { name: 'More' }))
-    expect(screen.getByText(/no access/)).toBeTruthy()
+    expect(screen.getByRole('complementary').getAttribute('aria-label')).toBe('peer-7')
   })
 })
 
