@@ -85,8 +85,10 @@ class BrowserSessionSignedOutError(FatalError):
 class BrowserLaunchError(BrowserApiError):
     status_code = 502
 
-    def __init__(self, site: str | None, detail: str) -> None:
-        browser = f"The browser for {site!r}" if site else "The browser with no site"
+    def __init__(self, name: str | None, detail: str) -> None:
+        """``name`` is the site of the browser, or else its session. The browser with no
+        profile of a chat has neither."""
+        browser = f"The browser for {name!r}" if name else "The browser with no profile"
         super().__init__(f"{browser} did not open: {detail}")
 
 

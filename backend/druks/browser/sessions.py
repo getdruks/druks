@@ -12,7 +12,6 @@ from druks.accounts.context import current_account_id
 from druks.accounts.models import Account
 from druks.browser.constants import (
     CDP_CONNECT_TIMEOUT_SECONDS,
-    NO_SITE,
     SESSION_EXPORT_TIMEOUT_SECONDS,
     SESSION_LAUNCH_TIMEOUT_SECONDS,
 )
@@ -40,9 +39,11 @@ from druks.settings import get_settings
 
 SESSION_ROOT = "/work/session"
 CDP_PORT = 9222
+# In DRUKS_BROWSER_SITE, the launcher reads this as each host, as PinchTab does.
+EACH_HOST = "*"
 
 
-async def _playwright_context(connection, site: str | None):
+async def _playwright_context(connection, name: str):
     """The default context a borrow drives. Playwright-launched Chrome has it
     immediately; a raw debugger sometimes advertises it a beat late."""
     if connection.contexts:
@@ -51,7 +52,7 @@ async def _playwright_context(connection, site: str | None):
         await asyncio.sleep(0.1)
         if connection.contexts:
             return connection.contexts[0]
-    raise BrowserLaunchError(site, "Chrome opened without a browser context")
+    raise BrowserLaunchError(name, "Chrome opened without a browser context")
 
 
 @dataclass
@@ -186,10 +187,10 @@ class BrowserSession:
                 )
             except TimeoutError as error:
                 raise BrowserLaunchError(
-                    self.site, "timed out attaching to Chrome over CDP"
+                    self.site or self.name, "timed out attaching to Chrome over CDP"
                 ) from error
             try:
-                yield await _playwright_context(connection, self.site)
+                yield await _playwright_context(connection, self.site or self.name)
             finally:
                 await connection.close()
 
@@ -227,7 +228,13 @@ class BrowserSession:
                 machine=self.sandbox.get_machine(), template=template, egress="public"
             ) as browser:
                 await seed_state(browser, profile)
-                await launch(browser, self.site, headless=self.headless, env=env, proxy=proxy)
+                await launch(
+                    browser,
+                    self.site or self.name,
+                    headless=self.headless,
+                    env=env,
+                    proxy=proxy,
+                )
                 if profile:
                     await profile.mark_used()
                 try:
@@ -261,7 +268,7 @@ def get_launch_options(
     if client:
         env["DRUKS_BROWSER_CLIENT"] = client
         env["DRUKS_BROWSER_CLIENT_TOKEN"] = token
-        env["DRUKS_BROWSER_SITE"] = site or NO_SITE
+        env["DRUKS_BROWSER_SITE"] = site or EACH_HOST
     if is_recorded:
         env["DRUKS_BROWSER_RECORDED"] = "1"
     if read_only:
@@ -338,11 +345,12 @@ async def seed_state(browser, profile: BrowserProfile | None) -> None:
 
 
 async def launch(
-    browser, site: str | None, *, headless: bool, env: dict[str, str], proxy: str
+    browser, name: str | None, *, headless: bool, env: dict[str, str], proxy: str
 ) -> None:
     """Start the launcher and wait for Chrome to report ready. ``env`` reaches the
     launcher's process; an empty value is left unset. An empty ``proxy`` leaves the
-    browser on the box IP."""
+    browser on the box IP. ``name`` is what the error names the browser by: its site,
+    or else its session."""
     # The scripts ship with this code, so a change to them needs no template build.
     for script in ("session-launch", "session-export"):
         await browser.upload_file(
@@ -371,7 +379,7 @@ async def launch(
         timeout=SESSION_LAUNCH_TIMEOUT_SECONDS,
     )
     if ready.returncode:
-        raise BrowserLaunchError(site, ready.stderr.strip())
+        raise BrowserLaunchError(name, ready.stderr.strip())
 
 
 async def export_state(browser, site: str) -> bytes:

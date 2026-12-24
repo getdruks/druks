@@ -57,14 +57,14 @@ def get_card_message(conversation: "Conversation", *, button: str, action: str) 
     return constants.CHANNEL_PLACE_MESSAGE + message
 
 
-def _site_key(conversation_id: str, site: str) -> str:
-    """The key of the chat's browser of ``site``. ``NO_SITE`` names its browser with no
-    profile."""
-    return f"{constants.AGENT_BROWSER_KEY_PREFIX}chat:{conversation_id}:site:{site}"
+def _browser_key(conversation_id: str, site: str | None) -> str:
+    """The key of the chat's browser of ``site``, or of its one browser with no profile."""
+    name = f"site:{site}" if site else "no-profile"
+    return f"{constants.AGENT_BROWSER_KEY_PREFIX}chat:{conversation_id}:{name}"
 
 
 def _last_key(conversation_id: str) -> str:
-    """The key that holds the site of the chat's last browser_navigate, or ``NO_SITE``."""
+    """The key that holds the key of the browser of the chat's last browser_navigate."""
     return f"{constants.AGENT_BROWSER_KEY_PREFIX}chat:{conversation_id}:last"
 
 
@@ -197,10 +197,12 @@ class AgentBrowser:
         cls, session: AsyncSession, conversation: "Conversation"
     ) -> "AgentBrowser":
         """The browser of the chat's last browser_navigate."""
-        site = await get_client().getex(
+        record_key = await get_client().getex(
             _last_key(conversation.id), ex=constants.CHAT_BROWSER_IDLE_SECONDS
         )
-        if site and (browser := await cls._load_in_chat(session, conversation, site.decode())):
+        if record_key and (
+            browser := await cls._load_in_chat(session, conversation, record_key.decode())
+        ):
             return browser
         raise exceptions.AgentBrowserGoneError
 
@@ -238,30 +240,30 @@ class AgentBrowser:
             ):
                 ending = get_card_message(conversation, button="Allow", action="allows it")
                 raise exceptions.BrowserNotAllowedError(profile.site, ending)
-        site = profile.site if profile else constants.NO_SITE
-        browser = await cls._load_in_chat(session, conversation, site)
+        record_key = _browser_key(conversation.id, profile and profile.site)
+        browser = await cls._load_in_chat(session, conversation, record_key)
         if not browser:
             browser = await cls._open_in_chat(conversation, profile)
         await get_client().set(
-            _last_key(conversation.id), site, ex=constants.CHAT_BROWSER_IDLE_SECONDS
+            _last_key(conversation.id), record_key, ex=constants.CHAT_BROWSER_IDLE_SECONDS
         )
         return browser
 
     @classmethod
     async def _load_in_chat(
-        cls, session: AsyncSession, conversation: "Conversation", site: str
+        cls, session: AsyncSession, conversation: "Conversation", record_key: str
     ) -> "AgentBrowser | None":
-        """The chat's open browser of ``site``, with its life renewed. The agent must
-        still have the profile that the browser started with: after a change of Read
+        """The chat's open browser with the key ``record_key``, with its life renewed. The
+        agent must still have the profile that the browser started with: after a change of Read
         only, or when the permission is gone, the browser closes here. A browser whose
         box is gone closes here too."""
-        browser = await cls._load(
-            _site_key(conversation.id, site), constants.CHAT_BROWSER_IDLE_SECONDS
-        )
+        browser = await cls._load(record_key, constants.CHAT_BROWSER_IDLE_SECONDS)
         if not browser:
             return
         if browser.profile_id:
-            profile = await BrowserProfile.lookup(session, account=conversation.account, host=site)
+            profile = await BrowserProfile.lookup(
+                session, account=conversation.account, host=browser.site
+            )
             has_same_profile = (
                 profile
                 and profile.is_ready
@@ -272,13 +274,13 @@ class AgentBrowser:
                 )
             )
             if not has_same_profile:
-                await cls.close_in_chat(conversation.id, site)
+                await cls.close_in_chat(conversation.id, browser.site)
                 return
         expires_at = datetime.now(UTC) + timedelta(seconds=constants.CHAT_BROWSER_LEASE_SECONDS)
         try:
             await sandbox_client.set_expiry(host_id=browser.host_id, expires_at=expires_at)
         except SandboxNotFoundError:
-            await cls.close_in_chat(conversation.id, site)
+            await cls.close_in_chat(conversation.id, browser.site)
             return
         return browser
 
@@ -290,12 +292,12 @@ class AgentBrowser:
         chat's browser with no site. No block holds it, because each tool call is its
         own request. Its state is never saved back to the profile."""
         site = profile and profile.site
-        site_key = _site_key(conversation.id, site or constants.NO_SITE)
+        record_key = _browser_key(conversation.id, site)
         is_read_only = bool(profile and profile.is_read_only)
         # A harness can call the tool twice at once: the second call waits for the
         # start, and gets the browser of the first.
-        async with lock(f"lock:{site_key}"):
-            if browser := await cls._load(site_key):
+        async with lock(f"lock:{record_key}"):
+            if browser := await cls._load(record_key):
                 return browser
             token = secrets.token_urlsafe(32)
             env, proxy = sessions.get_launch_options(
@@ -309,7 +311,7 @@ class AgentBrowser:
                 profile, env=env, proxy=proxy, lease_seconds=constants.CHAT_BROWSER_LEASE_SECONDS
             )
             browser = cls(
-                site_key,
+                record_key,
                 host_id,
                 token,
                 site=site,
@@ -324,10 +326,10 @@ class AgentBrowser:
         return browser
 
     @classmethod
-    async def close_in_chat(cls, conversation_id: str, site: str) -> None:
-        """Close the chat's browser of ``site``, or with ``NO_SITE`` its browser with no
+    async def close_in_chat(cls, conversation_id: str, site: str | None) -> None:
+        """Close the chat's browser of ``site``, or with no site its browser with no
         profile. A second call does nothing."""
-        if browser := await cls._load(_site_key(conversation_id, site)):
+        if browser := await cls._load(_browser_key(conversation_id, site)):
             await sandbox_client.release(host_id=browser.host_id)
             await get_client().delete(browser.record_key)
 

@@ -323,7 +323,8 @@ async def browser_navigate(
         Body(
             embed=True,
             description="In a chat, true for a page that needs no sign-in. The page then "
-            "opens in a browser with no profile. Outside a chat, it does nothing.",
+            "opens in a browser with no profile. In a workflow, leave it out: the instruction "
+            "already says which browser you have.",
         ),
     ] = False,
 ) -> dict:
