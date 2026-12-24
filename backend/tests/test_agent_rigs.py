@@ -152,8 +152,6 @@ async def test_the_tool_makes_one_rig_for_the_run_and_binds_the_call_s_box(
     assert (made["template"], made["machine"]) == ("template-1", Machine(provider=""))
     # The tool answers in the time limit of the agent's CLI. It waits for no free machine.
     assert (made["idempotency_key"], made["wait_seconds"]) == ("run-1:rig", 0)
-    # The request runs outside the run's workflow, so the rig names its run.
-    assert made["run_id"] == "run-1"
     assert drukbox.bound == [("box-1", "rig-1"), ("box-1", "rig-1")]
 
 

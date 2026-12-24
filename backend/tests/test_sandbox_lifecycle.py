@@ -6,7 +6,6 @@ from pathlib import Path
 
 import pytest
 from conftest import connect_provider
-from dbos import DBOS
 from drukbox_sdk import SandboxHost as SandboxHostRecord
 from drukbox_sdk import Secret
 from drukbox_sdk.exceptions import (
@@ -844,24 +843,17 @@ async def test_release_swallows_sdk_delete_failure(
     assert api.deleted_ids == ["host-xyz"]
 
 
-async def test_acquire_labels_the_box_with_its_machine_and_its_run(
-    monkeypatch: pytest.MonkeyPatch,
+async def test_acquire_labels_the_box_with_its_machine(
     patched_real_sandbox: list[_FakeSandbox],
     patched_sandbox_api: list[_FakeAPI],
 ):
     api = _FakeAPI(create_record=_record())
     patched_sandbox_api.append(api)
-    monkeypatch.setattr(DBOS, "workflow_id", "run-1")
 
     async with sandbox_client.acquire(machine=Machine(provider="exe", name="big")):
         pass
-    # A rig's box is made from a request of the rig tool, not from the run's workflow.
-    await sandbox_client.provision(machine=NO_MACHINE, run_id="run-2")
 
-    assert api.created_labels == [
-        {"druks.machine": "big", "druks.run": "run-1"},
-        {"druks.machine": "", "druks.run": "run-2"},
-    ]
+    assert api.created_labels == [{"druks.machine": "big"}]
 
 
 async def _identity() -> SandboxIdentity:

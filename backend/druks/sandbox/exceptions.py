@@ -55,6 +55,10 @@ class HostGone(SandboxError):
     ``Client.attach`` raises it for a host id that Druks still holds."""
 
 
+class DeletedHostsUnavailableError(SandboxError):
+    """Drukbox did not list the hosts that it deleted."""
+
+
 class AgentRigGoneError(AgentApiError):
     """No running call holds the key, or the box or the rig is gone."""
 

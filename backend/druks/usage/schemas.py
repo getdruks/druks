@@ -1,8 +1,8 @@
-from datetime import datetime
+from datetime import date, datetime
 from decimal import Decimal
 from typing import Annotated
 
-from pydantic import AliasPath, BeforeValidator, ConfigDict, Field
+from pydantic import AfterValidator, BeforeValidator, Field
 
 from druks.schemas import Schema
 
@@ -111,6 +111,7 @@ class UsageTodayResponse(Schema):
 
 # A cost in dollars, to four decimal places.
 Usd = Annotated[Decimal, BeforeValidator(lambda cost: round(Decimal(str(cost)), 4))]
+Minutes = Annotated[float, AfterValidator(lambda minutes: round(minutes, 2))]
 
 
 class UsageTokens(Schema):
@@ -123,49 +124,34 @@ class UsageTokens(Schema):
     reasoning: int = Field(validation_alias="reasoning_tokens")
 
 
-class UsageAgentCall(Schema):
-    model_config = ConfigDict(from_attributes=True)
-
-    id: str
-    # None on a call from before Druks recorded its harness.
-    harness: str | None
-    model: str
-    agent: str
-    workflow: str = Field(validation_alias=AliasPath("run", "kind"))
-    status: str = Field(validation_alias="live_status")
-    started_at: datetime
-    ended_at: datetime
-    tokens: UsageTokens | None = Field(validation_alias="token_usage")
-    cost_usd: Usd | None
+class UsageMachineMinutes(Schema):
+    provider: str
+    machine: str
+    minutes: Minutes
 
 
-class UsageTurn(Schema):
-    model_config = ConfigDict(from_attributes=True)
-
-    id: str
+class UsageModelTotals(Schema):
     harness: str | None
     model: str | None
-    started_at: datetime
-    ended_at: datetime
-    tokens: UsageTokens | None
+    count: int
     cost_usd: Usd
+    tokens: UsageTokens
 
 
-class UsageBox(Schema):
-    # The id that Drukbox gave the box, which the box's agent calls name.
-    id: str
-    machine: str
-    provider: str
-    instance_type: str | None
-    cpu: int | None
-    memory_gb: int | None
-    has_run: bool
-    started_at: datetime
-    ended_at: datetime
+class UsageCallTotals(UsageModelTotals):
+    abandoned: int
+    cost_unknown: int
+
+
+class UsageDay(Schema):
+    """What the installation used on one UTC day. A call, a turn and a box count on the
+    day they ended."""
+
+    day: date
+    sandbox_minutes: list[UsageMachineMinutes]
+    calls: list[UsageCallTotals]
+    turns: list[UsageModelTotals]
 
 
 class UsageInstallationResponse(Schema):
-    # What ended in the window, without a prompt, a transcript, a run's name or its subject.
-    calls: list[UsageAgentCall]
-    turns: list[UsageTurn]
-    boxes: list[UsageBox]
+    days: list[UsageDay]
