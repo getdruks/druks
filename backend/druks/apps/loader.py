@@ -2,6 +2,8 @@ import importlib
 import importlib.util
 import pkgutil
 import sys
+from collections.abc import Iterator
+from contextlib import contextmanager
 from importlib.metadata import entry_points
 from pathlib import Path
 from typing import TYPE_CHECKING
@@ -25,16 +27,23 @@ if TYPE_CHECKING:
 _GROUP = "druks.apps"
 
 
-def load_installed_apps(checked: "dict[Path, Manifest] | None" = None) -> None:
-    """Fill the apps registry with every installed app and every App file of
-    ``<data_dir>/manifests/`` that druks.toml leaves enabled. Check the manifest files
-    of that folder and the watchers of the services as one installation. File the
-    workflow and the instructions of each Workflow file and the workflow of each watcher
-    in the registries of the installation, and register the service of each Service file.
-    ``checked`` holds the files as ``check_manifests`` read them, for a caller that ran
-    the check itself. Check that each secret file of an app names a Secret setting of
-    it. Register each service of ``druks.services`` that druks.toml names. A process
-    calls this once where it starts."""
+def load_installed_apps(
+    checked: "dict[Path, Manifest] | None" = None,
+    *,
+    folder: Path | None = None,
+    errors: dict[str, Exception] | None = None,
+) -> None:
+    """Fill the apps registry with every installed app and every App file of ``folder``
+    that druks.toml leaves enabled. ``folder`` is ``<data_dir>/manifests/`` unless the
+    caller names another one. Check the manifest files of that folder and the watchers of
+    the services as one installation. File the workflow and the instructions of each
+    Workflow file and the workflow of each watcher in the registries of the installation,
+    and register the service of each Service file. ``checked`` holds the files as
+    ``check_manifests`` read them, for a caller that ran the check itself. Check that each
+    secret file of an app names a Secret setting of it. Register each service of
+    ``druks.services`` that druks.toml names. An app that fails to load stops this, unless
+    the caller passes ``errors``: then the error goes there under the name of the app, and
+    the other apps load. A process calls this once where it starts."""
     # A model can name a model of another package: Account.teams names Team. The
     # name resolves only when that package is loaded, so a process loads it here.
     import druks.teams.models  # noqa: F401
@@ -49,14 +58,14 @@ def load_installed_apps(checked: "dict[Path, Manifest] | None" = None) -> None:
     registry.workflow_registry.clear()
     registry.instruction_registry.clear()
     registry.browser_session_registry.clear()
-    register_enabled_apps(disabled)
+    register_enabled_apps(disabled, errors)
     register_enabled_services(
         {slug for slug, table in settings.services.items() if table.get("enabled", True)}
     )
     manifests = checked
     if manifests is None:
-        discover_apps()
-        folder = settings.manifests_dir
+        discover_apps(errors)
+        folder = folder or settings.manifests_dir
         manifests = check_manifests([], installation=folder if folder.is_dir() else None)
     installed = {entry.name for entry in entry_points(group=_GROUP)}
     files = {manifest.name: path for path, manifest in manifests.items() if manifest.kind == "App"}
@@ -87,7 +96,7 @@ def load_installed_apps(checked: "dict[Path, Manifest] | None" = None) -> None:
     if watchers and files:
         # A watcher runs only when something takes its event. A Python subscriber, also
         # one in the package of an App file, connects when Python imports its module.
-        discover_apps()
+        discover_apps(errors)
     for manifest in watchers:
         manifest_loader.declare_watcher(manifest)
     for name, table in tables.items():
@@ -101,20 +110,34 @@ def load_installed_apps(checked: "dict[Path, Manifest] | None" = None) -> None:
                 )
 
 
-def register_enabled_apps(disabled: set[str]) -> None:
-    """Register each installed Python app that is not in ``disabled``."""
+@contextmanager
+def collect_error(name: str, errors: dict[str, Exception] | None) -> Iterator[None]:
+    """Put an error of the block in ``errors`` under ``name``, the name of an app. With no
+    ``errors``, the error goes to the caller."""
+    try:
+        yield
+    except Exception as error:
+        if errors is None:
+            raise
+        errors[name] = error
+
+
+def register_enabled_apps(disabled: set[str], errors: dict[str, Exception] | None = None) -> None:
+    """Register each installed Python app that is not in ``disabled``. ``errors`` takes
+    the error of an app that fails, as ``load_installed_apps`` says."""
     for entry in entry_points(group=_GROUP):
         if entry.name in disabled:
             continue
-        app = entry.load()
-        if not (isinstance(app, type) and issubclass(app, App)):
-            raise TypeError(f"app entry point {entry.name!r} is not an App")
-        if app.name != entry.name:
-            raise exceptions.MalformedApp(
-                f"app {entry.name!r} entry point resolves to an App named "
-                f"{app.name!r} — the entry-point name must match App.name"
-            )
-        registry.app_registry.register(app)
+        with collect_error(entry.name, errors):
+            app = entry.load()
+            if not (isinstance(app, type) and issubclass(app, App)):
+                raise TypeError(f"app entry point {entry.name!r} is not an App")
+            if app.name != entry.name:
+                raise exceptions.MalformedApp(
+                    f"app {entry.name!r} entry point resolves to an App named "
+                    f"{app.name!r} — the entry-point name must match App.name"
+                )
+            registry.app_registry.register(app)
 
 
 def register_enabled_services(enabled: set[str]) -> None:
@@ -127,14 +150,18 @@ def register_enabled_services(enabled: set[str]) -> None:
             importlib.import_module(package)
 
 
-def discover_apps() -> None:
+def discover_apps(errors: dict[str, Exception] | None = None) -> None:
     """Import the models and the modules of each registered app. A service and an event
     register when Python imports the module that declares them, and a manifest file can
     name each one. The start and ``druks check manifest`` both call this, so that the
-    two refuse the same files."""
+    two refuse the same files. ``errors`` takes the error of an app that fails, as
+    ``load_installed_apps`` says. An app that is in ``errors`` is not imported again."""
     for app in registry.app_registry.all():
-        import_app_models(app)
-        app.discover()
+        if errors and app.name in errors:
+            continue
+        with collect_error(app.name, errors):
+            import_app_models(app)
+            app.discover()
     discover_services()
 
 

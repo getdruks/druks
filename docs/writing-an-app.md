@@ -42,16 +42,21 @@ class Summarize(Workflow):
     subject = Note
 
     async def run_multistep(self) -> None:
-        note = await self.subject
+        body = await self.read_body()
         operator_note = ""
         while True:
-            result = await FieldNotes.summarize(note_body=note.body, operator_note=operator_note)
+            result = await FieldNotes.summarize(note_body=body, operator_note=operator_note)
             reply = await self.review()
             if reply.action == "approve":
                 break
             operator_note = reply.note
         await self.save_gist(result.gist)
         await self.announce("note.gist_approved")
+
+    @step
+    async def read_body(self) -> str:
+        note = await self.subject
+        return note.body
 
     @step
     async def save_gist(self, gist: str) -> None:
@@ -2322,7 +2327,8 @@ Query through `druks.db.db_session()` inside an HTTP request, a durable step, or
 a workspace's `prepare()`. Outside those, `db_session()` raises. A workflow
 body holds no session. Read inside a `@step`.
 
-`await self.subject`, `start()`,
+Read the subject in a `@step` too, and return the values that the body needs. The body
+runs again on a replay, and the row can be different then. `await self.subject`, `start()`,
 `dispatch()`, `cancel()`, and `answer()` open their own session. A row that a step
 returns is detached. Load what the body reads from it inside that step.
 
