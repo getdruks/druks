@@ -777,6 +777,29 @@ async def test_a_run_gives_the_markdown_answer_of_an_agent_as_its_document_only(
     assert await list_texts(get_workflow("nightly-sweep-repos"), "run-1") == {"greeting": "hello"}
 
 
+async def test_a_run_gives_the_text_answer_of_a_step_named_write(manifests, monkeypatch):
+    (manifests / "sweep.yaml").write_text(
+        SWEEP.replace(
+            "{name: hello, uses: say-hello-once}",
+            '{name: write, run: "true", outputs: [{name: greeting, type: text}]}',
+        )
+    )
+    loader.load_installed_apps()
+    checkpoints = [
+        {
+            "function_name": "nightly-sweep-repos.step.write",
+            "output": {"record": None, "answers": [{"greeting": "hello"}]},
+        },
+        {
+            "function_name": "nightly-sweep-repos.step.write.write",
+            "output": {"answer": {"greeting": "hello"}},
+        },
+    ]
+    monkeypatch.setattr(DBOS, "list_workflow_steps_async", AsyncMock(return_value=checkpoints))
+
+    assert await list_texts(get_workflow("nightly-sweep-repos"), "run-1") == {"greeting": "hello"}
+
+
 async def test_the_page_says_at_which_step_a_run_is(manifests, druks_db, monkeypatch):
     admin = await Account.get_or_create(druks_db, "admin@example.com")
     (manifests / "say-hello-once.yaml").write_text(HELLO)

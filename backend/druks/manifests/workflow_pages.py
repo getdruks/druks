@@ -334,9 +334,9 @@ async def list_texts(workflow: type[Workflow], run_id: str) -> dict[str, str]:
     names = workflow.text_answers
     answers = {}
     if names:
+        writes = {f"{workflow.kind}.step.{step.name}.write" for step in workflow.manifest.steps}
         for checkpoint in await DBOS.list_workflow_steps_async(run_id):
-            # The ``write`` checkpoint of a step holds what the step answered.
-            if checkpoint["function_name"].endswith(".write") and checkpoint["output"]:
+            if checkpoint["function_name"] in writes and checkpoint["output"]:
                 answers |= checkpoint["output"]["answer"]
     return {name: answers[name] for name in names if answers.get(name)}
 
