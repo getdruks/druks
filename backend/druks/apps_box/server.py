@@ -5,14 +5,15 @@ import hashlib
 import json
 from typing import Annotated
 
-from fastapi import Body, FastAPI, HTTPException, Request
+from fastapi import Body, FastAPI, Request
+from fastapi.responses import JSONResponse
 from pydantic import StringConstraints
 
 from druks.registry import get_workflow
 from druks.settings import get_settings
 from druks.workflows import Workflow
 
-from .exceptions import FilesRefusedError
+from .exceptions import CallRefusedError, FilesRefusedError
 from .loader import load_files
 from .runs import take_step
 from .schemas import StepCall
@@ -35,7 +36,9 @@ class Release:
         """The manifest of ``files``. The same files again give the same answer."""
         digest = hashlib.sha256(json.dumps(files, sort_keys=True).encode()).hexdigest()
         if self.digest and self.digest != digest:
-            raise HTTPException(409, "The box has other files. Start a new box for these.")
+            raise CallRefusedError(
+                409, "other_files", "The box has other files. Start a new box for these."
+            )
         if not self.digest:
             self.digest = digest
             try:
@@ -43,27 +46,34 @@ class Release:
             except FilesRefusedError as error:
                 self.refusals = error.refusals
         if self.refusals:
-            raise HTTPException(422, self.refusals)
+            raise CallRefusedError(422, "files_refused", self.refusals)
         return self.manifest
 
     def get_workflow(self, kind: str, release_name: str) -> type[Workflow]:
         """The workflow ``kind``, for a run of the release ``release_name``."""
         if release_name != self.name:
-            raise HTTPException(409, f"The box serves the release {self.name}.")
+            raise CallRefusedError(
+                409,
+                "other_release",
+                f"The run belongs to the release {release_name}, and the box serves the "
+                f"release {self.name}.",
+            )
         manifest = self.get_manifest()
         app_name, _, _ = kind.rpartition(".")
         for app in manifest["apps"]:
             if app["name"] == app_name and app["status"] == "failed":
-                raise HTTPException(503, f"The app {app_name} did not load: {app['error']}")
+                raise CallRefusedError(
+                    503, "app_failed", f"The app {app_name} did not load: {app['error']}"
+                )
         for owner in [manifest, *manifest["apps"]]:
             if kind in [workflow["kind"] for workflow in owner["workflows"]]:
                 return get_workflow(kind)
-        raise HTTPException(404, f"The box has no workflow {kind}.")
+        raise CallRefusedError(404, "no_workflow", f"The box has no workflow {kind}.")
 
     def get_manifest(self) -> dict:
         if self.manifest:
             return self.manifest
-        raise HTTPException(409, "The box has no files yet. Send them first.")
+        raise CallRefusedError(409, "no_files", "The box has no files yet. Send them first.")
 
     def get_health(self) -> dict:
         apps = [
@@ -89,6 +99,12 @@ def create_app(release_name: str) -> SignatureMiddleware:
     message."""
     release = Release(release_name)
     app = FastAPI(openapi_url=None)
+    # The step that runs for each run.
+    steps: dict[str, asyncio.Task[dict]] = {}
+
+    @app.exception_handler(CallRefusedError)
+    async def refuse(request: Request, error: CallRefusedError) -> JSONResponse:
+        return JSONResponse({"detail": error.detail, "code": error.code}, error.status)
 
     @app.get(HEALTH_PATH)
     async def get_health() -> dict:
@@ -106,15 +122,24 @@ def create_app(release_name: str) -> SignatureMiddleware:
     @app.post("/_druks/runs/{run_id}/step")
     async def post_step(run_id: str, call: StepCall, request: Request) -> dict:
         workflow = release.get_workflow(call.run.kind, call.run.release)
-        step = asyncio.create_task(take_step(workflow, run_id, call))
+        # Core lost the connection of a call that still runs, and calls again. Two copies of
+        # one step must not run together.
+        while running := steps.get(run_id):
+            # A second cancel would end the wait of the first one for the end of the step.
+            if not running.cancelling():
+                running.cancel()
+            await asyncio.wait({running})
+        step = steps[run_id] = asyncio.create_task(take_step(workflow, run_id, call))
+        step.add_done_callback(lambda _: steps.pop(run_id))
         hang_up = asyncio.create_task(wait_for_hang_up(request))
         try:
             await asyncio.wait({step, hang_up}, return_when=asyncio.FIRST_COMPLETED)
-            if step.done():
+            if step.done() and not step.cancelled():
                 return step.result()
-            raise HTTPException(499, "Core closed the connection.")
+            raise CallRefusedError(499, "replaced", "Core closed the connection or called again.")
         finally:
-            step.cancel()
+            if not step.cancelling():
+                step.cancel()
             hang_up.cancel()
 
     # Around the whole app, so that the answer to an error of the box is signed too.
