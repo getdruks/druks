@@ -139,6 +139,7 @@ class DashboardWaiting(Schema):
 
     total: int
     by_app: dict[str, int]
+    by_page: dict[str, int]
 
 
 class DashboardOverview(Schema):

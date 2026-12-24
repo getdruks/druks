@@ -64,6 +64,18 @@ the Dashboard at `/`. The Druks column links to Dashboard, Activity, Workflows,
 Agents, Schedules, Browsers, and Usage, each with its icon. The column of an app
 has no icons. Chat uses its own conversation list.
 
+The dock and the column share one read of `/api/dashboard/waiting`.
+While the window is active, the dock reads the counts every 30 seconds.
+If the open page has `isRefreshedWithDock`, the shell reads it again with
+each new answer. Druks sets this flag on the Overview of an App file and
+on lists with more than 100 rows.
+`total` counts open questions for you, including questions in web chats.
+Home and Dashboard show this number. `byApp` gives the count on each app
+tile. For an App file, `byPage` gives the counts in the column by page path.
+They add up to the tile count. See
+[The home page of an App file](../docs/manifest-files.md#the-home-page-of-an-app-file)
+for how Druks counts rows and questions.
+
 At first, the dock shows all your apps except the builtins in registration
 order. Use the pin beside the app name or in **All apps** to keep an app at
 the end of the dock or remove it. An open app without a pin has a temporary

@@ -7,7 +7,7 @@ from zoneinfo import ZoneInfo
 
 from croniter import CroniterBadDateError, croniter
 from fastapi import APIRouter, Depends, HTTPException, Request, Response
-from sqlalchemy import Select, Subquery, and_, case, func, select, tuple_
+from sqlalchemy import Select, Subquery, and_, case, func, null, select, tuple_, union_all
 
 from druks.accounts.dependencies import current_account
 from druks.accounts.models import Account
@@ -31,7 +31,8 @@ from druks.durable.enums import RunState
 from druks.durable.exceptions import ScheduleUnavailable
 from druks.durable.models import Artifact, Run
 from druks.events.models import Event
-from druks.registry import get_workflow, workflow_registry
+from druks.manifests.pages import get_page_counts
+from druks.registry import get_workflow, iter_apps, workflow_registry
 from druks.schedules.models import Schedule
 from druks.schedules.schemas import ScheduleResponse
 from druks.schedules.service import get_details
@@ -58,10 +59,7 @@ def _current_runs(account: Account, workflows: list[str]) -> Subquery:
     run = current.selected_columns
     return current.where(
         case(
-            (
-                run.state == RunState.PARKED,
-                run.run_id.in_(select(Run.id).where(Run.needs_answer_from(account))),
-            ),
+            (run.state == RunState.PARKED, run.needs_answer),
             else_=run.run_id.in_(_own_and_default_runs(account)),
         )
     ).subquery()
@@ -76,11 +74,20 @@ async def get_waiting(
     response.headers["Cache-Control"] = "no-store"
     owners = {workflow.kind: workflow.app for workflow in await account.list_usable_workflows()}
     current = _current_runs(account, list(owners))
-    counts = (
-        select(current.c.kind, func.count())
+    owner = case(owners, value=current.c.kind) if owners else null()
+    waiting = (
+        select(owner.label("app"), current.c.subject_type, current.c.subject_id)
         .where(current.c.state == RunState.PARKED)
-        .group_by(current.c.kind)
+        .cte()
     )
+    app_files = {
+        app.name: app for app in iter_apps() if app.has_app_file and app.name in owners.values()
+    }
+    # Home counts every question for the caller, even on a row the caller cannot see.
+    counts = [select(waiting.c.app, null().label("page"), func.count()).group_by(waiting.c.app)]
+    # An App file gets its tile count from its pages. Each visible row counts once.
+    for app in app_files.values():
+        counts.extend(get_page_counts(app, waiting, account.id))
     question_count = (
         Message.get_open_questions(account.id)
         .order_by(None)
@@ -88,13 +95,18 @@ async def get_waiting(
     )
     total = (await session.execute(question_count)).scalar_one()
     by_app: Counter[str] = Counter()
+    by_page: Counter[str] = Counter()
 
-    for kind, count in await session.execute(counts):
-        total += count
-        if app := owners[kind]:
-            by_app[app] += count
+    for app_name, page, count in await session.execute(union_all(*counts)):
+        if page:
+            by_page[page] += count
+            by_app[app_name] += count
+        else:
+            total += count
+            if app_name and app_name not in app_files:
+                by_app[app_name] += count
 
-    return DashboardWaiting(total=total, by_app=by_app)
+    return DashboardWaiting(total=total, by_app=by_app, by_page=by_page)
 
 
 @router.get("/overview", response_model=DashboardOverview)

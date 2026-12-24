@@ -447,14 +447,16 @@ ui.TableRow([target.name, ui.SubjectStatus(target, working="auditing")])
 
 When Druks serves the page, one read gets the status of every subject on it,
 whatever their types. The status comes only from the runs of the app that serves
-the page. A run of another app on the same subject does not show.
+the page. A run of another app on the same subject does not show. A row
+shows its failure even when the operator cannot retry the workflow.
 
 For each workflow, Druks uses the newest start on the subject. If starts wait
 in line, the one in progress takes precedence over the ones in line.
 
-Druks shows the first applicable state below. If two workflows have the same
-state, the newer start takes precedence. If both succeeded, Druks uses the
-one that finished last.
+Druks shows the first applicable state below. A question for the operator
+takes precedence over other questions. If more than one question needs the
+operator's answer, Druks shows the oldest first. If two workflows succeeded,
+Druks uses the one that finished last. The newer start breaks ties.
 
 - **Needs you** means a question needs an answer. No second line appears.
 - **Working** means the workflow is scheduled or in progress. Use `working`

@@ -188,7 +188,7 @@ beforeEach(() => {
     preferences = { ...preferences, ...changes }
     return preferences
   })
-  vi.mocked(api.dashboardWaiting).mockReset().mockResolvedValue({ total: 0, byApp: {} })
+  vi.mocked(api.dashboardWaiting).mockReset().mockResolvedValue({ total: 0, byPage: {}, byApp: {} })
   vi.mocked(identityApi.me).mockResolvedValue(identity)
   vi.mocked(api.listApps).mockResolvedValue(roster)
   vi.mocked(api.getAppSettings).mockResolvedValue({ allowedEfforts: [], apps: [], channels: [] })
@@ -392,7 +392,9 @@ describe('personal dock', () => {
 describe('command center navigation', () => {
   it('labels the pinned and temporary tiles with their own waiting counts', async () => {
     preferences.dockApps = ['external']
-    vi.mocked(api.dashboardWaiting).mockResolvedValue({ total: 7, byApp: { notes: 5, external: 2 } })
+    vi.mocked(api.dashboardWaiting).mockResolvedValue({
+      total: 7, byApp: { notes: 5, external: 2 }, byPage: { '/notes/history': 5 },
+    })
     renderApp('/notes')
     const dock = within(screen.getByRole('navigation', { name: 'Apps' }))
 
@@ -401,7 +403,7 @@ describe('command center navigation', () => {
   })
 
   it('shows the total on the Dashboard row of the Druks column', async () => {
-    vi.mocked(api.dashboardWaiting).mockResolvedValue({ total: 7, byApp: { notes: 5 } })
+    vi.mocked(api.dashboardWaiting).mockResolvedValue({ total: 7, byApp: { notes: 5 }, byPage: { '/notes/history': 5 } })
     renderApp('/events')
     const pages = within(screen.getByRole('navigation', { name: 'Druks pages' }))
 
@@ -419,11 +421,34 @@ describe('command center navigation', () => {
     expect(notesPages.getAllByRole('link').some((link) => link.querySelector('svg'))).toBe(false)
   })
 
+  it('shows each nonzero page count from the dock request in the app column', async () => {
+    vi.mocked(api.dashboardWaiting).mockResolvedValue({
+      total: 3, byApp: { notes: 2, external: 1 }, byPage: { '/notes/history': 2 },
+    })
+    renderApp('/notes')
+    const pages = within(await screen.findByRole('navigation', { name: 'Notes pages' }))
+
+    expect(await pages.findByRole('link', { name: 'History, 2 waiting on you' })).toBeTruthy()
+    expect(pages.getByRole('link', { name: 'Overview' }).textContent).toBe('Overview')
+    expect(api.dashboardWaiting).toHaveBeenCalledTimes(1)
+  })
+
+  it('shows the count for the app home path on Overview', async () => {
+    vi.mocked(api.dashboardWaiting).mockResolvedValue({
+      total: 3, byApp: { notes: 3 }, byPage: { '/notes': 1, '/notes/history': 2 },
+    })
+    renderApp('/notes/history')
+    const pages = within(await screen.findByRole('navigation', { name: 'Notes pages' }))
+
+    expect(await pages.findByRole('link', { name: 'Overview, 1 waiting on you' })).toBeTruthy()
+  })
+
   it('increases the Home and app counts on the next 30-second poll', async () => {
     vi.useFakeTimers()
     preferences.dockApps = ['notes']
-    vi.mocked(api.dashboardWaiting).mockResolvedValueOnce({ total: 2, byApp: { notes: 1, external: 1 } })
-      .mockResolvedValue({ total: 3, byApp: { notes: 2, external: 1 } })
+    vi.mocked(api.dashboardWaiting)
+      .mockResolvedValueOnce({ total: 2, byApp: { notes: 1, external: 1 }, byPage: { '/notes': 1 } })
+      .mockResolvedValue({ total: 3, byApp: { notes: 2, external: 1 }, byPage: { '/notes': 2 } })
     await act(async () => { renderApp() })
     await act(async () => { await vi.advanceTimersByTimeAsync(1) })
     const dock = within(screen.getByRole('navigation', { name: 'Apps' }))
@@ -438,7 +463,7 @@ describe('command center navigation', () => {
 
   it('removes both counts after the person answers the last request in an app', async () => {
     const parkedAt = '2026-09-01T00:00:00Z'
-    vi.mocked(api.dashboardWaiting).mockResolvedValueOnce({ total: 1, byApp: { notes: 1 } })
+    vi.mocked(api.dashboardWaiting).mockResolvedValueOnce({ total: 1, byApp: { notes: 1 }, byPage: { '/notes': 1 } })
     vi.mocked(api.getGate).mockResolvedValue({
       run: 'review', gate: 'review', parkedAt, artifact: null,
       ask: { presentation: 'in_app', controls: [{ id: 'approve', note_required: false }] },

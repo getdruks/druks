@@ -211,8 +211,8 @@ export function pageWatches(page: PageSnapshot, subject: Follows): boolean {
 }
 
 /** Take the regions that watch ``subject`` from ``fresh`` and put them in place
- * of the ones ``previous`` holds. The tab counts come from the same read as
- * the table. Everything else stays the object it already was.
+ * of the ones ``previous`` holds. The same read gives the tab counts and
+ * whether the list still needs updates from the dock.
  * Nothing else re-renders. The fresh snapshot replaces a page that watches
  * ``subject`` itself. */
 export function mergeRegions(
@@ -232,7 +232,12 @@ export function mergeRegions(
   // Nothing is left to merge into. Take the new one whole.
   if (standing.length !== replacements.size) return fresh
   if (standing.some((region) => !replacements.has(region.name))) return fresh
-  return { ...previous, tabCounts: fresh.tabCounts, blocks: replaceRegions(previous.blocks, replacements) }
+  return {
+    ...previous,
+    isRefreshedWithDock: fresh.isRefreshedWithDock,
+    tabCounts: fresh.tabCounts,
+    blocks: replaceRegions(previous.blocks, replacements),
+  }
 }
 
 function watches(follows: Follows | null, subject: Follows): boolean {

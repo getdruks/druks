@@ -115,7 +115,7 @@ async def get_statuses_for_subjects(
     """The status of each ``(subject_type, subject_id)`` from the runs of
     ``workflows``, keyed by it — one driving-run read for subjects of any type."""
     driving_runs = await Run.get_latest_for_subjects(
-        session, identities, workflows=[workflow.kind for workflow in workflows]
+        session, identities, workflows=[workflow.kind for workflow in workflows], account=account
     )
     retryable_runs = await list_retryable_runs(session, driving_runs.values(), account)
     return {
@@ -157,7 +157,7 @@ async def get_subject_response(
         session, subject_type, subject_id, workflows=workflows, include_calls=True
     )
     driving_runs = await Run.get_latest_for_subjects(
-        session, [(subject_type, subject_id)], workflows=workflows
+        session, [(subject_type, subject_id)], workflows=workflows, account=account
     )
     retryable_runs = await list_retryable_runs(session, driving_runs.values(), account)
     return SubjectResponse(

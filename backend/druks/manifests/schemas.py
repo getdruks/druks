@@ -14,6 +14,14 @@ class HomePage(Page):
     redirect: Link
 
 
+class RefreshedPage(Page):
+    """The shell reads this page again each time it reads the dock.
+    No stream reports changes to Overview. On a long list, the board stream
+    misses changes to rows beyond its limit."""
+
+    is_refreshed_with_dock: bool = True
+
+
 class RecordPage(Page):
     """Druks counts the lists on each read of a row."""
 

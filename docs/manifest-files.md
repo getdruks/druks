@@ -1523,8 +1523,38 @@ With one list and no such workflow, the app has no column. It opens on the
 list. If the person who opens the app sees exactly one row, Druks opens
 that row instead. The list name in the path always opens the list.
 
-Each list shows the rows of its record, newest movement first,
-at most 100. A list of a record whose key is a sign-in shows only the rows of
+Above **Workflows**, **Needs you** lists the rows with a question for the
+person who opens the app. It also lists each question for that person
+that has no row page. The longest wait comes first. The table shows the
+workflow label and the age of the question. **Review** opens the row.
+If the question has no row page, **Review** opens the question.
+**Failed** lists the rows whose
+[status](druks-ui.md#where-the-work-stands) is **Failed**. It shows how long
+ago work stopped. The **Reason** cell stays empty if Druks has no recorded
+reason. **Open** opens the row. If another row lists this row, its title
+comes first, as in "Launch video / News". Both tables show only rows the
+person can open. A row that waits for someone else appears in neither table.
+Druks hides an empty table. When both tables are empty, Overview says
+"Nothing waits for you."
+When Overview or a list with more than 100 rows is open in the active
+window, Druks updates it with the dock every 30 seconds.
+
+The number on the app tile in the dock is the sum of the page counts.
+Each visible row with a question for the person who opens the app counts
+once, even if two workflows ask about it. It counts on the list page of
+its record. If the record has no list page, Druks follows the rows that
+list it and uses the first list page it finds. If no such page exists, the
+row counts on the home page of the app.
+Each question without a row page also counts on the home page of the app.
+The column shows the number beside each page, including Overview. Druks
+hides zero counts. Home in the dock counts every question for the person,
+even on a row the person cannot see. The Dashboard lists these questions.
+
+Each list shows the rows of its record, at most 100. Rows that need an
+answer from the person who reads the list come first, then rows that failed,
+then the other rows. Each group shows the newest movement first. The higher
+row id comes first when two rows changed at the same time.
+A list of a record whose key is a sign-in shows only the rows of
 the person who reads it. A list updates while runs move on its rows.
 When a `many` field of another record lists the record, its rows are on
 [the page of the row](#the-page-of-a-row) that lists them and on the list
