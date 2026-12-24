@@ -1,4 +1,5 @@
 import argparse
+import logging
 
 import druks.settings
 
@@ -280,8 +281,11 @@ def main() -> None:
             )
         import uvicorn
 
+        from .apps_box.replay import name_call
         from .apps_box.server import create_app
 
+        for handler in logging.getLogger().handlers:
+            handler.addFilter(name_call)
         # setup_logging() configured the log, so uvicorn configures none.
         uvicorn.run(create_app(args.release), host=args.host, port=args.port, log_config=None)
         return

@@ -380,6 +380,7 @@ _OWN_DATABASE_MODULES = {
     "test_provider_subscription_persistence",
     "test_sandbox_refresh_durable",
     "test_manifest_apps_durable",
+    "test_apps_box_durable",
     "test_app_migrations",
     "test_proof_app_migration",
 }

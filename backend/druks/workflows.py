@@ -1342,6 +1342,9 @@ class Workflow:
     # each run. At start-up, Druks cancels a live run whose fingerprint is no longer that
     # of the loaded file, before DBOS can replay it. The loader sets it.
     _fingerprint: ClassVar[str] = ""
+    # The release of the apps box that the runs of a workflow of Python code belong to, which
+    # start() stamps on each run. Empty for every other workflow.
+    _release: ClassVar[str] = ""
     # How many runs can be above a run on the chain of runs that started it. A start
     # refuses a run above the limit. 0 sets no limit. The loader sets it for a workflow of
     # a file.
@@ -1861,6 +1864,17 @@ class Workflow:
     async def settings(cls) -> BaseModel:
         """The workflow's ``Settings``, resolved through the override store. It is the read
         counterpart of ``override_setting``, as ``App.settings()`` is for an app."""
+        if replay := current_replay.get():
+            if replay.call.run.kind != cls.kind:
+                raise WorkflowError(
+                    f"The settings of {cls.kind} are not available here: the apps box has only "
+                    f"those of {replay.call.run.kind}, the workflow of this run."
+                )
+            values = {
+                name: replay.call.settings.get(name, field.default)
+                for name, field in cls.Settings.model_fields.items()
+            }
+            return cls.Settings.model_validate(values)
         values = {
             name: await SettingsOverride.workflow_setting(
                 db_session(), kind=cls.kind, field=name, default=field.default
@@ -2179,6 +2193,9 @@ class Workflow:
             if cls._fingerprint:
                 # A retry is a DBOS fork, so it keeps the fingerprint of the file it started on.
                 options.setdefault("attributes", {})["fingerprint"] = cls._fingerprint
+            if cls._release:
+                # A retry keeps the release too, so it runs the code that the run started on.
+                options.setdefault("attributes", {})["release"] = cls._release
             if DBOS.workflow_id:
                 # In a workflow body, DBOS records the start as a child of the workflow. A
                 # replay then finds the run. It does not start the run again.
