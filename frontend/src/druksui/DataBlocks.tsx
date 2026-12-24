@@ -511,8 +511,8 @@ export function Table({
                   />
                 </th>
               )}
-              {columns.map((column) => (
-                <th key={column.label} scope="col" data-align={column.align}>
+              {columns.map((column, place) => (
+                <th key={place} scope="col" data-align={column.align}>
                   {column.label}
                 </th>
               ))}

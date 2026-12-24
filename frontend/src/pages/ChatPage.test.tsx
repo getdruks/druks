@@ -722,7 +722,7 @@ describe('Chat questions', () => {
     vi.mocked(chatApi.get).mockResolvedValue(asked({}))
     vi.mocked(chatApi.send).mockResolvedValue(answer('Postgres'))
     const client = mount()
-    client.setQueryData(waitingQuery.queryKey, { total: 1, byApp: {} })
+    client.setQueryData(waitingQuery.queryKey, { total: 1, byPage: {}, byApp: {} })
     await connected()
     const turn = within(screen.getAllByRole('article')[0]!)
     const card = turn.getByText('Which database?').closest<HTMLElement>('.chat-question')!

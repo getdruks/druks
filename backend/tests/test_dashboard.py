@@ -55,7 +55,11 @@ async def test_waiting_counts_all_workflows_of_each_app_beyond_the_preview(clien
             input_request={"presentation": "in_app"},
         )
 
-    assert waiting(client) == {"total": 6, "byApp": {"field_notes": 5, "software_factory": 1}}
+    assert waiting(client) == {
+        "total": 6,
+        "byPage": {},
+        "byApp": {"field_notes": 5, "software_factory": 1},
+    }
 
 
 async def test_waiting_total_matches_the_dashboard_with_the_callers_chat_questions(
@@ -90,13 +94,13 @@ async def test_only_the_current_request_for_a_row_counts(client, druks_db):
         input_gate="review",
         input_request={"presentation": "in_app"},
     )
-    assert waiting(client) == {"total": 1, "byApp": {"field_notes": 1}}
+    assert waiting(client) == {"total": 1, "byPage": {}, "byApp": {"field_notes": 1}}
 
     finished_run = await seed_run(druks_db, kind=Summarize.kind, subject=note, state="finished")
     finished_run.created_at = datetime.now(UTC) + timedelta(minutes=1)
     await druks_db.flush()
 
-    assert waiting(client) == {"total": 0, "byApp": {}}
+    assert waiting(client) == {"total": 0, "byPage": {}, "byApp": {}}
 
 
 async def test_a_workflow_file_counts_only_in_the_total(manifests, client, druks_db):
@@ -113,7 +117,7 @@ async def test_a_workflow_file_counts_only_in_the_total(manifests, client, druks
         input_request={"presentation": "external"},
     )
 
-    assert waiting(client) == {"total": 1, "byApp": {}}
+    assert waiting(client) == {"total": 1, "byPage": {}, "byApp": {}}
 
 
 async def test_schedules_resolve_paused_override_and_operator_timezone(
@@ -366,7 +370,7 @@ async def test_a_member_outside_the_apps_team_sees_none_of_its_work(client, druk
     assert [row["run"] for row in running["rows"]] == [build.id]
     assert Summarize.kind not in {schedule["kind"] for schedule in schedules}
     assert hidden.status_code == 404
-    assert waiting(client) == {"total": 0, "byApp": {}}
+    assert waiting(client) == {"total": 0, "byPage": {}, "byApp": {}}
 
 
 @pytest.mark.parametrize("has_artifact", [True, False])
@@ -564,7 +568,7 @@ async def test_a_waiting_review_that_names_an_approver_needs_the_approver_alone(
     body = overview(client)
 
     assert [row["run"] for row in body["needsYou"]["rows"]] == [for_me.id]
-    assert waiting(client) == {"total": 1, "byApp": {"field_notes": 1}}
+    assert waiting(client) == {"total": 1, "byPage": {}, "byApp": {"field_notes": 1}}
     assert [row["run"] for row in body["failed"]["rows"]] == [failed.id]
 
 
@@ -678,13 +682,13 @@ async def test_an_open_question_of_a_web_chat_waits_until_the_person_writes(clie
     [question] = overview(client)["questions"]
 
     assert (question["conversation"], question["question"]) == (chats[0].id, "Price the renewal?")
-    assert waiting(client) == {"total": 1, "byApp": {}}
+    assert waiting(client) == {"total": 1, "byPage": {}, "byApp": {}}
 
     reply = await chats[0].create_message(druks_db, "Use the annual price.")
     reply.created_at = datetime.now(UTC) + timedelta(minutes=2)
     await druks_db.flush()
 
-    assert waiting(client) == {"total": 0, "byApp": {}}
+    assert waiting(client) == {"total": 0, "byPage": {}, "byApp": {}}
 
 
 async def test_a_newer_finish_of_its_workflow_ends_the_failure_of_a_run_with_no_subject(

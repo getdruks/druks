@@ -423,7 +423,7 @@ function AppShell({
               >
                 {Icon && <Icon size={17} aria-hidden="true" />}
                 {name}
-                {countKey && <WaitingCount count={waiting.data?.[countKey]} />}
+                <WaitingCount count={countKey ? waiting.data?.[countKey] : waiting.data?.byPage[url]} />
               </Link>
             ))}
           </nav>

@@ -331,6 +331,25 @@ describe('a row header', () => {
   })
 })
 
+it('rereads only while the page follows the dock, even when the count stays the same', async () => {
+  const queryClient = renderPage({
+    ...snapshot([{ block: 'text', text: 'Ready' }]),
+    isRefreshedWithDock: true,
+  })
+  await screen.findByText('Ready')
+  const counts = { total: 0, byPage: {}, byApp: {} }
+  queryClient.setQueryData(waitingQuery.queryKey, counts)
+  expect(readPage).toHaveBeenCalledTimes(1)
+
+  readPage.mockResolvedValue(snapshot([{ block: 'text', text: 'Failed' }]))
+  queryClient.setQueryData(waitingQuery.queryKey, counts)
+  await screen.findByText('Failed')
+  expect(queryClient.getQueryState(waitingQuery.queryKey)?.isInvalidated).toBe(false)
+
+  queryClient.setQueryData(waitingQuery.queryKey, { ...counts, total: 1 })
+  expect(readPage).toHaveBeenCalledTimes(2)
+})
+
 describe('a followed region', () => {
   it('watches the subject through the stream the app already serves', async () => {
     renderPage(snapshot([region('decision', 'waiting')]))
@@ -368,7 +387,7 @@ describe('a followed region', () => {
   it('refreshes the dock count when the followed region shows the answer', async () => {
     const queryClient = renderPage(snapshot([region('decision', 'waiting')]))
     await screen.findByText('waiting')
-    queryClient.setQueryData(waitingQuery.queryKey, { total: 1, byApp: { field_notes: 1 } })
+    queryClient.setQueryData(waitingQuery.queryKey, { total: 1, byPage: {}, byApp: { field_notes: 1 } })
     readPage.mockResolvedValue(snapshot([region('decision', 'answered')]))
 
     await fireSnapshot()
@@ -419,6 +438,12 @@ describe('the timeline link', () => {
 
 describe('a snapshot from one subject', () => {
   const NOTE_9 = { subjectType: 'note', subjectId: '9' }
+
+  it('follows the dock when the board update cuts the list', () => {
+    const previous = snapshot([region('board', 'full')])
+    const fresh = { ...snapshot([region('board', 'cut')]), isRefreshedWithDock: true }
+    expect(mergeRegions(previous, fresh, NOTE_7).isRefreshedWithDock).toBe(true)
+  })
 
   it('refreshes list counts with a followed table', () => {
     const previous = { ...snapshot([region('peers', 'one')]), tabCounts: { peers: 1 } }

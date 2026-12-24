@@ -31,6 +31,8 @@ if TYPE_CHECKING:
     from druks.durable.schemas import SubjectStatus, SubjectSummary
     from druks.workflows import Workflow
 
+BOARD_LIMIT = 100
+
 _CAMEL_BOUNDARY = re.compile(r"(?<=[a-z0-9])(?=[A-Z])|(?<=[A-Z])(?=[A-Z][a-z])")
 
 
@@ -253,15 +255,24 @@ class StoredSubject(Model):
         board."""
         from druks.db import db_session
 
+        return list(await db_session().scalars(cls._select_board(account_id)))
+
+    @classmethod
+    def _select_board(cls, account_id: str | None, *priority: ColumnElement) -> Select:
+        """The first 100 visible rows, in board order within each priority group."""
         ordering = cls._get_order_by() or [cls.updated_at.desc(), cls.id.desc()]
+        # The first hundred cover a board. A bigger one selects for itself.
+        return cls._select_for_account(account_id).order_by(*priority, *ordering).limit(BOARD_LIMIT)
+
+    @classmethod
+    def _select_for_account(cls, account_id: str | None) -> Select:
+        """All rows the caller can see, before a page orders or limits them."""
         statement = select(cls)
         # A SQL expression has no truth value.
         # ast-grep-ignore: rule-2
         if cls.owner_id is not None:
             statement = statement.where(cls.owner_id == account_id)
-        # The first hundred cover a board; a bigger one selects for itself.
-        statement = statement.order_by(*ordering).limit(100)
-        return list(await db_session().scalars(statement))
+        return statement
 
     @classmethod
     def is_owned_by(

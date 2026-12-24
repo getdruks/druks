@@ -57,7 +57,7 @@ function mount(apps: string[] = ['notes'], timezone = 'UTC') {
 beforeEach(() => {
   window.history.replaceState(null, '', '/')
   overview.mockReset().mockResolvedValue(empty)
-  counts.mockReset().mockResolvedValue({ total: 0, byApp: {} })
+  counts.mockReset().mockResolvedValue({ total: 0, byPage: {}, byApp: {} })
   registerAppUI({
     name: 'notes', routes: [],
     subjectPath: ({ type, id }, target) => `/${type}/${id}${targetQuery(target)}`,
@@ -81,7 +81,7 @@ describe('Dashboard', () => {
     ['Running only', 0, 9, 0, 'Running work'],
     ['One item', 1, 0, 0, 'Needs you'],
   ] as const)('renders %s with exact totals and bounded previews', async (_, waiting, running, failed, primary) => {
-    counts.mockResolvedValue({ total: waiting, byApp: { notes: waiting } })
+    counts.mockResolvedValue({ total: waiting, byApp: waiting ? { notes: waiting } : {}, byPage: {} })
     overview.mockResolvedValue({ ...empty,
       needsYou: section(waiting, 'parked'), running: section(running, 'running'), failed: section(failed, 'failed'),
     })
@@ -132,7 +132,7 @@ describe('Dashboard', () => {
   })
 
   it('puts the requested action first and preserves the exact run and request round', async () => {
-    counts.mockResolvedValue({ total: 1, byApp: { notes: 1 } })
+    counts.mockResolvedValue({ total: 1, byPage: {}, byApp: { notes: 1 } })
     overview.mockResolvedValue({ ...empty, needsYou: { total: 1, rows: [pending] } })
     mount()
     const card = await screen.findByRole('article')
@@ -147,7 +147,7 @@ describe('Dashboard', () => {
   })
 
   it('uses artifact and input fallbacks and keeps external HTTP(S) destinations exact', async () => {
-    counts.mockResolvedValue({ total: 4, byApp: { notes: 4 } })
+    counts.mockResolvedValue({ total: 4, byPage: {}, byApp: { notes: 4 } })
     const requestUrl = 'https://example.com/review?request=one&round=two'
     overview.mockResolvedValue({ ...empty, needsYou: { total: 4, rows: [
       { ...pending, requestLabel: null, artifactTitle: 'Confirm the date' },
@@ -167,7 +167,7 @@ describe('Dashboard', () => {
   })
 
   it('opens the run when no app page shows it, and keeps long context when a destination is unsafe', async () => {
-    counts.mockResolvedValue({ total: 3, byApp: { notes: 2, no_route: 1 } })
+    counts.mockResolvedValue({ total: 3, byPage: {}, byApp: { notes: 2, no_route: 1 } })
     const subjectKey = 'A long subject '.repeat(16)
     const failure = 'The remote service did not accept the request. '.repeat(40)
     overview.mockResolvedValue({ ...empty, needsYou: { total: 3, rows: [
@@ -183,7 +183,7 @@ describe('Dashboard', () => {
       { ...pending, run: 'failed', subjectType: null, subjectId: null, state: 'failed', failure },
       { ...pending, run: 'orphaned', subjectType: null, subjectId: null, state: 'orphaned' },
     ] } })
-    counts.mockResolvedValue({ total: 0, byApp: {} })
+    counts.mockResolvedValue({ total: 0, byPage: {}, byApp: {} })
     await act(() => client.invalidateQueries({ queryKey: ['dashboard'] }))
     await screen.findByText(failure.trim())
     expect(screen.getByText('The workflow record is missing.')).toBeTruthy()
@@ -209,7 +209,7 @@ describe('Dashboard', () => {
   })
 
   it('puts the questions of the chats first, each with the way to its chat', async () => {
-    counts.mockResolvedValue({ total: 2, byApp: { notes: 1 } })
+    counts.mockResolvedValue({ total: 2, byPage: {}, byApp: { notes: 1 } })
     overview.mockResolvedValue({ ...empty, needsYou: { total: 1, rows: [pending] }, questions: [{
       id: 'message-one', conversation: 'chat-one', title: 'Renewal prices', agent: 'Sales researcher',
       question: 'Which price do I quote to Fabrikam?', askedAt: '2026-09-01T00:00:00Z',
@@ -226,7 +226,7 @@ describe('Dashboard', () => {
   })
 
   it('keeps the preview total for overflow when the dock count changes first', async () => {
-    counts.mockResolvedValue({ total: 6, byApp: { notes: 6 } })
+    counts.mockResolvedValue({ total: 6, byPage: {}, byApp: { notes: 6 } })
     overview.mockResolvedValue({ ...empty, needsYou: section(5, 'parked') })
     mount()
 
@@ -236,7 +236,7 @@ describe('Dashboard', () => {
 
   it('shows the filtered request when the app tile count is zero', async () => {
     window.history.replaceState(null, '', '/?app=notes')
-    counts.mockResolvedValue({ total: 0, byApp: { notes: 0 } })
+    counts.mockResolvedValue({ total: 0, byPage: {}, byApp: { notes: 0 } })
     overview.mockResolvedValue({ ...empty, needsYou: { total: 1, rows: [pending] } })
     mount()
 
@@ -245,7 +245,7 @@ describe('Dashboard', () => {
   })
 
   it('filters on the server and keeps the URL selection through refresh and Back', async () => {
-    counts.mockResolvedValue({ total: 2, byApp: { other: 2 } })
+    counts.mockResolvedValue({ total: 2, byPage: {}, byApp: { other: 2 } })
     window.history.replaceState(null, '', '/?app=notes')
     const client = mount(['notes', 'other'])
     await screen.findByText('No current work for this app.')
@@ -283,7 +283,7 @@ describe('Dashboard', () => {
     const client = mount()
     expect((await screen.findByRole('alert')).textContent).toContain('No data is available.')
     expect(screen.queryByText('Nothing needs you right now.')).toBeNull()
-    counts.mockResolvedValue({ total: 1, byApp: { notes: 1 } })
+    counts.mockResolvedValue({ total: 1, byPage: {}, byApp: { notes: 1 } })
     overview.mockResolvedValue({ ...empty, needsYou: { total: 1, rows: [pending] } })
     fireEvent.click(screen.getByRole('button', { name: 'Retry' }))
     await screen.findByRole('link', { name: 'Review' })
@@ -316,7 +316,7 @@ describe('Dashboard', () => {
   })
 
   it('refills a preview from the API and preserves focus on a remaining request', async () => {
-    counts.mockResolvedValue({ total: 5, byApp: { notes: 5 } })
+    counts.mockResolvedValue({ total: 5, byPage: {}, byApp: { notes: 5 } })
     const before = section(5, 'parked')
     overview.mockResolvedValue({ ...empty, needsYou: before })
     const client = mount()
@@ -324,7 +324,7 @@ describe('Dashboard', () => {
     links[1]!.focus()
     const after = [...before.rows.slice(1), { ...pending, run: 'next', subjectKey: 'Next request' }]
     overview.mockResolvedValue({ ...empty, needsYou: { total: 4, rows: after } })
-    counts.mockResolvedValue({ total: 4, byApp: { notes: 4 } })
+    counts.mockResolvedValue({ total: 4, byPage: {}, byApp: { notes: 4 } })
     await act(() => client.invalidateQueries({ queryKey: ['dashboard'] }))
     await screen.findByText('Next request')
     expect(screen.queryByText('parked subject 0')).toBeNull()

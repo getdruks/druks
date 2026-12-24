@@ -2,18 +2,24 @@
 
 import dataclasses
 import sys
-from collections.abc import Sequence
+from collections.abc import Iterator, Sequence
 from types import ModuleType
 
 import pydantic
 import pydantic_core
-from sqlalchemy import func, null, select
+from sqlalchemy import CTE, Select, Subquery, Text, case, cast, func, literal, null, select
+from sqlalchemy.orm import load_only, raiseload, selectinload
+from sqlalchemy.sql import ColumnElement
 
 from druks import models, registry, ui
 from druks.accounts.context import current_account_id
 from druks.accounts.models import Account
 from druks.apps import App
 from druks.db import db_session
+from druks.durable.enums import STOPPED_STATES, RunState
+from druks.durable.models import AgentCall, Run
+from druks.durable.reads import get_workflow_label
+from druks.durable.schemas import get_display_label
 from druks.exceptions import ObjectNotFound
 from druks.files.constants import INLINE_CONTENT_TYPES
 from druks.files.models import FileRecord
@@ -23,7 +29,7 @@ from druks.ui.page import PageFunction, PageRoute
 from . import actions, python_types, spec
 from .datastructures import BodyEntry
 from .models import read_value
-from .schemas import HomePage, RecordPage
+from .schemas import HomePage, RecordPage, RefreshedPage
 
 # What a cell and the page of a row show for a file that someone deleted.
 FILE_GONE = "The file is gone."
@@ -31,8 +37,10 @@ FILE_GONE = "The file is gone."
 
 async def get_home_page(app: type[App], manifest: spec.App) -> ui.Page:
     """The home page of the App file of ``app``. Overview holds the workflows that
-    a person starts without a row. With one list and no such workflow, the home
-    page opens the only row that the caller sees, or shows the list otherwise."""
+    a person starts without a row. Above them it shows questions for the
+    caller and the rows whose work failed. With one list and no such workflow,
+    the home page opens the only row that the caller sees, or shows the list
+    otherwise."""
     records = {record.name: record for record in manifest.records}
     lists = manifest.list_names
 
@@ -40,6 +48,31 @@ async def get_home_page(app: type[App], manifest: spec.App) -> ui.Page:
         return await get_list_page(app, manifest, records[lists[0]], is_home=True)
 
     sections = []
+    if manifest.has_overview:
+        questions, failures = await get_overview_rows(app, manifest)
+        blocks = []
+
+        for title, detail, rows in (
+            ("Needs you", "Question", questions),
+            ("Failed", "Reason", failures),
+        ):
+            if rows:
+                blocks.append(
+                    ui.Table(
+                        title=title,
+                        columns=[
+                            ui.TableColumn(""),
+                            ui.TableColumn(detail),
+                            ui.TableColumn("Since"),
+                            ui.TableColumn("", align="end"),
+                        ],
+                        rows=rows,
+                    )
+                )
+        sections.append(
+            ui.Section(name="attention", blocks=blocks or [ui.Text("Nothing waits for you.")])
+        )
+
     workflows = manifest.overview_workflows
     if workflows:
         module = sys.modules[f"{app.package}.manifest"]
@@ -51,8 +84,157 @@ async def get_home_page(app: type[App], manifest: spec.App) -> ui.Page:
             for service in signs_in
         ]
         sections.append(ui.Section(name="workflows", title="Workflows", blocks=[*cards, *links]))
-    title = "Overview" if manifest.has_overview else app.title
-    return ui.Page(title, description=app.description, blocks=sections)
+    if manifest.has_overview:
+        return RefreshedPage("Overview", description=app.description, blocks=sections)
+    return ui.Page(app.title, description=app.description, blocks=sections)
+
+
+async def get_row_work(app: type[App], subject_types: Sequence[str]) -> Subquery:
+    """The rows that need the caller or have stopped. A question for someone else
+    still takes precedence over a failure on the same row."""
+    account = None
+    if account_id := current_account_id.get():
+        account = await db_session().get(Account, account_id)
+    driving = Run.get_driving_runs([workflow.kind for workflow in app.workflows.all()], account)
+    return (
+        select(driving)
+        .where(
+            driving.c.subject_type.in_(subject_types),
+            driving.c.needs_answer | driving.c.state.in_(STOPPED_STATES),
+        )
+        .subquery()
+    )
+
+
+def list_owners(manifest: spec.App, record: spec.Record) -> Iterator[tuple[spec.Record, str]]:
+    """Each record that can list this row and the column that identifies its owner."""
+    for owner in manifest.records:
+        if owner.find_list_of(record):
+            yield owner, f"_{models.snake_name(owner.name)}_id"
+
+
+def get_page_records(
+    module: ModuleType, manifest: spec.App
+) -> dict[type[models.StoredSubject], spec.Record]:
+    """The records whose rows have pages, keyed by their table class."""
+    names = manifest.records_with_pages
+    return {
+        getattr(module, record.name): record for record in manifest.records if record.name in names
+    }
+
+
+def has_no_row_page(work: CTE | Subquery, subject_types: Sequence[str]) -> ColumnElement[bool]:
+    """The dock and Overview use this rule to count the same questions without a row page."""
+    return work.c.subject_id.is_(None) | work.c.subject_type.not_in(subject_types)
+
+
+async def get_overview_rows(
+    app: type[App], manifest: spec.App
+) -> tuple[list[ui.TableRow], list[ui.TableRow]]:
+    """Questions for the caller, longest wait first, and the rows that failed.
+    Each question without a row page has its own entry.
+    Each title starts with the title of the row that lists it, if one does.
+    Only the work that gives a row its status counts. A question for someone
+    else puts the row in neither list. Work can outlive a row, so include only
+    rows that the caller can still open."""
+    session = db_session()
+    module = sys.modules[f"{app.package}.manifest"]
+    records = get_page_records(module, manifest)
+    subject_types = [model.subject_type for model in records]
+    work = await get_row_work(app, subject_types)
+    since = case((work.c.needs_answer, work.c.input_requested_at), else_=work.c.updated_at)
+    statement = (
+        select(work.c.subject_type, work.c.subject_id, work.c.needs_answer, since, Run)
+        .join_from(work, Run, Run.id == work.c.run_id)
+        .options(
+            raiseload("*"),
+            load_only(Run.kind, Run.state, Run.failure),
+            selectinload(Run.agent_calls).load_only(AgentCall.last_error),
+        )
+        .order_by(since, work.c.run_id)
+    )
+    results = (await session.execute(statement)).all()
+    ids = {}
+    for subject_type, subject_id, *_ in results:
+        ids.setdefault(subject_type, []).append(int(subject_id))
+
+    visible_rows = {}
+    for model, record in records.items():
+        if model.subject_type not in ids:
+            continue
+        statement = model._select_for_account(current_account_id.get()).where(
+            model.id.in_(ids[model.subject_type])
+        )
+        owners = list(list_owners(manifest, record))
+        for owner, column in owners:
+            parent = getattr(module, owner.name)
+            statement = statement.add_columns(parent).outerjoin_from(
+                model, parent, parent.id == getattr(model, column)
+            )
+        for row, *parents in await session.execute(statement):
+            labels = [
+                get_row_title(owner, parent)
+                for (owner, _), parent in zip(owners, parents, strict=True)
+                if parent
+            ]
+            visible_rows[model.subject_type, str(row.id)] = row, " / ".join([*labels, row.key])
+
+    questions = []
+    failures = []
+    for subject_type, subject_id, needs_answer, moment, run in results:
+        if (subject_type, subject_id) not in visible_rows:
+            continue
+        row, title = visible_rows[subject_type, subject_id]
+        if needs_answer:
+            questions.append((moment, run.id, title, run.workflow, ui.Link(subject=row)))
+        else:
+            failures.append(
+                ui.TableRow(
+                    [
+                        ui.TextValue(title),
+                        ui.TextValue(run.failure_message or ""),
+                        ui.TimeValue(moment),
+                        ui.TextValue("Open", link=ui.Link(subject=row)),
+                    ]
+                )
+            )
+
+    account_id = current_account_id.get()
+    account = await session.get(Account, account_id) if account_id else None
+    open_work = (
+        Run.get_open_subjects(
+            workflows=[workflow.kind for workflow in app.workflows.all()],
+            states=(RunState.PARKED,),
+            include_subjectless=True,
+            account=account,
+        )
+        .order_by(None)
+        .subquery()
+    )
+    statement = select(
+        open_work.c.input_requested_at,
+        open_work.c.run_id,
+        open_work.c.subject_key,
+        open_work.c.kind,
+    ).where(open_work.c.needs_answer, has_no_row_page(open_work, subject_types))
+
+    for moment, run_id, key, kind in await session.execute(statement):
+        title = key or get_display_label(kind)
+        link = ui.Link(url=f"/runs/{run_id}")
+        questions.append((moment, run_id, title, app.workflows.get(kind), link))
+
+    question_rows = [
+        ui.TableRow(
+            [
+                ui.TextValue(title),
+                ui.TextValue(get_workflow_label(workflow)),
+                ui.TimeValue(moment),
+                ui.TextValue("Review", link=link),
+            ]
+        )
+        for moment, _, title, workflow, link in sorted(questions)
+    ]
+    return question_rows, failures
 
 
 def _pages_by_path(pages: Sequence[PageRoute]) -> dict[str, PageRoute]:
@@ -67,11 +249,61 @@ def get_list_link(app: type[App], record: spec.Record) -> ui.Link:
     return ui.Link(page.label, page=page.name)
 
 
+def get_page_counts(app: type[App], waiting: CTE, account_id: str) -> list[Select]:
+    """Count distinct visible rows on each page of the app.
+    Each question without a row page counts on the home page of the app."""
+    manifest = app.manifest
+    module = sys.modules[f"{app.package}.manifest"]
+    home = f"/{app.name}"
+    records = get_page_records(module, manifest)
+    subject_types = [model.subject_type for model in records]
+
+    def list_path(record: spec.Record):
+        if record.name in manifest.list_names:
+            link = get_list_link(app, record)
+            return literal(link.get_address(app.name, app.page_routes.all()))
+        table = getattr(module, record.name).__table__
+        paths = []
+
+        for owner, column in list_owners(manifest, record):
+            parent = getattr(module, owner.name).__table__
+            paths.append(
+                select(list_path(owner)).where(parent.c.id == table.c[column]).scalar_subquery()
+            )
+        return func.coalesce(*paths) if paths else null()
+
+    counts = [
+        select(literal(app.name), literal(home), func.count())
+        .where(
+            waiting.c.app == app.name,
+            has_no_row_page(waiting, subject_types),
+        )
+        .having(func.count() > 0)
+    ]
+    for model, record in records.items():
+        page = func.coalesce(list_path(record), home).label("page")
+        rows = (
+            model._select_for_account(account_id)
+            .with_only_columns(model.id, page)
+            .join(waiting, waiting.c.subject_id == cast(model.id, Text))
+            .where(waiting.c.app == app.name, waiting.c.subject_type == model.subject_type)
+            .subquery()
+        )
+        counts.append(
+            select(literal(app.name), rows.c.page, func.count(rows.c.id.distinct())).group_by(
+                rows.c.page
+            )
+        )
+    return counts
+
+
 async def get_list_page(
     app: type[App], manifest: spec.App, record: spec.Record, *, is_home: bool = False
 ) -> ui.Page:
-    """The list of ``record`` shows at most 100 rows that the caller sees, newest
-    movement first. A table of a record that a workflow works on follows its rows
+    """The list of ``record`` shows at most 100 rows that the caller sees.
+    Questions for the caller come first, then failures, then the other rows.
+    Each group shows the newest movement first.
+    A table of a record that a workflow works on follows its rows
     and can have an add form. The ``columns`` of the record give the columns, as
     ``list_columns`` says, and ``get_cells`` gives the cells of a row.
 
@@ -80,7 +312,14 @@ async def get_list_page(
     opens the row when the caller sees exactly one."""
     module = sys.modules[f"{app.package}.manifest"]
     model = getattr(module, record.name)
-    rows = await model.list_for_account(current_account_id.get())
+    account_id = current_account_id.get()
+    work = await get_row_work(app, [model.subject_type])
+    priority = case((work.c.needs_answer, 0), (work.c.run_id.is_not(None), 1), else_=2)
+    statement = model._select_board(account_id, priority).outerjoin(
+        work, work.c.subject_id == cast(model.id, Text)
+    )
+    # An extra row means the board stream can miss a change to the list.
+    rows = list(await db_session().scalars(statement.limit(models.BOARD_LIMIT + 1)))
     if is_home and len(rows) == 1:
         [row] = rows
         return HomePage(row.key, redirect=ui.Link(subject=row))
@@ -92,13 +331,15 @@ async def get_list_page(
         controls.append(ui.Link(page.label, page=page.name, tone="primary"))
     records = {each.name: each for each in manifest.records}
     subjects = manifest.subjects
+    page = RefreshedPage if len(rows) > models.BOARD_LIMIT else ui.Page
+    rows = rows[: models.BOARD_LIMIT]
     table = await get_table(module, record, records, manifest, list_columns(record, subjects), rows)
     section = ui.Section(
         name=model.subject_type,
         follows=model if record.name in subjects else None,
         blocks=[table],
     )
-    return ui.Page(
+    return page(
         record.get_list_label(),
         description=record.description or "",
         controls=controls,
@@ -505,6 +746,16 @@ async def get_lookups(
     return lookups
 
 
+def get_row_title(record: spec.Record, row) -> str:
+    """A row without a page or key needs a name when its title is empty."""
+    if any(field.key for field in record.fields):
+        return str(row)
+    label = models.snake_name(record.name).replace("_", " ")
+    title = record.title_field
+    value = title and read_value(type(row), title.name, row)
+    return value or f"{label} {row.id}"
+
+
 def get_cells(
     model,
     record: spec.Record,
@@ -525,13 +776,8 @@ def get_cells(
         if name == "key" or fields[name].key or fields[name].title:
             if record.name in records_with_pages:
                 cells.append(ui.TextValue(row.key, link=ui.Link(subject=row)))
-            elif not any(field.key for field in record.fields):
-                label = models.snake_name(record.name).replace("_", " ")
-                title = record.title_field
-                value = title and read_value(model, title.name, row)
-                cells.append(ui.TextValue(value or f"{label} {row.id}"))
             else:
-                cells.append(ui.TextValue(str(row)))
+                cells.append(ui.TextValue(get_row_title(record, row)))
             continue
         field = fields[name]
         if field.many and field.type in records:
@@ -697,11 +943,8 @@ async def get_parents(
     if record.name in manifest.list_names:
         return [get_list_link(app, record)]
     module = sys.modules[f"{app.package}.manifest"]
-    for owner in manifest.records:
-        if owner.name not in manifest.records_with_pages or not owner.find_list_of(record):
-            continue
-        owner_id = getattr(row, f"_{models.snake_name(owner.name)}_id")
-        if owner_id:
+    for owner, column in list_owners(manifest, record):
+        if owner.name in manifest.records_with_pages and (owner_id := getattr(row, column)):
             parent = await getattr(module, owner.name).get(id=owner_id)
             parents = await get_parents(app, manifest, owner, parent)
             return [*parents, ui.Link(str(parent), subject=parent)]

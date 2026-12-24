@@ -51,6 +51,7 @@ export interface DashboardQuestion {
 export interface DashboardWaiting {
   total: number
   byApp: Record<string, number>
+  byPage: Record<string, number>
 }
 
 export interface DashboardOverview {
@@ -694,6 +695,7 @@ export interface Follows {
 export interface PageSnapshot {
   title: string
   redirect?: Link
+  isRefreshedWithDock?: boolean
   status?: SubjectStatusValue | null
   parents?: Link[]
   tabCounts?: Record<string, number>

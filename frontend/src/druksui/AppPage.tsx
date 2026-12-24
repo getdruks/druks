@@ -16,7 +16,7 @@ import { api } from '../api/client'
 import type { Block, Field, Follows, PageEntry, PageSnapshot } from '../api/types'
 import { EmptyState } from '../components/EmptyState'
 import { Page } from '../components/Page'
-import { refreshWaiting } from '../lib/dashboard'
+import { refreshWaiting, waitingQuery } from '../lib/dashboard'
 import { useRawLocation } from '../lib/useRawLocation'
 import { AppSurface } from './AppSurface'
 import { Blocks } from './Blocks'
@@ -133,6 +133,17 @@ function usePageSnapshot(app: string, path: string, filters: string) {
     refresh()
     return () => reads.clear()
   }, [refresh])
+
+  const isRefreshedWithDock = snapshot.data?.isRefreshedWithDock
+  useEffect(() => {
+    if (!isRefreshedWithDock) return
+    const cache = queryClient.getQueryCache()
+    return cache.subscribe((event) => {
+      if (event.type !== 'updated' || event.action.type !== 'success') return
+      // The first dock read can finish just after the page opens.
+      if (event.query === cache.find(waitingQuery) && event.query.state.dataUpdateCount > 1) refresh()
+    })
+  }, [isRefreshedWithDock, queryClient, refresh])
 
   // A form with cached values could overwrite a later change.
   // A cached redirect could open a row that is gone or no longer the only row.

@@ -22,7 +22,7 @@ from druks.accounts.enums import Role
 from druks.accounts.models import Account
 from druks.agents.models import Agent
 from druks.agents.routes import router as agents_router
-from druks.api import artifacts, runs, subjects
+from druks.api import artifacts, dashboard, runs, subjects
 from druks.apps import loader
 from druks.browser import BrowserClient
 from druks.chat.models import Conversation
@@ -5230,6 +5230,457 @@ async def test_one_list_keeps_overview_for_a_workflow_that_starts_without_a_reco
     assert form["action"]["operation"] == "start_count_shelves"
 
 
+COPY_REVIEW = (
+    POST_LISTS
+    + """
+  - name: review_copy
+    label: Approve the post
+    record: Copy
+    runs: {onDemand: true}
+    steps:
+      - {name: review, run: "true"}
+"""
+)
+
+
+async def ask_about_row(session, kind, row, approver):
+    return await seed_run(
+        session,
+        kind=kind,
+        subject=row,
+        state="parked",
+        input_gate="ask",
+        input_request={"presentation": "in_app", "approver": approver.username},
+    )
+
+
+async def read_waiting_counts(account):
+    api = mount_app_files(account)
+    api.include_router(dashboard.router)
+    async with asgi_client(api) as client:
+        return (await client.get("/api/dashboard/waiting")).json()
+
+
+async def test_the_dock_refreshes_overview_but_not_the_page_of_a_row(
+    manifests, declared_services, druks_db
+):
+    records = await load_records(manifests, druks_db, "shelf_refresh", SHELVES)
+    shelf = await add_row(druks_db, records.Shelf, {"code": "first"})
+
+    async with asgi_client(mount_app_files()) as client:
+        overview = (await client.get("/api/shelf_refresh/pages")).json()
+        row = (await client.get(f"/api/shelf_refresh/pages/shelf/{shelf}")).json()
+
+    assert overview["isRefreshedWithDock"] is True
+    assert "isRefreshedWithDock" not in row
+
+
+async def test_overview_shows_each_question_without_a_record_that_the_dock_counts(
+    manifests, declared_services, druks_db
+):
+    await load_records(manifests, druks_db, "stock_review", "workflows:" + WORKFLOW_CARDS)
+    ana = await Account.get_or_create(druks_db, "ana@example.com")
+    bo = await Account.get_or_create(druks_db, "bo@example.com")
+    first = await ask_about_row(druks_db, "stock_review.stock_shelves", None, ana)
+    first.input_requested_at = datetime(2026, 1, 1, tzinfo=UTC)
+    second = await ask_about_row(druks_db, "stock_review.stock_shelves", None, ana)
+    await ask_about_row(druks_db, "stock_review.stock_shelves", None, bo)
+
+    counts = await read_waiting_counts(ana)
+    async with call_as(ana) as client:
+        page = (await client.get("/api/stock_review/pages")).json()
+
+    [table] = page["blocks"][0]["blocks"]
+    assert table["title"] == "Needs you"
+    rows = read_cells(table)
+    assert len(rows) == counts["byPage"]["/stock_review"] == 2
+    assert rows[0] == [
+        "Stock shelves",
+        "Stock now",
+        "2026-01-01T00:00:00Z",
+        ("Review", f"/runs/{first.id}"),
+    ]
+    assert rows[1][-1] == ("Review", f"/runs/{second.id}")
+
+
+async def test_overview_orders_questions_with_and_without_row_pages_by_wait(
+    manifests, declared_services, druks_db
+):
+    records = await load_records(manifests, druks_db, "shelf_review", SHELVES)
+    ana = await Account.get_or_create(druks_db, "ana@example.com")
+    book = await add_row(druks_db, records.Book, {"title": "Notes"})
+    await ask_about_row(
+        druks_db, "shelf_review.read_book", await druks_db.get(records.Book, book), ana
+    )
+    loan = SimpleNamespace(identity={"type": "loan", "id": "7"}, key="ana")
+    question = await ask_about_row(druks_db, "shelf_review.count_shelves", loan, ana)
+    question.input_requested_at = datetime(2026, 1, 1, tzinfo=UTC)
+    await druks_db.flush()
+
+    async with call_as(ana) as client:
+        page = (await client.get("/api/shelf_review/pages")).json()
+
+    [table] = page["blocks"][0]["blocks"]
+    assert [row[0] for row in read_cells(table)] == ["ana", "Notes"]
+
+
+async def test_overview_opens_the_row_of_each_question_longest_wait_first(
+    manifests, declared_services, druks_db
+):
+    records = await load_records(manifests, druks_db, "post_review", COPY_REVIEW)
+    ana = await Account.get_or_create(druks_db, "ana@example.com")
+    post = await add_row(druks_db, records.Post, {"code": "video", "name": "Launch video"})
+    copy = await add_row(druks_db, records.Copy, {"code": "News", "_post_id": post})
+    topic = await add_row(druks_db, records.Conversation, {"topic": "Price"})
+    await ask_about_row(
+        druks_db, "post_review.answer", await druks_db.get(records.Conversation, topic), ana
+    )
+    question = await ask_about_row(
+        druks_db, "post_review.review_copy", await druks_db.get(records.Copy, copy), ana
+    )
+    question.input_requested_at = datetime(2026, 1, 1, tzinfo=UTC)
+    await druks_db.flush()
+
+    async with call_as(ana) as client:
+        page = (await client.get("/api/post_review/pages")).json()
+        [table] = page["blocks"][0]["blocks"]
+        assert table["title"] == "Needs you"
+        columns, rows = read_table(page, "attention")
+        assert columns == ["", "Question", "Since", ""]
+        assert rows[0] == [
+            "Launch video / News",
+            "Approve the post",
+            "2026-01-01T00:00:00Z",
+            ("Review", "copy", str(copy)),
+        ]
+        assert rows[1][:2] == ["Price", "Answer"]
+        _, subject_type, subject_id = rows[0][-1]
+        opened = (await client.get(f"/api/post_review/pages/{subject_type}/{subject_id}")).json()
+
+    assert opened["status"]["status"]["run"] == question.id
+
+
+async def test_overview_names_a_keyless_owner_in_both_tables(
+    manifests, declared_services, druks_db
+):
+    app_file = POST_LISTS.replace(
+        "records:",
+        """records:
+  - name: Folder
+    fields:
+      - {name: topics, type: Conversation, many: true}""",
+    )
+    records = await load_records(manifests, druks_db, "topic_folders", app_file)
+    ana = await Account.get_or_create(druks_db, "ana@example.com")
+    folder = await add_row(druks_db, records.Folder, {})
+    topics = []
+    for topic in ("Price", "Launch"):
+        row_id = await add_row(
+            druks_db, records.Conversation, {"topic": topic, "_folder_id": folder}
+        )
+        topics.append(await druks_db.get(records.Conversation, row_id))
+    await ask_about_row(druks_db, "topic_folders.answer", topics[0], ana)
+    await seed_run(
+        druks_db,
+        kind="topic_folders.answer",
+        subject=topics[1],
+        state="failed",
+        failure="No reply.",
+    )
+
+    async with call_as(ana) as client:
+        page = (await client.get("/api/topic_folders/pages")).json()
+
+    questions, failures = page["blocks"][0]["blocks"]
+    assert read_cells(questions)[0][0] == f"folder {folder} / Price"
+    assert read_cells(failures)[0][:2] == [f"folder {folder} / Launch", "No reply."]
+
+
+async def test_overview_shows_only_the_failure_that_gives_the_row_its_status(
+    manifests, declared_services, druks_db
+):
+    records = await load_records(manifests, druks_db, "peer_failures", PAGE_RECORDS)
+    ana = await Account.get_or_create(druks_db, "ana@example.com")
+    first = await add_row(druks_db, records.Peer, {"repo": "acme/one"})
+    second = await add_row(druks_db, records.Peer, {"repo": "acme/two"})
+    working = await druks_db.get(records.Peer, first)
+    stopped = await druks_db.get(records.Peer, second)
+    await seed_run(druks_db, kind="peer_failures.compare_peer", subject=working, state="failed")
+    await seed_run(druks_db, kind="peer_failures.watch_peer", subject=working)
+    failure = await seed_run(
+        druks_db, kind="peer_failures.compare_peer", subject=stopped, state="failed"
+    )
+    await seed_call(
+        druks_db, failure, "compare", status="failed", last_error="The file is missing."
+    )
+
+    async with call_as(ana) as client:
+        page = (await client.get("/api/peer_failures/pages")).json()
+
+    [table] = page["blocks"][0]["blocks"]
+    assert table["title"] == "Failed"
+    columns, [row] = read_table(page, "attention")
+    assert columns == ["", "Reason", "Since", ""]
+    assert row[:2] == ["acme/two", "The file is missing."]
+    assert datetime.fromisoformat(row[2]) == failure.updated_at
+    assert row[3] == ("Open", "peer", str(second))
+
+
+@pytest.mark.parametrize("state", ["failed", "cancelled"])
+async def test_overview_leaves_the_reason_empty_when_work_stops_without_one(
+    manifests, declared_services, druks_db, state
+):
+    name = f"peer_{state}"
+    records = await load_records(manifests, druks_db, name, PAGE_RECORDS)
+    ana = await Account.get_or_create(druks_db, "ana@example.com")
+    row_id = await add_row(druks_db, records.Peer, {"repo": "acme/one"})
+    peer = await druks_db.get(records.Peer, row_id)
+    await seed_run(druks_db, kind=f"{name}.watch_peer", subject=peer, state=state)
+
+    async with call_as(ana) as client:
+        overview = (await client.get(f"/api/{name}/pages")).json()
+
+    _, [row] = read_table(overview, "attention")
+    assert row[1] == ""
+
+
+async def add_failed_mailbox(manifests, session, name):
+    """Ana's workflow failed on Bo's mailbox. Only Bo can see the row."""
+    records = await load_records(manifests, session, name, MAILBOXES + WORKFLOW_CARDS)
+    ana = await Account.get_or_create(session, "ana@example.com")
+    bo = await Account.get_or_create(session, "bo@example.com")
+    sign_in = await sign_in_to_gmail(session, bo, "bo@example.com")
+    row_id = await add_row(session, records.Mailbox, {"account": sign_in})
+    await seed_run(
+        session,
+        kind=f"{name}.sort_mail",
+        subject=await session.get(records.Mailbox, row_id),
+        account_id=ana.id,
+        state="failed",
+        failure="The folder is missing.",
+    )
+    return ana, bo, records
+
+
+async def test_overview_leaves_out_a_failure_on_another_persons_row(
+    manifests, declared_services, druks_db
+):
+    ana, _, _ = await add_failed_mailbox(manifests, druks_db, "mail_overview")
+
+    async with call_as(ana) as client:
+        page = (await client.get("/api/mail_overview/pages")).json()
+
+    assert page["blocks"][0]["blocks"] == [{"block": "text", "text": "Nothing waits for you."}]
+
+
+async def test_overview_and_the_list_show_a_failure_that_the_row_owner_cannot_retry(
+    manifests, declared_services, druks_db
+):
+    _, bo, records = await add_failed_mailbox(manifests, druks_db, "mail_status")
+    other = await sign_in_to_gmail(druks_db, bo, "other@example.com", sub="2")
+    await add_row(druks_db, records.Mailbox, {"account": other})
+
+    async with call_as(bo) as client:
+        overview = (await client.get("/api/mail_status/pages")).json()
+        listing = (await client.get("/api/mail_status/pages/mailbox")).json()
+
+    [table] = overview["blocks"][0]["blocks"]
+    assert table["title"] == "Failed"
+    assert read_cells(table)[0][:2] == ["bo@example.com", "The folder is missing."]
+    first = listing["blocks"][0]["blocks"][0]["rows"][0]
+    status = first["cells"][-1]["status"]
+    assert status["state"] == "failed"
+    assert status["canRetry"] is False
+
+
+async def test_a_question_on_another_persons_row_counts_only_on_home(
+    manifests, declared_services, druks_db
+):
+    _, bo, mailbox = await add_mailbox(manifests, druks_db, "mail_waiting")
+    await seed_run(
+        druks_db,
+        kind="mail_waiting.sort_mail",
+        subject=mailbox,
+        account_id=bo.id,
+        state="parked",
+        input_gate="ask",
+        input_request={"presentation": "in_app"},
+    )
+
+    assert await read_waiting_counts(bo) == {"total": 1, "byApp": {}, "byPage": {}}
+
+
+async def test_another_persons_question_keeps_the_row_out_of_both_tables(
+    manifests, declared_services, druks_db
+):
+    records = await load_records(manifests, druks_db, "peer_question", PAGE_RECORDS)
+    ana = await Account.get_or_create(druks_db, "ana@example.com")
+    bo = await Account.get_or_create(druks_db, "bo@example.com")
+    row_id = await add_row(druks_db, records.Peer, {"repo": "acme/one"})
+    peer = await druks_db.get(records.Peer, row_id)
+    await seed_run(druks_db, kind="peer_question.compare_peer", subject=peer, state="failed")
+    await ask_about_row(druks_db, "peer_question.watch_peer", peer, bo)
+
+    async with call_as(ana) as client:
+        page = (await client.get("/api/peer_question/pages")).json()
+
+    assert page["blocks"][0]["blocks"] == [{"block": "text", "text": "Nothing waits for you."}]
+
+
+@pytest.mark.parametrize(
+    "name, navigation, expected",
+    [
+        (
+            "post_counts",
+            "[Post, Conversation]",
+            {"/post_counts/post": 2, "/post_counts/conversation": 1},
+        ),
+        ("topic_counts", "[Conversation]", {"/topic_counts/conversation": 3}),
+    ],
+)
+async def test_waiting_counts_each_row_on_its_nearest_list(
+    manifests, declared_services, druks_db, name, navigation, expected
+):
+    app_file = COPY_REVIEW.replace("[Post, Conversation]", navigation)
+    records = await load_records(manifests, druks_db, name, app_file)
+    ana = await Account.get_or_create(druks_db, "ana@example.com")
+    bo = await Account.get_or_create(druks_db, "bo@example.com")
+    topic = await add_row(druks_db, records.Conversation, {"topic": "Launch"})
+    post = await add_row(druks_db, records.Post, {"code": "video", "_conversation_id": topic})
+    await ask_about_row(
+        druks_db, f"{name}.answer", await druks_db.get(records.Conversation, topic), ana
+    )
+    await ask_about_row(druks_db, f"{name}.publish", await druks_db.get(records.Post, post), ana)
+    for person in (ana, bo):
+        copy = await add_row(druks_db, records.Copy, {"code": person.username, "_post_id": post})
+        await ask_about_row(
+            druks_db, f"{name}.review_copy", await druks_db.get(records.Copy, copy), person
+        )
+
+    counts = await read_waiting_counts(ana)
+
+    assert counts["byPage"] == expected
+    assert sum(counts["byPage"].values()) == counts["byApp"][name] == counts["total"]
+
+
+async def test_questions_without_a_list_count_on_overview_and_the_tile(
+    manifests, declared_services, druks_db
+):
+    records = await load_records(manifests, druks_db, "shelf_counts", SHELVES)
+    ana = await Account.get_or_create(druks_db, "ana@example.com")
+    book = await add_row(druks_db, records.Book, {"title": "Notes"})
+    await ask_about_row(
+        druks_db, "shelf_counts.read_book", await druks_db.get(records.Book, book), ana
+    )
+    await ask_about_row(druks_db, "shelf_counts.count_shelves", None, ana)
+    shelf = await add_row(druks_db, records.Shelf, {"code": "first"})
+    await ask_about_row(
+        druks_db, "shelf_counts.sort_shelf", await druks_db.get(records.Shelf, shelf), ana
+    )
+
+    counts = await read_waiting_counts(ana)
+
+    assert counts == {
+        "total": 3,
+        "byApp": {"shelf_counts": 3},
+        "byPage": {"/shelf_counts": 2, "/shelf_counts/shelf": 1},
+    }
+
+
+async def test_an_app_without_lists_counts_each_question_on_its_home_page(
+    manifests, declared_services, druks_db
+):
+    await load_records(manifests, druks_db, "stock_counts", "workflows:" + WORKFLOW_CARDS)
+    ana = await Account.get_or_create(druks_db, "ana@example.com")
+    for _ in range(2):
+        await ask_about_row(druks_db, "stock_counts.stock_shelves", None, ana)
+
+    assert await read_waiting_counts(ana) == {
+        "total": 2,
+        "byApp": {"stock_counts": 2},
+        "byPage": {"/stock_counts": 2},
+    }
+
+
+async def test_two_questions_on_one_row_count_once_and_open_the_oldest_question(
+    manifests, declared_services, druks_db
+):
+    records = await load_records(manifests, druks_db, "peer_review", PAGE_RECORDS)
+    ana = await Account.get_or_create(druks_db, "ana@example.com")
+    row_id = await add_row(druks_db, records.Peer, {"repo": "acme/one"})
+    peer = await druks_db.get(records.Peer, row_id)
+    oldest = await ask_about_row(druks_db, "peer_review.compare_peer", peer, ana)
+    oldest.input_requested_at = datetime(2026, 1, 1, tzinfo=UTC)
+    await ask_about_row(druks_db, "peer_review.watch_peer", peer, ana)
+
+    counts = await read_waiting_counts(ana)
+    async with call_as(ana) as client:
+        overview = (await client.get("/api/peer_review/pages")).json()
+        page = (await client.get(f"/api/peer_review/pages/peer/{row_id}")).json()
+
+    assert counts == {"total": 2, "byApp": {"peer_review": 1}, "byPage": {"/peer_review/peer": 1}}
+    _, [row] = read_table(overview, "attention")
+    assert row[1] == "Compare again"
+    assert page["status"]["status"]["run"] == oldest.id
+
+
+async def test_the_dock_refreshes_a_list_only_when_it_omits_rows(
+    manifests, declared_services, druks_db
+):
+    records = await load_records(manifests, druks_db, "post_refresh", POST_LISTS)
+    await druks_db.execute(
+        insert(records.Post.__table__), [{"code": f"post-{index}"} for index in range(100)]
+    )
+
+    async with asgi_client(mount_app_files()) as client:
+        full = (await client.get("/api/post_refresh/pages/post")).json()
+        await add_row(druks_db, records.Post, {"code": "extra"})
+        cut = (await client.get("/api/post_refresh/pages/post")).json()
+
+    assert "isRefreshedWithDock" not in full
+    assert cut["isRefreshedWithDock"] is True
+    assert len(read_table(cut, "post")[1]) == 100
+
+
+async def test_a_list_puts_the_callers_questions_then_failures_before_the_cutoff(
+    manifests, declared_services, druks_db
+):
+    records = await load_records(manifests, druks_db, "post_priority", POST_LISTS)
+    ana = await Account.get_or_create(druks_db, "ana@example.com")
+    bo = await Account.get_or_create(druks_db, "bo@example.com")
+    for code, person in (("first", ana), ("second", ana), ("third", bo)):
+        post = await add_row(druks_db, records.Post, {"code": code})
+        await ask_about_row(
+            druks_db, "post_priority.publish", await druks_db.get(records.Post, post), person
+        )
+    for code in ("fourth", "fifth"):
+        post = await add_row(druks_db, records.Post, {"code": code})
+        await seed_run(
+            druks_db,
+            kind="post_priority.publish",
+            subject=await druks_db.get(records.Post, post),
+            state="failed",
+        )
+    await druks_db.execute(
+        insert(records.Post.__table__), [{"code": f"post-{index}"} for index in range(100)]
+    )
+
+    async with call_as(ana) as client:
+        _, rows = read_table((await client.get("/api/post_priority/pages/post")).json(), "post")
+    async with call_as(bo) as client:
+        _, others = read_table((await client.get("/api/post_priority/pages/post")).json(), "post")
+
+    assert [row[0][0] for row in rows[:6]] == [
+        "second",
+        "first",
+        "fifth",
+        "fourth",
+        "post-99",
+        "post-98",
+    ]
+    assert [row[0][0] for row in others[:4]] == ["third", "fifth", "fourth", "post-99"]
+
+
 async def test_the_home_page_lists_each_workflow_with_no_record_that_runs_on_demand(
     manifests, declared_services, druks_db
 ):
@@ -5242,7 +5693,9 @@ async def test_the_home_page_lists_each_workflow_with_no_record_that_runs_on_dem
         page = (await client.get("/api/home_starts/pages")).json()
 
     assert page["title"] == "Overview"
-    assert [section["name"] for section in page["blocks"]] == ["workflows"]
+    overview, workflows = page["blocks"]
+    assert overview["blocks"] == [{"block": "text", "text": "Nothing waits for you."}]
+    assert workflows["name"] == "workflows"
     cards = read_workflow_cards(page)
     assert list(cards) == ["Count shelves", "Stock shelves", "Nest shelves"]
     [form] = cards["Stock shelves"]["blocks"]
