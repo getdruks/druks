@@ -93,8 +93,8 @@ async def get_subject_statuses(
     workflows: "Sequence[type[Workflow]]",
     account_id: str | None = None,
 ) -> dict[str, SubjectStatus]:
-    """The status of every subject on a board, keyed by subject id — one driving-run
-    read for the whole page."""
+    """The status of every subject on a board, keyed by subject id — one read of the
+    status runs for the whole page."""
     statuses = await get_statuses_for_subjects(
         session,
         [(subject_type, subject_id) for subject_id in subject_ids],
@@ -112,18 +112,18 @@ async def get_statuses_for_subjects(
     account_id: str | None = None,
 ) -> dict[tuple[str, str], SubjectStatus]:
     """The status of each ``(subject_type, subject_id)`` from the runs of
-    ``workflows``, keyed by it — one driving-run read for subjects of any type.
+    ``workflows``, keyed by it — one read of the status runs for subjects of any type.
     ``account_id`` is the caller. Their question comes first. A person who can see a
     failed run and use its workflow can retry it."""
     account = None
     if account_id:
         account = await session.get(Account, account_id)
-    driving_runs = await Run.get_driving_for_subjects(
+    status_runs = await Run.get_status_runs_for_subjects(
         session, identities, workflows=[workflow.kind for workflow in workflows], account=account
     )
-    retryable_run_ids = await Run.list_retryable_ids(session, driving_runs.values(), account)
+    retryable_run_ids = await Run.list_retryable_ids(session, status_runs.values(), account)
     return {
-        identity: _status(driving_runs.get(identity), retryable_run_ids) for identity in identities
+        identity: _status(status_runs.get(identity), retryable_run_ids) for identity in identities
     }
 
 
@@ -139,13 +139,13 @@ async def get_subject_response(
     runs = await Run.list_for_subject(
         session, subject_type, subject_id, workflows=workflows, include_calls=True
     )
-    driving_runs = await Run.get_driving_for_subjects(
+    status_runs = await Run.get_status_runs_for_subjects(
         session, [(subject_type, subject_id)], workflows=workflows, account=account
     )
-    retryable_run_ids = await Run.list_retryable_ids(session, driving_runs.values(), account)
+    retryable_run_ids = await Run.list_retryable_ids(session, status_runs.values(), account)
     return SubjectResponse(
         summary=summary,
-        status=_status(driving_runs.get((subject_type, subject_id)), retryable_run_ids),
+        status=_status(status_runs.get((subject_type, subject_id)), retryable_run_ids),
         timeline=await _timeline(runs),
     )
 
@@ -183,38 +183,38 @@ async def get_run_response(run: Run) -> RunResponse:
     return RunResponse.model_validate(run).model_copy(update={"input_request": ask})
 
 
-def _status(driving_run: Run | None, retryable_run_ids: set[str]) -> SubjectStatus:
+def _status(status_run: Run | None, retryable_run_ids: set[str]) -> SubjectStatus:
     # Facts only. The app's UI renders its copy from them.
-    if not driving_run:
-        # No run drives it. It wears no run's state.
+    if not status_run:
+        # The subject has no status run. It wears no run's state.
         return SubjectStatus()
-    # A parked run is always the active one (ACTIVE_STATES). The driving run
+    # A parked run is always the active one (ACTIVE_STATES). The status run
     # alone decides parked-ness.
-    parked = driving_run.state == RunState.PARKED.value
+    parked = status_run.state == RunState.PARKED.value
     # ``agent`` is the *running* run's latest agent. A parked run's calls are
     # history, not the current step. ``gate`` is the inverse. Only a parked
     # run's input_gate is a live ask (a timed-out run keeps the stale column).
     agent = None
-    if not parked and driving_run.agent_calls:
-        agent = driving_run.agent_calls[-1].agent
+    if not parked and status_run.agent_calls:
+        agent = status_run.agent_calls[-1].agent
     finished_at = None
-    if driving_run.state in TERMINAL_STATES:
-        finished_at = driving_run.updated_at
+    if status_run.state in TERMINAL_STATES:
+        finished_at = status_run.updated_at
     return SubjectStatus(
-        state=RunState(driving_run.state),
-        run=driving_run.id,
-        kind=driving_run.kind,
-        label=driving_run.workflow.get_label(),
-        can_retry=driving_run.id in retryable_run_ids,
+        state=RunState(status_run.state),
+        run=status_run.id,
+        kind=status_run.kind,
+        label=status_run.workflow.get_label(),
+        can_retry=status_run.id in retryable_run_ids,
         agent=agent,
-        gate=driving_run.input_gate if parked else None,
-        failure=driving_run.failure_message,
-        reason=driving_run.failure_code,
-        triggered_at=driving_run.created_at,
+        gate=status_run.input_gate if parked else None,
+        failure=status_run.failure_message,
+        reason=status_run.failure_code,
+        triggered_at=status_run.created_at,
         finished_at=finished_at,
-        account_username=driving_run.account.username,
-        phase=driving_run.live_phase,
-        phase_ends_at=driving_run.live_phase_ends_at,
+        account_username=status_run.account.username,
+        phase=status_run.live_phase,
+        phase_ends_at=status_run.live_phase_ends_at,
     )
 
 

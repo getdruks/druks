@@ -16,7 +16,7 @@ class RunState(StrEnum):
 ACTIVE_STATES = (RunState.SCHEDULED, RunState.RUNNING, RunState.PARKED)
 STOPPED_STATES = (RunState.FAILED, RunState.CANCELLED, RunState.ORPHANED)
 TERMINAL_STATES = (RunState.FINISHED, *STOPPED_STATES)
-# A subject whose driving run is in one of these is still open: going, or
+# A subject whose status run is in one of these is still open: going, or
 # failed and wanting the operator.
 OPEN_STATES = (*ACTIVE_STATES, RunState.FAILED)
 

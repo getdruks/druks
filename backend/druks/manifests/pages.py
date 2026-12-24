@@ -96,14 +96,14 @@ async def get_runs_needing_attention(
     identities = None
     if row_id:
         identities = [(subject_type, str(row_id)) for subject_type in subject_types]
-    driving = Run.get_driving_runs(
+    status_runs = Run.get_status_runs(
         [workflow.kind for workflow in app.workflows.all()], account, identities=identities
     )
     return (
-        select(driving)
+        select(status_runs)
         .where(
-            driving.c.subject_type.in_(subject_types),
-            driving.c.needs_answer | driving.c.state.in_(STOPPED_STATES),
+            status_runs.c.subject_type.in_(subject_types),
+            status_runs.c.needs_answer | status_runs.c.state.in_(STOPPED_STATES),
         )
         .subquery()
     )
