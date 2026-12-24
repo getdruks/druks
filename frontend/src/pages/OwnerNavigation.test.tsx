@@ -100,7 +100,6 @@ function mount(page: 'subject' | 'work', path: string) {
 beforeEach(() => {
   vi.mocked(subjectApi.read).mockResolvedValue(subject)
   vi.mocked(buildApi.workItem).mockResolvedValue(item)
-  Element.prototype.scrollIntoView = vi.fn()
 })
 afterEach(() => {
   cleanup()

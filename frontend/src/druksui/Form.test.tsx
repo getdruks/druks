@@ -7,7 +7,7 @@ import { memoryLocation } from 'wouter/memory-location'
 import { ApiError, api } from '../api/client'
 import type { Action, App, Block, Field, Operation, PageEntry, PageSnapshot } from '../api/types'
 import { Page } from '../components/Page'
-import { ActionMessageProvider } from './ActionBar'
+import { ActionMessageProvider } from '../components/MessageBar'
 import { AppPage } from './AppPage'
 import { Blocks } from './Blocks'
 import { pageQueryKey, PagesContext } from './pages'
@@ -296,6 +296,31 @@ describe('the page menu', () => {
       'POST', '/api/field_notes/notes/7/gist', {},
     ))
     expect(screen.queryByRole('menu')).toBeNull()
+  })
+
+  it('marks an item whose operation the app lacks, and returns the focus after a question', async () => {
+    readPage.mockResolvedValue({
+      ...notePage([]),
+      controls: [{
+        block: 'menu',
+        label: 'Start',
+        controls: [
+          action({ label: 'Clear gist', operation: 'clear_gist', arguments: { note_id: 7 }, confirm: 'Clear the gist?' }),
+          action({ label: 'Publish', operation: 'publish' }),
+        ],
+      }],
+    })
+    renderPage()
+    fireEvent.click(await screen.findByRole('button', { name: 'Start' }))
+    const broken = screen.getByRole('menuitem', { name: 'Publish' })
+    expect(broken.getAttribute('aria-disabled')).toBe('true')
+    fireEvent.click(broken)
+    expect(callOperation).not.toHaveBeenCalled()
+
+    fireEvent.click(screen.getByRole('menuitem', { name: 'Clear gist' }))
+    fireEvent.click(await screen.findByRole('button', { name: 'Back' }))
+    const start = await screen.findByRole('button', { name: 'Start' })
+    await waitFor(() => expect(document.activeElement).toBe(start))
   })
 
   it('sends the row and its inputs when the person submits the dialog', async () => {
@@ -1563,6 +1588,28 @@ describe('what an action does next', () => {
 
     await waitFor(() => expect(location.history.at(-1)).toBe('/field_notes'))
     expect(invalidate).not.toHaveBeenCalled()
+  })
+
+  it('opens no link when the person left the page before the reply', async () => {
+    let finishSave!: () => void
+    callOperation.mockReturnValueOnce(new Promise((resolve) => {
+      finishSave = () => resolve(undefined)
+    }))
+    const { location } = renderBlocks([
+      form(
+        [BODY],
+        action({ link: { block: 'link', label: 'Notes', page: 'notes', arguments: {}, url: '', subject: null } }),
+      ),
+    ])
+    fireEvent.click(screen.getByText('Save'))
+    await waitFor(() => expect(callOperation).toHaveBeenCalled())
+    // The person opens Chat while Druks saves.
+    window.history.pushState(null, '', '/chat')
+    await act(async () => finishSave())
+    await waitFor(() => expect((screen.getByText('Save') as HTMLButtonElement).disabled).toBe(false))
+    window.history.replaceState(null, '', '/')
+
+    expect(location.history.at(-1)).toBe('/field_notes/notes/new')
   })
 
   it('keeps the saved row in bold above the page without a timeout', async () => {

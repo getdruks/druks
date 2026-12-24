@@ -5,7 +5,7 @@ import { Router } from 'wouter'
 
 import { api } from '../api/client'
 import type { Connection, Service, WorkflowDetail, WorkflowRun } from '../api/types'
-import { ActionMessageProvider } from '../druksui/ActionBar'
+import { ActionMessageProvider } from '../components/MessageBar'
 import { WorkflowPage } from './WorkflowPage'
 
 const account = { id: 'a1', username: 'ana', isDefault: true, role: 'member' as const }

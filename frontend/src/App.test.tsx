@@ -10,6 +10,7 @@ import type { Identity, App as InstalledApp, PersonalSettings } from './api/type
 import { registerAppUI } from './apps/registry'
 import { Page } from './components/Page'
 import { GateControls } from './druksui/GateControls'
+import { pageQueryKey } from './druksui/pages'
 import { ActionMessageContext } from './lib/shell'
 
 vi.mock('./apps', () => ({}))
@@ -201,7 +202,7 @@ function openAllApps() {
 }
 
 function dockLinks() {
-  const dock = within(screen.getByRole('navigation', { name: 'Apps' }))
+  const dock = within(screen.getByRole('navigation', { name: 'Dock' }))
   return dock.getAllByRole('link').map((link) => link.textContent)
 }
 
@@ -330,7 +331,7 @@ describe('personal dock', () => {
     expect(dockLinks()).toEqual(['Home', 'Chat', 'Headless', 'Settings'])
   })
 
-  it('keeps the other pins and the app that is not available when adding a search result', async () => {
+  it('keeps the other pins, and the app that is not available in its place, when adding a search result', async () => {
     preferences.dockApps = ['absent', 'headless']
     renderApp('/')
     const list = openAllApps()
@@ -338,7 +339,31 @@ describe('personal dock', () => {
     fireEvent.change(list.getByRole('searchbox'), { target: { value: 'Notes' } })
     fireEvent.click(list.getByRole('button', { name: 'Keep Notes in the dock', pressed: false }))
     await list.findByRole('button', { name: 'Keep Notes in the dock', pressed: true })
-    expect(preferences.dockApps).toEqual(['headless', 'notes', 'absent'])
+    expect(preferences.dockApps).toEqual(['absent', 'headless', 'notes'])
+  })
+
+  it('shows every app in the dock when the read of the personal settings fails', async () => {
+    vi.mocked(api.getPersonalSettings).mockRejectedValueOnce(new Error('Offline'))
+    renderApp('/')
+    await waitFor(() => expect(dockLinks()).toEqual(['Home', 'Chat', 'Notes', 'External', 'Headless', 'Settings']))
+  })
+
+  it('keeps the focus on a move button at an end of the dock and moves nothing', async () => {
+    renderApp('/')
+    const list = openAllApps()
+    const up = await list.findByRole('button', { name: 'Move Notes up' })
+    const down = list.getByRole('button', { name: 'Move Headless down' })
+    expect(up.getAttribute('aria-disabled')).toBe('true')
+    expect(down.getAttribute('aria-disabled')).toBe('true')
+    const save = vi.mocked(api.updatePersonalSettings).mockClear()
+    act(() => up.focus())
+    fireEvent.click(up)
+    fireEvent.click(down)
+    expect(document.activeElement).toBe(up)
+    expect(save).not.toHaveBeenCalled()
+
+    fireEvent.click(list.getByRole('button', { name: 'Move Notes down' }))
+    await waitFor(() => expect(save).toHaveBeenCalledTimes(1))
   })
 
   it('blocks pin and move actions while the dock saves', async () => {
@@ -414,7 +439,7 @@ describe('command center navigation', () => {
       total: 7, byApp: { notes: 5, external: 2 }, byPage: { '/notes/history': 5 },
     })
     renderApp('/notes')
-    const dock = within(screen.getByRole('navigation', { name: 'Apps' }))
+    const dock = within(screen.getByRole('navigation', { name: 'Dock' }))
 
     expect(await dock.findByRole('link', { name: 'Notes, 5 waiting on you' })).toBeTruthy()
     expect(dock.getByRole('link', { name: 'External, 2 waiting on you' })).toBeTruthy()
@@ -433,7 +458,7 @@ describe('command center navigation', () => {
     const druksPages = within(screen.getByRole('navigation', { name: 'Druks pages' }))
     expect(druksPages.getAllByRole('link').every((link) => link.firstElementChild?.tagName === 'svg')).toBe(true)
 
-    const dock = within(screen.getByRole('navigation', { name: 'Apps' }))
+    const dock = within(screen.getByRole('navigation', { name: 'Dock' }))
     fireEvent.click(await dock.findByRole('link', { name: 'Notes' }))
     const notesPages = within(await screen.findByRole('navigation', { name: 'Notes pages' }))
     expect(notesPages.getAllByRole('link').some((link) => link.querySelector('svg'))).toBe(false)
@@ -469,7 +494,7 @@ describe('command center navigation', () => {
       .mockResolvedValue({ total: 3, byApp: { notes: 2, external: 1 }, byPage: { '/notes': 2 } })
     await act(async () => { renderApp() })
     await act(async () => { await vi.advanceTimersByTimeAsync(1) })
-    const dock = within(screen.getByRole('navigation', { name: 'Apps' }))
+    const dock = within(screen.getByRole('navigation', { name: 'Dock' }))
     expect(dock.getByRole('link', { name: 'Home, 2 waiting on you' })).toBeTruthy()
     expect(dock.getByRole('link', { name: 'Notes, 1 waiting on you' })).toBeTruthy()
 
@@ -492,7 +517,7 @@ describe('command center navigation', () => {
       return { run: 'review', parkedAt, result: 'answered' }
     })
     renderApp('/notes/review')
-    const dock = within(screen.getByRole('navigation', { name: 'Apps' }))
+    const dock = within(screen.getByRole('navigation', { name: 'Dock' }))
     await dock.findByRole('link', { name: 'Home, 1 waiting on you' })
     await dock.findByRole('link', { name: 'Notes, 1 waiting on you' })
 
@@ -509,7 +534,7 @@ describe('command center navigation', () => {
       ...roster.slice().reverse(),
     ])
     renderApp()
-    const dock = screen.getByRole('navigation', { name: 'Apps' })
+    const dock = screen.getByRole('navigation', { name: 'Dock' })
     await within(dock).findByRole('link', { name: 'External' })
     const destinations = dock.querySelectorAll('a, button[aria-haspopup="dialog"]')
     expect(Array.from(destinations, (tile) => tile.textContent)).toEqual([
@@ -554,6 +579,38 @@ describe('command center navigation', () => {
     expect(screen.queryByRole('banner')).toBeNull()
   })
 
+  it.each([
+    {
+      state: 'while the apps load',
+      read: () => new Promise<InstalledApp[]>(() => {}),
+      text: 'Loading apps…',
+    },
+    {
+      state: 'after the read of the apps fails',
+      read: () => Promise.reject(new Error('Offline')),
+      text: 'Could not load this app. Open All apps and select Try again.',
+    },
+  ])('shows no Druks column and no marked Home at the address of an app $state', async ({ read, text }) => {
+    vi.mocked(api.listApps).mockImplementationOnce(read)
+    renderApp('/notes')
+    await screen.findByText(text)
+    expect(screen.queryByRole('navigation', { name: 'Druks pages' })).toBeNull()
+    expect(screen.getByRole('link', { name: 'Home' }).getAttribute('aria-current')).toBeNull()
+  })
+
+  it('marks the list that the open page names first when no link of the column holds its address', async () => {
+    const client = renderApp('/notes/one')
+    const column = within(await screen.findByRole('navigation', { name: 'Notes pages' }))
+    expect(column.getByRole('link', { current: 'page' }).textContent).toBe('Overview')
+    act(() => {
+      client.setQueryData(pageQueryKey('notes', '/one', ''), {
+        title: 'Note one', description: '', controls: [], follows: null, blocks: [],
+        parents: [{ block: 'link', label: 'History', page: '', arguments: {}, url: '/notes/history', subject: null }],
+      })
+    })
+    await waitFor(() => expect(column.getByRole('link', { current: 'page' }).textContent).toBe('History'))
+  })
+
   it('opens the app column when the settings enable a second page', async () => {
     registerAppUI({
       name: 'inbox',
@@ -595,7 +652,7 @@ describe('command center navigation', () => {
   ])('opens %s from the dock with its home link above the title', async (path, name, heading) => {
     renderApp()
     const sidebar = within(screen.getByRole('complementary', { name: 'Druks navigation' }))
-    const dock = within(sidebar.getByRole('navigation', { name: 'Apps' }))
+    const dock = within(sidebar.getByRole('navigation', { name: 'Dock' }))
     const tile = await dock.findByRole('link', { name })
     fireEvent.click(tile)
     const title = await screen.findByRole('heading', { name: heading })
@@ -611,7 +668,7 @@ describe('command center navigation', () => {
 
   it('keeps the wake lock, bell and account together in the dock', () => {
     renderApp('/')
-    const dock = screen.getByRole('navigation', { name: 'Apps' })
+    const dock = screen.getByRole('navigation', { name: 'Dock' })
     const bell = within(dock).getByRole('button', { name: 'Notifications' })
     const tools = within(bell.parentElement!)
     expect(tools.getByRole('img', { name: 'Screen wake lock status' })).toBeTruthy()
@@ -633,7 +690,7 @@ describe('command center navigation', () => {
     await screen.findByRole('heading', { name: 'Notes home' })
     fireEvent.click(screen.getByRole('button', { name: 'Open navigation' }))
     const drawer = screen.getByRole('dialog', { name: 'Druks navigation' })
-    expect(within(drawer).getByRole('navigation', { name: 'Apps' })).toBeTruthy()
+    expect(within(drawer).getByRole('navigation', { name: 'Dock' })).toBeTruthy()
     const pages = within(drawer).getByRole('navigation', { name: 'Notes pages' })
     fireEvent.click(within(pages).getByRole('link', { name: 'History' }))
     expect(drawer.hasAttribute('open')).toBe(false)
@@ -661,7 +718,7 @@ describe('command center navigation', () => {
 
   it('keeps app destinations stable on list and detail pages', async () => {
     renderApp()
-    const apps = await screen.findByRole('navigation', { name: 'Apps' })
+    const apps = await screen.findByRole('navigation', { name: 'Dock' })
     await within(apps).findByRole('link', { name: 'External' })
     const links = within(apps)
       .getAllByRole('link')
@@ -696,7 +753,7 @@ describe('command center navigation', () => {
 
   it.each(['/', '/chat', '/notes'])('keeps the current dock link while All apps is open at %s', async (path) => {
     renderApp(path)
-    const dock = within(screen.getByRole('navigation', { name: 'Apps' }))
+    const dock = within(screen.getByRole('navigation', { name: 'Dock' }))
     await dock.findByRole('link', { name: 'Notes' })
     const current = dock.getByRole('link', { current: 'page' })
     fireEvent.click(dock.getByRole('button', { name: 'All apps' }))
@@ -725,7 +782,7 @@ describe('command center navigation', () => {
     expect(list.getByRole('link').getAttribute('href')).toBe('/external')
     fireEvent.change(search, { target: { value: 'missing' } })
     expect(list.getByText('No matching apps.')).toBeTruthy()
-    const dock = within(screen.getByRole('navigation', { name: 'Apps' }))
+    const dock = within(screen.getByRole('navigation', { name: 'Dock' }))
     expect(dock.getByRole('link', { name: 'Notes' })).toBeTruthy()
   })
 
@@ -770,7 +827,7 @@ describe('command center navigation', () => {
 
     expect(await screen.findByRole('heading', { name: `Conversation ${onboardingId}` })).toBeTruthy()
     expect(window.location.pathname).toBe(`/chat/${onboardingId}`)
-    const work = screen.getByRole('navigation', { name: 'Apps' })
+    const work = screen.getByRole('navigation', { name: 'Dock' })
     expect(within(work).getByRole('link', { name: 'Chat' }).getAttribute('href')).toBe(`/chat/${onboardingId}`)
     expect(screen.queryByRole('link', { name: /Onboarding/ })).toBeNull()
 
@@ -845,6 +902,16 @@ describe('command center navigation', () => {
       fireEvent.keyDown(window, { key: 'Escape' })
     })
     await screen.findByRole('heading', { name: 'Dashboard page' })
+  })
+
+  it('leaves a page of Druks with Escape to the Dashboard and to no app', async () => {
+    renderApp('/events')
+    await screen.findByRole('link', { name: 'External' })
+    await act(async () => {
+      fireEvent.keyDown(window, { key: 'Escape' })
+    })
+    await screen.findByRole('heading', { name: 'Dashboard page' })
+    expect(window.location.pathname).toBe('/')
   })
 
   it('returns focus to the opener when the phone drawer closes', async () => {

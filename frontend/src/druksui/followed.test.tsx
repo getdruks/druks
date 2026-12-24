@@ -4,13 +4,13 @@ import { afterEach, describe, expect, it, vi } from 'vitest'
 import { Route, Router, Switch } from 'wouter'
 import { memoryLocation } from 'wouter/memory-location'
 
-import { api } from '../api/client'
+import { api, ApiError } from '../api/client'
 import { useSSE } from '../api/sse'
 import type { App, Block, PageSnapshot, SubjectStatus } from '../api/types'
 import { registerInstalledApps } from '../apps/installed'
 import { getAppUI } from '../apps/registry'
 import { dashboardWaitingQuery } from '../lib/dashboard'
-import { ActionMessageProvider } from './ActionBar'
+import { ActionMessageProvider } from '../components/MessageBar'
 import { AppPage } from './AppPage'
 import { followedSubjects, mergeRegions } from './pages'
 
@@ -241,6 +241,18 @@ describe('a row header', () => {
     expect(screen.getByText('Make roadmap failed')).toBeTruthy()
   })
 
+  it('says that the workflow already started again and reads the page after a 409', async () => {
+    renderPage(overview({ state: 'failed', run: 'failed-work', canRetry: true }))
+    const button = await screen.findByRole('button', { name: 'Make roadmap again' })
+    readPage.mockResolvedValue(overview({ state: 'scheduled', run: 'next' }))
+    vi.mocked(api.retryRun).mockRejectedValue(new ApiError('Run failed-work is not the latest run.', 409, null))
+    fireEvent.click(button)
+
+    expect((await screen.findByRole('alert')).textContent).toBe('This workflow already started again.')
+    expect(await screen.findByText('Working')).toBeTruthy()
+    expect(screen.queryByText('Make roadmap again')).toBeNull()
+  })
+
   it('updates the header when the page also follows another subject', async () => {
     const otherSubject = { subjectType: 'note', subjectId: '9' }
     const page = { ...row({}, 'Ready to review'), follows: otherSubject }
@@ -368,7 +380,7 @@ it('rereads a row that lists questions each time the dock is read', async () => 
     block: 'link' as const, label: '', page: '', arguments: {}, url: '',
     subject: { subjectType: 'note', subjectId: '7' },
   }
-  const queryClient = renderPage({ ...snapshot([{ block: 'text', text: 'Asked' }]), questionRows: [question] })
+  const queryClient = renderPage({ ...snapshot([{ block: 'text', text: 'Asked' }]), questionLinks: [question] })
   await screen.findByText('Asked')
   const counts = { total: 1, byPage: {}, byApp: {} }
   queryClient.setQueryData(dashboardWaitingQuery.queryKey, counts)

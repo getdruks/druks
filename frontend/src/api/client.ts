@@ -284,11 +284,7 @@ async function sendOperation(method: string, path: string, body: unknown): Promi
   }
   const text = await response.text()
   if (!text) return undefined
-  try {
-    return JSON.parse(text)
-  } catch {
-    return undefined
-  }
+  return JSON.parse(text)
 }
 
 export function eventQuery(params: EventFilters & { limit?: number; before?: string; cursor?: string }): string {

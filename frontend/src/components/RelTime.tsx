@@ -8,7 +8,7 @@ interface RelTimeProps {
   fallback?: string
   intervalMs?: number
   calendarDays?: boolean
-  inWords?: boolean
+  isInWords?: boolean
 }
 
 export function RelTime({
@@ -16,7 +16,7 @@ export function RelTime({
   fallback = '—',
   intervalMs = 30_000,
   calendarDays = false,
-  inWords,
+  isInWords,
 }: RelTimeProps) {
   const timezone = useTimezone()
   const [, setTick] = useState(0)
@@ -27,7 +27,7 @@ export function RelTime({
   }, [iso, intervalMs])
 
   if (!iso) return <>{fallback}</>
-  if (inWords) return <>{relativeTimeInWords(secondsSince(iso))}</>
+  if (isInWords) return <>{relativeTimeInWords(secondsSince(iso))}</>
   if (calendarDays) {
     const date = new Date(iso)
     const daysAgo = calendarDaysSince(date, timezone)

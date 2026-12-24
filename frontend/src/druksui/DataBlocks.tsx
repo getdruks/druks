@@ -72,9 +72,9 @@ export function Datum({ value }: { value: Value }) {
 /** The state of the work on one subject. It shows "Needs you" for an open question.
  * The phase or the app's working word appears above the workflow name and start time.
  * It shows "Failed" with the reason when work stops. Otherwise it shows no word. */
-export function SubjectStatus({ value: { status, working }, header = false }: {
+export function SubjectStatus({ value: { status, working }, isInHeader = false }: {
   value: SubjectStatusValue
-  header?: boolean
+  isInHeader?: boolean
 }) {
   const { timezone } = useFormatters()
   const state = workState(status)
@@ -86,7 +86,7 @@ export function SubjectStatus({ value: { status, working }, header = false }: {
     stopped: { label: 'Failed', tone: 'danger' },
     working: { label: working, tone: 'info' },
   }[state]
-  if (header) {
+  if (isInHeader) {
     return <span className={`druks-badge druks-badge--tinted druks-badge--${tone}`}>{label}</span>
   }
   if (state === 'waiting') return <span className="dui-subject-status dui-status-warning">{label}</span>
@@ -101,15 +101,15 @@ export function SubjectStatus({ value: { status, working }, header = false }: {
   return (
     <span className="dui-value">
       <span className="dui-subject-status">{phaseLine(phase, phaseEndsAt, timezone) ?? label}</span>
-      <WorkflowLine status={status} cell />
+      <WorkflowLine status={status} isInCell />
     </span>
   )
 }
 
-export function WorkflowLine({ status, description, cell = false }: {
+export function WorkflowLine({ status, description, isInCell = false }: {
   status?: SubjectStatusValue['status']
   description?: string
-  cell?: boolean
+  isInCell?: boolean
 }) {
   const { absDay, absTime, clockTime } = useFormatters()
   const state = workState(status)
@@ -120,7 +120,7 @@ export function WorkflowLine({ status, description, cell = false }: {
       <>
         {label} · started{' '}
         <time dateTime={triggeredAt} title={absTime(triggeredAt)}>
-          <RelTime iso={triggeredAt} inWords />
+          <RelTime iso={triggeredAt} isInWords />
         </time>
       </>
     )
@@ -133,7 +133,7 @@ export function WorkflowLine({ status, description, cell = false }: {
     )
   }
   if (!line) return null
-  if (cell) return <span className="dui-value-desc">{line}</span>
+  if (isInCell) return <span className="dui-value-desc">{line}</span>
   return <p className="dui-description">{line}</p>
 }
 
@@ -158,8 +158,8 @@ function TextDatum({
   return name
 }
 
-export function Controls({ controls, header = false }: { controls: (Action | Link | Menu)[]; header?: boolean }) {
-  const linkClass = header ? 'dui-action druks-button druks-button--compact' : 'dui-action druks-button'
+export function Controls({ controls, isInHeader = false }: { controls: (Action | Link | Menu)[]; isInHeader?: boolean }) {
+  const linkClass = isInHeader ? 'dui-action druks-button druks-button--compact' : 'dui-action druks-button'
   if (controls.length === 0) return null
   return (
     <div className="dui-links">
@@ -173,7 +173,7 @@ export function Controls({ controls, header = false }: { controls: (Action | Lin
               <ActionButton
                 key={`${control.operation}:${JSON.stringify(control.arguments)}`}
                 action={control}
-                header={header}
+                isInHeader={isInHeader}
               />
             )
           case 'link': {
@@ -592,7 +592,12 @@ function Row({
         if (row.detail && !control) onShowDetail()
       }}
       onKeyDown={(event) => {
-        if (row.detail && event.target === event.currentTarget && event.key === 'Enter') onShowDetail()
+        const isOnRow = row.detail && event.target === event.currentTarget
+        if (isOnRow && (event.key === 'Enter' || event.key === ' ')) {
+          // The browser scrolls the page on Space.
+          event.preventDefault()
+          onShowDetail()
+        }
       }}
     >
       {selectable && (

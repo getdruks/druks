@@ -34,7 +34,7 @@ export function MessageBar({ message, onClose }: {
     bar.current?.scrollIntoView({ block: 'nearest' })
   }, [message])
   return (
-    <div ref={bar} className="dui-action-bar" role={message.role}>
+    <div ref={bar} className="message-bar" role={message.role}>
       <Icon size={18} aria-hidden="true" />
       <span>
         {parts.map((part, index) => {

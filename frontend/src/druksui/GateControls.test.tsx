@@ -65,7 +65,7 @@ function renderWithMessages(showMessage: () => void) {
 }
 
 /** Druks accepts the answer, and the workflow takes it before the next read of the gate. */
-function acceptAnswer() {
+function mockAcceptedAnswer() {
   answerGate.mockImplementation(async (run, { parkedAt }) => {
     getGate.mockRejectedValue(CLOSED)
     return { run, parkedAt, result: 'answered' }
@@ -87,7 +87,7 @@ describe('GateControls', () => {
 
   it('answers through the gate route and echoes parkedAt', async () => {
     getGate.mockResolvedValue(GATE)
-    acceptAnswer()
+    mockAcceptedAnswer()
     renderControls()
 
     await waitFor(() => expect(screen.getByText('Approve')).toBeTruthy())
@@ -103,17 +103,16 @@ describe('GateControls', () => {
     })
   })
 
-  it('shows a stale answer as a failure the operator can read', async () => {
+  it('shows the error of an answer that the server could not take, and keeps the question', async () => {
     getGate.mockResolvedValue(GATE)
-    answerGate.mockRejectedValue(
-      new Error('Run run-6f0a has re-parked since the parked_at you read'),
-    )
+    answerGate.mockRejectedValue(new ApiError('Druks is not available now.', 503, null))
     renderControls()
 
     await waitFor(() => expect(screen.getByText('Approve')).toBeTruthy())
     fireEvent.click(screen.getByText('Approve'))
 
-    await waitFor(() => expect(screen.getByText(/re-parked/)).toBeTruthy())
+    await waitFor(() => expect(screen.getByText('Druks is not available now.')).toBeTruthy())
+    expect(screen.getByText('Approve')).toBeTruthy()
   })
 
   it('says so when the run is no longer waiting', async () => {
@@ -137,7 +136,7 @@ describe('GateControls', () => {
 
   it('drops an answered round from the address', async () => {
     getGate.mockResolvedValue(GATE)
-    acceptAnswer()
+    mockAcceptedAnswer()
     window.history.replaceState(null, '', `/?run=${GATE.run}&parkedAt=${GATE.parkedAt}`)
     renderControls(GATE.parkedAt)
     fireEvent.click(await screen.findByText('Approve'))
@@ -257,7 +256,7 @@ describe('GateControls', () => {
 
   it('keeps a sent answer when the next read reports the gate closed', async () => {
     getGate.mockResolvedValue(GATE)
-    acceptAnswer()
+    mockAcceptedAnswer()
     renderControls()
     fireEvent.click(await screen.findByText('Approve'))
     expect(await screen.findByText('Answer sent.')).toBeTruthy()

@@ -4,19 +4,19 @@ import { Link, useLocation } from 'wouter'
 
 import brandLockup from '../foundation/brand-lockup.svg?raw'
 
-const DESKTOP = '(min-width: 650px)'
+const DESKTOP_QUERY = '(min-width: 650px)'
 
 export function Sidebar({
   home,
-  showBrandName = true,
+  hasBrandName = true,
   children,
 }: {
   home: string
-  showBrandName?: boolean
+  hasBrandName?: boolean
   children: ReactNode
 }) {
   const [location] = useLocation()
-  const [isDesktop, setIsDesktop] = useState(() => window.matchMedia(DESKTOP).matches)
+  const [isDesktop, setIsDesktop] = useState(() => window.matchMedia(DESKTOP_QUERY).matches)
   const drawer = useRef<HTMLDialogElement>(null)
   const opener = useRef<HTMLButtonElement>(null)
 
@@ -25,7 +25,7 @@ export function Sidebar({
   }, [location])
 
   useEffect(() => {
-    const desktop = window.matchMedia(DESKTOP)
+    const desktop = window.matchMedia(DESKTOP_QUERY)
     const updateIsDesktop = () => setIsDesktop(desktop.matches)
     desktop.addEventListener('change', updateIsDesktop)
     return () => desktop.removeEventListener('change', updateIsDesktop)
@@ -35,7 +35,7 @@ export function Sidebar({
     <>
       <Link href={home} className="sidebar-brand brand-lockup" aria-label="Druks home">
         <span
-          className={showBrandName ? undefined : 'brand-mark'}
+          className={hasBrandName ? undefined : 'brand-mark'}
           aria-hidden="true"
           dangerouslySetInnerHTML={{ __html: brandLockup }}
         />

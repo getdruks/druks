@@ -1,7 +1,7 @@
 import { Fragment, useContext, type ReactNode } from 'react'
 
 import type { Link } from '../api/types'
-import { MessageBar } from '../druksui/ActionBar'
+import { MessageBar } from './MessageBar'
 import { LinkControl } from '../druksui/LinkControl'
 import { ActionMessageContext, AppPathContext } from '../lib/shell'
 

@@ -17,7 +17,7 @@ export const PagesContext = createContext<{
     total: number
     previous?: string
     next?: string
-    onAnswer: () => void
+    onAnswer: () => Promise<void>
   }
   /** The path of the page, when the browser's address is not the page's own. */
   path?: string

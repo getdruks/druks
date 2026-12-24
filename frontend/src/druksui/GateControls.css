@@ -22,10 +22,10 @@
 }
 
 .dui-question > header h2,
-.dui-workflow-failure h2 { margin: 0; font-size: 18px; font-weight: 600; }
+.dui-workflow-failure h2 { margin: 0; font-size: var(--druks-typography-section-size); font-weight: 600; }
 .dui-question > header nav,
 .dui-question > time,
-.dui-workflow-failure time { font-size: 13px; color: var(--druks-color-text-tertiary); }
+.dui-workflow-failure time { font-size: var(--druks-typography-meta-size); color: var(--druks-color-text-tertiary); }
 .dui-question > header nav { display: inline-flex; align-items: center; gap: 6px; margin-left: auto; }
 .dui-question > time { display: block; margin-top: 12px; text-align: right; }
 .dui-workflow-failure p { margin: 0; font-size: 14px; line-height: 1.55; }

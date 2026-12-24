@@ -6,7 +6,7 @@ import { memoryLocation } from 'wouter/memory-location'
 
 import { api } from '../api/client'
 import type { Action, Block, CardBlock, EmptyStateBlock, Operation, PageEntry } from '../api/types'
-import { ActionMessageProvider } from './ActionBar'
+import { ActionMessageProvider } from '../components/MessageBar'
 import { Blocks } from './Blocks'
 import { PagesContext } from './pages'
 

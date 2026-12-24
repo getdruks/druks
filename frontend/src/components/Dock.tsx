@@ -8,7 +8,7 @@ import { Link, useLocation } from 'wouter'
 
 import type { App, DashboardWaitingCounts, PersonalSettings } from '../api/types'
 import { appHome, appLabel } from '../apps/registry'
-import { MessageBar } from '../druksui/ActionBar'
+import { MessageBar } from './MessageBar'
 import type { ActionMessage } from '../lib/shell'
 import { useTimezone } from '../lib/preferences'
 import { useScreenWakeLock } from '../lib/useScreenWakeLock'
@@ -22,18 +22,18 @@ interface DockPreferences {
   onChange?: (apps: App[]) => void
 }
 
-export function DockPin({ app, pinnedApps, onChange, showLabel }: DockPreferences & {
+export function DockPin({ app, pinnedApps, onChange, hasLabel }: DockPreferences & {
   app: App
-  showLabel?: boolean
+  hasLabel?: boolean
 }) {
   const isPinned = pinnedApps.includes(app)
   const label = isPinned ? 'Pinned to the dock' : 'Keep in dock'
-  const hasLabel = showLabel && !isPinned
+  const isLabelShown = hasLabel && !isPinned
   return (
     <Button
       variant="quiet-icon-toggle"
       size="compact"
-      iconOnly={!hasLabel}
+      iconOnly={!isLabelShown}
       aria-label={`Keep ${appLabel(app.name)} in the dock`}
       aria-pressed={isPinned}
       title={label}
@@ -44,7 +44,7 @@ export function DockPin({ app, pinnedApps, onChange, showLabel }: DockPreference
       }}
     >
       <Pin size={15} fill={isPinned ? 'currentColor' : 'none'} aria-hidden="true" />
-      {hasLabel && <span>{label}</span>}
+      {isLabelShown && <span>{label}</span>}
     </Button>
   )
 }
@@ -70,6 +70,7 @@ export function Dock({
   waiting,
   roster,
   openApp,
+  isHome,
   isChat,
   chatPath,
   username,
@@ -82,6 +83,7 @@ export function Dock({
   waiting: DashboardWaitingCounts | undefined
   roster: UseQueryResult<App[]>
   openApp?: App
+  isHome: boolean
   isChat: boolean
   chatPath: string
   username: string
@@ -112,9 +114,13 @@ export function Dock({
     onChange?.(order)
   }
 
-  function appRow(app: App) {
+  function renderAppRow(app: App) {
     const index = pinnedApps.indexOf(app)
     const isPinned = index >= 0
+    // The focus of the keyboard stays on a move button at an end of the list, where a
+    // disabled button would lose it.
+    const canMoveUp = index > 0
+    const canMoveDown = index < pinnedApps.length - 1
     const label = appLabel(app.name)
     return (
       <div
@@ -146,9 +152,10 @@ export function Dock({
               variant="quiet" size="compact" iconOnly
               title="Move up"
               aria-label={`Move ${label} up`}
-              disabled={index === 0}
-              aria-disabled={!onChange || undefined}
-              onClick={() => movePin(app, index - 1)}
+              aria-disabled={!canMoveUp || !onChange || undefined}
+              onClick={() => {
+                if (canMoveUp) movePin(app, index - 1)
+              }}
             >
               <ChevronUp aria-hidden="true" />
             </Button>
@@ -156,9 +163,10 @@ export function Dock({
               variant="quiet" size="compact" iconOnly
               title="Move down"
               aria-label={`Move ${label} down`}
-              disabled={index === pinnedApps.length - 1}
-              aria-disabled={!onChange || undefined}
-              onClick={() => movePin(app, index + 1)}
+              aria-disabled={!canMoveDown || !onChange || undefined}
+              onClick={() => {
+                if (canMoveDown) movePin(app, index + 1)
+              }}
             >
               <ChevronDown aria-hidden="true" />
             </Button>
@@ -171,8 +179,8 @@ export function Dock({
 
   return (
     <>
-      <nav className="nv-dock" aria-label="Apps">
-        <Link href="/" className="nv-tile" aria-current={!isChat && !openApp ? 'page' : undefined}>
+      <nav className="nv-dock" aria-label="Dock">
+        <Link href="/" className="nv-tile" aria-current={isHome ? 'page' : undefined}>
           <i aria-hidden="true"><House size={18} /></i>
           Home
           <WaitingCount count={waiting?.total} />
@@ -274,13 +282,13 @@ export function Dock({
               {visiblePins.length > 0 && (
                 <section aria-label="In your dock">
                   <h2>In your dock · drag to change the order</h2>
-                  {visiblePins.map(appRow)}
+                  {visiblePins.map(renderAppRow)}
                 </section>
               )}
               {otherApps.length > 0 && (
                 <section aria-label="Other apps">
                   <h2>Other apps</h2>
-                  <div className="nv-two">{otherApps.map(appRow)}</div>
+                  <div className="nv-two">{otherApps.map(renderAppRow)}</div>
                 </section>
               )}
               {roster.isSuccess && !visiblePins.length && !otherApps.length && (

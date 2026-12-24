@@ -2,11 +2,12 @@ import { QueryClient, QueryClientProvider } from '@tanstack/react-query'
 import { act, cleanup, fireEvent, render, screen, waitFor, within } from '@testing-library/react'
 import { afterEach, expect, it, vi } from 'vitest'
 import { Router } from 'wouter'
+import { useLocationProperty } from 'wouter/use-browser-location'
 
 import { api, ApiError } from '../api/client'
 import { useSSE } from '../api/sse'
 import type { Block, Gate, Link, PageSnapshot } from '../api/types'
-import { ActionMessageProvider } from './ActionBar'
+import { ActionMessageProvider } from '../components/MessageBar'
 import { AppPage } from './AppPage'
 import { pageQueryKey } from './pages'
 
@@ -132,27 +133,52 @@ it('does not report an answered decision as unavailable when its region rereads'
   expect(screen.queryByRole('alert')).toBeNull()
 })
 
+it('shows the next question of the row without the message of the answered one', async () => {
+  const decision = (id: string): Block => ({
+    block: 'section', title: 'Decision', name: 'decision', controls: [],
+    follows: { subjectType: 'note', subjectId: 'a' }, blocks: [gateControls(id)],
+  })
+  vi.mocked(api.getGate).mockResolvedValue(gate)
+  vi.mocked(api.answerGate).mockImplementation(async () => {
+    vi.mocked(api.getGate).mockRejectedValue(new ApiError('Closed', 409, null))
+    return { run, parkedAt, result: 'answered' }
+  })
+  mount([decision(run)], false)
+  fireEvent.click(await screen.findByRole('button', { name: 'Approve' }))
+  await screen.findByText('Answer sent.')
+
+  // The next workflow of the row asks, and the read of its question has no reply yet.
+  vi.mocked(api.getGate).mockReturnValue(new Promise(() => {}))
+  vi.mocked(api.readPage).mockResolvedValue({
+    title: 'Delivery confirmation', description: '', controls: [], follows: null, blocks: [decision('next-run')],
+  })
+  await act(async () => vi.mocked(useSSE).mock.calls.at(-1)?.[1].handlers.snapshot?.({}))
+
+  expect(await screen.findByText('Reading the input request…')).toBeTruthy()
+  expect(screen.queryByText('Answer sent.')).toBeNull()
+})
+
 it('keeps direct app visits actionable', async () => {
   vi.mocked(api.getGate).mockResolvedValue(gate)
   mount([gateControls(run)], false)
   await waitFor(() => expect(screen.getByRole('button', { name: 'Approve' })).toBeTruthy())
 })
 
-const questionRows: Link[] = ['post', 'reply'].map((subjectType) => ({
+const questionLinks: Link[] = ['post', 'reply'].map((subjectType) => ({
   block: 'link', label: '', page: '', arguments: {}, url: '', subject: { subjectType, subjectId: '1' },
 }))
 
 const answeredPage: PageSnapshot = {
-  title: 'Launch video', description: '', controls: [], follows: null, questionRows: [],
+  title: 'Launch video', description: '', controls: [], follows: null, questionLinks: [],
   blocks: [{ block: 'text', text: 'Saved facts' }],
 }
 
-function rowPage(subjectType: string, rows = questionRows): PageSnapshot {
+function rowPage(subjectType: string, rows = questionLinks): PageSnapshot {
   const subject = { subjectType, subjectId: '1' }
   const controls = { ...gateControls(subjectType), subject }
   return {
     title: subjectType === 'post' ? 'Launch video' : 'Dana',
-    description: '', controls: [], follows: null, questionRows: rows,
+    description: '', controls: [], follows: null, questionLinks: rows,
     status: { value: 'subject_status', subject, working: 'Working', status: controls.status },
     blocks: [{
       block: 'section', name: 'row', title: '', controls: [], follows: null,
@@ -161,13 +187,30 @@ function rowPage(subjectType: string, rows = questionRows): PageSnapshot {
   }
 }
 
+const editForm: Block = {
+  block: 'form', title: '', description: '', submit: 'button', layout: 'stack', extraActions: [],
+  fields: [{
+    field: 'text', name: 'title', label: 'Title', value: 'Launch video', placeholder: '', helpText: '',
+    isRequired: false,
+  }],
+  action: {
+    block: 'action', label: 'Save', operation: 'save', arguments: {}, fields: [], tone: 'primary',
+    confirm: '', refresh: 'none', link: null,
+  },
+}
+
+// The shell gives the router the query without its question mark.
+const useShellSearch = () => useLocationProperty(() => window.location.search.slice(1))
+
 function openRow(subjectType = 'post', search = '', rows?: Link[]) {
   window.history.replaceState(null, '', `/posts/${subjectType}/1${search}`)
   vi.mocked(api.listApps).mockResolvedValue([])
-  const listed = rows ?? (subjectType === 'post' ? questionRows : questionRows.slice(1))
-  vi.mocked(api.readPage).mockImplementation(async (_app, path) => {
+  const listed = rows ?? (subjectType === 'post' ? questionLinks : questionLinks.slice(1))
+  vi.mocked(api.readPage).mockImplementation(async (_app, path, filters) => {
     const rowType = path === '/post/1' ? 'post' : 'reply'
-    return rowPage(rowType, listed)
+    const page = rowPage(rowType, listed)
+    // During Edit the row shows its form below the question.
+    return filters === 'edit=1' ? { ...page, blocks: [...page.blocks, editForm] } : page
   })
   // The workflow takes an accepted answer, so the next read finds its gate closed.
   const answered = new Set<string>()
@@ -189,7 +232,7 @@ function openRow(subjectType = 'post', search = '', rows?: Link[]) {
   const client = new QueryClient({ defaultOptions: { queries: { retry: false } } })
   render(
     <QueryClientProvider client={client}>
-      <Router>
+      <Router searchHook={useShellSearch}>
         <ActionMessageProvider><AppPage app="posts" page={subjectType} /></ActionMessageProvider>
       </Router>
     </QueryClientProvider>,
@@ -240,7 +283,7 @@ it('links the questions in both directions and stops at each end', async () => {
 it.each([
   {
     subjectType: 'post', title: 'Launch video', path: '/reply/1', heading: 'Send the reply?',
-    page: rowPage('reply', questionRows.slice(1)),
+    page: rowPage('reply', questionLinks.slice(1)),
   },
   {
     subjectType: 'reply', title: 'Dana', path: '', heading: 'Overview',
@@ -252,13 +295,17 @@ it.each([
   const destinationKey = pageQueryKey('posts', path, '')
   client.setQueryData(destinationKey, { ...rowPage('post'), title: 'Cached question' })
   let finishRead!: (page: PageSnapshot) => void
-  vi.mocked(api.readPage).mockReturnValueOnce(new Promise((resolve) => {
+  const destinationRead = new Promise<PageSnapshot>((resolve) => {
     finishRead = resolve
-  }))
+  })
+  // Before it opens the next row, the page reads that the row still waits.
+  vi.mocked(api.readPage).mockImplementation(
+    async () => (window.location.pathname === `/posts${path}` ? destinationRead : page),
+  )
   fireEvent.click(button)
 
-  await waitFor(() => expect(api.readPage).toHaveBeenCalledWith('posts', path))
-  expect(window.location.pathname).toBe(`/posts${path}`)
+  await waitFor(() => expect(window.location.pathname).toBe(`/posts${path}`))
+  await waitFor(() => expect(api.readPage).toHaveBeenLastCalledWith('posts', path))
   expect(client.getQueryData(destinationKey)).toBeUndefined()
   expect(screen.queryByRole('heading', { name: /Cached question/ })).toBeNull()
   await act(async () => finishRead(page))
@@ -270,13 +317,43 @@ it.each([
 })
 
 it('opens the earlier row that still waits after the last question', async () => {
-  openRow('reply', '', questionRows)
+  openRow('reply', '', questionLinks)
   await screen.findByText('2 of 2')
   fireEvent.click(screen.getByRole('button', { name: 'Continue' }))
 
   await screen.findByRole('heading', { name: 'Approve this post?' })
   expect(window.location.pathname).toBe('/posts/post/1')
   expect(screen.getByRole('status').textContent).toBe('Answer sent for Dana.')
+})
+
+it('opens no row whose question another person answered after the read of the list', async () => {
+  openRow()
+  const button = await screen.findByRole('button', { name: 'Continue' })
+  vi.mocked(api.readPage).mockImplementation(async (_app, path) => {
+    if (path === '/reply/1') return rowPage('reply', [])
+    return { title: 'Overview', controls: [], description: '', follows: null, blocks: [] }
+  })
+  fireEvent.click(button)
+
+  await screen.findByRole('heading', { name: 'Overview' })
+  expect(window.location.pathname).toBe('/posts')
+  expect(api.readPage).toHaveBeenCalledWith('posts', '/reply/1')
+  expect(screen.getByRole('status').textContent).toBe('Answer sent for Launch video.')
+})
+
+it('keeps the form and the typed text when the answer comes during Edit', async () => {
+  openRow('post', '?edit=1')
+  const input = await screen.findByRole('textbox', { name: 'Title' })
+  fireEvent.change(input, { target: { value: 'Launch video, second cut' } })
+  fireEvent.click(screen.getByRole('button', { name: 'Continue' }))
+
+  await waitFor(() => {
+    const messages = screen.getAllByRole('status').map((message) => message.textContent)
+    expect(messages).toContain('Answer sent for Launch video.')
+  })
+  expect(window.location.pathname).toBe('/posts/post/1')
+  expect(window.location.search).toBe('?edit=1')
+  expect((screen.getByRole('textbox', { name: 'Title' }) as HTMLInputElement).value).toBe('Launch video, second cut')
 })
 
 it('stays on the page that the person opened before Druks accepted the answer', async () => {

@@ -126,7 +126,7 @@ function BlockContent({ block }: { block: Block }) {
         return <WorkflowFailure key={block.status.run} status={block.status} />
       }
       if (!block.status.gate || !block.status.run) return null
-      return <GateControls run={block.status.run} expected={target?.parkedAt} />
+      return <GateControls key={block.status.run} run={block.status.run} expected={target?.parkedAt} />
     case 'timeline':
       return <Timeline title={block.title} items={block.items} />
     case 'progress':
