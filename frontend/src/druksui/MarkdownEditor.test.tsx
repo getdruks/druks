@@ -88,7 +88,7 @@ const instructionPrompts: Record<string, string> = {
   claudeStyle: 'You are a helpful assistant.\n\n<instructions>\nAnswer the question in the <question> tags.\n</instructions>\n\n<question>\n{{ question }}\n</question>',
 }
 
-function renderEditor(value: string) {
+function renderEditor(value: string, toolbar = true) {
   const onChange = vi.fn()
   function Instructions() {
     const [instructions, setInstructions] = useState(value)
@@ -98,7 +98,7 @@ function renderEditor(value: string) {
       value={instructions}
       onChange={(name, next) => { onChange(name, next); setInstructions(next) }}
       isInvalid={false}
-      toolbar
+      toolbar={toolbar}
     />
   }
   const view = render(<Instructions />)
@@ -464,6 +464,33 @@ it.each([
   else act(() => { editor.commands.selectAll() })
   fireEvent.paste(editor.view.dom, { clipboardData: { getData: (type: string) => clipboard[type] ?? '' } })
   expect(onChange).toHaveBeenLastCalledWith('instructions', expected)
+})
+
+it.each(([
+  ['Read README.md and run deploy.sh first.', [], 'Read README.md and run deploy.sh first.', 'Read README.md and run deploy.sh first.'],
+  ['Compute 5 * 3 * 2 first.', [], 'Compute 5 * 3 * 2 first.', 'Compute 5 \\* 3 \\* 2 first.'],
+  ['Accept *args and **kwargs in wrappers.', [], 'Accept *args and **kwargs in wrappers.', 'Accept \\*args and \\*\\*kwargs in wrappers.'],
+  ['Read README.md and open https://example.com first.', ['link:https://example.com'], 'Read README.md and open [https://example.com](https://example.com) first.', 'Read README.md and open [https://example.com](https://example.com) first.'],
+  ['Compute 5 * 3 * 2 **now**, and accept *args *soon*.', ['bold:now', 'italic:soon'], 'Compute 5 * 3 * 2 **now**, and accept *args *soon*.', 'Compute 5 \\* 3 \\* 2 **now**, and accept \\*args *soon*.'],
+] as const).flatMap(([text, marks, instructions, field]) => [
+  [text, 'typed', true, marks, instructions],
+  [text, 'pasted', true, marks, instructions],
+  [text, 'typed', false, marks, field],
+  [text, 'pasted', false, marks, field],
+] as const))('keeps %j %s with toolbar %s as written', (text, entry, toolbar, marks, source) => {
+  const { editor, onChange } = renderEditor('', toolbar)
+  if (entry === 'pasted') fireEvent.paste(editor.view.dom, { clipboardData: { getData: (type: string) => type === 'text/plain' ? text : '' } })
+  else act(() => {
+    for (const character of text) {
+      const { from, to } = editor.state.selection
+      const handled = editor.view.someProp('handleTextInput', (handler) => handler(editor.view, from, to, character, () => editor.state.tr.insertText(character, from, to)))
+      if (!handled) editor.view.dispatch(editor.state.tr.insertText(character, from, to))
+    }
+  })
+  const marked: string[] = []
+  editor.state.doc.descendants((node) => { for (const mark of node.marks) marked.push(`${mark.type.name}:${node.text}`) })
+  expect(marked).toEqual(marks)
+  expect(onChange).toHaveBeenLastCalledWith('instructions', source)
 })
 
 it('inserts a linked URL when Link has no selected text', () => {
