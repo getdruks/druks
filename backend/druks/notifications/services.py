@@ -77,9 +77,15 @@ async def get_rendered_ask(session: AsyncSession, run: Run) -> dict:
             artifact = await session.get(Artifact, ask["artifact_id"])
             with contextlib.suppress(ArtifactContentMissing):
                 blocks.append(ui.Markdown(await artifact.read_content()))
-        actions = [
-            {"id": control["id"], "label": control["id"].replace("_", " ").capitalize()}
+        labels = {
+            control["id"]: control["id"].replace("_", " ").capitalize()
             for control in ask["controls"]
+        }
+        # The question of an approval reads Approve and Reject.
+        if ask.get("approves"):
+            labels |= {"continue": "Approve", "stop": "Reject"}
+        actions = [
+            {"id": control["id"], "label": labels[control["id"]]} for control in ask["controls"]
         ]
         fields = []
         if "answers" in ask["reply_fields"]:
@@ -317,12 +323,16 @@ async def validate_in_app_answer(
     # Druks never reads it from the client. A spoofed control thus cannot change the
     # control flow. The answering account comes from the identity of the caller, never
     # from the client.
+    # The workflows import this module. Thus this import cannot be at the top.
+    from druks.workflows import AskReply  # noqa: PLC0415
+
     account = await check_answerer(session, run, account_id)
     ask = await run.get_ask()
     offered = await get_offered_control(ask, control)
     if offered["note_required"] and not note.strip():
-        # A person who sees the note input writes the note. Elsewhere, an answer replaces it.
-        if has_note_input:
+        # A person who sees the note input writes the note. Elsewhere, an answer replaces
+        # it, but not at an ``ask`` step, where an answer is no word on what must change.
+        if has_note_input or run.input_gate == AskReply.name:
             raise InvalidChoiceError(NOTE_REQUIRED_MESSAGE)
         if not answers:
             raise InvalidChoiceError(

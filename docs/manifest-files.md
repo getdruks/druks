@@ -210,7 +210,8 @@ app, a service of Druks that `druks.toml` does not turn off or a Service file.
   `access` of a step with `call` takes them only of the service that it calls,
   and a call of a service that people sign in to has `access`.
 - `needs` and `ask` name an input, a field of the record, an output of an
-  earlier step, `started_at` or `since`. `needs` on a workflow names no
+  earlier step, `started_at` or `since`. In a workflow with `requestChanges`,
+  `needs` on a step can also name `note`. `needs` on a workflow names no
   output. A name can go through a field that is typed with a record:
   `product.profile`.
 - `actor` names a field of the record or an input of the workflow, of the
@@ -226,7 +227,8 @@ app, a service of Druks that `druks.toml` does not turn off or a Service file.
   `workspace` and `now`, and can call `duration` and `time`. Each
   `workflow.<name>` in one is an input, an output of an earlier step,
   `started_at` or `since`. In `until` it can also be an output of the step
-  itself. After an `ask` step it can also be `answers`. The `value` of an
+  itself. After an `ask` step it can also be `answers`. In a workflow with
+  `requestChanges` it can also be `note`. The `value` of an
   output of an instruction can also read each output that its agent answers.
   Each `record.<name>` is a field of the record. Only `where` can also read
   `row`. Each `row.<name>` is a field of the listed record.
@@ -1179,7 +1181,7 @@ the context and one question at a time, on the page and in Slack. Next shows the
 before with its answer. In Slack, Next and Back change the same message. Stop
 is on each question, and the last question has Continue in place of Next.
 Continue sends every answer together, and the workflow sees none before it. A step with context and no question
-shows the context with the two controls.
+shows the context with the controls.
 
 After Continue, each later step reads `workflow.answers`: one text for each
 question, in the order of the questions. A question that the person left empty
@@ -1194,7 +1196,34 @@ instead, put `needs` on the `ask` step: a skipped step does not end the workflow
 Only an `ask` step takes `approves`. It names an
 [approval field](#an-approval-in-a-row) of the record. Include each field
 that the approval covers in `ask`. Druks shows each other plain type that the
-approval covers as text with the label of the field.
+approval covers as text with the label of the field. The question of such a
+step reads Approve in place of Continue, and Reject in place of Stop.
+
+Only an `ask` step takes `requestChanges`. It names a step above it in the
+same workflow:
+
+```yaml
+steps:
+  - {name: research, instruction: vet}
+  - {name: draft, instruction: write_mail}
+  - {name: review, ask: [message], approves: approval, requestChanges: draft}
+```
+
+The question then has Request changes too, for a person who wants another
+draft. The person writes a note with it. On the page, Request changes opens
+a box for the note, with Send request and Cancel. In Slack and Teams the
+message has a Note input, on the last question. Druks refuses Request changes
+with no note. After it, Druks saves no approval, and the feed of the row shows
+a line with the name of the step, the person and the note. The workflow then
+does each step again from `draft` down to `review`, reads the `needs` and the
+`when` of each again, and asks the person again. A person can request changes
+any number of times.
+
+Each step of a workflow with `requestChanges` reads the note as
+`workflow.note`, so the prompt of `write_mail` can hold `{{ workflow.note }}`.
+The note is empty until the first request, and each request replaces it. The
+check refuses `once: true` on a step from the named step down to the `ask`
+step, and an input or an output named `note` in such a workflow.
 
 A step with a script, or with only `value` outputs, is two checkpoints of the
 run: `<kind>.step.<name>` holds what the script printed, and
@@ -1204,7 +1233,7 @@ checkpoints too, and `<kind>.step.<name>` holds the answer of the call. For a
 The write uses these keys without reading `where` again. An `ask`
 step is the checkpoint `<kind>.step.<name>.read`, and the workflow then waits on
 the gate `ask`. With `approves`, the checkpoint `<kind>.step.<name>.write`
-saves the approval after Continue. A step with `actor` starts with one more checkpoint,
+saves the approval after Approve. A step with `actor` starts with one more checkpoint,
 `<kind>.step.<name>.actor`, which holds the sign-ins that the step acts with. An
 `instruction` step, and a `uses` step on a Step file with a `prompt`, is three:
 `<kind>.step.<name>.read` holds what the step read and whether its `needs` or `when`
@@ -1833,8 +1862,8 @@ workflows:
 
 `of` names one or more plain fields or files of the same record.
 It cannot name a `user` field, a link, a list of rows, a sign-in or another approval.
-Continue saves the approval of the values that Druks showed. Stop writes
-nothing. Druks compares files by id.
+Approve saves the approval of the values that Druks showed. Reject and
+Request changes write nothing. Druks compares files by id.
 
 While the values match, a template reads `record.approval.by` as the username
 and `record.approval.at` as the time in UTC. A script reads the same two

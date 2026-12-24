@@ -237,6 +237,8 @@ export interface InputRequest {
   label?: string
   url?: string
   approver?: string | null
+  /** The approval field that an ask step writes. Its question reads Approve and Reject. */
+  approves?: string | null
   controls?: AskControl[]
   questions?: AskQuestion[]
   artifact_id?: string | null

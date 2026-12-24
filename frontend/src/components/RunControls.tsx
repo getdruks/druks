@@ -97,6 +97,8 @@ const CONTROL_LABEL: Record<string, string> = {
   continue: 'Continue',
   stop: 'Stop',
 }
+// What the question of an approval reads over continue and stop.
+const APPROVAL_LABEL: Record<string, string> = { continue: 'Approve', stop: 'Reject' }
 
 export function InAppReview({
   runId,
@@ -108,7 +110,7 @@ export function InAppReview({
   runId: string
   ask: InputRequest
   // The gate that the run waits on. An ask step's gate, ask, shows one question at a time,
-  // with Stop on each one.
+  // with Stop on each one, and takes the note of Request changes in a box of its own.
   gate?: string
   disabled?: boolean
   // How the answer reaches the platform. A page's GateControls answers through
@@ -123,6 +125,7 @@ export function InAppReview({
   const [answers, setAnswers] = useState<Record<string, string>>({})
   const [note, setNote] = useState('')
   const [shown, setShown] = useState(0)
+  const [isRequestingChanges, setIsRequestingChanges] = useState(false)
   const [pending, setPending] = useState<string | null>(null)
   const [error, setError] = useState<string | null>(null)
   let critique = ''
@@ -159,8 +162,13 @@ export function InAppReview({
   )
 
   const questions = ask.questions ?? []
-  const isOneAtATime = gate === 'ask'
-  const isLastShown = !isOneAtATime || shown >= questions.length - 1
+  const isAskStep = gate === 'ask'
+  const isLastShown = !isAskStep || shown >= questions.length - 1
+  const labels = ask.approves ? { ...CONTROL_LABEL, ...APPROVAL_LABEL } : CONTROL_LABEL
+  // A card never has three buttons, and the answer of an approval is Approve. So the
+  // control that stops is quiet text beside Request changes and on an approval.
+  const canRequestChanges = isAskStep && ask.controls?.some((control) => control.id === 'request_changes')
+  const isStopQuiet = Boolean(ask.approves || canRequestChanges)
 
   async function choose(control: string) {
     setPending(control)
@@ -178,9 +186,8 @@ export function InAppReview({
     }
   }
 
-  return (
-    <div className="ins-needs">
-      {ask.label && <div className="review-prompt">{ask.label}</div>}
+  const context = (
+    <>
       {ask.artifact_id &&
         !artifact &&
         (artifactFailed ? (
@@ -210,7 +217,52 @@ export function InAppReview({
           <Markdown source={artifact.content} />
         </div>
       )}
-      {(isOneAtATime ? questions.slice(shown, shown + 1) : questions).map((question) => {
+    </>
+  )
+
+  if (isRequestingChanges) {
+    return (
+      <div className="ins-needs review-changes">
+        <label className="review-prompt" htmlFor={`${formId}-note`}>
+          What must change?
+        </label>
+        <textarea
+          id={`${formId}-note`}
+          className="review-note"
+          value={note}
+          onChange={(e) => setNote(e.target.value)}
+        />
+        <div className="review-controls">
+          <button
+            className="druks-button druks-button--primary"
+            disabled={disabled || pending !== null || note.trim() === ''}
+            onClick={() => choose('request_changes')}
+          >
+            Send request
+          </button>
+          <button
+            className="druks-button"
+            disabled={pending !== null}
+            onClick={() => {
+              setNote('')
+              setError(null)
+              setIsRequestingChanges(false)
+            }}
+          >
+            Cancel
+          </button>
+        </div>
+        {error && <div className="review-error">{error}</div>}
+        {context}
+      </div>
+    )
+  }
+
+  return (
+    <div className="ins-needs">
+      {ask.label && <div className="review-prompt">{ask.label}</div>}
+      {context}
+      {(isAskStep ? questions.slice(shown, shown + 1) : questions).map((question) => {
         const picked = answers[question.id] ?? ''
         return (
           <fieldset key={question.id} className="review-question">
@@ -238,7 +290,7 @@ export function InAppReview({
           </fieldset>
         )
       })}
-      {ask.reply_fields?.includes('note') && (
+      {!isAskStep && ask.reply_fields?.includes('note') && (
         <>
           <label className="review-note-label" htmlFor={`${formId}-note`}>
             Your note
@@ -254,7 +306,7 @@ export function InAppReview({
         </>
       )}
       <div className="review-controls">
-        {isOneAtATime && shown > 0 && (
+        {isAskStep && shown > 0 && (
           <button className="druks-button" disabled={pending !== null} onClick={() => setShown(shown - 1)}>
             Back
           </button>
@@ -265,17 +317,25 @@ export function InAppReview({
           </button>
         )}
         {ask.controls?.filter((control) => isLastShown || control.id === 'stop').map((control) => {
+          const opensNoteBox = isAskStep && control.id === 'request_changes'
           const needsGuidance =
-            control.note_required && note.trim() === '' && Object.keys(written).length === 0
+            !opensNoteBox && control.note_required && note.trim() === '' && Object.keys(written).length === 0
+          let variant = ''
+          if (control.id === 'approve' || (control.id === 'continue' && ask.approves)) variant = 'druks-button--primary'
+          else if (control.id === 'cancel') variant = 'druks-button--danger'
+          else if (control.id === 'stop' && isStopQuiet) variant = 'druks-button--quiet'
           return (
             <button
               key={control.id}
-              className={`review-btn review-btn-${control.id} druks-button ${control.id === 'approve' ? 'druks-button--primary' : control.id === 'cancel' ? 'druks-button--danger' : ''}`}
+              className={`review-btn review-btn-${control.id} druks-button ${variant}`}
               disabled={disabled || pending !== null || needsGuidance}
               title={needsGuidance ? 'add an answer or a note first' : undefined}
-              onClick={() => choose(control.id)}
+              onClick={() => {
+                if (opensNoteBox) setIsRequestingChanges(true)
+                else void choose(control.id)
+              }}
             >
-              {CONTROL_LABEL[control.id] ?? control.id}
+              {labels[control.id] ?? control.id}
             </button>
           )
         })}

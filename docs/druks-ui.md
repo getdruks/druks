@@ -414,7 +414,8 @@ ui.GateControls(peer)
 The block stays empty unless the subject has an open question or a failure.
 For a question, the shell shows the options, the recommended choice, the
 context, the controls, the note and the artifact. A question with no options
-shows a text box. The note box shows only when the gate declares `note`.
+shows a text box. The note box shows only when the gate declares `note`. On
+the question of an `ask` step, it opens with Request changes.
 
 - The shell reads `GET /api/gates/{run}`.
 - The shell submits `POST /api/gates/{run}/answer`.

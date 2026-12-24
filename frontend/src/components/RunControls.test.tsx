@@ -251,6 +251,97 @@ describe('InAppReview', () => {
     })
   })
 
+  it('keeps Continue and Stop as two buttons on a question with no approval', () => {
+    render(
+      <InAppReview
+        runId="run-123"
+        gate="ask"
+        ask={{
+          presentation: 'in_app',
+          controls: [{ id: 'continue', note_required: false }, { id: 'stop', note_required: false }],
+          reply_fields: ['action', 'answers'],
+        }}
+      />,
+    )
+
+    expect(screen.getByText('Continue').className).not.toContain('druks-button--primary')
+    expect(screen.getByText('Stop').className).not.toContain('druks-button--quiet')
+  })
+
+  it('reads Approve and Reject on an approval, with Reject as quiet text', async () => {
+    const send = vi.fn(async () => {})
+    render(
+      <InAppReview
+        runId="run-123"
+        gate="ask"
+        send={send}
+        ask={{
+          presentation: 'in_app',
+          approves: 'approval',
+          controls: [{ id: 'continue', note_required: false }, { id: 'stop', note_required: false }],
+          reply_fields: ['action', 'answers'],
+        }}
+      />,
+    )
+
+    expect(screen.getAllByRole('button').map((button) => button.textContent)).toEqual(['Approve', 'Reject'])
+    expect(screen.getByText('Approve').className).toContain('druks-button--primary')
+    expect(screen.getByText('Reject').className).toContain('druks-button--quiet')
+    fireEvent.click(screen.getByText('Reject'))
+
+    await waitFor(() => expect(send).toHaveBeenCalledWith({ control: 'stop', answers: {}, note: '' }))
+  })
+
+  it('opens a box for the note of Request changes, and Cancel gives the question back', async () => {
+    const send = vi.fn(async () => {})
+    render(
+      <InAppReview
+        runId="run-123"
+        gate="ask"
+        send={send}
+        ask={{
+          presentation: 'in_app',
+          label: 'Check the date',
+          context: [{ block: 'text', text: 'Dear Sam' }],
+          controls: [
+            { id: 'continue', note_required: false },
+            { id: 'request_changes', note_required: true },
+            { id: 'stop', note_required: false },
+          ],
+          questions: [{ id: '0', prompt: 'Which day?', options: [] }],
+          reply_fields: ['action', 'answers', 'note'],
+        }}
+      />,
+    )
+
+    expect(screen.getAllByRole('button').map((button) => button.textContent)).toEqual([
+      'Continue', 'Request changes', 'Stop',
+    ])
+    expect(screen.getByText('Stop').className).toContain('druks-button--quiet')
+    expect(screen.queryByLabelText('Your note')).toBeNull()
+    fireEvent.change(screen.getByRole('textbox', { name: 'Which day?' }), { target: { value: 'Monday' } })
+    fireEvent.click(screen.getByText('Request changes'))
+
+    expect(screen.queryByText('Check the date')).toBeNull()
+    expect(screen.queryByText('Which day?')).toBeNull()
+    expect(screen.getByText('Dear Sam')).toBeTruthy()
+    expect(screen.getAllByRole('button').map((button) => button.textContent)).toEqual(['Send request', 'Cancel'])
+    const sendRequest = screen.getByText('Send request') as HTMLButtonElement
+    expect(sendRequest.disabled).toBe(true)
+    fireEvent.change(screen.getByRole('textbox', { name: 'What must change?' }), { target: { value: '  ' } })
+    expect(sendRequest.disabled).toBe(true)
+    fireEvent.click(screen.getByText('Cancel'))
+
+    expect(screen.getByText('Check the date')).toBeTruthy()
+    expect((screen.getByRole('textbox', { name: 'Which day?' }) as HTMLTextAreaElement).value).toBe('Monday')
+    fireEvent.click(screen.getByText('Request changes'))
+    fireEvent.change(screen.getByRole('textbox', { name: 'What must change?' }), { target: { value: ' Another week. ' } })
+    fireEvent.click(screen.getByText('Send request'))
+
+    await waitFor(() => expect(send).toHaveBeenCalledOnce())
+    expect(send).toHaveBeenCalledWith({ control: 'request_changes', answers: { '0': 'Monday' }, note: 'Another week.' })
+  })
+
   it('shows the app-declared label with its controls', () => {
     stubFetch()
     renderReview({

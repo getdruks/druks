@@ -1596,9 +1596,12 @@ class Installation:
 
     def list_values(self, workflow, instructions):
         """The names under ``workflow`` that each step of ``workflow`` can read: the facts
-        of the run, the inputs, and what the steps before it give. The last set holds
-        what the workflow has after its last step."""
+        of the run, the inputs, ``note`` in a workflow with ``requestChanges``, and what
+        the steps before it give. The last set holds what the workflow has after its last
+        step."""
         values = constants.FACTS | {entry.name for entry in workflow.inputs}
+        if workflow.can_request_changes:
+            values.add("note")
         reads = [set(values)]
         for step in workflow.steps:
             values |= {output.name for output in self.list_answers(step, instructions)}
@@ -2020,7 +2023,8 @@ class Installation:
         fields = {field.name: field for field in record.fields} if record else {}
         declarations = {entry.name: fields.get(entry.name, entry) for entry in workflow.inputs}
         reads = self.list_values(workflow, instructions)
-        values = reads[0]
+        # No person wrote a note before the start, so a start reads none.
+        values = reads[0] - {"note"}
         for name in workflow.needs:
             # A start reads a name with a dot through the fields of the record.
             if name not in values and not (record and has_field(record, name.split("."), records)):
@@ -2032,6 +2036,25 @@ class Installation:
         for number, step in enumerate(workflow.steps):
             key = f"{place}steps.{number}"
             values = reads[number]
+            if step.request_changes:
+                above = [earlier.name for earlier in workflow.steps[:number]]
+                if step.request_changes in above:
+                    # The run does each step from the named one down to the question again.
+                    for position in range(above.index(step.request_changes), number):
+                        if workflow.steps[position].once:
+                            yield (
+                                f"{place}steps.{position}.once",
+                                f"The step '{above[position]}' has 'once: true', and "
+                                f"'requestChanges' of the step '{step.name}' runs it again. "
+                                "Remove 'once: true', or name a step below it in "
+                                "'requestChanges'.",
+                            )
+                else:
+                    yield (
+                        f"{key}.requestChanges",
+                        f"'{step.request_changes}' names no step above '{step.name}'. Name "
+                        "a step of this workflow that comes before the 'ask' step.",
+                    )
             for name in step.needs:
                 yield from check_read(name, f"{key}.needs", record, records, values)
             if step.when:
@@ -2436,6 +2459,18 @@ class Installation:
     def check_outputs(self, workflow, place, records, fields, instructions, givers, sign_ins):
         """Check each output of the workflow and of its steps, and the names that the
         workflow gives its values."""
+        if workflow.can_request_changes:
+            named = {"inputs": workflow.inputs, "outputs": workflow.outputs}
+            for number, step in enumerate(workflow.steps):
+                named[f"steps.{number}"] = self.list_answers(step, instructions)
+            for key, entries in named.items():
+                if "note" in {entry.name for entry in entries}:
+                    yield (
+                        f"{place}{key}",
+                        "An input or an output cannot take the name 'note' in a workflow "
+                        "with 'requestChanges'. Druks gives each step the value "
+                        "workflow.note there. Give it another name.",
+                    )
         outputs = [
             *((f"{place}outputs.{index}", output) for index, output in enumerate(workflow.outputs)),
             *(
