@@ -33,13 +33,14 @@ def time_with_offset(value: str, time_zone: str | None) -> str:
 class NotionClient(ServiceClient):
     """Notion's API, as one connection. Each API call sends Notion's JSON as it is, and returns
     Notion's answer. A list call returns the results of each page of the list, in order.
-    The step call ``read_page`` gives plain values and the text of the page.
+    The step call ``read_page`` gives plain values and the text of the page, and
+    ``list_pages`` gives plain values of each page of a data source.
     ``list_new_pages`` and ``list_edited_pages``, the calls of watchers, return a position
     and the fields of each page that they give."""
 
     name = "Notion"
     error = NotionError
-    calls = ("list_new_pages", "list_edited_pages", "read_page")
+    calls = ("list_new_pages", "list_edited_pages", "list_pages", "read_page")
 
     def __init__(self, host: str, api_key: str) -> None:
         self.url = f"https://{host}"
@@ -91,59 +92,68 @@ class NotionClient(ServiceClient):
         ``GET /v1/blocks/{block_id}/children``."""
         return await self.list_results("GET", f"/v1/blocks/{block_id}/children")
 
+    async def get_plain_values(self, page_id: str, name: str, page_property: dict) -> dict:
+        """The plain value of ``page_property`` of the page ``page_id``, under ``name``. A
+        date also gives its end, under ``<name>_end``. A property of a kind that the client
+        does not read gives nothing."""
+        kind = page_property["type"]
+        value = page_property[kind]
+
+        # A page gives at most 25 references. Only a relation tells us when it has more.
+        if page_property.get("has_more") or (
+            kind in ("people", "title", "rich_text") and len(value) >= 25
+        ):
+            items = await self.list_results(
+                "GET", f"/v1/pages/{page_id}/properties/{page_property['id']}"
+            )
+            value = [item[kind] for item in items]
+
+        match kind:
+            case "status" | "select":
+                return {name: value and value["name"]}
+            case "multi_select":
+                return {name: [option["name"] for option in value]}
+            case "title" | "rich_text":
+                return {name: plain_text(value)}
+            case "people":
+                emails = []
+
+                for user in value:
+                    if "person" not in user:
+                        user = await self.request("GET", f"/v1/users/{user['id']}")
+                    if not (email := user.get("person", {}).get("email")):
+                        raise NotionError(
+                            f"Notion gives no email for a user in '{name}'. Choose a person "
+                            "and give the connection User information with email addresses."
+                        )
+                    emails.append(email)
+                return {name: emails}
+            case "relation":
+                return {name: [related["id"] for related in value]}
+            case "number" | "checkbox" | "url" | "email":
+                return {name: value}
+            case "files":
+                return {name: [file[file["type"]]["url"] for file in value]}
+            case "date":
+                # A date with no end gives a null end, so that a row loses the end
+                # that an earlier read gave it.
+                times = {name: None, f"{name}_end": None}
+                if value:
+                    zone = value["time_zone"]
+                    times[name] = time_with_offset(value["start"], zone)
+                    if value["end"]:
+                        times[f"{name}_end"] = time_with_offset(value["end"], zone)
+                return times
+        return {}
+
     async def read_page(self, page_id: str) -> dict:
         """Give the properties by name and the text of each block in page order."""
         page_id = quote(page_id, safe="")
         page = await self.get_page(page_id)
         properties = {}
 
-        for name, field in page["properties"].items():
-            kind = field["type"]
-            value = field[kind]
-
-            # A page gives at most 25 references. Only a relation tells us when it has more.
-            if field.get("has_more") or (
-                kind in ("people", "title", "rich_text") and len(value) >= 25
-            ):
-                items = await self.list_results(
-                    "GET", f"/v1/pages/{page_id}/properties/{field['id']}"
-                )
-                value = [item[kind] for item in items]
-
-            match kind:
-                case "status" | "select":
-                    properties[name] = value and value["name"]
-                case "multi_select":
-                    properties[name] = [option["name"] for option in value]
-                case "title" | "rich_text":
-                    properties[name] = plain_text(value)
-                case "people":
-                    emails = []
-
-                    for user in value:
-                        if "person" not in user:
-                            user = await self.request("GET", f"/v1/users/{user['id']}")
-                        if not (email := user.get("person", {}).get("email")):
-                            raise NotionError(
-                                f"Notion gives no email for a user in '{name}'. Choose a person "
-                                "and give the connection User information with email addresses."
-                            )
-                        emails.append(email)
-                    properties[name] = emails
-                case "relation":
-                    properties[name] = [related["id"] for related in value]
-                case "number" | "checkbox" | "url":
-                    properties[name] = value
-                case "files":
-                    properties[name] = [file[file["type"]]["url"] for file in value]
-                case "date":
-                    if value:
-                        zone = value["time_zone"]
-                        properties[name] = time_with_offset(value["start"], zone)
-                        if value["end"]:
-                            properties[f"{name}_end"] = time_with_offset(value["end"], zone)
-                    else:
-                        properties[name] = None
+        for name, page_property in page["properties"].items():
+            properties |= await self.get_plain_values(page_id, name, page_property)
 
         lines = []
         blocks = deque(await self.list_block_children(page_id))
@@ -182,6 +192,45 @@ class NotionClient(ServiceClient):
             params=[("filter_properties", name) for name in filter_properties],
             json=body or {},
         )
+
+    async def list_pages(self, data_source_id: str, properties: dict[str, str]) -> dict:
+        """Give ``pages``, one for each page of the data source. A page has its ``page_id``
+        and its ``url``. Each name of ``properties`` maps to the exact name of a property,
+        and the page has the value of that property under the name, as ``read_page`` gives
+        it. Notion leaves out each page that is archived or in the trash."""
+        listed_pages = await self.query_data_source(
+            quote(data_source_id, safe=""),
+            # A wiki gives the data sources of its databases too.
+            {"result_type": "page"},
+            filter_properties=list(properties.values()),
+        )
+        pages = []
+        for listed_page in listed_pages:
+            page = {"page_id": listed_page["id"], "url": listed_page["url"]}
+            for name, property_name in properties.items():
+                # Notion refuses a name that the data source does not have. It takes
+                # the ID of a property, and gives that property under its name.
+                page_property = listed_page["properties"].get(property_name)
+                if not page_property:
+                    raise NotionError(
+                        f"Notion gives no property with the name '{property_name}'. Give "
+                        "the name of the property in 'properties', not its ID."
+                    )
+                values = await self.get_plain_values(listed_page["id"], name, page_property)
+                if not values:
+                    raise NotionError(
+                        f"'{property_name}' is a property of the kind "
+                        f"'{page_property['type']}', and list_pages does not read that "
+                        "kind. Name another property in 'properties'."
+                    )
+                if taken := page.keys() & values.keys():
+                    raise NotionError(
+                        f"The answer of list_pages has '{min(taken)}' two times. "
+                        f"Give '{property_name}' another name in 'properties'."
+                    )
+                page |= values
+            pages.append(page)
+        return {"pages": pages}
 
     async def list_new_pages(
         self, position: dict | None, *, database: str | None = None
