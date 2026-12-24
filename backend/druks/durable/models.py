@@ -57,6 +57,7 @@ from druks.durable.enums import (
     WorkflowEvent,
 )
 from druks.durable.exceptions import AgentCallNotFound, ArtifactContentMissing
+from druks.durable.schemas import get_display_label
 from druks.events.models import Event
 from druks.harnesses.artifacts import normalize_token_usage
 from druks.models import Base
@@ -170,8 +171,11 @@ class Run(Base):
 
     @property
     def label(self) -> str:
-        """The name of this run's workflow for a person."""
-        return self.workflow.get_label()
+        """The name of this run's workflow for a person. A run whose kind no loaded app
+        declares keeps the words of its kind."""
+        if self.workflow:
+            return self.workflow.get_label()
+        return get_display_label(self.kind)
 
     @property
     def app(self) -> str | None:

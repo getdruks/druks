@@ -4278,13 +4278,15 @@ async def test_a_title_keeps_its_place_in_the_columns_and_is_first_when_they_lea
     posts = POSTS.replace("columns: [name, status]", f"columns: {columns}")
     records = await load_records(manifests, druks_db, name, posts)
     post = await add_row(druks_db, records.Article, {"code": "first", "name": "Launch video"})
+    # The home of an app with one list opens the row when the list has only one.
+    await add_row(druks_db, records.Article, {"code": "second", "name": "Pricing page"})
 
     async with asgi_client(mount_app_files()) as client:
         home = (await client.get(f"/api/{name}/pages")).json()
 
-    columns, [row] = read_table(home, "article")
+    columns, rows = read_table(home, "article")
     assert columns == shown
-    assert row[shown.index("Name")] == ("Launch video", "article", str(post))
+    assert ("Launch video", "article", str(post)) in [row[shown.index("Name")] for row in rows]
 
 
 async def test_a_list_links_the_title_first_and_falls_back_to_the_key(
@@ -4342,7 +4344,7 @@ async def test_a_listed_detail_shows_the_title_in_place_of_the_key(
     assert [row["detail"] for row in table["rows"]] == ["## Intro", "## second"]
 
 
-async def read_reply_page(manifests, session, name, *, edit=""):
+async def read_reply_page(manifests, session, name, *, edit=False):
     """The page of a reply and the id of the post that lists it."""
     records = await load_records(manifests, session, name, POSTS)
     post = await add_row(session, records.Article, {"code": "launch", "name": "Launch video"})
@@ -4350,7 +4352,9 @@ async def read_reply_page(manifests, session, name, *, edit=""):
         session, records.Reply, {"code": "one", "article": post, "_article_id": post}
     )
     async with asgi_client(mount_app_files()) as client:
-        page = (await client.get(f"/api/{name}/pages/reply/{reply}", params={"edit": edit})).json()
+        page = (
+            await client.get(f"/api/{name}/pages/reply/{reply}", params={"edit": int(edit)})
+        ).json()
     return page, post
 
 
@@ -4367,7 +4371,7 @@ async def test_a_link_cell_opens_the_row_by_its_title(manifests, declared_servic
 async def test_a_select_shows_the_title_and_sends_the_stored_key(
     manifests, declared_services, druks_db
 ):
-    page, _ = await read_reply_page(manifests, druks_db, "post_select", edit="1")
+    page, _ = await read_reply_page(manifests, druks_db, "post_select", edit=True)
 
     [form], _ = read_row_columns(page)
     [field] = form["fields"]
