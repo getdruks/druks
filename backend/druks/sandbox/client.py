@@ -30,13 +30,13 @@ from druks.settings import Machine, get_settings
 from .constants import (
     MACHINE_LABEL,
     REFRESH_SANDBOX_SECRETS_WORKFLOW,
-    RUN_LABEL,
     SANDBOX_HOST_LEASE_SECONDS,
     TEMPLATE_REQUEST_TIMEOUT_SECONDS,
     WORKFLOW_HOST_LEASE_SECONDS,
     WORKFLOW_HOST_RENEW_SECONDS,
 )
 from .exceptions import (
+    DeletedHostsUnavailableError,
     HostGone,
     SandboxError,
     StaleSecretError,
@@ -110,12 +110,10 @@ class Client:
         lease_seconds: int = SANDBOX_HOST_LEASE_SECONDS,
         env: dict[str, str] | None = None,
         wait_seconds: int = SANDBOX_HOST_LEASE_SECONDS,
-        run_id: str | None = None,
     ) -> AsyncIterator[Host]:
         """Create a host on the machine and yield it with SSH connected. Exit closes SSH,
         not the VM. ``identity`` binds to the box, or dies when no box comes.
-        ``wait_seconds`` bounds the wait for a free slot. ``run_id`` names the run of the
-        box when the caller is outside the run's workflow."""
+        ``wait_seconds`` bounds the wait for a free slot."""
         key = idempotency_key or str(uuid7())
         api = self._api()
         try:
@@ -140,10 +138,7 @@ class Client:
                             idempotency_key=key,
                             image=image or None,
                             instance_type=machine.instance_type or None,
-                            labels={
-                                MACHINE_LABEL: machine.name,
-                                RUN_LABEL: run_id or DBOS.workflow_id or "",
-                            },
+                            labels={MACHINE_LABEL: machine.name},
                             memory_gb=machine.memory_gb,
                             provider=machine.provider or None,
                             secrets=secrets,
@@ -325,7 +320,6 @@ class Client:
         lease_seconds: int = SANDBOX_HOST_LEASE_SECONDS,
         env: dict[str, str] | None = None,
         wait_seconds: int = SANDBOX_HOST_LEASE_SECONDS,
-        run_id: str | None = None,
     ) -> Host:
         """Create a host on the machine and return a handle that connects lazily. The
         caller owns ``release``."""
@@ -339,7 +333,6 @@ class Client:
             lease_seconds=lease_seconds,
             env=env,
             wait_seconds=wait_seconds,
-            run_id=run_id,
         ) as host:
             return host
 
@@ -472,12 +465,19 @@ class Client:
         self, *, since: datetime, until: datetime
     ) -> list[DeletedSandboxHost]:
         """The hosts that Druks made and that Drukbox deleted at or after ``since`` and
-        before ``until``, oldest first."""
+        before ``until``, oldest first. Raises ``DeletedHostsUnavailableError`` when Drukbox
+        does not list them."""
         if not get_settings().sandbox.service_url:
             return []
         api = self._api()
         try:
             hosts = await api.list_deleted_hosts(since=since, until=until)
+        except (SandboxAPIError, SandboxUnavailableError) as error:
+            raise DeletedHostsUnavailableError(
+                f"Drukbox did not list the deleted boxes: {error}. Check that Drukbox runs, "
+                "that its build lists deleted boxes, and that it accepts the sandbox service "
+                "token."
+            ) from error
         finally:
             await api.aclose()
         # An admin key lists every caller's hosts. The machine label marks those of Druks.

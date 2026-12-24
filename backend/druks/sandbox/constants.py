@@ -11,7 +11,6 @@ WORKFLOW_HOST_RENEW_SECONDS = 5 * 60
 TEMPLATE_REQUEST_TIMEOUT_SECONDS = 60 * 60
 # Drukbox returns a host's labels after its delete. The usage of the installation reads them.
 MACHINE_LABEL = "druks.machine"
-RUN_LABEL = "druks.run"
 
 # The per-connection rotation gate in Redis. ROTATING_PREFIX keys the flag that shuts the
 # gate while a refresh runs. GATE_USERS_PREFIX keys the zset of active users, scored by

@@ -1,8 +1,6 @@
-from datetime import UTC, datetime, timedelta
+from datetime import UTC, date, datetime, timedelta
 
-from drukbox_sdk.exceptions import SandboxAPIError, SandboxUnavailableError
 from fastapi import APIRouter, Depends, HTTPException
-from pydantic import AwareDatetime
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from druks.accounts.dependencies import current_account, current_admin_account
@@ -11,17 +9,17 @@ from druks.api.dependencies import SessionDep
 from druks.core.utils.time import operator_local_day
 from druks.harnesses.directory import list_providers
 from druks.harnesses.providers import Provider, get_providers
+from druks.sandbox.exceptions import DeletedHostsUnavailableError
 from druks.secrets.datastructures import Audience
 from druks.secrets.enums import SecretKind
 from druks.secrets.models import VaultSecret
 from druks.settings import get_settings
+from druks.usage.exceptions import UsageDaysError
 from druks.usage.models import UsageScrape
 from druks.usage.reads import (
     list_finished_calls,
     list_finished_turns,
-    list_installation_boxes,
-    list_installation_calls,
-    list_installation_turns,
+    list_usage_days,
 )
 from druks.usage.schemas import (
     UsageHistoryPoint,
@@ -207,22 +205,17 @@ async def get_usage_today(
     dependencies=[Depends(current_admin_account)],
 )
 async def get_usage_installation(
-    session: SessionDep, since: AwareDatetime, until: AwareDatetime | None = None
+    session: SessionDep, since: date, until: date | None = None
 ) -> UsageInstallationResponse:
-    """The agent calls, chat turns and sandbox boxes of the whole installation that ended
-    at or after ``since`` and before ``until``. A missing or future ``until`` reads as now."""
-    now = datetime.now(UTC)
-    until = min(until or now, now)
+    """What the whole installation used on each UTC day from ``since`` through ``until``.
+    A missing ``until`` reads as today."""
     try:
-        boxes = await list_installation_boxes(session, since=since, until=until)
-    except (SandboxAPIError, SandboxUnavailableError) as error:
-        # An answer without the boxes would read as a window with none.
-        raise HTTPException(502, f"Drukbox did not list the boxes: {error}") from error
-    return UsageInstallationResponse(
-        calls=await list_installation_calls(session, since=since, until=until),
-        turns=await list_installation_turns(session, since=since, until=until),
-        boxes=boxes,
-    )
+        days = await list_usage_days(session, since=since, until=until)
+    except UsageDaysError as error:
+        raise HTTPException(422, str(error)) from error
+    except DeletedHostsUnavailableError as error:
+        raise HTTPException(502, str(error)) from error
+    return UsageInstallationResponse(days=days)
 
 
 async def _provider_history(

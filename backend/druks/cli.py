@@ -1,4 +1,5 @@
 import argparse
+from datetime import date
 
 import druks.settings
 
@@ -33,6 +34,19 @@ def main() -> None:
             "end to end (~90s, one VM-minute). Run after infra or provider "
             "changes; never in cron."
         ),
+    )
+    usage_parser = subparsers.add_parser(
+        "usage",
+        help=(
+            "Print what the installation used on each UTC day from --since through "
+            "--until, or today, as JSON. Exits non-zero when it cannot give the whole answer."
+        ),
+    )
+    usage_parser.add_argument(
+        "--since", required=True, type=date.fromisoformat, help="The first day, as YYYY-MM-DD."
+    )
+    usage_parser.add_argument(
+        "--until", type=date.fromisoformat, help="The last day, included. Not before --since."
     )
     sandboxes_parser = subparsers.add_parser("sandboxes", help="Manage sandbox templates.")
     sandboxes_subparsers = sandboxes_parser.add_subparsers(dest="action", required=True)
@@ -268,6 +282,28 @@ def main() -> None:
 
     if args.command == "makemigrations":
         make_app_migration(args.app, args.message, settings.database_url.get_secret_value())
+        return
+
+    if args.command == "usage":
+        import asyncio
+
+        from .database import create_async_engine_from_url, get_session
+        from .usage.reads import list_usage_days
+        from .usage.schemas import UsageInstallationResponse
+
+        async def list_days() -> list[dict]:
+            engine = create_async_engine_from_url(settings.database_url.get_secret_value())
+            try:
+                async with get_session(engine) as session:
+                    return await list_usage_days(session, since=args.since, until=args.until)
+            finally:
+                await engine.dispose()
+
+        try:
+            days = asyncio.run(list_days())
+        except DruksError as error:
+            raise SystemExit(f"druks usage: {error}") from error
+        print(UsageInstallationResponse(days=days).model_dump_json(by_alias=True))
         return
 
     if args.command == "sandboxes":

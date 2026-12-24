@@ -464,6 +464,36 @@ docker compose logs -f drukbox               # the sandbox control plane
 docker compose down
 ```
 
+## Usage
+
+`druks usage` prints, as one JSON object, what the installation used on each
+UTC day from `--since` through `--until`. Without `--until`, or with a later day,
+it ends at today:
+
+```bash
+docker compose exec -T web druks usage --since 2026-12-01 --until 2026-12-24
+```
+
+Each day holds the minutes of the sandbox boxes by provider and machine, and the
+agent calls and chat turns of each harness and model, with their cost and tokens.
+`machine` is empty for a box at the default size of its provider, such as a
+browser box. `harness` and `model` can be null. A call, a turn and a box count on
+the day they ended, so a box that still runs is not in the totals. A chat turn
+that Druks lost has no end, so it is never counted. `count` includes the
+`abandoned` calls: their run ended first, or Druks ran their step again.
+`costUsd` is a decimal string at API prices, also when a subscription pays for
+the call. It holds only the costs that Druks stored. `costUnknown` counts the
+calls with no stored cost, such as an abandoned call. A harness that reports a
+cost of 0 for a model with no price counts as 0. `input` includes the cached
+input and the cache creation, and `output` includes the reasoning. Drukbox keeps
+a deleted box for 30 days by default, so an older day has no sandbox minutes.
+
+The command exits with an error when `--until` comes before `--since`, and when
+Drukbox does not list the boxes: when it does not run, when its build is too old
+to list deleted boxes, or when it refuses the sandbox service token. An admin
+gets the same answer from
+`GET /api/usage/installation?since=2026-12-01&until=2026-12-24`.
+
 ## How the proxy routes
 
 exe.dev exposes one port. Caddy enforces access for each path. It uses the stock
