@@ -45,6 +45,10 @@ class AnswerGateRequest(BaseModel):
         default_factory=dict,
         description="One answer per ask question, keyed by the question's id.",
     )
+    edits: dict[str, str] = Field(
+        default_factory=dict,
+        description="Each text of the ask that changes with the approval, keyed by field name.",
+    )
     note: str = Field(default="", description="The optional note to submit with this answer.")
 
 

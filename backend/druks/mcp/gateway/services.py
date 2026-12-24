@@ -62,6 +62,7 @@ async def answer_gate(
     control: str,
     answers: dict[str, str],
     note: str,
+    edits: dict[str, str] | None = None,
 ) -> schemas.GateAnswerResponse:
     # Read past the identity map: the receipt/park comparison must see the row as it is.
     run = await session.get(Run, run_id, populate_existing=True)
@@ -80,7 +81,13 @@ async def answer_gate(
         raise exceptions.GateNotAnswerable(run_id)
     try:
         payload = await validate_in_app_answer(
-            session, run, account_id=account_id, control=control, answers=answers, note=note
+            session,
+            run,
+            account_id=account_id,
+            control=control,
+            answers=answers,
+            edits=edits,
+            note=note,
         )
     except AnswerNotAllowedError as error:
         raise exceptions.GateAnswerNotAllowed(str(error)) from error

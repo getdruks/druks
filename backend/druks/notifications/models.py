@@ -310,8 +310,8 @@ class Notification(Base, Uuid7Pk):
         """The inputs and the buttons of the message. The message of an ``ask`` step shows
         one question: the field named ``question``, or else the first, with the answer that
         Back or Next kept. Back shows the question before it, and Next the question after
-        it. The last question has every button in place of Next, and the note input of a
-        step that takes a note. Stop is on each question, so that a person can stop at any
+        it. The last question has every button in place of Next, the texts that the person
+        can edit and the note input. Stop is on each question, so that a person can stop at any
         of them. Each other message shows every input and every button."""
         # The workflows import this module. Thus these imports cannot be at the top.
         from druks.durable.models import Run  # noqa: PLC0415
@@ -320,7 +320,11 @@ class Notification(Base, Uuid7Pk):
         run = self.run_id and await session.get(Run, self.run_id)
         if not (run and run.input_gate == AskReply.name and self.fields):
             return self.fields, self.actions
-        names = [field["name"] for field in self.fields if field["name"] != constants.NOTE_FIELD]
+        names = [
+            field["name"]
+            for field in self.fields
+            if field["name"].startswith(constants.QUESTION_FIELD_PREFIX)
+        ]
         index = names.index(question) if question else 0
         actions = []
         if index:
@@ -329,7 +333,6 @@ class Notification(Base, Uuid7Pk):
             actions.append({"id": names[index + 1], "label": constants.NEXT_LABEL})
             actions += [action for action in self.actions if action["id"] == "stop"]
             return [self.fields[index]], actions
-        # The note input is the last field, after each question.
         return self.fields[index:], actions + self.actions
 
     def get_values(self, values: dict) -> dict:

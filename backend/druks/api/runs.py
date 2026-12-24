@@ -77,6 +77,7 @@ async def resume_run(
             account_id=current_account_id.get(),
             control=body.control,
             answers=body.answers,
+            edits=body.edits,
             note=body.note,
         )
     except AnswerNotAllowedError as error:

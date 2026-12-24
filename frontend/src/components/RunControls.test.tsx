@@ -19,6 +19,18 @@ function renderReview(ask: InputRequest) {
   return render(<InAppReview runId="run-123" ask={ask} />)
 }
 
+const APPROVAL: InputRequest = {
+  presentation: 'in_app',
+  approves: 'approval',
+  editable_texts: [{ name: 'body', label: 'Reply', type: 'text', max_length: 2000, value: 'Dear Sam' }],
+  controls: [
+    { id: 'continue', note_required: false },
+    { id: 'request_changes', note_required: true },
+    { id: 'stop', note_required: false },
+  ],
+  reply_fields: ['action', 'answers', 'edits', 'note'],
+}
+
 afterEach(() => {
   cleanup()
   vi.unstubAllGlobals()
@@ -290,6 +302,69 @@ describe('InAppReview', () => {
     fireEvent.click(screen.getByText('Reject'))
 
     await waitFor(() => expect(send).toHaveBeenCalledWith({ control: 'stop', answers: {}, note: '' }))
+  })
+
+  it('shows the label and text before Edit opens the box with that text', () => {
+    render(<InAppReview runId="memo" gate="ask" ask={APPROVAL} />)
+    expect(screen.getByText('Reply')).toBeTruthy()
+    expect(screen.getByText('Dear Sam')).toBeTruthy()
+    expect(screen.queryByRole('textbox')).toBeNull()
+    const edit = screen.getByRole('button', { name: 'Edit' })
+    expect(edit.className).toContain('druks-action-link')
+    fireEvent.click(edit)
+
+    expect((screen.getByRole('textbox', { name: 'Reply' }) as HTMLTextAreaElement).value).toBe('Dear Sam')
+  })
+
+  it('discards the edit on Cancel and approves the original text', async () => {
+    const send = vi.fn(async () => {})
+    render(<InAppReview runId="memo" gate="ask" ask={APPROVAL} send={send} />)
+    fireEvent.click(screen.getByText('Edit'))
+    fireEvent.change(screen.getByRole('textbox'), { target: { value: 'Discard' } })
+    fireEvent.click(screen.getByText('Cancel'))
+
+    expect(screen.queryByRole('textbox')).toBeNull()
+    expect(screen.getByText('Dear Sam')).toBeTruthy()
+    fireEvent.click(screen.getByText('Approve'))
+    await waitFor(() => expect(send).toHaveBeenCalledWith({ control: 'continue', answers: {}, note: '' }))
+  })
+
+  it('sends only changed texts on Approve and keeps the question answer separate', async () => {
+    const fetchMock = stubFetch()
+    const ask: InputRequest = {
+      ...APPROVAL,
+      editable_texts: [
+        { name: 'subject', label: 'Subject', type: 'text', max_length: 2000, value: 'Plans' },
+        { name: 'body', label: 'Reply', type: 'markdown', max_length: 64000, value: 'Dear **Sam**' },
+      ],
+      questions: [{ id: '0', prompt: 'When?', options: [] }],
+    }
+    render(<InAppReview runId="memo" gate="ask" ask={ask} />)
+    expect(screen.getByText('Sam').tagName).toBe('STRONG')
+    for (const edit of screen.getAllByText('Edit')) fireEvent.click(edit)
+    fireEvent.change(screen.getByRole('textbox', { name: 'Reply' }), { target: { value: 'Hello Sam\n' } })
+    fireEvent.change(screen.getByRole('textbox', { name: 'When?' }), { target: { value: 'Friday' } })
+    fireEvent.click(screen.getByText('Approve'))
+
+    await waitFor(() => expect(fetchMock).toHaveBeenCalledOnce())
+    const [, init] = fetchMock.mock.calls[0]!
+    expect(JSON.parse(String(init?.body))).toEqual({
+      control: 'continue', answers: { '0': 'Friday' }, edits: { body: 'Hello Sam\n' }, note: '',
+    })
+  })
+
+  it('blocks only Approve when a text box is empty', () => {
+    render(<InAppReview runId="memo" gate="ask" ask={APPROVAL} />)
+    fireEvent.click(screen.getByText('Edit'))
+    const reply = screen.getByRole('textbox')
+    fireEvent.change(reply, { target: { value: '  ' } })
+
+    const approve = screen.getByText('Approve') as HTMLButtonElement
+    expect(approve.disabled).toBe(true)
+    expect((screen.getByText('Reject') as HTMLButtonElement).disabled).toBe(false)
+    expect((screen.getByText('Request changes') as HTMLButtonElement).disabled).toBe(false)
+    fireEvent.change(reply, { target: { value: 'Hello' } })
+    expect(approve.disabled).toBe(false)
   })
 
   it('opens a box for the note of Request changes, and Cancel gives the question back', async () => {

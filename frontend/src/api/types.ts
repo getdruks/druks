@@ -239,6 +239,8 @@ export interface InputRequest {
   approver?: string | null
   /** The approval field that an ask step writes. Its question reads Approve and Reject. */
   approves?: string | null
+  /** Each text of an approval that the person can change before Approve, by its field. */
+  editable_texts?: { name: string; label: string; type: 'text' | 'markdown'; max_length: number; value: string }[]
   controls?: AskControl[]
   questions?: AskQuestion[]
   artifact_id?: string | null
@@ -884,6 +886,7 @@ export interface GateAnswer {
   parkedAt: string
   control: string
   answers: Record<string, string>
+  edits?: Record<string, string>
   note: string
 }
 

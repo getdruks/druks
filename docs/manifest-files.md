@@ -1199,6 +1199,17 @@ that the approval covers in `ask`. Druks shows each other plain type that the
 approval covers as text with the label of the field. The question of such a
 step reads Approve in place of Continue, and Reject in place of Stop.
 
+The person who answers can change a text of the question before Approve. Such
+a text is a `text` or a `markdown` field of the record with `editable: true`
+that the approval covers, with one value and no `choices`. The page shows the
+text with the label of the field and Edit. Edit opens a box with the text, and
+Cancel shows the text of the question again. In Slack and in Teams, the message
+shows the text, and its last question has a box with the text before the
+note. Slack takes at most 3,000 characters in a box. For a longer text, its
+message has no box, and the person approves on the page. Druks refuses Approve
+with an empty box and with a text that is longer than the field takes. A
+changed text is not an item of `workflow.answers`.
+
 Only an `ask` step takes `requestChanges`. It names a step above it in the
 same workflow:
 
@@ -1862,8 +1873,13 @@ workflows:
 
 `of` names one or more plain fields or files of the same record.
 It cannot name a `user` field, a link, a list of rows, a sign-in or another approval.
-Approve saves the approval of the values that Druks showed. Reject and
-Request changes write nothing. Druks compares files by id.
+Approve saves each text that the person changed in the question and the
+approval in one write. The approval covers the values that Druks showed, with
+those texts. Druks writes only a text that differs from the text of the
+question. So a text that another person changed in the row while the question
+was open stays, unless the person who approves changed it too. The feed names
+the person and each field that the person changed. Reject and Request changes
+save no text and no approval. Druks compares files by id.
 
 While the values match, a template reads `record.approval.by` as the username
 and `record.approval.at` as the time in UTC. A script reads the same two
