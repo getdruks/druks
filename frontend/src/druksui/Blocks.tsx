@@ -91,7 +91,7 @@ export function Blocks({ blocks }: { blocks: Block[] }) {
 
 function BlockContent({ block }: { block: Block }) {
   const enclosingRegion = useContext(RegionContext)
-  const { target } = useContext(PagesContext)
+  const { target, question } = useContext(PagesContext)
   const hasTextForm = useContext(HasTextFormContext)
 
   switch (block.block) {
@@ -221,7 +221,7 @@ function BlockContent({ block }: { block: Block }) {
       if (!block.drop) return <CardsStatic block={block} />
       return <CardsDrop block={block} drop={block.drop} />
     case 'section': {
-      const decision = block.blocks.some(
+      const decision = !question && block.blocks.some(
         (insideBlock) => insideBlock.block === 'gate_controls' && insideBlock.status.gate,
       )
       return (

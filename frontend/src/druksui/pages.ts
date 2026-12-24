@@ -26,6 +26,13 @@ export const PagesContext = createContext<{
   pages: PageEntry[]
   operations: Operation[]
   formActions?: HTMLDivElement | null
+  question?: {
+    position: number
+    total: number
+    previous?: string
+    next?: string
+    onAnswer: () => void
+  }
   /** The path of the page, when the browser's address is not the page's own. */
   path?: string
 }>({

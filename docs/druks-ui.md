@@ -331,6 +331,10 @@ fields are empty. For other layouts, it waits if a form field starts with a valu
 An action dialog does not wait for a fresh read.
 A page whose only inputs are its filters does not wait.
 
+When Druks accepts an answer on a question card, the shell drops the cached
+copy of each page of that app that is no longer open. It reads the next page
+before it shows it. If the person goes back, the shell reads the row again.
+
 A `Page` or a named region declares what it watches:
 
 ```python
@@ -423,7 +427,16 @@ that follows a subject. Druks rejects a `GateControls` block with no such
 ancestor when it builds the page. Without the follow, an answered gate stays
 on screen.
 
-When the operator answers, the followed region refreshes. It then shows no controls.
+In a package app, the operator stays on the page after an answer. The
+followed region refreshes and removes the controls for that question.
+
+On [the page of a row](manifest-files.md#the-page-of-a-row) in an App file,
+the operator sees the same controls if the question is for someone else.
+If the row is in **Needs you** for the operator, a card above the facts
+shows the question and a counter. When Druks accepts the answer, it opens
+the next row in that order or the app home and names the row in a message.
+If the question changed, the operator stays on the page. The message bar
+says that the question changed. The shell reads the page and the gate again.
 
 For a failure, the card shows the workflow label followed by "failed", the
 reason and how long ago work stopped. If Druks has no reason, the card says

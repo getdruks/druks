@@ -1,6 +1,7 @@
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
+import { ChevronLeft, ChevronRight } from 'lucide-react'
 import { useContext, useState } from 'react'
-import { useLocation } from 'wouter'
+import { Link, useLocation } from 'wouter'
 
 import { api, ApiError } from '../api/client'
 import type { SubjectStatus } from '../api/types'
@@ -9,10 +10,17 @@ import { EmptyState } from '../components/EmptyState'
 import { RelTime } from '../components/RelTime'
 import { InAppReview } from '../components/RunControls'
 import { refreshWaiting } from '../lib/dashboard'
+import { calendarDaysSince } from '../lib/format'
 import { useFormatters } from '../lib/preferences'
 import { useRawLocation } from '../lib/useRawLocation'
 import { ActionMessageContext, PagesContext } from './pages'
 import './GateControls.css'
+
+const QUESTION_CHANGED = 'This input request has changed.'
+
+function isClosedGate(error: unknown) {
+  return error instanceof ApiError && [404, 409].includes(error.status)
+}
 
 export function WorkflowFailure({ status }: { status: SubjectStatus }) {
   const { app } = useContext(PagesContext)
@@ -57,8 +65,12 @@ export function WorkflowFailure({ status }: { status: SubjectStatus }) {
 
 /** The operator's answer to a parked run. The answer echoes the gate's ``parkedAt``,
  * so the server rejects one for a round that has since changed. ``expected`` is the
- * round an owner link named; a different current round is shown, not answered. */
+ * round an owner link named; a different current round is shown, not answered.
+ * A row in Needs you opens the next row only after Druks accepts the answer. */
 export function GateControls({ run, expected, onAnswer }: { run: string; expected?: string; onAnswer?: () => void }) {
+  const { app, question } = useContext(PagesContext)
+  const { showMessage } = useContext(ActionMessageContext)
+  const { timezone, absDay, clockTime } = useFormatters()
   const queryClient = useQueryClient()
   const { path, base } = useRawLocation()
   const [, navigate] = useLocation()
@@ -75,7 +87,7 @@ export function GateControls({ run, expected, onAnswer }: { run: string; expecte
     return <p role="status">Answer sent.</p>
   if (!gate.isFetchedAfterMount || gate.isPending)
     return <EmptyState glyph="…" msg="Reading the input request…" />
-  if (!gate.data || (gate.error instanceof ApiError && [404, 409].includes(gate.error.status))) {
+  if (!gate.data || isClosedGate(gate.error)) {
     return (
       <div role="alert">
         <EmptyState glyph="·" msg="The input request is unavailable." sub={gate.error?.message} />
@@ -88,12 +100,12 @@ export function GateControls({ run, expected, onAnswer }: { run: string; expecte
   if (expected && gate.data.parkedAt !== expected.replace(/\+00:00$/, 'Z')) {
     return (
       <p role="alert">
-        This input request has changed. Return to the Dashboard to open the current request.
+        {QUESTION_CHANGED} Return to the Dashboard to open the current request.
       </p>
     )
   }
-  const parkedAt = gate.data.parkedAt
-  return (
+  const { parkedAt, ask } = gate.data
+  const review = (
     <>
       {gate.isError && (
         <p role="alert">
@@ -106,24 +118,65 @@ export function GateControls({ run, expected, onAnswer }: { run: string; expecte
         // rather than keeping the last round's answers and pending state.
         key={parkedAt}
         runId={run}
-        ask={gate.data.ask}
+        ask={ask}
+        showLabel={!question}
         gate={gate.data.gate}
         disabled={gate.isError}
         send={async (answer) => {
-          await api.answerGate(run, { parkedAt, ...answer })
-          setAnsweredAt(parkedAt)
-          // The address must not name an answered round, because a reload asks for it again.
-          // This reads the live address, because the person can be on another page by now.
-          const query = new URLSearchParams(window.location.search)
-          if (query.get('parkedAt') === expected) {
-            query.delete('parkedAt')
-            navigate(`${path.slice(base.length)}?${query}`, { replace: true })
+          let isAccepted = false
+          try {
+            const { result } = await api.answerGate(run, { parkedAt, ...answer })
+            isAccepted = result === 'answered'
+          } catch (error) {
+            if (!question || !isClosedGate(error)) throw error
           }
-          onAnswer?.()
+          if (question && !isAccepted) {
+            showMessage({ role: 'alert', text: QUESTION_CHANGED })
+            void queryClient.invalidateQueries({ queryKey: ['page', app], type: 'active' })
+          } else {
+            setAnsweredAt(parkedAt)
+            // The address must not name an answered round, because a reload asks for it again.
+            // This reads the live address, because the person can be on another page by now.
+            const query = new URLSearchParams(window.location.search)
+            if (query.get('parkedAt') === expected) {
+              query.delete('parkedAt')
+              navigate(`${path.slice(base.length)}?${query}`, { replace: true })
+            }
+            if (question) {
+              // A cached row or Overview can still list the question we just answered.
+              queryClient.removeQueries({ queryKey: ['page', app], type: 'inactive' })
+              question.onAnswer()
+            }
+            onAnswer?.()
+          }
           await queryClient.invalidateQueries({ queryKey: ['gate', run] })
           refreshWaiting(queryClient)
         }}
       />
     </>
   )
+  if (!question) return review
+  const day = calendarDaysSince(new Date(parkedAt), timezone) === 0 ? 'today' : absDay(parkedAt)
+  return (
+    <section className="dui-decision dui-question">
+      <header>
+        <h2>{ask.label}</h2>
+        <nav aria-label="Questions">
+          {question.position} of {question.total}
+          <QuestionLink label="Previous" href={question.previous} />
+          <QuestionLink label="Next" href={question.next} />
+        </nav>
+      </header>
+      {review}
+      <time dateTime={parkedAt}>Asked {day} at {clockTime(parkedAt)}</time>
+    </section>
+  )
+}
+
+function QuestionLink({ label, href }: { label: 'Previous' | 'Next'; href?: string }) {
+  const Icon = label === 'Previous' ? ChevronLeft : ChevronRight
+  const className = 'druks-button druks-button--quiet druks-button--icon-only druks-button--compact'
+  const icon = <Icon size={16} aria-hidden="true" />
+  if (href) return <Link href={href} className={className} aria-label={label}>{icon}</Link>
+  return <span role="link" aria-disabled="true" className={className} aria-label={label}>{icon}</span>
 }

@@ -104,9 +104,11 @@ export function InAppReview({
   gate,
   send,
   disabled = false,
+  showLabel = true,
 }: {
   runId: string
   ask: InputRequest
+  showLabel?: boolean
   // The gate that the run waits on. An ask step's gate, ask, shows one question at a time,
   // with Stop on each one.
   gate?: string
@@ -180,7 +182,7 @@ export function InAppReview({
 
   return (
     <div className="ins-needs">
-      {ask.label && <div className="review-prompt">{ask.label}</div>}
+      {showLabel && ask.label && <div className="review-prompt">{ask.label}</div>}
       {ask.artifact_id &&
         !artifact &&
         (artifactFailed ? (

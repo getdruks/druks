@@ -1707,8 +1707,22 @@ started. The page shows no badge when nothing needs an answer, nothing
 works and no failure is left. After success, the line names the last
 workflow to finish and shows when it finished.
 
-If the row needs a person to act, Overview starts with the
-[open question or failure](druks-ui.md#gates). On the left, Overview shows a
+If the row is in **Needs you** for the person, Overview starts with a
+[question card](druks-ui.md#gates) above the facts. The card has a warning
+border. It shows the question, the material to review, the answer buttons
+and when Druks asked. The counter shows the position of the row, for example
+"1 of 2". **Previous** and **Next** open rows in the order of **Needs you**.
+For a question that waits for someone else, Overview shows the usual
+controls without the counter.
+
+When Druks accepts an answer on the card, it opens the next row. If there
+is no next row, it opens the app's Overview or the app home if the app has
+no Overview. The message names the row the person answered, for example
+"Answer sent for **Launch video**." If someone else answered first or the
+question changed, the person stays on the page. Druks says that the
+question changed and removes it or shows the new question.
+
+If work failed, Overview starts with the failure. On the left, Overview shows a
 card for each nonempty `markdown` or `file` field. **Details** shows the facts
 on the right. A link opens the page of the linked row.
 A `markdown` field shows as formatted text under its label. A `file` field

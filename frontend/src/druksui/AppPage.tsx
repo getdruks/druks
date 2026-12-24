@@ -11,7 +11,7 @@ import {
 } from 'react'
 import { Link as RouteLink, useLocation } from 'wouter'
 
-import { appLabel } from '../apps/registry'
+import { appHome, appLabel } from '../apps/registry'
 import { api } from '../api/client'
 import type { Block, Field, Follows, PageEntry, PageSnapshot } from '../api/types'
 import { EmptyState } from '../components/EmptyState'
@@ -235,6 +235,27 @@ export function AppPage({ app, page }: { app: string; page: string }) {
 
   const split = hasSplit(snapshot.data.blocks)
   const heading = <PageChrome {...chrome} snapshot={snapshot.data} setFormActions={setFormActions} />
+  const { questionRows = [], status, title } = snapshot.data
+  const index = questionRows.findIndex(({ subject }) =>
+    subject?.subjectType === status?.subject.subjectType && subject?.subjectId === status?.subject.subjectId,
+  )
+  let question
+  if (index >= 0) {
+    const previous = questionRows[index - 1]
+    const next = questionRows[index + 1]
+    const nextPath = next && hrefForLink(next, app, pages)
+    question = {
+      position: index + 1,
+      total: questionRows.length,
+      previous: previous && hrefForLink(previous, app, pages),
+      next: nextPath,
+      onAnswer() {
+        const destination = nextPath ?? appHome(app)
+        navigate(destination)
+        showMessage({ role: 'status', text: `Answer sent for **${title}**.` }, destination)
+      },
+    }
+  }
 
   return (
     <AppSurface
@@ -253,7 +274,7 @@ export function AppPage({ app, page }: { app: string; page: string }) {
           onSnapshot={snapshot.reread}
         />
       ))}
-      <PagesContext.Provider value={{ app, pages, operations, target, formActions }}>
+      <PagesContext.Provider value={{ app, pages, operations, target, formActions, question }}>
         <Page
           inset
           parents={snapshot.data.parents}
