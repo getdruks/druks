@@ -13,10 +13,12 @@ import {
 } from 'lucide-react'
 import { Markdown } from '@tiptap/markdown'
 import type { ResolvedPos } from '@tiptap/pm/model'
+import * as bold from '@tiptap/extension-bold'
 import CodeBlock from '@tiptap/extension-code-block'
+import * as italic from '@tiptap/extension-italic'
 import { OrderedList } from '@tiptap/extension-list'
 import Placeholder from '@tiptap/extension-placeholder'
-import { EditorContent, useEditor, useEditorState, type MarkdownParseHelpers, type MarkdownToken } from '@tiptap/react'
+import { EditorContent, markInputRule, markPasteRule, useEditor, useEditorState, type MarkdownParseHelpers, type MarkdownToken } from '@tiptap/react'
 import { BubbleMenu } from '@tiptap/react/menus'
 import StarterKit from '@tiptap/starter-kit'
 
@@ -39,6 +41,36 @@ const InstructionMarkdown = Markdown.extend({
 // standard parser reads each numbered list.
 const StandardOrderedList = OrderedList.extend({
   markdownTokenizer: { name: 'orderedList', level: 'block', start: () => -1, tokenize: () => undefined },
+})
+
+const StandardBold = bold.Bold.extend({
+  addInputRules() {
+    return [
+      markInputRule({ find: /(?:^|\s)(\*\*([^\s*](?:[^*]*[^\s*])?)\*\*)$/, type: this.type }),
+      markInputRule({ find: bold.underscoreInputRegex, type: this.type }),
+    ]
+  },
+  addPasteRules() {
+    return [
+      markPasteRule({ find: /(?:^|\s)(\*\*([^\s*](?:[^*]*[^\s*])?)\*\*)/g, type: this.type }),
+      markPasteRule({ find: bold.underscorePasteRegex, type: this.type }),
+    ]
+  },
+})
+
+const StandardItalic = italic.Italic.extend({
+  addInputRules() {
+    return [
+      markInputRule({ find: /(?:^|\s)(\*([^\s*](?:[^*]*[^\s*])?)\*)$/, type: this.type }),
+      markInputRule({ find: italic.underscoreInputRegex, type: this.type }),
+    ]
+  },
+  addPasteRules() {
+    return [
+      markPasteRule({ find: /(?:^|\s)(\*([^\s*](?:[^*]*[^\s*])?)\*)/g, type: this.type }),
+      markPasteRule({ find: italic.underscorePasteRegex, type: this.type }),
+    ]
+  },
 })
 
 const FencedCodeBlock = CodeBlock.extend({
@@ -115,12 +147,19 @@ export function MarkdownEditor({
     ...(!toolbar ? { immediatelyRender: false } : {}),
     editable: !disabled,
     extensions: [
+      StandardBold,
+      StandardItalic,
       StarterKit.configure({
+        bold: false,
+        italic: false,
         underline: false,
         orderedList: false,
         ...(toolbar ? { trailingNode: false as const, codeBlock: false as const } : {}),
         heading: { levels: toolbar ? [1, 2, 3, 4, 5, 6] : [1, 2, 3] },
-        link: { openOnClick: false },
+        link: {
+          openOnClick: false,
+          shouldAutoLink: (url) => ['http://', 'https://', 'ftp://', 'ftps://', 'mailto:'].some((scheme) => url.toLowerCase().startsWith(scheme)),
+        },
       }),
       StandardOrderedList,
       ...(toolbar ? [FencedCodeBlock] : []),
