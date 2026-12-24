@@ -455,6 +455,7 @@ async def test_page_content_gives_plain_values_under_the_names_of_the_page(clien
         "Cost": {"type": "number", "number": 0},
         "Sold out": {"type": "checkbox", "checkbox": False},
         "Map": {"type": "url", "url": "https://example.org/map"},
+        "Contact": {"type": "email", "email": "inn@example.org"},
         "Photos": {
             "type": "files",
             "files": [
@@ -484,6 +485,7 @@ async def test_page_content_gives_plain_values_under_the_names_of_the_page(clien
             "Cost": 0,
             "Sold out": False,
             "Map": "https://example.org/map",
+            "Contact": "inn@example.org",
             "Photos": ["https://example.org/a.jpg", "https://example.org/b.jpg"],
         },
         "body": "",
@@ -542,10 +544,13 @@ async def test_a_date_uses_its_offset_its_zone_or_the_installation_zone(client, 
 
     assert page["properties"] == {
         "Day": "2026-07-12T00:00:00+02:00",
+        "Day_end": None,
         "Visit": "2026-03-07T10:00:00-05:00",
         "Visit_end": "2026-03-08T10:00:00-04:00",
         "Meet": "2026-07-12T10:00:00+05:30",
+        "Meet_end": None,
         "Return": None,
+        "Return_end": None,
     }
 
 
@@ -614,6 +619,148 @@ steps:
 
     assert label == {"answer": {"subject": "Madrid (trash)"}}
     assert notion_api.requests[0].headers["Authorization"] == f"Bearer {TOKEN}"
+
+
+def lead(page_id: str, **properties) -> dict:
+    """A page of a data source, as a query gives it."""
+    return {
+        "object": "page",
+        "id": page_id,
+        "url": f"https://app.notion.com/p/{page_id}",
+        "properties": properties,
+    }
+
+
+async def test_list_pages_gives_the_named_properties_of_each_page_of_the_list(client, notion_api):
+    visit = {"start": "2026-07-12T10:00:00+02:00", "end": "2026-07-13T10:00:00+02:00"}
+    ana = lead(
+        "page-1",
+        Name={"type": "title", "title": [{"plain_text": "Ana Lima"}]},
+        Email={"type": "email", "email": "ana@example.org"},
+        Visit={"type": "date", "date": {**visit, "time_zone": None}},
+    )
+    bo = lead(
+        "page-2",
+        Name={"type": "title", "title": [{"plain_text": "Bo Chen"}]},
+        Email={"type": "email", "email": None},
+        Visit={"type": "date", "date": None},
+    )
+    notion_api.answers = [listed(ana, bo)]
+
+    answer = await client.list_pages(
+        "source/1", {"name": "Name", "email": "Email", "visit": "Visit"}
+    )
+
+    assert answer == {
+        "pages": [
+            {
+                "page_id": "page-1",
+                "url": "https://app.notion.com/p/page-1",
+                "name": "Ana Lima",
+                "email": "ana@example.org",
+                "visit": visit["start"],
+                "visit_end": visit["end"],
+            },
+            {
+                "page_id": "page-2",
+                "url": "https://app.notion.com/p/page-2",
+                "name": "Bo Chen",
+                "email": None,
+                "visit": None,
+                "visit_end": None,
+            },
+        ]
+    }
+    [query] = notion_api.requests
+    assert str(query.url) == (
+        f"{API}/v1/data_sources/source%2F1/query"
+        "?filter_properties=Name&filter_properties=Email&filter_properties=Visit"
+    )
+    assert json.loads(query.content) == {"result_type": "page", "page_size": 100}
+
+
+SCORE = {"type": "number", "number": 4}
+
+
+@pytest.mark.parametrize(
+    ("names", "properties", "reason"),
+    [
+        (
+            {"score": "a%3Ab"},
+            {"Score": SCORE},
+            "Notion gives no property with the name 'a%3Ab'",
+        ),
+        (
+            {"score": "Score"},
+            {"Score": {"type": "formula", "formula": SCORE}},
+            "'Score' is a property of the kind 'formula'",
+        ),
+        ({"page_id": "Score"}, {"Score": SCORE}, "has 'page_id' two times"),
+        (
+            {"due_end": "Score", "due": "Due"},
+            {"Score": SCORE, "Due": {"type": "date", "date": None}},
+            "has 'due_end' two times",
+        ),
+    ],
+    ids=[
+        "the ID of a property",
+        "a kind that the client does not read",
+        "the name of the page ID",
+        "the name of the end of a date",
+    ],
+)
+async def test_list_pages_fails_on_a_property_that_it_cannot_give(
+    notion, client, notion_api, names, properties, reason
+):
+    notion_api.answers = [listed(lead("page-1", **properties))]
+
+    with pytest.raises(notion.NotionError, match=reason):
+        await client.list_pages("source-1", names)
+
+
+async def test_a_step_gives_each_page_as_a_row_of_the_record_that_it_lists(
+    client, notion_api, manifests
+):
+    path = manifests / "lead-board.yaml"
+    path.write_text("""
+apiVersion: druks/v1
+kind: App
+name: lead_board
+records:
+  - name: Board
+    fields:
+      - {name: list, type: text, key: true}
+      - {name: leads, type: Lead, many: true}
+  - name: Lead
+    fields:
+      - {name: page_id, type: text, key: true}
+      - {name: url, type: text}
+      - {name: name, type: text}
+workflows:
+  - name: import_leads
+    record: Board
+    runs: {onDemand: true}
+    steps:
+      - name: import
+        call: notion.list_pages
+        with:
+          data_source_id: "{{ record.list }}"
+          properties: {name: Name}
+        outputs:
+          - {name: leads, from: pages}
+""")
+    manifest = check_manifests([path])[path]
+    loader.declare_app(manifest, {}, {}, [])
+    workflow = get_workflow("lead_board.import_leads")()
+    workflow.account = SimpleNamespace(local_timezone="UTC")
+    notion_api.answers = [
+        listed(lead("page-1", Name={"type": "title", "title": [{"plain_text": "Ana Lima"}]}))
+    ]
+
+    imported = await workflow.try_step("import", {"record": {"list": "source-1"}})
+
+    lead_row = {"page_id": "page-1", "url": "https://app.notion.com/p/page-1", "name": "Ana Lima"}
+    assert imported == {"answer": {"leads": [lead_row]}}
 
 
 async def test_the_first_poll_gives_no_page_and_the_next_gives_each_page_created_after_it(
