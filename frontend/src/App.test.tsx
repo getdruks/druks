@@ -501,7 +501,7 @@ describe('command center navigation', () => {
     vi.mocked(api.answerGate).mockImplementation(async () => {
       // The workflow takes the answer, so the next read finds the gate closed.
       vi.mocked(api.getGate).mockRejectedValue(new Error('Run review is not parked on a gate.'))
-      return { run: 'review', parkedAt, result: 'answered' }
+      return { run: 'review', parkedAt, result: 'answered', message: 'Answer sent for **Notes**.' }
     })
     renderApp('/notes/review')
     const dock = within(screen.getByRole('navigation', { name: 'Dock' }))

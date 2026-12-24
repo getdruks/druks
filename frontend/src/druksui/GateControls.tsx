@@ -128,16 +128,15 @@ export function GateControls({ run, expected, onAnswer }: { run: string; expecte
         gate={gate.data.gate}
         disabled={gate.isError}
         send={async (answer) => {
-          let isAccepted = false
+          let response
           try {
-            const { result } = await api.answerGate(run, { parkedAt, ...answer })
-            isAccepted = result === 'answered'
+            response = await api.answerGate(run, { parkedAt, ...answer })
           } catch (error) {
             // A request that is answered at its source also refuses with a 409, and
             // that refusal has its own text.
             if (!isGateClosedError(error) || ask.presentation !== 'in_app') throw error
           }
-          if (isAccepted) {
+          if (response?.result === 'answered') {
             setAnsweredAt(parkedAt)
             // The address must not name an answered round, because a reload asks for it again.
             // This reads the live address, because the person can be on another page by now.
@@ -156,7 +155,7 @@ export function GateControls({ run, expected, onAnswer }: { run: string; expecte
             if (question) {
               // A cached row or Overview can still list the question we just answered.
               queryClient.removeQueries({ queryKey: ['page', app], type: 'inactive' })
-              await question.onAnswer(answer.control)
+              await question.onAnswer(response.message)
             }
             onAnswer?.()
           } else {

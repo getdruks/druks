@@ -720,6 +720,7 @@ async def test_answer_gate_keys_empty_request_changes_on_note_required(
         "run": relaxed_run.id,
         "parkedAt": relaxed_parked_at,
         "result": "answered",
+        "message": f"Changes requested for **{relaxed_note.key}**.",
     }
     assert resume_spy == [
         {
@@ -776,6 +777,7 @@ async def test_answer_gate_reads_already_answered_off_the_receipt(
 
     assert response.status_code == 200
     assert response.json()["result"] == "already_answered"
+    assert response.json()["message"] == "This question has an answer already."
     assert resume_spy == []
 
 

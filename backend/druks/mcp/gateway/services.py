@@ -70,7 +70,10 @@ async def answer_gate(
         raise RunNotFound(run_id)
     if run.answer_parked_at == parked_at:
         return schemas.GateAnswerResponse(
-            run=run.id, parked_at=parked_at, result="already_answered"
+            run=run.id,
+            parked_at=parked_at,
+            result="already_answered",
+            message="This question has an answer already.",
         )
     if run.state != RunState.PARKED.value:
         raise exceptions.GateNotOpen(run_id)
@@ -93,8 +96,11 @@ async def answer_gate(
         raise exceptions.GateAnswerNotAllowed(str(error)) from error
     except InvalidChoiceError as error:
         raise exceptions.InvalidGateAnswer(str(error)) from error
+    message = await run.get_answer_message(control)
     await run.resume(**payload)
-    return schemas.GateAnswerResponse(run=run.id, parked_at=parked_at, result="answered")
+    return schemas.GateAnswerResponse(
+        run=run.id, parked_at=parked_at, result="answered", message=message
+    )
 
 
 async def get_agent_call(session: AsyncSession, call_id: str) -> schemas.AgentCallDetailResponse:

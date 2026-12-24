@@ -672,6 +672,7 @@ async def test_gate_cycle_reads_answers_and_reports_stale_rounds(
             )
         ).structured_content
         assert answered["result"] == "answered"
+        assert answered["message"] == f"Answer sent for **{item.key}**."
         assert resume_spy == [
             {
                 "id": run.id,

@@ -3163,8 +3163,7 @@ async def review_memo(runtime, box, title, **inputs):
     return memo, run, ask
 
 
-async def test_approve_gives_the_next_step_the_edited_draft_and_its_approval(runtime, box):
-    memo, run, _ = await review_memo(runtime, box, "edited", questions=["When?"])
+async def answer_gate(run, control, **fields):
     api = admin_api()
     api.include_router(gate_routes.router)
     token = current_account_id.set(run.account_id)
@@ -3172,17 +3171,22 @@ async def test_approve_gives_the_next_step_the_edited_draft_and_its_approval(run
         async with asgi_client(api) as client:
             response = await client.post(
                 f"/api/gates/{run.id}/answer",
-                json={
-                    "parkedAt": run.input_requested_at.isoformat(),
-                    "control": "continue",
-                    "answers": {"0": "Friday"},
-                    "edits": {"message": "Second line.\n"},
-                },
+                json={"parkedAt": run.input_requested_at.isoformat(), "control": control, **fields},
             )
     finally:
         current_account_id.reset(token)
 
     assert response.status_code == 200
+    return response.json()
+
+
+async def test_approve_gives_the_next_step_the_edited_draft_and_its_approval(runtime, box):
+    memo, run, _ = await review_memo(runtime, box, "edited", questions=["When?"])
+    answer = await answer_gate(
+        run, "continue", answers={"0": "Friday"}, edits={"message": "Second line.\n"}
+    )
+
+    assert answer["message"] == "**edited** approved."
     assert (await wait_for_the_end(runtime.engine, run.id)).state == RunState.FINISHED
     [sent] = list_stdins(box, "send")
     assert sent["record"]["approval"]["by"] == "op@example.com"
@@ -3190,6 +3194,50 @@ async def test_approve_gives_the_next_step_the_edited_draft_and_its_approval(run
     assert sent["workflow"]["answers"] == ["Friday"]
     [(approval,)] = await list_rows(runtime.engine, type(memo), "approval", id=memo.id)
     assert approval["values"] == {"title": "edited", "message": "Second line."}
+
+
+async def test_reject_names_the_row_in_the_answer(runtime, box):
+    _, run, _ = await review_memo(runtime, box, "Launch video")
+    answer = await answer_gate(run, "stop")
+    await wait_for_the_end(runtime.engine, run.id)
+
+    assert answer["message"] == "**Launch video** rejected."
+
+
+async def test_request_changes_names_the_row_in_the_answer(runtime, box):
+    _, run, _ = await review_memo(runtime, box, "First cut")
+    answer = await answer_gate(run, "request_changes", note="Shorten it.")
+    await wait_for_the_ask(runtime.engine, run.id, after=run.input_requested_at)
+    await answer_the_ask(runtime.engine, run.id, "stop", {})
+    await wait_for_the_end(runtime.engine, run.id)
+
+    assert answer["message"] == "Changes requested for **First cut**."
+
+
+async def test_an_answer_without_approval_names_the_row_as_it_is_now(runtime, box):
+    workflow = get_workflow("run_peers.clarify_memo")
+    memo = await add_row(runtime.engine, workflow.subject, title="Draft")
+    answering_scripts(box)
+    run_id = await workflow.start({"questions": ["When?"]}, subject=memo)
+    run, _ = await wait_for_the_ask(runtime.engine, run_id)
+    table = workflow.subject.__table__
+
+    async with session_scope(runtime.engine) as session:
+        await session.execute(update(table).where(table.c.id == memo.id).values(title="New date"))
+    answer = await answer_gate(run, "continue", answers={"0": "Friday"})
+    await wait_for_the_end(runtime.engine, run_id)
+
+    assert answer["message"] == "Answer sent for **New date**."
+
+
+async def test_an_answer_without_a_row_names_the_workflow(runtime, box):
+    answering_scripts(box)
+    run_id = await get_workflow("review-a-reply").start({"reply": "Thanks"}, subject=None)
+    run, _ = await wait_for_the_ask(runtime.engine, run_id)
+    answer = await answer_gate(run, "continue")
+    await wait_for_the_end(runtime.engine, run_id)
+
+    assert answer["message"] == "Answer sent for **Review a reply**."
 
 
 async def test_a_covered_text_without_editable_stays_read_only(runtime, box):

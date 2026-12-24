@@ -29,6 +29,7 @@ class GateAnswerResponse(Schema):
     run: str
     parked_at: datetime
     result: Literal["answered", "already_answered"]
+    message: str
 
 
 class AnswerGateRequest(BaseModel):
