@@ -61,6 +61,7 @@ from druks.apps.settings import (
     validate_setting_override,
     validate_settings_declaration,
 )
+from druks.apps_box.replay import current_replay
 from druks.browser.agent_browsers import AgentBrowser
 from druks.browser.enums import BrowserClient
 from druks.chat.bots.service import ask_for_answer, request_approval
@@ -116,7 +117,7 @@ from druks.durable.schemas import (
     get_display_label,
 )
 from druks.events.models import Event
-from druks.exceptions import ObjectNotFound, PermissionDenied
+from druks.exceptions import ObjectNotFound, PermissionDenied, SessionNotBoundError
 from druks.files.datastructures import File
 from druks.files.exceptions import FileUnavailableError
 from druks.files.models import FileRecord
@@ -335,6 +336,10 @@ class _DeclaredSubject:
                 if "subject" in run.__dict__:
                     return run.__dict__["subject"]
                 if run._subject:
+                    if current_replay.get() and not _in_step.get():
+                        # The apps box runs the body again at each call. A row that changed
+                        # would send it another way than its history.
+                        raise SessionNotBoundError
                     async with bound_session():
                         return await self.subject_class.get_or_none(id=run._subject["id"])
 
@@ -1453,7 +1458,7 @@ class Workflow:
         # run() takes no input.
         self.input: BaseModel | None = None
         # The dispatcher binds the authenticated or default account before execution.
-        self.account: Account
+        self._account: Account | None = None
         self.account_id: str
         # The chat conversation whose tool call started the run, if one did.
         self.conversation_id: str | None = None
@@ -1463,12 +1468,29 @@ class Workflow:
         # releases a rig that a later call of the run made.
         self._rig: AgentRig | None = None
 
+    @property
+    def account(self) -> Account:
+        """The account that the run belongs to."""
+        if self._account:
+            return self._account
+        raise WorkflowError(
+            "self.account is not available here: the apps box has no row of an account. Use "
+            "self.account_id."
+        )
+
+    @account.setter
+    def account(self, account: Account) -> None:
+        self._account = account
+
     async def announce(self, topic: str, **facts) -> None:
         """Record a domain fact, then notify subscribers in a separate checkpoint."""
         if _in_step.get():
             raise WorkflowError(
                 "announce() runs only in a workflow body, outside every @step. Call it there."
             )
+        if replay := current_replay.get():
+            await replay.announce(topic, facts)
+            return
 
         async def record() -> None:
             async with step_session() as session:
@@ -2267,6 +2289,12 @@ def _make_step(kind: str, name: str, method: Callable, retries: int) -> Callable
             finally:
                 _in_step.reset(token)
 
+        if replay := current_replay.get():
+            if _in_step.get():
+                # A step inside a step is a part of it, as in DBOS.
+                return await _do()
+            return await replay.step(name, method=method, run=_do, retries=retries)
+
         # A cancel of the run stops the step while it runs. An agent call in the step
         # then stops its agent.
         options = StepOptions(name=f"{kind}.{name}", preemptible=True)
@@ -2282,16 +2310,18 @@ def _make_step(kind: str, name: str, method: Callable, retries: int) -> Callable
 
 
 def _bind_instance(
-    cls: type[Workflow], subject: dict | None, input_: dict, *, account: Account
+    cls: type[Workflow], subject: dict | None, input_: dict, *, account: Account | None
 ) -> tuple[Workflow, dict]:
     """Return a workflow instance with its subject and validated input. Also return the
-    keyword arguments that its body takes."""
+    keyword arguments that its body takes. The apps box has no ``account``, and sets the id
+    itself."""
     instance = cls()
     instance._subject = subject
     input_ = dict(input_)
     input_.pop(_ACCOUNT_INPUT_KEY, None)
-    instance.account = account
-    instance.account_id = account.id
+    if account:
+        instance.account = account
+        instance.account_id = account.id
     instance.conversation_id = input_.pop(_CONVERSATION_INPUT_KEY, None)
     # The body's input validates again from its wire dict. A cron fires with no input. A
     # scheduled workflow must then give every parameter a default. Druks also sets the

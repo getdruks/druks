@@ -1,0 +1,910 @@
+"""The apps box as core meets it: ``druks apps serve`` in a process of its own, over HTTP."""
+
+import json
+import os
+import socket
+import subprocess
+import sys
+import threading
+import time
+from collections.abc import Iterator
+from contextlib import contextmanager
+from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+from pathlib import Path
+from types import SimpleNamespace
+
+import httpx
+import pytest
+from druks.apps_box.models import AppsBase, Receipt
+from druks.apps_box.signature import is_signed, sign
+from druks.database import create_engine_from_url
+from druks.testing import TEST_DATABASE_URL, worker_name
+from sqlalchemy import Engine, make_url, select, text
+
+TESTS = Path(__file__).parent
+SECRET = b"the secret of the box"
+BULLETIN = {"bulletin.yaml": (TESTS / "bulletin.yaml").read_text()}
+SWEEP = """\
+apiVersion: druks/v1
+kind: Workflow
+name: nightly-sweep-repos
+inputs:
+  - {name: depth, type: number, optional: true}
+runs:
+  onSchedule: "0 3 * * *"
+steps:
+  - {name: hello, run: echo hello}
+"""
+
+
+def write_app(site: Path, name: str, **modules: str) -> None:
+    """Install the app ``name`` in the folder ``site``, as pip does, with ``modules``."""
+    package = site / f"{name}_code"
+    package.mkdir(parents=True)
+    (package / "__init__.py").touch()
+    (package / "app.py").write_text(
+        f"from druks.apps import App\n\n\nclass Declared(App):\n    name = {name!r}\n"
+    )
+    for module, source in modules.items():
+        (package / f"{module}.py").write_text(source)
+    metadata = site / f"{name}-1.2.dist-info"
+    metadata.mkdir()
+    (metadata / "METADATA").write_text(f"Metadata-Version: 2.1\nName: {name}\nVersion: 1.2\n")
+    (metadata / "entry_points.txt").write_text(f"[druks.apps]\n{name} = {name}_code.app:Declared\n")
+
+
+def get_command(port: int) -> list[str]:
+    serve = ["apps", "serve", "--host", "127.0.0.1", "--port", str(port), "--release", "r1"]
+    return [sys.executable, "-m", "druks.cli", *serve]
+
+
+class Box:
+    def __init__(self, url: str) -> None:
+        self.client = httpx.Client(base_url=url, timeout=60)
+
+    def call(self, method: str, path: str, body: bytes = b"", **headers: str) -> httpx.Response:
+        """Send a request as core does. ``headers`` replace those of core."""
+        signed = {
+            "content-type": "application/json",
+            "druks-protocol": "1",
+            "druks-signature": sign(SECRET, method, path, body),
+        }
+        headers = {name.replace("_", "-"): value for name, value in headers.items()}
+        return self.client.request(method, path, content=body, headers=signed | headers)
+
+    def put_files(self, files: dict[str, str]) -> httpx.Response:
+        return self.call("PUT", "/_druks/files", json.dumps({"files": files}).encode())
+
+    def post_step(self, run_id: str, kind: str, history=(), release="r1", **fields):
+        call = {
+            "run": {"id": run_id, "kind": kind, "release": release, "attempt": 1},
+            "account_id": "account-1",
+            "started_at": "2026-03-01T10:00:00Z",
+            "timezone": "Asia/Kolkata",
+            "history": list(history),
+            **fields,
+        }
+        return self.call("POST", f"/_druks/runs/{run_id}/step", json.dumps(call).encode())
+
+    def take_step(self, run_id: str, kind: str, history=(), **fields) -> dict:
+        answer = self.post_step(run_id, kind, history, **fields)
+        assert answer.status_code == 200, answer.text
+        return answer.json()
+
+    def run(self, run_id: str, kind: str, history=(), **fields) -> list[dict]:
+        """Every answer of a run, from ``history`` to its end."""
+        history = list(history)
+        while not history or history[-1]["op"] not in ("done", "failed", "mismatch"):
+            history.append(self.take_step(run_id, kind, history, **fields))
+        return history
+
+
+NO_DATABASE = "postgresql+psycopg://druks:druks@127.0.0.1:1/apps"
+
+
+def get_environment(folder: Path, database_url: str) -> dict[str, str]:
+    return os.environ | {
+        "PYTHONPATH": os.pathsep.join([str(folder / "site"), str(TESTS)]),
+        "DRUKS_APPS_BOX_SECRET": SECRET.decode(),
+        "DRUKS_DATA_DIR": str(folder / "data"),
+        "DRUKS_DATABASE_URL": database_url,
+        "DRUKS_REDIS_URL": "redis://127.0.0.1:1/0",
+    }
+
+
+@contextmanager
+def serve(folder: Path, database_url: str = NO_DATABASE) -> Iterator[Box]:
+    """Run a box with the apps of ``folder / "site"``. Nothing answers at its Redis, and by
+    default at its database, so a box that needs one of them to serve fails here."""
+    with socket.socket() as free:
+        free.bind(("127.0.0.1", 0))
+        port = free.getsockname()[1]
+    environment = get_environment(folder, database_url)
+    log = folder / "box.log"
+    with log.open("w") as output:
+        process = subprocess.Popen(
+            get_command(port), env=environment, stdout=output, stderr=subprocess.STDOUT
+        )
+    box = Box(f"http://127.0.0.1:{port}")
+    try:
+        deadline = time.monotonic() + 60
+        while True:
+            try:
+                box.client.get("/_druks/health")
+                break
+            except httpx.ConnectError:
+                assert process.poll() is None and time.monotonic() < deadline, log.read_text()
+                time.sleep(0.1)
+        yield box
+    finally:
+        box.client.close()
+        process.terminate()
+        process.wait(timeout=30)
+
+
+@pytest.fixture(scope="module")
+def empty_box(tmp_path_factory) -> Iterator[Box]:
+    """A box that never gets its files."""
+    with serve(tmp_path_factory.mktemp("empty")) as box:
+        yield box
+
+
+def test_health_with_no_signature_is_ready_and_says_nothing(empty_box):
+    answer = empty_box.client.get("/_druks/health")
+
+    assert (answer.status_code, answer.json()) == (200, {})
+    # A signed answer to anybody would be a signed request for the health.
+    assert "druks-signature" not in answer.headers
+
+
+def test_a_signed_request_gets_a_signed_answer(empty_box):
+    answer = empty_box.call("GET", "/_druks/health")
+
+    assert answer.json() == {"protocol": "1", "release": "r1", "files": None, "apps": []}
+    assert answer.headers["druks-protocol"] == "1"
+    assert is_signed(
+        answer.headers["druks-signature"], SECRET, "GET", "/_druks/health", answer.content
+    )
+
+
+@pytest.mark.parametrize("path", ["/_druks/health", "/_druks/manifest"])
+def test_the_box_refuses_a_request_that_core_did_not_sign(empty_box, path, monkeypatch):
+    with monkeypatch.context() as past:
+        now = time.time()
+        past.setattr(time, "time", lambda: now - 301)
+        old_signature = sign(SECRET, "GET", path, b"")
+
+    assert empty_box.call("GET", path, druks_signature="nonsense").status_code == 401
+    assert empty_box.call("GET", path, druks_signature=old_signature).status_code == 401
+    signature_of_other_body = sign(SECRET, "GET", path, b"other")
+    assert empty_box.call("GET", path, druks_signature=signature_of_other_body).status_code == 401
+    assert empty_box.call("GET", path, druks_protocol="2").status_code == 400
+
+
+def test_only_health_answers_with_no_signature(empty_box):
+    assert empty_box.client.get("/_druks/manifest").status_code == 401
+    assert empty_box.client.put("/_druks/files", json={"files": {}}).status_code == 401
+
+
+def test_there_is_no_manifest_before_the_files(empty_box):
+    assert empty_box.call("GET", "/_druks/manifest").status_code == 409
+
+
+def test_a_file_name_cannot_leave_the_folder(empty_box):
+    answer = empty_box.put_files({"../bulletin.yaml": ""})
+
+    assert answer.status_code == 422
+    assert "../bulletin.yaml" in answer.json()["detail"][0]["loc"]
+    # The box refused the name before it took the files.
+    assert empty_box.call("GET", "/_druks/manifest").status_code == 409
+
+
+def test_the_command_needs_the_secret(tmp_path):
+    environment = os.environ | {"DRUKS_DATA_DIR": str(tmp_path)}
+
+    ended = subprocess.run(get_command(1), env=environment, capture_output=True, text=True)
+
+    assert ended.returncode == 1
+    assert "DRUKS_APPS_BOX_SECRET is not set" in ended.stderr
+
+
+# A second import of this module fails on the name of the workflow, and hides the error.
+BROKEN_WORKFLOWS = """\
+from druks.workflows import Workflow
+
+
+class Early(Workflow):
+    async def run(self) -> None: ...
+
+
+raise RuntimeError("no such library")
+"""
+TASK = """\
+from druks.workflows import task
+
+
+@task(every="0 * * * *")
+async def tidy() -> None: ...
+"""
+NO_RETURN_TYPE = """\
+from druks.workflows import Workflow, step
+
+
+class Count(Workflow):
+    async def run_multistep(self) -> None:
+        await self.count()
+
+    @step
+    async def count(self):
+        return 1
+"""
+ROW = """\
+from druks.db import Model
+from sqlalchemy.orm import Mapped, mapped_column
+
+
+class Entry(Model):
+    id: Mapped[int] = mapped_column(primary_key=True)
+"""
+RETURNS_A_ROW = """\
+from druks.workflows import Workflow
+
+from returns_row_code.models import Entry
+
+
+class Find(Workflow):
+    async def run(self) -> Entry: ...
+"""
+
+
+def test_the_box_serves_the_apps_that_load_beside_those_that_fail(tmp_path):
+    site = tmp_path / "site"
+    write_app(site, "broken_import", workflows=BROKEN_WORKFLOWS)
+    write_app(site, "has_task", tasks=TASK)
+    write_app(site, "no_return_type", workflows=NO_RETURN_TYPE)
+    write_app(site, "returns_row", models=ROW, workflows=RETURNS_A_ROW)
+    write_app(
+        site, "works", workflows=NO_RETURN_TYPE.replace("count(self):", "count(self) -> int:")
+    )
+    files = BULLETIN | {"sweep.yaml": SWEEP}
+
+    with serve(tmp_path) as box:
+        answer = box.put_files(files)
+        assert answer.status_code == 200, answer.text
+        manifest = answer.json()
+        assert box.put_files(files).json() == manifest
+        assert box.call("GET", "/_druks/manifest").json() == manifest
+        assert box.put_files(BULLETIN).status_code == 409
+        health = box.call("GET", "/_druks/health").json()
+
+    apps = {app["name"]: app for app in manifest["apps"]}
+    # The apps that ship with Druks run in web.
+    assert set(apps) == {
+        "broken_import",
+        "bulletin",
+        "field_notes",
+        "has_task",
+        "no_return_type",
+        "returns_row",
+        "works",
+    }
+    assert apps["broken_import"]["error"] == "RuntimeError: no such library"
+    assert "@task tidy" in apps["has_task"]["error"]
+    assert "Count.count() declares no return type" in apps["no_return_type"]["error"]
+    assert "Find.run() returns" in apps["returns_row"]["error"]
+    assert (apps["works"]["status"], apps["works"]["version"]) == ("loaded", "1.2")
+    assert apps["field_notes"]["status"] == "loaded"
+
+    workflows = {workflow["kind"]: workflow for workflow in apps["bulletin"]["workflows"]}
+    assert set(workflows) == {"bulletin.write", "bulletin.deliver"}
+    assert workflows["bulletin.write"]["fingerprint"]
+    [sweep] = manifest["workflows"]
+    assert (sweep["kind"], sweep["every"]) == ("nightly-sweep-repos", "0 3 * * *")
+    assert "depth" in sweep["input_schema"]["properties"]
+
+    assert health["files"]
+    statuses = {app["name"]: app["status"] for app in health["apps"]}
+    assert statuses == {name: app["status"] for name, app in apps.items()}
+    assert {
+        "name": "broken_import",
+        "status": "failed",
+        "error": "RuntimeError: no such library",
+    } in (health["apps"])
+
+
+def test_files_that_the_check_refuses_end_the_box(tmp_path):
+    refused = {
+        "sweep.yaml": SWEEP.replace("steps:", "stops:"),
+        "other.yaml": "kind: [",
+    }
+
+    with serve(tmp_path) as box:
+        answer = box.put_files(refused)
+        assert answer.status_code == 422
+        # A refusal names the file as core sent it, and not the folder of the box.
+        assert {line.partition(":")[0] for line in answer.json()["detail"]} == {
+            "sweep.yaml",
+            "other.yaml",
+        }
+        assert box.put_files(refused).json() == answer.json()
+        assert box.put_files(BULLETIN).status_code == 409
+        assert box.call("GET", "/_druks/health").json()["files"] is None
+
+
+def test_a_model_that_breaks_the_models_of_every_app_refuses_the_files(tmp_path):
+    broken = ROW + "    missing: Mapped['NoSuchModel'] = relationship()\n"
+    broken = broken.replace("mapped_column\n", "mapped_column, relationship\n")
+    write_app(tmp_path / "site", "broken_model", models=broken)
+
+    with serve(tmp_path) as box:
+        answer = box.put_files(BULLETIN)
+
+    assert answer.status_code == 422
+    [refusal] = answer.json()["detail"]
+    assert "NoSuchModel" in refusal
+
+
+# The tables of the apps, as step 8 of an install makes them: the models exist only in a
+# process that loaded the files.
+MAKE_TABLES = """\
+import json, sys
+from druks.apps_box.loader import load_files
+from druks.database import create_engine_from_url
+from druks.models import Base
+from druks.settings import Settings, configure_settings
+
+settings = Settings()
+configure_settings(settings)
+load_files(json.load(sys.stdin))
+tables = [
+    table
+    for name, table in Base.metadata.tables.items()
+    if name.startswith(("bulletin_", "probe_", "diary_"))
+]
+Base.metadata.create_all(
+    create_engine_from_url(settings.database_url.get_secret_value()), tables=tables
+)
+"""
+PROBE_MODELS = """\
+from druks.db import StoredSubject
+from sqlalchemy.orm import Mapped
+
+
+class Counter(StoredSubject):
+    count: Mapped[int]
+"""
+PROBE_WORKFLOWS = """\
+import asyncio
+from datetime import datetime
+
+from druks.workflows import FatalError, Workflow, step
+
+from probe_code.models import Counter
+
+
+class Stop(FatalError):
+    code = "stopped"
+
+
+class Probe(Workflow):
+    subject = Counter
+
+    async def run_multistep(self) -> None: ...
+
+    @step
+    async def add(self) -> int:
+        counter = await self.subject
+        counter.count += 1
+        await counter.save()
+        return counter.count
+
+    @step
+    async def refuse(self) -> None:
+        raise Stop("No more.")
+
+
+class Recover(Probe):
+    async def run_multistep(self, limit: int) -> dict:
+        try:
+            await self.refuse()
+        except Stop as error:
+            reason = str(error)
+        count = await self.add()
+        await self.announce("probe.added", count=count)
+        return {"reason": reason, "is_full": count >= limit}
+
+
+class Raise(Probe):
+    async def run_multistep(self) -> None:
+        await self.refuse()
+
+
+class Finally(Probe):
+    async def run_multistep(self) -> None:
+        try:
+            await self.add()
+        finally:
+            await self.add()
+
+
+class Slow(Probe):
+    async def run_multistep(self) -> None:
+        await self.wait_and_add()
+
+    @step
+    async def wait_and_add(self) -> None:
+        await self.add()
+        await asyncio.sleep(2)
+        await self.add()
+
+
+class Unsaved(Probe):
+    async def run_multistep(self) -> None:
+        await self.give()
+
+    @step(retries=3)
+    async def give(self) -> dict:
+        return {"value": object()}
+
+
+class Typed(Probe):
+    async def run_multistep(self) -> str:
+        moment = await self.read_time()
+        return f"{type(moment).__name__} {moment.year} {self.account_id}"
+
+    @step
+    async def read_time(self) -> datetime:
+        return datetime(2026, 1, 2)
+
+
+class ReadSubject(Probe):
+    async def run_multistep(self) -> None:
+        await self.subject
+
+
+class ReadAccount(Probe):
+    async def run_multistep(self) -> None:
+        self.account
+
+
+class Together(Probe):
+    async def run_multistep(self) -> None:
+        await asyncio.gather(self.add(), self.add())
+"""
+
+
+DIARY = """\
+apiVersion: druks/v1
+kind: App
+name: diary
+description: Keeps the visits of a place.
+records:
+  - name: Place
+    fields:
+      - {name: title, type: text, key: true}
+      - {name: note, type: text}
+      - {name: log, type: text}
+      - {name: opens_at, type: time}
+      - {name: visits, type: Visit, many: true}
+  - name: Visit
+    fields:
+      - {name: starts_at, type: time, key: true}
+      - {name: ends_at, type: time}
+workflows:
+  - name: describe
+    record: Place
+    inputs:
+      - {name: note}
+    steps:
+      - {name: absent, when: "{{ false }}", outputs: [{name: log, value: never}]}
+      - name: describe
+        outputs:
+          - name: log
+            value: "{{ workflow.note }}, {{ workflow.started_at }}, {{ workflow.since }}"
+    outputs:
+      - {name: log}
+  - name: give_back
+    record: Place
+    steps:
+      - name: copy
+        outputs:
+          - {name: opens_at, type: time, value: "{{ record.opens_at }}"}
+          - {name: visits, type: Visit, many: true, value: "{{ record.visits }}"}
+  - name: forget
+    record: Place
+    steps:
+      - name: forget
+        remove: visits
+        where: "{{ row.starts_at < now }}"
+  - name: refuse
+    record: Place
+    steps:
+      - {name: refuse, fail: "{{ record.title }} is closed."}
+"""
+GREET = """\
+apiVersion: druks/v1
+kind: Workflow
+name: greet-new-person
+inputs:
+  - {name: person, type: text}
+runs:
+  onDemand: true
+steps:
+  - name: greet
+    outputs: [{name: greeting, type: text, value: "Hello {{ workflow.person }}"}]
+outputs:
+  - {name: greeting}
+"""
+FILES = BULLETIN | {"diary.yaml": DIARY, "greet.yaml": GREET}
+
+
+@pytest.fixture(scope="module")
+def apps_engine() -> Iterator[Engine]:
+    """A database with no table of core."""
+    server = create_engine_from_url(TEST_DATABASE_URL).execution_options(
+        isolation_level="AUTOCOMMIT"
+    )
+    name = worker_name("druks_test_apps_box")
+    with server.connect() as connection:
+        connection.execute(text(f"DROP DATABASE IF EXISTS {name} WITH (FORCE)"))
+        connection.execute(text(f"CREATE DATABASE {name}"))
+    engine = create_engine_from_url(
+        make_url(TEST_DATABASE_URL).set(database=name).render_as_string(hide_password=False)
+    )
+    AppsBase.metadata.create_all(engine)
+    yield engine
+    engine.dispose()
+    with server.connect() as connection:
+        connection.execute(text(f"DROP DATABASE {name} WITH (FORCE)"))
+    server.dispose()
+
+
+@pytest.fixture(scope="module")
+def box(tmp_path_factory, apps_engine) -> Iterator[Box]:
+    """A box with Bulletin, the apps ``probe`` and ``diary``, and their tables."""
+    folder = tmp_path_factory.mktemp("runs")
+    write_app(folder / "site", "probe", models=PROBE_MODELS, workflows=PROBE_WORKFLOWS)
+    write_app(folder / "site", "broken_import", workflows=BROKEN_WORKFLOWS)
+    database_url = apps_engine.url.render_as_string(hide_password=False)
+    subprocess.run(
+        [sys.executable, "-c", MAKE_TABLES],
+        env=get_environment(folder, database_url),
+        input=json.dumps(FILES),
+        text=True,
+        check=True,
+    )
+    with serve(folder, database_url) as box:
+        answer = box.put_files(FILES)
+        assert answer.status_code == 200, answer.text
+        yield box
+
+
+@pytest.fixture
+def counter(apps_engine) -> SimpleNamespace:
+    """A row of ``probe``: its subject, and a read of its count."""
+    with apps_engine.begin() as connection:
+        id = connection.scalar(
+            text(
+                "INSERT INTO probe_counter (count, created_at, updated_at) "
+                "VALUES (0, now(), now()) RETURNING id"
+            )
+        )
+
+    def read() -> int:
+        with apps_engine.connect() as connection:
+            return connection.scalar(
+                text("SELECT count FROM probe_counter WHERE id = :id"), {"id": id}
+            )
+
+    return SimpleNamespace(subject={"type": "counter", "id": str(id)}, read=read)
+
+
+def list_receipts(engine: Engine, run_id: str) -> list[tuple]:
+    with engine.connect() as connection:
+        rows = connection.execute(
+            select(Receipt.position, Receipt.name, Receipt.result).where(Receipt.run_id == run_id)
+        )
+        return [tuple(row) for row in rows]
+
+
+@pytest.fixture
+def receiver() -> Iterator[SimpleNamespace]:
+    """An address that takes posts. It answers the next ``failures`` requests with 500."""
+    fake = SimpleNamespace(requests=[], failures=0)
+
+    class Handler(BaseHTTPRequestHandler):
+        def do_POST(self) -> None:
+            body = json.loads(self.rfile.read(int(self.headers["Content-Length"])))
+            fake.requests.append((self.headers["Idempotency-Key"], body["text"]))
+            self.send_response(500 if fake.failures else 200)
+            fake.failures = max(0, fake.failures - 1)
+            self.end_headers()
+
+        def log_message(self, *args) -> None: ...
+
+    server = ThreadingHTTPServer(("127.0.0.1", 0), Handler)
+    threading.Thread(target=server.serve_forever, daemon=True).start()
+    fake.url = f"http://127.0.0.1:{server.server_port}/in"
+    yield fake
+    server.shutdown()
+    server.server_close()
+
+
+@pytest.fixture
+def post(apps_engine, receiver) -> SimpleNamespace:
+    """A post of Bulletin for ``receiver``."""
+    with apps_engine.begin() as connection:
+        id = connection.scalar(
+            text(
+                "INSERT INTO bulletin_post (title, text, address, created_at, updated_at) "
+                "VALUES (:title, '# Notes', :address, now(), now()) RETURNING id"
+            ),
+            {"title": receiver.url, "address": receiver.url},
+        )
+
+    def is_delivered() -> bool:
+        with apps_engine.connect() as connection:
+            delivered_at = connection.scalar(
+                text("SELECT delivered_at FROM bulletin_post WHERE id = :id"), {"id": id}
+            )
+        return bool(delivered_at)
+
+    return SimpleNamespace(subject={"type": "bulletin_post", "id": id}, is_delivered=is_delivered)
+
+
+def test_bulletin_delivers_a_post_one_time_when_core_calls_twice(box, receiver, post):
+    first = box.take_step("deliver-1", "bulletin.deliver", subject=post.subject)
+    again = box.take_step("deliver-1", "bulletin.deliver", subject=post.subject)
+
+    assert first == {"op": "step", "position": 0, "name": "send", "result": None}
+    assert again == first
+    assert receiver.requests == [("deliver-1:deliver", "# Notes")]
+    assert post.is_delivered()
+    assert box.take_step("deliver-1", "bulletin.deliver", [first], subject=post.subject) == {
+        "op": "done",
+        "result": None,
+    }
+
+
+def test_a_step_that_raises_runs_again_and_the_body_gets_its_error(
+    box, receiver, post, apps_engine
+):
+    receiver.failures = 1
+
+    failed = box.take_step("deliver-2", "bulletin.deliver", subject=post.subject)
+
+    assert (failed["op"], failed["position"], failed["name"]) == ("error", 0, "send")
+    assert (failed["retryable"], failed["retries"]) == (True, 1)
+    assert list_receipts(apps_engine, "deliver-2") == []
+    ended = box.take_step("deliver-2", "bulletin.deliver", [failed], subject=post.subject)
+    # Python cannot load an httpx.HTTPStatusError again.
+    assert (ended["op"], ended["code"]) == ("failed", "")
+    assert ended["error"].startswith("HTTPStatusError: Server error '500 Internal Server Error'")
+    answer = box.take_step("deliver-2", "bulletin.deliver", subject=post.subject)
+    assert answer["op"] == "step"
+    assert len(receiver.requests) == 2
+
+
+def test_a_body_catches_the_error_of_a_step_and_goes_on(box, counter):
+    refused, added, announced, done = box.run(
+        "recover", "probe.recover", subject=counter.subject, input={"limit": 1}
+    )
+
+    assert (refused["op"], refused["retryable"]) == ("error", False)
+    assert added == {"op": "step", "position": 1, "name": "add", "result": 1}
+    assert announced == {
+        "op": "announce",
+        "position": 2,
+        "topic": "probe.added",
+        "facts": {"count": 1},
+    }
+    assert done["result"] == {"reason": "No more.", "is_full": True}
+    assert counter.read() == 1
+
+
+def test_a_fatal_error_ends_the_run_with_its_code(box, counter):
+    refused = box.take_step("raise", "probe.raise", subject=counter.subject)
+
+    assert box.take_step("raise", "probe.raise", [refused], subject=counter.subject) == {
+        "op": "failed",
+        "error": "No more.",
+        "code": "stopped",
+    }
+
+
+def test_a_body_does_not_go_on_past_its_answer(box, counter, apps_engine):
+    answer = box.take_step("finally", "probe.finally", subject=counter.subject)
+
+    assert (answer["position"], answer["result"]) == (0, 1)
+    assert counter.read() == 1
+    assert list_receipts(apps_engine, "finally") == [(0, "add", 1)]
+
+
+def test_the_history_and_the_body_must_agree(box, counter, apps_engine):
+    other = {"op": "step", "position": 0, "name": "other", "result": None}
+    added = {"op": "step", "position": 0, "name": "refuse", "result": None}
+
+    assert box.take_step("m-1", "probe.raise", [other], subject=counter.subject) == {
+        "op": "mismatch",
+        "position": 0,
+        "expected": "step other",
+        "found": "step refuse",
+    }
+    assert box.take_step("m-1", "probe.raise", [added, other], subject=counter.subject) == {
+        "op": "mismatch",
+        "position": 1,
+        "expected": "step other",
+        "found": "the end",
+    }
+    with apps_engine.begin() as connection:
+        connection.execute(
+            Receipt.__table__.insert().values(run_id="m-2", position=0, name="other", result=1)
+        )
+    answer = box.take_step("m-2", "probe.raise", subject=counter.subject)
+    assert (answer["op"], answer["expected"], answer["found"]) == (
+        "mismatch",
+        "step other",
+        "step refuse",
+    )
+
+
+def test_a_step_stops_when_core_closes_the_connection(box, counter, apps_engine):
+    box.client.timeout = 1
+    try:
+        with pytest.raises(httpx.ReadTimeout):
+            box.post_step("slow", "probe.slow", subject=counter.subject)
+    finally:
+        box.client.timeout = 60
+    # The step adds again two seconds after it starts.
+    time.sleep(2)
+
+    assert counter.read() == 1
+    assert list_receipts(apps_engine, "slow") == []
+
+
+def test_a_result_that_json_cannot_hold_gets_no_other_try(box, counter):
+    answer = box.take_step("unsaved", "probe.unsaved", subject=counter.subject)
+
+    assert (answer["op"], answer["retryable"]) == ("error", False)
+    ended = box.take_step("unsaved", "probe.unsaved", [answer], subject=counter.subject)
+    assert "cannot save its result as JSON" in ended["error"]
+
+
+def test_the_return_type_reads_a_saved_result(box, counter):
+    answer = box.take_step("typed", "probe.typed", subject=counter.subject)
+
+    assert answer["result"] == "2026-01-02T00:00:00"
+    ended = box.take_step("typed", "probe.typed", [answer], subject=counter.subject)
+    assert ended["result"] == "datetime 2026 account-1"
+
+
+@pytest.mark.parametrize(
+    ("kind", "error"),
+    [
+        ("probe.read_subject", "No database session is bound"),
+        ("probe.read_account", "Use self.account_id"),
+        ("probe.together", "one operation at a time"),
+    ],
+)
+def test_the_box_refuses_what_a_body_cannot_do(box, counter, apps_engine, kind, error):
+    answer = box.take_step(kind, kind, subject=counter.subject)
+
+    assert (answer["op"], error in answer["error"]) == ("failed", True), answer
+    assert list_receipts(apps_engine, kind) == []
+
+
+def test_the_box_runs_only_the_workflows_of_its_release(box, empty_box):
+    assert box.post_step("r", "probe.raise", release="r0").status_code == 409
+    assert box.post_step("r", "probe.missing").status_code == 404
+    # The workflows of an app that ships with Druks run in web.
+    assert box.post_step("r", "software_factory.review").status_code == 404
+    failed = box.post_step("r", "broken_import.early")
+    assert (failed.status_code, "no such library" in failed.text) == (503, True)
+    assert empty_box.post_step("r", "probe.raise").status_code == 409
+
+
+def test_a_box_that_cannot_reach_its_receipts_runs_no_step(tmp_path, receiver):
+    with serve(tmp_path) as box:
+        box.put_files(BULLETIN)
+        subject = {"type": "bulletin_post", "id": 1}
+        answer = box.post_step("r", "bulletin.deliver", subject=subject)
+
+    assert answer.status_code == 500
+    assert receiver.requests == []
+
+
+@pytest.fixture
+def place(apps_engine, request) -> SimpleNamespace:
+    """A row of ``diary`` with two visits: its subject, and a call that runs SQL on it."""
+
+    def execute(sql: str) -> list[tuple]:
+        with apps_engine.begin() as connection:
+            result = connection.execute(text(sql), {"id": id, "title": request.node.name})
+            return [tuple(row) for row in result] if result.returns_rows else []
+
+    id = None
+    [(id,)] = execute(
+        "INSERT INTO diary_place (title, note, opens_at, created_at, updated_at) "
+        "VALUES (:title, 'old', '2026-01-05T08:00:00Z', now(), now()) RETURNING id"
+    )
+    execute(
+        "INSERT INTO diary_visit (_place_id, starts_at, ends_at) VALUES "
+        "(:id, '2026-01-10T08:00:00Z', '2026-01-10T09:00:00Z'), "
+        "(:id, '2099-02-10T08:00:00Z', '2099-02-10T09:00:00Z')"
+    )
+    return SimpleNamespace(subject={"type": "place", "id": id}, execute=execute)
+
+
+def test_a_workflow_of_a_file_reads_what_core_sends_and_writes_its_values(box, place):
+    history = box.run(
+        "describe",
+        "diary.describe",
+        subject=place.subject,
+        input={"note": "new"},
+        since="2026-02-01T10:00:00Z",
+    )
+
+    log = "new, 2026-03-01T15:30:00+05:30, 2026-02-01T15:30:00+05:30"
+    assert [(each["op"], each.get("name") or each.get("facts")) for each in history] == [
+        ("step", "run.values"),
+        ("announce", {"summary": "inputs: note"}),
+        ("step", "step.absent"),
+        ("announce", {"summary": "absent"}),
+        ("step", "step.describe"),
+        ("step", "step.describe.write"),
+        ("announce", {"summary": "describe: log"}),
+        ("done", None),
+    ]
+    assert history[3]["topic"] == "step.skipped"
+    assert history[-1]["result"] == {"log": log}
+    assert place.execute("SELECT note, log FROM diary_place WHERE id = :id") == [("new", log)]
+
+
+def test_a_step_that_gives_times_back_keeps_the_edit_of_a_person(box, place):
+    history = []
+    for _ in range(2):
+        history.append(
+            box.take_step("give-back", "diary.give_back", history, subject=place.subject)
+        )
+    assert history[-1]["name"] == "step.copy"
+    # A person edits the row after the step read it and before the step writes.
+    place.execute("UPDATE diary_place SET opens_at = '2030-01-01T00:00:00Z' WHERE id = :id")
+    place.execute("UPDATE diary_visit SET ends_at = '2030-01-01T00:00:00Z' WHERE _place_id = :id")
+
+    *_, written, done = box.run("give-back", "diary.give_back", history, subject=place.subject)
+
+    assert (written["name"], written["result"]["written"]) == ("step.copy.write", [])
+    assert done["op"] == "done"
+    edited = [(2030,)]
+    assert (
+        place.execute("SELECT extract(year FROM opens_at)::int FROM diary_place WHERE id = :id")
+        == edited
+    )
+    assert (
+        place.execute(
+            "SELECT DISTINCT extract(year FROM ends_at)::int FROM diary_visit WHERE _place_id = :id"
+        )
+        == edited
+    )
+
+
+def test_a_step_removes_rows_that_no_workflow_is_about(box, place):
+    *_, done = box.run("forget", "diary.forget", subject=place.subject)
+
+    assert done["op"] == "done"
+    assert place.execute(
+        "SELECT extract(month FROM starts_at)::int FROM diary_visit WHERE _place_id = :id"
+    ) == [(2,)]
+
+
+def test_a_step_with_fail_ends_the_run_with_its_reason(box, place, request):
+    *_, refused, failed = box.run("refuse", "diary.refuse", subject=place.subject)
+
+    assert (refused["op"], refused["retryable"]) == ("error", False)
+    assert failed == {"op": "failed", "error": f"{request.node.name} is closed.", "code": ""}
+
+
+def test_a_workflow_file_gives_its_outputs(box):
+    *_, done = box.run("greet", "greet-new-person", input={"person": "Ada"})
+
+    assert done == {"op": "done", "result": {"greeting": "Hello Ada"}}
