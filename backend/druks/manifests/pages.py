@@ -202,6 +202,8 @@ async def get_overview_rows(
 ) -> tuple[list[ui.TableRow], list[ui.TableRow]]:
     """The "Needs you" table lists questions for the caller, longest wait first.
     Review opens the row. Each question without a row page links to its run.
+    A question with no row has the label of its workflow as its title, so its
+    Question cell is empty.
     The "Failed" table shows when work stopped on each row and the reason, if known."""
     questions = []
     failures = []
@@ -210,7 +212,7 @@ async def get_overview_rows(
     for row, title, needs_answer, since, run in rows:
         link = ui.Link(subject=row)
         if needs_answer:
-            questions.append((since, run.id, title, run.workflow, link))
+            questions.append((since, run.id, title, run.workflow.get_label(), link))
         else:
             failures.append(
                 ui.TableRow(
@@ -246,20 +248,23 @@ async def get_overview_rows(
     ).where(open_work.c.needs_answer, has_no_row_page(open_work, subject_types))
 
     for moment, run_id, key, kind in await session.execute(statement):
-        workflow = app.workflows.get(kind)
+        label = app.workflows.get(kind).get_label()
         link = ui.Link(url=f"/runs/{run_id}")
-        questions.append((moment, run_id, key or workflow.get_label(), workflow, link))
+        if key:
+            questions.append((moment, run_id, key, label, link))
+        else:
+            questions.append((moment, run_id, label, "", link))
 
     question_rows = [
         ui.TableRow(
             [
                 ui.TextValue(title),
-                ui.TextValue(workflow.get_label()),
+                ui.TextValue(question),
                 ui.TimeValue(moment),
                 ui.TextValue("Review", link=link),
             ]
         )
-        for moment, _, title, workflow, link in sorted(questions)
+        for moment, _, title, question, link in sorted(questions)
     ]
     return question_rows, failures
 

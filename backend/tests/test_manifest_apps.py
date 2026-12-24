@@ -5343,7 +5343,7 @@ async def test_overview_shows_each_question_without_a_record_that_the_dock_count
     assert len(rows) == counts["byPage"]["/stock_review"] == 2
     assert rows[0] == [
         "Stock now",
-        "Stock now",
+        "",
         "2026-01-01T00:00:00Z",
         ("Review", f"/runs/{first.id}"),
     ]
