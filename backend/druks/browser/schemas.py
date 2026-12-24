@@ -44,7 +44,7 @@ class BrowserRecordingResponse(Schema):
     model_config = ConfigDict(from_attributes=True)
 
     id: str
-    site: str
+    site: str | None
     profile_id: str | None
     conversation_id: str | None
     agent_call_id: str | None

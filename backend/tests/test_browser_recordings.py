@@ -29,7 +29,9 @@ async def owner(druks_db):
     return await Account.get_or_create(druks_db, "owner@example.com")
 
 
-async def make_recording(session, owner, *, kind="private", conversation=None):
+async def make_recording(
+    session, owner, *, kind="private", conversation=None, site="atlas.example"
+):
     profile = None
     if kind != "anonymous":
         account = owner if kind == "private" else None
@@ -43,7 +45,7 @@ async def make_recording(session, owner, *, kind="private", conversation=None):
     recording = BrowserRecording(
         browser_key="agent_browser:test",
         profile_id=profile and profile.id,
-        site="atlas.example",
+        site=site,
         conversation_id=conversation and conversation.id,
         agent_call_id=call_id,
         started_at=Base.utc_now() - timedelta(seconds=40),
@@ -104,6 +106,17 @@ async def test_run_recording_and_screenshot_access(druks_db, owner, client, kind
         assert (await client.get(screenshot.url, headers=headers)).status_code == 404
     else:
         assert removed.status_code == (403 if is_visible else 404)
+
+
+async def test_a_recording_of_a_browser_with_no_site_lists_with_no_site(druks_db, owner, client):
+    await make_recording(druks_db, owner, kind="anonymous", site=None)
+
+    listed = await client.get(
+        "/api/browsers/recordings", headers={IDENTITY_HEADER: "owner@example.com"}
+    )
+
+    [item] = listed.json()
+    assert item["site"] is None
 
 
 async def test_a_shared_profile_does_not_share_the_chat(druks_db, owner, client):

@@ -40,7 +40,7 @@ if (fs.existsSync(PROXY_PATH)) {
 // A read-only borrow drops every request that is not a GET, in the browser.
 const isReadOnly = process.env.DRUKS_BROWSER_READ_ONLY === "1";
 // The client druks starts beside Chrome for a borrow. It answers only this token
-// and opens only the session's site.
+// and opens only the session's site. The site "*" is each host, for a session with no site.
 const client = process.env.DRUKS_BROWSER_CLIENT;
 const clientToken = process.env.DRUKS_BROWSER_CLIENT_TOKEN;
 const site = process.env.DRUKS_BROWSER_SITE;
@@ -200,6 +200,9 @@ async function debuggerVersion(chrome) {
 }
 
 async function startPinchTab(proxyServer) {
+  if (!site) {
+    throw new Error("DRUKS_BROWSER_SITE is not set");
+  }
   let proxyAddresses = [];
   if (proxyServer) {
     // An IPv6 host keeps its brackets in a URL.
@@ -219,7 +222,9 @@ async function startPinchTab(proxyServer) {
       // This guard answers a click that opens a page with an error. PinchTab then clicks a
       // similar element on the new page.
       enableActionGuards: false,
-      allowedDomains: [site, `*.${site}`],
+      // With each host allowed, PinchTab also allows a host on a private address. The
+      // rules of the container then block each private address of the network.
+      allowedDomains: site === "*" ? ["*"] : [site, `*.${site}`],
       // This block replaces PinchTab's IDPI defaults, and IDPI is what holds a
       // navigation to the allowed domains.
       idpi: {

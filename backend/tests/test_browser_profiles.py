@@ -27,6 +27,7 @@ def notebook(declared_apps):
         archive = BrowserSession(site="archive.example")
         journal = BrowserSession(site="journal.example")
         weather = BrowserSession(site="weather.example", anonymous=True)
+        forms = BrowserSession(anonymous=True)
 
     return Notebook
 
@@ -102,6 +103,8 @@ async def test_sites_that_apps_state_list_without_a_row_and_the_read_writes_noth
     assert entry["apps"] == ["notebook"]
     assert entry["createdAt"] is None
     assert listed["weather.example"]["status"] == BrowserSessionStatus.ANONYMOUS
+    # A session with no site has no line.
+    assert None not in listed
     assert not await db_session().scalar(select(BrowserProfile.id))
 
 

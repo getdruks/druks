@@ -41,7 +41,7 @@ SESSION_ROOT = "/work/session"
 CDP_PORT = 9222
 
 
-async def _playwright_context(connection, site: str):
+async def _playwright_context(connection, site: str | None):
     """The default context a borrow drives. Playwright-launched Chrome has it
     immediately; a raw debugger sometimes advertises it a beat late."""
     if connection.contexts:
@@ -64,12 +64,15 @@ class BrowserSession:
         async with FieldNotes.atlas.playwright() as browser:
             page = await browser.new_page()
             await page.goto("https://atlas.example/species")
+
+    An anonymous session can have no site: ``BrowserSession(anonymous=True)``. Its
+    browser opens each public address.
     """
 
     # Browsers run in containers on the Druks box, whatever provider the
     # installation uses.
     sandbox: ClassVar[Sandbox] = Sandbox(setup="sandboxes/browser.sh", provider="docker")
-    site: str
+    site: str | None = None
     # Write the browser state back after each borrow — for sites that rotate
     # cookies on use, where a never-updated login ages out.
     persist: bool = False
@@ -89,6 +92,11 @@ class BrowserSession:
     app: str = field(init=False, default="")
 
     def __post_init__(self) -> None:
+        if not (self.site or self.anonymous):
+            raise ValueError(
+                "BrowserSession() has no site. Give site=, or anonymous=True for a "
+                "browser that opens each public page with no sign-in."
+            )
         if self.anonymous and self.persist:
             raise ValueError(
                 "BrowserSession(anonymous=True, persist=True): an anonymous "
@@ -150,7 +158,7 @@ class BrowserSession:
     async def pinchtab(self):
         """The logged-in browser, driven through a PinchTab bridge that Druks
         starts beside Chrome for the block. The bridge opens only the
-        session's site."""
+        session's site. With no site, it opens each public address."""
         token = secrets.token_urlsafe(32)
         async with (
             self._borrow(client=BrowserClient.PINCHTAB, token=token) as (browser, _),
@@ -237,23 +245,31 @@ class BrowserSession:
 
 
 def get_launch_options(
-    site: str, *, client: BrowserClient | None, token: str, read_only: bool, is_recorded: bool
+    site: str | None,
+    *,
+    client: BrowserClient | None,
+    token: str,
+    read_only: bool,
+    is_recorded: bool,
 ) -> tuple[dict[str, str], str]:
     """The launcher's environment and proxy for a borrowed browser. ``client``
-    starts beside Chrome and answers only ``token``. A recorded browser
-    records the screen while the agent works."""
+    starts beside Chrome and answers only ``token``. It opens only ``site``, or each
+    public address when there is none. A browser with no site uses no proxy. A
+    recorded browser records the screen while the agent works."""
     env: dict[str, str] = {}
     if client:
         env["DRUKS_BROWSER_CLIENT"] = client
         env["DRUKS_BROWSER_CLIENT_TOKEN"] = token
-        env["DRUKS_BROWSER_SITE"] = site
+        env["DRUKS_BROWSER_SITE"] = site or "*"
     if is_recorded:
         env["DRUKS_BROWSER_RECORDED"] = "1"
     if read_only:
         env["DRUKS_BROWSER_READ_ONLY"] = "1"
     settings = get_settings()
     proxy = ""
-    if settings.browser.proxy_scope == "all":
+    # With no site, only the rules of the container keep the browser on public
+    # addresses, and they do not see what a proxy reaches.
+    if site and settings.browser.proxy_scope == "all":
         env["TZ"] = settings.browser.timezone
         proxy = settings.browser.proxy.get_secret_value()
     return env, proxy
@@ -318,7 +334,9 @@ async def seed_state(browser, profile: BrowserProfile | None) -> None:
         await browser.upload_file(local=metadata_path, remote=f"{SESSION_ROOT}/state.meta.json")
 
 
-async def launch(browser, site: str, *, headless: bool, env: dict[str, str], proxy: str) -> None:
+async def launch(
+    browser, site: str | None, *, headless: bool, env: dict[str, str], proxy: str
+) -> None:
     """Start the launcher and wait for Chrome to report ready. ``env`` reaches the
     launcher's process; an empty value is left unset. An empty ``proxy`` leaves the
     browser on the box IP."""

@@ -91,6 +91,9 @@ async def list_browser_profiles(session: SessionDep, account: Account = Depends(
     }
     sites = {}
     for declaration in iter_browser_sessions():
+        # The pane lists sites, and an anonymous session can have none.
+        if not declaration.site:
+            continue
         profile = None
         if not declaration.anonymous:
             profile = await BrowserProfile.lookup(session, account=account, host=declaration.site)
@@ -316,14 +319,14 @@ async def browser_navigate(
     conversation: TurnDep,
     url: Annotated[str, Body(embed=True, description="The page to open.")],
 ) -> dict:
-    """Open a page in the browser's tab, signed in. Returns the tab and its URL. In a
-    chat, the page opens with the browser profile of the person who asks, and the chat
-    keeps one browser for each site, until 15 minutes after its last use. The other
-    browser tools act on the browser of the last page that this tool opened. When the
-    person has not allowed you or has no profile that is ready, the answer says what to
-    tell the person, and you end your turn. In a chat, when the profile is read only, the
-    answer says so in readOnly: tell the person before you try to act. The answer's
-    screenshot is a picture for the person. Do not open it."""
+    """Open a page in the browser's tab. A browser with a profile is signed in. Returns
+    the tab and its URL. In a chat, the page opens with the browser profile of the person
+    who asks, and the chat keeps one browser for each site, until 15 minutes after its
+    last use. The other browser tools act on the browser of the last page that this tool
+    opened. When the person has not allowed you or has no profile that is ready, the
+    answer says what to tell the person, and you end your turn. In a chat, when the
+    profile is read only, the answer says so in readOnly: tell the person before you try
+    to act. The answer's screenshot is a picture for the person. Do not open it."""
     if conversation:
         browser = await AgentBrowser.navigate_in_chat(session, conversation=conversation, url=url)
     else:
@@ -332,7 +335,7 @@ async def browser_navigate(
         page = await pinchtab.navigate(url)
         address = urlsplit(page["url"])
         page |= await browser.record(
-            pinchtab, f"Opened {address.hostname or browser.site}{address.path}"
+            pinchtab, f"Opened {address.hostname or browser.site or ''}{address.path}"
         )
     if browser.is_read_only:
         page["readOnly"] = READ_ONLY_MESSAGE

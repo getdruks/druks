@@ -1720,7 +1720,8 @@ selects the launches that use the proxy. There are three modes:
   sessions keep the box IP. Use it for a sign-in flow that refuses a login from
   the box IP. The box IP is sufficient after Druks saves the profile.
 - **`all`.** The login window and every borrow use the proxy. Use it for a site
-  that must see one IP for the login and for each later visit.
+  that must see one IP for the login and for each later visit. A browser with
+  no site keeps the box IP.
 
 If you set the proxy and the exit is not available, the browser fails. It does
 not use the box IP in its place.

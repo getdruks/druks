@@ -41,6 +41,7 @@ def notebook(declared_apps):
         archive = BrowserSession(site="archive.example", persist=True)
         journal = BrowserSession(site="journal.example")
         weather = BrowserSession(site="weather.example", anonymous=True)
+        forms = BrowserSession(anonymous=True)
         catalog = BrowserSession(site="catalog.example", read_only=True)
 
     return Notebook
@@ -478,6 +479,32 @@ async def test_anonymous_borrow_needs_no_login(borrow, notebook):
     assert ["/work/session/session-export"] not in browser.commands
     assert not await writer_locks()  # no writer lock: nothing to serialize
     assert not await list_profiles()
+
+
+async def test_a_borrow_with_no_site_opens_each_host_from_the_box_ip(
+    borrow, notebook, tmp_path, monkeypatch
+):
+    browser = borrow
+    settings = make_settings(
+        tmp_path,
+        browser={"proxy": "http://172.17.0.1:8888", "proxy_scope": "all", "timezone": "UTC"},
+    )
+    monkeypatch.setattr(sessions_module, "get_settings", lambda: settings)
+
+    async with notebook.forms.pinchtab():
+        pass
+
+    launch_script = browser.commands[0][2]
+    assert "DRUKS_BROWSER_SITE='*'" in launch_script
+    # Only the rules of the container keep this browser on public addresses, and a
+    # proxy is outside them.
+    assert "/work/session/proxy" not in browser.files
+    assert "TZ=" not in launch_script
+
+
+def test_a_session_with_no_site_fails_at_class_definition_unless_it_is_anonymous():
+    with pytest.raises(ValueError, match="has no site"):
+        BrowserSession(headless=True)
 
 
 def test_anonymous_with_persist_fails_at_class_definition():

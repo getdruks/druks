@@ -90,7 +90,7 @@ class AgentBrowser:
         host_id: str,
         token: str,
         *,
-        site: str,
+        site: str | None,
         recording_id: str,
         profile_id: str | None = None,
         conversation_id: str | None = None,

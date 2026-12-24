@@ -1274,8 +1274,9 @@ of an element starts with its ref.
 
 If the browser refuses a command, the method
 raises ``BrowserCommandError``. Druks starts the bridge beside Chrome and stops
-it with the block. The bridge opens only the session's site and its subdomains.
-It disables its cookie commands.
+it with the block. The bridge opens only the session's site and its subdomains,
+or each public address for a session with no site. It disables its cookie
+commands.
 
 ``read_only=True`` makes every borrow refuse each request that is not a GET, in
 the browser. The rule covers every tab, popup, worker, and service worker. The
@@ -1290,7 +1291,9 @@ expire an unused login. ``headless=True`` is an optional optimization for sites
 that do not fingerprint headless browsers.
 
 ``anonymous=True`` declares a session that needs no login. A borrow opens a
-browser with an empty profile. Nobody signs in.
+browser with an empty profile. Nobody signs in. Only an anonymous session can
+have no ``site``: ``BrowserSession(anonymous=True)``. A browser with no site
+does not use the browser proxy.
 
 Use this option
 for a public target or app-owned credentials. These credentials can be an

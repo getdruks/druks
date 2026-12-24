@@ -320,7 +320,8 @@ class BrowserRecording(Base, Uuid7Pk):
         Index("browser_recordings_agent_call_id_idx", "agent_call_id"),
     )
 
-    site: Mapped[str]
+    # None for a browser with no site.
+    site: Mapped[str | None]
     # The key of the browser's record in Redis. The browser is open while that record
     # names this recording.
     browser_key: Mapped[str]
