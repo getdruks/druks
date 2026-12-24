@@ -1332,9 +1332,37 @@ workflows:
 """
 
 
+# A step that calls a client saves the list of its answer as rows.
+CLIPS_APP_FILE = """
+apiVersion: druks/v1
+kind: App
+name: keep_clips
+records:
+  - name: Reel
+    fields:
+      - {name: name, type: text, key: true}
+      - {name: clips, type: Clip, many: true}
+  - name: Clip
+    fields:
+      - {name: code, type: text, key: true}
+      - {name: title, type: text}
+workflows:
+  - name: import_clips
+    record: Reel
+    steps:
+      - name: import
+        call: media.list_clips
+        outputs:
+          - {name: clips}
+"""
+
+
 class MediaClient:
-    calls = ("upload", "download")
+    calls = ("upload", "download", "list_clips")
     error = httpx.HTTPError
+
+    async def list_clips(self) -> dict:
+        return {"clips": [{"code": "intro", "title": "Intro"}, {"code": "outro", "title": "Outro"}]}
 
     async def upload(self, file: File, logo: File, proof: File) -> None:
         self.uploads = []
@@ -1432,6 +1460,7 @@ async def runtime(tmp_path_factory):
         )
     )
     (data_dir / "manifests" / "post-creatives.yaml").write_text(CREATIVE_APP_FILE)
+    (data_dir / "manifests" / "keep-clips.yaml").write_text(CLIPS_APP_FILE)
     for name, call in (
         (REPLY_IN_PRIVATE, "instagram.send_private_reply"),
         (REPLY_IN_PUBLIC, "instagram.reply_to_comment"),
@@ -1899,6 +1928,21 @@ async def test_an_answer_named_like_a_many_field_saves_its_rows_by_key(runtime, 
     ]
     assert await list_feed_lines(runtime, "fields.written", buyer) == [
         "read: plans (1 added, 1 updated)"
+    ]
+
+
+async def test_a_call_saves_the_list_of_its_answer_as_rows_by_key(runtime):
+    workflow = get_workflow("keep_clips.import_clips")
+    clip_class = sys.modules[workflow.__module__].Clip
+    reel = await add_row(runtime.engine, workflow.subject, name="launch")
+
+    for _ in range(2):
+        run = await wait_for_the_end(runtime.engine, await workflow.start(subject=reel))
+        assert (run.state, run.failure) == (RunState.FINISHED, None)
+
+    assert await list_rows(runtime.engine, clip_class, "code", "title", _reel_id=reel.id) == [
+        ("intro", "Intro"),
+        ("outro", "Outro"),
     ]
 
 

@@ -90,12 +90,64 @@ boolean.
 | Title or rich text | Plain text |
 | People | List of email addresses. The call fails if Notion gives no email for a person. |
 | Relation | List of page IDs |
-| Number, checkbox or URL | The number, true or false, or the URL |
+| Number, checkbox, URL or email | The number, true or false, the URL, or the address |
 | Files | List of URLs |
-| Date | Start time with an offset, or null. A range also gives its end under `<name>_end`. |
+| Date | Start time with an offset, or null. The end of a range is under `<name>_end`, which is null for a date with no end. |
 
 A date with no time starts at midnight in the installation timezone. For a
 time, Druks keeps the offset or uses the timezone that Notion gives.
+
+## Read a list in a step
+
+`notion.list_pages` reads each page of a
+[data source](https://developers.notion.com/reference/query-a-data-source)
+and gives plain values of its properties. Share the data source with the
+connection and give it **Read content**. Give the ID of the data source in
+`data_source_id`. In `properties`, map each name that you want in the answer
+to the exact name of a property.
+
+```yaml
+records:
+  - name: Board
+    fields:
+      - {name: list, type: text, key: true}
+      - {name: contacts, type: Contact, many: true}
+  - name: Contact
+    fields:
+      - {name: page_id, type: text, key: true}
+      - {name: url, type: text}
+      - {name: name, type: text}
+      - {name: email, type: text}
+      - {name: company, type: text}
+workflows:
+  - name: import_contacts
+    record: Board
+    runs: {onDemand: true}
+    steps:
+      - name: import
+        call: notion.list_pages
+        with:
+          data_source_id: "{{ record.list }}"
+          properties: {name: Name, email: Email, company: Company}
+        outputs:
+          - {name: contacts, from: pages}
+```
+
+The call gives `pages`, with one object for each page. An object has
+`page_id`, `url`, and one value for each name of `properties`, as the table of
+[Read a page in a step](#read-a-page-in-a-step) gives it for the kind of the
+property. A date gives two values: `<name>` and `<name>_end`. Notion leaves out
+each page that is archived or in the trash.
+
+An output named like a `many` field that lists a record saves the pages as
+rows, by the key of the listed record. Give that record one field for each key
+of an object: `page_id`, `url`, each name of `properties`, and `<name>_end` for
+each date. Here the key is `page_id`, so a second run adds no row for a page
+that has one.
+
+The call fails when a page has a property of a kind that the table does not
+list. It also fails when `properties` gives the ID of a property in place of
+its name, or a name that the object already has, such as `page_id`.
 
 ## Start a workflow when a page is added to a database
 
