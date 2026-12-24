@@ -29,6 +29,7 @@ from druks.exceptions import DetachedRowError, ObjectNotFound
 from druks.registry import get_app_by_module, get_app_name
 
 if TYPE_CHECKING:
+    from druks.accounts.models import Account
     from druks.durable.schemas import SubjectStatus, SubjectSummary
     from druks.workflows import Workflow
 
@@ -40,6 +41,12 @@ _CAMEL_BOUNDARY = re.compile(r"(?<=[a-z0-9])(?=[A-Z])|(?<=[A-Z])(?=[A-Z][a-z])")
 def snake_name(name: str) -> str:
     # "ProjectRepo" → "project_repo": the durable identity a class spells itself.
     return _CAMEL_BOUNDARY.sub("_", name).lower()
+
+
+def get_account_id(account: "Account | None") -> str | None:
+    """The id of ``account``, or None for a caller with no account."""
+    if account:
+        return account.id
 
 
 # A StrEnum or Literal column stores its value as text under a CHECK of the allowed
@@ -243,52 +250,51 @@ class StoredSubject(Model):
         return SubjectSummary.model_validate(self)
 
     @classmethod
-    async def list_summaries(cls, account_id: str | None) -> "Sequence[SubjectSummary]":
+    async def list_summaries(cls, account: "Account | None") -> "Sequence[SubjectSummary]":
         """The rows of ``list_for_account``, each as its summary. Override to select
         differently."""
-        return [row.get_summary() for row in await cls.list_for_account(account_id)]
+        return [row.get_summary() for row in await cls.list_for_account(account)]
 
     @classmethod
-    async def list_for_account(cls, account_id: str | None) -> list[Self]:
+    async def list_for_account(cls, account: "Account | None") -> list[Self]:
         """The rows on this class's board, in the class's ordering or newest movement
-        first. ``account_id`` is the caller, or None outside a request. A class with an
+        first. ``account`` is the caller, or None when there is no caller. A class with an
         ``owner_id`` lists only the rows of the caller, and each other class shares its
         board."""
         from druks.db import db_session
 
-        return list(await db_session().scalars(cls.select_board_rows(account_id)))
+        return list(await db_session().scalars(cls.select_board_rows(account)))
 
     @classmethod
-    def select_board_rows(cls, account_id: str | None, *priority: ColumnElement) -> Select:
+    def select_board_rows(cls, account: "Account | None", *priority: ColumnElement) -> Select:
         """The first ``BOARD_LIMIT`` visible rows, in board order within each priority
         group."""
         ordering = cls._get_order_by() or [cls.updated_at.desc(), cls.id.desc()]
         # ``BOARD_LIMIT`` rows cover a board. A bigger one selects for itself.
         return (
             select(cls)
-            .where(cls.is_visible_to(account_id))
+            .where(cls.is_visible_to(account))
             .order_by(*priority, *ordering)
             .limit(BOARD_LIMIT)
         )
 
     @classmethod
-    def is_visible_to(cls, account_id: str | None) -> ColumnElement[bool]:
-        """Whether the account ``account_id`` sees a row, as a SQL condition. A class with
+    def is_visible_to(cls, account: "Account | None") -> ColumnElement[bool]:
+        """Whether ``account`` sees a row, as a SQL condition. A class with
         an ``owner_id`` shows a row only to its owner. Each other class shows its rows to
         every account."""
         # A SQL expression has no truth value.
         # ast-grep-ignore: rule-2
         if cls.owner_id is not None:
-            return cls.owner_id == account_id
+            return cls.owner_id == get_account_id(account)
         return true()
 
     @classmethod
     def is_owned_by(
-        cls, subject_id: ColumnElement[str], account_id: str | None
+        cls, subject_id: ColumnElement[str], account: "Account | None"
     ) -> ColumnElement[bool]:
-        """Whether ``subject_id`` names a row of the account ``account_id``, as a SQL
-        condition, for a class with an ``owner_id``."""
-        return subject_id.in_(select(cast(cls.id, Text)).where(cls.owner_id == account_id))
+        """Whether ``subject_id`` names a row of ``account`` in a class with an ``owner_id``."""
+        return subject_id.in_(select(cast(cls.id, Text)).where(cls.is_visible_to(account)))
 
     @classmethod
     def _list_app_workflows(cls) -> "list[type[Workflow]]":
@@ -297,7 +303,7 @@ class StoredSubject(Model):
         return get_app_by_module(cls.__module__).workflows.all()
 
     async def get_status(self, *, workflow: "type[Workflow] | None" = None) -> "SubjectStatus":
-        from druks.accounts.context import current_account_id
+        from druks.accounts.models import Account
         from druks.db import db_session
         from druks.durable.reads import get_subject_status
 
@@ -305,28 +311,30 @@ class StoredSubject(Model):
             workflows = [workflow]
         else:
             workflows = self._list_app_workflows()
+        session = db_session()
         return await get_subject_status(
-            db_session(),
+            session,
             self.subject_type,
             str(self.id),
             workflows=workflows,
-            account_id=current_account_id.get(),
+            account=await Account.get_caller(session),
         )
 
     @classmethod
     async def get_statuses(cls, subject_ids: Sequence[str | int]) -> "dict[str, SubjectStatus]":
         """Where a whole board stands, keyed by subject id — one read for the whole
         board, so a page listing rows does not ask once per row."""
-        from druks.accounts.context import current_account_id
+        from druks.accounts.models import Account
         from druks.db import db_session
         from druks.durable.reads import get_subject_statuses
 
+        session = db_session()
         return await get_subject_statuses(
-            db_session(),
+            session,
             cls.subject_type,
             [str(subject_id) for subject_id in subject_ids],
             workflows=cls._list_app_workflows(),
-            account_id=current_account_id.get(),
+            account=await Account.get_caller(session),
         )
 
     @classmethod

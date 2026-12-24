@@ -195,7 +195,7 @@ class ProjectRepo(StoredSubject):
         return ProjectRepoSummary.model_validate(self)
 
     @classmethod
-    async def list_summaries(cls, account_id: str | None) -> list["ProjectRepoSummary"]:
+    async def list_summaries(cls, account: Account | None) -> list["ProjectRepoSummary"]:
         # A repo is registered, not transient, so the board shows all of them by name.
         statement = select(cls).order_by(cls.full_name)
         return [
@@ -317,7 +317,7 @@ class WorkItem(StoredSubject):
         return WorkItemSummary.model_validate(self)
 
     @classmethod
-    async def list_summaries(cls, account_id: str | None) -> list[WorkItemSummary]:
+    async def list_summaries(cls, account: Account | None) -> list[WorkItemSummary]:
         # The run state colors a row but never decides whether the row shows. The 500
         # most recent rows cover the board.
         statement = (

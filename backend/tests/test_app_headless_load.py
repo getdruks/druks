@@ -37,6 +37,7 @@ _FILES = {
                 budget: int = Field(default=3, ge=1)
     """,
     "models.py": """
+        from druks.accounts import Account
         from druks.db import StoredSubject
         from druks.durable.schemas import SubjectSummary
 
@@ -45,7 +46,7 @@ _FILES = {
             __tablename__ = "probe_items"
 
             @classmethod
-            def list_summaries(cls, account_id: str | None) -> list[SubjectSummary]:
+            def list_summaries(cls, account: Account | None) -> list[SubjectSummary]:
                 return []
     """,
     "routes.py": """

@@ -80,7 +80,7 @@ fresh access token only on requests to the My Domain of the card, such as
 
 `Salesforce.get_client(connection)`, from `druks.services.salesforce`, gives
 the client of the sign-in `connection`, such as one of
-`await Salesforce.list_for_account(account_id)`. Each call names version 68.0
+`await Salesforce.list_for_account(account)`. Each call names version 68.0
 of the
 [REST API](https://developer.salesforce.com/docs/atlas.en-us.api_rest.meta/api_rest/intro_rest.htm),
 the version of the Winter '27 release, and returns Salesforce's answer:

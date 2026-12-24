@@ -25,7 +25,7 @@ class Widget(Subject):
     in a real app; these stand in for that."""
 
     @classmethod
-    async def list_summaries(cls, account_id: str | None) -> list:
+    async def list_summaries(cls, account: Account | None) -> list:
         return []
 
 
@@ -292,7 +292,7 @@ def test_full_boot_refuses_a_subject_missing_list_summaries(monkeypatch):
 def test_a_concrete_inherited_list_summaries_satisfies_the_contract_without_calling_it():
     class Concrete(Subject):
         @classmethod
-        def list_summaries(cls, account_id: str | None) -> list:
+        def list_summaries(cls, account: Account | None) -> list:
             raise AssertionError("validation must not call list_summaries()")
 
     class Inheritor(Concrete):
@@ -360,7 +360,7 @@ class GadgetSummary(SubjectSummary):
 
 class Gadget(Subject):
     @classmethod
-    async def list_summaries(cls, account_id: str | None) -> list[GadgetSummary]:
+    async def list_summaries(cls, account: Account | None) -> list[GadgetSummary]:
         opened_at = datetime(2026, 9, 1, tzinfo=UTC)
         return [
             GadgetSummary(

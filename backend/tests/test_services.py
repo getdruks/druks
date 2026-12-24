@@ -736,25 +736,26 @@ async def test_with_scopes_declares_the_union_and_reads_connections(declared_ser
         "digest.acme",
     ]
 
+    account = await Account.get_or_create(db_session(), "night@acme.test")
     row = await VaultSecret.connect(
         db_session(),
         Audience.service("acme"),
-        account_id=None,
+        account_id=account.id,
         refresh_token="rt-1",
         scopes=["profile.read"],
         identity={"email": "night@acme.test"},
     )
-    connections = await NightWatch.acme.list_for_account(None)
+    connections = await NightWatch.acme.list_for_account(account)
     assert [connection.id for connection in connections] == [row.id]
     assert connections[0].scopes == ["profile.read"]
     assert connections[0].row.identity == {"email": "night@acme.test"}
-    assert not connections[0].account_id
+    assert connections[0].account_id == account.id
     assert (await NightWatch.acme.get(row.id)).id == row.id
     assert not await NightWatch.acme.get("missing")
 
     # The handle serves live connections only; the revoked row survives.
     await row.revoke("user")
-    assert not await NightWatch.acme.list_for_account(None)
+    assert not await NightWatch.acme.list_for_account(account)
     assert not await NightWatch.acme.get(row.id)
     assert (await db_session().get(VaultSecret, row.id)).identity == {"email": "night@acme.test"}
 

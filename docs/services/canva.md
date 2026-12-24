@@ -74,7 +74,7 @@ token only on requests to `api.canva.com`.
 
 `Canva.get_client(connection)`, from `druks.services.canva`, gives the client
 of the sign-in `connection`, such as one of
-`await Canva.list_for_account(account_id)`. It makes these calls of the
+`await Canva.list_for_account(account)`. It makes these calls of the
 [REST APIs](https://www.canva.dev/docs/apps/rest-apis/reference/) of Canva.
 Each call sends Canva's JSON as it is, and returns the design or the export job
 of Canva's answer:

@@ -1,5 +1,6 @@
 from typing import Self
 
+from druks.accounts import Account
 from druks.contrib.software_factory.schemas import ReviewSummary
 from druks.workflows import Subject
 
@@ -44,7 +45,7 @@ class PullRequest(Subject):
         )
 
     @classmethod
-    async def list_summaries(cls, account_id: str | None) -> list[ReviewSummary]:
+    async def list_summaries(cls, account: Account | None) -> list[ReviewSummary]:
         """The reviews still going or stopped on a failure. A finished one lives on its
         pull request, so it leaves the board as soon as it has something to show there."""
         return [pull_request.get_summary() for pull_request in await cls.list_open()]

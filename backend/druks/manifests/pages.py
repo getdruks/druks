@@ -14,7 +14,6 @@ from sqlalchemy.orm import load_only, raiseload, selectinload
 from sqlalchemy.sql import ColumnElement
 
 from druks import models, registry, ui
-from druks.accounts.context import current_account_id
 from druks.accounts.models import Account
 from druks.apps import App
 from druks.db import db_session
@@ -81,18 +80,15 @@ async def get_home_page(app: type[App], manifest: spec.App) -> ui.Page:
     return RefreshedPage("Overview", description=app.description, blocks=sections)
 
 
-async def get_caller() -> Account | None:
-    """The account that reads the page, or None when no account reads it."""
-    if account_id := current_account_id.get():
-        return await db_session().get(Account, account_id)
-
-
-async def get_runs_needing_attention(
-    app: type[App], subject_types: Sequence[str], *, row_id: int | None = None
+def select_runs_needing_attention(
+    app: type[App],
+    subject_types: Sequence[str],
+    account: Account | None,
+    *,
+    row_id: int | None = None,
 ) -> Subquery:
     """The rows that need the caller or have stopped. A question for someone else
     still takes precedence over a failure on the same row."""
-    account = await get_caller()
     identities = None
     if row_id:
         identities = [(subject_type, str(row_id)) for subject_type in subject_types]
@@ -132,7 +128,7 @@ def has_no_row_page(work: CTE | Subquery, subject_types: Sequence[str]) -> Colum
 
 
 async def list_rows_needing_attention(
-    app: type[App], manifest: spec.App
+    app: type[App], manifest: spec.App, account: Account | None
 ) -> list[tuple[models.StoredSubject, str, bool, datetime, Run]]:
     """The rows that need the caller, longest wait first, and the rows that failed.
     Each title starts with the title of the row that lists it, if one does.
@@ -142,7 +138,7 @@ async def list_rows_needing_attention(
     session = db_session()
     module = sys.modules[f"{app.package}.manifest"]
     records = get_records_by_model(module, manifest)
-    work = await get_runs_needing_attention(app, [model.subject_type for model in records])
+    work = select_runs_needing_attention(app, [model.subject_type for model in records], account)
     since = case((work.c.needs_answer, work.c.input_requested_at), else_=work.c.updated_at)
     statement = (
         select(work.c.subject_type, work.c.subject_id, work.c.needs_answer, since, Run)
@@ -164,7 +160,7 @@ async def list_rows_needing_attention(
         if model.subject_type not in row_ids:
             continue
         statement = select(model).where(
-            model.is_visible_to(current_account_id.get()),
+            model.is_visible_to(account),
             model.id.in_(row_ids[model.subject_type]),
         )
         owners = list(list_owners(manifest, record))
@@ -199,7 +195,9 @@ async def get_overview_rows(
     The "Failed" table shows when work stopped on each row and the reason, if known."""
     questions = []
     failures = []
-    rows = await list_rows_needing_attention(app, manifest)
+    session = db_session()
+    account = await Account.get_caller(session)
+    rows = await list_rows_needing_attention(app, manifest, account)
 
     for row, title, needs_answer, since, run in rows:
         link = ui.Link(subject=row)
@@ -217,11 +215,9 @@ async def get_overview_rows(
                 )
             )
 
-    session = db_session()
     module = sys.modules[f"{app.package}.manifest"]
     records = get_records_by_model(module, manifest)
     subject_types = [model.subject_type for model in records]
-    account = await get_caller()
     open_work = (
         Run.get_open_subjects(
             workflows=[workflow.kind for workflow in app.workflows.all()],
@@ -273,7 +269,7 @@ def get_list_link(app: type[App], record: spec.Record) -> ui.Link:
     return ui.Link(page.label, page=page.name)
 
 
-def list_page_count_queries(app: type[App], waiting: CTE, account_id: str) -> list[Select]:
+def list_page_count_queries(app: type[App], waiting: CTE, account: Account | None) -> list[Select]:
     """Count distinct visible rows on each page of the app.
     Each question without a row page counts on the home page of the app."""
     manifest = app.manifest
@@ -310,7 +306,7 @@ def list_page_count_queries(app: type[App], waiting: CTE, account_id: str) -> li
             select(model.id, page)
             .join(waiting, waiting.c.subject_id == cast(model.id, Text))
             .where(
-                model.is_visible_to(account_id),
+                model.is_visible_to(account),
                 waiting.c.app == app.name,
                 waiting.c.subject_type == model.subject_type,
             )
@@ -339,14 +335,15 @@ async def get_list_page(
     opens the row when the caller sees exactly one."""
     module = sys.modules[f"{app.package}.manifest"]
     model = getattr(module, record.name)
-    account_id = current_account_id.get()
-    work = await get_runs_needing_attention(app, [model.subject_type])
+    session = db_session()
+    account = await Account.get_caller(session)
+    work = select_runs_needing_attention(app, [model.subject_type], account)
     priority = case((work.c.needs_answer, 0), (work.c.run_id.is_not(None), 1), else_=2)
-    statement = model.select_board_rows(account_id, priority).outerjoin(
+    statement = model.select_board_rows(account, priority).outerjoin(
         work, work.c.subject_id == cast(model.id, Text)
     )
     # An extra row means the board stream can miss a change to the list.
-    rows = list(await db_session().scalars(statement.limit(models.BOARD_LIMIT + 1)))
+    rows = list(await session.scalars(statement.limit(models.BOARD_LIMIT + 1)))
     if is_home and len(rows) == 1:
         [row] = rows
         return RedirectPage(row.key, redirect=ui.Link(subject=row))
@@ -597,7 +594,8 @@ async def get_sign_in_field(service, shared: dict, value: str) -> ui.SelectField
     """A select of the live sign-ins of the caller to ``service``, on the sign-in named
     ``value``. A body takes the login of a sign-in, so a sign-in with no login is no
     option. ``shared`` holds what each field of the form takes."""
-    connections = await service.list_for_account(current_account_id.get())
+    account = await Account.get_caller(db_session())
+    connections = await service.list_for_account(account)
     options = [
         ui.Option(connection.login, value=connection.login)
         for connection in connections
@@ -1018,8 +1016,10 @@ async def get_record_page(
     A tab for ``list_field`` shows the section of ``get_listed_section``."""
     module = sys.modules[f"{app.package}.manifest"]
     model = getattr(module, record.name)
-    row = await db_session().scalar(
-        select(model).where(model.id == row_id, model.is_visible_to(current_account_id.get()))
+    session = db_session()
+    account = await Account.get_caller(session)
+    row = await session.scalar(
+        select(model).where(model.id == row_id, model.is_visible_to(account))
     )
     if not row:
         raise ObjectNotFound(record.get_label(), {"id": row_id})
@@ -1035,7 +1035,7 @@ async def get_record_page(
             counts[f"{model.subject_type}.{field.name}"] = count.scalar_subquery()
     tab_counts = {}
     if counts:
-        totals = (await db_session().execute(select(*counts.values()))).one()
+        totals = (await session.execute(select(*counts.values()))).one()
         tab_counts = dict(zip(counts, totals, strict=True))
     status = ui.SubjectStatus(row) if record.name in subjects else None
     if list_field:
@@ -1154,9 +1154,9 @@ async def get_record_page(
             blocks = [*question, details]
     question_links = []
     if status:
-        work = await get_runs_needing_attention(app, [model.subject_type], row_id=row.id)
-        if await db_session().scalar(select(work.c.needs_answer)):
-            attention = await list_rows_needing_attention(app, manifest)
+        work = select_runs_needing_attention(app, [model.subject_type], account, row_id=row.id)
+        if await session.scalar(select(work.c.needs_answer)):
+            attention = await list_rows_needing_attention(app, manifest, account)
             questions = [subject for subject, _, needs_answer, *_ in attention if needs_answer]
             # Another person can answer between the two reads.
             if row in questions:

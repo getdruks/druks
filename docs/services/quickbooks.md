@@ -82,7 +82,7 @@ JSON with `-H "Accept: application/json"`.
 
 `Quickbooks.get_client(connection)`, from `druks.services.quickbooks`, gives
 the client of the sign-in `connection`, such as one of
-`await Quickbooks.list_for_account(account_id)`. It makes these calls of the
+`await Quickbooks.list_for_account(account)`. It makes these calls of the
 [Accounting API](https://developer.intuit.com/app/developer/qbo/docs/learn/explore-the-quickbooks-online-api),
 and returns the entities of Intuit's answer:
 

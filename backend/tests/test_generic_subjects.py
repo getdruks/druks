@@ -42,7 +42,7 @@ class Thing(StoredSubject):
         return _ThingSummary(id=self.id, key=self.key, title=TITLES[self.id])
 
     @classmethod
-    async def list_summaries(cls, account_id: str | None) -> list[_ThingSummary]:
+    async def list_summaries(cls, account: Account | None) -> list[_ThingSummary]:
         return [thing.get_summary() for thing in await db_session().scalars(select(cls))]
 
 
@@ -60,19 +60,19 @@ class Ticket(Subject):
         return _ThingSummary(id=self.id, key=self.key, title=self.id.rpartition("#")[2])
 
     @classmethod
-    async def list_summaries(cls, account_id: str | None) -> list[_ThingSummary]:
+    async def list_summaries(cls, account: Account | None) -> list[_ThingSummary]:
         return [ticket.get_summary() for ticket in await cls.list_open()]
 
 
-CALLERS: list[str | None] = []
+CALLERS: list[Account | None] = []
 
 
 class Inbox(Subject):
     """A board scoped by who is asking."""
 
     @classmethod
-    async def list_summaries(cls, account_id: str | None) -> list[_ThingSummary]:
-        CALLERS.append(account_id)
+    async def list_summaries(cls, account: Account | None) -> list[_ThingSummary]:
+        CALLERS.append(account)
         return []
 
 
@@ -341,6 +341,36 @@ async def test_one_status_read_answers_for_subjects_of_every_type(druks_db):
     assert statuses[("thing", "2")].run is None
 
 
+async def test_a_system_call_has_no_caller_even_with_a_default_account(druks_db):
+    await Account.get_or_create(druks_db, "operator@example.com")
+    token = current_account_id.set(None)
+    try:
+        assert not await Account.get_caller(druks_db)
+    finally:
+        current_account_id.reset(token)
+
+
+async def test_a_status_read_uses_the_given_account_without_loading_it_again(druks_db):
+    account = await Account.get_or_create(druks_db, "reader@example.com")
+    druks_db.expunge(account)
+    queries = []
+
+    def record_select(connection, cursor, statement, parameters, context, executemany):
+        if statement.lstrip().upper().startswith("SELECT"):
+            queries.append(statement)
+
+    connection = druks_db.bind.sync_connection
+    event.listen(connection, "before_cursor_execute", record_select)
+    try:
+        await get_statuses_for_subjects(
+            druks_db, [("thing", "1")], workflows=[Flow], account=account
+        )
+    finally:
+        event.remove(connection, "before_cursor_execute", record_select)
+
+    assert len(queries) == 1
+
+
 async def test_a_page_reads_a_whole_board_through_the_subject_class(druks_db):
     # What a declared page calls to fill a list of rows: the read the platform's
     # own board makes, reached without importing the durable read side.
@@ -376,7 +406,7 @@ async def _board_rows(app: type[App], session) -> list[tuple[str, str | None]]:
     endpoints = {
         route.path: route.endpoint for route in app._get_subject_routes(PullRequest).routes
     }
-    board = await endpoints["/pull_request"](session)
+    board = await endpoints["/pull_request"](session, account=None)
     return [(row.summary.id, row.status.state) for row in board.rows]
 
 
@@ -436,18 +466,17 @@ async def test_a_subject_class_reads_the_status_as_the_caller_sees_it(druks_db):
     failed = await _seed_run(druks_db, subject_id="1", state="failed")
     thing = ("thing", "1")
 
-    token = current_account_id.set(failed.account_id)
+    account = await druks_db.get(Account, failed.account_id)
+    token = current_account_id.set(account.id)
     try:
         statuses = [
             (await Thing.get_statuses([1]))["1"],
             await Thing(id=1).get_status(),
-            (await _ThingApp.get_statuses_for_subjects(druks_db, [thing]))[thing],
+            (await _ThingApp.get_statuses_for_subjects(druks_db, [thing], account))[thing],
         ]
     finally:
         current_account_id.reset(token)
-    statuses.append(
-        await get_subject_status(druks_db, *thing, workflows=[Flow], account_id=failed.account_id)
-    )
+    statuses.append(await get_subject_status(druks_db, *thing, workflows=[Flow], account=account))
 
     assert [(status.run, status.can_retry) for status in statuses] == [(failed.id, True)] * 4
 
@@ -487,24 +516,20 @@ async def test_a_failure_gives_the_status_until_its_own_workflow_succeeds(druks_
 
 
 async def test_the_board_and_its_stream_hand_the_caller_to_list_summaries(druks_db):
-    # The route reads the caller at handler entry and passes it down as data.
-    # The stream keeps that caller after the request context ends.
+    # The stream keeps the caller after the request context ends.
     endpoints = {
         route.path: route.endpoint for route in _ThingApp._get_subject_routes(Inbox).routes
     }
+    account = await Account.get_or_create(druks_db, "viewer@example.com")
 
     CALLERS.clear()
-    token = current_account_id.set("acct-7")
-    try:
-        await endpoints["/inbox"](druks_db)
-        response = await endpoints["/inbox/stream"](engine=druks_db.bind)
-    finally:
-        current_account_id.reset(token)
-    assert CALLERS == ["acct-7"]
+    await endpoints["/inbox"](druks_db, account=account)
+    response = await endpoints["/inbox/stream"](engine=druks_db.bind, account=account)
+    assert [caller.id for caller in CALLERS] == [account.id]
 
     await anext(response.body_iterator)
     await response.body_iterator.aclose()
-    assert CALLERS == ["acct-7", "acct-7"]
+    assert [caller.id for caller in CALLERS] == [account.id, account.id]
 
 
 async def test_unknown_subject_is_404(client: TestClient, druks_db):

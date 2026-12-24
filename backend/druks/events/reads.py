@@ -10,6 +10,7 @@ from druks.events.models import Event
 from druks.registry import get_app
 
 if TYPE_CHECKING:
+    from druks.accounts.models import Account
     from druks.apps import App
 
 
@@ -18,10 +19,10 @@ async def list_topics(
     app: str | None,
     *,
     apps: "Sequence[type[App]]",
-    account_id: str | None,
+    account: "Account | None",
 ) -> list[dict[str, str]]:
     statement = (
-        Event.get_history(apps=apps, account_id=account_id, app=app)
+        Event.get_history(apps=apps, account=account, app=app)
         .with_only_columns(Event.app, Event.type)
         .distinct()
         .order_by(Event.app, Event.type)

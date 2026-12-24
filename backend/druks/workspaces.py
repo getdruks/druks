@@ -7,8 +7,8 @@ from urllib.parse import urlsplit
 
 from sqlalchemy.ext.asyncio import AsyncSession
 
-from druks.accounts.context import current_account_id
 from druks.accounts.models import Account
+from druks.db import db_session
 from druks.durable.engine import step_session
 from druks.durable.exceptions import FatalError, WorkflowError
 from druks.mcp import models as mcp_models
@@ -392,8 +392,8 @@ class RepoWorkspace(Workspace):
         sign-in, gets no hook and credits nobody."""
         author = await self.github.get_bot_git_author()
         dispatcher = None
-        if account_id := current_account_id.get():
-            sign_ins = await Github.list_for_account(account_id)
+        if account := await Account.get_caller(db_session()):
+            sign_ins = await Github.list_for_account(account)
             if sign_ins:
                 dispatcher = Github.get_user_git_author(sign_ins[0])
         await checkout.set_git_identity(self.host, author, dispatcher, repo_path=self.repo_path)

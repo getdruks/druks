@@ -34,6 +34,7 @@ from .settings import (
 if TYPE_CHECKING:
     from fastapi import APIRouter
 
+    from druks.accounts.models import Account
     from druks.chat.bots.base import Bot
     from druks.doctor import CheckResult
     from druks.durable.datastructures import Subject
@@ -309,15 +310,14 @@ class App:
 
     @classmethod
     async def get_statuses_for_subjects(
-        cls, session: AsyncSession, identities: list[tuple[str, str]]
+        cls, session: AsyncSession, identities: list[tuple[str, str]], account: "Account | None"
     ) -> "dict[tuple[str, str], SubjectStatus]":
         """Where the work on each ``(subject_type, subject_id)`` stands, from the runs
         of this app alone."""
-        from druks.accounts.context import current_account_id
         from druks.durable import reads
 
         return await reads.get_statuses_for_subjects(
-            session, identities, workflows=cls.workflows.all(), account_id=current_account_id.get()
+            session, identities, workflows=cls.workflows.all(), account=account
         )
 
     @classmethod
@@ -326,13 +326,15 @@ class App:
         its context holds where the work on its subject stands at this read, from the runs
         of this app."""
         from druks import ui
+        from druks.accounts.models import Account
 
         ask = await run.get_ask()
         # Only an in-app ask holds blocks. A context of text holds none.
         if ask.get("presentation") == "in_app" and (
             stack := ui.Stack.from_context(ask.get("context", ""))
         ):
-            statuses = await cls.get_statuses_for_subjects(session, stack.subjects())
+            account = await Account.get_caller(session)
+            statuses = await cls.get_statuses_for_subjects(session, stack.subjects(), account)
             ask["context"] = [
                 block.model_dump(mode="json", by_alias=True, context={"statuses": statuses})
                 for block in stack.blocks
@@ -594,7 +596,8 @@ class App:
         table for each subject type. The columns are the summary's own fields and where
         the work on each subject stands."""
         from druks import ui
-        from druks.accounts.context import current_account_id
+        from druks.accounts.models import Account
+        from druks.db import db_session
 
         def cell(value):
             match value:
@@ -608,12 +611,12 @@ class App:
                     return ui.TextValue(value)
             return ui.TextValue("")
 
-        account_id = current_account_id.get()
+        account = await Account.get_caller(db_session())
         sections = []
         for subject_class in cls.subjects():
             subject_type = subject_class.subject_type
             label = subject_type.replace("_", " ")
-            summaries = await cls._list_summaries(subject_class, account_id)
+            summaries = await cls._list_summaries(subject_class, account)
             facts = [summary.model_dump(exclude={"id", "key"}) for summary in summaries]
             # A nested value has no cell. The summary's scalars are thus the columns.
             fields = [
@@ -670,6 +673,7 @@ class App:
         work on each of its subjects stands, from one read."""
         from fastapi.responses import JSONResponse
 
+        from druks.accounts.models import Account
         from druks.db import db_session
         from druks.ui import Action, EmptyState, Link, Page
 
@@ -698,7 +702,9 @@ class App:
                     action.check_operation(cls.name, operations)
             except ValueError as error:
                 raise PageContractError(cls.name, declaration.name, str(error)) from error
-            statuses = await cls.get_statuses_for_subjects(db_session(), page.subjects())
+            session = db_session()
+            account = await Account.get_caller(session)
+            statuses = await cls.get_statuses_for_subjects(session, page.subjects(), account)
             return JSONResponse(
                 page.model_dump(mode="json", by_alias=True, context={"statuses": statuses})
             )
@@ -755,14 +761,14 @@ class App:
 
     @classmethod
     async def _list_summaries(
-        cls, subject_class: "type[Subject] | type[StoredSubject]", account_id: str | None
+        cls, subject_class: "type[Subject] | type[StoredSubject]", account: "Account | None"
     ) -> "Sequence[SubjectSummary]":
         """The rows of this app's board for ``subject_class``. A subject that another
         app's package declares lists that app's work. The board thus lists the subjects
         that this app's own runs keep open."""
         module = subject_class.__module__
         if module == cls.package or module.startswith(cls.package + "."):
-            return await subject_class.list_summaries(account_id)
+            return await subject_class.list_summaries(account)
         subjects = await subject_class.list_open(workflows=cls.workflows.all())
         return [subject.get_summary() for subject in subjects]
 
@@ -779,7 +785,6 @@ class App:
         from fastapi import APIRouter, Depends, HTTPException, status
         from fastapi.responses import StreamingResponse
 
-        from druks.accounts.context import current_account_id
         from druks.accounts.dependencies import current_account
         from druks.accounts.models import Account
         from druks.api.dependencies import EngineDep, SessionDep
@@ -791,14 +796,14 @@ class App:
         subject_type = subject_class.subject_type
         router = APIRouter(prefix=f"/{subject_type}", tags=[f"{cls.name}:{subject_type}"])
 
-        async def board(session: AsyncSession, account_id: str | None) -> SubjectList:
-            summaries = await cls._list_summaries(subject_class, account_id)
+        async def board(session: AsyncSession, account: Account | None) -> SubjectList:
+            summaries = await cls._list_summaries(subject_class, account)
             statuses = await reads.get_subject_statuses(
                 session,
                 subject_type,
                 [summary.id for summary in summaries],
                 workflows=cls.workflows.all(),
-                account_id=account_id,
+                account=account,
             )
             return SubjectList(
                 rows=[
@@ -825,19 +830,24 @@ class App:
                 )
 
         @router.get("", response_model=SubjectList, response_model_by_alias=True)
-        async def list_subjects(session: SessionDep) -> SubjectList:
-            return await board(session, current_account_id.get())
+        async def list_subjects(
+            session: SessionDep, account: Account = Depends(current_account)
+        ) -> SubjectList:
+            return await board(session, account)
 
         # ``/stream`` comes before ``/{subject_id}``, so that FastAPI matches the literal path
         # before the id matcher.
         @router.get("/stream", response_class=StreamingResponse)
-        async def stream_board(engine: EngineDep) -> StreamingResponse:
+        async def stream_board(
+            engine: EngineDep, account: Account = Depends(current_account)
+        ) -> StreamingResponse:
             # The generator polls after the request context ends. Capture the caller here.
-            account_id = current_account_id.get()
+            account_id = account.id
 
             async def snapshot() -> SubjectList:
                 async with session_scope(engine) as session:
-                    return await board(session, account_id)
+                    caller = await session.get(Account, account_id)
+                    return await board(session, caller)
 
             return EventStream(stream(snapshot))
 

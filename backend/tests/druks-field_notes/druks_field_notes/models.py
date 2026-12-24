@@ -1,3 +1,4 @@
+from druks.accounts import Account
 from druks.db import StoredSubject, db_session
 from druks.workflows import SubjectSummary
 from sqlalchemy import select
@@ -35,7 +36,7 @@ class Note(StoredSubject, ordering=("-created_at", "-id")):
         await self.save()
 
     @classmethod
-    async def list_summaries(cls, account_id: str | None) -> list[SubjectSummary]:
+    async def list_summaries(cls, account: Account | None) -> list[SubjectSummary]:
         # How many notes the board shows is a setting of the operator. It is thus in the
         # settings of the app.
         notes = await cls.list_recent(limit=(await FieldNotes.settings()).board_size)

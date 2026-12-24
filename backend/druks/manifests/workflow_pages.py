@@ -289,7 +289,7 @@ async def get_form_values(
     values = {entry.name: given.get(entry.name) for entry in manifest.inputs}
     for entry in manifest.inputs:
         if entry.type in services:
-            connections = await services[entry.type].list_for_account(account.id)
+            connections = await services[entry.type].list_for_account(account)
             logins = {connection.id: connection.login or None for connection in connections}
             values[entry.name] = logins.get(values[entry.name])
     return values

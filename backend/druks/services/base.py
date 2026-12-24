@@ -10,12 +10,14 @@ from pydantic.fields import FieldInfo
 from sqlalchemy import ColumnElement, func, select
 from sqlalchemy.ext.asyncio import AsyncSession
 
+from druks.accounts.models import Account
 from druks.apps.base import NAME_RE
 from druks.apps.settings import field_kind, field_multiline
 from druks.db import db_session
 from druks.durable.datastructures import Subject
 from druks.durable.schemas import SubjectSummary
 from druks.mcp.models import McpServer
+from druks.models import get_account_id
 from druks.registry import iter_apps, service_registry, workflow_registry
 from druks.secrets.constants import TOKEN_MIN_TTL_SECONDS
 from druks.secrets.datastructures import Audience
@@ -83,21 +85,20 @@ class Connection(Subject):
             return cls(service, row, item or None)
 
     @classmethod
-    async def list_summaries(cls, account_id: str | None) -> list[SubjectSummary]:
+    async def list_summaries(cls, account: Account | None) -> list[SubjectSummary]:
         """The live sign-ins of the caller, which are the only ones that the caller sees."""
         return [
             cls(service, row).get_summary()
-            for row in await VaultSecret.list_owned_by(db_session(), account_id)
+            for row in await VaultSecret.list_owned_by(db_session(), get_account_id(account))
             if row.is_live and (service := service_registry.get(row.audience_name))
         ]
 
     @classmethod
     def is_owned_by(
-        cls, subject_id: ColumnElement[str], account_id: str | None
+        cls, subject_id: ColumnElement[str], account: Account | None
     ) -> ColumnElement[bool]:
-        """Whether ``subject_id`` names a sign-in of the account ``account_id`` or an
-        item of one, as a SQL condition."""
-        owned = select(VaultSecret.id).where(VaultSecret.account_id == account_id)
+        """Whether ``subject_id`` names a sign-in of ``account`` or an item of that sign-in."""
+        owned = select(VaultSecret.id).where(VaultSecret.account_id == get_account_id(account))
         return func.split_part(subject_id, "/", 1).in_(owned)
 
     @property
@@ -191,8 +192,8 @@ class ScopedService:
         sends them back to the app."""
         return f"/api/oauth/{self.service.slug}/connect?next=/{self.owner.name}"
 
-    async def list_for_account(self, account_id: str) -> list[Connection]:
-        return await self.service.list_for_account(account_id)
+    async def list_for_account(self, account: Account) -> list[Connection]:
+        return await self.service.list_for_account(account)
 
     async def get(self, connection_id: str) -> Connection | None:
         row = await db_session().get(VaultSecret, connection_id)
@@ -544,12 +545,12 @@ class Service:
         raise TypeError(f"{cls.__name__} offers no sign-in")
 
     @classmethod
-    async def list_for_account(cls, account_id: str) -> list[Connection]:
+    async def list_for_account(cls, account: Account) -> list[Connection]:
         """The account's live sign-ins, without declaring an app's scope requirements."""
         return [
             Connection(cls, row)
             for row in await VaultSecret.list_account_connections(
-                db_session(), Audience.service(cls.slug), account_id
+                db_session(), Audience.service(cls.slug), account.id
             )
         ]
 

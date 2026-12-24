@@ -2455,7 +2455,7 @@ async def test_field_notes_activity_through_admission_review_failure_and_replay(
         assert (await Note.get(id=approved_note.id)).gist == "The pump overheated."
         activity = list(
             await db_session().scalars(
-                Event.get_history(apps=iter_apps(), account_id=None, app="field_notes").order_by(
+                Event.get_history(apps=iter_apps(), account=None, app="field_notes").order_by(
                     Event.id
                 )
             )

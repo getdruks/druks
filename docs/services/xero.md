@@ -80,7 +80,7 @@ organisation from `GET https://api.xero.com/connections`, and sends it as
 
 `Xero.get_client(connection)`, from `druks.services.xero`, gives the client of
 the sign-in `connection`, such as one of
-`await Xero.list_for_account(account_id)`, in the organisation of the card. It
+`await Xero.list_for_account(account)`, in the organisation of the card. It
 makes these calls of the
 [Accounting API](https://developer.xero.com/documentation/api/accounting/overview).
 Each call sends Xero's JSON as it is, and returns Xero's records:

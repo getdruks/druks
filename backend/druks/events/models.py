@@ -13,6 +13,7 @@ from druks.registry import get_app_name
 from druks.signals import publish
 
 if TYPE_CHECKING:
+    from druks.accounts.models import Account
     from druks.apps import App
     from druks.durable.datastructures import Subject
 
@@ -64,7 +65,7 @@ class Event(Base):
         cls,
         *,
         apps: "Sequence[type[App]]",
-        account_id: str | None,
+        account: "Account | None",
         app: str | None = None,
         search: str | None = None,
         topic: str | None = None,
@@ -74,8 +75,8 @@ class Event(Base):
         """The recorded Activity that matches these filters, as a query. Search reads the
         recorded key literally; from is inclusive and until is exclusive. Only the
         Activity of ``apps`` matches. The Activity of a row of a class with an
-        ``owner_id`` matches only for its owner ``account_id``; once the row is gone it
-        matches for nobody."""
+        ``owner_id`` matches only if ``account`` owns the row. When the row is gone,
+        nobody sees its Activity."""
         owners = [owner for owner in apps if not owner.builtin]
         statement = sa.select(cls).where(cls.app.in_([owner.name for owner in owners]))
         for owner in owners:
@@ -87,7 +88,7 @@ class Event(Base):
                         sa.or_(
                             cls.app != owner.name,
                             cls.subject_type.is_distinct_from(subject.subject_type),
-                            subject.is_owned_by(cls.subject_id, account_id),
+                            subject.is_owned_by(cls.subject_id, account),
                         )
                     )
         if app:

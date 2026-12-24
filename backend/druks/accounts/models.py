@@ -20,6 +20,7 @@ from druks.accounts.constants import (
     PAT_SECRET_BYTES,
     PAT_TOKEN_TAG,
 )
+from druks.accounts.context import current_account_id
 from druks.accounts.enums import AccountKind, Role, Theme
 from druks.accounts.exceptions import AuthConfigurationError, InvalidPatError, LastAdminError
 from druks.core.models import Uuid7Pk, uuid7_str
@@ -140,6 +141,12 @@ class Account(Model, Uuid7Pk, ordering=("created_at", "id")):
         """The name of each workflow that this account can use, such as
         ``software_factory.build``."""
         return [workflow.kind for workflow in await self.list_usable_workflows()]
+
+    @classmethod
+    async def get_caller(cls, session: AsyncSession) -> "Account | None":
+        """The account of the request or workflow. A system call can have no account."""
+        if account_id := current_account_id.get():
+            return await session.get(cls, account_id)
 
     @classmethod
     async def get_default(cls, session: AsyncSession) -> "Account | None":
