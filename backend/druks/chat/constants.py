@@ -243,6 +243,9 @@ REFUSED_BLOCKS = {
         "A reply takes no GateControls. A run's question comes with its own buttons. Tell "
         "the person where to answer it."
     ),
+    "SubjectActivity": (
+        "A reply takes no SubjectActivity. Druks reads activity only on a page or in a review."
+    ),
     "SubjectStatus": (
         "A reply takes no SubjectStatus. Druks reads no status for a reply, so the value "
         "shows nothing. Write the status as a StatusValue."

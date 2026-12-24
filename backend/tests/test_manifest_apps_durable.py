@@ -171,12 +171,14 @@ workflows:
       - {name: questions, type: text, many: true, optional: true}
     steps:
       - {name: research, run: research}
-      - {name: draft, instruction: write_mail}
+      - name: draft
+        instruction: write_mail
+        announce: "Drafted {{ record.title }}: {{ workflow.message }}."
       - {name: proofread, run: proofread}
-      - {name: compare, run: compare, needs: [note]}
-      - {name: revise, run: revise, when: "{{ workflow.note != '' }}"}
+      - {name: compare, run: compare, needs: [note], announce: "Compared."}
+      - {name: revise, run: revise, when: "{{ workflow.note != '' }}", announce: "Revised."}
       - {name: review, ask: [title, message, questions], approves: approval, requestChanges: draft}
-      - {name: send, run: send, needs: [approval]}
+      - {name: send, run: send, needs: [approval], announce: "Sent to the printer."}
   - name: clarify_memo
     record: Memo
     inputs:
@@ -243,6 +245,7 @@ workflows:
       - name: count
         when: "{{ not record.stars }}"
         run: count
+        announce: "Counted {{ workflow.stars }}. Saved {{ record.stars | int }}."
         outputs:
           - name: stars
         repeat:
@@ -350,7 +353,7 @@ workflows:
     inputs:
       - {name: note, type: text}
     steps:
-      - {name: greet, run: cat}
+      - {name: greet, run: cat, announce: "Sent a greeting."}
   - name: route_lead
     record: Lead
     runs:
@@ -2262,6 +2265,7 @@ async def test_repeat_releases_the_box_and_writes_the_answer_before_the_wait(run
     assert await list_feed_lines(runtime, "fields.written", peer) == ["count: stars"]
     assert await get_result(runtime.engine, run_id) == {"message": "2 stars"}
     assert list_stdins(box, "count")[1]["record"]["stars"] == 1
+    assert await list_feed_lines(runtime, "step.announced", peer) == ["Counted 2. Saved 2."]
 
 
 async def test_repeat_fails_after_the_last_try_and_names_the_condition(runtime, box):
@@ -2278,6 +2282,7 @@ async def test_repeat_fails_after_the_last_try_and_names_the_condition(runtime, 
         "Check '{{ workflow.stars >= workflow.target and record.stars == workflow.stars }}'.",
     )
     assert box.script.await_count == 3
+    assert await list_feed_lines(runtime, "step.announced", peer) == []
 
 
 async def test_repeat_stops_at_a_script_error(runtime, box):
@@ -2358,6 +2363,8 @@ async def test_fail_ends_the_run_with_the_text_of_its_template(runtime):
         RunState.FAILED,
         "The time for past has passed. Set a later time.",
     )
+    [line] = await list_activity(row, app="watch_contenders")
+    assert (line["mark"], line["text"]) == ("failure", run.failure)
 
 
 async def test_a_pattern_that_does_not_compile_fails_the_step_with_the_reason(runtime):
@@ -2903,6 +2910,9 @@ async def test_a_start_with_no_body_runs_as_the_caller_with_the_defaults_and_a_s
             json={"count": None, "repo": None},
             headers={"Authorization": f"Bearer {token}"},
         )
+        overview = await client.get(
+            f"/api/run_peers/pages/peer/{peer_id}", headers={"Authorization": f"Bearer {token}"}
+        )
 
     first_start = first.json()
     async with get_session(runtime.engine) as session:
@@ -2914,6 +2924,13 @@ async def test_a_start_with_no_body_runs_as_the_caller_with_the_defaults_and_a_s
     assert waiting.state == RunState.SCHEDULED
     assert joined.json() == second.json()
     assert run.account_id == caller.id
+    [columns] = overview.json()["blocks"][0]["blocks"]
+    _, card = columns["blocks"][0]["blocks"]
+    assert card["title"] == "What happened"
+    assert [line["text"] for line in card["blocks"][0]["lines"]] == [
+        "caller@example.com started Research peer.",
+        "caller@example.com started Research peer.",
+    ]
     # ``stars`` and ``repo`` are named like fields: the start requires neither, and the
     # field holds the value, not the default.
     assert started == [{"count": 3, "stars": None, "repo": None}]
@@ -3180,6 +3197,139 @@ async def answer_gate(run, control, **fields):
     return response.json()
 
 
+async def list_activity(row, *, app="run_peers"):
+    async with session_scope(), asgi_client(admin_api()) as client:
+        page = await client.get(f"/api/{app}/pages/{row.subject_type}/{row.id}/activity")
+    assert page.status_code == 200
+    [card] = page.json()["blocks"]
+    [activity] = card["blocks"]
+    return activity["lines"]
+
+
+async def test_activity_shows_the_approval_and_announcements_without_skips_or_writes(runtime, box):
+    memo, run, _ = await review_memo(runtime, box, "Poster")
+    await answer_the_ask(runtime.engine, run.id, "continue", {})
+    await wait_for_the_end(runtime.engine, run.id)
+
+    lines = await list_activity(memo)
+    assert [(line["text"], line["mark"]) for line in lines] == [
+        ("Sent to the printer.", "app"),
+        ("op@example.com approved the memo.", "person"),
+        ("Druks asked for approval.", "app"),
+        ("Drafted Poster: First.", "app"),
+    ]
+    assert lines[0]["workflow"] == "Review memo"
+    assert await list_feed_lines(runtime, "step.announced", memo) == [
+        "Drafted Poster: First.",
+        "Sent to the printer.",
+    ]
+
+
+async def test_an_event_that_uses_the_callers_account_adds_no_personal_start(runtime, box):
+    workflow = get_workflow("run_peers.greet_lead")
+    lead = await add_row(runtime.engine, workflow.subject, email="new@example.com")
+    answering_scripts(box)
+    async with get_session(runtime.engine) as session:
+        caller = await Account.get_default(session)
+
+    async def greet(sender):
+        return await workflow.start({"note": "Hello"}, subject=lead)
+
+    token = current_account_id.set(caller.id)
+    try:
+        with signal("lead.added").connected_to(greet):
+            await publish("lead.added")
+    finally:
+        current_account_id.reset(token)
+    [work] = await list_ended_runs(runtime, workflow.kind, lead)
+    assert work.account_id == caller.id
+    assert [line["text"] for line in await list_activity(lead)] == ["Sent a greeting."]
+
+
+async def test_only_the_records_own_questions_and_announcements_add_a_last_tab(runtime):
+    async with session_scope(), asgi_client(admin_api()) as client:
+        app = app_registry.get("run_peers")
+        tabs = {page.name: [child.label for child in page.children] for page in app.pages()}
+        assert tabs["product"] == ["Peers", "Sightings", "Activity"]
+        assert tabs["desk"] == ["Products"]
+        assert tabs["lead"] == ["Activity"]
+        product = await add_row(
+            runtime.engine, get_workflow("run_peers.read_product").subject, repo="tabs"
+        )
+        page = await client.get(f"/api/run_peers/pages/product/{product.id}/activity")
+        assert page.json()["tabCounts"] == {"product.peers": 0, "product.sightings": 0}
+
+
+async def test_activity_follows_lists_in_both_directions_without_siblings(runtime):
+    desks = get_workflow("run_peers.update_desk").subject
+    products = get_workflow("run_peers.read_product").subject
+    desk = await add_row(runtime.engine, desks, code="News")
+    post = await add_row(runtime.engine, products, _desk_id=desk.id, repo="Launch")
+    other = await add_row(runtime.engine, products, _desk_id=desk.id, repo="Preview")
+    copy = await add_row(runtime.engine, runtime.workflow.subject, _product_id=post.id, repo="Copy")
+    async with session_scope(runtime.engine) as session:
+        for row, name in [
+            (desk, "update_desk"),
+            (post, "read_product"),
+            (other, "read_product"),
+            (copy, "score_peer"),
+        ]:
+            await Event.emit(
+                session,
+                app="run_peers",
+                subject=row.identity,
+                kind=f"run_peers.{name}",
+                type="step.announced",
+                facts={"summary": "Saved."},
+            )
+
+    lines = await list_activity(post)
+    assert [line.get("row", {}).get("label") for line in lines] == ["Copy", None, "News"]
+    assert lines[0]["row"]["subject"] == {"subjectType": "peer", "subjectId": str(copy.id)}
+    assert [line["row"]["label"] for line in (await list_activity(copy))[1:]] == ["Launch", "News"]
+
+
+async def test_activity_hides_the_line_of_a_row_the_caller_cannot_see(runtime, monkeypatch):
+    product = await add_row(
+        runtime.engine, get_workflow("run_peers.read_product").subject, repo="private"
+    )
+    peers = runtime.workflow.subject
+    private = await add_row(runtime.engine, peers, _product_id=product.id, repo="private")
+    shared = await add_row(runtime.engine, peers, _product_id=product.id, repo="shared")
+    async with session_scope(runtime.engine) as session:
+        for row in (shared, private):
+            await Event.emit(
+                session,
+                app="run_peers",
+                subject=row.identity,
+                kind=runtime.workflow.kind,
+                type="step.announced",
+                facts={"summary": row.key},
+            )
+    monkeypatch.setattr(peers, "is_visible_to", lambda row, account: row.id != private.id)
+
+    assert [line["text"] for line in await list_activity(product)] == ["shared"]
+
+
+async def test_a_failure_leaves_the_three_newest_lines_under_the_failure_card(runtime, box):
+    memo, run, _ = await review_memo(runtime, box, "Flyer")
+    box.script = AsyncMock(return_value=subprocess.CompletedProcess([], 1, "", "No paper."))
+    await answer_the_ask(runtime.engine, run.id, "continue", {})
+    failed = await wait_for_the_end(runtime.engine, run.id)
+    async with session_scope(runtime.engine), asgi_client(admin_api()) as client:
+        page = await client.get(f"/api/run_peers/pages/memo/{memo.id}")
+
+    [columns] = page.json()["blocks"][0]["blocks"]
+    gate, card = columns["blocks"][0]["blocks"]
+    assert gate["status"]["state"] == "failed"
+    assert card["title"] == "What happened"
+    assert [line["text"] for line in card["blocks"][0]["lines"]] == [
+        failed.failure,
+        "op@example.com approved the memo.",
+        "Druks asked for approval.",
+    ]
+
+
 async def test_approve_gives_the_next_step_the_edited_draft_and_its_approval(runtime, box):
     memo, run, _ = await review_memo(runtime, box, "edited", questions=["When?"])
     answer = await answer_gate(
@@ -3197,11 +3347,12 @@ async def test_approve_gives_the_next_step_the_edited_draft_and_its_approval(run
 
 
 async def test_reject_names_the_row_in_the_answer(runtime, box):
-    _, run, _ = await review_memo(runtime, box, "Launch video")
+    memo, run, _ = await review_memo(runtime, box, "Launch video")
     answer = await answer_gate(run, "stop")
     await wait_for_the_end(runtime.engine, run.id)
 
     assert answer["message"] == "**Launch video** rejected."
+    assert (await list_activity(memo))[0]["text"] == "op@example.com rejected the memo."
 
 
 async def test_request_changes_names_the_row_in_the_answer(runtime, box):
@@ -3228,6 +3379,10 @@ async def test_an_answer_without_approval_names_the_row_as_it_is_now(runtime, bo
     await wait_for_the_end(runtime.engine, run_id)
 
     assert answer["message"] == "Answer sent for **New date**."
+    assert [line["text"] for line in await list_activity(memo)] == [
+        "op@example.com answered.",
+        "Druks asked a question.",
+    ]
 
 
 async def test_an_answer_without_a_row_names_the_workflow(runtime, box):
@@ -3349,6 +3504,18 @@ async def test_replay_reuses_the_request_and_the_second_draft(runtime, box):
     assert (await wait_for_the_end(runtime.engine, first.id)).state == RunState.FINISHED
     assert box.run_agent.await_count == 2
     assert len(await list_feed_lines(runtime, "changes.requested", memo)) == 1
+    assert await list_feed_lines(runtime, "step.announced", memo) == [
+        "Drafted recovery: First.",
+        "Drafted recovery: Second.",
+        "Compared.",
+        "Revised.",
+        "Sent to the printer.",
+    ]
+    people = [line for line in await list_activity(memo) if line["mark"] == "person"]
+    assert [(line["text"], line["note"]) for line in people] == [
+        ("op@example.com approved the memo.", ""),
+        ("op@example.com requested changes.", "Add a link."),
+    ]
     [sent] = list_stdins(box, "send")
     assert sent["workflow"]["note"] == "Add a link."
 
@@ -3528,6 +3695,10 @@ async def test_stop_ends_the_run_as_finished_and_the_feed_names_the_person(runti
     box.script.assert_not_awaited()
     assert await list_feed_lines(runtime, "run.stopped", peer) == [
         "clarify: stopped by op@example.com"
+    ]
+    assert [line["text"] for line in await list_activity(peer)] == [
+        "op@example.com stopped the work.",
+        "Druks asked a question.",
     ]
 
 

@@ -50,6 +50,14 @@
       "controls": []
     },
     {
+      "block": "subject_activity",
+      "subject": { "subjectType": "note", "subjectId": "7" },
+      "limit": 200,
+      "lines": [
+        { "when": "2026-08-29T09:14:02Z", "mark": "app", "text": "Gist saved.", "workflow": "Summarize" }
+      ]
+    },
+    {
       "block": "timeline",
       "title": "Timeline",
       "items": [

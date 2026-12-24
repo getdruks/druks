@@ -11,7 +11,7 @@ import { GateControls, WorkflowFailure } from './GateControls'
 import { Chart, Controls, Facts, ImageGallery, List, Metrics, Table } from './DataBlocks'
 import { ActionButton, Form, useAction } from './Form'
 import { LinkControl } from './LinkControl'
-import { Files, Image, Progress, Timeline, Video } from './RunBlocks'
+import { Files, Image, Progress, SubjectActivity, Timeline, Video } from './RunBlocks'
 import {
   HasTextFormContext,
   hrefForLink,
@@ -130,6 +130,8 @@ function BlockContent({ block }: { block: Block }) {
       }
       if (!block.status.gate || !block.status.run) return null
       return <GateControls key={block.status.run} run={block.status.run} expected={target?.parkedAt} />
+    case 'subject_activity':
+      return <SubjectActivity lines={block.lines} />
     case 'timeline':
       return <Timeline title={block.title} items={block.items} />
     case 'progress':

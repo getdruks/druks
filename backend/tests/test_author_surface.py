@@ -102,6 +102,7 @@ AUTHOR_SURFACE = {
         "SelectField",
         "Stack",
         "StatusValue",
+        "SubjectActivity",
         "SubjectStatus",
         "Table",
         "TableColumn",

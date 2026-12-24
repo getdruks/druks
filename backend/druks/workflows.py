@@ -173,7 +173,7 @@ from druks.services.base import Connection
 from druks.services.exceptions import ServiceNotConnectedError
 from druks.services.sign_ins import list_connections, list_sign_ins
 from druks.settings import get_settings
-from druks.signals import publish
+from druks.signals import is_publishing, publish
 from druks.skills.models import Skill
 from druks.teams.exceptions import AppAccessDenied
 from druks.teams.models import Team
@@ -1009,6 +1009,9 @@ async def _emit_run_event(
             # columns of the row. A read of one of them is then implicit IO.
             key = run.subject_key
             gate = run.input_gate if state == RunState.RUNNING and result else None
+            approves = None
+            if gate and run.input_request:
+                approves = run.input_request.get("approves")
             # A run that leaves its question closes the question's messages. A park whose
             # step runs again already finds its own gate. A park then never closes one.
             if run.input_gate and state != RunState.PARKED:
@@ -1035,6 +1038,7 @@ async def _emit_run_event(
                         key=key,
                         result=result,
                         gate=gate,
+                        approves=approves,
                     )
                 return {"kind": run.kind, "subject": subject, "payload": payload}
 
@@ -1071,6 +1075,7 @@ async def _log_run_event(
     key: str | None,
     result=None,
     gate: str | None = None,
+    approves: str | None = None,
 ) -> dict:
     # One event for each recorded transition: the run-level granularity of the feed. It
     # reads the row that the step wrote, so that the gate and the failure are in the event
@@ -1091,6 +1096,11 @@ async def _log_run_event(
         facts["result"] = result.model_dump(mode="json")
     elif isinstance(result, dict):
         facts["result"] = result
+    recorded = facts
+    if approves:
+        # The answer keeps the approval that its question asked for, because the question
+        # is another event. A subscriber gets the payload of before.
+        recorded = facts | {"approves": approves}
     await Event.emit(
         session,
         type=WorkflowEvent.for_state(state),
@@ -1098,7 +1108,7 @@ async def _log_run_event(
         key=key,
         run=run.id,
         kind=run.kind,
-        facts=facts,
+        facts=recorded,
         app=run.app,
     )
     return {"run": run.id, "kind": run.kind, **facts}
@@ -2038,6 +2048,7 @@ class Workflow:
             subject=subject.identity if subject else None,
             subject_key=subject.key if subject else None,
             account_id=account_id,
+            is_requested=True,
         )
 
     @classmethod
@@ -2048,6 +2059,7 @@ class Workflow:
         subject: dict | None,
         subject_key: str | None,
         account_id: str | None,
+        is_requested: bool = False,
     ) -> str:
         """What ``start`` does, from the identity and the key of the subject. It reads no
         row of the subject, so a replay takes the same path when the row is gone."""
@@ -2207,9 +2219,23 @@ class Workflow:
                 schedule_item=current_schedule_item.get(),
             )
             if subject:
+                facts = {}
+                # Only a start that a person asked for names the person. A subscriber runs
+                # in the request of the person whose action published its event, and that
+                # start belongs to the event.
+                if (
+                    is_requested
+                    and not started_by
+                    and not is_publishing.get()
+                    and not DBOS.workflow_id
+                    and not current_schedule_id.get()
+                    and (caller := await Account.get_caller(session))
+                ):
+                    facts["person"] = caller.username
                 await Event.emit(
                     session,
                     type=WorkflowEvent.SCHEDULED,
+                    facts=facts,
                     subject=subject,
                     key=subject_key,
                     run=workflow_id,

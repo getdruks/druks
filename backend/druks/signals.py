@@ -1,5 +1,6 @@
 import inspect
 from collections.abc import Awaitable, Callable
+from contextvars import ContextVar
 from typing import Any
 
 from blinker import signal
@@ -9,6 +10,10 @@ from druks.apps.exceptions import SubscriberDeclarationError
 __all__ = ["subscribe"]
 
 Subscriber = Callable[..., Awaitable[None]]
+
+# A subscriber runs in the request that published its event. Workflow.start reads this, so
+# that a start in a subscriber is not a start by the person of that request.
+is_publishing: ContextVar[bool] = ContextVar("is_publishing", default=False)
 
 # Published so filters can match them, never handed to a body: the run row and its
 # durable kind are the substrate's, and a subscriber reacts to the subject.
@@ -96,4 +101,8 @@ async def publish(name: str, /, **kwargs: Any) -> None:
     ``announce`` fan-out) enable DBOS retries. Delivery is therefore
     at-least-once — subscribers must be idempotent. The name is the sender, so one
     receiver of many signals knows which one it got."""
-    await signal(name).send_async(name, **kwargs)
+    token = is_publishing.set(True)
+    try:
+        await signal(name).send_async(name, **kwargs)
+    finally:
+        is_publishing.reset(token)

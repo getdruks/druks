@@ -10,6 +10,7 @@ from types import ModuleType
 import pydantic
 import pydantic_core
 from sqlalchemy import CTE, Select, Subquery, Text, case, cast, func, literal, null, select
+from sqlalchemy.ext.asyncio import AsyncSession
 from sqlalchemy.orm import load_only, raiseload, selectinload
 from sqlalchemy.sql import ColumnElement
 
@@ -84,17 +85,10 @@ def select_runs_needing_attention(
     app: type[App],
     subject_types: Sequence[str],
     account: Account | None,
-    *,
-    row_id: int | None = None,
 ) -> Subquery:
     """The rows that need the caller or have stopped. A question for someone else
     still takes precedence over a failure on the same row."""
-    identities = None
-    if row_id:
-        identities = [(subject_type, str(row_id)) for subject_type in subject_types]
-    status_runs = Run.get_status_runs(
-        [workflow.kind for workflow in app.workflows.all()], account, identities=identities
-    )
+    status_runs = Run.get_status_runs([workflow.kind for workflow in app.workflows.all()], account)
     return (
         select(status_runs)
         .where(
@@ -120,6 +114,41 @@ def get_records_by_model(
     return {
         getattr(module, record.name): record for record in manifest.records if record.name in names
     }
+
+
+async def list_rows_above_and_below(
+    app: type[App], session: AsyncSession, row, account: Account | None
+) -> list[models.StoredSubject]:
+    """The rows with a page that ``account`` sees above ``row`` and below it in the lists
+    of the App file: the row that lists it, the row that lists that one, and so on, and
+    each row that it lists, at any depth. A row beside it, in the same list, is not one
+    of them. The activity of ``row`` also shows the facts of these rows."""
+    manifest = app.manifest
+    module = sys.modules[f"{app.package}.manifest"]
+    pages = get_records_by_model(module, manifest)
+    records = {record.name: record for record in manifest.records}
+    related = []
+    record = pages[type(row)]
+    above = row
+    while owners := [
+        (owner, column) for owner, column in list_owners(manifest, record) if getattr(above, column)
+    ]:
+        [(record, column), *_] = owners
+        above = await session.get(getattr(module, record.name), getattr(above, column))
+        related.append(above)
+    lists = [(pages[type(row)], [row.id])]
+    while lists:
+        record, ids = lists.pop()
+        for field in record.fields:
+            if not (field.many and field.type in records):
+                continue
+            model = getattr(module, field.type)
+            statement = select(model).where(model.__table__.c[record.link_column].in_(ids))
+            below = (await session.scalars(statement)).all()
+            if below:
+                lists.append((records[field.type], [each.id for each in below]))
+                related.extend(below)
+    return [each for each in related if type(each) in pages and each.is_visible_to(account)]
 
 
 def has_no_row_page(work: CTE | Subquery, subject_types: Sequence[str]) -> ColumnElement[bool]:
@@ -937,9 +966,17 @@ def discover(app: type[App], manifest: spec.App) -> list[ModuleType]:
                 declare_page(f"/{name}/add", f"add:{name}", title, read_add)
         return listing
 
-    def make_row_page(record: spec.Record, name: str, field: spec.Field | None = None):
+    def make_row_page(
+        record: spec.Record,
+        name: str,
+        field: spec.Field | None = None,
+        *,
+        is_activity: bool = False,
+    ):
         async def read_row(row_id: int, edit: bool = False) -> ui.Page:
-            return await get_record_page(app, manifest, record, row_id, field, is_edit=edit)
+            return await get_record_page(
+                app, manifest, record, row_id, field, is_edit=edit, is_activity=is_activity
+            )
 
         # A page is named for its function, and Druks finds its app by its module.
         read_row.__name__ = name
@@ -969,6 +1006,13 @@ def discover(app: type[App], manifest: spec.App) -> list[ModuleType]:
                 row_page.child(f"/{field.name}", label=field.get_label())(
                     make_row_page(record, f"{name}.{field.name}", field)
                 )
+        if manifest.has_activity(record):
+            activity_path = "activity"
+            if any(child.path == "/activity" for child in row_page.children):
+                activity_path = "row-activity"
+            row_page.child(f"/{activity_path}", label="Activity")(
+                make_row_page(record, f"{name}.{activity_path}", is_activity=True)
+            )
     return modules
 
 
@@ -997,6 +1041,7 @@ async def get_record_page(
     list_field: spec.Field | None = None,
     *,
     is_edit: bool = False,
+    is_activity: bool = False,
 ) -> ui.Page:
     """The page of the row ``row_id`` of ``record``, for the caller. A row with a sign-in
     of another person is a row that does not exist. Each tab shows the path and the
@@ -1013,7 +1058,10 @@ async def get_record_page(
     Only a record with a workflow has Remove. It appears during the edit, or on
     Overview when the row has no editable fields.
 
-    A tab for ``list_field`` shows the section of ``get_listed_section``."""
+    A tab for ``list_field`` shows the section of ``get_listed_section``. With
+    ``is_activity``, the tab shows the activity of the row. A record with that tab also
+    shows the last three lines on Overview, in "What happened" under the question or
+    failure, while Druks works on the row or after the work stopped."""
     module = sys.modules[f"{app.package}.manifest"]
     model = getattr(module, record.name)
     session = db_session()
@@ -1038,6 +1086,14 @@ async def get_record_page(
         totals = (await session.execute(select(*counts.values()))).one()
         tab_counts = dict(zip(counts, totals, strict=True))
     status = ui.SubjectStatus(row) if record.name in subjects else None
+    if is_activity:
+        return RecordPage(
+            str(row),
+            parents=parents,
+            status=status,
+            tab_counts=tab_counts,
+            blocks=[ui.Card(blocks=[ui.SubjectActivity(row)])],
+        )
     if list_field:
         section = await get_listed_section(app, manifest, record, list_field, row)
         [table, *_] = section.blocks
@@ -1143,24 +1199,37 @@ async def get_record_page(
             content = get_file_block(ui.FileSummary.model_validate(value))
         main.append(ui.Card(title=field.get_label(), blocks=[content]))
 
-    question = [ui.GateControls(row)] if status else []
-    blocks = [*question, *main]
-    if facts:
-        details = ui.Card(title="Details", blocks=[ui.Facts(facts)])
-        if main:
-            # The question is in the column of the texts, so Details keeps its place.
-            blocks = [ui.Columns([ui.Stack([*question, *main]), details], layout="sidebar")]
-        else:
-            blocks = [*question, details]
     question_links = []
     if status:
-        work = select_runs_needing_attention(app, [model.subject_type], account, row_id=row.id)
-        if await session.scalar(select(work.c.needs_answer)):
+        work = Run.get_status_runs(
+            [workflow.kind for workflow in app.workflows.all()],
+            account,
+            identities=[(model.subject_type, str(row.id))],
+        )
+        current = (await session.execute(select(work.c.needs_answer, work.c.state))).first()
+        if current and current.needs_answer:
             attention = await list_rows_needing_attention(app, manifest, account)
             questions = [subject for subject, _, needs_answer, *_ in attention if needs_answer]
             # Another person can answer between the two reads.
             if row in questions:
                 question_links = [ui.Link(subject=each) for each in questions]
+        is_shown = current and current.state in (
+            *STOPPED_STATES,
+            RunState.SCHEDULED,
+            RunState.RUNNING,
+        )
+        if is_shown and manifest.has_activity(record):
+            main.insert(
+                0, ui.Card(title="What happened", blocks=[ui.SubjectActivity(row, limit=3)])
+            )
+    question = [ui.GateControls(row)] if status else []
+    blocks = [*question, *main]
+    if facts:
+        details = ui.Card(title="Details", blocks=[ui.Facts(facts)])
+        if main:
+            blocks = [ui.Columns([ui.Stack(blocks), details], layout="sidebar")]
+        else:
+            blocks = [*question, details]
     return RecordPage(
         str(row),
         parents=parents,

@@ -23,6 +23,36 @@ function renderBlocks(blocks: Block[]) {
 const ACTIVE = { value: 'status', label: 'active', tone: 'active', link: null } as const
 const DONE = { value: 'status', label: 'done', tone: 'success', link: null } as const
 
+describe('SubjectActivity', () => {
+  it('keeps the newest line first with its mark, note, links and local time', () => {
+    renderBlocks([{
+      block: 'subject_activity',
+      subject: { subjectType: 'note', subjectId: '7' },
+      limit: 3,
+      lines: [
+        { when: '2026-12-17T09:04:00Z', mark: 'failure', text: 'No paper.' },
+        {
+          when: '2026-12-17T10:03:00+01:00', mark: 'app', workflow: 'Print',
+          text: 'Sent to the [printer](https://example.com/printer).',
+          row: { block: 'link', label: 'Draft', page: '', url: '', arguments: {}, subject: { subjectType: 'copy', subjectId: '8' } },
+        },
+        {
+          when: '2026-12-16T11:20:00Z', mark: 'person',
+          text: 'sam@example.com requested changes.', note: 'Add a date.',
+        },
+      ],
+    }])
+
+    const lines = screen.getAllByRole('listitem')
+    expect(lines.map(line => line.dataset.mark)).toEqual(['failure', 'app', 'person'])
+    expect(lines[0]?.textContent).toContain('No paper.')
+    expect(lines[1]?.textContent).toContain('Thu 17 Dec, 09:03 · Print · Draft')
+    expect(screen.getByRole('link', { name: 'printer' }).getAttribute('href')).toBe('https://example.com/printer')
+    expect(screen.getByRole('link', { name: 'Draft' }).getAttribute('href')).toBe('/field_notes/copy/8')
+    expect(lines[2]?.querySelector('blockquote')?.textContent).toBe('Add a date.')
+  })
+})
+
 describe('Timeline', () => {
   it('shows the items in the order Druks ordered them', () => {
     const { container } = renderBlocks([
