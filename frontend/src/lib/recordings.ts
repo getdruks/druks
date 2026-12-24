@@ -14,7 +14,7 @@ export function useRecordings(filters: Parameters<typeof api.browserRecordings>[
 }
 
 export function recordingTitle({ title, conversationId, site }: BrowserRecording) {
-  return title ?? (conversationId ? 'New conversation' : site)
+  return title ?? (conversationId ? 'New conversation' : site ?? 'Browser')
 }
 
 export function playedTime(seconds: number) {
