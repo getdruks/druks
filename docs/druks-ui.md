@@ -55,7 +55,7 @@ Stack  Columns
 Link  Action  Menu  Form                   controls
 Timeline  TimelineItem  Progress           run and artifact blocks
 ProgressStep  Image  Video  Files
-FileSummary  GateControls
+FileSummary  GateControls  SubjectActivity
 Chart  ChartSeries  ImageGallery           rich data blocks
 Metrics  Metric  Facts  Fact  Table
 TableColumn  TableRow  List
@@ -524,6 +524,7 @@ channel that draws no blocks sends the text. See how [Slack](#approvals-in-slack
 | `NumberValue` | The number with its unit. |
 | `TimeValue` | The time in UTC. |
 | `SubjectStatus` | The word that the dashboard shows. |
+| `SubjectActivity` | One item for each line, newest first: the time, then the sentence. The note of an answer is a quote under it. |
 | `ControlsValue` | Its links. In a review's context, its actions too. |
 
 A link is a link in text when its `url` holds its address. A link to a page or
@@ -1216,7 +1217,7 @@ input than they store:
 
 | Field | Author passes | Druks stores |
 | --- | --- | --- |
-| `Page.follows`, `Section.follows`, `Link.subject`, `GateControls.subject`, `SubjectStatus.subject` | a subject | `Follows` |
+| `Page.follows`, `Section.follows`, `Link.subject`, `GateControls.subject`, `SubjectStatus.subject`, `SubjectActivity.subject` | a subject | `Follows` |
 | `Files.files` | `druks.files.File` objects | `list[FileSummary]` |
 | `Metric.value`, `Fact.value`, `TableRow.cells`, `List.items` | a `str` | `TextValue` |
 | `Metric.value`, `Fact.value`, `TableRow.cells`, `List.items` | an `int` or a `float` | `NumberValue` |
@@ -1235,7 +1236,7 @@ refuses a `bool`, because Python counts it as a number and a reader does not.
 Block = Annotated[
     Text | Markdown | Quote | Section | Card | Cards | Callout | Divider
     | EmptyState
-    | Link | Action | Form | Timeline | Progress | Image | Video | Files
+    | Link | Action | Form | Timeline | Progress | SubjectActivity | Image | Video | Files
     | GateControls | Chart | ImageGallery | Metrics | Facts | Table | List
     | Stack | Columns,
     Discriminator("block"),
@@ -2277,6 +2278,35 @@ class SubjectStatus:
 The author writes `ui.SubjectStatus(target, working="auditing")`. Druks adds
 `status`, the status that the board reads, when it serves the page or reads the
 ask of a review.
+
+### SubjectActivity
+
+```python
+class SubjectActivity:
+    block: Literal["subject_activity"] = "subject_activity"
+    subject: Follows
+    limit: int = 200
+    lines: list[dict] = []
+```
+
+```json
+{"block": "subject_activity", "subject": {"subjectType": "note", "subjectId": "7"}, "limit": 3, "lines": [{"when": "2026-12-17T09:03:00Z", "mark": "app", "text": "Sent to the printer.", "workflow": "Print"}]}
+```
+
+The author writes `ui.SubjectActivity(note)`. The block shows what happened
+to the note, the newest line first, at most 200 lines.
+`ui.SubjectActivity(note, limit=3)` shows the newest three. Druks adds
+`lines` when it serves the page or reads the ask of a review. A stored block
+keeps no lines.
+
+Each line is one sentence with its time. Druks writes a line when it asks a
+person in Druks, when a person answers, when a person starts a workflow of
+the subject, and when the work fails. A workflow adds a line with a fact
+that has a `summary`:
+`await self.announce("note.printed", summary="Sent to the printer.")`.
+The summary is Markdown, and the label of the workflow shows after the time.
+A fact with no `summary` gives no line. The note of an answer shows under
+its line.
 
 ### TimeValue
 

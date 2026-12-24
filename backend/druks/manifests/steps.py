@@ -580,6 +580,9 @@ def declare_steps(
             if result:
                 values |= result["answer"]
                 written |= result["answer"]
+                if workflow_step.announce:
+                    summary = await getattr(self, f"step.{workflow_step.name}.announce")(values)
+                    await self.announce("step.announced", step=workflow_step.name, summary=summary)
             else:
                 await self.announce("step.skipped", summary=workflow_step.name)
         if workflow.runs.skip_unchanged and pin:
@@ -898,6 +901,17 @@ def declare_step(
                     session, sys.modules[type(self).__module__], record, records, row.id
                 )
         return given
+
+    async def get_announcement(self: Workflow, values: dict) -> str:
+        given = await read_given(self, values)
+        template = get_template_from_text(workflow_step.announce)
+        try:
+            return await template.render_async(**given)
+        except constants.TEMPLATE_ERRORS as error:
+            raise FatalError(
+                f"The step '{workflow_step.name}' cannot fill 'announce': {error}. "
+                "Correct the template."
+            ) from error
 
     async def read(
         self: Workflow, values: dict, acting: dict | None = None, *, is_first_try: bool = True
@@ -1570,20 +1584,23 @@ def declare_step(
 
     # The one place that tells what runs a step: a workflow of its own, an agent, a
     # person, or ``answer``, which runs a script or calls a client.
+    methods = {}
+    if workflow_step.announce:
+        methods[f"{attribute}.announce"] = get_announcement
     if workflow_file:
-        methods = {f"{attribute}.read": read_call, f"{attribute}.write": write_called_outputs}
+        methods |= {f"{attribute}.read": read_call, f"{attribute}.write": write_called_outputs}
         return methods, run_called, get_skip_reason, shape, try_called
     if workflow_step.ask:
-        methods = {f"{attribute}.read": read}
+        methods[f"{attribute}.read"] = read
         if workflow_step.approves:
             methods[f"{attribute}.write"] = write_approval
             return methods, save_answer, get_skip_reason, shape, None
         return methods, None, get_skip_reason, shape, None
     if instruction or (step_file and step_file.prompt):
-        methods = {f"{attribute}.read": read, f"{attribute}.write": write_agent_answer}
+        methods |= {f"{attribute}.read": read, f"{attribute}.write": write_agent_answer}
         run, try_answer = run_agent, try_agent
     else:
-        methods = {attribute: answer_step, f"{attribute}.write": write_answers}
+        methods |= {attribute: answer_step, f"{attribute}.write": write_answers}
         run, try_answer = run_script, try_script
     if actor:
         methods[f"{attribute}.actor"] = read_actor

@@ -1,9 +1,13 @@
 from datetime import UTC, datetime
+from unittest.mock import AsyncMock
 
 import httpx
 import pytest
+from dbos import DBOS
+from druks import ui
 from druks.chat.models import Conversation
 from druks.contrib.software_factory.workflows import PullRequestReview
+from druks.events.models import Event
 from druks.testing import seed_run
 from druks_field_notes.models import Note
 from druks_field_notes.workflows import Summarize
@@ -279,8 +283,8 @@ async def test_the_history_page_shows_the_domain_and_points_at_the_platform(
 ):
     page = (await druks_client.get(f"/api/field_notes/pages/notes/{note.id}/history")).json()
 
-    timeline, progress, pointer = page["blocks"]
-    # A domain event needs no status; the platform's own story is not here.
+    activity, timeline, progress, pointer = page["blocks"]
+    assert activity["lines"] == []
     assert timeline["items"][0]["title"] == "Captured"
     assert timeline["items"][0]["status"] is None
     # The note has no gist yet, and the page says so.
@@ -294,3 +298,54 @@ async def test_the_history_page_shows_the_domain_and_points_at_the_platform(
         "subject": {"subjectType": "note", "subjectId": str(note.id)},
         "tone": "default",
     }
+
+
+async def test_note_activity_reads_the_review_and_the_workflows_summary(
+    druks_client: httpx.AsyncClient, summarize, monkeypatch
+):
+    note = await summarize.subject
+    reply = {"action": "approve", "answered_by": "sam@example.com", "note": "Ready."}
+    monkeypatch.setattr(DBOS, "recv_async", AsyncMock(return_value=reply))
+    await summarize.review()
+    await summarize.announce("note.gist_approved")
+    await summarize.announce("note.printed", summary="Sent to the printer.")
+
+    page = (await druks_client.get(f"/api/field_notes/pages/notes/{note.id}/history")).json()
+    activity = ui.SubjectActivity.model_validate(page["blocks"][0])
+    assert [line["text"] for line in activity.lines] == [
+        "Sent to the printer.",
+        "sam@example.com approved the note.",
+        "Druks asked a question.",
+    ]
+    assert activity.lines[0]["workflow"] == "Summarize"
+    assert "> Ready." in activity.to_markdown()
+    assert "lines" not in activity.model_dump()
+
+
+async def test_note_activity_limits_visible_facts_before_it_serves_the_page(
+    druks_db, druks_client: httpx.AsyncClient, note: Note
+):
+    for number in range(201):
+        druks_db.add(
+            Event(
+                type="note.printed",
+                app="field_notes",
+                subject_type=note.subject_type,
+                subject_id=str(note.id),
+                payload={"kind": Summarize.kind, "summary": f"Copy {number}."},
+            )
+        )
+    await Event.emit(
+        druks_db,
+        type="fields.written",
+        app="field_notes",
+        subject=note.identity,
+        kind=Summarize.kind,
+        facts={"summary": "paper"},
+    )
+
+    page = (await druks_client.get(f"/api/field_notes/pages/notes/{note.id}/history")).json()
+
+    assert [line["text"] for line in page["blocks"][0]["lines"]] == [
+        f"Copy {number}." for number in range(200, 0, -1)
+    ]

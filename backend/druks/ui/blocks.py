@@ -672,6 +672,45 @@ class SubjectStatus(PageValue):
         return ""
 
 
+class SubjectActivity(PageBlock):
+    """What happened to one subject, newest first: what Druks asked and what a person
+    answered, each workflow that a person started, each failure, and each fact that a
+    workflow announced with a ``summary``. ``limit`` is the number of lines. Druks reads
+    ``lines`` each time it serves the block. A stored block keeps no lines."""
+
+    block: Literal["subject_activity"] = "subject_activity"
+    subject: Subject
+    limit: int = Field(default=200, ge=1, le=200)
+    lines: list[dict] = Field(default_factory=list, exclude=True)
+
+    def __init__(self, subject, **data):
+        super().__init__(subject=subject, **data)
+
+    @model_serializer(mode="wrap")
+    def _with_lines(
+        self, serialize: SerializerFunctionWrapHandler, info: SerializationInfo
+    ) -> dict:
+        if info.context and "activity" in info.context:
+            identity = (self.subject.subject_type, self.subject.subject_id)
+            lines = info.context["activity"][identity]
+            return {**serialize(self), "lines": lines[: self.limit]}
+        return serialize(self)
+
+    def to_markdown(self) -> str:
+        items = []
+        for line in self.lines:
+            time = _time(datetime.fromisoformat(line["when"]))
+            if workflow := line.get("workflow"):
+                time += f" · {workflow}"
+            if row := line.get("row"):
+                time += f" · {Link.model_validate(row).to_markdown()}"
+            item = f"{time}: {line['text']}"
+            if note := line.get("note"):
+                item += "\n" + _quote(note)
+            items.append(item)
+        return _bullets(items)
+
+
 class GateControls(PageBlock):
     """The question that needs an answer or the failure that stopped work on a subject."""
 
@@ -1331,6 +1370,7 @@ Block = Annotated[
     | EmptyState
     | Link
     | GateControls
+    | SubjectActivity
     | Timeline
     | Progress
     | Image

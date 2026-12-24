@@ -1076,6 +1076,17 @@ class Run(Base):
                 await session.commit()
         subject = await self.get_subject()
         if subject:
+            if caller := await Account.get_caller(self.session):
+                await Event.emit(
+                    self.session,
+                    type=WorkflowEvent.RETRIED,
+                    subject=subject,
+                    key=self.subject_key,
+                    run=workflow_id,
+                    kind=self.kind,
+                    facts={"person": caller.username},
+                    app=self.app,
+                )
             await publish(
                 WorkflowEvent.RETRIED,
                 subject=subject,

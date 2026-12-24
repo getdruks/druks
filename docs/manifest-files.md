@@ -97,6 +97,13 @@ First the check decides what one file can decide by itself:
   Only a step of a workflow and an event in `onEvent` take `when`. Only a step
   with `call` or `run` takes [`repeat`](#repeat-a-step). It needs `until`,
   `every` and `times`.
+- A step of an App file takes `announce`, a sentence for the Activity tab of
+  the row, such as `announce: "Sent to the printer."`. A `fail` step takes
+  none. The sentence is Markdown and a template. It reads `record`,
+  `workflow` and `now`, as `fail` does, and the outputs of its own step under
+  `workflow`. The step says the sentence one time, after it wrote its values.
+  A step with `repeat` says it after the try that met the condition. A
+  skipped step says nothing, and a replay does not say the sentence again.
 - A step with `remove` has a `where`, and only that step takes `where`.
   `remove` names a `many` field of the record of the workflow that lists a
   record with a key.
@@ -1805,6 +1812,29 @@ Druks shows the row count beside each table title. The table uses the
 fields at the side of the table. If the add form takes a link to
 the owner, it appears below the table. The form has no field for the link
 to this row, because it always sends this row.
+
+If a workflow of this record has a step with `ask` or a step with
+`announce`, **Activity** is the last tab. No key turns it on, and it has no
+count. It shows what happened to the row, the newest line first, at most
+200 lines. Each line is one sentence with its time:
+
+- Druks asked a person, and what the person answered: approved, rejected,
+  or requested changes, with the note under the line.
+- A person started a workflow.
+- The work failed, with the text of the failure.
+- Each sentence that a step gave with `announce`, with the label of its
+  workflow after the time.
+
+The tab also shows the lines of the row that lists this row, of the row
+that lists that one, and so on, and of each row that this row lists, at any
+depth. It does not show the lines of a row in the same list. A line of
+another row names that row after the time, and a person reads it only when
+they can see that row. A step with no `announce` gives no line, and the
+values that a step wrote are not lines.
+
+While Druks works on the row, and after the work stopped, Overview shows
+the newest three lines in **What happened**, under the question or the
+failure.
 
 The Overview header has one button for the workflows of the record that
 start `onDemand`. For one workflow, the button shows its `label`, or "Start"

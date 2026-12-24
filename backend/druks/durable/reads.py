@@ -9,11 +9,14 @@ from typing import TYPE_CHECKING, Literal
 from sqlalchemy import Engine
 from sqlalchemy.ext.asyncio import AsyncSession
 
+from druks import ui
 from druks.accounts.models import Account
 from druks.database import session_scope
 from druks.durable.exceptions import AgentCallNotFound
 from druks.durable.live import keepalive_comment, serialize_model_event
+from druks.events.models import Event
 from druks.registry import get_app
+from druks.ui.blocks import iter_parts
 
 from .enums import TERMINAL_STATES, RunState
 from .models import AgentCall, Artifact, Run
@@ -31,6 +34,7 @@ from .schemas import (
 )
 
 if TYPE_CHECKING:
+    from druks.apps import App
     from druks.workflows import Workflow
 
 _TRANSCRIPT_POLL_SECONDS = 0.5
@@ -122,6 +126,42 @@ async def get_statuses_for_subjects(
     return {
         identity: _status(status_runs.get(identity), retryable_run_ids) for identity in identities
     }
+
+
+async def get_activity_for_blocks(
+    session: AsyncSession, app: "type[App]", blocks: list[ui.Block], account: Account | None
+) -> dict[tuple[str, str], list[dict]]:
+    """The lines of each ``SubjectActivity`` in ``blocks``, by the identity of its
+    subject, for ``account``. A subject that the account cannot see has no lines. A line
+    of another row of the same chain of lists names that row in ``row``."""
+    # Two blocks can show one subject with two limits. One read serves the longer one.
+    limits = {}
+    for block in iter_parts(blocks, ui.SubjectActivity):
+        identity = (block.subject.subject_type, block.subject.subject_id)
+        limits[identity] = max(limits.get(identity, 0), block.limit)
+    subjects = {model.subject_type: model for model in app.subjects()}
+    activity = {}
+    for identity, limit in limits.items():
+        subject_type, subject_id = identity
+        lines = activity[identity] = []
+        # A block can name a subject of another app. This app has no facts about it.
+        model = subjects.get(subject_type)
+        if not model:
+            continue
+        subject = await model.get_or_none(id=subject_id)
+        if not subject or not subject.is_visible_to(account):
+            continue
+        related = {
+            (row.subject_type, str(row.id)): row
+            for row in await app._list_rows_above_and_below(session, subject, account)
+        }
+        statement = Event.select_activity(app.name, [identity, *related], limit)
+        for event in await session.scalars(statement):
+            line = event.get_activity_line()
+            if row := related.get((event.subject_type, event.subject_id)):
+                line["row"] = ui.Link(row.key, subject=row).model_dump(mode="json", by_alias=True)
+            lines.append(line)
+    return activity
 
 
 async def get_subject_response(

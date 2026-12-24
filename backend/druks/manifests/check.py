@@ -2065,6 +2065,20 @@ class Installation:
                 )
             if step.fail:
                 yield from check_template(step.fail, f"{key}.fail", records, [(record, values)])
+            if step.announce:
+                if step.fail:
+                    yield f"{key}.announce", "A 'fail' step ends the work. Remove 'announce'."
+                elif not place:
+                    yield f"{key}.announce", "Only an App file takes 'announce'. Remove 'announce'."
+                else:
+                    template = yield from check_template(
+                        step.announce, f"{key}.announce", records, [(record, reads[number + 1])]
+                    )
+                    if template and "workspace" in meta.find_undeclared_variables(template):
+                        yield (
+                            f"{key}.announce",
+                            "'announce' cannot read 'workspace'. Use record, workflow or now.",
+                        )
             if step.remove:
                 field = fields.get(step.remove)
 

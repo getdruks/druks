@@ -317,7 +317,9 @@ def declare_add(
                     ) from error
                 not_started.append({"workflow": workflow.name, "row": row_id, "needs": error.needs})
                 continue
-            run_id = await listener.start(given, subject=added)
+            run_id = await listener._start(
+                given, subject=added.identity, subject_key=added.key, account_id=None
+            )
             started.append({"workflow": workflow.name, "run": run_id})
         starts, change_not_started = await list_listeners(
             session,
@@ -1095,7 +1097,10 @@ async def start_listeners(session: AsyncSession, app: type[App], starts: list[di
     for entry in starts:
         listener = app.workflows.get(f"{app.name}.{entry['workflow']}")
         row = await session.get(listener.subject, entry["row"])
-        started.append({"workflow": entry["workflow"], "run": await listener.start(subject=row)})
+        run_id = await listener._start(
+            {}, subject=row.identity, subject_key=row.key, account_id=None
+        )
+        started.append({"workflow": entry["workflow"], "run": run_id})
     return started
 
 

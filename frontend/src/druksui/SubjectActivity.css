@@ -1,0 +1,71 @@
+/* A card of a page is as wide as its content. The card of the Activity tab fills the page. */
+.dui-page > .page-shell-body > .dui-card:has(> .dui-activity) {
+  inline-size: 100%;
+}
+
+.dui-activity {
+  margin: 0;
+  padding: 0;
+  list-style: none;
+  overflow-wrap: anywhere;
+}
+
+.dui-activity > li {
+  position: relative;
+  padding: 0 0 18px 26px;
+  font-size: 14px;
+  line-height: 1.45;
+  color: var(--druks-color-text-primary);
+}
+
+.dui-activity > li::before {
+  content: '';
+  position: absolute;
+  left: 5px;
+  top: 6px;
+  inline-size: 7px;
+  block-size: 7px;
+  border-radius: 50%;
+  background: var(--druks-color-border-control);
+}
+
+.dui-activity > li:not(:last-child)::after {
+  content: '';
+  position: absolute;
+  left: 8px;
+  top: 18px;
+  bottom: 0;
+  border-left: 1px solid var(--druks-color-border-default);
+}
+
+.dui-activity > [data-mark='person']::before { background: var(--druks-color-text-primary); }
+.dui-activity > [data-mark='failure']::before { background: var(--druks-color-status-danger); }
+.dui-activity > [data-mark='failure'] { font-weight: 500; }
+.dui-activity .druks-prose { color: inherit; font: inherit; }
+
+.dui-activity .druks-prose a[href^='http']::after {
+  content: ' ↗' / '';
+}
+
+.dui-activity > li > blockquote {
+  margin: 8px 0 0;
+  padding: 10px 14px;
+  border-radius: 8px;
+  background: var(--druks-color-surface-subtle);
+  font-size: 13.5px;
+  font-weight: 400;
+  white-space: pre-wrap;
+}
+
+.dui-activity-detail {
+  font-size: 12.5px;
+  font-weight: 400;
+  color: var(--druks-color-text-tertiary);
+}
+
+.dui-activity-detail .dui-link {
+  display: inline;
+  color: var(--druks-color-accent);
+  font: inherit;
+  text-decoration: underline;
+}

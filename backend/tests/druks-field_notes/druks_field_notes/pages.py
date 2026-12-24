@@ -228,6 +228,7 @@ async def note_history(note_id: int):
     return ui.Page(
         f"Note {note_id} history",
         blocks=[
+            ui.SubjectActivity(found),
             ui.Timeline(
                 [ui.TimelineItem(when=found.created_at, title="Captured")], title="This note"
             ),

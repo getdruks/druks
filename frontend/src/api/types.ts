@@ -401,6 +401,15 @@ export interface StatusValue {
   link: Link | null
 }
 
+export interface ActivityLine {
+  when: string
+  text: string
+  mark: 'app' | 'person' | 'failure'
+  note?: string
+  workflow?: string
+  row?: Link
+}
+
 export interface TimelineItem {
   when: string
   title: string
@@ -621,6 +630,7 @@ export type Block =
       follows: Follows | null
     }
   | { block: 'gate_controls'; subject: Follows; status: SubjectStatus }
+  | { block: 'subject_activity'; subject: Follows; limit: number; lines?: ActivityLine[] }
   | { block: 'timeline'; title: string; items: TimelineItem[] }
   | {
       block: 'progress'

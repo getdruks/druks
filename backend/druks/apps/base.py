@@ -41,7 +41,7 @@ if TYPE_CHECKING:
     from druks.durable.models import Run
     from druks.durable.schemas import SubjectStatus, SubjectSummary
     from druks.models import StoredSubject
-    from druks.ui import Page
+    from druks.ui import Block, Page
     from druks.ui.page import PageRoute
 
     # A check that the app owns returns a verdict on one of its own preconditions. It
@@ -321,10 +321,28 @@ class App:
         )
 
     @classmethod
+    async def get_activity_for_blocks(
+        cls, session: AsyncSession, blocks: "list[Block]", account: "Account | None"
+    ) -> dict[tuple[str, str], list[dict]]:
+        """The lines of each ``SubjectActivity`` in ``blocks``, by the
+        ``(subject_type, subject_id)`` of its subject, from the facts of this app alone."""
+        from druks.durable import reads
+
+        return await reads.get_activity_for_blocks(session, cls, blocks, account)
+
+    @classmethod
+    async def _list_rows_above_and_below(
+        cls, session: AsyncSession, subject: "StoredSubject", account: "Account | None"
+    ) -> "list[StoredSubject]":
+        """The rows whose facts the activity of ``subject`` also shows. An app of Python
+        has none, and the app of an App file overrides this."""
+        return []
+
+    @classmethod
     async def read_ask(cls, session: AsyncSession, run: "Run") -> dict:
         """The ask that ``run`` waits on, as Druks shows it. Each status in the blocks of
         its context holds where the work on its subject stands at this read, from the runs
-        of this app."""
+        of this app, and each ``SubjectActivity`` holds its lines."""
         from druks import ui
         from druks.accounts.models import Account
 
@@ -334,9 +352,12 @@ class App:
             stack := ui.Stack.from_context(ask.get("context", ""))
         ):
             account = await Account.get_caller(session)
-            statuses = await cls.get_statuses_for_subjects(session, stack.subjects(), account)
+            context = {
+                "statuses": await cls.get_statuses_for_subjects(session, stack.subjects(), account),
+                "activity": await cls.get_activity_for_blocks(session, stack.blocks, account),
+            }
             ask["context"] = [
-                block.model_dump(mode="json", by_alias=True, context={"statuses": statuses})
+                block.model_dump(mode="json", by_alias=True, context=context)
                 for block in stack.blocks
             ]
         return ask
@@ -704,10 +725,11 @@ class App:
                 raise PageContractError(cls.name, declaration.name, str(error)) from error
             session = db_session()
             account = await Account.get_caller(session)
-            statuses = await cls.get_statuses_for_subjects(session, page.subjects(), account)
-            return JSONResponse(
-                page.model_dump(mode="json", by_alias=True, context={"statuses": statuses})
-            )
+            context = {
+                "statuses": await cls.get_statuses_for_subjects(session, page.subjects(), account),
+                "activity": await cls.get_activity_for_blocks(session, page.blocks, account),
+            }
+            return JSONResponse(page.model_dump(mode="json", by_alias=True, context=context))
 
         return read_page
 

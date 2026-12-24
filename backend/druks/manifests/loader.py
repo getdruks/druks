@@ -149,6 +149,7 @@ def declare_app(
             "manifest": manifest,
             "_get_action_routes": classmethod(lambda app: actions.get_routes(app, manifest)),
             "_get_home_page": classmethod(lambda app: pages.get_home_page(app, manifest)),
+            "_list_rows_above_and_below": classmethod(pages.list_rows_above_and_below),
             "discover": classmethod(lambda app: pages.discover(app, manifest)),
             "on_startup": classmethod(steps.set_held_timers),
         },

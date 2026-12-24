@@ -1,8 +1,11 @@
 import { useState } from 'react'
 
-import type { FileSummary, ProgressStep, StatusValue, TimelineItem } from '../api/types'
+import type { ActivityLine, FileSummary, ProgressStep, StatusValue, TimelineItem } from '../api/types'
+import { Markdown } from '../components/Markdown'
 import { RelTime } from '../components/RelTime'
+import { useFormatters } from '../lib/preferences'
 import { LinkControl } from './LinkControl'
+import './SubjectActivity.css'
 
 // How much of one call a page block reads. A page can hold several.
 
@@ -12,6 +15,32 @@ export function Status({ status }: { status: StatusValue }) {
     return <LinkControl link={status.link} label={status.label} className={className} />
   }
   return <span className={className}>{status.label}</span>
+}
+
+/** What happened to a subject, newest first, as Druks ordered it. */
+export function SubjectActivity({ lines }: { lines?: ActivityLine[] }) {
+  const { timezone, clockTime } = useFormatters()
+  if (!lines?.length) return null
+  // en-GB writes "Thu, 17 Dec". The line shows "Thu 17 Dec, 09:03".
+  const day = new Intl.DateTimeFormat('en-GB', {
+    timeZone: timezone, weekday: 'short', day: 'numeric', month: 'short',
+  })
+  return (
+    <ul className="dui-activity">
+      {lines.map((line, index) => (
+        <li key={index} data-mark={line.mark}>
+          {/* Only a fact that a workflow announced has a workflow, and its text is Markdown. */}
+          {line.workflow ? <Markdown source={line.text} /> : line.text}
+          {line.note && <blockquote>{line.note}</blockquote>}
+          <div className="dui-activity-detail">
+            <time dateTime={line.when}>{day.format(new Date(line.when)).replace(',', '')}, {clockTime(line.when)}</time>
+            {line.workflow && ` · ${line.workflow}`}
+            {line.row && <> · <LinkControl link={line.row} /></>}
+          </div>
+        </li>
+      ))}
+    </ul>
+  )
 }
 
 export function Timeline({ title, items }: { title: string; items: TimelineItem[] }) {

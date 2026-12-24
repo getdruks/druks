@@ -1254,6 +1254,26 @@ def call(manifest, name, **arguments):
         ),
         (
             "peer-tracker.yaml",
+            lambda manifest: manifest["workflows"][0]["steps"].append(
+                {"name": "stop", "fail": "Stop.", "announce": "Stopped."}
+            ),
+            "workflows.0.steps.5.announce",
+            "A 'fail' step ends the work. Remove 'announce'.",
+        ),
+        (
+            "peer-tracker.yaml",
+            lambda manifest: step(manifest, "compare").update(announce="{{ workflow.missing }}"),
+            "workflows.0.steps.0.announce",
+            "'workflow.missing' names a value",
+        ),
+        (
+            "peer-tracker.yaml",
+            lambda manifest: step(manifest, "compare").update(announce="{{ workspace.path }}"),
+            "workflows.0.steps.0.announce",
+            "'announce' cannot read 'workspace'.",
+        ),
+        (
+            "peer-tracker.yaml",
             lambda manifest: fields(manifest)[3].update(type="mailgun"),
             "records.0.fields.3.type",
             "'mailgun' is a service that nobody signs in to",

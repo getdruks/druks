@@ -682,6 +682,7 @@ class WorkflowStep(Part):
     arguments: dict[str, JsonValue] = pydantic.Field({}, alias="with")
     once: bool = False
     fail: str = pydantic.Field("", min_length=1)
+    announce: str = pydantic.Field("", min_length=1)
     remove: Slug = ""
     where: str = pydantic.Field("", min_length=1)
     # Each service whose sign-in the box or the call gets, with a dot and a name of what
@@ -1119,6 +1120,16 @@ class App(Manifest):
     @property
     def subjects(self) -> set[str]:
         return {workflow.record for workflow in self.workflows if workflow.record}
+
+    def has_activity(self, record: Record) -> bool:
+        """Whether the page of a row of ``record`` has the Activity tab: a workflow of the
+        record asks a person or announces a fact."""
+        return any(
+            step.ask or step.announce
+            for workflow in self.workflows
+            if workflow.record == record.name
+            for step in workflow.steps
+        )
 
     @property
     def records_with_pages(self) -> set[str]:

@@ -102,6 +102,17 @@ description: Follows what each peer ships.
 """
 
 
+@pytest.fixture(autouse=True)
+def _no_listener_start(monkeypatch):
+    # An add, an edit and a remove of a row start the workflows that listen to the row.
+    # No engine runs here, so each of those starts is a no-op, as the start that a person
+    # asks for is.
+    async def start(*args, **kwargs):
+        return ""
+
+    monkeypatch.setattr("druks.workflows.Workflow._start", classmethod(start))
+
+
 def test_an_app_file_in_the_manifests_folder_is_an_app(manifests):
     (manifests / "peer-tracker.yaml").write_text(APP_FILE)
 
@@ -2340,11 +2351,14 @@ async def test_a_form_and_a_start_take_a_user_by_username_and_refuse_one_who_can
     await Team.create(druks_db, name="Desk", member_ids=[ana.id], apps=["user_desk"])
     started = []
 
-    async def start(inputs, subject=None):
+    async def start(inputs, **kwargs):
         started.append(inputs)
         return "run-1"
 
-    monkeypatch.setattr(get_workflow("user_desk.assign"), "start", start)
+    assign = get_workflow("user_desk.assign")
+    # The add starts the workflow that listens, and the person starts it after that.
+    monkeypatch.setattr(assign, "_start", start)
+    monkeypatch.setattr(assign, "start", start)
     tickets = "/api/user_desk/actions/records/ticket"
     refusal = (
         "'owner' gives the user 'bo@example.com', who cannot use the app 'user_desk'. Ask an "
@@ -2465,11 +2479,11 @@ async def test_the_add_form_uploads_a_file_and_an_edit_keeps_it_unless_it_gives_
     await Team.create(druks_db, name="Desk", member_ids=[ana.id], apps=["file_desk"])
     started = []
 
-    async def start(inputs, subject=None):
+    async def start(inputs, **kwargs):
         started.append(inputs)
         return "run-1"
 
-    monkeypatch.setattr(get_workflow("file_desk.review"), "start", start)
+    monkeypatch.setattr(get_workflow("file_desk.review"), "_start", start)
     creatives = "/api/file_desk/actions/records/creative"
 
     def read_asset():
@@ -2536,7 +2550,7 @@ async def test_an_add_an_edit_and_a_start_refuse_a_file_that_another_app_holds(
 ):
     records = await load_records(manifests, druks_db, "file_owner", FILE_FIELD)
     stamp = AsyncMock(return_value="run-1")
-    monkeypatch.setattr(get_workflow("file_owner.review"), "start", AsyncMock())
+    monkeypatch.setattr(get_workflow("file_owner.review"), "_start", AsyncMock())
     monkeypatch.setattr(get_workflow("file_owner.stamp"), "start", stamp)
     own = await store_file("file_owner", "own.png", "image/png")
     other = await store_file("peer_tracker", "other.png", "image/png")
@@ -3143,7 +3157,7 @@ async def test_only_a_change_of_the_named_field_starts_the_workflow(
     book = await add_row(druks_db, records.Book, {"title": "Dune", "stage": "new"})
     await add_row(druks_db, records.Loan, {"reader": "ana", "book": book})
     notify = AsyncMock(return_value="run-1")
-    monkeypatch.setattr(get_workflow(f"{app}.notify"), "start", notify)
+    monkeypatch.setattr(get_workflow(f"{app}.notify"), "_start", notify)
     edit = f"/api/{app}/actions/records/book/{book}/edit"
 
     async with asgi_client(mount_app_files()) as client:
@@ -3152,7 +3166,7 @@ async def test_only_a_change_of_the_named_field_starts_the_workflow(
 
     assert moved.json()["started"] == []
     assert read.json()["started"] == [{"workflow": "notify", "run": "run-1"}]
-    assert str(notify.await_args.kwargs["subject"]) == key
+    assert notify.await_args.kwargs["subject_key"] == key
 
 
 async def test_a_list_starts_the_workflow_when_a_row_joins_or_leaves(
@@ -4603,6 +4617,23 @@ async def test_each_tab_counts_only_the_rows_in_each_list_of_its_owner(
             page = (await client.get(f"/api/post_tabs/pages{path}")).json()
             assert page["tabCounts"] == {"article.replies": 1, "article.drafts": 0}
             assert page["title"] == "Launch video"
+
+
+async def test_a_list_named_activity_keeps_its_address_beside_the_activity_tab(
+    manifests, declared_services, druks_db
+):
+    posts = POSTS.replace("name: replies", "name: activity").replace(
+        'name: write, run: "true"', 'name: write, run: "true", announce: "Saved."'
+    )
+    await load_records(manifests, druks_db, "post_activity", posts)
+
+    overview = next(page for page in get_app("post_activity").pages() if page.name == "article")
+
+    assert [(tab.label, tab.path) for tab in overview.children] == [
+        ("Comments", "/activity"),
+        ("Drafts", "/drafts"),
+        ("Activity", "/row-activity"),
+    ]
 
 
 async def test_the_row_controls_depend_on_the_tab_and_edit_mode(
