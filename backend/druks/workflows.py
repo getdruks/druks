@@ -526,6 +526,16 @@ class AskReply(Gate):
     answers: dict[str, str] = Field(default_factory=dict)
 
 
+class AskReplyWithNote(AskReply):
+    """An answer to an ``ask`` step that has ``requestChanges``. ``request_changes`` holds
+    ``note``, what the person wants changed, and the run goes back to an earlier step."""
+
+    # The gate of each ``ask`` step. Each place that reads the gate of a run sees one name.
+    name = AskReply.name
+    action: Literal["continue", "request_changes", "stop"]
+    note: str = ""
+
+
 class YesNo(Gate):
     """A built-in yes or no decision, with an optional note."""
 
@@ -573,8 +583,9 @@ async def _park(
             Stack.from_context(input_request["context"]).to_markdown()
         if action := gate.model_fields.get("action"):
             # A request for changes needs a note to guide the next pass, unless the ask
-            # carries its own context. Every place that takes an answer reads this.
-            is_guided = bool(stack or context and context.strip())
+            # carries its own context. The context of an ``ask`` step is what the person
+            # decides on, so it guides nothing. Every place that takes an answer reads this.
+            is_guided = gate.name != AskReply.name and bool(stack or context and context.strip())
             input_request["controls"] = [
                 {"id": control, "note_required": control == "request_changes" and not is_guided}
                 for control in input_request.get("controls", get_args(action.annotation))

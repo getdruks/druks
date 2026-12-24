@@ -210,6 +210,10 @@ def declare_steps(
 
     At an ``ask`` step, the run waits for a person, with the controls ``continue`` and
     ``stop``. The ask holds what ``get_asked`` gives for the values that the step names.
+    With ``requestChanges``, the ask also has the control ``request_changes``, with a
+    note. After it, the body records a feed line with the name of the person and the
+    note, saves no approval, and does each step again from the step that
+    ``requestChanges`` names, which reads the note as ``workflow.note``.
     After ``continue``, a later step reads ``workflow.answers``: one text for each
     question, in the order of the questions, and an empty text for a question with no
     answer. After ``stop``, the body records a feed line with the name of the person,
@@ -396,6 +400,12 @@ def declare_steps(
     # that a run has before it, by the name of the step.
     trials = {}
     known = constants.FACTS | {entry.name for entry in workflow.inputs}
+    # A workflow with ``requestChanges`` has the note of the person, empty until a request.
+    empty_note = {}
+    if workflow.can_request_changes:
+        empty_note["note"] = ""
+        known.add("note")
+    step_names = [workflow_step.name for workflow_step in workflow.steps]
     if workflow.agent:
         attributes["run.agent"] = step(find_agent)
     if repository_field or repository_input:
@@ -441,7 +451,7 @@ def declare_steps(
 
     async def run_multistep(self: Workflow, **inputs) -> dict:
         read = await getattr(self, "run.values")()
-        values = read["values"]
+        values = empty_note | read["values"]
         if read["written"]:
             await self.announce("fields.written", summary=f"inputs: {', '.join(read['written'])}")
         await start_from_run(self, read["starts"])
@@ -465,7 +475,10 @@ def declare_steps(
         held = {entry.name: values[entry.name] for entry in workflow.inputs}
         written = {}
         is_stopped = False
-        for workflow_step in workflow.steps:
+        position = 0
+        while position < len(workflow.steps):
+            workflow_step = workflow.steps[position]
+            position += 1
             if workflow_step.ask:
                 result = None
                 given = await getattr(self, f"step.{workflow_step.name}.read")(values)
@@ -479,6 +492,8 @@ def declare_steps(
                     request = {
                         "presentation": "in_app",
                         "label": workflow_step.name.replace("_", " ").capitalize(),
+                        # The question of an approval reads Approve and Reject.
+                        "approves": workflow_step.approves,
                         # Run.get_ask gives the last document of the run to an ask that names none.
                         "artifact_id": None,
                         "questions": [
@@ -488,7 +503,17 @@ def declare_steps(
                     }
                     if blocks:
                         request["context"] = blocks
-                    reply = await AskReply.wait(input_request=request)
+                    gate = AskReply
+                    if workflow_step.request_changes:
+                        gate = druks.workflows.AskReplyWithNote
+                    reply = await gate.wait(input_request=request)
+                    if reply.action == "request_changes":
+                        await announce_request_for_changes(
+                            self, workflow_step.name, reply.answered_by, reply.note
+                        )
+                        values["note"] = reply.note
+                        position = step_names.index(workflow_step.request_changes)
+                        continue
                     if reply.action == "stop":
                         await announce_stop(self, workflow_step.name, reply.answered_by)
                         is_stopped = True
@@ -577,7 +602,7 @@ def declare_steps(
         if refusals:
             raise StepCheckError("\n".join(refusals))
         now = TemplateTime.now(UTC)
-        values = {entry.name: None for entry in workflow.inputs}
+        values = empty_note | {entry.name: None for entry in workflow.inputs}
         values |= {
             "started_at": now.astimezone(ZoneInfo(self.account.local_timezone)).isoformat(),
             "since": None,
@@ -1681,6 +1706,17 @@ async def announce_stop(run: Workflow, step_name: str, answered_by: str) -> None
     ``answered_by`` is the username of that person, or empty."""
     person = f" by {answered_by}" if answered_by else ""
     await run.announce("run.stopped", summary=f"{step_name}: stopped{person}")
+
+
+async def announce_request_for_changes(
+    run: Workflow, step_name: str, answered_by: str, note: str
+) -> None:
+    """Record on the feed of ``run`` that a person asked for changes at the step
+    ``step_name``, with ``note``. ``answered_by`` is the username of that person, or empty."""
+    person = f" by {answered_by}" if answered_by else ""
+    await run.announce(
+        "changes.requested", summary=f"{step_name}: changes requested{person}: {note}"
+    )
 
 
 async def get_box_secrets(

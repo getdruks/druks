@@ -1065,7 +1065,9 @@ def test_the_channel_refuses_a_form_that_cannot_fit_or_has_no_input(field):
         MsteamsChannel.validate_fields([field.model_dump()])
 
 
-async def approval(session, conversation, *blocks, gate="review") -> Notification:
+async def approval(
+    session, conversation, *blocks, gate="review", approves=None, can_request_changes=False
+) -> Notification:
     controls = [{"id": "approve", "note_required": True}]
     reply_fields = ["action", "answers", "note"]
     if gate == "ask":
@@ -1074,6 +1076,9 @@ async def approval(session, conversation, *blocks, gate="review") -> Notificatio
             {"id": "stop", "note_required": False},
         ]
         reply_fields = ["answers"]
+    if can_request_changes:
+        controls.insert(1, {"id": "request_changes", "note_required": True})
+        reply_fields.append("note")
     run = await seed_run(
         session,
         kind=Summarize.kind,
@@ -1082,6 +1087,7 @@ async def approval(session, conversation, *blocks, gate="review") -> Notificatio
         input_gate=gate,
         input_request={
             "presentation": "in_app",
+            "approves": approves,
             "context": [
                 block.model_dump(mode="json", by_alias=True, context={"action_url": "/review"})
                 for block in blocks
@@ -1154,6 +1160,42 @@ async def test_next_and_back_keep_an_answer_until_the_person_clears_it(
     await invoke(druks_client, notice, buttons["actions"][0])
     await druks_db.refresh(notice)
     assert notice.get_values({}) == {}
+
+
+async def test_the_last_question_of_an_approval_takes_the_note_of_request_changes(
+    thread, druks_db, druks_client, teams, delivery, monkeypatch
+):
+    resume = AsyncMock()
+    monkeypatch.setattr(Run, "resume", resume)
+    notice = await approval(
+        druks_db, thread, gate="ask", approves="approval", can_request_changes=True
+    )
+    first, buttons = card_body(teams[0])[-2:]
+    assert first["id"] == "question:plan"
+    assert [action["title"] for action in buttons["actions"]] == ["Next", "Reject"]
+    await invoke(druks_client, notice, buttons["actions"][0], data={"question:plan": "pro"})
+    await run_started(delivery.await_args)
+    when, note, buttons = card_body(teams[-1])[-3:]
+    assert [when["id"], note["id"]] == ["question:when", "note"]
+    assert [action["title"] for action in buttons["actions"]] == [
+        "Back",
+        "Approve",
+        "Request changes",
+        "Reject",
+    ]
+
+    request_changes = buttons["actions"][2]
+    refusal = await invoke(druks_client, notice, request_changes)
+    assert "needs a note" in refusal.json()["value"]
+    resume.assert_not_awaited()
+    await invoke(druks_client, notice, request_changes, data={"note": "Use the full name."})
+
+    resume.assert_awaited_once_with(
+        action="request_changes",
+        answers={"plan": "pro"},
+        note="Use the full name.",
+        answered_by="ana@example.com",
+    )
 
 
 async def test_an_action_in_a_cell_asks_for_confirmation_before_it_runs(

@@ -673,6 +673,8 @@ class WorkflowStep(Part):
     instruction: str | None = None
     ask: list[str] = []
     approves: Slug | None = None
+    # The step above this one that the run goes back to when the person asks for changes.
+    request_changes: Slug | None = None
     uses: str | None = None
     # A call of the client of a service, ``<service>.<call>``, and its arguments by name in
     # ``with``.
@@ -775,6 +777,12 @@ class WorkflowStep(Part):
             raise PydanticCustomError(
                 "repeat_without_call_or_run",
                 "Only a step with 'call' or 'run' takes 'repeat'. Remove 'repeat'.",
+            )
+        if self.request_changes and not self.ask:
+            raise PydanticCustomError(
+                "request_changes_without_ask",
+                "The step has 'requestChanges' and no 'ask'. Move 'requestChanges' to an "
+                "'ask' step.",
             )
         if self.approves and not self.ask:
             raise PydanticCustomError(
@@ -885,6 +893,12 @@ class WorkflowPart(Part):
     inputs: Inputs = []
     outputs: Annotated[Outputs, AfterValidator(refuse_writes)] = []
     steps: Steps
+
+    @property
+    def can_request_changes(self) -> bool:
+        """Whether a step has ``requestChanges``. Each step of such a workflow reads
+        ``workflow.note``, what the person wants changed."""
+        return any(step.request_changes for step in self.steps)
 
     def get_label(self) -> str:
         return self.label or make_label(self.name)

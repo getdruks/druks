@@ -642,6 +642,12 @@ def fields(manifest):
             "The step has 'approves' and no 'ask'",
         ),
         (
+            "lead-desk.yaml",
+            lambda manifest: step(manifest, "send").update(requestChanges="draft"),
+            "workflows.0.steps.2",
+            "Move 'requestChanges' to an 'ask' step.",
+        ),
+        (
             "osv-scan-dependencies.yaml",
             lambda manifest: manifest.update(inputs=[{"name": "review", "type": "approval"}]),
             "inputs.0.type",
@@ -2251,6 +2257,90 @@ def test_the_check_refuses_an_approval_that_the_person_cannot_give(tmp_path, cha
         check_manifests([path])
 
     assert reason in str(refused.value)
+
+
+@pytest.mark.parametrize("target", ["missing", "review", "send"])
+def test_request_changes_names_a_step_above_its_ask_step(tmp_path, target):
+    path = write_manifest(
+        tmp_path, "lead-desk.yaml", lambda app: step(app, "review").update(requestChanges=target)
+    )
+
+    with pytest.raises(ManifestError, match=f"'{target}' names no step above 'review'"):
+        check_manifests([path])
+
+
+@pytest.mark.parametrize("target", ["draft", "lookup"])
+def test_request_changes_refuses_a_call_with_once_that_it_runs_again(tmp_path, target):
+    lookup = {
+        "name": "lookup",
+        "call": "gmail.get_item",
+        "with": {"item_id": "x"},
+        "actor": "owner",
+        "access": ["gmail.read"],
+        "once": True,
+    }
+
+    def add_call(app):
+        app["workflows"][0]["steps"].insert(1, lookup)
+        step(app, "review").update(requestChanges=target)
+
+    path = write_manifest(tmp_path, "lead-desk.yaml", add_call)
+
+    with pytest.raises(ManifestError, match=r"steps\.1\.once: The step 'lookup' has 'once: true'"):
+        check_manifests([path])
+
+
+def test_request_changes_takes_a_call_with_once_above_the_step_that_it_names(tmp_path):
+    lookup = {
+        "name": "lookup",
+        "call": "gmail.get_item",
+        "with": {"item_id": "x"},
+        "actor": "owner",
+        "access": ["gmail.read"],
+        "once": True,
+    }
+
+    def add_call(app):
+        app["workflows"][0]["steps"].insert(0, lookup)
+        step(app, "review").update(requestChanges="draft")
+
+    check_manifests([write_manifest(tmp_path, "lead-desk.yaml", add_call)])
+
+
+@pytest.mark.parametrize(
+    "entry",
+    [
+        lambda app: app["workflows"][0]["inputs"],
+        lambda app: app["workflows"][0].setdefault("outputs", []),
+        lambda app: step(app, "send").setdefault("outputs", []),
+        lambda app: app["instructions"][0]["outputs"],
+    ],
+    ids=["input", "workflow-output", "step-output", "instruction-output"],
+)
+def test_a_workflow_with_request_changes_takes_no_input_and_no_output_named_note(tmp_path, entry):
+    def use_note(app):
+        step(app, "review").update(requestChanges="draft")
+        entry(app).append({"name": "note", "type": "text", "optional": True})
+
+    path = write_manifest(tmp_path, "lead-desk.yaml", use_note)
+
+    with pytest.raises(ManifestError, match="cannot take the name 'note' in a workflow with"):
+        check_manifests([path])
+
+
+def test_each_step_reads_the_note_only_in_the_workflow_with_request_changes(tmp_path):
+    def use_note(app):
+        app["instructions"][0]["prompt"] = "Read {{ workflow.note }}."
+        step(app, "review").update(requestChanges="draft")
+        app["workflows"].append(
+            {
+                "name": "file_note",
+                "inputs": [{"name": "note", "type": "text"}],
+                "steps": [{"name": "save", "run": "true"}],
+            }
+        )
+
+    check_manifests([write_manifest(tmp_path, "lead-desk.yaml", use_note)])
 
 
 def test_the_check_accepts_an_ask_that_names_a_file_and_the_file_of_a_linked_row(tmp_path):
