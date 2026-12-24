@@ -636,6 +636,10 @@ class WorkflowStep(Part):
     # service of ``access`` the step acts with.
     actor: str | None = None
     secrets: list[str] = []
+    # The services of the agent of the workflow that the step keeps: the MCP server and
+    # the sign-in of each one. An empty list keeps none. A step that reads untrusted
+    # content keeps only what it needs.
+    services: list[Slug] | None = None
     needs: list[str] = []
     when: str = pydantic.Field("", min_length=1)
     repeat: Repeat | None = None

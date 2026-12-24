@@ -549,7 +549,7 @@ def declare_instructions(
             prompt_text=instruction.prompt
             or constants.SKILLS_PROMPT.format(skills=", ".join(instruction.skills)),
             include_plugins=False,
-            include_mcp=False,
+            include_mcp=None,
             skills=tuple(instruction.skills),
             browser=browser,
             browser_client=browser_client,

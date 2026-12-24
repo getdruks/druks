@@ -18,7 +18,7 @@ from druks.browser import BrowserClient, BrowserSession
 from druks.browser.agent_browsers import AgentBrowser
 from druks.chat.service import report_quota_resume, report_quota_wait
 from druks.db import db_session
-from druks.durable import AgentCall, WorkflowError
+from druks.durable import AgentCall, FatalError, WorkflowError
 from druks.durable.engine import _step_engine
 from druks.exceptions import ObjectNotFound
 from druks.files import File
@@ -472,6 +472,31 @@ async def test_a_call_as_an_agent_that_lists_no_service_holds_no_sign_in(
     assert list(refs) == []
 
 
+async def test_a_call_as_an_agent_holds_no_sign_in_at_a_service_that_it_does_not_keep(
+    druks_db, tmp_path, monkeypatch, current_run
+):
+    sandbox = _patch_runtime(monkeypatch, tmp_path, {"ok": True})
+    _patch_ephemeral(monkeypatch, sandbox)
+    await VaultSecret.connect(
+        druks_db,
+        Audience.service("github"),
+        account_id=current_run.account_id,
+        refresh_token="ghr_one",
+        scopes=[],
+        identity={"authority": "https://github.com", "subject": "1", "login": "octocat"},
+    )
+    agent = await _create_agent(skills=[], services=["github"])
+
+    await DUMMY_INSTRUCTION._run(workflow_id="wf-9", agent_id=agent.id, agent_services=[])
+
+    [identity] = await _identities("wf-9")
+    refs = await db_session().scalars(
+        select(SecretRef).where(SecretRef.identity_id == identity.id, SecretRef.name == "github")
+    )
+    assert list(refs) == []
+    assert "GitHub is connected" not in sandbox.run_agent.await_args.kwargs["prompt"]
+
+
 @pytest.mark.parametrize("giver", ["workspace", "step"])
 async def test_a_call_as_an_agent_holds_the_token_of_its_workflow_and_not_the_sign_in(
     druks_db, tmp_path, monkeypatch, current_run, giver
@@ -594,6 +619,102 @@ async def test_an_instruction_without_mcp_resolves_no_server(
 
     resolve.assert_not_awaited()
     assert sandbox.run_agent.await_args.kwargs["mcp_servers"] == ()
+
+
+TRACKER_SERVER = McpServer(name="tracker", url="https://tracker.example/mcp")
+
+
+async def test_a_call_as_an_agent_with_include_mcp_none_gets_the_servers_of_its_agent(
+    druks_db, tmp_path, monkeypatch, current_run
+):
+    instruction = declare(prompt="dummy/agent.md", contract=DummyOutput, include_mcp=None)
+    sandbox = _patch_runtime(monkeypatch, tmp_path, {"ok": True})
+    _patch_ephemeral(monkeypatch, sandbox)
+    resolve = AsyncMock(return_value=((TRACKER_SERVER,), []))
+    monkeypatch.setattr(Workspace, "get_all_mcp_servers", resolve)
+    agent = await _create_agent(skills=[], services=["github"])
+
+    await instruction._run(workflow_id="wf-9", agent_id=agent.id)
+
+    assert resolve.await_args.kwargs["services"] == ["github"]
+    assert sandbox.run_agent.await_args.kwargs["mcp_servers"] == (TRACKER_SERVER,)
+
+
+async def test_a_call_with_include_mcp_none_and_no_agent_resolves_no_server(
+    druks_db, tmp_path, monkeypatch, current_run
+):
+    instruction = declare(prompt="dummy/agent.md", contract=DummyOutput, include_mcp=None)
+    sandbox = _patch_runtime(monkeypatch, tmp_path, {"ok": True})
+    _patch_ephemeral(monkeypatch, sandbox)
+    resolve = AsyncMock()
+    monkeypatch.setattr(Workspace, "get_all_mcp_servers", resolve)
+
+    await instruction._run(workflow_id="wf-9")
+
+    resolve.assert_not_awaited()
+    assert sandbox.run_agent.await_args.kwargs["mcp_servers"] == ()
+
+
+async def test_a_call_that_keeps_no_service_of_its_agent_keeps_its_browser(
+    druks_db, tmp_path, monkeypatch, current_run, lent_browser
+):
+    sandbox = _patch_runtime(monkeypatch, tmp_path, {"ok": True})
+    _patch_ephemeral(monkeypatch, sandbox)
+    resolve = AsyncMock(return_value=((), []))
+    monkeypatch.setattr(Workspace, "get_all_mcp_servers", resolve)
+    agent = await _create_agent(skills=[], services=["github"])
+
+    await BROWSER_INSTRUCTION._run(workflow_id="wf-9", agent_id=agent.id, agent_services=[])
+
+    assert resolve.await_args.kwargs["services"] == []
+    assert sandbox.run_agent.await_args.kwargs["mcp_servers"] == (BROWSER_SERVER,)
+
+
+async def test_a_call_that_keeps_some_services_of_its_agent_gets_their_servers_and_its_browser(
+    druks_db, tmp_path, monkeypatch, current_run, lent_browser
+):
+    sandbox = _patch_runtime(monkeypatch, tmp_path, {"ok": True})
+    _patch_ephemeral(monkeypatch, sandbox)
+    resolve = AsyncMock(return_value=((TRACKER_SERVER,), []))
+    monkeypatch.setattr(Workspace, "get_all_mcp_servers", resolve)
+    agent = await _create_agent(skills=[], services=["github"])
+    # An enabled MCP server is a service of an agent too.
+    agent.services = ["github", "tracker"]
+    await db_session().flush()
+
+    await BROWSER_INSTRUCTION._run(
+        workflow_id="wf-9", agent_id=agent.id, agent_services=["tracker"]
+    )
+
+    assert resolve.await_args.kwargs["services"] == ["tracker"]
+    assert sandbox.run_agent.await_args.kwargs["mcp_servers"] == (TRACKER_SERVER, BROWSER_SERVER)
+
+
+async def test_a_call_that_keeps_a_service_that_its_agent_does_not_list_fails_before_its_box(
+    druks_db, tmp_path, monkeypatch, current_run
+):
+    _patch_runtime(monkeypatch, tmp_path, {"ok": True})
+    monkeypatch.setattr(
+        "druks.sandbox.client.Client.ephemeral", MagicMock(side_effect=AssertionError)
+    )
+    agent = await _create_agent(skills=[], services=["github"])
+
+    with pytest.raises(FatalError, match="does not list: tracker. "):
+        await DUMMY_INSTRUCTION._run(
+            workflow_id="wf-9", agent_id=agent.id, agent_services=["github", "tracker"]
+        )
+
+
+async def test_a_call_with_no_agent_that_keeps_services_fails_before_its_box(
+    druks_db, tmp_path, monkeypatch, current_run
+):
+    _patch_runtime(monkeypatch, tmp_path, {"ok": True})
+    monkeypatch.setattr(
+        "druks.sandbox.client.Client.ephemeral", MagicMock(side_effect=AssertionError)
+    )
+
+    with pytest.raises(FatalError, match="the call has no saved agent"):
+        await DUMMY_INSTRUCTION._run(workflow_id="wf-9", agent_services=["github"])
 
 
 async def test_an_instruction_holds_its_declared_service_secrets(

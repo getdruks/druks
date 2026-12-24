@@ -790,7 +790,7 @@ def test_each_instruction_and_each_workflow_of_an_app_file_is_in_the_registry(
         "Read {{ record.repo }}.",
         "Reads the repository of a peer.",
     )
-    assert not (scout.include_plugins or scout.include_mcp)
+    assert (scout.include_plugins, scout.include_mcp) == (False, None)
     assert {workflow.kind for workflow in get_app("work").workflows.all()} == {
         "work.compare_peer",
         "work.score_peer",

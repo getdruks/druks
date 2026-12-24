@@ -1516,6 +1516,30 @@ def call(manifest, name, **arguments):
             "'skills'. The agent brings the skills",
         ),
         (
+            "peer-tracker.yaml",
+            lambda manifest: (
+                manifest["workflows"][0].update(agent="release-manager"),
+                step(manifest, "tabulate").update(services=[]),
+            ),
+            "workflows.0.steps.1.services",
+            "The step has 'services', and no agent answers it.",
+        ),
+        (
+            "peer-tracker.yaml",
+            lambda manifest: (
+                manifest["workflows"][0].update(agent="release-manager"),
+                step(manifest, "publish").update(services=["github"]),
+            ),
+            "workflows.0.steps.3.services",
+            "The step has 'services', and no agent answers it.",
+        ),
+        (
+            "peer-tracker.yaml",
+            lambda manifest: step(manifest, "compare").update(services=["github"]),
+            "workflows.0.steps.0.services",
+            "The step has 'services', and the workflow has no 'agent'.",
+        ),
+        (
             "acme-list-new-items.yaml",
             lambda manifest: manifest.update(call="acme.get_item"),
             "call",
@@ -2239,6 +2263,17 @@ inputs:
 access: [gmail.read]
 run: "true"
 """
+
+
+@pytest.mark.parametrize("kept_services", [[], ["github"]])
+def test_the_check_takes_services_on_a_step_that_the_agent_of_its_workflow_answers(
+    tmp_path, kept_services
+):
+    def keep_services(manifest):
+        manifest["workflows"][0].update(agent="release-manager")
+        step(manifest, "compare").update(services=kept_services)
+
+    check_manifests(write_installation(tmp_path, "peer-tracker.yaml", keep_services))
 
 
 def test_the_check_refuses_skills_on_a_step_file_that_a_workflow_with_an_agent_uses(tmp_path):
