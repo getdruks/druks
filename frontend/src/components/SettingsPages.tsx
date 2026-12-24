@@ -9,9 +9,9 @@ import {
   type ReactNode,
   type RefObject,
 } from 'react'
+import { createPortal } from 'react-dom'
 import { useQuery, useQueryClient } from '@tanstack/react-query'
 import {
-  ArrowLeft,
   ArrowUpRight,
   BookOpen,
   Cpu,
@@ -50,7 +50,6 @@ import { PeoplePane } from './PeoplePane'
 import { PhonesPane } from './PhonesPane'
 import { TeamsPane } from './TeamsPane'
 import { PageHeading } from './PageHeading'
-import { Sidebar } from './Sidebar'
 import { CallsPane } from './CallsPane'
 import { McpPane } from './McpPane'
 import { GitHubPane } from './GitHubPane'
@@ -120,14 +119,14 @@ function withField(
 
 export function SettingsPages({
   account,
-  returnTo,
+  column,
   unsavedFormRef,
   appName,
   headingActions,
   active = true,
 }: {
   account: Account
-  returnTo: string
+  column?: HTMLElement | null
   unsavedFormRef: RefObject<UnsavedForm | null>
   appName?: string
   headingActions?: ReactNode
@@ -205,7 +204,7 @@ export function SettingsPages({
   const [errors, setErrors] = useState<Record<string, string>>({})
   const [saving, setSaving] = useState(false)
   const [search, setSearch] = useState('')
-  const [searchOpen, setSearchOpen] = useState(false)
+  const [isSearchOpen, setIsSearchOpen] = useState(false)
   const searchInput = useRef<HTMLInputElement>(null)
   const [visited, setVisited] = useState([section])
   if (!visited.includes(section)) setVisited([...visited, section])
@@ -331,6 +330,10 @@ export function SettingsPages({
   useLayoutEffect(() => {
     if (active) heading.current?.focus({ preventScroll: true })
   }, [section, active])
+
+  useLayoutEffect(() => {
+    if (isSearchOpen) searchInput.current?.focus()
+  }, [isSearchOpen])
 
   useLayoutEffect(() => {
     const form: UnsavedForm = {
@@ -543,7 +546,7 @@ export function SettingsPages({
 
   return (
     <div
-      className={appName ? 'settings-context app-settings' : 'command-center settings-context'}
+      className={appName ? 'settings-context app-settings' : 'settings-context app-main'}
       onKeyDown={(event) => {
         if (
           (event.metaKey || event.ctrlKey) &&
@@ -587,73 +590,56 @@ export function SettingsPages({
         }
       }}
     >
-      {!appName && (
+      {column && createPortal(
         <>
-          <a className="skip-navigation" href="#settings-content">
-            Skip to content
-          </a>
-          <Sidebar home={returnTo}>
-            <Link className="settings-back sidebar-link" href={returnTo}>
-              <ArrowLeft size={17} aria-hidden="true" />
-              Back to Druks
-            </Link>
-            <div className="settings-sidebar-heading">
-              <h2 className="settings-sidebar-title">Settings</h2>
-              <button
-                type="button"
-                className="druks-button druks-button--quiet druks-button--compact"
-                aria-label={searchOpen ? 'Hide settings search' : 'Show settings search'}
-                aria-expanded={searchOpen}
-                aria-controls="settings-sidebar-search"
-                onClick={() => {
-                  if (searchOpen) setSearch('')
-                  else requestAnimationFrame(() => searchInput.current?.focus())
-                  setSearchOpen(!searchOpen)
-                }}
-              >
-                <Search size={17} aria-hidden="true" />
-              </button>
-            </div>
-            <div id="settings-sidebar-search" className={`settings-sidebar-search${searchOpen || search ? ' is-open' : ''}`}>
-              <label className="settings-search druks-field druks-field--compact">
-                <Search size={17} aria-hidden="true" />
-                <input
-                  ref={searchInput}
-                  type="search"
-                  aria-label="Search settings"
-                  placeholder="Search settings"
-                  value={search}
-                  tabIndex={searchOpen ? 0 : -1}
-                  onChange={(event) => setSearch(event.target.value)}
-                />
-              </label>
-            </div>
-            <nav className="settings-navigation" aria-label="Settings">
-              {['AI execution', 'Tools & access', 'Organization', 'Personal'].map((group) => (
-                <div key={group}>
-                  <div className="sidebar-group-title">{group}</div>
-                  {sections.filter((entry) => entry.group === group).map((entry) => (
-                    <Link
-                      key={entry.id}
-                      aria-label={entry.label}
-                      aria-description={
-                        dirtyPages.includes(entry.id) ? 'Unsaved changes' : undefined
-                      }
-                      href={`/settings/${entry.id}`}
-                      className="sidebar-link"
-                      aria-current={section === entry.id ? 'page' : undefined}
-                    >
-                      <entry.icon size={16} aria-hidden="true" />
-                      <span>{entry.label}</span>
-                      {dirtyPages.includes(entry.id) && <span aria-hidden="true">•</span>}
-                    </Link>
-                  ))}
-                </div>
+          <div className="nv-panel-title">
+            <h2 className="settings-sidebar-title">Settings</h2>
+            <button
+              type="button"
+              className="druks-button druks-button--quiet druks-button--compact druks-button--icon-only"
+              aria-label={isSearchOpen ? 'Hide settings search' : 'Show settings search'}
+              aria-expanded={isSearchOpen}
+              aria-controls="settings-search"
+              onClick={() => {
+                if (isSearchOpen) setSearch('')
+                setIsSearchOpen(!isSearchOpen)
+              }}
+            >
+              <Search size={17} aria-hidden="true" />
+            </button>
+          </div>
+          <label id="settings-search" hidden={!isSearchOpen} className="settings-search druks-field druks-field--compact">
+            <Search size={17} aria-hidden="true" />
+            <input
+              ref={searchInput}
+              type="search"
+              aria-label="Search settings"
+              placeholder="Search settings"
+              value={search}
+              onChange={(event) => setSearch(event.target.value)}
+            />
+          </label>
+          {[...new Set(sections.map((entry) => entry.group))].map((group) => (
+            <div key={group} className="settings-navigation" role="group" aria-label={group}>
+              <div className="sidebar-group-title">{group}</div>
+              {sections.filter((entry) => entry.group === group).map((entry) => (
+                <Link
+                  key={entry.id}
+                  aria-label={entry.label}
+                  aria-description={dirtyPages.includes(entry.id) ? 'Unsaved changes' : undefined}
+                  href={`/settings/${entry.id}`}
+                  className="sidebar-link"
+                  aria-current={section === entry.id ? 'page' : undefined}
+                >
+                  <entry.icon size={17} aria-hidden="true" />
+                  <span>{entry.label}</span>
+                  {dirtyPages.includes(entry.id) && <span aria-hidden="true">•</span>}
+                </Link>
               ))}
-            </nav>
-            <div className="sidebar-account" title={account.username}>{account.username}</div>
-          </Sidebar>
-        </>
+            </div>
+          ))}
+        </>,
+        column,
       )}
       <Content
         ref={content}

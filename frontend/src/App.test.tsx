@@ -552,6 +552,22 @@ describe('command center navigation', () => {
     expect(column.getAllByRole('link')).toHaveLength(7)
   })
 
+  it('keeps the dock and replaces the app column when Settings opens', async () => {
+    renderApp()
+    const sidebar = screen.getByRole('complementary', { name: 'Druks navigation' })
+    await within(sidebar).findByRole('navigation', { name: 'Notes pages' })
+    const dock = screen.getByRole('navigation', { name: 'Dock' })
+    const tile = within(dock).getByRole('link', { name: 'Settings' })
+    fireEvent.click(tile)
+
+    expect(window.location.pathname).toBe('/settings/providers')
+    expect(screen.getByRole('navigation', { name: 'Dock' })).toBe(dock)
+    expect(within(dock).getByRole('link', { current: 'page' })).toBe(tile)
+    const column = within(sidebar).getByRole('navigation', { name: 'Settings' })
+    expect(column.classList.contains('nv-panel')).toBe(true)
+    expect(within(sidebar).queryByRole('navigation', { name: 'Notes pages' })).toBeNull()
+  })
+
   it('keeps the current link selected as you move between Druks pages', () => {
     renderApp('/')
     const column = within(screen.getByRole('navigation', { name: 'Druks pages' }))
@@ -642,6 +658,9 @@ describe('command center navigation', () => {
     expect(column.getByText('Notes')).toBeTruthy()
     fireEvent.click(await column.findByRole('link', { name: 'Notes app settings' }))
     expect(screen.getByRole('heading', { name: 'Settings form' })).toBeTruthy()
+    const dock = within(sidebar.getByRole('navigation', { name: 'Dock' }))
+    const tile = await dock.findByRole('link', { name: 'Notes' })
+    expect(dock.getByRole('link', { current: 'page' })).toBe(tile)
     fireEvent.click(column.getByRole('link', { name: 'Back to Notes' }))
     expect(screen.getByRole('heading', { name: 'Notes home' })).toBeTruthy()
   })

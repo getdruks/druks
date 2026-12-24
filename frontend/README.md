@@ -111,7 +111,8 @@ status gets no line of its own. `use-stick-to-bottom` keeps streamed replies
 visible until the operator scrolls up. See the [Chat guide](../docs/chat.md) for
 message states and recovery limits.
 
-Settings use `/settings/<section>` routes. `/settings/personal` edits the current
+Settings opens in the shell at `/settings/<section>`. The dock stays, with Settings
+marked, and the column holds the search and the sections. `/settings/personal` edits the current
 account's preferences through `/api/settings/personal`. `/settings/instructions` edits
 shared execution defaults through `/api/settings`. The
 preferences provider uses the personal endpoint for timestamp display and theme
@@ -122,7 +123,8 @@ retain separate drafts across settings pages. Save changes applies only the curr
 Leaving Settings offers Save, Discard, and Stay. Save applies each dirty page;
 a failed request keeps the operator on that page with its draft. Resource
 actions, such as connecting a provider or minting an API token, apply at once.
-Back to Druks restores the previous work URL and keeps the work page mounted.
+The work page stays mounted while Settings is open, so the Back button of the browser
+returns to it as the person left it.
 
 Connections groups Services, Accounts, and Revoked. Its `tab` query parameter
 selects the active tab.

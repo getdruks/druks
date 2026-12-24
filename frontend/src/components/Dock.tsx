@@ -72,6 +72,7 @@ export function Dock({
   openApp,
   isHome,
   isChat,
+  isSettings,
   chatPath,
   username,
 }: DockPreferences & {
@@ -85,6 +86,7 @@ export function Dock({
   openApp?: App
   isHome: boolean
   isChat: boolean
+  isSettings: boolean
   chatPath: string
   username: string
 }) {
@@ -221,7 +223,7 @@ export function Dock({
           <i aria-hidden="true"><LayoutGrid size={18} /></i>
           All apps
         </button>
-        <Link href="/settings/providers" className="nv-tile">
+        <Link href="/settings/providers" className="nv-tile" aria-current={isSettings ? 'page' : undefined}>
           <i aria-hidden="true"><Settings size={17} /></i>
           Settings
         </Link>

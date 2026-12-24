@@ -481,16 +481,38 @@ afterEach(() => {
 })
 
 describe('SettingsPages app fields', () => {
+  it('shows the sections in their groups, with their icons, in the column beside the dock', () => {
+    stubFetch()
+    renderSettings('/settings/providers')
+    const sidebar = within(screen.getByRole('complementary', { name: 'Druks navigation' }))
+    const dock = within(sidebar.getByRole('navigation', { name: 'Dock' }))
+    expect(dock.getByRole('link', { current: 'page' }).textContent).toBe('Settings')
+    const column = within(sidebar.getByRole('navigation', { name: 'Settings' }))
+    expect(column.getByRole('heading', { name: 'Settings' })).toBeTruthy()
+    expect(screen.queryByRole('link', { name: 'Back to Druks' })).toBeNull()
+    expect(column.getAllByRole('group').map((group) => [
+      group.getAttribute('aria-label'),
+      ...within(group).getAllByRole('link').map((link) => link.textContent),
+    ])).toEqual([
+      ['AI execution', 'Providers', 'Instructions'],
+      ['Tools & access', 'Connections', 'MCP servers', 'Skills'],
+      ['Organization', 'People', 'Teams'],
+      ['Personal', 'Preferences', 'API tokens', 'Phones'],
+    ])
+    for (const link of column.getAllByRole('link')) {
+      expect(link.firstElementChild?.tagName).toBe('svg')
+    }
+  })
+
   it('hides shared settings destinations from a member', async () => {
     stubFetch()
     renderSettings('/settings/connections', 'member')
 
     expect(await screen.findByRole('heading', { name: 'Services' })).toBeTruthy()
-    expect(screen.getByRole('link', { name: 'Phones' })).toBeTruthy()
-    expect(screen.queryByRole('link', { name: 'Instructions' })).toBeNull()
-    expect(screen.queryByRole('link', { name: 'Skills' })).toBeNull()
-    expect(screen.queryByRole('link', { name: 'Teams' })).toBeNull()
-    expect(screen.queryByRole('link', { name: 'Browser' })).toBeNull()
+    const column = within(screen.getByRole('navigation', { name: 'Settings' }))
+    expect(column.getAllByRole('link').map((link) => link.textContent)).toEqual([
+      'Providers', 'Connections', 'MCP servers', 'People', 'Preferences', 'API tokens', 'Phones',
+    ])
     fireEvent.change(screen.getByLabelText('Search settings'), {
       target: { value: 'Field Notes' },
     })
@@ -952,7 +974,10 @@ describe('settings drafts and navigation', () => {
     })
     fireEvent.click(screen.getByRole('link', { name: 'Instructions' }))
     fireEvent.change(await screen.findByLabelText('Effort'), { target: { value: 'low' } })
-    fireEvent.click(screen.getByRole('link', { name: 'Preferences' }))
+    const preferences = screen.getByRole('link', { name: 'Preferences' })
+    expect(preferences.getAttribute('aria-description')).toBe('Unsaved changes')
+    expect(preferences.textContent).toBe('Preferences•')
+    fireEvent.click(preferences)
     expect((screen.getByLabelText('Timezone') as HTMLSelectElement).value).toBe('Europe/Madrid')
     fireEvent.click(screen.getByRole('button', { name: 'Save changes' }))
     await waitFor(() => expect(personalPatched).toEqual([{ timezone: 'Europe/Madrid' }]))
@@ -963,36 +988,29 @@ describe('settings drafts and navigation', () => {
     ).toBe(false)
   })
 
-  it('offers Stay and Discard and returns to the exact work URL and mounted work state', async () => {
+  it('asks before another tile of the dock opens, and offers Stay and Discard', async () => {
     stubFetch(false)
     renderSettings('/events?app=field_notes#recent')
-    const workDraft = await screen.findByRole('textbox', { name: 'Work draft' })
-    fireEvent.change(workDraft, { target: { value: 'unfinished work' } })
-    const main = screen.getByRole('main')
-    main.scrollTop = 250
+    await screen.findByRole('heading', { name: 'Current work' })
     fireEvent.click(screen.getByRole('link', { name: 'Settings' }))
     fireEvent.click(screen.getByRole('link', { name: 'Preferences' }))
     fireEvent.change(await screen.findByRole('combobox', { name: 'Timezone' }), {
       target: { value: 'Europe/Madrid' },
     })
-    fireEvent.click(screen.getByRole('link', { name: 'Back to Druks' }))
+    const home = within(screen.getByRole('navigation', { name: 'Dock' })).getByRole('link', { name: 'Home' })
+    fireEvent.click(home)
     let dialog = screen.getByRole('dialog', { name: 'Save your changes?' })
     fireEvent.click(within(dialog).getByRole('button', { name: 'Stay' }))
     expect(window.location.pathname).toBe('/settings/personal')
     expect((screen.getByRole('combobox', { name: 'Timezone' }) as HTMLSelectElement).value).toBe(
       'Europe/Madrid',
     )
-    fireEvent.click(screen.getByRole('link', { name: 'Back to Druks' }))
+    fireEvent.click(home)
     dialog = screen.getByRole('dialog', { name: 'Save your changes?' })
     fireEvent.click(within(dialog).getByRole('button', { name: 'Discard' }))
-    await screen.findByRole('heading', { name: 'Current work' })
-    expect(window.location.pathname + window.location.search + window.location.hash).toBe(
-      '/events?app=field_notes#recent',
-    )
-    expect(screen.getByRole('textbox', { name: 'Work draft' })).toBe(workDraft)
-    expect((workDraft as HTMLInputElement).value).toBe('unfinished work')
-    expect(main.scrollTop).toBe(250)
-    expect(document.activeElement).toBe(main)
+    await waitFor(() => expect(screen.queryByRole('navigation', { name: 'Settings' })).toBeNull())
+    expect(window.location.pathname).not.toMatch(/^\/settings/)
+    expect(personalPatched).toEqual([])
     expect(patched).toEqual([])
   })
 
@@ -1009,7 +1027,7 @@ describe('settings drafts and navigation', () => {
     })
     fireEvent.click(screen.getByRole('link', { name: 'Instructions' }))
     fireEvent.change(await screen.findByLabelText('Effort'), { target: { value: 'low' } })
-    fireEvent.click(screen.getByRole('link', { name: 'Back to Druks' }))
+    fireEvent.click(within(screen.getByRole('navigation', { name: 'Dock' })).getByRole('link', { name: 'Home' }))
     fireEvent.click(
       within(screen.getByRole('dialog', { name: 'Save your changes?' })).getByRole('button', {
         name: 'Save',
@@ -1031,6 +1049,10 @@ describe('settings drafts and navigation', () => {
   it('restores a blocked browser Back before asking to discard', async () => {
     stubFetch(false)
     renderSettings('/events?app=field_notes#recent')
+    const workDraft = await screen.findByRole('textbox', { name: 'Work draft' })
+    fireEvent.change(workDraft, { target: { value: 'unfinished work' } })
+    const main = screen.getByRole('main')
+    main.scrollTop = 250
     await act(async () => {
       window.location.hash = 'main-content'
     })
@@ -1056,6 +1078,11 @@ describe('settings drafts and navigation', () => {
     expect(window.location.pathname + window.location.search + window.location.hash).toBe(
       '/events?app=field_notes#recent',
     )
+    // The page that the person left for Settings kept its state.
+    expect(screen.getByRole('textbox', { name: 'Work draft' })).toBe(workDraft)
+    expect((workDraft as HTMLInputElement).value).toBe('unfinished work')
+    expect(main.scrollTop).toBe(250)
+    expect(document.activeElement).toBe(main)
   })
 })
 
@@ -1121,44 +1148,14 @@ describe('settings resource and keyboard behavior', () => {
     renderSettings('/settings/personal', 'admin', 375)
     fireEvent.click(screen.getByRole('button', { name: 'Open navigation' }))
     const drawer = screen.getByRole('dialog', { name: 'Druks navigation' })
-    fireEvent.click(within(drawer).getByRole('link', { name: 'Instructions' }))
+    expect(within(drawer).getByRole('link', { name: 'Settings', current: 'page' })).toBeTruthy()
+    const column = within(within(drawer).getByRole('navigation', { name: 'Settings' }))
+    expect(column.getAllByRole('link')).toHaveLength(10)
+    fireEvent.click(column.getByRole('link', { name: 'Instructions' }))
     const heading = await screen.findByRole('heading', { name: 'Instructions' })
     expect(document.activeElement).toBe(heading)
     expect(drawer.hasAttribute('open')).toBe(false)
   })
-})
-
-it('restores the work return URL when a settings fragment route reloads', async () => {
-  stubFetch(false)
-  renderSettings('/events?app=field_notes#recent')
-  fireEvent.click(await screen.findByRole('link', { name: 'Settings' }))
-  fireEvent.click(screen.getByRole('link', { name: 'Preferences' }))
-  await act(async () => {
-    window.location.hash = 'settings-content'
-  })
-  await waitFor(() => expect(window.history.state?.druksWork?.path).toBe('/events'))
-  cleanup()
-  render(
-    <QueryClientProvider
-      client={new QueryClient({ defaultOptions: { queries: { retry: false } } })}
-    >
-      <UserPreferencesProvider accountId="operator">
-        <App
-          account={{
-            id: 'operator',
-            username: 'operator@example.invalid',
-            isDefault: true,
-            role: 'admin',
-          }}
-        />
-      </UserPreferencesProvider>
-    </QueryClientProvider>,
-  )
-  await screen.findByRole('combobox', { name: 'Timezone' })
-  expect(window.location.pathname + window.location.hash).toBe('/settings/personal#settings-content')
-  expect(screen.getByRole('link', { name: 'Back to Druks' }).getAttribute('href')).toBe(
-    '/events?app=field_notes#recent',
-  )
 })
 
 describe('canonical app settings', () => {
@@ -1171,7 +1168,7 @@ describe('canonical app settings', () => {
     expect(navigation.queryByText('Apps')).toBeNull()
     expect(navigation.queryByRole('link', { name: 'App settings' })).toBeNull()
     expect(screen.queryByRole('heading', { name: 'App settings' })).toBeNull()
-    expect(screen.queryByRole('link', { name: 'Field Notes' })).toBeNull()
+    expect(navigation.queryByRole('link', { name: 'Field Notes' })).toBeNull()
 
     fireEvent.change(screen.getByLabelText('Search settings'), {
       target: { value: 'app settings' },
@@ -1438,7 +1435,7 @@ describe('canonical app settings', () => {
     await screen.findByRole('link', { name: 'Back to Software Factory' })
     fireEvent.click(screen.getByRole('link', { name: 'Shared defaults' }))
     await screen.findByRole('heading', { name: 'Instructions' })
-    fireEvent.click(screen.getByRole('link', { name: 'Back to Druks' }))
+    await act(async () => window.history.back())
     await screen.findByText('coder')
     expect(window.location.pathname).toBe('/apps/software_factory/settings/instructions')
     fireEvent.click(screen.getByRole('link', { name: 'Options' }))
@@ -1742,6 +1739,7 @@ it('focuses the same search result on each click', async () => {
   stubFetch(false)
   const scroll = mockScroll()
   renderSettings('/settings/personal')
+  fireEvent.click(screen.getByRole('button', { name: 'Show settings search' }))
   const search = await screen.findByLabelText('Search settings')
   for (let click = 0; click < 2; click++) {
     search.focus()

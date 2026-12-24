@@ -20,7 +20,7 @@ function mount(path: string, appName?: string) {
   window.history.replaceState(null, '', path)
   const client = new QueryClient({ defaultOptions: { queries: { retry: false } } })
   render(<QueryClientProvider client={client}><UserPreferencesProvider accountId="operator"><Router>
-    <SettingsPages account={account} returnTo="/chat" unsavedFormRef={createRef()} appName={appName} />
+    <SettingsPages account={account} unsavedFormRef={createRef()} appName={appName} />
   </Router></UserPreferencesProvider></QueryClientProvider>)
 }
 
