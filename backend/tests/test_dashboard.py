@@ -81,7 +81,9 @@ async def test_waiting_total_matches_the_dashboard_with_the_callers_chat_questio
 
     body = overview(client)
 
-    assert waiting(client)["total"] == body["needsYou"]["total"] + len(body["questions"]) == 2
+    total = body["needsYou"]["total"] + len(body["questions"])
+    assert total == 2
+    assert waiting(client)["total"] == total
 
 
 async def test_only_the_current_request_for_a_row_counts(client, druks_db):

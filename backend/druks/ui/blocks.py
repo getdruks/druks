@@ -308,6 +308,8 @@ class Link(PageBlock):
                         if name not in page.parameters
                     }
                     if query:
+                        # The shell uses the full URL as the key for the page count.
+                        # Match how it encodes * and ~.
                         address += "?" + urlencode(query, safe="*").replace("~", "%7E")
         return address
 

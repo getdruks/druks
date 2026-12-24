@@ -28,9 +28,10 @@ export function Fields({
   // A page can hold two forms that both take a "body". The id that a label points
   // at thus belongs to this form, not to the field name alone.
   const form = useId()
+  const isInPlace = layout === 'inplace'
   const controls = []
   const shortFields = []
-  let panelIndex = 0
+  let shortFieldsIndex = 0
   for (const [index, field] of fields.entries()) {
     const id = `${form}${field.name}`
     const help = field.helpText ? `${id}-help` : ''
@@ -45,19 +46,21 @@ export function Fields({
         {field.isRequired && <span className="dui-field-required"> *</span>}
       </>
     )
-    const card = layout === 'inplace' && ['text_area', 'upload', 'multi_upload'].includes(field.field)
+    const hasOwnCard = isInPlace && ['text_area', 'upload', 'multi_upload'].includes(field.field)
     const control = (
-      <div key={field.name} className={card ? 'dui-card' : 'dui-field'}>
-        {card ? (
+      <div key={field.name} className={hasOwnCard ? 'dui-card' : 'dui-field'}>
+        {hasOwnCard && (
           <div className="dui-card-title">
             <label htmlFor={id}>{name}</label>
             {field.field === 'text_area' && field.isMarkdown && <span>Markdown</span>}
           </div>
-        ) : isGroup ? (
+        )}
+        {isGroup && (
           <div className="dui-field-label" id={`${id}-label`}>
             {name}
           </div>
-        ) : (
+        )}
+        {!hasOwnCard && !isGroup && (
           <label className="dui-field-label" htmlFor={id}>
             {name}
           </label>
@@ -74,7 +77,7 @@ export function Fields({
           isInvalid={Boolean(errors[field.name])}
           resets={resets}
           isTitle={layout === 'prose' && index === 0}
-          inplace={layout === 'inplace'}
+          isInPlace={isInPlace}
         />
         {field.helpText && (
           <div className="dui-field-help dim" id={help}>
@@ -88,15 +91,15 @@ export function Fields({
         )}
       </div>
     )
-    if (layout === 'inplace' && !card) {
-      if (!shortFields.length) panelIndex = controls.length
+    if (isInPlace && !hasOwnCard) {
+      if (!shortFields.length) shortFieldsIndex = controls.length
       shortFields.push(control)
     } else {
       controls.push(control)
     }
   }
   if (shortFields.length) {
-    controls.splice(panelIndex, 0, <div key={form} className="dui-card">{shortFields}</div>)
+    controls.splice(shortFieldsIndex, 0, <div key={form} className="dui-card">{shortFields}</div>)
   }
   return <>{controls}</>
 }
@@ -111,7 +114,7 @@ function Input({
   isInvalid,
   resets,
   isTitle,
-  inplace = false,
+  isInPlace = false,
 }: {
   field: Field
   id: string
@@ -122,7 +125,7 @@ function Input({
   isInvalid: boolean
   resets: number
   isTitle: boolean
-  inplace?: boolean
+  isInPlace?: boolean
 }) {
   const picker = useRef<HTMLInputElement>(null)
   const timeZone = useTimezone()
@@ -175,7 +178,7 @@ function Input({
         />
       )
     case 'text_area': {
-      if (field.isMarkdown && !inplace) {
+      if (field.isMarkdown && !isInPlace) {
         return (
           <MarkdownEditor
             key={resets}
@@ -201,9 +204,11 @@ function Input({
           />
         )
       }
-      const rows = field.isMarkdown
-        ? Math.max(field.rows, 6, Math.min(15, field.value.split('\n').length + 4))
-        : field.rows
+      let rows = field.rows
+      if (field.isMarkdown) {
+        const lines = field.value.split('\n').length
+        rows = Math.max(rows, 6, Math.min(15, lines + 4))
+      }
       return (
         <textarea
           {...shared}

@@ -182,19 +182,18 @@ export function startingValue(field: Field): [string, unknown] {
   return [field.name, field.value]
 }
 
-export function pageWaitsForFreshRead(blocks: Block[]): boolean {
+export function formsNeedFreshValues(blocks: Block[]): boolean {
   return blocks.some((block) => {
-    if (block.block === 'form') {
-      if (block.layout === 'inplace') return true
-      return block.fields.some((field) => {
-        const [, value] = startingValue(field)
-        // A form sends zero and false even when the person makes no change.
-        return Array.isArray(value) ? value.length > 0 : value != null && value !== ''
-      })
-    }
-    if (block.block === 'cards') return pageWaitsForFreshRead(block.cards)
-    const nested = inside(block)
-    return nested ? pageWaitsForFreshRead(nested) : false
+    const children = block.block === 'cards' ? block.cards : inside(block)
+    if (children) return formsNeedFreshValues(children)
+    if (block.block !== 'form') return false
+    if (block.layout === 'inplace') return true
+    return block.fields.some((field) => {
+      const [, value] = startingValue(field)
+      // A form sends zero and false even when the person makes no change.
+      if (Array.isArray(value)) return value.length > 0
+      return value != null && value !== ''
+    })
   })
 }
 
@@ -323,9 +322,10 @@ function replaceRegions(blocks: Block[], replacements: Map<string, Region>): Blo
 }
 
 export function workState(status?: SubjectStatus) {
-  if (!status?.state || status.state === 'finished') return status?.state
+  const state = status?.state
+  if (!state || state === 'finished') return state
   if (status.gate) return 'waiting'
-  if (status.state === 'failed' || status.state === 'cancelled' || status.state === 'orphaned') return 'stopped'
+  if (state === 'failed' || state === 'cancelled' || state === 'orphaned') return 'stopped'
   return 'working'
 }
 

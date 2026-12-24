@@ -152,7 +152,7 @@ function fireSnapshot() {
 }
 
 describe('a row header', () => {
-  function row(facts: Partial<SubjectStatus>, description = ''): PageSnapshot {
+  function row(facts: Partial<SubjectStatus>, description = '') {
     return {
       ...snapshot([]),
       description,
@@ -161,18 +161,31 @@ describe('a row header', () => {
         working: 'Working',
         subject: NOTE_7,
         status: {
-          state: 'running', kind: 'field_notes.plan', label: 'Make roadmap', run: '1', agent: null, gate: null,
-          failure: null, reason: null, triggeredAt: new Date().toISOString(), accountUsername: null,
-          phase: null, phaseEndsAt: null, canRetry: false, ...facts,
+          state: 'running',
+          kind: 'field_notes.plan',
+          label: 'Make roadmap',
+          run: '1',
+          agent: null,
+          gate: null,
+          failure: null,
+          reason: null,
+          triggeredAt: new Date().toISOString(),
+          accountUsername: null,
+          phase: null,
+          phaseEndsAt: null,
+          canRetry: false,
+          ...facts,
         },
       },
-    }
+    } satisfies PageSnapshot
   }
 
   function overview(facts: Partial<SubjectStatus>): PageSnapshot {
     const page = row(facts)
-    page.blocks = [{ block: 'gate_controls', subject: NOTE_7, status: page.status!.status! }]
-    return page
+    return {
+      ...page,
+      blocks: [{ block: 'gate_controls', subject: NOTE_7, status: page.status.status }],
+    }
   }
 
   it('shows the reason and the time since the workflow failed', async () => {
@@ -183,7 +196,7 @@ describe('a row header', () => {
     const card = title.closest('section')!
     expect(within(card).getByText('The file is missing.')).toBeTruthy()
     expect(within(card).getByText('5 days ago').getAttribute('datetime')).toBe(finishedAt)
-    expect(within(card).getAllByRole('button').map(button => button.textContent)).toEqual(['Make roadmap again'])
+    expect(within(card).getAllByRole('button').map((button) => button.textContent)).toEqual(['Make roadmap again'])
     expect(card.textContent).not.toMatch(/\brun\b/i)
     expect(api.getGate).not.toHaveBeenCalled()
   })
@@ -228,9 +241,9 @@ describe('a row header', () => {
     expect(screen.getByText('Make roadmap failed')).toBeTruthy()
   })
 
-  it('refreshes a package header when the page also follows another subject', async () => {
-    const other = { subjectType: 'note', subjectId: '9' }
-    const page = { ...row({}, 'Ready to review'), follows: other }
+  it('updates the header when the page also follows another subject', async () => {
+    const otherSubject = { subjectType: 'note', subjectId: '9' }
+    const page = { ...row({}, 'Ready to review'), follows: otherSubject }
     renderPage(page)
     await screen.findByText('Working')
     expect(sse.mock.calls.map(([url]) => url)).toContain('/api/field_notes/note/9/stream')
@@ -250,7 +263,7 @@ describe('a row header', () => {
         block: 'table',
         title: '',
         columns: [{ label: 'Status', align: 'start' }],
-        rows: [{ cells: [page.status!], detail: '', key: '' }],
+        rows: [{ cells: [page.status], detail: '', key: '' }],
         empty: null,
         select: '',
         actions: [],
@@ -260,7 +273,7 @@ describe('a row header', () => {
     expect(await screen.findAllByText(/Make roadmap · started/)).toHaveLength(2)
   })
 
-  it('replaces the working pill and start time when the workflow finishes', async () => {
+  it('replaces the working badge and start time when the workflow finishes', async () => {
     renderPage(row({ phase: 'queued_for_vm' }))
     const heading = await screen.findByRole('heading', { name: /Note 7/ })
     expect(within(heading).getByText('Working')).toBeTruthy()
@@ -277,10 +290,10 @@ describe('a row header', () => {
   it.each([
     ['parked', 'review', 'Needs you'],
     ['failed', null, 'Failed'],
-  ] as const)('shows a %s pill without a workflow line', async (state, gate, word) => {
+  ] as const)('shows a badge without a workflow line for a %s run', async (state, gate, label) => {
     renderPage(row({ state, gate, failure: 'Stopped.' }))
     const heading = await screen.findByRole('heading', { name: /Note 7/ })
-    expect(within(heading).getByText(word)).toBeTruthy()
+    expect(within(heading).getByText(label)).toBeTruthy()
     expect(screen.queryByText(/Make roadmap/)).toBeNull()
   })
 
@@ -323,7 +336,7 @@ describe('a row header', () => {
     expect(readPage).toHaveBeenCalledWith('catalog', '/product/7/peers')
     expect(await screen.findByRole('heading', { level: 3, name: 'Peers 0' })).toBeTruthy()
     const tabs = within(await screen.findByRole('navigation', { name: /page tabs/ }))
-    expect(tabs.getAllByRole('link').map(tab => tab.textContent)).toEqual([
+    expect(tabs.getAllByRole('link').map((tab) => tab.textContent)).toEqual([
       'Overview', 'Roadmap 25', 'Peers 0',
     ])
     expect(tabs.getByRole('link', { current: 'page' }).textContent).toBe('Peers 0')
@@ -439,13 +452,13 @@ describe('the timeline link', () => {
 describe('a snapshot from one subject', () => {
   const NOTE_9 = { subjectType: 'note', subjectId: '9' }
 
-  it('follows the dock when the board update cuts the list', () => {
+  it('uses the dock refresh setting from the new board snapshot', () => {
     const previous = snapshot([region('board', 'full')])
     const fresh = { ...snapshot([region('board', 'cut')]), isRefreshedWithDock: true }
     expect(mergeRegions(previous, fresh, NOTE_7).isRefreshedWithDock).toBe(true)
   })
 
-  it('refreshes list counts with a followed table', () => {
+  it('updates tab counts when a followed region changes', () => {
     const previous = { ...snapshot([region('peers', 'one')]), tabCounts: { peers: 1 } }
     const fresh = { ...snapshot([region('peers', 'two')]), tabCounts: { peers: 2 } }
 

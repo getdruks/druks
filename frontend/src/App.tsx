@@ -274,19 +274,19 @@ function AppShell({
   const personal = useQuery({ queryKey: ['personalSettings'], queryFn: api.getPersonalSettings })
   const { showMessage } = useContext(ActionMessageContext)
   const allApps = useRef<HTMLDialogElement>(null)
-  const [refusal, setRefusal] = useState<ActionMessage | null>(null)
+  const [saveError, setSaveError] = useState<ActionMessage | null>(null)
   const saveDock = useMutation({
     mutationFn: (apps: InstalledApp[]) => api.updatePersonalSettings({ dockApps: apps.map(({ name }) => name) }),
     onSuccess(saved) {
       queryClient.setQueryData(['personalSettings'], saved)
       showMessage(null)
-      setRefusal(null)
+      setSaveError(null)
     },
     onError() {
       const message: ActionMessage = { role: 'alert', text: 'Could not save your dock. Try again.' }
       if (allApps.current?.open) {
         showMessage(null)
-        setRefusal(message)
+        setSaveError(message)
       } else {
         showMessage(message)
       }
@@ -389,14 +389,14 @@ function AppShell({
       <a className="skip-navigation" href="#main-content">
         Skip to content
       </a>
-      <Sidebar home="/" showWord={hasColumn}>
+      <Sidebar home="/" showBrandName={hasColumn}>
         <Dock
           apps={registered}
           pinnedApps={pinnedApps}
           onChange={changeDock}
           dialog={allApps}
-          refusal={refusal}
-          onCloseMessage={() => setRefusal(null)}
+          saveError={saveError}
+          onCloseMessage={() => setSaveError(null)}
           personal={personal}
           waiting={waiting.data}
           roster={rosterQuery}

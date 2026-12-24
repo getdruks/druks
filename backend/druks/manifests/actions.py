@@ -267,8 +267,7 @@ def declare_add(
     async def add(values: body_model, session: SessionDep) -> dict:
         checked = await check_repositories(values.model_dump(), declarations)
         given = await check_sign_ins(checked, declarations)
-        title = record.title_field
-        if title:
+        if title := record.title_field:
             given[key.name] = get_row_key(given[title.name], key, title.name)
         # An input that is no field goes to the runs and is not kept.
         row = {name: value for name, value in given.items() if name in fields}
@@ -702,10 +701,11 @@ def declare_start(
         checked = await check_repositories(filled, declarations)
         given = await check_sign_ins(checked, declarations)
         run_id = await started.start(given, subject=row)
-        message = f"**{label}** started."
 
         if row:
             message = f"**{label}** started for {row.key}."
+        else:
+            message = f"**{label}** started."
         return {"id": run_id, "message": message}
 
     if record:

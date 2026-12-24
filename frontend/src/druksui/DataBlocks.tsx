@@ -80,30 +80,26 @@ export function SubjectStatus({ value: { status, working }, header = false }: {
   if (!status || !state || state === 'finished') return null
 
   const { failure, phase, phaseEndsAt } = status
-  let word = working
-  let tone = 'info'
-  if (state === 'waiting') {
-    word = 'Needs you'
-    tone = 'warning'
-  } else if (state === 'stopped') {
-    word = 'Failed'
-    tone = 'danger'
-  }
+  const { label, tone } = {
+    waiting: { label: 'Needs you', tone: 'warning' },
+    stopped: { label: 'Failed', tone: 'danger' },
+    working: { label: working, tone: 'info' },
+  }[state]
   if (header) {
-    return <span className={`druks-badge druks-badge--tinted druks-badge--${tone}`}>{word}</span>
+    return <span className={`druks-badge druks-badge--tinted druks-badge--${tone}`}>{label}</span>
   }
-  if (state === 'waiting') return <span className="dui-subject-status dui-status-warning">{word}</span>
+  if (state === 'waiting') return <span className="dui-subject-status dui-status-warning">{label}</span>
   if (state === 'stopped') {
     return (
       <span className="dui-value">
-        <span className="dui-subject-status dui-status-danger">{word}</span>
+        <span className="dui-subject-status dui-status-danger">{label}</span>
         {failure && <span className="dui-value-desc">{failure}</span>}
       </span>
     )
   }
   return (
     <span className="dui-value">
-      <span className="dui-subject-status">{phaseLine(phase, phaseEndsAt, timezone) ?? word}</span>
+      <span className="dui-subject-status">{phaseLine(phase, phaseEndsAt, timezone) ?? label}</span>
       <WorkflowLine status={status} cell />
     </span>
   )
@@ -450,8 +446,9 @@ export function Table({
   ) : null
 
   useEffect(() => {
-    if (!allBox.current) return
-    allBox.current.indeterminate = chosen.length > 0 && chosen.length < keys.length
+    if (allBox.current) {
+      allBox.current.indeterminate = chosen.length > 0 && chosen.length < keys.length
+    }
   }, [chosen.length, keys.length])
 
   const head =
@@ -511,8 +508,8 @@ export function Table({
                   />
                 </th>
               )}
-              {columns.map((column, place) => (
-                <th key={place} scope="col" data-align={column.align}>
+              {columns.map((column, index) => (
+                <th key={index} scope="col" data-align={column.align}>
                   {column.label}
                 </th>
               ))}
@@ -582,8 +579,9 @@ function Row({
       tabIndex={row.detail ? 0 : undefined}
       aria-current={isCurrent ? 'true' : undefined}
       onClick={(event) => {
-        if (event.target instanceof Element && event.target.closest('a, button, input, .dui-links')) return
-        if (row.detail) onShowDetail()
+        const target = event.target
+        const control = target instanceof Element && target.closest('a, button, input, .dui-links')
+        if (row.detail && !control) onShowDetail()
       }}
       onKeyDown={(event) => {
         if (row.detail && event.target === event.currentTarget && event.key === 'Enter') onShowDetail()

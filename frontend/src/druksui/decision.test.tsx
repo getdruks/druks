@@ -144,11 +144,11 @@ const answeredPage: PageSnapshot = {
   blocks: [{ block: 'text', text: 'Saved facts' }],
 }
 
-function rowPage(type: string, rows = questionRows): PageSnapshot {
-  const subject = { subjectType: type, subjectId: '1' }
-  const controls = { ...gateControls(type), subject }
+function rowPage(subjectType: string, rows = questionRows): PageSnapshot {
+  const subject = { subjectType, subjectId: '1' }
+  const controls = { ...gateControls(subjectType), subject }
   return {
-    title: type === 'post' ? 'Launch video' : 'Dana',
+    title: subjectType === 'post' ? 'Launch video' : 'Dana',
     description: '', controls: [], follows: null, questionRows: rows,
     status: { value: 'subject_status', subject, working: 'Working', status: controls.status },
     blocks: [{
@@ -158,11 +158,14 @@ function rowPage(type: string, rows = questionRows): PageSnapshot {
   }
 }
 
-function openRow(type = 'post', search = '') {
-  window.history.replaceState(null, '', `/posts/${type}/1${search}`)
+function openRow(subjectType = 'post', search = '') {
+  window.history.replaceState(null, '', `/posts/${subjectType}/1${search}`)
   vi.mocked(api.listApps).mockResolvedValue([])
-  const rows = type === 'post' ? questionRows : questionRows.slice(1)
-  vi.mocked(api.readPage).mockImplementation(async (_, path) => rowPage(path === '/post/1' ? 'post' : 'reply', rows))
+  const rows = subjectType === 'post' ? questionRows : questionRows.slice(1)
+  vi.mocked(api.readPage).mockImplementation(async (_app, path) => {
+    const rowType = path === '/post/1' ? 'post' : 'reply'
+    return rowPage(rowType, rows)
+  })
   vi.mocked(api.getGate).mockImplementation(async (id) => ({
     ...gate, run: id, gate: 'ask',
     ask: {
@@ -174,19 +177,21 @@ function openRow(type = 'post', search = '') {
   const client = new QueryClient({ defaultOptions: { queries: { retry: false } } })
   render(
     <QueryClientProvider client={client}>
-      <Router><ActionMessages><AppPage app="posts" page={type} /></ActionMessages></Router>
+      <Router>
+        <ActionMessages><AppPage app="posts" page={subjectType} /></ActionMessages>
+      </Router>
     </QueryClientProvider>,
   )
   return client
 }
 
-it('puts the step, its context, controls and time in a card above the facts', async () => {
+it('shows the question, context, controls and time above the facts', async () => {
   openRow()
   const heading = await screen.findByRole('heading', { name: 'Approve this post?' })
   const card = heading.closest('section')!
   expect(within(card).getAllByText('Approve this post?')).toHaveLength(1)
   expect(within(card).getByText('The draft')).toBeTruthy()
-  expect(within(card).getAllByRole('button').map(button => button.textContent)).toEqual(['Continue', 'Stop'])
+  expect(within(card).getAllByRole('button').map((button) => button.textContent)).toEqual(['Continue', 'Stop'])
   expect(card.querySelector('time')?.getAttribute('datetime')).toBe(parkedAt)
   expect(card.querySelector('time')?.textContent).toContain(' at 00:00')
   expect(card.nextElementSibling?.textContent).toBe('Details')
@@ -221,25 +226,31 @@ it('links the questions in both directions and stops at each end', async () => {
 })
 
 it.each([
-  ['post', 'Launch video', '/reply/1', 'Send the reply?'],
-  ['reply', 'Dana', '', 'Overview'],
-])('opens the fresh destination after the answer for %s and names the row', async (type, title, path, heading) => {
-  const client = openRow(type)
+  {
+    subjectType: 'post', title: 'Launch video', path: '/reply/1', heading: 'Send the reply?',
+    page: rowPage('reply', questionRows.slice(1)),
+  },
+  {
+    subjectType: 'reply', title: 'Dana', path: '', heading: 'Overview',
+    page: { title: 'Overview', controls: [], description: '', follows: null, blocks: [] },
+  },
+])('reads the destination again after an answer for $subjectType', async ({ subjectType, title, path, heading, page }) => {
+  const client = openRow(subjectType)
   const button = await screen.findByRole('button', { name: 'Continue' })
-  client.setQueryData(pageQueryKey('posts', path, ''), { ...rowPage('post'), title: 'Cached question' })
-  let finish!: (page: PageSnapshot) => void
-  vi.mocked(api.readPage).mockReturnValueOnce(new Promise(resolve => { finish = resolve }))
-  vi.mocked(api.answerGate).mockResolvedValue({ run: type, parkedAt, result: 'answered' })
+  const destinationKey = pageQueryKey('posts', path, '')
+  client.setQueryData(destinationKey, { ...rowPage('post'), title: 'Cached question' })
+  let finishRead!: (page: PageSnapshot) => void
+  vi.mocked(api.readPage).mockReturnValueOnce(new Promise((resolve) => {
+    finishRead = resolve
+  }))
+  vi.mocked(api.answerGate).mockResolvedValue({ run: subjectType, parkedAt, result: 'answered' })
   fireEvent.click(button)
 
   await waitFor(() => expect(api.readPage).toHaveBeenCalledWith('posts', path))
   expect(window.location.pathname).toBe(`/posts${path}`)
-  expect(client.getQueryData(pageQueryKey('posts', path, ''))).toBeUndefined()
+  expect(client.getQueryData(destinationKey)).toBeUndefined()
   expect(screen.queryByRole('heading', { name: /Cached question/ })).toBeNull()
-  await act(async () => finish(path
-    ? rowPage('reply', questionRows.slice(1))
-    : { title: 'Overview', controls: [], description: '', follows: null, blocks: [] },
-  ))
+  await act(async () => finishRead(page))
   await screen.findByRole('heading', { name: heading })
   if (path) expect(screen.getByText('1 of 1')).toBeTruthy()
   const message = screen.getByRole('status')
@@ -263,13 +274,16 @@ it('reads the answered row without its card on Back', async () => {
   expect(screen.queryByRole('alert')).toBeNull()
 })
 
-it.each(['already_answered', 404])('stays and removes the closed question after %s', async (result) => {
+it.each(['already_answered', 404] as const)('stays and removes the closed question after %s', async (result) => {
   openRow()
   const button = await screen.findByRole('button', { name: 'Continue' })
   vi.mocked(api.readPage).mockResolvedValue(answeredPage)
   vi.mocked(api.getGate).mockRejectedValue(new ApiError('Closed', 409, null))
-  if (typeof result === 'number') vi.mocked(api.answerGate).mockRejectedValue(new ApiError('Gone', result, null))
-  else vi.mocked(api.answerGate).mockResolvedValue({ run: 'post', parkedAt, result })
+  if (result === 404) {
+    vi.mocked(api.answerGate).mockRejectedValue(new ApiError('Gone', result, null))
+  } else {
+    vi.mocked(api.answerGate).mockResolvedValue({ run: 'post', parkedAt, result })
+  }
   fireEvent.click(button)
 
   await screen.findByText('Saved facts')

@@ -1,6 +1,6 @@
 import { expect, it } from 'vitest'
 
-import { relTimeInWords } from './format'
+import { relativeTimeInWords } from './format'
 
 it.each([
   [59, 'just now'],
@@ -11,5 +11,5 @@ it.each([
   [86400, '1 day ago'],
   [172800, '2 days ago'],
 ])('writes a past time of %i seconds as %s', (seconds, words) => {
-  expect(relTimeInWords(seconds)).toBe(words)
+  expect(relativeTimeInWords(seconds)).toBe(words)
 })

@@ -838,22 +838,26 @@ class Installation:
                     owners.setdefault(field.type, {})[record.name] = field.name
         yield from self.check_app_name(app)
         yield from self.check_package(path, app)
+        navigable_records = records.keys() & records_with_pages
+        seen = set()
         for index, name in enumerate(app.navigation):
-            if name not in records or name not in records_with_pages:
+            if name not in navigable_records:
                 yield (
                     f"navigation.{index}",
                     f"'{name}' names no record with a page. Name a record with a workflow "
                     "or an editable field.",
                 )
-            elif name in app.navigation[:index]:
+            elif name in seen:
                 yield f"navigation.{index}", f"'{name}' occurs twice in navigation. Name it once."
+            seen.add(name)
+        subjects = app.subjects
         for number, record in enumerate(app.records):
             yield from self.check_record_name(path, app, number, record)
             for index, field in enumerate(record.fields):
                 yield from self.check_field(
                     record, field, f"records.{number}.fields.{index}", records
                 )
-            if record.title_field and record.name in app.subjects and not record.saves:
+            if record.title_field and record.name in subjects and not record.saves:
                 key = find_key(record)
                 if not key or key.title or key.type not in ("text", "slug") or key.choices:
                     yield (

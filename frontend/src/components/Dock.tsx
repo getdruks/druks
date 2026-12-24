@@ -28,19 +28,23 @@ export function DockPin({ app, pinnedApps, onChange, showLabel }: DockPreference
 }) {
   const isPinned = pinnedApps.includes(app)
   const label = isPinned ? 'Pinned to the dock' : 'Keep in dock'
+  const hasLabel = showLabel && !isPinned
   return (
     <Button
       variant="quiet-icon-toggle"
       size="compact"
-      iconOnly={!showLabel || isPinned}
+      iconOnly={!hasLabel}
       aria-label={`Keep ${appLabel(app.name)} in the dock`}
       aria-pressed={isPinned}
       title={label}
       aria-disabled={!onChange || undefined}
-      onClick={() => onChange?.(isPinned ? pinnedApps.filter((entry) => entry !== app) : [...pinnedApps, app])}
+      onClick={() => {
+        if (isPinned) onChange?.(pinnedApps.filter((entry) => entry !== app))
+        else onChange?.([...pinnedApps, app])
+      }}
     >
       <Pin size={15} fill={isPinned ? 'currentColor' : 'none'} aria-hidden="true" />
-      {showLabel && !isPinned && <span>{label}</span>}
+      {hasLabel && <span>{label}</span>}
     </Button>
   )
 }
@@ -60,7 +64,7 @@ export function Dock({
   pinnedApps,
   onChange,
   dialog,
-  refusal,
+  saveError,
   onCloseMessage,
   personal,
   waiting,
@@ -72,7 +76,7 @@ export function Dock({
 }: DockPreferences & {
   apps: App[]
   dialog: RefObject<HTMLDialogElement | null>
-  refusal: ActionMessage | null
+  saveError: ActionMessage | null
   onCloseMessage: () => void
   personal: UseQueryResult<PersonalSettings>
   waiting: DashboardWaiting | undefined
@@ -85,7 +89,7 @@ export function Dock({
   const [location] = useLocation()
   const timezone = useTimezone()
   const opener = useRef<HTMLButtonElement>(null)
-  const input = useRef<HTMLInputElement>(null)
+  const searchInput = useRef<HTMLInputElement>(null)
   const [search, setSearch] = useState('')
   const [isOpen, setIsOpen] = useState(false)
   const filter = search.trim().toLowerCase()
@@ -102,7 +106,7 @@ export function Dock({
     if (dialog.current?.open) dialog.current.close()
   }, [dialog, location])
 
-  function move(app: App, index: number) {
+  function movePin(app: App, index: number) {
     const order = pinnedApps.filter((entry) => entry !== app)
     order.splice(index, 0, app)
     onChange?.(order)
@@ -128,7 +132,7 @@ export function Dock({
           event.preventDefault()
           const name = event.dataTransfer.getData('text/x-druks-app')
           const source = pinnedApps.find((entry) => entry.name === name)
-          if (isPinned && source && source !== app) move(source, index)
+          if (isPinned && source && source !== app) movePin(source, index)
         }}
       >
         {isPinned && <GripVertical size={14} aria-hidden="true" />}
@@ -144,7 +148,7 @@ export function Dock({
               aria-label={`Move ${label} up`}
               disabled={index === 0}
               aria-disabled={!onChange || undefined}
-              onClick={() => move(app, index - 1)}
+              onClick={() => movePin(app, index - 1)}
             >
               <ChevronUp aria-hidden="true" />
             </Button>
@@ -154,7 +158,7 @@ export function Dock({
               aria-label={`Move ${label} down`}
               disabled={index === pinnedApps.length - 1}
               aria-disabled={!onChange || undefined}
-              onClick={() => move(app, index + 1)}
+              onClick={() => movePin(app, index + 1)}
             >
               <ChevronDown aria-hidden="true" />
             </Button>
@@ -203,7 +207,7 @@ export function Dock({
           onClick={() => {
             setIsOpen(true)
             dialog.current!.showModal()
-            input.current!.focus()
+            searchInput.current!.focus()
           }}
         >
           <i aria-hidden="true"><LayoutGrid size={18} /></i>
@@ -246,11 +250,11 @@ export function Dock({
         }}
       >
         <div>
-          {isOpen && refusal && <ActionBar message={refusal} onClose={onCloseMessage} />}
+          {isOpen && saveError && <ActionBar message={saveError} onClose={onCloseMessage} />}
           <label className="druks-field">
             <Search size={15} aria-hidden="true" />
             <input
-              ref={input}
+              ref={searchInput}
               type="search"
               aria-label="Find an app"
               placeholder="Find an app"
@@ -299,20 +303,24 @@ export function Dock({
 function WakeLockIndicator() {
   const { active, supported, error } = useScreenWakeLock(true)
   if (!supported) return null
-  const title = error
-    ? `Screen wake lock failed: ${error}`
-    : active
-      ? 'Keeps the screen awake.'
-      : 'Screen wake lock is inactive while this tab is hidden.'
+  let Icon = Monitor
+  let title = 'Screen wake lock is inactive while this tab is hidden.'
+  if (error) {
+    Icon = MonitorOff
+    title = `Screen wake lock failed: ${error}`
+  } else if (active) {
+    Icon = MonitorCheck
+    title = 'Keeps the screen awake.'
+  }
   return (
     <Tooltip label={title} placement="inline-end">
       <span
-        className={`wake-lock${active ? ' wake-lock-active' : ''}`}
+        className={active ? 'wake-lock wake-lock-active' : 'wake-lock'}
         aria-label="Screen wake lock status"
         role="img"
         tabIndex={0}
       >
-        {error ? <MonitorOff size={18} aria-hidden="true" /> : active ? <MonitorCheck size={18} aria-hidden="true" /> : <Monitor size={18} aria-hidden="true" />}
+        <Icon size={18} aria-hidden="true" />
       </span>
     </Tooltip>
   )

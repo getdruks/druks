@@ -358,7 +358,7 @@ def test_a_menu_writes_its_label_above_its_controls():
     )
 
 
-def test_a_menu_needs_an_item():
+def test_a_menu_needs_at_least_one_control():
     with pytest.raises(ValueError, match="controls"):
         Menu("Notes", [])
 
@@ -389,8 +389,9 @@ def test_a_menu_checks_the_label_of_each_link():
         Page("Notes", controls=[Menu("More", [Link(url="/")])])
 
 
-def test_a_menu_checks_the_operation_of_each_action():
-    page = Page("Notes", controls=[Menu("More", [Action(label="Write", operation="nowhere")])])
+def test_page_validation_checks_operations_inside_menus():
+    action = Action(label="Write", operation="nowhere")
+    page = Page("Notes", controls=[Menu("More", [action])])
 
     with pytest.raises(ValueError, match="nowhere"):
         check(page)

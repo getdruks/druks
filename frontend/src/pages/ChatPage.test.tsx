@@ -721,8 +721,7 @@ describe('Chat questions', () => {
   it('ends the reply with the question, a numbered row for each choice, Other, and the keys, and sends a clicked choice as a message', async () => {
     vi.mocked(chatApi.get).mockResolvedValue(asked({}))
     vi.mocked(chatApi.send).mockResolvedValue(answer('Postgres'))
-    const client = mount()
-    client.setQueryData(waitingQuery.queryKey, { total: 1, byPage: {}, byApp: {} })
+    mount()
     await connected()
     const turn = within(screen.getAllByRole('article')[0]!)
     const card = turn.getByText('Which database?').closest<HTMLElement>('.chat-question')!
@@ -733,8 +732,19 @@ describe('Chat questions', () => {
     fireEvent.click(within(card).getByRole('button', { name: 'Postgres', description: 'The database the team runs.' }))
     await waitFor(() => expect(turn.queryByRole('button', { name: 'Postgres' })).toBeNull())
     expect(chatApi.send).toHaveBeenCalledExactlyOnceWith(conversation.id, 'Postgres')
-    expect(client.getQueryState(waitingQuery.queryKey)?.isInvalidated).toBe(true)
     expect(turn.getByText('Your answer').nextElementSibling!.textContent).toBe('Postgres')
+  })
+
+  it('refreshes the waiting count when a person answers a question', async () => {
+    vi.mocked(chatApi.get).mockResolvedValue(asked({ question: runs }))
+    vi.mocked(chatApi.send).mockResolvedValue(answer('Build 7'))
+    const client = mount()
+    client.setQueryData(waitingQuery.queryKey, { total: 1, byPage: {}, byApp: {} })
+    await connected()
+
+    fireEvent.click(screen.getByRole('button', { name: 'Build 7' }))
+
+    await waitFor(() => expect(client.getQueryState(waitingQuery.queryKey)?.isInvalidated).toBe(true))
   })
 
   it('takes the keys when it shows, moves with the arrow keys, and sends a choice by its number', async () => {

@@ -1,6 +1,7 @@
 import { useQueryClient } from '@tanstack/react-query'
 import { ChevronDown } from 'lucide-react'
 import { useContext, useEffect, useId, useRef, useState } from 'react'
+import type { KeyboardEvent } from 'react'
 import { createPortal } from 'react-dom'
 import { useLocation } from 'wouter'
 
@@ -29,15 +30,12 @@ import {
 // the values the operator gave.
 type Payload = Record<string, unknown>
 
-function actionButtonClass(action?: Action, header = false, extra = '') {
+function actionButtonClass(tone: Action['tone'], header = false) {
   const classes = ['druks-button']
-  if (action?.tone === 'primary') classes.push('druks-button--primary')
-  if (action?.tone === 'danger') classes.push('druks-button--danger')
-  if (header) {
-    classes.push('druks-button--compact')
-    if (action?.tone === 'danger') classes.push('druks-button--quiet')
-  }
-  if (extra) classes.push(extra)
+  if (tone === 'primary') classes.push('druks-button--primary')
+  if (tone === 'danger') classes.push('druks-button--danger')
+  if (header) classes.push('druks-button--compact')
+  if (header && tone === 'danger') classes.push('druks-button--quiet')
   return classes.join(' ')
 }
 
@@ -52,8 +50,9 @@ export function Form({
   layout,
 }: Omit<Extract<Block, { block: 'form' }>, 'block'>) {
   const { formActions } = useContext(PagesContext)
-  const inplace = layout === 'inplace'
-  const formId = useId()
+  const isInPlace = layout === 'inplace'
+  const id = useId()
+  const formId = isInPlace ? id : undefined
   const fieldState = useFieldState(fields)
   const live = submit === 'change'
   const run = useAction(fields, { live, onSuccess: live ? undefined : fieldState.clear })
@@ -70,16 +69,16 @@ export function Form({
     void run.call(next, values)
   }
 
-  const buttons = live ? null : (
+  const buttons = !live && (
     <div className="dui-form-submit">
       {run.asked ? (
-        <Confirm action={run.asked.action} run={run} header={inplace} />
+        <Confirm action={run.asked.action} run={run} header={isInPlace} />
       ) : (
         <>
           <button
             type="submit"
-            form={inplace ? formId : undefined}
-            className={actionButtonClass(action, inplace)}
+            form={formId}
+            className={actionButtonClass(action.tone, isInPlace)}
             disabled={run.blocked}
             aria-busy={run.pending}
           >
@@ -89,7 +88,7 @@ export function Form({
             <button
               key={`${extra.operation}:${extra.label}`}
               type="button"
-              className={actionButtonClass(extra, inplace)}
+              className={actionButtonClass(extra.tone, isInPlace)}
               disabled={run.blocked}
               aria-busy={run.pending}
               onClick={() => void run.call(extra, fieldState.values)}
@@ -104,7 +103,7 @@ export function Form({
 
   return (
     <form
-      id={inplace ? formId : undefined}
+      id={formId}
       className={`dui-form dui-form-${layout}${live ? ' dui-form-live' : ''}`}
       onSubmit={(event) => {
         event.preventDefault()
@@ -133,7 +132,7 @@ export function Form({
         }
         layout={layout}
       />
-      {inplace && formActions ? createPortal(buttons, formActions) : buttons}
+      {isInPlace && formActions ? createPortal(buttons, formActions) : buttons}
     </form>
   )
 }
@@ -186,7 +185,7 @@ function ImmediateAction({
   return (
     <button
       type="button"
-      className={actionButtonClass(action, header)}
+      className={actionButtonClass(action.tone, header)}
       disabled={run.blocked || disabled}
       aria-busy={run.pending}
       onClick={() => void run.call(action, values)}
@@ -198,13 +197,24 @@ function ImmediateAction({
 
 export function ActionMenu({ menu }: { menu: PageMenu }) {
   const [anchor, setAnchor] = useState<HTMLButtonElement | null>(null)
-  const [selected, setSelected] = useState<Action | null>(null)
+  const [selectedAction, setSelectedAction] = useState<Action | null>(null)
   const trigger = useRef<HTMLButtonElement>(null)
   const run = useAction()
 
   function close() {
     setAnchor(null)
     trigger.current?.focus()
+  }
+
+  function onMenuKeyDown(event: KeyboardEvent<HTMLDivElement>) {
+    if (event.key === 'Tab') close()
+    if (event.key === 'ArrowDown' || event.key === 'ArrowUp') {
+      event.preventDefault()
+      const items = Array.from(event.currentTarget.querySelectorAll<HTMLElement>('[role="menuitem"]'))
+      const index = items.indexOf(event.target as HTMLElement)
+      const step = event.key === 'ArrowDown' ? 1 : -1
+      items[(index + step + items.length) % items.length]!.focus()
+    }
   }
 
   if (run.asked) return <Confirm action={run.asked.action} run={run} header />
@@ -230,19 +240,7 @@ export function ActionMenu({ menu }: { menu: PageMenu }) {
       </button>
       {anchor && (
         <Menu anchor={anchor} align="end" className="dui-menu" onClose={close}>
-          <div
-            role="menu"
-            aria-label={menu.label}
-            onKeyDown={(event) => {
-              if (event.key === 'Tab') close()
-              if (event.key !== 'ArrowDown' && event.key !== 'ArrowUp') return
-              event.preventDefault()
-              const items = Array.from(event.currentTarget.querySelectorAll<HTMLElement>('[role="menuitem"]'))
-              const index = items.indexOf(event.target as HTMLElement)
-              const step = event.key === 'ArrowDown' ? 1 : -1
-              items[(index + step + items.length) % items.length]!.focus()
-            }}
-          >
+          <div role="menu" aria-label={menu.label} onKeyDown={onMenuKeyDown}>
             {menu.controls.map((item, index) => item.block === 'link' ? (
               <LinkControl key={index} link={item} className="" onSelect={close} />
             ) : (
@@ -254,7 +252,7 @@ export function ActionMenu({ menu }: { menu: PageMenu }) {
                 tabIndex={-1}
                 onClick={() => {
                   close()
-                  if (item.fields.length) setSelected(item)
+                  if (item.fields.length) setSelectedAction(item)
                   else void run.call(item, {})
                 }}
               >
@@ -264,8 +262,8 @@ export function ActionMenu({ menu }: { menu: PageMenu }) {
           </div>
         </Menu>
       )}
-      {selected && <ActionDialog action={selected} onDismiss={() => {
-        setSelected(null)
+      {selectedAction && <ActionDialog action={selectedAction} onDismiss={() => {
+        setSelectedAction(null)
         trigger.current?.focus()
       }} />}
     </>
@@ -280,7 +278,7 @@ function FieldAction({ action, header }: { action: Action; header: boolean }) {
       <button
         ref={trigger}
         type="button"
-        className={actionButtonClass(action, header, 'dui-dialog-trigger')}
+        className={`${actionButtonClass(action.tone, header)} dui-dialog-trigger`}
         onClick={() => setOpen(true)}
       >
         {action.label}
@@ -324,14 +322,15 @@ function ActionDialog({ action, onDismiss }: { action: Action; onDismiss: () => 
       }}
       onClose={onDismiss}
       onClick={(event) => {
-        if (event.target !== event.currentTarget) return
-        const bounds = event.currentTarget.getBoundingClientRect()
-        const outside =
-          event.clientX < bounds.left ||
-          event.clientX > bounds.right ||
-          event.clientY < bounds.top ||
-          event.clientY > bounds.bottom
-        if (outside && !run.pending) dismiss()
+        if (event.target === event.currentTarget) {
+          const bounds = event.currentTarget.getBoundingClientRect()
+          const outside =
+            event.clientX < bounds.left ||
+            event.clientX > bounds.right ||
+            event.clientY < bounds.top ||
+            event.clientY > bounds.bottom
+          if (outside && !run.pending) dismiss()
+        }
       }}
     >
       {refusal && <ActionBar message={refusal} onClose={() => setRefusal(null)} />}
@@ -366,7 +365,7 @@ function ActionDialog({ action, onDismiss }: { action: Action; onDismiss: () => 
         <div className="dui-form-submit">
           <button
             type="submit"
-            className={actionButtonClass(action)}
+            className={actionButtonClass(action.tone)}
             disabled={run.blocked}
             aria-busy={run.pending}
           >
@@ -413,20 +412,24 @@ export function useFieldState(fields: Field[]) {
 
 // An action that asks first asks in the page, in the page's own type and
 // colour. The browser's own dialog is the one thing an author cannot restyle.
-function Confirm({ action, run, header = false }: { action: Action; run: ReturnType<typeof useAction>; header?: boolean }) {
+function Confirm({ action, run, header = false }: {
+  action: Action
+  run: ReturnType<typeof useAction>
+  header?: boolean
+}) {
   return (
     <span className="dui-confirm">
       <span className="dui-confirm-ask">{action.confirm}</span>
       <button
         type="button"
-        className={actionButtonClass(action, header)}
+        className={actionButtonClass(action.tone, header)}
         disabled={run.blocked}
         aria-busy={run.pending}
         onClick={() => void run.confirm()}
       >
         {action.label}
       </button>
-      <button type="button" className={actionButtonClass(undefined, header)} disabled={run.blocked} onClick={run.back}>
+      <button type="button" className={actionButtonClass('default', header)} disabled={run.blocked} onClick={run.back}>
         Back
       </button>
     </span>
@@ -469,9 +472,10 @@ export function useAction(fields: Field[] = [], {
   }
 
   async function confirm() {
-    if (pending || saved || !asked) return
-    setAsked(null)
-    await perform(asked.action, asked.values)
+    if (asked && !pending && !saved) {
+      setAsked(null)
+      await perform(asked.action, asked.values)
+    }
   }
 
   async function perform(next: Action, values: Payload) {
@@ -573,11 +577,9 @@ export function useAction(fields: Field[] = [], {
       window.location.assign(outbound)
       return
     }
-    const text = result && typeof result === 'object' && 'message' in result && result.message
-    const success: ActionMessage | null = live ? null : {
-      role: 'status',
-      text: typeof text === 'string' && text ? text : `${next.label} done.`,
-    }
+    const operationMessage = result && typeof result === 'object' && 'message' in result && result.message
+    const text = typeof operationMessage === 'string' && operationMessage ? operationMessage : `${next.label} done.`
+    const success: ActionMessage | null = live ? null : { role: 'status', text }
     if (next.link) {
       // An app page opens inside the shell. The browser handles server routes
       // and other origins because pushState cannot cross origins.
@@ -701,7 +703,8 @@ function problems(
     loose.push(typeof name === 'string' ? `${name}: ${said}` : said)
   }
   const rest = loose.join('; ')
-  return { fields, rest: rest || (redactForm ? SECRET_FORM_MESSAGE : FIELD_MESSAGE) }
+  const fallback = redactForm ? SECRET_FORM_MESSAGE : FIELD_MESSAGE
+  return { fields, rest: rest || fallback }
 }
 
 function message(error: unknown): string {

@@ -29,7 +29,7 @@ afterEach(() => {
 })
 
 describe('WorkflowPage', () => {
-  it('links to the id in the start answer and shows its message', async () => {
+  it('shows the start message and links to the new run', async () => {
     const operation = 'start_daily_tip_note'
     vi.spyOn(api, 'readWorkflow').mockResolvedValue({
       ...workflow,
@@ -48,7 +48,11 @@ describe('WorkflowPage', () => {
     vi.spyOn(api, 'callOperation').mockResolvedValue({ id: 'r11', message: '**Daily tip note** started.' })
     render(
       <QueryClientProvider client={new QueryClient()}>
-        <Router><ActionMessages><WorkflowPage name="daily-tip-note" account={account} /></ActionMessages></Router>
+        <Router>
+          <ActionMessages>
+            <WorkflowPage name="daily-tip-note" account={account} />
+          </ActionMessages>
+        </Router>
       </QueryClientProvider>,
     )
     fireEvent.click(await screen.findByRole('button', { name: 'Start' }))
