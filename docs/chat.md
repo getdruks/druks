@@ -1173,6 +1173,16 @@ crashes, the next page that the agent opens starts a new one. The tools act on
 the browser of the last page that the agent opened. The browser does not save
 its state back to the profile.
 
+For a page that needs no sign-in, such as a public page, or a form that anyone
+can fill in, the agent gives `anonymous: true` to `browser_navigate`. The page then opens in a browser
+with an empty profile. The agent needs no profile and no permission for it, so
+the reply shows no card. A chat has one such browser. It opens each public
+address, never holds a profile of a person, and closes 15 minutes after its
+last use. The rules of its container block each private address of the
+network, as for each browser: see
+[Browser profiles](configuration.md#browser-profiles). When the page asks for a
+sign-in after all, the agent opens it again without `anonymous`.
+
 **Read only** on the profile makes the browser drop each request that is not a
 GET, so a form on the site does nothing. The answer of `browser_navigate` tells
 the agent that the profile is read only, and asks it to tell the person before it

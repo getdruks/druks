@@ -4,6 +4,7 @@ from typing import Annotated
 from urllib.parse import urlsplit
 
 from fastapi import APIRouter, Body, Depends, HTTPException, Query, Request, WebSocket
+from pydantic import StrictBool
 from sqlalchemy import Row
 from sqlalchemy.ext.asyncio import AsyncSession
 from sqlalchemy.orm import defer
@@ -318,6 +319,14 @@ async def browser_navigate(
     session: SessionDep,
     conversation: TurnDep,
     url: Annotated[str, Body(embed=True, description="The page to open.")],
+    anonymous: Annotated[
+        StrictBool,
+        Body(
+            embed=True,
+            description="In a chat, true for a page that needs no sign-in. The page then "
+            "opens in a browser with no profile. Outside a chat, it does nothing.",
+        ),
+    ] = False,
 ) -> dict:
     """Open a page in the browser's tab. A browser with a profile is signed in. Returns
     the tab and its URL. In a chat, the page opens with the browser profile of the person
@@ -326,9 +335,15 @@ async def browser_navigate(
     opened. When the person has not allowed you or has no profile that is ready, the
     answer says what to tell the person, and you end your turn. In a chat, when the
     profile is read only, the answer says so in readOnly: tell the person before you try
-    to act. The answer's screenshot is a picture for the person. Do not open it."""
+    to act. In a chat, give anonymous true for a page that needs no sign-in, such as a
+    public page, or a form that anyone can fill in. It opens in the chat's one browser
+    with no profile, which opens each public address and needs no permission of the
+    person. When the page then asks for a sign-in, call again without anonymous. The
+    answer's screenshot is a picture for the person. Do not open it."""
     if conversation:
-        browser = await AgentBrowser.navigate_in_chat(session, conversation=conversation, url=url)
+        browser = await AgentBrowser.navigate_in_chat(
+            session, conversation=conversation, url=url, is_anonymous=anonymous
+        )
     else:
         browser = await AgentBrowser.get_for_key(request.state.pat.token_prefix)
     async with browser.pinchtab() as pinchtab:
@@ -353,6 +368,8 @@ async def browser_sign_in(session: SessionDep, conversation: TurnDep) -> dict:
     opened last in this chat. The browser closes. The answer says what to tell the
     person, and you end your turn."""
     browser = await AgentBrowser.get_for_chat(session, conversation)
+    if not browser.profile_id:
+        raise exceptions.BrowserNoProfileError
     profile = await session.get(
         BrowserProfile, browser.profile_id, options=[defer(BrowserProfile.payload)]
     )

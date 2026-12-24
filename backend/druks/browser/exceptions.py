@@ -129,6 +129,16 @@ class AgentBrowserGoneError(BrowserApiError):
         super().__init__("No browser is open. Open a page with browser_navigate first.")
 
 
+class BrowserNoProfileError(BrowserApiError):
+    status_code = 409
+
+    def __init__(self) -> None:
+        super().__init__(
+            "This browser has no profile, so no site signed it out. For a page that needs a "
+            "sign-in, call browser_navigate without 'anonymous'."
+        )
+
+
 class BrowserOutsideTurnError(BrowserApiError):
     status_code = 409
 

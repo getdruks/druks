@@ -219,16 +219,22 @@ class Message(Base, Uuid7Pk):
 
     @property
     def browser_host(self) -> str:
-        """The host of the page that the reply's last browser_navigate call opened, or that
-        Druks refused to open. Empty when the reply made no such call, or when its address
-        is not an http or https page, which the tool refuses before it looks for a profile."""
+        """The host of the page that the reply's last browser_navigate call opened with a
+        profile, or that Druks refused to open. Empty when the reply made no such call,
+        when the call asked for the browser with no profile, or when its address is not
+        an http or https page, which the tool refuses before it looks for a profile."""
         # The browser package loads the agents, which load this module.
         from druks.browser.constants import NAVIGATE_TOOL  # noqa: PLC0415
 
-        url = str(self.get_tool_arguments(NAVIGATE_TOOL).get("url", ""))
+        arguments = self.get_tool_arguments(NAVIGATE_TOOL)
+        url = str(arguments.get("url", ""))
         address = urlsplit(url)
         # The tool refuses a backslash too: a browser and urlsplit read it differently.
-        if address.scheme in ("http", "https") and "\\" not in url:
+        if (
+            address.scheme in ("http", "https")
+            and "\\" not in url
+            and not arguments.get("anonymous")
+        ):
             return address.hostname or ""
         return ""
 
