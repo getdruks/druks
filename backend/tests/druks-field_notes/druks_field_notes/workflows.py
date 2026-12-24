@@ -14,11 +14,11 @@ class Summarize(Workflow):
     sandbox = Sandbox(setup="sandboxes/setup.sh")
 
     async def run_multistep(self) -> None:
-        note = await self.subject
+        body = await self.read_body()
         operator_note = ""
         while True:
             await self.report([ui.Markdown("Writing the gist.")])
-            result = await FieldNotes.summarize(note_body=note.body, operator_note=operator_note)
+            result = await FieldNotes.summarize(note_body=body, operator_note=operator_note)
             await self.report([ui.Facts([ui.Fact("Gist", result.gist)])])
             reply = await self.review()
             if reply.action == "approve":
@@ -26,6 +26,11 @@ class Summarize(Workflow):
             operator_note = reply.note
         await self.save_gist(result.gist)
         await self.announce("note.gist_approved")
+
+    @step
+    async def read_body(self) -> str:
+        note = await self.subject
+        return note.body
 
     @step
     async def save_gist(self, gist: str) -> None:
