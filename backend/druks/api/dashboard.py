@@ -202,7 +202,7 @@ async def get_overview(
     ).where(
         Event.payload["kind"].as_string().in_(list(owners)),
         Event.type.in_(("workflow.finished", "workflow.failed")),
-        Event.payload["run"].as_string().in_(select(Run.id).where(Run.is_on_dashboard_of(account))),
+        Event.payload["run"].as_string().in_(select(Run.id).where(Run.is_owned_by(account))),
     )
     sections = {
         name: DashboardSection(total=0, rows=[]) for name in ("needs_you", "running", "failed")

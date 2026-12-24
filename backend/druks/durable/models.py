@@ -364,16 +364,15 @@ class Run(Base):
             cls.input_request["presentation"].as_string() != "",
             sqlalchemy.case(
                 (approver.is_not(None), approver == account.username),
-                else_=cls.is_on_dashboard_of(account),
+                else_=cls.is_owned_by(account),
             ),
         )
 
     @classmethod
-    def is_on_dashboard_of(cls, account: Account) -> sqlalchemy.ColumnElement:
-        """Whether the Dashboard of ``account`` shows the run: their own run, or a run of
-        the default account. A run that starts with no operator takes the default
-        account, which can be a service account that nobody signs in as. Every operator
-        sees those runs."""
+    def is_owned_by(cls, account: Account) -> sqlalchemy.ColumnElement:
+        """Whether the run is the run of ``account``, or a run of the default account,
+        which belongs to every operator. A run that starts with no operator takes the
+        default account, which can be a service account that nobody signs in as."""
         return cls.account_id.in_(
             select(Account.id).where((Account.id == account.id) | Account.is_default)
         )
@@ -410,7 +409,7 @@ class Run(Base):
         return (await session.scalars(statement)).first()
 
     @classmethod
-    async def get_driving_for_subjects(
+    async def get_status_runs_for_subjects(
         cls,
         session: AsyncSession,
         identities: list[tuple[str, str]],
@@ -418,15 +417,15 @@ class Run(Base):
         workflows: Sequence[str],
         account: Account | None,
     ) -> dict[tuple[str, str], "Run"]:
-        """The driving run of each subject among ``workflows``, keyed by its
+        """The status run of each subject among ``workflows``, keyed by its
         ``(subject_type, subject_id)``. Agent calls come with it. The status read
         needs the latest agent of every running row.
 
-        ``get_driving_runs`` picks the run that gives the subject its status."""
-        driving = cls.get_driving_runs(workflows, account, identities=identities)
+        ``get_status_runs`` picks the run that gives the subject its status."""
+        status_runs = cls.get_status_runs(workflows, account, identities=identities)
         statement = (
-            select(driving.c.subject_type, driving.c.subject_id, cls)
-            .join_from(cls, driving, driving.c.run_id == cls.id)
+            select(status_runs.c.subject_type, status_runs.c.subject_id, cls)
+            .join_from(cls, status_runs, status_runs.c.run_id == cls.id)
             .options(selectinload(cls.agent_calls))
         )
         rows = await session.execute(statement)
@@ -453,14 +452,14 @@ class Run(Base):
         return set(await session.scalars(statement))
 
     @classmethod
-    def get_driving_runs(
+    def get_status_runs(
         cls,
         workflows: Sequence[str],
         account: Account | None,
         *,
         identities: Sequence[tuple[str, str]] | None = None,
     ) -> sqlalchemy.Subquery:
-        """The run that gives each subject its status across workflows.
+        """The status run of each subject: the run that gives it its status across workflows.
         A person who sees the row sees its status even when they cannot
         start the workflow.
 
@@ -628,19 +627,19 @@ class Run(Base):
 
     @classmethod
     def open_subject_ids(cls, subject_type: str, *, workflows: Sequence[str]) -> Select:
-        """The subjects of ``subject_type`` whose driving run among ``workflows`` has not
+        """The subjects of ``subject_type`` whose status run among ``workflows`` has not
         handed off, that run's most recent first — a subquery their own read composes.
-        ``get_driving_runs`` picks the run, so a subject is open when its status is.
+        ``get_status_runs`` picks the run, so a subject is open when its status is.
         Cancelled work is not open: the person who cancelled it does not want it back in
         the list."""
-        driving = cls.get_driving_runs(workflows, None)
+        status_runs = cls.get_status_runs(workflows, None)
         return (
-            select(driving.c.subject_id)
+            select(status_runs.c.subject_id)
             .where(
-                driving.c.subject_type == subject_type,
-                driving.c.state.in_([run_state.value for run_state in OPEN_STATES]),
+                status_runs.c.subject_type == subject_type,
+                status_runs.c.state.in_([run_state.value for run_state in OPEN_STATES]),
             )
-            .order_by(driving.c.created_at.desc())
+            .order_by(status_runs.c.created_at.desc())
         )
 
     @classmethod
@@ -732,7 +731,7 @@ class Run(Base):
     @classmethod
     def get_dashboard_runs(cls, account: Account, workflows: Sequence[str]) -> sqlalchemy.Subquery:
         """The runs of ``workflows`` that the Dashboard of ``account`` counts and lists:
-        each question for them, and the work and the failures that ``is_on_dashboard_of``
+        each question for them, and the work and the failures that ``is_owned_by``
         gives them."""
         runs = cls.get_open_subjects(
             workflows=workflows,
@@ -741,11 +740,11 @@ class Run(Base):
             account=account,
         ).order_by(None)
         run = runs.selected_columns
-        dashboard_run_ids = select(cls.id).where(cls.is_on_dashboard_of(account))
+        owned_run_ids = select(cls.id).where(cls.is_owned_by(account))
         return runs.where(
             sqlalchemy.case(
                 (run.state == RunState.PARKED, run.needs_answer),
-                else_=run.run_id.in_(dashboard_run_ids),
+                else_=run.run_id.in_(owned_run_ids),
             )
         ).subquery()
 

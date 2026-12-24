@@ -159,24 +159,24 @@ class SubjectSummary(Schema):
 
 class SubjectStatus(Schema):
     # The subject's lifecycle status for the dashboard lane. The read side derives
-    # it and never stores it. ``state`` is the state of the run driving the
-    # subject. It is None when no run drives it. Everything else is a fact the
+    # it and never stores it. ``state`` is the state of the status run of the
+    # subject. It is None when the subject has none. Everything else is a fact the
     # app's UI renders its own copy from. The platform ships no prose.
     state: RunState | None = None
-    # The driving run's id — identity, so that an app page can name it in a block
+    # The status run's id — identity, so that an app page can name it in a block
     # (GateControls) without reaching for the platform's own read side.
     run: str | None = None
-    # The driving run's kind and, while running, its latest agent call's agent.
+    # The status run's kind and, while running, its latest agent call's agent.
     kind: str | None = None
     agent: str | None = None
-    # The label of the workflow that drives this subject.
+    # The label of the workflow of the status run.
     label: str | None = None
     # Whether the caller can start this failed workflow again.
     can_retry: bool = False
     # A parked run's gate identity. The app's UI maps it to its own words. The
     # ask's content rides the timeline's ``input_request``.
     gate: str | None = None
-    # The driving run's message: a crash's error, or the reason the operator typed
+    # The status run's message: a crash's error, or the reason the operator typed
     # at cancel. It is a message, not a state. Read ``state`` to tell failed from
     # cancelled. ``reason`` is its machine-readable classification
     # (``gate_timeout``): an unanswered gate, not a crash.
@@ -184,12 +184,12 @@ class SubjectStatus(Schema):
     reason: str | None = None
     # When Druks last picked this subject up, and whose work it is. A subject with
     # a row of its own keeps these in its own columns. One that is identity alone
-    # has only the driving run, which is what everything above already comes from.
+    # has only the status run, which is what everything above already comes from.
     triggered_at: datetime | None = None
     # The last update of a finished, failed, cancelled or orphaned run.
     finished_at: datetime | None = None
     account_username: str | None = None
-    # The driving run's live phase while it runs: a start-up step, a wait, or the
+    # The status run's live phase while it runs: a start-up step, a wait, or the
     # agent at work. The shell supplies the words. A timed phase carries the time
     # when it ends separately.
     phase: str | None = None
