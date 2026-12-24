@@ -3241,9 +3241,8 @@ This does not belong in Druks:
 
 ### A page function is a pure read
 
-Druks reruns a page function on the first load, when a person returns to the
-page, on an event, on a reconnect, on a manual refresh, and on a retry. Druks
-guarantees neither the call count nor the call order. These are the rules.
+Druks can run a page function again at any time, as
+[Page purity](druks-ui.md#page-purity) says. These are the rules.
 
 A page function can:
 
@@ -3382,8 +3381,10 @@ actions, and liveness.
 ## Frontends
 
 An installed app is visible in the dashboard without a custom UI. The shell
-reads the installed roster from `/api/apps`. It gives each app a tile in the
-dock and generic pages. Each subject type gets a board. Each subject
+reads the installed roster from `/api/apps`. It gives each app generic pages,
+and a tile in the dock until the person
+[changes the dock](configuration.md#personal-and-installation-settings).
+Each subject type gets a board. Each subject
 gets a page with its timeline, transcripts, and gate controls. The subject
 summary fields form the board row.
 
@@ -3392,7 +3393,7 @@ from `name` (underscores become spaces).
 
 An app that needs full control of its interface ships a frontend instead. A
 frontend is the exception, not the ordinary path. Its pages are its own
-JavaScript. It declares its own tabs there and leaves `App.navigation` empty.
+JavaScript. It declares the links of its column there and leaves `App.navigation` empty.
 
 The scaffold writes no JavaScript and no `dist/`. If the block catalog cannot show
 what your app must show, add one. Otherwise add none.

@@ -23,10 +23,11 @@ class RefreshedPage(Page):
 
 
 class RecordPage(Page):
-    """The counts on the tabs and the rows in the order of Needs you."""
+    """The counts on the tabs, and a link to each row with a question for the caller, in
+    the order of Needs you."""
 
     tab_counts: dict[str, int]
-    question_rows: list[Link] = []
+    question_links: list[Link] = []
 
 
 class ManifestInput(pydantic.BaseModel):

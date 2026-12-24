@@ -116,6 +116,25 @@ async def test_a_filter_narrows_the_cards_and_keeps_the_columns(druks_client):
     assert [card["title"] for column in _columns(page) for card in _cards(column)] == ["stuck"]
 
 
+async def test_a_repo_of_another_project_does_not_narrow_the_cards_of_a_project(druks_client):
+    acme = await _open_repo(druks_client)
+    beta = (await druks_client.post(_PROJECTS, json={"name": "Beta"})).json()
+    app = (
+        await druks_client.post(f"{_PROJECTS}/{beta['id']}/repos", json={"fullName": "beta/app"})
+    ).json()
+    await _open_ticket(druks_client, app["fullName"], title="beta ticket")
+
+    # The person selected Acme and its repo, and then the project Beta.
+    filters = {"project": beta["id"], "repo": acme["id"]}
+    page = (await druks_client.get(f"{_PAGES}/board", params=filters)).json()
+
+    assert [card["title"] for column in _columns(page) for card in _cards(column)] == [
+        "beta ticket"
+    ]
+    repo_filter = page["filters"][-1]
+    assert (repo_filter["name"], repo_filter["value"]) == ("repo", "")
+
+
 async def test_the_ticket_page_saves_in_place_and_opens_its_build(druks_client):
     repo = await _open_repo(druks_client)
     created = await _open_ticket(druks_client, repo["fullName"], title="Follow me")

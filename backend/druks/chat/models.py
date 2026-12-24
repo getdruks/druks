@@ -121,7 +121,7 @@ class Message(Base, Uuid7Pk):
     turn_finished_at: Mapped[datetime | None]
 
     @classmethod
-    def get_open_questions(cls, account_id: str) -> sqlalchemy.Select:
+    def select_open_questions(cls, account_id: str) -> sqlalchemy.Select:
         """The questions that the agents of the account's web chats asked, each with its
         chat, newest first. A later message that the person wrote answers a question."""
         answer = aliased(cls)

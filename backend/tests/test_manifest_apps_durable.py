@@ -2717,7 +2717,7 @@ async def test_a_remove_cancels_the_live_runs_of_the_row_and_of_its_listed_rows_
 
     runs = [await wait_for_the_end(runtime.engine, run_id) for run_id in run_ids]
     assert [(run.state, run.failure) for run in runs] == [
-        (RunState.CANCELLED, "The Product was removed.")
+        (RunState.CANCELLED, "The product was removed.")
     ] * 2
     async with get_session(runtime.engine) as session:
         assert not await session.get(peers, peer.id)
@@ -3887,7 +3887,7 @@ async def test_an_event_without_a_matching_owner_saves_no_row_and_logs_why(runti
     assert response.status_code == 200
     assert await list_rows(runtime.engine, module.Comment, "body", number=3) == []
     [line] = [message for message in caplog.messages if "saved no Comment" in message]
-    assert "comment.edited" in line and "missing" in line and "no row of 'Entry'" in line
+    assert "comment.edited" in line and "missing" in line and "no row of 'entry'" in line
 
 
 async def test_a_key_or_a_value_that_does_not_fit_saves_nothing_and_gives_a_log_line(
@@ -3916,7 +3916,7 @@ async def test_a_key_or_a_value_that_does_not_fit_saves_nothing_and_gives_a_log_
     )
     assert logged == [
         "The event issue.filed saved no Issue: 'board' gives the key 'nowhere', and it names "
-        "no row of 'Board'. Give the key of one row.",
+        "no row of 'board'. Give the key of one row.",
         "The event issue.saved saved no Entry: its key 'url' is empty.",
         "The event issue.saved saved no Entry: url: Input should be a valid string",
         "The event issue.saved saved no Issue: its key 'url' is empty.",

@@ -9,6 +9,7 @@ from .blocks import (
     Block,
     Columns,
     Form,
+    GateControls,
     Link,
     Menu,
     Part,
@@ -39,8 +40,6 @@ class Page(Schema):
     def _blocks_sit_where_they_work(self) -> "Page":
         regions: set[str] = set()
         followed = bool(self.follows or self.status)
-        if self.status:
-            self.status.check_placement(followed=followed, regions=regions)
         for part in [*self.parents, *self.controls, *self.blocks]:
             part.check_placement(followed=followed, regions=regions)
         if sum(form.layout == "inplace" for form in self.iter_parts(Form)) > 1:
@@ -62,8 +61,7 @@ class Page(Schema):
     def subjects(self) -> list[tuple[str, str]]:
         """The ``(subject_type, subject_id)`` of every status and gate on the page,
         however deep. A read gets where the work on each of them stands."""
-        subjects = [subject for block in self.blocks for subject in block.subjects()]
-        if self.status:
-            subject = self.status.subject
-            subjects.append((subject.subject_type, subject.subject_id))
-        return subjects
+        return [
+            (part.subject.subject_type, part.subject.subject_id)
+            for part in self.iter_parts(SubjectStatus, GateControls)
+        ]

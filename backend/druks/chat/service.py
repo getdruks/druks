@@ -31,6 +31,7 @@ from druks.browser.models import BrowserPermission, BrowserProfile
 from druks.durable.constants import NOTIFICATIONS_QUEUE
 from druks.durable.engine import enqueue_in_transaction, step_session
 from druks.durable.models import Run
+from druks.durable.schemas import WorkflowStart
 from druks.exceptions import ObjectNotFound
 from druks.files.constants import MAX_UPLOAD_BYTES
 from druks.files.datastructures import File
@@ -137,7 +138,6 @@ from .exceptions import (
     TranscriptionError,
 )
 from .models import Conversation, Message
-from .schemas import WorkflowStart
 from .services import SpeechToText
 
 logger = logging.getLogger(__name__)
@@ -602,8 +602,8 @@ async def deliver_command(
             await save_start_results(
                 session, conversation, message, [f"{tool} returned {to_json(result).decode()}."]
             )
-            # A tool that starts a workflow answers with the id of the run, alone or
-            # beside a message.
+            # The start of a workflow of a file answers with a WorkflowStart. A tool of a
+            # Python app answers with the id of the run alone.
             try:
                 run_id = WorkflowStart.model_validate(result).id
             except ValidationError:

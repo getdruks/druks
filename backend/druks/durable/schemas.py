@@ -98,9 +98,10 @@ class RunResponse(Schema):
     # The app that declares the run's kind, or None for a Workflow file. A subject's timeline
     # lists the runs of every app.
     app: str | None
-    # The durable kind ("software_factory.build"). ``label`` is its display name ("Build").
+    # The durable kind ("software_factory.build"). ``label`` is the name of its workflow
+    # for a person ("Build").
     kind: str
-    label: DisplayLabel = Field(validation_alias="kind")
+    label: str
     retry_from: str | None = None
     state: RunState
     failure: str | None = Field(default=None, validation_alias="failure_message")
@@ -119,13 +120,21 @@ class ActiveRunResponse(Schema):
     model_config = ConfigDict(from_attributes=True)
 
     id: str
-    label: DisplayLabel = Field(validation_alias="kind")
+    label: str
     state: RunState
     subject_key: str | None
     # A running run names its step: the agent call that runs, and the phase it pushed.
     agent_label: DisplayLabel | None = Field(validation_alias="running_agent")
     phase: str | None = Field(validation_alias="live_phase")
     phase_ends_at: datetime | None = Field(validation_alias="live_phase_ends_at")
+
+
+class WorkflowStart(Schema):
+    """The answer of the start of a workflow of an App file or a Workflow file: the id of
+    the run, and the sentence that the page shows."""
+
+    id: str
+    message: str
 
 
 # A subject id is a string wherever it is read — the URL segment, the DBOS

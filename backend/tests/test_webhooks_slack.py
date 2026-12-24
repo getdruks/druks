@@ -1383,6 +1383,23 @@ async def test_a_refusal_with_no_reason_that_druks_reads_names_its_status_to_the
     assert (reply["method"], reply["user"], reply["text"]) == ("chat.postEphemeral", "U7", reason)
 
 
+async def test_a_refusal_that_marks_a_field_tells_the_clicker_the_reason(
+    druks_db, slack_card, member, started, slack_api, monkeypatch
+):
+    note = await Note.create(body="Fan noise on rack 3.")
+    _, approval = await _approval(druks_db, _archive(note))
+    await druks_db.commit()
+    marked = [{"loc": ["body", "name"], "msg": "A post with this name exists."}]
+
+    await _click(encode_action(approval.correlation_token, 1))
+    refusal = JSONResponse({"error": "HTTP_409", "detail": marked}, status_code=409)
+    monkeypatch.setattr("druks.api.server.app", refusal)
+    await _run(started.await_args)
+
+    (reply,) = slack_api.calls
+    assert reply["text"] == "name: A post with this name exists."
+
+
 async def test_a_click_while_an_action_of_its_message_runs_runs_nothing(
     druks_db, slack_card, member, started, slack_api, called
 ):

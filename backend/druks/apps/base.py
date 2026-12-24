@@ -313,7 +313,7 @@ class App:
     ) -> "dict[tuple[str, str], SubjectStatus]":
         """Where the work on each ``(subject_type, subject_id)`` stands, from the runs
         of this app alone."""
-        from druks.accounts import current_account_id
+        from druks.accounts.context import current_account_id
         from druks.durable import reads
 
         return await reads.get_statuses_for_subjects(

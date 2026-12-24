@@ -1,4 +1,4 @@
-from collections.abc import Sequence
+from collections.abc import Iterable, Sequence
 from dataclasses import dataclass
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
@@ -167,6 +167,11 @@ class Run(Base):
     def workflow(self) -> "type[Workflow] | None":
         """The workflow this run is of, or None when no loaded app declares its kind."""
         return get_workflow(self.kind)
+
+    @property
+    def label(self) -> str:
+        """The name of this run's workflow for a person."""
+        return self.workflow.get_label()
 
     @property
     def app(self) -> str | None:
@@ -428,6 +433,26 @@ class Run(Base):
         return {(found_type, found_id): run for found_type, found_id, run in rows}
 
     @classmethod
+    async def list_retryable_ids(
+        cls, session: AsyncSession, runs: Iterable["Run"], account: Account | None
+    ) -> set[str]:
+        """The ids of the failed runs among ``runs`` that ``account`` can start again: the
+        account sees the run, and the chat of the run, when it has one, is not deleted. The
+        caller checks that the account can use the workflows of ``runs``."""
+        # The chat module imports the durable package. This import cannot be at the top.
+        from druks.chat.models import Conversation  # noqa: PLC0415
+
+        failed_run_ids = [run.id for run in runs if run.state == RunState.FAILED]
+        if not account or not failed_run_ids:
+            return set()
+        statement = (
+            select(cls.id)
+            .outerjoin(Conversation, Conversation.id == cls.conversation_id)
+            .where(cls.id.in_(failed_run_ids), cls.is_visible_to(account), Conversation.is_active)
+        )
+        return set(await session.scalars(statement))
+
+    @classmethod
     def get_driving_runs(
         cls,
         workflows: Sequence[str],
@@ -638,7 +663,7 @@ class Run(Base):
         subject_type = attributes["subject_type"].as_string().label("subject_type")
         subject_id = attributes["subject_id"].as_string().label("subject_id")
         subject_key = attributes["subject_key"].as_string().label("subject_key")
-        driving = select(
+        ranked = select(
             subject_type,
             subject_id,
             subject_key,
@@ -669,10 +694,10 @@ class Run(Base):
         )
         # ast-grep-ignore: rule-2 -- An empty list permits no workflow. None permits all.
         if workflows is not None:
-            driving = driving.where(cls.kind.in_(workflows))
+            ranked = ranked.where(cls.kind.in_(workflows))
         if not include_subjectless:
-            driving = driving.where(subject_id.is_not(None))
-        return driving
+            ranked = ranked.where(subject_id.is_not(None))
+        return ranked
 
     @classmethod
     def get_open_subjects(
@@ -686,22 +711,22 @@ class Run(Base):
         """Current runs per kind and subject that ``account`` sees, as
         ``is_visible_to`` says. The query ranks them before it filters by state."""
         ranked = cls._get_ranked_runs(workflows, account, include_subjectless=include_subjectless)
-        driving = ranked.where(cls.is_visible_to(account)).subquery()
+        visible = ranked.where(cls.is_visible_to(account)).subquery()
         latest_call_id = (
             select(AgentCall.id)
-            .where(AgentCall.run_id == driving.c.run_id)
+            .where(AgentCall.run_id == visible.c.run_id)
             .order_by(AgentCall.created_at.desc(), AgentCall.id.desc())
             .limit(1)
             .scalar_subquery()
             .label("latest_call_id")
         )
         return (
-            select(driving, latest_call_id)
+            select(visible, latest_call_id)
             .where(
-                driving.c.rank == 1,
-                driving.c.state.in_([run_state.value for run_state in states]),
+                visible.c.rank == 1,
+                visible.c.state.in_([run_state.value for run_state in states]),
             )
-            .order_by(driving.c.created_at.desc(), driving.c.run_id.desc())
+            .order_by(visible.c.created_at.desc(), visible.c.run_id.desc())
         )
 
     @classmethod
@@ -716,11 +741,11 @@ class Run(Base):
             account=account,
         ).order_by(None)
         run = runs.selected_columns
-        own_runs = select(cls.id).where(cls.is_on_dashboard_of(account))
+        dashboard_run_ids = select(cls.id).where(cls.is_on_dashboard_of(account))
         return runs.where(
             sqlalchemy.case(
                 (run.state == RunState.PARKED, run.needs_answer),
-                else_=run.run_id.in_(own_runs),
+                else_=run.run_id.in_(dashboard_run_ids),
             )
         ).subquery()
 

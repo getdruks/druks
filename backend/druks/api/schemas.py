@@ -135,8 +135,6 @@ class DashboardQuestion(Schema):
 
 
 class DashboardWaitingCounts(Schema):
-    model_config = ConfigDict(from_attributes=True)
-
     total: int
     by_app: dict[str, int]
     by_page: dict[str, int]

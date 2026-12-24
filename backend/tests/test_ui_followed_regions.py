@@ -125,10 +125,11 @@ def test_a_link_takes_exactly_one_destination(note: Note):
         Link("Everything druks did", page="notes", subject=note)
 
 
-def test_a_header_status_covers_a_gate_without_setting_follows(note: Note):
+def test_a_header_status_is_enough_for_gate_controls(note: Note):
     page = Page("Note", status=SubjectStatus(note), blocks=[GateControls(note)])
 
-    assert not page.follows
+    [gate] = page.blocks
+    assert gate.subject.subject_id == str(note.id)
 
 
 def test_a_parent_needs_a_label():

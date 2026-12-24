@@ -589,8 +589,8 @@ their order. Put a value that has spaces in quotes:
 - A tool of a Python app: `!software_factory.review acme/api 12` or
   `!software_factory.start ENG-831 acme/api`
 
-The command starts at once. When the tool starts a workflow, Druks answers with a link
-to the run. For any other tool, Druks says the command is done. When a value is missing or
+The command starts at once. When the tool starts a workflow, Druks says that the workflow
+started and gives a link to it. For any other tool, Druks says the command is done. When a value is missing or
 wrong, Druks shows how to write the command. A name that Druks does not know, or that you
 or the agent cannot use, goes to the agent as text.
 

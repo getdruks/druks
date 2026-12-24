@@ -182,11 +182,7 @@ def get_absolute_url(path: str) -> str:
 
 
 def _link(words: str, path: str) -> str:
-    return get_markdown_link(words, get_absolute_url(path))
-
-
-def get_markdown_link(words: str, address: str) -> str:
-    if address:
+    if address := get_absolute_url(path):
         # A bracket ends the words of a link.
         words = words.replace("[", "\\[").replace("]", "\\]")
         return f"[{words}]({address})"
@@ -418,7 +414,9 @@ class Form(PageBlock):
     """Inputs and the action that submits them. The shell sends the action's
     arguments and the field values as one object. ``extra_actions`` are more
     buttons that send the same fields. ``submit="change"`` sends on blur for
-    text and on change for a select, with no button."""
+    text and on change for a select, with no button. With ``layout="inplace"``, the
+    shell puts the buttons in the page header, and each long text and each upload in a
+    card of its own."""
 
     block: Literal["form"] = "form"
     title: str = ""

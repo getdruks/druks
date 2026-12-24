@@ -65,17 +65,11 @@ def comes_due(cron: str) -> bool:
     return True
 
 
-def find_key(record: spec.Record) -> spec.Field | None:
-    """The key field of ``record``. It is None when the record has no key."""
-    keys = [field for field in record.fields if field.key]
-    return keys[0] if keys else None
-
-
 def list_sign_ins(record: spec.Record | None, records: dict[str, spec.Record]) -> dict:
     """The service of the sign-in that a row of ``record`` holds, by the name of its key.
     It is empty when a row holds no sign-in, and for a workflow with no record."""
     if record and spec.holds_a_sign_in(record, records):
-        key = find_key(record)
+        key = record.key_field
         return {key.name: key.type}
     return {}
 
@@ -703,8 +697,8 @@ class Installation:
 
     def check_columns(self, record, key, records_with_pages):
         """Refuse each name of the ``columns`` of ``record`` that a list cannot show, and
-        ``columns`` that leave out both the key and the title of a record with a page
-        for each row."""
+        ``columns`` that leave out the key of a record with a page for each row and no
+        title."""
         fields = {field.name: field for field in record.fields}
         for name in dict.fromkeys(record.columns):
             if name != "status" and name not in fields:
@@ -725,22 +719,15 @@ class Installation:
                     "of a list holds one line. Remove the column, or give the field the type "
                     "'text'.",
                 )
-        record_key = find_key(record)
-        title = record.title_field
+        record_key = record.key_field
         if (
             record.columns
             and record.name in records_with_pages
             and record_key
             and record_key.name not in record.columns
-            and not (title and title.name in record.columns)
+            # Druks puts a title first when ``columns`` leaves it out, and it links the row.
+            and not record.title_field
         ):
-            if title:
-                yield (
-                    key,
-                    f"The columns of '{record.name}' need a link to each row. "
-                    f"Add '{title.name}' or '{record_key.name}' to 'columns'.",
-                )
-                return
             yield (
                 key,
                 f"The columns of '{record.name}' leave out its key '{record_key.name}'. The "
@@ -858,7 +845,7 @@ class Installation:
                     record, field, f"records.{number}.fields.{index}", records
                 )
             if record.title_field and record.name in subjects and not record.saves:
-                key = find_key(record)
+                key = record.key_field
                 if not key or key.title or key.type not in ("text", "slug") or key.choices:
                     yield (
                         f"records.{number}.fields",
@@ -1132,7 +1119,7 @@ class Installation:
         owner = owners_by_list.get(saves.list_name)
         owner_key = None
         if owner:
-            owner_key = find_key(owner)
+            owner_key = owner.key_field
             if not owner_key:
                 yield (
                     f"{place}.in",
@@ -1155,7 +1142,7 @@ class Installation:
             yield f"{place}.in", f"No 'many' field lists '{record.name}'. Remove 'in'."
 
         yield from self.check_events(saves.on_event, f"{place}.onEvent")
-        key = find_key(record)
+        key = record.key_field
         if not key:
             yield (
                 place,
@@ -1869,7 +1856,7 @@ class Installation:
                     f"'{name}' names no workflow. Name a Workflow file, or a workflow of "
                     "this file.",
                 )
-        record_key = record and find_key(record)
+        record_key = record and record.key_field
         inputs = {entry.name for entry in workflow.inputs}
         yield from self.check_events(workflow.runs.on_event, f"{place}runs.onEvent")
         for name, run in workflow.runs.on_event.items():
@@ -2009,7 +1996,7 @@ class Installation:
                         f"'{step.remove}' names no 'many' field of '{record.name}' "
                         "that lists a record. Name a field that lists a record.",
                     )
-                elif not find_key(records[field.type]):
+                elif not records[field.type].key_field:
                     yield (
                         f"{key}.remove",
                         f"The record '{field.type}' has no key. Give '{field.type}' "

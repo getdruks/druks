@@ -83,7 +83,7 @@ from druks.workflows import AskReply, Workflow, step
 from druks.workspaces import RepoWorkspace
 
 from . import actions, constants, pages, python_types, schemas, spec
-from .check import find_key, get_field_reads, is_cron
+from .check import get_field_reads, is_cron
 from .contracts import ManifestOutput, StoredFile
 from .datastructures import NoBox
 from .exceptions import StartRefusedError, StepCheckError, StepStoppedError
@@ -805,7 +805,7 @@ def declare_step(
     }
     if workflow_step.remove:
         listed = records[lists[workflow_step.remove].type]
-        key_name = next(field.name for field in listed.fields if field.key)
+        key_name = listed.key_field.name
     file_needs = []
     for need in workflow_step.needs:
         field = spec.find_field(record, records, need.split("."))
@@ -1089,7 +1089,7 @@ def declare_step(
         module = sys.modules[type(self).__module__]
         model = getattr(module, listed.name)
         table = model.__table__
-        owner_link = table.c[f"_{models.snake_name(record.name)}_id"]
+        owner_link = table.c[record.link_column]
         written = []
         starts = []
 
@@ -1825,7 +1825,7 @@ def get_asked(
             ]
             if listed and (title := listed.title_field):
                 fields = [title, *(field for field in fields if not field.key and not field.title)]
-                if key := find_key(listed):
+                if key := listed.key_field:
                     value = [
                         {**row, title.name: row.get(title.name) or str(row[key.name])}
                         for row in value
@@ -2226,7 +2226,7 @@ async def take_event(session: AsyncSession, name: str, published: dict) -> list[
                 if entry.type == connection.service.slug
             }
         record = listener.records[manifest.record] if manifest.record else None
-        key = record and next(field for field in record.fields if field.key)
+        key = record and record.key_field
         item_name = emits.key if emits and listener.subject is Connection else None
         is_item = listener.subject is Connection and bool(run.subject or item_name)
         value = None
@@ -2362,10 +2362,10 @@ async def save_row(
     module = sys.modules[f"{app.package}.manifest"]
     model = getattr(module, record.name)
     table = model.__table__
-    key = next(field for field in record.fields if field.key)
+    key = record.key_field
     list_name = record.saves.list_name
     owner = records[list_name.partition(".")[0]] if list_name else None
-    owner_key_field = owner and next(field for field in owner.fields if field.key)
+    owner_key_field = owner and owner.key_field
     save = record.saves.on_event[name]
     fields = [field for field in record.fields if field.takes_event_value(records)]
     try:
@@ -2400,7 +2400,7 @@ async def save_row(
             key_type = pydantic.TypeAdapter(python_types.value_type(owner_key_field, records))
             owner_key = key_type.validate_python(owner_key)
             owner_id = await actions.get_linked_row_id(session, module, owner, key_name, owner_key)
-            identity[f"_{models.snake_name(owner.name)}_id"] = owner_id
+            identity[owner.link_column] = owner_id
             changed[owner.name, owner_id] = {owner.name, list_name}
 
         columns = values | await actions.get_link_columns(
@@ -2694,7 +2694,8 @@ async def write_fields(
         raise FatalError(f"{failure} wrote no field: {error.detail}") from error
     except IntegrityError as error:
         raise FatalError(
-            f"{failure} wrote no field, because the {record.name} refused the value: {error.orig}"
+            f"{failure} wrote no field, because the {record.get_label().lower()} refused the "
+            f"value: {error.orig}"
         ) from error
 
 
@@ -2736,7 +2737,7 @@ async def save_rows(
     listed = records[field.type]
     table = getattr(module, listed.name).__table__
     app = registry.get_app_by_module(module.__name__)
-    owner_link = table.c[f"_{models.snake_name(owner.name)}_id"]
+    owner_link = table.c[owner.link_column]
     key = next((each.name for each in listed.fields if each.key), None)
     links = [each for each in listed.fields if each.type in records and not each.many]
     lists = [each for each in listed.fields if each.type in records and each.many]
@@ -2856,8 +2857,8 @@ async def save_rows(
         raise FatalError(f"{failure} saved no row of '{field.name}': {error.detail}") from error
     except IntegrityError as error:
         raise FatalError(
-            f"{failure} saved no row of '{field.name}', because the {listed.name} refused "
-            f"the row: {error.orig}"
+            f"{failure} saved no row of '{field.name}', because the "
+            f"{listed.get_label().lower()} refused the row: {error.orig}"
         ) from error
     if any(counts.values()):
         changed.setdefault((owner.name, owner_id), {owner.name}).add(f"{owner.name}.{field.name}")
@@ -2887,7 +2888,7 @@ async def read_record(
         if field.type in records:
             linked = getattr(module, field.type).__table__
             if field.many:
-                owner_link = linked.c[f"_{models.snake_name(record.name)}_id"]
+                owner_link = linked.c[record.link_column]
                 rows = await session.execute(
                     actions.select_rows(records[field.type], linked)
                     .where(owner_link == row_id)

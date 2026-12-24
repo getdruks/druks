@@ -27,6 +27,7 @@ from druks.api.dependencies import SessionDep
 from druks.apps import App
 from druks.durable.constants import TASK_QUEUE
 from druks.durable.engine import enqueue_in_transaction
+from druks.durable.schemas import WorkflowStart
 from druks.files import File
 from druks.files.models import FileRecord
 from druks.services.github import Github
@@ -93,7 +94,7 @@ def list_add_entries(
     once. An input named like a field takes the type of the field. An input is required
     when one of these workflows requires it, and its default is the first that the file
     gives. An add makes one row, so it takes no rows of a record."""
-    key = next((field for field in record.fields if field.key), None)
+    key = record.key_field
     inputs = [
         entry
         for workflow in manifest.workflows
@@ -251,7 +252,7 @@ def declare_add(
     needs. The row and the runs are one transaction."""
     module = sys.modules[f"{app.package}.manifest"]
     table = getattr(module, record.name).__table__
-    key = next((field for field in record.fields if field.key), None)
+    key = record.key_field
     listeners = [
         workflow
         for workflow in manifest.workflows
@@ -287,8 +288,8 @@ def declare_add(
             # Only a row with the key of another row is for the person to correct.
             if error.orig.sqlstate != UniqueViolation.sqlstate:
                 raise
+            label = record.get_label().lower()
             if title:
-                label = record.get_label().lower()
                 message = f"A {label} with this name exists. Give another name."
                 raise HTTPException(
                     status.HTTP_409_CONFLICT,
@@ -297,8 +298,7 @@ def declare_add(
             raise HTTPException(
                 status.HTTP_409_CONFLICT,
                 # A refusal names a sign-in as the person gave it, not by its id.
-                f"A {record.get_label()} with the key '{checked[key.name]}' exists. "
-                "Give another key.",
+                f"A {label} with the key '{checked[key.name]}' exists. Give another key.",
             ) from error
         await set_timers(session, module, manifest.workflows, record, row_id=row_id, values=row)
         added = await session.get(getattr(module, record.name), row_id)
@@ -380,7 +380,7 @@ def declare_edit(
     declarations = {entry.name: entry.declaration for entry in entries}
 
     async def edit(row_id: int, values: body_model, session: SessionDep) -> dict:
-        existing = await get_row(session, model, record, records, row_id)
+        existing = await get_row(session, model, record, row_id)
         checked = await check_repositories(values.model_dump(exclude_unset=True), declarations)
         given = await check_sign_ins(checked, declarations)
         try:
@@ -398,15 +398,15 @@ def declare_edit(
             # Only a row with the key of another row is for the person to correct.
             if error.orig.sqlstate != UniqueViolation.sqlstate:
                 raise
-            label = record.get_label()
-            key = next(field.name for field in record.fields if field.key)
+            label = record.get_label().lower()
+            key = record.key_field.name
             if key in given:
                 conflict = f"A {label} with the key '{checked[key]}' exists. Give another key."
             elif record.title_field:
                 # The form shows the title and never the key that Druks made from it.
                 conflict = (
-                    f"The list that the edit moves the {label.lower()} to has a "
-                    f"{label.lower()} with this name. Link another row."
+                    f"The list that the edit moves the {label} to has a {label} with this "
+                    "name. Link another row."
                 )
             else:
                 # The key of a listed record is unique only among the rows of one owner
@@ -461,7 +461,7 @@ def declare_remove(
     model = getattr(module, record.name)
 
     async def remove(row_id: int, session: SessionDep) -> dict:
-        row = await get_row(session, model, record, records, row_id)
+        row = await get_row(session, model, record, row_id)
         changed = get_owner_changes(record, records, row)
         await remove_rows(session, module, record, records, [row])
         starts, not_started = await list_listeners(
@@ -503,7 +503,7 @@ async def remove_rows(
         for field in owner.fields:
             if field.many and field.type in records:
                 listed = getattr(module, field.type)
-                owner_link = listed.__table__.c[f"_{models.snake_name(owner.name)}_id"]
+                owner_link = listed.__table__.c[owner.link_column]
                 query = select(listed).where(owner_link.in_([row.id for row in owner_rows]))
 
                 if listed_rows := (await session.scalars(query)).all():
@@ -512,7 +512,8 @@ async def remove_rows(
         for workflow in app.workflows.all():
             if workflow.subject is getattr(module, removed_record.name):
                 for row in removed_rows:
-                    await workflow.cancel(row, failure=f"The {record.name} was removed.")
+                    failure = f"The {record.get_label().lower()} was removed."
+                    await workflow.cancel(row, failure=failure)
     result = await session.execute(delete(table).where(table.c.id.in_([row.id for row in rows])))
     return result.rowcount
 
@@ -543,7 +544,7 @@ def declare_list(
     module = sys.modules[f"{app.package}.manifest"]
     model = getattr(module, record.name)
     table = model.__table__
-    key = next((field for field in record.fields if field.key), None)
+    key = record.key_field
     holds_a_sign_in = spec.holds_a_sign_in(record, records)
     query_model = schemas.ListQuery
     if key and not holds_a_sign_in:
@@ -582,7 +583,7 @@ def declare_list(
         rows = (await session.execute(statement)).mappings().all()
         next_cursor = rows[query.limit - 1]["id"] if len(rows) > query.limit else None
         rows = rows[: query.limit]
-        owner_links = {name: f"_{models.snake_name(name)}_id" for name in owners}
+        owner_links = {name: records[name].link_column for name in owners}
         # Two links can name one record, so the ids of each record are read together.
         row_ids = {name: [row[column] for row in rows] for name, column in owner_links.items()}
         for link in links:
@@ -657,10 +658,12 @@ async def read_keys(
     title or by its record and its id, so its key is None."""
     table = getattr(module, name).__table__
     row_ids = [row_id for row_id in row_ids if row_id]
-    key = next((field.name for field in records[name].fields if field.key), None)
+    key = records[name].key_field
     if not key:
         return dict.fromkeys(row_ids)
-    found = await session.execute(select(table.c.id, table.c[key]).where(table.c.id.in_(row_ids)))
+    found = await session.execute(
+        select(table.c.id, table.c[key.name]).where(table.c.id.in_(row_ids))
+    )
     return {row_id: str(value) for row_id, value in found.all()}
 
 
@@ -698,7 +701,7 @@ def declare_start(
 
     async def start_run(
         session: AsyncSession, values: pydantic.BaseModel, row: models.StoredSubject | None
-    ) -> dict[str, str]:
+    ) -> WorkflowStart:
         try:
             await check_start(session, started, values.model_dump(), row)
         except StartRefusedError as error:
@@ -723,14 +726,14 @@ def declare_start(
             message = f"**{label}** started for {row.key}."
         else:
             message = f"**{label}** started."
-        return {"id": run_id, "message": message}
+        return WorkflowStart(id=run_id, message=message)
 
     if record:
 
         async def start(
             row_id: int, values: Annotated[body_model, body_parameter], session: SessionDep
-        ) -> dict[str, str]:
-            row = await get_row(session, started.subject, record, records, row_id)
+        ) -> WorkflowStart:
+            row = await get_row(session, started.subject, record, row_id)
             return await start_run(session, values, row)
 
         path = (
@@ -741,7 +744,7 @@ def declare_start(
 
         async def start(
             values: Annotated[body_model, body_parameter], session: SessionDep
-        ) -> dict[str, str]:
+        ) -> WorkflowStart:
             return await start_run(session, values, None)
 
         path = f"/workflows/{workflow.name}/start"
@@ -838,7 +841,7 @@ async def list_empty_needs(
             field = next(field for field in owner.fields if field.name == name)
             if field.many and field.type in records:
                 listed = getattr(module, field.type).__table__
-                owner_link = listed.c[f"_{models.snake_name(owner.name)}_id"]
+                owner_link = listed.c[owner.link_column]
                 return (
                     await session.scalars(select(listed.c.id).where(owner_link == row_id))
                 ).all()
@@ -928,7 +931,7 @@ async def update_columns(
         changed[record.name, row_id] = get_changed_names(record, differing, stored)
         for owner in records.values():
             field = owner.find_list_of(record)
-            owner_link = f"_{models.snake_name(owner.name)}_id"
+            owner_link = owner.link_column
 
             if field and owner_link in differing:
                 for owner_id in (stored[owner_link], differing[owner_link]):
@@ -1010,7 +1013,7 @@ def get_owner_changes(
     changed = {}
     for owner in records.values():
         if field := owner.find_list_of(record):
-            owner_id = getattr(row, f"_{models.snake_name(owner.name)}_id")
+            owner_id = getattr(row, owner.link_column)
 
             if owner_id:
                 changed[owner.name, owner_id] = {owner.name, f"{owner.name}.{field.name}"}
@@ -1053,7 +1056,7 @@ async def list_listeners(
                 if field.type == record_name:
                     if field.many:
                         # A listed row names the row that lists it.
-                        owner_link = f"_{models.snake_name(workflow.record)}_id"
+                        owner_link = records[workflow.record].link_column
                         query = select(changed_table.c[owner_link]).where(
                             changed_table.c.id == row_id
                         )
@@ -1153,21 +1156,21 @@ async def check_sign_ins(values: dict, declarations: dict[str, spec.Entry]) -> d
 
 async def get_row(
     session: AsyncSession,
-    model: type[models.Model],
+    model: type[models.StoredSubject],
     record: spec.Record,
-    records: dict[str, spec.Record],
     row_id: int,
 ):
     """The row of ``model`` with the id ``row_id``. An id that names no row is a 404. A
-    row whose key is the sign-in of another person is a 404 too, so the answer does not
-    tell that the row exists."""
-    row = await session.get(model, row_id)
-    if not row or (
-        spec.holds_a_sign_in(record, records) and row.owner_id != current_account_id.get()
-    ):
+    row that the caller does not see is a 404 too, so the answer does not tell that
+    the row exists."""
+    row = await session.scalar(
+        select(model).where(model.id == row_id, model.is_visible_to(current_account_id.get()))
+    )
+    if not row:
         raise HTTPException(
             status.HTTP_404_NOT_FOUND,
-            f"Druks has no {record.name} with the id {row_id}. Give the id of a row.",
+            f"Druks has no {record.get_label().lower()} with the id {row_id}. "
+            "Give the id of a row.",
         )
     return row
 
@@ -1193,7 +1196,7 @@ async def get_link_columns(
                 session, module, records[link.type], link.name, row[link.name]
             )
         columns[link.name] = row_id
-        owner_link = f"_{models.snake_name(link.type)}_id"
+        owner_link = records[link.type].link_column
         if owner_link in table.c:
             columns[owner_link] = row_id
     return columns
@@ -1209,7 +1212,7 @@ async def get_linked_row_id(
     """The id of the row of ``record`` with the key that ``name`` gives.
     A key that names no row or more than one row is a 422."""
     linked = getattr(module, record.name).__table__
-    linked_key = next(field.name for field in record.fields if field.key)
+    linked_key = record.key_field.name
     # The key of a listed record is unique only among the rows of one owner row, so a
     # key can name more than one row.
     row_ids = (
@@ -1220,7 +1223,7 @@ async def get_linked_row_id(
         raise HTTPException(
             status.HTTP_422_UNPROCESSABLE_CONTENT,
             f"'{name}' gives the key '{key}', and it names {found} of "
-            f"'{record.name}'. Give the key of one row.",
+            f"'{record.get_label().lower()}'. Give the key of one row.",
         )
     return row_ids[0]
 
