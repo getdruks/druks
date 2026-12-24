@@ -1,5 +1,5 @@
 import pytest
-from druks.ui import Card, GateControls, Link, Page, Section, Text
+from druks.ui import Card, GateControls, Link, Page, Section, SubjectStatus, Text
 from druks_field_notes.models import Note
 
 
@@ -123,6 +123,18 @@ def test_a_link_reaches_the_subjects_own_page(note: Note):
 def test_a_link_takes_exactly_one_destination(note: Note):
     with pytest.raises(ValueError, match="exactly one"):
         Link("Everything druks did", page="notes", subject=note)
+
+
+def test_a_header_status_is_enough_for_gate_controls(note: Note):
+    page = Page("Note", status=SubjectStatus(note), blocks=[GateControls(note)])
+
+    [gate] = page.blocks
+    assert gate.subject.subject_id == str(note.id)
+
+
+def test_a_parent_needs_a_label():
+    with pytest.raises(ValueError, match="has no label"):
+        Page("Note", parents=[Link(page="notes")])
 
 
 def test_a_link_on_its_own_needs_a_label():

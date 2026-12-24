@@ -2,6 +2,7 @@ import importlib
 import subprocess
 import sys
 
+import druks
 import pytest
 
 # The documented v1 app-author surface: each concern namespace and the
@@ -82,6 +83,7 @@ AUTHOR_SURFACE = {
         "Link",
         "List",
         "Markdown",
+        "Menu",
         "Metric",
         "Metrics",
         "MultiSelectField",
@@ -134,7 +136,6 @@ def test_namespace_matches_author_surface(module_name, exports):
 def test_root_druks_stays_thin():
     # druks is a service, not a library — the root exports only its version; the
     # author API lives in the concern namespaces above.
-    import druks
 
     assert druks.__all__ == ["__version__"]
 

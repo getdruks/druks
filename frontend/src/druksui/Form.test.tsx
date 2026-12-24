@@ -1,14 +1,16 @@
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query'
 import { act, cleanup, fireEvent, render, screen, waitFor, within } from '@testing-library/react'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
-import { Router } from 'wouter'
+import { Route, Router, Switch } from 'wouter'
 import { memoryLocation } from 'wouter/memory-location'
 
 import { ApiError, api } from '../api/client'
 import type { Action, App, Block, Field, Operation, PageEntry, PageSnapshot } from '../api/types'
+import { Page } from '../components/Page'
+import { ActionMessageProvider } from '../components/MessageBar'
 import { AppPage } from './AppPage'
 import { Blocks } from './Blocks'
-import { PagesContext } from './pages'
+import { pageQueryKey, PagesContext } from './pages'
 
 vi.mock('../api/client', async () => {
   const real = await vi.importActual<typeof import('../api/client')>('../api/client')
@@ -41,6 +43,7 @@ const PAGES: PageEntry[] = [
 const OPERATIONS: Operation[] = [
   { id: 'write_note', method: 'POST', path: '/api/field_notes/notes' },
   { id: 'clear_gist', method: 'POST', path: '/api/field_notes/notes/{note_id}/gist' },
+  { id: 'summarize', method: 'POST', path: '/api/field_notes/notes/{note_id}/summary' },
 ]
 
 beforeEach(() => {
@@ -55,17 +58,19 @@ afterEach(() => {
 function renderBlocks(blocks: Block[]) {
   const location = memoryLocation({ path: '/field_notes/notes/new', record: true })
   const queryClient = new QueryClient({ defaultOptions: { queries: { retry: false } } })
-  const rendered = render(
-    <QueryClientProvider client={queryClient}>
-      <Router hook={location.hook} searchHook={location.searchHook}>
-        <PagesContext.Provider
-          value={{ app: 'field_notes', pages: PAGES, operations: OPERATIONS }}
-        >
-          <Blocks blocks={blocks} />
-        </PagesContext.Provider>
-      </Router>
-    </QueryClientProvider>,
-  )
+  const rendered = render(<Blocks blocks={blocks} />, {
+    wrapper: ({ children }) => (
+      <QueryClientProvider client={queryClient}>
+        <Router hook={location.hook} searchHook={location.searchHook}>
+          <ActionMessageProvider>
+            <PagesContext.Provider value={{ app: 'field_notes', pages: PAGES, operations: OPERATIONS }}>
+              <Page>{children}</Page>
+            </PagesContext.Provider>
+          </ActionMessageProvider>
+        </Router>
+      </QueryClientProvider>
+    ),
+  })
   return { ...rendered, queryClient, location }
 }
 
@@ -82,7 +87,7 @@ const ROSTER: App[] = [
     subjectTypes: [],
     hasFrontend: false,
     navigation: [],
-    pages: [{
+    pages: [...PAGES, {
       name: 'new_note',
       label: 'new note',
       path: '/field_notes/notes/new',
@@ -98,17 +103,23 @@ function notePage(fields: Field[]): PageSnapshot {
   return { title: 'New note', description: '', controls: [], blocks: [form(fields)], follows: null }
 }
 
-function renderPage() {
+function renderPage(path = '/field_notes/notes/new') {
   listApps.mockResolvedValue(ROSTER)
-  const memory = memoryLocation({ path: '/field_notes/notes/new' })
+  const memory = memoryLocation({ path, record: true })
   const queryClient = new QueryClient({ defaultOptions: { queries: { retry: false } } })
-  return render(
+  const rendered = render(
     <QueryClientProvider client={queryClient}>
       <Router hook={memory.hook} searchHook={memory.searchHook}>
-        <AppPage app="field_notes" page="new_note" />
+        <ActionMessageProvider>
+          <Switch>
+            <Route key="notes" path="/field_notes"><AppPage app="field_notes" page="notes" /></Route>
+            <Route key="new_note" path="/field_notes/notes/new"><AppPage app="field_notes" page="new_note" /></Route>
+          </Switch>
+        </ActionMessageProvider>
       </Router>
     </QueryClientProvider>,
   )
+  return { ...rendered, memory, queryClient }
 }
 
 function action(overrides: Partial<Action> = {}): Action {
@@ -131,7 +142,7 @@ function form(
   sends = action(),
   extras: {
     submit?: 'button' | 'change'
-    layout?: 'stack' | 'prose' | 'row'
+    layout?: 'stack' | 'prose' | 'row' | 'inplace'
     extraActions?: Action[]
   } = {},
 ): Extract<Block, { block: 'form' }> {
@@ -148,7 +159,7 @@ function form(
   }
 }
 
-const BODY: Field = {
+const BODY = {
   field: 'text',
   name: 'body',
   label: 'Note',
@@ -156,7 +167,7 @@ const BODY: Field = {
   placeholder: 'Fan noise.',
   helpText: 'One line is enough.',
   isRequired: false,
-}
+} satisfies Field
 
 const REQUIRED_BODY: Field = { ...BODY, isRequired: true }
 
@@ -203,6 +214,477 @@ const REPOS: Field = {
   isRequired: false,
   isSearchable: true,
 }
+
+describe('the page menu', () => {
+  const page: PageSnapshot = {
+    ...notePage([]),
+    blocks: [],
+    controls: [{
+      block: 'menu',
+      label: 'Start',
+      controls: [
+        action({ label: 'Clear gist', operation: 'clear_gist', arguments: { note_id: 7 }, tone: 'danger' }),
+        action({ label: 'Summarize', operation: 'summarize', arguments: { note_id: 7 }, fields: [BODY] }),
+      ],
+    }],
+  }
+
+  it('marks only Clear gist as a danger action in the menu', async () => {
+    readPage.mockResolvedValue(page)
+    renderPage()
+    fireEvent.click(await screen.findByRole('button', { name: 'Start' }))
+    expect(screen.getByRole('menuitem', { name: 'Clear gist' }).dataset.tone).toBe('danger')
+    expect(screen.getByRole('menuitem', { name: 'Summarize' }).dataset.tone).not.toBe('danger')
+  })
+
+  it('opens with Enter, moves with the arrows and returns focus on Escape', async () => {
+    readPage.mockResolvedValue(page)
+    renderPage()
+    const start = await screen.findByRole('button', { name: 'Start' })
+    fireEvent.keyDown(start, { key: 'Enter' })
+    const menu = screen.getByRole('menu', { name: 'Start' })
+    const items = within(menu).getAllByRole('menuitem')
+    expect(items.map((item) => item.textContent)).toEqual(['Clear gist', 'Summarize'])
+    expect(document.activeElement).toBe(items[0])
+    fireEvent.keyDown(document.activeElement!, { key: 'ArrowDown' })
+    expect(document.activeElement).toBe(items[1])
+    fireEvent.keyDown(document.activeElement!, { key: 'ArrowUp' })
+    expect(document.activeElement).toBe(items[0])
+    fireEvent.keyDown(document.activeElement!, { key: 'Escape' })
+    expect(screen.queryByRole('menu')).toBeNull()
+    expect(document.activeElement).toBe(start)
+  })
+
+  it('says that Start opens a menu and whether the menu is open, and closes it on Tab', async () => {
+    readPage.mockResolvedValue(page)
+    renderPage()
+    const start = await screen.findByRole('button', { name: 'Start' })
+    expect(start.getAttribute('aria-haspopup')).toBe('menu')
+    expect(start.getAttribute('aria-expanded')).toBe('false')
+    fireEvent.click(start)
+    expect(start.getAttribute('aria-expanded')).toBe('true')
+    fireEvent.keyDown(screen.getByRole('menuitem', { name: 'Summarize' }), { key: 'Tab' })
+    expect(screen.queryByRole('menu')).toBeNull()
+    expect(start.getAttribute('aria-expanded')).toBe('false')
+    expect(document.activeElement).toBe(start)
+  })
+
+  it('moves from an action to a link of the menu with the arrows', async () => {
+    readPage.mockResolvedValue({
+      ...notePage([]),
+      controls: [{
+        block: 'menu',
+        label: 'Notes',
+        controls: [
+          action({ label: 'Clear gist', operation: 'clear_gist', arguments: { note_id: 7 } }),
+          { block: 'link', label: 'Recent', page: 'notes', arguments: {}, url: '', subject: null },
+        ],
+      }],
+    })
+    renderPage()
+    fireEvent.keyDown(await screen.findByRole('button', { name: 'Notes' }), { key: 'Enter' })
+    fireEvent.keyDown(document.activeElement!, { key: 'ArrowDown' })
+    expect(document.activeElement).toBe(screen.getByRole('menuitem', { name: 'Recent' }))
+  })
+
+  it('starts an item without inputs as soon as the person selects it', async () => {
+    readPage.mockResolvedValue(page)
+    renderPage()
+    fireEvent.click(await screen.findByRole('button', { name: 'Start' }))
+    fireEvent.click(screen.getByRole('menuitem', { name: 'Clear gist' }))
+    await waitFor(() => expect(callOperation).toHaveBeenCalledWith(
+      'POST', '/api/field_notes/notes/7/gist', {},
+    ))
+    expect(screen.queryByRole('menu')).toBeNull()
+  })
+
+  it('marks an item whose operation the app lacks, and returns the focus after a question', async () => {
+    readPage.mockResolvedValue({
+      ...notePage([]),
+      controls: [{
+        block: 'menu',
+        label: 'Start',
+        controls: [
+          action({ label: 'Clear gist', operation: 'clear_gist', arguments: { note_id: 7 }, confirm: 'Clear the gist?' }),
+          action({ label: 'Publish', operation: 'publish' }),
+        ],
+      }],
+    })
+    renderPage()
+    fireEvent.click(await screen.findByRole('button', { name: 'Start' }))
+    const broken = screen.getByRole('menuitem', { name: 'Publish' })
+    expect(broken.getAttribute('aria-disabled')).toBe('true')
+    fireEvent.click(broken)
+    expect(callOperation).not.toHaveBeenCalled()
+
+    fireEvent.click(screen.getByRole('menuitem', { name: 'Clear gist' }))
+    fireEvent.click(await screen.findByRole('button', { name: 'Back' }))
+    const start = await screen.findByRole('button', { name: 'Start' })
+    await waitFor(() => expect(document.activeElement).toBe(start))
+  })
+
+  it('sends the row and its inputs when the person submits the dialog', async () => {
+    readPage.mockResolvedValue(page)
+    renderPage()
+    const start = await screen.findByRole('button', { name: 'Start' })
+    fireEvent.click(start)
+    fireEvent.click(screen.getByRole('menuitem', { name: 'Summarize' }))
+    const dialog = within(screen.getByRole('dialog', { name: 'Summarize' }))
+    expect(screen.queryByRole('menu')).toBeNull()
+    fireEvent.change(dialog.getByLabelText('Note'), { target: { value: 'Fan noise' } })
+    expect(callOperation).not.toHaveBeenCalled()
+    fireEvent.click(dialog.getByRole('button', { name: 'Summarize' }))
+    await waitFor(() => expect(screen.queryByRole('dialog')).toBeNull())
+    expect(callOperation).toHaveBeenCalledWith(
+      'POST', '/api/field_notes/notes/7/summary', { body: 'Fan noise' },
+    )
+    expect(document.activeElement).toBe(start)
+  })
+
+  it('opens a link in the menu without calling an operation', async () => {
+    readPage.mockResolvedValue({
+      ...notePage([]),
+      controls: [{
+        block: 'menu',
+        label: 'Notes',
+        controls: [
+          { block: 'link', label: 'Recent', page: 'notes', arguments: { limit: '3' }, url: '', subject: null },
+        ],
+      }],
+    })
+    const { memory } = renderPage()
+    fireEvent.click(await screen.findByRole('button', { name: 'Notes' }))
+    fireEvent.click(screen.getByRole('menuitem', { name: 'Recent' }))
+    expect(memory.history.at(-1)).toBe('/field_notes?limit=3')
+    expect(callOperation).not.toHaveBeenCalled()
+  })
+})
+
+describe('a form on a cached page', () => {
+  const path = '/field_notes/notes/new?mode=draft'
+  const key = pageQueryKey('field_notes', '/notes/new', 'mode=draft')
+
+  function draft(value: string): PageSnapshot {
+    return {
+      ...notePage([]),
+      blocks: [{
+        block: 'columns', layout: 'sidebar', blocks: [
+          { block: 'stack', gap: 'medium', blocks: [form([{ ...BODY, value }])] },
+          { block: 'text', text: 'Details' },
+        ],
+      }],
+    }
+  }
+
+  async function openCachedDraft(cached: PageSnapshot) {
+    readPage.mockResolvedValueOnce(notePage([]))
+    const { memory, queryClient } = renderPage('/field_notes')
+    await screen.findByText('Save')
+    queryClient.setQueryData(key, cached)
+    act(() => memory.navigate(path))
+    expect(screen.getByText('loading Field Notes')).toBeTruthy()
+    expect(screen.queryByLabelText(/Note/)).toBeNull()
+    expect(screen.queryByRole('button', { name: 'Save' })).toBeNull()
+  }
+
+  it('waits for the saved values of a nested form before showing its inputs', async () => {
+    readPage.mockResolvedValue(draft('Latest draft'))
+    await openCachedDraft(draft('Old draft'))
+    expect(await screen.findByDisplayValue('Latest draft')).toBeTruthy()
+    expect(readPage).toHaveBeenLastCalledWith('field_notes', '/notes/new', 'mode=draft')
+  })
+
+  it.each([
+    { ...BODY, field: 'checkbox', value: false },
+    { ...BODY, field: 'number', value: 0, minimum: null, maximum: null, step: null },
+    { ...REQUIRED_BODY, field: 'select', value: '', options: [{ label: 'Fan', value: 'fan' }] },
+  ] satisfies Field[])('waits for the initial value of a $field field', async (field) => {
+    readPage.mockResolvedValue(draft('Latest draft'))
+    await openCachedDraft(notePage([field]))
+    await screen.findByDisplayValue('Latest draft')
+  })
+
+  it('offers a retry when it cannot read the saved values', async () => {
+    readPage.mockRejectedValue(new Error('Read failed'))
+    await openCachedDraft(draft('Old draft'))
+    await screen.findByText('Read failed', {}, { timeout: 3000 })
+    expect(screen.queryByLabelText('Note')).toBeNull()
+    readPage.mockResolvedValue(draft('Latest draft'))
+    fireEvent.click(screen.getByRole('button', { name: 'try again' }))
+    expect(await screen.findByDisplayValue('Latest draft')).toBeTruthy()
+  })
+
+  it('keeps the text, focus and scroll of an add form while the page refreshes', async () => {
+    const add = {
+      ...notePage([BODY, PHOTO, PHOTOS, SECRET]),
+      filters: [{ ...BODY, name: 'author', label: 'Author', value: 'Ana' }],
+    }
+    readPage.mockResolvedValueOnce(notePage([])).mockResolvedValue({ ...add, title: 'Fresh notes' })
+    const { memory, queryClient } = renderPage('/field_notes')
+    await screen.findByText('Save')
+    queryClient.setQueryData(pageQueryKey('field_notes', '/notes/new', 'author=Ana'), add)
+    act(() => memory.navigate('/field_notes/notes/new?author=Ana'))
+    const input = screen.getByLabelText('Note')
+    const page = input.closest('.page-shell')!
+    page.scrollTop = 90
+    input.focus()
+    fireEvent.change(input, { target: { value: 'Fan noise' } })
+    await screen.findByRole('heading', { name: 'Fresh notes' })
+    expect(screen.getByDisplayValue('Fan noise')).toBe(input)
+    expect(document.activeElement).toBe(input)
+    expect(input.closest('.page-shell')?.scrollTop).toBe(90)
+  })
+})
+
+describe('in-place editing', () => {
+  const cancel = { block: 'link', label: 'Cancel', page: 'new_note', arguments: {}, url: '', subject: null } as const
+  const overview: PageSnapshot = {
+    ...notePage([]),
+    controls: [{ ...cancel, label: 'Edit', arguments: { edit: '1' } }],
+    blocks: [{ block: 'text', text: 'Fan noise' }],
+  }
+  function editorPage(value: string): PageSnapshot {
+    return {
+      ...overview,
+      controls: [cancel],
+      blocks: [
+        form(
+          [{ ...BODY, field: 'text_area', value, isMarkdown: true, rows: 4 }],
+          action({ link: cancel }),
+          { layout: 'inplace' },
+        ),
+      ],
+    }
+  }
+  const editor = editorPage('Fan noise')
+
+  async function readNote(_app: string, _path: string, search?: string) {
+    return search === 'edit=1' ? editor : overview
+  }
+
+  it('opens a filled Markdown input under its card title', async () => {
+    readPage.mockImplementation(readNote)
+    renderPage()
+    fireEvent.click(await screen.findByRole('link', { name: 'Edit' }))
+    const input = await screen.findByDisplayValue('Fan noise')
+    const title = input.closest('.dui-card')!.querySelector('.dui-card-title')!
+    expect(title.querySelector('label')?.textContent).toBe('Note')
+    expect(title.querySelector('span')?.textContent).toBe('Markdown')
+  })
+
+  it('stacks short fields in one card and gives each long text and file its own card', () => {
+    const { container } = renderBlocks([form([
+      { ...BODY, field: 'text_area', name: 'detail', label: 'Description', rows: 4 },
+      BODY,
+      PHOTO,
+      { ...BODY, name: 'author', label: 'Author' },
+      PHOTOS,
+    ], action(), { layout: 'inplace' })])
+    const cards = Array.from(container.querySelectorAll('.dui-card'))
+    const labels = cards.map((card) => Array.from(card.querySelectorAll('label'), (label) => label.textContent))
+    expect(labels).toEqual([['Description'], ['Note', 'Author'], ['Photo'], ['Photos']])
+    expect(screen.getByLabelText('Note').closest('.dui-form-row')).toBeNull()
+  })
+
+  it('opens the filled editor again on reload', async () => {
+    readPage.mockImplementation(readNote)
+    const { memory, unmount } = renderPage()
+    fireEvent.click(await screen.findByRole('link', { name: 'Edit' }))
+    await screen.findByDisplayValue('Fan noise')
+    unmount()
+    renderPage(memory.history.at(-1))
+    expect(await screen.findByDisplayValue('Fan noise')).toBeTruthy()
+  })
+
+  it('sends the body from the header and shows the saved row on Overview', async () => {
+    readPage.mockResolvedValueOnce(overview).mockResolvedValueOnce(editor).mockResolvedValue({
+      ...overview, blocks: [{ block: 'text', text: 'Fan fixed' }],
+    })
+    callOperation.mockResolvedValueOnce({ message: '**Rack 3** saved.' })
+    const { memory } = renderPage()
+    fireEvent.click(await screen.findByRole('link', { name: 'Edit' }))
+    fireEvent.change(await screen.findByLabelText('Note'), { target: { value: 'Fan fixed' } })
+    const save = screen.getByRole('button', { name: 'Save' })
+    expect(save.closest('.dui-page-head')).toBeTruthy()
+    fireEvent.click(save)
+    await screen.findByText('Fan fixed')
+    expect(callOperation).toHaveBeenCalledWith('POST', '/api/field_notes/notes', { body: 'Fan fixed' })
+    expect(memory.history.at(-1)).toBe('/field_notes/notes/new')
+    const bar = screen.getByRole('status')
+    expect(bar.textContent).toBe('Rack 3 saved.')
+    expect(bar.querySelector('strong')?.textContent).toBe('Rack 3')
+  })
+
+  it('keeps the typed value after the server refuses Save', async () => {
+    readPage.mockResolvedValue(editor)
+    callOperation.mockRejectedValueOnce(new ApiError('Invalid', 422, 'Choose another name.'))
+    renderPage('/field_notes/notes/new?edit=1')
+    fireEvent.change(await screen.findByLabelText('Note'), { target: { value: 'Draft' } })
+    fireEvent.click(screen.getByRole('button', { name: 'Save' }))
+    await screen.findByText('Choose another name.')
+    expect(screen.getByDisplayValue('Draft')).toBeTruthy()
+  })
+
+  it('ties Save in the header to the form of the inputs, and the refusal of a field to its input', async () => {
+    readPage.mockResolvedValue(editor)
+    callOperation.mockRejectedValueOnce(
+      new ApiError('validation', 422, [{ loc: ['body', 'body'], msg: 'Give a note.' }]),
+    )
+    renderPage('/field_notes/notes/new?edit=1')
+    const input = await screen.findByLabelText<HTMLTextAreaElement>('Note')
+    const save = screen.getByRole<HTMLButtonElement>('button', { name: 'Save' })
+    expect(save.closest('form')).toBeNull()
+    expect(save.form).toBe(input.form)
+    fireEvent.click(save)
+
+    const refusal = await screen.findByText('Give a note.')
+    expect(refusal.getAttribute('role')).toBe('alert')
+    expect(input.getAttribute('aria-invalid')).toBe('true')
+    expect(input.getAttribute('aria-describedby')?.split(' ')).toContain(refusal.id)
+  })
+
+  it('offers Start again after Remove asked and the person pressed Cancel', async () => {
+    const start = action({ label: 'Start review', operation: 'summarize', arguments: { note_id: 7 } })
+    const remove = action({
+      label: 'Remove note',
+      operation: 'clear_gist',
+      arguments: { note_id: 7 },
+      tone: 'danger',
+      confirm: 'Remove the note?',
+    })
+    const pages = {
+      '': { ...overview, controls: [start, overview.controls[0]!] },
+      'edit=1': { ...editor, controls: [remove, cancel] },
+    }
+    readPage.mockImplementation(async (_app, _path, search = '') => pages[search as keyof typeof pages])
+    renderPage()
+    fireEvent.click(await screen.findByRole('link', { name: 'Edit' }))
+    fireEvent.click(await screen.findByRole('button', { name: 'Remove note' }))
+    await screen.findByText('Remove the note?')
+    fireEvent.click(screen.getByRole('link', { name: 'Cancel' }))
+
+    const startButton = await screen.findByRole('button', { name: 'Start review' })
+    expect(screen.queryByText('Remove the note?')).toBeNull()
+    expect(screen.queryByRole('button', { name: 'Back' })).toBeNull()
+    fireEvent.click(startButton)
+    await waitFor(() => expect(callOperation).toHaveBeenCalledTimes(1))
+    expect(callOperation).toHaveBeenCalledWith('POST', '/api/field_notes/notes/7/summary', {})
+  })
+
+  it('closes the refusal of Save on Cancel', async () => {
+    readPage.mockImplementation(readNote)
+    callOperation.mockRejectedValueOnce(new ApiError('Invalid', 422, 'Choose another name.'))
+    renderPage('/field_notes/notes/new?edit=1')
+    fireEvent.change(await screen.findByLabelText('Note'), { target: { value: 'Draft' } })
+    fireEvent.click(screen.getByRole('button', { name: 'Save' }))
+    await screen.findByText('Choose another name.')
+    fireEvent.click(screen.getByRole('link', { name: 'Cancel' }))
+
+    await screen.findByText('Fan noise')
+    expect(screen.queryByText('Choose another name.')).toBeNull()
+  })
+
+  it('discards the draft on Cancel and shows the original value', async () => {
+    readPage.mockImplementation(readNote)
+    const { memory } = renderPage()
+    fireEvent.click(await screen.findByRole('link', { name: 'Edit' }))
+    fireEvent.change(await screen.findByLabelText('Note'), { target: { value: 'Draft' } })
+    fireEvent.click(screen.getByRole('link', { name: 'Cancel' }))
+    await screen.findByText('Fan noise')
+    expect(memory.history.at(-1)).toBe('/field_notes/notes/new')
+    expect(callOperation).not.toHaveBeenCalled()
+  })
+
+  it('keeps the form while filtering and removes Save immediately on Cancel', async () => {
+    const filtered = { ...editor, filters: [{ ...BODY, name: 'author', label: 'Author' }] }
+    readPage.mockImplementation(async (_app, _path, search) => search ? filtered : overview)
+    renderPage('/field_notes/notes/new?mode=draft')
+    const author = await screen.findByLabelText('Author')
+    fireEvent.change(author, { target: { value: 'Ana' } })
+    expect(screen.getByLabelText('Author')).toBe(author)
+    fireEvent.click(screen.getByRole('link', { name: 'Cancel' }))
+    expect(screen.queryByRole('button', { name: 'Save' })).toBeNull()
+    await screen.findByText('Fan noise')
+  })
+
+  it('starts a second edit with the values from Save', async () => {
+    readPage
+      .mockResolvedValueOnce(overview)
+      .mockResolvedValueOnce(editor)
+      .mockResolvedValueOnce({ ...overview, blocks: [{ block: 'text', text: 'Fan fixed' }] })
+      .mockResolvedValueOnce(editorPage('Fan fixed'))
+    const { queryClient } = renderPage()
+    fireEvent.click(await screen.findByRole('link', { name: 'Edit' }))
+    fireEvent.change(await screen.findByLabelText('Note'), { target: { value: 'Fan fixed' } })
+    fireEvent.click(screen.getByRole('button', { name: 'Save' }))
+    const edit = await screen.findByRole('link', { name: 'Edit' })
+    expect(queryClient.getQueryData(pageQueryKey('field_notes', '/notes/new', 'edit=1'))).toEqual(editor)
+    fireEvent.click(edit)
+    expect(screen.queryByRole('button', { name: 'Save' })).toBeNull()
+    expect(await screen.findByDisplayValue('Fan fixed')).toBeTruthy()
+  })
+
+  async function cancelEmptyEdit() {
+    readPage.mockResolvedValueOnce(editorPage('')).mockResolvedValueOnce(overview)
+    renderPage('/field_notes/notes/new?edit=1')
+    fireEvent.click(await screen.findByRole('link', { name: 'Cancel' }))
+    return screen.findByRole('link', { name: 'Edit' })
+  }
+
+  it('waits for the saved text on a second edit of an empty note', async () => {
+    const edit = await cancelEmptyEdit()
+    readPage.mockResolvedValue(editor)
+    fireEvent.click(edit)
+    expect(screen.getByText('loading Field Notes')).toBeTruthy()
+    expect(screen.queryByLabelText('Note')).toBeNull()
+    expect(screen.queryByRole('button', { name: 'Save' })).toBeNull()
+    expect(await screen.findByDisplayValue('Fan noise')).toBeTruthy()
+  })
+
+  it('shows the error without the empty form when the second edit cannot read the note', async () => {
+    const edit = await cancelEmptyEdit()
+    readPage.mockRejectedValue(new Error('Read failed'))
+    fireEvent.click(edit)
+    await screen.findByText('Read failed', {}, { timeout: 3000 })
+    expect(screen.queryByLabelText('Note')).toBeNull()
+    expect(screen.queryByRole('button', { name: 'Save' })).toBeNull()
+  })
+
+  it('shows a danger action in the header as quiet text and asks before sending', async () => {
+    readPage.mockResolvedValue({
+      ...editor,
+      controls: [action({ label: 'Remove note', tone: 'danger', confirm: 'Remove this note?' }), cancel],
+    })
+    renderPage()
+    const remove = await screen.findByRole('button', { name: 'Remove note' })
+    expect(remove.classList.contains('druks-button--quiet')).toBe(true)
+    expect(remove.classList.contains('druks-button--danger')).toBe(true)
+    fireEvent.click(remove)
+    expect(screen.getByText('Remove this note?')).toBeTruthy()
+    expect(callOperation).not.toHaveBeenCalled()
+  })
+
+  it('puts both actions of a section form in the page header', async () => {
+    readPage.mockResolvedValue({
+      ...notePage([]),
+      blocks: [{
+        block: 'section', name: 'notes', title: 'Notes', controls: [], follows: null,
+        blocks: [form([BODY], action(), { layout: 'inplace', extraActions: [action({ label: 'Copy' })] })],
+      }],
+    })
+    renderPage()
+    const copy = await screen.findByRole('button', { name: 'Copy' })
+    expect(copy.closest('.dui-page-head')).toBeTruthy()
+    expect(screen.getByRole('button', { name: 'Save' }).closest('.dui-page-head')).toBeTruthy()
+    const note = screen.getByLabelText('Note')
+    expect(note.closest('[data-region="notes"]')).toBeTruthy()
+    fireEvent.change(note, { target: { value: 'Fan noise' } })
+    fireEvent.click(copy)
+    await waitFor(() => expect(callOperation).toHaveBeenCalledWith(
+      'POST', '/api/field_notes/notes', { body: 'Fan noise' },
+    ))
+  })
+})
 
 describe('fields', () => {
   it('renders every V1 field', () => {
@@ -305,7 +787,7 @@ describe('submitting a form', () => {
     expect(screen.getByText('One note.')).toBeTruthy()
   })
 
-  it('opens field collection from an action and returns focus after cancel', () => {
+  it('returns focus to the button when the person cancels the dialog', () => {
     const showModal = vi.spyOn(HTMLDialogElement.prototype, 'showModal')
     const close = vi.spyOn(HTMLDialogElement.prototype, 'close')
     renderBlocks([action({ label: 'Write a note', fields: [BODY] })])
@@ -316,6 +798,7 @@ describe('submitting a form', () => {
     expect(showModal).toHaveBeenCalledOnce()
     expect(screen.getByRole('dialog', { name: 'Write a note' })).toBeTruthy()
     expect(document.activeElement).toBe(screen.getByLabelText(/Note/))
+    fireEvent.change(screen.getByLabelText('Note'), { target: { value: 'Draft' } })
     fireEvent.click(screen.getByRole('button', { name: 'Cancel' }))
     expect(close).toHaveBeenCalledOnce()
     expect(screen.queryByRole('dialog', { name: 'Write a note' })).toBeNull()
@@ -345,7 +828,7 @@ describe('submitting a form', () => {
     expect(screen.queryByRole('dialog', { name: 'Write a note' })).toBeNull()
   })
 
-  it('closes field collection after a successful action', async () => {
+  it('sends the dialog values and closes the dialog after success', async () => {
     renderBlocks([
       action({
         label: 'Write a note',
@@ -367,6 +850,19 @@ describe('submitting a form', () => {
     await waitFor(() => expect(screen.queryByRole('dialog', { name: 'Write a note' })).toBeNull())
   })
 
+  it.each(['Cancel', 'Write a note'])('opens the dialog with an empty field after %s', async (button) => {
+    renderBlocks([action({ label: 'Write a note', fields: [BODY], refresh: 'none' })])
+    const trigger = screen.getByRole('button', { name: 'Write a note' })
+    fireEvent.click(trigger)
+    const dialog = within(screen.getByRole('dialog', { name: 'Write a note' }))
+    fireEvent.change(dialog.getByLabelText('Note'), { target: { value: 'Draft' } })
+    fireEvent.click(dialog.getByRole('button', { name: button }))
+    await waitFor(() => expect(screen.queryByRole('dialog')).toBeNull())
+
+    fireEvent.click(trigger)
+    expect(screen.getByLabelText('Note')).toHaveProperty('value', '')
+  })
+
   it('keeps action field errors in the dialog', async () => {
     callOperation.mockRejectedValueOnce(
       new ApiError('validation', 422, [{ loc: ['body', 'body'], msg: 'Field required' }]),
@@ -378,6 +874,22 @@ describe('submitting a form', () => {
 
     await waitFor(() => expect(screen.getByText('Field required')).toBeTruthy())
     expect(screen.getByRole('dialog', { name: 'Write a note' })).toBeTruthy()
+  })
+
+  it('shows success on the page after a retry in the dialog', async () => {
+    callOperation.mockRejectedValueOnce(new ApiError('Conflict', 409, 'This note exists.'))
+    renderBlocks([action({ fields: [BODY], refresh: 'none' })])
+    fireEvent.click(screen.getByRole('button', { name: 'Save' }))
+    fireEvent.click(dialogAction('Save'))
+
+    const dialog = screen.getByRole('dialog', { name: 'Save' })
+    expect((await within(dialog).findByRole('alert')).textContent).toBe('This note exists.')
+    fireEvent.change(within(dialog).getByLabelText(/Note/), { target: { value: 'New note' } })
+    fireEvent.click(dialogAction('Save'))
+
+    const bar = await screen.findByRole('status')
+    expect(bar.textContent).toBe('Save done.')
+    expect(bar.closest('dialog')).toBeNull()
   })
 
   it('disables dialog dismissal while the action runs', async () => {
@@ -436,7 +948,7 @@ describe('submitting a form', () => {
     expect(callOperation).toHaveBeenCalledWith('POST', '/api/field_notes/notes/7/gist', {
       body: 'Fan noise.',
     })
-    await waitFor(() => expect(screen.getByText('Clear the gist — done')).toBeTruthy())
+    expect(await screen.findByText('Clear the gist done.')).toBeTruthy()
   })
 
   it('clears a field error from an extra action when Save then succeeds', async () => {
@@ -463,7 +975,7 @@ describe('submitting a form', () => {
     fireEvent.click(screen.getByRole('button', { name: 'Save' }))
 
     await waitFor(() => expect(screen.queryByText('Field required')).toBeNull())
-    expect(screen.getByText('Save — done')).toBeTruthy()
+    expect(screen.getByText('Save done.')).toBeTruthy()
   })
 
   it('does not send a second form action while the first is pending', async () => {
@@ -503,6 +1015,34 @@ describe('submitting a form', () => {
     expect(callOperation).toHaveBeenCalledWith('POST', '/api/field_notes/notes', {
       body: 'Fan noise.',
     })
+  })
+
+  it('shows no bar after a live form succeeds', async () => {
+    callOperation.mockResolvedValueOnce({ message: 'Draft saved.' })
+    renderBlocks([form([BODY], action({ refresh: 'none' }), { submit: 'change' })])
+    const note = screen.getByLabelText(/Note/)
+    fireEvent.change(note, { target: { value: 'Draft' } })
+    await act(async () => { fireEvent.blur(note) })
+
+    expect(callOperation).toHaveBeenCalledOnce()
+    expect(screen.queryByRole('status')).toBeNull()
+  })
+
+  it('shows a live form refusal above the page title', async () => {
+    callOperation.mockRejectedValueOnce(new ApiError('Conflict', 409, 'This note is locked.'))
+    readPage.mockResolvedValue({
+      ...notePage([]),
+      blocks: [form([BODY], action(), { submit: 'change' })],
+    })
+    renderPage()
+    const note = await screen.findByLabelText(/Note/)
+    fireEvent.change(note, { target: { value: 'Draft' } })
+    fireEvent.blur(note)
+
+    const bar = await screen.findByRole('alert')
+    expect(bar.textContent).toBe('This note is locked.')
+    const title = screen.getByRole('heading', { level: 1 })
+    expect(bar.compareDocumentPosition(title) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy()
   })
 
   it('draws the title of a prose form as a text area that holds one line', async () => {
@@ -840,11 +1380,11 @@ describe('submitting a form', () => {
         { loc: ['body', 'crates', 0, 'size', 'int'], msg: 'Input should be a valid integer' },
       ]),
     )
-    renderBlocks([form([CRATES], action({ refresh: 'none' }))])
+    const { container } = renderBlocks([form([CRATES], action({ refresh: 'none' }))])
 
     fireEvent.click(screen.getByRole('button', { name: 'Save' }))
 
-    expect(await screen.findByRole('alert')).toHaveProperty(
+    expect(await within(container.querySelector('form')!).findByRole('alert')).toHaveProperty(
       'textContent',
       'Row 1, Size: Input should be a valid integer',
     )
@@ -855,11 +1395,14 @@ describe('submitting a form', () => {
       new ApiError('validation', 422, [{ loc: ['body', 'brief', 'size'], msg: 'Field required' }]),
     )
     const brief: Field = { ...CRATES, name: 'brief', label: 'Brief', value: [], maxRows: null, isMany: false }
-    renderBlocks([form([brief], action({ refresh: 'none' }))])
+    const { container } = renderBlocks([form([brief], action({ refresh: 'none' }))])
 
     fireEvent.click(screen.getByRole('button', { name: 'Save' }))
 
-    expect(await screen.findByRole('alert')).toHaveProperty('textContent', 'Size: Field required')
+    expect(await within(container.querySelector('form')!).findByRole('alert')).toHaveProperty(
+      'textContent',
+      'Size: Field required',
+    )
   })
 
   it('fills the path from the payload and sends what is left as the body', async () => {
@@ -912,13 +1455,62 @@ describe('submitting a form', () => {
     expect(screen.getByText('Save')).toBeTruthy()
   })
 
+  it('shows the correction above the title and keeps the edit', async () => {
+    callOperation.mockRejectedValueOnce(
+      new ApiError('validation', 422, [{ loc: ['body', 'body'], msg: 'Use a shorter note.' }]),
+    )
+    readPage.mockResolvedValue(notePage([BODY]))
+    renderPage()
+    const note = await screen.findByLabelText(/Note/)
+    fireEvent.change(note, { target: { value: 'A long note' } })
+    fireEvent.click(screen.getByText('Save'))
+
+    const reason = await screen.findByText('Correct the field that is marked.')
+    const bar = reason.closest('[role="alert"]')!
+    const title = screen.getByRole('heading', { level: 1 })
+    expect(bar.compareDocumentPosition(title) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy()
+    expect(note.getAttribute('aria-describedby')?.split(' ')).toContain(screen.getByText('Use a shorter note.').id)
+    expect(note).toHaveProperty('value', 'A long note')
+  })
+
+  it('shows only the reasons with no field in the bar', async () => {
+    callOperation.mockRejectedValueOnce(new ApiError('validation', 422, [
+      { loc: ['body', 'body'], msg: 'Use a shorter note.' },
+      { loc: ['body', 'list'], msg: 'The list is full' },
+      { loc: ['body', 'source'], msg: 'Field required' },
+    ]))
+    readPage.mockResolvedValue(notePage([BODY]))
+    renderPage()
+    fireEvent.click(await screen.findByText('Save'))
+    const reason = await screen.findByText('list: The list is full; source: Field required')
+    expect(reason.closest('[role="alert"]')).toBeTruthy()
+    expect(reason.closest('form')).toBeNull()
+    expect(screen.getByText('Use a shorter note.')).toBeTruthy()
+  })
+
   it('shows a failure the operator can read when it belongs to no field', async () => {
     callOperation.mockRejectedValueOnce(new ApiError('the note service is down', 503, 'down'))
     renderBlocks([form([BODY], action({ refresh: 'none' }))])
 
     fireEvent.click(screen.getByText('Save'))
 
-    await waitFor(() => expect(screen.getByText('the note service is down')).toBeTruthy())
+    expect(await screen.findByText('down')).toBeTruthy()
+  })
+
+  it('keeps the row on the page when an action fails', async () => {
+    callOperation.mockRejectedValueOnce(new ApiError('Conflict', 409, 'This note exists.'))
+    readPage.mockResolvedValue({
+      ...notePage([]),
+      controls: [action()],
+      blocks: [{ block: 'text', text: 'First note' }],
+    })
+    renderPage()
+    await screen.findByText('First note')
+    fireEvent.click(screen.getByText('Save'))
+
+    expect((await screen.findByRole('alert')).textContent).toBe('This note exists.')
+    expect(screen.getByText('First note')).toBeTruthy()
+    expect(readPage).toHaveBeenCalledTimes(1)
   })
 
   it('leaves the typed value in place when the submit fails', async () => {
@@ -928,7 +1520,7 @@ describe('submitting a form', () => {
 
     fireEvent.click(screen.getByText('Save'))
 
-    await waitFor(() => expect(screen.getByText('the note service is down')).toBeTruthy())
+    expect(await screen.findByText('down')).toBeTruthy()
     expect((screen.getByLabelText(/Note/) as HTMLInputElement).value).toBe('fix me and retry')
   })
 })
@@ -943,14 +1535,23 @@ describe('what an action does next', () => {
     expect(screen.queryByRole('dialog')).toBeNull()
   })
 
-  it('reads the page again when it refreshes', async () => {
-    const { queryClient } = renderBlocks([form([BODY], action({ refresh: 'page' }))])
-    const invalidate = vi.spyOn(queryClient, 'invalidateQueries')
+  it('refreshes the open page after an action and reads another filter only once on return', async () => {
+    const page = { ...notePage([BODY]), filters: [{ ...BODY, name: 'author', label: 'Author' }] }
+    readPage
+      .mockResolvedValueOnce({ ...page, title: 'All notes' })
+      .mockResolvedValueOnce({ ...page, title: 'Notes by Ana' })
+      .mockResolvedValueOnce({ ...page, title: 'One more by Ana' })
+      .mockResolvedValue({ ...page, title: 'All notes updated' })
+    const { memory } = renderPage()
+    fireEvent.change(await screen.findByLabelText('Author'), { target: { value: 'Ana' } })
+    await screen.findByText('Notes by Ana')
+    fireEvent.click(screen.getByRole('button', { name: 'Save' }))
+    await screen.findByText('One more by Ana')
 
-    fireEvent.click(screen.getByText('Save'))
-
-    await waitFor(() => expect(invalidate).toHaveBeenCalled())
-    expect(invalidate).toHaveBeenCalledWith({ queryKey: ['page', 'field_notes'] })
+    act(() => memory.navigate('/field_notes/notes/new'))
+    expect(screen.getByText('All notes')).toBeTruthy()
+    await screen.findByText('All notes updated')
+    expect(readPage).toHaveBeenCalledTimes(4)
   })
 
   it('shows what the refreshed declaration carries after a successful submit', async () => {
@@ -971,7 +1572,7 @@ describe('what an action does next', () => {
     )
   })
 
-  it('navigates to the link it carries, and refreshes nothing', async () => {
+  it('navigates to the link it carries without refreshing the source page', async () => {
     const { location, queryClient } = renderBlocks([
       form(
         [BODY],
@@ -987,6 +1588,121 @@ describe('what an action does next', () => {
 
     await waitFor(() => expect(location.history.at(-1)).toBe('/field_notes'))
     expect(invalidate).not.toHaveBeenCalled()
+  })
+
+  it('opens no link when the person left the page before the reply', async () => {
+    let finishSave!: () => void
+    callOperation.mockReturnValueOnce(new Promise((resolve) => {
+      finishSave = () => resolve(undefined)
+    }))
+    const { location } = renderBlocks([
+      form(
+        [BODY],
+        action({ link: { block: 'link', label: 'Notes', page: 'notes', arguments: {}, url: '', subject: null } }),
+      ),
+    ])
+    fireEvent.click(screen.getByText('Save'))
+    await waitFor(() => expect(callOperation).toHaveBeenCalled())
+    // The person opens Chat while Druks saves.
+    window.history.pushState(null, '', '/chat')
+    await act(async () => finishSave())
+    await waitFor(() => expect((screen.getByText('Save') as HTMLButtonElement).disabled).toBe(false))
+    window.history.replaceState(null, '', '/')
+
+    expect(location.history.at(-1)).toBe('/field_notes/notes/new')
+  })
+
+  it('keeps the saved row in bold above the page without a timeout', async () => {
+    callOperation.mockResolvedValueOnce({ id: 7, message: '**First note** saved.' })
+    readPage.mockResolvedValue({ ...notePage([]), blocks: [action({ refresh: 'none' })] })
+    renderPage()
+    const save = await screen.findByText('Save')
+    vi.useFakeTimers()
+    try {
+      await act(async () => { fireEvent.click(save) })
+      act(() => { vi.advanceTimersByTime(4000) })
+    } finally {
+      vi.useRealTimers()
+    }
+    const bar = screen.getByRole('status')
+    expect(bar.textContent).toBe('First note saved.')
+    expect(bar.querySelector('strong')?.textContent).toBe('First note')
+    expect(bar.parentElement?.firstElementChild).toBe(bar)
+  })
+
+  it('keeps a closed message off the page after a reload', async () => {
+    readPage.mockResolvedValue(notePage([BODY]))
+    const { unmount, memory } = renderPage()
+    fireEvent.click(await screen.findByText('Save'))
+    fireEvent.click(await screen.findByRole('button', { name: 'Close the message' }))
+    expect(screen.queryByRole('status')).toBeNull()
+    unmount()
+    renderPage(memory.history.at(-1))
+    await screen.findByText('Save')
+    expect(screen.queryByRole('status')).toBeNull()
+  })
+
+  it('replaces the message when a different control succeeds', async () => {
+    callOperation.mockResolvedValueOnce({ message: 'A copy is ready.' })
+    readPage.mockResolvedValue({
+      ...notePage([BODY]),
+      controls: [action({ label: 'Copy', refresh: 'none' })],
+    })
+    renderPage()
+    fireEvent.click(await screen.findByText('Copy'))
+    expect((await screen.findByRole('status')).textContent).toBe('A copy is ready.')
+    fireEvent.click(screen.getByText('Save'))
+    await waitFor(() => expect(screen.getByRole('status').textContent).toBe('Save done.'))
+  })
+
+  it('clears the message when the person leaves the page', async () => {
+    const { location } = renderBlocks([action({ refresh: 'none' })])
+    fireEvent.click(screen.getByText('Save'))
+    expect((await screen.findByRole('status')).textContent).toBe('Save done.')
+
+    act(() => location.navigate('/field_notes'))
+    act(() => location.navigate('/field_notes/notes/new'))
+    expect(screen.queryByRole('status')).toBeNull()
+  })
+
+  it('opens the cached list with the new row and its message', async () => {
+    const list: PageSnapshot = {
+      title: 'Notes', description: '', follows: null, blocks: [],
+      controls: [{ block: 'link', label: 'Add note', page: 'new_note', arguments: {}, url: '', subject: null }],
+    }
+    const link = { block: 'link', label: 'Notes', page: 'notes', arguments: {}, url: '', subject: null } as const
+    const add = { ...notePage([]), blocks: [form([BODY], action({ link }))] }
+    readPage
+      .mockResolvedValueOnce(list)
+      .mockResolvedValueOnce(add)
+      .mockResolvedValue({ ...list, blocks: [{ block: 'text', text: 'New entry' }] })
+    callOperation.mockResolvedValueOnce({ message: '**New entry** added.' })
+    const { memory } = renderPage('/field_notes')
+    fireEvent.click(await screen.findByText('Add note'))
+    fireEvent.change(await screen.findByLabelText(/Note/), { target: { value: 'New entry' } })
+    fireEvent.click(screen.getByText('Save'))
+
+    await screen.findByRole('heading', { name: 'Notes' })
+    expect((await screen.findByRole('status')).textContent).toBe('New entry added.')
+    expect(screen.getAllByText('New entry')).toHaveLength(2)
+    expect(memory.history.at(-1)).toBe('/field_notes')
+  })
+
+  it('keeps the remove message when the link gives the app address', async () => {
+    const remove = action({
+      label: 'Remove',
+      link: { block: 'link', label: '', page: '', arguments: {}, url: '/field_notes', subject: null },
+    })
+    readPage
+      .mockResolvedValueOnce({ ...notePage([]), controls: [remove] })
+      .mockResolvedValue({ title: 'Notes', description: '', controls: [], blocks: [], follows: null })
+    callOperation.mockResolvedValueOnce({ message: '**First note** removed.' })
+    const { memory } = renderPage()
+    fireEvent.click(await screen.findByRole('button', { name: 'Remove' }))
+
+    await screen.findByRole('heading', { name: 'Notes' })
+    expect(memory.history.at(-1)).toBe('/field_notes')
+    expect(screen.getByRole('status').textContent).toBe('First note removed.')
   })
 
   it('reads the page and swaps only the region it sits in', async () => {
@@ -1120,7 +1836,7 @@ describe('what an action does next', () => {
 
     fireEvent.click(screen.getByText('Save'))
 
-    await waitFor(() => expect(screen.getByText('Save — done')).toBeTruthy())
+    expect(await screen.findByText('Save done.')).toBeTruthy()
     expect(assign).not.toHaveBeenCalled()
   })
 
@@ -1136,62 +1852,32 @@ describe('what an action does next', () => {
   })
 
   it('starts a refreshed form over when its fields change', () => {
-    const { rerender, queryClient, location } = renderBlocks([form([BODY], action({ refresh: 'none' }))])
+    const { rerender } = renderBlocks([form([BODY], action({ refresh: 'none' }))])
     fireEvent.change(screen.getByLabelText(/Note/), { target: { value: 'typed' } })
     expect((screen.getByLabelText(/Note/) as HTMLInputElement).value).toBe('typed')
 
-    rerender(
-      <QueryClientProvider client={queryClient}>
-        <Router hook={location.hook} searchHook={location.searchHook}>
-          <PagesContext.Provider
-            value={{ app: 'field_notes', pages: PAGES, operations: OPERATIONS }}
-          >
-            <Blocks
-              blocks={[form([{ ...BODY, name: 'summary', label: 'Summary' }], action())]}
-            />
-          </PagesContext.Provider>
-        </Router>
-      </QueryClientProvider>,
-    )
+    rerender(<Blocks blocks={[form([{ ...BODY, name: 'summary', label: 'Summary' }], action())]} />)
 
     expect((screen.getByLabelText(/Summary/) as HTMLInputElement).value).toBe('')
   })
 
   it('keeps a half-filled value across an unsolicited same-shape refresh', () => {
-    const { rerender, queryClient, location } = renderBlocks([form([BODY], action({ refresh: 'none' }))])
+    const { rerender } = renderBlocks([form([BODY], action({ refresh: 'none' }))])
     fireEvent.change(screen.getByLabelText(/Note/), { target: { value: 'half typed' } })
 
-    rerender(
-      <QueryClientProvider client={queryClient}>
-        <Router hook={location.hook} searchHook={location.searchHook}>
-          <PagesContext.Provider
-            value={{ app: 'field_notes', pages: PAGES, operations: OPERATIONS }}
-          >
-            <Blocks blocks={[form([{ ...BODY, value: 'a background value' }], action())]} />
-          </PagesContext.Provider>
-        </Router>
-      </QueryClientProvider>,
-    )
+    rerender(<Blocks blocks={[form([{ ...BODY, value: 'a background value' }], action())]} />)
 
     expect((screen.getByLabelText(/Note/) as HTMLInputElement).value).toBe('half typed')
   })
 
   it('shows the new declared value when a same-shape refresh arrives after a successful submit with no own refresh', async () => {
-    const { rerender, queryClient, location } = renderBlocks([form([BODY], action({ refresh: 'none' }))])
+    const { rerender } = renderBlocks([form([BODY], action({ refresh: 'none' }))])
     fireEvent.change(screen.getByLabelText(/Note/), { target: { value: 'operator typed' } })
     fireEvent.click(screen.getByText('Save'))
     await waitFor(() => expect(callOperation).toHaveBeenCalled())
 
     rerender(
-      <QueryClientProvider client={queryClient}>
-        <Router hook={location.hook} searchHook={location.searchHook}>
-          <PagesContext.Provider
-            value={{ app: 'field_notes', pages: PAGES, operations: OPERATIONS }}
-          >
-            <Blocks blocks={[form([{ ...BODY, value: 'background declared' }], action({ refresh: 'none' }))]} />
-          </PagesContext.Provider>
-        </Router>
-      </QueryClientProvider>,
+      <Blocks blocks={[form([{ ...BODY, value: 'background declared' }], action({ refresh: 'none' }))]} />,
     )
 
     expect((screen.getByLabelText(/Note/) as HTMLInputElement).value).toBe('background declared')
@@ -1487,10 +2173,11 @@ describe('an upload field', () => {
     const { container } = renderBlocks([form([PHOTO])])
     pick(container, new File(['jpeg bytes'], 'huge.jpg', { type: 'image/jpeg' }))
 
-    fireEvent.submit(container.querySelector('form')!)
+    const formElement = container.querySelector('form')!
+    fireEvent.submit(formElement)
 
     await waitFor(() =>
-      expect(screen.getByRole('alert').textContent).toContain('larger than 25 MB'),
+      expect(within(formElement).getByRole('alert').textContent).toContain('larger than 25 MB'),
     )
     expect(callOperation).not.toHaveBeenCalled()
     expect(container.querySelector('.dui-field-error')).toBeTruthy()
@@ -1508,7 +2195,7 @@ describe('a multi-upload field', () => {
     }))
   })
 
-  it.each(['form', 'action'])('submits all file ids from a %s after every upload', async (owner) => {
+  it.each(['form', 'action'])('submits all file ids after every upload (%s)', async (owner) => {
     const sends = action({ refresh: 'none' })
     const { container } = renderBlocks([
       owner === 'form' ? form([PHOTOS], sends) : { ...sends, fields: [PHOTOS] },
@@ -1531,10 +2218,13 @@ describe('a multi-upload field', () => {
     )
     expect(upload).toHaveBeenNthCalledWith(1, 'field_notes', SHOPFRONT)
     expect(upload).toHaveBeenNthCalledWith(2, 'field_notes', INTERIOR)
+    if (owner === 'action') {
+      await waitFor(() => expect(container.querySelector('dialog')).toBeNull())
+      fireEvent.click(screen.getByRole('button', { name: 'Save' }))
+    }
     await waitFor(() => expect(screen.queryByText('shopfront.jpg')).toBeNull())
     expect(screen.queryByText('interior.jpg')).toBeNull()
-    expect(container.querySelector<HTMLInputElement>('input[type="file"]')!.value).toBe('')
-    if (owner === 'action') expect(screen.queryByRole('dialog')).toBeNull()
+    expect((screen.getByLabelText('Photos') as HTMLInputElement).files).toHaveLength(0)
   })
 
   it('removes one selected file before upload', async () => {
@@ -1576,9 +2266,12 @@ describe('a multi-upload field', () => {
 
     fireEvent.click(screen.getByRole('button', { name: 'Remove shopfront.jpg' }))
     expect(input.checkValidity()).toBe(false)
-    fireEvent.submit(container.querySelector('form')!)
+    const formElement = container.querySelector('form')!
+    fireEvent.submit(formElement)
 
-    await waitFor(() => expect(screen.getByRole('alert').textContent).toBe('Choose at least one file.'))
+    await waitFor(() =>
+      expect(within(formElement).getByRole('alert').textContent).toBe('Choose at least one file.'),
+    )
     expect(upload).not.toHaveBeenCalled()
     expect(callOperation).not.toHaveBeenCalled()
   })
@@ -1616,9 +2309,10 @@ describe('a multi-upload field', () => {
     const input = screen.getByLabelText('Photos')
     fireEvent.change(input, { target: { files: [SHOPFRONT, INTERIOR] } })
 
-    fireEvent.submit(container.querySelector('form')!)
+    const formElement = container.querySelector('form')!
+    fireEvent.submit(formElement)
 
-    const error = await screen.findByRole('alert')
+    const error = await within(formElement).findByRole('alert')
     expect(error.textContent).toContain('larger than 25 MB')
     expect(input.getAttribute('aria-invalid')).toBe('true')
     expect(input.getAttribute('aria-describedby')?.split(' ')).toContain(error.id)
@@ -1626,7 +2320,7 @@ describe('a multi-upload field', () => {
     expect(screen.getByText('shopfront.jpg')).toBeTruthy()
     expect(screen.getByText('interior.jpg')).toBeTruthy()
     fireEvent.click(screen.getByRole('button', { name: 'Remove interior.jpg' }))
-    fireEvent.submit(container.querySelector('form')!)
+    fireEvent.submit(formElement)
     await waitFor(() =>
       expect(callOperation).toHaveBeenCalledWith('POST', '/api/field_notes/notes', {
         photos: ['id-shopfront.jpg'],

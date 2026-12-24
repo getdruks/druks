@@ -1972,10 +1972,18 @@ class Workflow:
         raise AppAccessDenied(account.username, cls.app)
 
     @classmethod
+    def get_label(cls) -> str:
+        """The name of the workflow for a person: the ``label`` of its file, or else its
+        kind in words."""
+        if cls.manifest:
+            return cls.manifest.get_label()
+        return get_display_label(cls.kind)
+
+    @classmethod
     def _get_start_question(cls) -> str:
         """What a person reads before the tool of their chat's agent starts the workflow."""
         tool, arguments = current_tool_call.get() or (None, {})
-        label = get_display_label(cls.kind)
+        label = cls.get_label()
         description = None
         # Only a file describes its workflow in words for a person.
         if cls.manifest:
@@ -3246,7 +3254,7 @@ class Instruction:
             raise HarnessInvalidOutputError(
                 f"The agent of {where} the workflow '{workflow_kind}' gave an answer that "
                 f"does not fit its outputs: {'; '.join(reasons)}. The answer must fit these "
-                "outputs. When a run fails with this reason, start the workflow again, or make "
+                "outputs. When a workflow fails with this reason, start it again, or make "
                 f"the prompt of the instruction '{self.id}' ask for these outputs."
             ) from error
         return output, workspace_files
@@ -3318,7 +3326,7 @@ async def _quota_wait(
                 raise HarnessUsageLimitError(
                     f"A usage limit of the {provider.label} subscription refused the call. "
                     "Druks cannot read the usage of this subscription, so it does not know "
-                    "when the limit resets. Start the run again after the reset."
+                    "when the limit resets. Start the workflow again after the reset."
                 )
             scrape = await UsageScrape.latest_for(
                 session, provider_id=provider_id, account_id=config.charged_account_id

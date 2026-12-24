@@ -20,7 +20,7 @@ page. Nothing else names these shapes.
 
 ## Terms
 
-The contract uses eight terms. Each one has one meaning.
+The contract uses nine terms. Each one has one meaning.
 
 | Term | Meaning |
 | --- | --- |
@@ -30,6 +30,7 @@ The contract uses eight terms. Each one has one meaning.
 | `Field` | One named input. An action collects it before it runs. A page filter collects it in the URL query. |
 | `Action` | A control that calls one of the app's operations. |
 | `Link` | A control that navigates. |
+| `Menu` | A button that opens a list of page controls. |
 | `operation` | The `operation_id` of an app route. |
 | `arguments` | The fixed values that an `Action` or a `Link` carries. |
 
@@ -51,7 +52,7 @@ Page  Follows                              the snapshot
 Text  Markdown  Quote  Section  Card       display and layout blocks
 Cards  Callout  Divider  EmptyState
 Stack  Columns
-Link  Action  Form                         controls
+Link  Action  Menu  Form                   controls
 Timeline  TimelineItem  Progress           run and artifact blocks
 ProgressStep  Image  Video  Files
 FileSummary  GateControls
@@ -149,9 +150,10 @@ the exact cause.
   variadic parameter is a boot error.
 - A catch-all is the last segment of its route. A catch-all anywhere else
   matches every route under it. It is a boot error.
-- A static child is a tab. The parent is the first tab.
+- A static child is a tab. The parent is the first tab. A child with no
+  parameter of its own stays a tab when the parent has a parameter.
 - A parameterized child is not a tab. A `Link` opens it.
-- A parameterized detail page shows a link back to its parent.
+- A detail page shows a link back to its parent unless it gives a path in `parents`.
 - Tab order is the parent, then the static children in declaration order.
 - Declaration order does not control route matching.
 - Two pages in one app with the same name are a boot error. `Link` and
@@ -210,7 +212,7 @@ async def peers(status: str = ""):
 The parent of a page is its `parent` entry when it has one. Otherwise it is the
 declared page whose `path` is the longest proper prefix of this page's `path`.
 When no other page is a prefix, it is the landing page. A parameterized detail
-page links to that parent.
+page links to that parent unless the page supplies `parents`.
 
 ### Navigation
 
@@ -316,11 +318,23 @@ A page function cannot do these things:
 - Cause an external effect
 - Depend on mutable process state.
 
-Druks reruns a page function on the first load, on an event, on a reconnect, on a
-manual refresh, and on a retry. Druks guarantees neither the call count nor the
-call order. Write the function so that a second call costs nothing.
+Druks reruns a page function on the first load, when a person returns to the
+page, on an event, on a reconnect, on a manual refresh, and on a retry. Druks
+guarantees neither the call count nor the call order. Write the function so
+that a second call costs nothing.
 
 ## Liveness
+
+When a person returns to a page, the shell reads it again. If the shell has
+a cached copy, it shows that copy during the read unless a form needs fresh
+values. The shell waits for every form with `layout="inplace"`, even if all
+fields are empty. For other layouts, it waits if a form field starts with a value.
+An action dialog does not wait for a fresh read.
+A page whose only inputs are its filters does not wait.
+
+After an answer on a question card, the shell drops the cached copy of each
+closed page of that app. It reads the next page
+before it shows it. If the person goes back, the shell reads the row again.
 
 A `Page` or a named region declares what it watches:
 
@@ -391,16 +405,16 @@ timeline of every run is there.
 
 ## Gates
 
-`GateControls` takes the subject that waits on the operator:
+`GateControls` shows what a subject needs from a person.
 
 ```python
 ui.GateControls(peer)
 ```
 
-The shell shows nothing while the subject waits on nothing. Otherwise it shows
-the questions, the options, the recommended choice, the context, the controls,
-the note, and the artifact. A question with no options shows a text box. The
-note box shows only when the gate declares `note`.
+The block stays empty unless the subject has an open question or a failure.
+For a question, the shell shows the options, the recommended choice, the
+context, the controls, the note and the artifact. A question with no options
+shows a text box. The note box shows only when the gate declares `note`.
 
 - The shell reads `GET /api/gates/{run}`.
 - The shell submits `POST /api/gates/{run}/answer`.
@@ -414,7 +428,23 @@ that follows a subject. Druks rejects a `GateControls` block with no such
 ancestor when it builds the page. Without the follow, an answered gate stays
 on screen.
 
-When the operator answers, the followed region refreshes. It then shows no controls.
+In a package app, the operator stays on the page after an answer. The
+followed region refreshes and removes the controls for that question.
+
+[The page of a row](manifest-files.md#the-page-of-a-row) in an App file
+shows a question card for the operator.
+
+For a failure, the card shows the workflow label followed by "failed", the
+reason and how long ago work stopped. If Druks has no reason, the card says
+"Druks did not record a reason." For a cancellation, it shows the reason the
+person gave or "Someone cancelled this workflow."
+
+Only a failed workflow shows a button with its label followed by "again".
+The person must have access to the work and its workflow. If a conversation
+started the work, it must still be active. The button starts the workflow
+again at the step where it stopped. Druks
+[keeps the results of completed steps](concepts.md#durability-and-recovery).
+The card disappears and the page shows "Working".
 
 ## Where the work stands
 
@@ -426,20 +456,31 @@ ui.TableRow([target.name, ui.SubjectStatus(target, working="auditing")])
 
 When Druks serves the page, one read gets the status of every subject on it,
 whatever their types. The status comes only from the runs of the app that serves
-the page. A run of another app on the same subject does not show. The shell writes
-the word:
+the page. A run of another app on the same subject does not show. A row
+shows its failure even when the operator cannot retry the workflow.
 
-- "needs you" while the subject waits on the operator
-- "failed", "cancelled", or "orphaned" when the work stopped, with its message
-- The phase of the run while it starts or waits, such as "Waiting for a sandbox
-  slot…", in the words of the run page
-- The `working` word while a run of the subject is scheduled, or while its agent
-  works
-- "idle" otherwise.
+For each workflow, Druks uses the newest start on the subject. If starts wait
+in line, the one in progress takes precedence over the ones in line.
 
-Under the word, the cell says when the run that it describes started, such as
-"Started 5m ago". The exact time shows on hover. A subject with no run shows the
-word "idle" and no time.
+Druks shows the first applicable state below. A question for the operator
+takes precedence over other questions. If more than one question needs the
+operator's answer, Druks shows the oldest first. If two workflows succeeded,
+Druks uses the one that finished last. The newer start breaks ties.
+
+- **Needs you** means a question needs an answer. No second line appears.
+- **Working** means the workflow is scheduled or in progress. Use `working`
+  to give it another word, such as "auditing". During startup or a wait, the
+  phase takes its place, such as "Waiting for a sandbox slot…". The next line
+  names the workflow and shows when it started, as in "Scout peer · started
+  2 min ago". Hover over the time to see the exact time.
+- **Failed** means the work failed or stopped after a cancellation.
+  The next line gives the reason when one is available.
+  When a workflow finishes successfully, it clears only its own failure.
+
+Otherwise the value is empty.
+
+`finishedAt` gives the time of the last update for work that finished, failed,
+or stopped after a cancellation. Otherwise it is `null`.
 
 `subjects()` on a block or a page gives the `(subject_type, subject_id)` of every
 `SubjectStatus` and `GateControls` inside it, at any depth. Druks gets the status
@@ -471,7 +512,7 @@ channel that draws no blocks sends the text. See how [Slack](#approvals-in-slack
 | `Section`, `Card`, `Cards`, `Stack`, `Columns` | The blocks inside, in order. A title becomes a heading. |
 | `Facts`, `Metrics` | A list: each label in bold, then its value. |
 | `List` | A list. |
-| `Table` | A markdown table. The row detail stays on the dashboard. |
+| `Table` | A Markdown table. The details follow in row order. Each detail names its row. |
 | `Chart` | A markdown table of its numbers: a row for each category and a column for each series. |
 | `Progress` | A list of its steps with the status of each. Without steps: the share as text, or that it still runs. |
 | `Timeline` | A list of its items, oldest first, with the time of each. |
@@ -490,7 +531,7 @@ words.
 
 For a review's context, Druks gives each of these links its address from
 the pages of the app that asks, before it writes the text. A link to a page
-opens on the dashboard at `urls.endpoint`, with its arguments in the route. A
+opens on the dashboard at `urls.endpoint`, with its arguments in the path and query. A
 link to a subject opens on the page that the app declares for the subject's
 decisions, else on the subject's own page. A path such as the `/api/files/…`
 address of an image also uses the endpoint. An installation with no endpoint
@@ -1080,7 +1121,7 @@ and request identity stay on the platform route.
 | `refresh: "page"` | The shell reads the whole page again. Default. |
 | `refresh: "region"` | The shell reads the nearest named `Section` around the action. |
 | `refresh: "none"` | The shell stays. |
-| `link` | The shell navigates there. `refresh` does not apply. |
+| `link` | The shell opens the destination and reads its data again. `refresh` does not apply. |
 
 `refresh: "region"` needs an owner. The owner is the nearest named `Section`
 that encloses the action. An action with no such ancestor and
@@ -1089,9 +1130,29 @@ that encloses the action. An action with no such ancestor and
 While the request runs, the shell shows a pending state and blocks a second
 submission of the same action.
 
+After success, the shell shows one green bar above the page title. If the
+action opens another app page, the bar appears on that page. The next action
+replaces the message. Close the bar or leave the page to clear it.
+A form with `submit="change"` shows no bar after success.
+
+The top-level `message` string in the answer supplies the sentence in the bar.
+Reserve this key for the person who pressed the button. Put the operation's
+own data under other keys. Use `**` around words to show them in bold.
+
+```json
+{"id": 7, "message": "**Field notes** saved."}
+```
+
+Without a message, the shell adds "done." after the button label. For
+example, a button with the label "Save" gives "Save done."
+
+If the operation refuses the action, the red bar shows its reason. The form
+keeps the values.
+
 A 422 answer carries the platform validation envelope. The shell maps each
-error whose `loc` ends with a field name to that field. It shows the others as
-form errors.
+error whose `loc` ends with a field name to that field. It shows the others
+in the bar. If each error has a field, the bar says "Correct the field that
+is marked."
 
 A `Link` navigates and never calls an operation:
 
@@ -1114,7 +1175,12 @@ A link that stands on its own needs a label. Druks rejects one without a label
 when it builds the page.
 
 A `page` names a declared page of the same app. `arguments` fills that page's
-route parameters. The shell resolves both against the page table. It shows a
+route parameters. Each other argument goes in the query string. For example,
+`ui.Link("Edit", page="peer", arguments={"peer_id": 7, "edit": 1})` opens
+`/night_watch/peers/7?edit=1`. The page function reads the query value with
+`async def peer(peer_id: int, edit: bool = False)`.
+
+The shell resolves the page and its path against the page table. It shows a
 `Link` that it cannot resolve as broken, and names the page that it wanted. The
 rest of the page still renders.
 
@@ -1320,7 +1386,7 @@ class Card:
   "description": "Last answered 4 minutes ago.",
   "blocks": [{"block": "text", "text": "Healthy."}],
   "controls": [],
-  "link": {"block": "link", "label": "peer-7", "page": "peer", "arguments": {"peer_id": "7"}, "url": "", "subject": null},
+  "link": {"block": "link", "label": "peer-7", "page": "peer", "arguments": {"peer_id": "7"}, "url": "", "subject": null, "tone": "default"},
   "drag": {}
 }
 ```
@@ -1451,11 +1517,15 @@ class Link:
     arguments: dict[str, str] = {}
     url: str = ""
     subject: Follows | None = None
+    tone: Literal["default", "primary"] = "default"
 ```
 
 ```json
-{"block": "link", "label": "History", "page": "peer_history", "arguments": {"peer_id": "7"}, "url": "", "subject": null}
+{"block": "link", "label": "History", "page": "peer_history", "arguments": {"peer_id": "7"}, "url": "", "subject": null, "tone": "default"}
 ```
+
+When the shell draws a link as a button, `tone="primary"` gives it the look
+of a primary action. The tone has no effect on a text link.
 
 A link sets exactly one destination. `page` is another page of this app. `url`
 is an outside address. `subject` is the app's page for that subject. That page
@@ -1524,6 +1594,54 @@ operation answers exactly `{"url": "https://..."}`. The URL must be absolute
 `http` or `https`. An answer with any other field opens no page. `refresh`
 applies only when neither navigates.
 
+### Menu
+
+```python
+class Menu:
+    block: Literal["menu"] = "menu"
+    label: str
+    controls: list[Action | Link]
+```
+
+```python
+ui.Menu(
+    "Start",
+    [
+        ui.Action(label="Check prices", operation="check_prices"),
+        ui.Action(label="Compare peers", operation="compare_peers"),
+    ],
+)
+```
+
+```json
+{
+  "block": "menu",
+  "label": "Start",
+  "controls": [
+    {
+      "block": "action", "label": "Check prices", "operation": "check_prices",
+      "arguments": {}, "fields": [], "tone": "default", "confirm": "", "refresh": "page", "link": null
+    },
+    {
+      "block": "action", "label": "Compare peers", "operation": "compare_peers",
+      "arguments": {}, "fields": [], "tone": "default", "confirm": "", "refresh": "page", "link": null
+    }
+  ]
+}
+```
+
+Only `Page.controls` takes a `Menu`. The shell shows each menu as a primary
+button in the page header. Give it a label and a list of one or more `Action`
+or `Link` controls. A menu cannot contain another menu. Each item shows its
+label. An action with fields opens a dialog. Each item follows the same rules
+as a control in the page header.
+
+Enter opens the menu. The arrow keys move between items. Escape closes the
+menu and returns focus to the button.
+
+The text form puts the label in a heading and joins the text forms of the
+controls with ` · `. An action needs its page address for this to work.
+
 ### Form
 
 ```python
@@ -1535,7 +1653,7 @@ class Form:
     action: Action
     extra_actions: list[Action] = []
     submit: Literal["button", "change"] = "button"
-    layout: Literal["stack", "prose", "row"] = "stack"
+    layout: Literal["stack", "prose", "row", "inplace"] = "stack"
 ```
 
 ```python
@@ -1595,6 +1713,49 @@ first field is a `TextField`, it is the title. A long title wraps over several
 lines. A person cannot add a line break to it. `layout="row"` is a labeled
 property. A form cannot both submit on change and set `confirm` or
 `extra_actions`.
+
+With `layout="inplace"`, the shell puts the buttons of the form in the page
+header. Place the form where the inputs must appear in the body. Each
+`text_area`, `upload` and `multi_upload` has a card of its own. The field
+label is the card title. A Markdown field shows the source text and puts
+"Markdown" to the right of the title. The other fields share one card.
+The shell stacks them with each label above its input. The cards follow
+the order of `fields`. The shared card appears at its first field and
+keeps its fields in order.
+
+For example, when `edit` is true, return the form in place of the block that
+shows the values. Put a Cancel link in `Page.controls`. Set the action's
+`link` to open the page without the query after Save. A page can have only
+one such form, including forms inside other blocks. It must use
+`submit="button"`.
+
+```python
+@ui.page("/notes/{note_id}")
+async def note(note_id: int, edit: bool = False):
+    found = await Note.get(id=note_id)
+    arguments = {"note_id": note_id}
+    if edit:
+        cancel = ui.Link("Cancel", page="note", arguments=arguments)
+        return ui.Page(
+            found.title,
+            controls=[cancel],
+            blocks=[
+                ui.Form(
+                    layout="inplace",
+                    fields=[ui.TextAreaField(name="body", label="Body", value=found.body)],
+                    action=ui.Action(
+                        label="Save",
+                        operation="edit_note",
+                        arguments=arguments,
+                        tone="primary",
+                        link=cancel,
+                    ),
+                )
+            ],
+        )
+    edit_link = ui.Link("Edit", page="note", arguments={**arguments, "edit": 1})
+    return ui.Page(found.title, controls=[edit_link], blocks=[ui.Markdown(found.body)])
+```
 
 ### Timeline
 
@@ -1771,7 +1932,7 @@ class GateControls:
 ```
 
 ```json
-{"block": "gate_controls", "subject": {"subjectType": "peer", "subjectId": "7"}, "status": {"state": "parked", "run": "run-6f0a", "kind": "reports.audit", "agent": null, "gate": "review", "failure": null, "reason": null, "triggeredAt": "2026-08-29T09:14:02Z", "accountUsername": "operator", "phase": null, "phaseEndsAt": null}}
+{"block": "gate_controls", "subject": {"subjectType": "peer", "subjectId": "7"}, "status": {"state": "parked", "run": "run-6f0a", "kind": "reports.audit", "agent": null, "label": "Audit", "canRetry": false, "gate": "review", "failure": null, "reason": null, "triggeredAt": "2026-08-29T09:14:02Z", "finishedAt": null, "accountUsername": "operator", "phase": null, "phaseEndsAt": null}}
 ```
 
 The author writes `ui.GateControls(peer)`. Druks adds `status`, the status that
@@ -1943,7 +2104,7 @@ class Table:
   "rows": [
     {
       "cells": [
-        {"value": "text", "text": "peer-7", "description": "", "link": {"block": "link", "label": "peer-7", "page": "peer", "arguments": {"peer_id": "7"}, "url": "", "subject": null}},
+        {"value": "text", "text": "peer-7", "description": "", "link": {"block": "link", "label": "peer-7", "page": "peer", "arguments": {"peer_id": "7"}, "url": "", "subject": null, "tone": "default"}},
         {"value": "number", "number": 12.0, "unit": "", "tone": "neutral"}
       ],
       "detail": "",
@@ -1956,15 +2117,22 @@ class Table:
 }
 ```
 
+The shell shows the number of rows beside each table title.
 Every row must have one cell for each column. With no rows the shell shows
-`empty`, and nothing of its own. A wide table scrolls inside its own
+`empty`. If the table has a title, the shell shows the title and 0 above
+`empty`. With no rows and no `empty`, the shell shows nothing.
+A wide table scrolls inside its own
 container, on a narrow screen as well. A stacked row loses the header that each
 cell belongs to.
 
+A cell keeps a description below its value. The shell cuts each long line
+with an ellipsis.
+
 A row's `detail` is the sentence that it has no room for, such as the cause
-of a status or the reason for a verdict. The shell keeps it folded until the
-reader opens it. Twenty rows that stopped for one reason then do not cost twenty
-page loads. It is text, not blocks.
+of a status or the reason for a verdict. The shell shows the detail as Markdown
+in a panel to the right of the table. Below 900 px, the panel goes under the
+table. The shell selects the first row with a detail. Click a row or press
+Enter on it to read its detail.
 
 `select` names the argument that takes the selected row keys, as a list of
 strings. `actions` run on that list. They cannot collect fields. Set both or
@@ -2092,12 +2260,12 @@ uses another tone. `link` opens the thing that it names.
 class SubjectStatus:
     value: Literal["subject_status"] = "subject_status"
     subject: Follows
-    working: str = "working"
+    working: str = "Working"
     status: dict | None = None
 ```
 
 ```json
-{"value": "subject_status", "subject": {"subjectType": "target", "subjectId": "7"}, "working": "auditing", "status": {"state": "failed", "run": "run-6f0a", "kind": "reports.audit", "agent": null, "gate": null, "failure": "The crawl timed out.", "reason": null, "triggeredAt": "2026-08-29T09:14:02Z", "accountUsername": "operator", "phase": null, "phaseEndsAt": null}}
+{"value": "subject_status", "subject": {"subjectType": "target", "subjectId": "7"}, "working": "auditing", "status": {"state": "failed", "run": "run-6f0a", "kind": "reports.audit", "agent": null, "label": "Audit", "canRetry": true, "gate": null, "failure": "The crawl timed out.", "reason": null, "triggeredAt": "2026-08-29T09:14:02Z", "finishedAt": "2026-08-29T09:16:02Z", "accountUsername": "operator", "phase": null, "phaseEndsAt": null}}
 ```
 
 The author writes `ui.SubjectStatus(target, working="auditing")`. Druks adds
@@ -2203,7 +2371,8 @@ class TextAreaField:
 {"field": "text_area", "name": "body", "label": "Note", "value": "", "placeholder": "", "helpText": "", "isRequired": false, "rows": 4, "isMarkdown": false, "isList": false}
 ```
 
-`is_markdown=True` keeps the value as markdown source. The shell renders
+`is_markdown=True` keeps the value as markdown source. A form with
+`layout="inplace"` shows that source. In other layouts, the shell renders
 formatted text in place. A selection toolbar applies marks, headings, lists, and
 links. Submit sends markdown. Read-only `Markdown` blocks use the GFM renderer.
 
@@ -2502,7 +2671,7 @@ Masking protects the screen. It does not protect the stored secret.
 
 A refusal never shows the server's words on a secret field. The shell shows a
 fixed line, because a validation message can quote the submitted value. It
-shows a fixed line on the form too, for a refusal that names no field on screen.
+shows a fixed line in the bar too, for a refusal that names no field on screen.
 Every other field keeps the server's own words.
 
 ### RowsField
@@ -2559,7 +2728,9 @@ class Follows:
 class Page:
     title: str
     description: str = ""
-    controls: list[Action | Link] = []
+    status: SubjectStatus | None = None
+    parents: list[Link] = []
+    controls: list[Action | Link | Menu] = []
     filters: list[Field] = []
     blocks: list[Block] = []
     follows: Follows | None = None
@@ -2569,12 +2740,33 @@ class Page:
 {
   "title": "peer-7",
   "description": "One peer and its last sweep.",
+  "status": null,
+  "parents": [],
   "controls": [],
   "filters": [],
   "blocks": [{"block": "text", "text": "Healthy."}],
   "follows": {"subjectType": "peers", "subjectId": "7"}
 }
 ```
+
+```python
+return ui.Page(
+    peer.name,
+    status=ui.SubjectStatus(peer),
+    parents=[ui.Link("Peers", page="peers")],
+)
+```
+
+`status` puts the [state of the subject](#where-the-work-stands) beside the
+title. A page with `status` updates when the state of that subject changes.
+The badge keeps the working word during startup and waits. While a workflow
+works on the subject, the line under the title names it and shows how long ago
+it started. After success, the line names the last workflow to finish and shows
+when it finished. Otherwise the page shows its `description`, if it has one.
+
+`parents` gives the links above the title, outermost first. Give each link a
+label. The shell puts " / " between links and omits the back link. In an app
+with no column, the path starts with the app name.
 
 A page's controls belong to that page. The shell chooses where to show them. An
 action in `blocks` stays with the body content.
@@ -2585,7 +2777,7 @@ actions. They do not call an operation.
 
 `Page`, `Section`, `Card`, `Callout`, and `EmptyState` all take `controls` the
 same way. `controls` is a list of `Action` and `Link`, in the order that the app
-wants them read.
+wants them read. A page can also have a [Menu](#menu).
 
 An `Action` calls one of the app's operations. A `Link` navigates. Both are
 things that an operator presses. They share the row. A `Card` can also take
@@ -2613,7 +2805,7 @@ dashboard fail.
 
 | Failure | Answer |
 | --- | --- |
-| A page function raises | The page API answers 500 and `PAGE_FAILED`. The answer names the app and the page. What the app's own code said stays in the process log. It can carry a query, a URL, or a credential. The shell shows an app-scoped error and a retry control. |
+| A page function raises | The page API answers 500 and `PAGE_FAILED`. The answer names the app and the page. What the app's own code said stays in the process log. It can carry a query, a URL, or a credential. The shell keeps a cached page that it shows on return. Otherwise it shows an app-scoped error and a retry control. |
 | A page answers with something that is not a `Page` | The same answer. It says what the page answered with. |
 | A payload fails validation | The shell shows an app-scoped error. It renders the rest of the dashboard. |
 | An unknown discriminator | The shell shows an app-scoped error and names the block. |
@@ -2632,7 +2824,7 @@ app needs it:
 ## Not in V1
 
 V1 has no `Tabs` block, no accordion, no inline reveal form, and no general
-client-state API. A table row folds its `detail`. An action can collect
+client-state API. The shell shows the chosen row's `detail`. An action can collect
 fields before it runs. In both cases, the shell owns the interface.
 
 Static child pages already give tabs. The URL holds the current one. An app

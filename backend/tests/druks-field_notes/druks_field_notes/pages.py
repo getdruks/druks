@@ -24,7 +24,7 @@ async def notes():
                     )
                 ],
             ),
-            # A header holds whatever a card holds: an action, a link, or both.
+            # A header holds an action, a link, or a menu of them.
             ui.Link("Everything at once", page="new_note"),
         ],
         blocks=[
@@ -47,7 +47,7 @@ async def notes():
                         empty=ui.EmptyState(
                             "No notes yet",
                             description="Write one and its gist appears here.",
-                            controls=[ui.Link("Write a note", page="new_note")],
+                            controls=[ui.Link("Write a note", page="new_note", tone="primary")],
                         ),
                     )
                 ],
@@ -62,6 +62,19 @@ async def recent_notes():
     summarized = [note for note in recent if note.gist]
     return ui.Page(
         "Recent notes",
+        controls=[
+            ui.Menu(
+                "New note",
+                [
+                    ui.Action(
+                        label="Quick note",
+                        operation="write_note",
+                        fields=[ui.TextField(name="body", label="Note", is_required=True)],
+                    ),
+                    ui.Link("Open full page", page="new_note"),
+                ],
+            )
+        ],
         blocks=[
             ui.Stack(
                 [
@@ -152,13 +165,38 @@ async def new_note():
 
 
 @ui.page("/notes/{note_id}", subject=Note)
-async def note(note_id: int):
+async def note(note_id: int, edit: bool = False):
     found = await Note.get(id=note_id)
+    arguments = {"note_id": found.id}
+    if edit:
+        cancel = ui.Link("Cancel", page="note", arguments=arguments)
+        controls = [cancel]
+        body = ui.Form(
+            layout="inplace",
+            fields=[
+                ui.TextAreaField(
+                    name="body", label="Note", value=found.body, is_required=True, rows=3
+                )
+            ],
+            action=ui.Action(
+                label="Save",
+                operation="edit_note",
+                arguments=arguments,
+                tone="primary",
+                link=cancel,
+            ),
+        )
+    else:
+        controls = [ui.Link("Edit", page="note", arguments={**arguments, "edit": 1})]
+        body = ui.Markdown(found.body)
     return ui.Page(
         f"Note {note_id}",
+        status=ui.SubjectStatus(found),
+        parents=[ui.Link("Notes", page="notes")],
         description=found.gist or "Waiting for its gist.",
+        controls=controls,
         blocks=[
-            ui.Markdown(found.body),
+            body,
             ui.Card(
                 title="Gist",
                 description=found.gist or "Waiting for its gist.",

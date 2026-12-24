@@ -1,0 +1,32 @@
+.dui-question.dui-decision,
+.dui-workflow-failure {
+  padding: 20px 22px;
+  border: 1px solid var(--druks-color-status-warning);
+  border-radius: var(--dui-radius-large);
+  background: var(--druks-color-surface);
+  overflow-wrap: anywhere;
+}
+
+.dui-workflow-failure { border-color: var(--druks-color-status-danger); }
+
+.dui-question.dui-decision { max-width: none; }
+
+.dui-question > header,
+.dui-workflow-failure header {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: baseline;
+  justify-content: space-between;
+  gap: 4px 16px;
+  margin-bottom: 14px;
+}
+
+.dui-question > header h2,
+.dui-workflow-failure h2 { margin: 0; font-size: var(--druks-typography-section-size); font-weight: 600; }
+.dui-question > header nav,
+.dui-question > time,
+.dui-workflow-failure time { font-size: var(--druks-typography-meta-size); color: var(--druks-color-text-tertiary); }
+.dui-question > header nav { display: inline-flex; align-items: center; gap: 6px; margin-left: auto; }
+.dui-question > time { display: block; margin-top: 12px; text-align: right; }
+.dui-workflow-failure p { margin: 0; font-size: 14px; line-height: 1.55; }
+.dui-workflow-failure button { margin-top: 16px; }

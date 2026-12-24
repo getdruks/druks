@@ -25,6 +25,7 @@ from pydantic_core import PydanticCustomError
 
 from druks.browser.constants import SITE_RE
 from druks.mcp.constants import HEADER_NAME_PATTERN
+from druks.models import snake_name
 
 from . import constants
 from .contracts import StoredFile
@@ -267,9 +268,11 @@ class Entry(Part):
 
 
 class Field(Entry):
-    """A field of a record. A field with ``choices`` needs no ``type``: it holds text."""
+    """A field of a record. A field with ``choices`` or ``title: true`` needs no ``type``.
+    It holds text."""
 
     key: bool = False
+    title: bool = False
     editable: bool = False
     covers: list[Slug] = pydantic.Field([], alias="of")
 
@@ -287,6 +290,10 @@ class Field(Entry):
         return self.type not in ("user", "file", "approval") and not (
             self.many and self.type in records
         )
+
+    def model_post_init(self, context: object) -> None:
+        if self.title and "type" not in self.model_fields_set:
+            self.type = "text"
 
     @model_validator(mode="after")
     def refuse_no_type(self) -> "Field":
@@ -358,8 +365,8 @@ class Field(Entry):
     @field_validator("name")
     @classmethod
     def refuse_a_name_that_druks_keeps(cls, name: str) -> str:
-        # Druks shows ``key`` for the row on each screen, run and event, and ``status``
-        # is the state of the latest run of the row.
+        # Druks shows ``key`` for a row with no title, and ``status`` is the state of the
+        # work on the row.
         if name in {"id", "key", "status", "created_at", "updated_at"}:
             raise PydanticCustomError(
                 "reserved_name",
@@ -414,10 +421,31 @@ class Saves(Part):
 
 class Record(Part):
     name: RecordName
+    label: str | None = None
     description: str | None = None
     columns: list[str] = []
     fields: Annotated[list[Field], AfterValidator(refuse_a_name_twice)]
     saves: Saves | None = None
+
+    def get_label(self) -> str:
+        return self.label or make_label(self.name)
+
+    def get_list_label(self) -> str:
+        return f"{self.get_label()}s"
+
+    @property
+    def key_field(self) -> Field | None:
+        return next((field for field in self.fields if field.key), None)
+
+    @property
+    def title_field(self) -> Field | None:
+        return next((field for field in self.fields if field.title), None)
+
+    @property
+    def link_column(self) -> str:
+        """The column of a listed row that holds the id of the row of this record that
+        lists it."""
+        return f"_{snake_name(self.name)}_id"
 
     def find_list_of(self, listed: "Record") -> Field | None:
         """The ``many`` field of this record that lists rows of ``listed``."""
@@ -479,6 +507,17 @@ class Record(Part):
                 "The fields {names} each have 'key'. A record has at most one key. Keep "
                 "one of them.",
                 {"names": " and ".join(keys)},
+            )
+        return self
+
+    @model_validator(mode="after")
+    def refuse_two_titles(self) -> "Record":
+        titles = [field.name for field in self.fields if field.title]
+        if len(titles) > 1:
+            raise PydanticCustomError(
+                "two_titles",
+                "The fields {names} each have 'title'. Keep 'title' on one field.",
+                {"names": " and ".join(titles)},
             )
         return self
 
@@ -831,14 +870,15 @@ class WorkflowPart(Part):
     outputs: Outputs = []
     steps: Steps
 
+    def get_label(self) -> str:
+        return self.label or make_label(self.name)
+
+    def get_start_label(self) -> str:
+        """The text of a button that only starts this workflow."""
+        return self.label or f"Start {self.get_label().lower()}"
+
     @model_validator(mode="after")
     def refuse_a_start_that_cannot_happen(self) -> "WorkflowPart":
-        if self.label and not self.runs.on_demand:
-            raise PydanticCustomError(
-                "label_without_on_demand",
-                "The workflow has 'label' and no 'onDemand'. 'label' is the text of "
-                "the Start button. Add 'onDemand: true' to 'runs', or remove 'label'.",
-            )
         if self.runs.on_record_add and not self.record:
             raise PydanticCustomError(
                 "on_record_add_without_record",
@@ -1042,6 +1082,7 @@ class App(Manifest):
     icon: str | None = None
     description: str | None = None
     records: list[Record] = []
+    navigation: list[RecordName] = []
     # The id of an instruction and the kind of a workflow hold the name.
     instructions: Annotated[list[Instruction], AfterValidator(refuse_a_name_twice)] = []
     workflows: Annotated[list[AppWorkflow], AfterValidator(refuse_a_name_twice)] = []
@@ -1056,6 +1097,40 @@ class App(Manifest):
         return self.subjects | {
             record.name for record in self.records if any(field.editable for field in record.fields)
         }
+
+    @property
+    def navigation_record_names(self) -> list[str]:
+        """The records with a list page, in column order."""
+        if self.navigation:
+            return self.navigation
+        pages = self.records_with_pages
+        listed = {field.type for record in self.records for field in record.fields if field.many}
+        return [
+            record.name
+            for record in self.records
+            if record.name in pages and record.name not in listed
+        ]
+
+    @property
+    def overview_workflows(self) -> list[AppWorkflow]:
+        """The workflows that a person starts without a row."""
+        return [
+            workflow
+            for workflow in self.workflows
+            if not workflow.record and workflow.runs.on_demand
+        ]
+
+    def list_start_workflows(self, record: Record) -> list[AppWorkflow]:
+        """The workflows that a person starts on a row of ``record``."""
+        return [
+            workflow
+            for workflow in self.workflows
+            if workflow.record == record.name and workflow.runs.on_demand
+        ]
+
+    @property
+    def has_overview(self) -> bool:
+        return len(self.navigation_record_names) > 1 or bool(self.overview_workflows)
 
 
 class Workflow(WorkflowPart, Manifest):

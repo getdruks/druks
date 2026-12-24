@@ -68,6 +68,8 @@ const status: SubjectResponse['status'] = {
   state: 'parked',
   run: 'run-1',
   kind: 'notes.review',
+  label: 'Review',
+  canRetry: false,
   agent: null,
   gate: 'review',
   failure: null,
@@ -103,7 +105,6 @@ beforeEach(() => {
     },
     artifact: null,
   })
-  Element.prototype.scrollIntoView = vi.fn()
 })
 afterEach(() => {
   cleanup()

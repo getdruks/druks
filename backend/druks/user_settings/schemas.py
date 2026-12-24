@@ -1,7 +1,15 @@
 from datetime import datetime
 from typing import Annotated, Any, Literal
 
-from pydantic import AfterValidator, BaseModel, BeforeValidator, ConfigDict, Field, PositiveInt
+from pydantic import (
+    AfterValidator,
+    BaseModel,
+    BeforeValidator,
+    ConfigDict,
+    Field,
+    PositiveInt,
+    field_validator,
+)
 from pydantic.fields import FieldInfo
 
 from druks.accounts.enums import Theme
@@ -40,6 +48,7 @@ class PersonalSettingsResponse(Schema):
     theme: Theme
     notification_channel_id: str | None
     chat_subscription: Literal["anthropic", "openai"] | None
+    dock_apps: list[str] | None
 
 
 class SettingsResponse(Schema):
@@ -68,6 +77,15 @@ class UpdatePersonalSettingsRequest(BaseModel):
     chat_subscription: Literal["anthropic", "openai"] | None = Field(
         default=None, validation_alias="chatSubscription"
     )
+    # Absent or null leaves the dock unchanged.
+    dock_apps: list[str] | None = Field(default=None, validation_alias="dockApps")
+
+    @field_validator("dock_apps")
+    @classmethod
+    def validate_dock_apps(cls, names: list[str] | None) -> list[str] | None:
+        if names and len(set(names)) != len(names):
+            raise ValueError("The dock has a repeated app name. List each app only once.")
+        return names
 
 
 class UpdateSettingsRequest(BaseModel):

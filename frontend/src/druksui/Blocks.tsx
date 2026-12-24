@@ -3,7 +3,8 @@ import { Link as RouteLink } from 'wouter'
 
 import type { Action, Block, CardBlock } from '../api/types'
 import { Markdown } from '../components/Markdown'
-import { GateControls } from './GateControls'
+import { workState } from '../lib/states'
+import { GateControls, WorkflowFailure } from './GateControls'
 import { Chart, Controls, Facts, ImageGallery, List, Metrics, Table } from './DataBlocks'
 import { ActionButton, Form, useAction } from './Form'
 import { LinkControl } from './LinkControl'
@@ -47,8 +48,9 @@ function onWindowDragOver(event: DragEvent) {
 function finishCardsDrop(raw: string) {
   const current = cardsDrag
   setCardsDrag(null)
-  if (!current || !raw || current.over === current.source) return
-  current.accept(JSON.parse(raw) as Record<string, unknown>)
+  if (current && raw && current.over !== current.source) {
+    current.accept(JSON.parse(raw) as Record<string, unknown>)
+  }
 }
 
 function setCardsDrag(next: CardsDrag | null) {
@@ -90,7 +92,7 @@ export function Blocks({ blocks }: { blocks: Block[] }) {
 
 function BlockContent({ block }: { block: Block }) {
   const enclosingRegion = useContext(RegionContext)
-  const { target } = useContext(PagesContext)
+  const { target, question } = useContext(PagesContext)
   const hasTextForm = useContext(HasTextFormContext)
 
   switch (block.block) {
@@ -119,9 +121,12 @@ function BlockContent({ block }: { block: Block }) {
         />
       )
     case 'gate_controls':
-      if (!block.status.gate || !block.status.run) return null
       if (target && target.run !== block.status.run) return null
-      return <GateControls run={block.status.run} expected={target?.parkedAt} />
+      if (workState(block.status) === 'stopped') {
+        return <WorkflowFailure key={block.status.run} status={block.status} />
+      }
+      if (!block.status.gate || !block.status.run) return null
+      return <GateControls key={block.status.run} run={block.status.run} expected={target?.parkedAt} />
     case 'timeline':
       return <Timeline title={block.title} items={block.items} />
     case 'progress':
@@ -217,7 +222,7 @@ function BlockContent({ block }: { block: Block }) {
       if (!block.drop) return <CardsStatic block={block} />
       return <CardsDrop block={block} drop={block.drop} />
     case 'section': {
-      const decision = block.blocks.some(
+      const decision = !question && block.blocks.some(
         (insideBlock) => insideBlock.block === 'gate_controls' && insideBlock.status.gate,
       )
       return (
@@ -368,10 +373,11 @@ function CardItem({ card }: { card: CardBlock }) {
       onClickCapture={
         movable
           ? (event) => {
-              if (!skipClick.current) return
-              event.preventDefault()
-              event.stopPropagation()
-              skipClick.current = false
+              if (skipClick.current) {
+                event.preventDefault()
+                event.stopPropagation()
+                skipClick.current = false
+              }
             }
           : undefined
       }
@@ -434,14 +440,15 @@ function CardsDrop({
         onDragEnter={(event) => event.preventDefault()}
         onDragOver={(event) => {
           event.preventDefault()
-          if (!cardsDrag || cardsDrag.over === zone) return
-          setCardsDrag({
-            ...cardsDrag,
-            over: zone,
-            accept: (payload) => {
-              void run.call(drop, payload)
-            },
-          })
+          if (cardsDrag && cardsDrag.over !== zone) {
+            setCardsDrag({
+              ...cardsDrag,
+              over: zone,
+              accept: (payload) => {
+                void run.call(drop, payload)
+              },
+            })
+          }
         }}
         onDrop={(event) => {
           event.preventDefault()
@@ -453,11 +460,6 @@ function CardsDrop({
           {block.title && <h3 className="dui-block-title">{block.title}</h3>}
           {inside}
         </div>
-        {run.problem ? (
-          <div className="dui-form-error" role="alert">
-            {run.problem}
-          </div>
-        ) : null}
       </div>
     </CardsZoneContext.Provider>
   )

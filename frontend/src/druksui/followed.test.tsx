@@ -1,19 +1,23 @@
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query'
-import { act, cleanup, render, screen, waitFor } from '@testing-library/react'
+import { act, cleanup, fireEvent, render, screen, waitFor, within } from '@testing-library/react'
 import { afterEach, describe, expect, it, vi } from 'vitest'
-import { Router } from 'wouter'
+import { Route, Router, Switch } from 'wouter'
 import { memoryLocation } from 'wouter/memory-location'
 
-import { api } from '../api/client'
+import { api, ApiError } from '../api/client'
 import { useSSE } from '../api/sse'
-import type { App, Block, PageSnapshot } from '../api/types'
+import type { App, Block, PageSnapshot, SubjectStatus } from '../api/types'
+import { registerInstalledApps } from '../apps/installed'
+import { getAppUI } from '../apps/registry'
+import { dashboardWaitingQuery } from '../lib/dashboard'
+import { ActionMessageProvider } from '../components/MessageBar'
 import { AppPage } from './AppPage'
 import { followedSubjects, mergeRegions } from './pages'
 
 vi.mock('../api/client', async () => {
   const real = await vi.importActual<typeof import('../api/client')>('../api/client')
-  const stubs = { listApps: vi.fn(), readPage: vi.fn(), getGate: vi.fn() }
-  return { subjectApi: real.subjectApi, api: stubs }
+  const stubs = { listApps: vi.fn(), readPage: vi.fn(), getGate: vi.fn(), retryRun: vi.fn() }
+  return { ApiError: real.ApiError, subjectApi: real.subjectApi, api: stubs }
 })
 vi.mock('../api/sse', () => ({ useSSE: vi.fn() }))
 
@@ -26,6 +30,7 @@ afterEach(() => {
   // A queued one-shot answer must not leak into the next test.
   listApps.mockReset()
   readPage.mockReset()
+  vi.mocked(api.retryRun).mockReset()
   sse.mockReset()
 })
 
@@ -129,13 +134,14 @@ function renderPage(first: PageSnapshot) {
   readPage.mockResolvedValue(first)
   const { hook } = memoryLocation({ path: '/field_notes/notes/7' })
   const queryClient = new QueryClient({ defaultOptions: { queries: { retry: false } } })
-  return render(
+  render(
     <QueryClientProvider client={queryClient}>
       <Router hook={hook}>
-        <AppPage app="field_notes" page="note" />
+        <ActionMessageProvider><AppPage app="field_notes" page="note" /></ActionMessageProvider>
       </Router>
     </QueryClientProvider>,
   )
+  return queryClient
 }
 
 function fireSnapshot() {
@@ -144,6 +150,246 @@ function fireSnapshot() {
     await options.handlers.snapshot!({})
   })
 }
+
+describe('a row header', () => {
+  function row(facts: Partial<SubjectStatus>, description = '') {
+    return {
+      ...snapshot([]),
+      description,
+      status: {
+        value: 'subject_status',
+        working: 'Working',
+        subject: NOTE_7,
+        status: {
+          state: 'running',
+          kind: 'field_notes.plan',
+          label: 'Make roadmap',
+          run: '1',
+          agent: null,
+          gate: null,
+          failure: null,
+          reason: null,
+          triggeredAt: new Date().toISOString(),
+          accountUsername: null,
+          phase: null,
+          phaseEndsAt: null,
+          canRetry: false,
+          ...facts,
+        },
+      },
+    } satisfies PageSnapshot
+  }
+
+  function overview(facts: Partial<SubjectStatus>): PageSnapshot {
+    const page = row(facts)
+    return {
+      ...page,
+      blocks: [{ block: 'gate_controls', subject: NOTE_7, status: page.status.status }],
+    }
+  }
+
+  it('shows the reason and the time since the workflow failed', async () => {
+    const finishedAt = new Date(Date.now() - 5 * 24 * 60 * 60 * 1000).toISOString()
+    renderPage(overview({ state: 'failed', failure: 'The file is missing.', finishedAt, canRetry: true }))
+
+    const title = await screen.findByRole('heading', { name: 'Make roadmap failed' })
+    const card = title.closest('section')!
+    expect(within(card).getByText('The file is missing.')).toBeTruthy()
+    expect(within(card).getByText('5 days ago').getAttribute('datetime')).toBe(finishedAt)
+    expect(within(card).getAllByRole('button').map((button) => button.textContent)).toEqual(['Make roadmap again'])
+    expect(card.textContent).not.toMatch(/\brun\b/i)
+    expect(api.getGate).not.toHaveBeenCalled()
+  })
+
+  it.each([
+    ['failed', 'The file is missing.', 'The file is missing.'],
+    ['failed', null, 'Druks did not record a reason.'],
+    ['cancelled', 'Wrong file.', 'Wrong file.'],
+    ['cancelled', null, 'Someone cancelled this workflow.'],
+  ] as const)('explains %s with reason %s when the person cannot retry', async (state, failure, reason) => {
+    renderPage(overview({ state, failure }))
+
+    const title = await screen.findByRole('heading', { name: 'Make roadmap failed' })
+    const card = within(title.closest('section')!)
+    expect(card.getByText(reason)).toBeTruthy()
+    expect(card.queryByRole('button')).toBeNull()
+  })
+
+  it('starts the failed workflow again and refreshes the header and card with the reply', async () => {
+    renderPage(overview({ state: 'failed', run: 'failed-work', canRetry: true }))
+    const button = await screen.findByRole('button', { name: 'Make roadmap again' })
+    readPage.mockResolvedValue(overview({ state: 'scheduled', run: 'next' }))
+    vi.mocked(api.retryRun).mockResolvedValue({ run: 'next', message: '**Make roadmap** started again.' })
+    fireEvent.click(button)
+
+    const bar = await screen.findByRole('status')
+    expect(api.retryRun).toHaveBeenCalledWith('failed-work')
+    expect(bar.textContent).toBe('Make roadmap started again.')
+    expect(bar.querySelector('strong')?.textContent).toBe('Make roadmap')
+    expect(await screen.findByText('Working')).toBeTruthy()
+    expect(screen.queryByText('Make roadmap failed')).toBeNull()
+    expect(screen.queryByText('Make roadmap again')).toBeNull()
+  })
+
+  it('keeps the failure and shows the refusal when the retry fails', async () => {
+    renderPage(overview({ state: 'failed', canRetry: true }))
+    vi.mocked(api.retryRun).mockRejectedValue(new Error('The conversation was deleted.'))
+    fireEvent.click(await screen.findByRole('button', { name: 'Make roadmap again' }))
+
+    expect((await screen.findByRole('alert')).textContent).toBe('The conversation was deleted.')
+    expect(screen.getByText('Failed')).toBeTruthy()
+    expect(screen.getByText('Make roadmap failed')).toBeTruthy()
+  })
+
+  it('says that the workflow already started again and reads the page after a 409', async () => {
+    renderPage(overview({ state: 'failed', run: 'failed-work', canRetry: true }))
+    const button = await screen.findByRole('button', { name: 'Make roadmap again' })
+    readPage.mockResolvedValue(overview({ state: 'scheduled', run: 'next' }))
+    vi.mocked(api.retryRun).mockRejectedValue(new ApiError('Run failed-work is not the latest run.', 409, null))
+    fireEvent.click(button)
+
+    expect((await screen.findByRole('alert')).textContent).toBe('This workflow already started again.')
+    expect(await screen.findByText('Working')).toBeTruthy()
+    expect(screen.queryByText('Make roadmap again')).toBeNull()
+  })
+
+  it('updates the header when the page also follows another subject', async () => {
+    const otherSubject = { subjectType: 'note', subjectId: '9' }
+    const page = { ...row({}, 'Ready to review'), follows: otherSubject }
+    renderPage(page)
+    await screen.findByText('Working')
+    expect(sse.mock.calls.map(([url]) => url)).toContain('/api/field_notes/note/9/stream')
+    expect(screen.queryByText('Ready to review')).toBeNull()
+
+    readPage.mockResolvedValue({ ...page, status: row({ state: 'failed' }).status })
+    await fireSnapshot()
+
+    expect(await screen.findByText('Ready to review')).toBeTruthy()
+  })
+
+  it('keeps the start time in the header and table while work is parked without a question', async () => {
+    const page = row({ state: 'parked' })
+    renderPage({
+      ...page,
+      blocks: [{
+        block: 'table',
+        title: '',
+        columns: [{ label: 'Status', align: 'start' }],
+        rows: [{ cells: [page.status], detail: '', key: '' }],
+        empty: null,
+        select: '',
+        actions: [],
+      }],
+    })
+
+    expect(await screen.findAllByText(/Make roadmap · started/)).toHaveLength(2)
+  })
+
+  it('replaces the working badge and start time when the workflow finishes', async () => {
+    renderPage(row({ phase: 'queued_for_vm' }))
+    const heading = await screen.findByRole('heading', { name: /Note 7/ })
+    expect(within(heading).getByText('Working')).toBeTruthy()
+    expect(screen.getByText(/Make roadmap · started/).textContent).toBe('Make roadmap · started just now')
+
+    readPage.mockResolvedValue(row({ state: 'finished', finishedAt: '2026-12-22T15:56:00Z' }))
+    await fireSnapshot()
+
+    const line = await screen.findByText(/Make roadmap · finished/)
+    expect(line.textContent).toBe('Make roadmap · finished 22 December 2026, 15:56')
+    expect(screen.getByRole('heading', { level: 1 }).textContent).toBe('Note 7')
+  })
+
+  it.each([
+    ['parked', 'review', 'Needs you'],
+    ['failed', null, 'Failed'],
+  ] as const)('shows a badge without a workflow line for a %s run', async (state, gate, label) => {
+    renderPage(row({ state, gate, failure: 'Stopped.' }))
+    const heading = await screen.findByRole('heading', { name: /Note 7/ })
+    expect(within(heading).getByText(label)).toBeTruthy()
+    expect(screen.queryByText(/Make roadmap/)).toBeNull()
+  })
+
+  it('opens the counted list tab from its URL and links to Overview by id', async () => {
+    const pages = [
+      { name: 'product', path: '/catalog/product/{row_id}', parent: '', label: 'Overview', subjectType: 'product', order: 0 },
+      { name: 'product.peers', path: '/catalog/product/{row_id}/peers', parent: 'product', label: 'Peers', subjectType: '', order: 2 },
+      { name: 'product.roadmap', path: '/catalog/product/{row_id}/roadmap', parent: 'product', label: 'Roadmap', subjectType: '', order: 1 },
+    ]
+    const roster = [{ ...ROSTER[0]!, name: 'catalog', pages, subjectTypes: ['product'] }]
+    registerInstalledApps(roster)
+    listApps.mockResolvedValue(roster)
+    readPage.mockResolvedValue({
+      ...snapshot([{
+        block: 'table',
+        title: 'Peers',
+        columns: [{ label: 'Name', align: 'start' }],
+        rows: [],
+        empty: { block: 'empty_state', title: 'No peers yet.', description: '', controls: [] },
+        select: '',
+        actions: [],
+      }]),
+      title: 'getdruks/druks',
+      tabCounts: { 'product.peers': 0, 'product.roadmap': 25 },
+    })
+    const { hook } = memoryLocation({ path: '/catalog/product/7/peers' })
+    render(
+      <QueryClientProvider client={new QueryClient()}>
+        <Router hook={hook}>
+          <Switch>
+            {getAppUI('catalog')!.routes.map(({ path, render }) => (
+              <Route key={path} path={path}>{(params) => render(params as Record<string, string>)}</Route>
+            ))}
+          </Switch>
+        </Router>
+      </QueryClientProvider>,
+    )
+
+    await screen.findByText('getdruks/druks')
+    expect(readPage).toHaveBeenCalledWith('catalog', '/product/7/peers')
+    expect(await screen.findByRole('heading', { level: 3, name: 'Peers 0' })).toBeTruthy()
+    const tabs = within(await screen.findByRole('navigation', { name: /page tabs/ }))
+    expect(tabs.getAllByRole('link').map((tab) => tab.textContent)).toEqual([
+      'Overview', 'Roadmap 25', 'Peers 0',
+    ])
+    expect(tabs.getByRole('link', { current: 'page' }).textContent).toBe('Peers 0')
+    expect(screen.getByRole('link', { name: 'Overview' }).getAttribute('href')).toBe('/catalog/product/7')
+  })
+})
+
+it('rereads only while the page follows the dock, even when the count stays the same', async () => {
+  const queryClient = renderPage({
+    ...snapshot([{ block: 'text', text: 'Ready' }]),
+    isRefreshedWithDock: true,
+  })
+  await screen.findByText('Ready')
+  const counts = { total: 0, byPage: {}, byApp: {} }
+  queryClient.setQueryData(dashboardWaitingQuery.queryKey, counts)
+  expect(readPage).toHaveBeenCalledTimes(1)
+
+  readPage.mockResolvedValue(snapshot([{ block: 'text', text: 'Failed' }]))
+  queryClient.setQueryData(dashboardWaitingQuery.queryKey, counts)
+  await screen.findByText('Failed')
+  expect(queryClient.getQueryState(dashboardWaitingQuery.queryKey)?.isInvalidated).toBe(false)
+
+  queryClient.setQueryData(dashboardWaitingQuery.queryKey, { ...counts, total: 1 })
+  expect(readPage).toHaveBeenCalledTimes(2)
+})
+
+it('rereads a row that lists questions each time the dock is read', async () => {
+  const question = {
+    block: 'link' as const, label: '', page: '', arguments: {}, url: '',
+    subject: { subjectType: 'note', subjectId: '7' },
+  }
+  const queryClient = renderPage({ ...snapshot([{ block: 'text', text: 'Asked' }]), questionLinks: [question] })
+  await screen.findByText('Asked')
+  const counts = { total: 1, byPage: {}, byApp: {} }
+  queryClient.setQueryData(dashboardWaitingQuery.queryKey, counts)
+
+  readPage.mockResolvedValue(snapshot([{ block: 'text', text: 'Answered by Bo' }]))
+  queryClient.setQueryData(dashboardWaitingQuery.queryKey, counts)
+
+  await screen.findByText('Answered by Bo')
+})
 
 describe('a followed region', () => {
   it('watches the subject through the stream the app already serves', async () => {
@@ -177,6 +423,17 @@ describe('a followed region', () => {
     await waitFor(() => expect(screen.getByText('answered')).toBeTruthy())
     expect(screen.queryByText('waiting')).toBeNull()
     expect(screen.getByText('outside')).toBeTruthy()
+  })
+
+  it('refreshes the dock count when the followed region shows the answer', async () => {
+    const queryClient = renderPage(snapshot([region('decision', 'waiting')]))
+    await screen.findByText('waiting')
+    queryClient.setQueryData(dashboardWaitingQuery.queryKey, { total: 1, byPage: {}, byApp: { field_notes: 1 } })
+    readPage.mockResolvedValue(snapshot([region('decision', 'answered')]))
+
+    await fireSnapshot()
+
+    expect(queryClient.getQueryState(dashboardWaitingQuery.queryKey)?.isInvalidated).toBe(true)
   })
 
   it('retries a failed read and shows the recovered page', async () => {
@@ -222,6 +479,19 @@ describe('the timeline link', () => {
 
 describe('a snapshot from one subject', () => {
   const NOTE_9 = { subjectType: 'note', subjectId: '9' }
+
+  it('uses the dock refresh setting from the new board snapshot', () => {
+    const previous = snapshot([region('board', 'full')])
+    const fresh = { ...snapshot([region('board', 'cut')]), isRefreshedWithDock: true }
+    expect(mergeRegions(previous, fresh, NOTE_7).isRefreshedWithDock).toBe(true)
+  })
+
+  it('updates tab counts when a followed region changes', () => {
+    const previous = { ...snapshot([region('peers', 'one')]), tabCounts: { peers: 1 } }
+    const fresh = { ...snapshot([region('peers', 'two')]), tabCounts: { peers: 2 } }
+
+    expect(mergeRegions(previous, fresh, NOTE_7).tabCounts).toEqual({ peers: 2 })
+  })
 
   it('leaves a region that watches another subject alone', () => {
     const mine = region('decision', 'waiting')

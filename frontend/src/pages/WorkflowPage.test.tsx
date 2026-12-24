@@ -5,6 +5,7 @@ import { Router } from 'wouter'
 
 import { api } from '../api/client'
 import type { Connection, Service, WorkflowDetail, WorkflowRun } from '../api/types'
+import { ActionMessageProvider } from '../components/MessageBar'
 import { WorkflowPage } from './WorkflowPage'
 
 const account = { id: 'a1', username: 'ana', isDefault: true, role: 'member' as const }
@@ -28,6 +29,39 @@ afterEach(() => {
 })
 
 describe('WorkflowPage', () => {
+  it('shows the start message and links to the new run', async () => {
+    const operation = 'start_daily_tip_note'
+    vi.spyOn(api, 'readWorkflow').mockResolvedValue({
+      ...workflow,
+      operations: [{ id: operation, method: 'POST', path: '/api/workflows/daily-tip-note/start' }],
+      start: {
+        title: 'Start it', description: '', controls: [], follows: null,
+        blocks: [{
+          block: 'form', title: '', description: '', fields: [], extraActions: [], submit: 'button', layout: 'stack',
+          action: {
+            block: 'action', label: 'Start daily tip note', operation, arguments: {}, fields: [],
+            tone: 'default', confirm: '', refresh: 'page', link: null,
+          },
+        }],
+      },
+    })
+    vi.spyOn(api, 'callOperation').mockResolvedValue({ id: 'r11', message: '**Daily tip note** started.' })
+    render(
+      <QueryClientProvider client={new QueryClient()}>
+        <Router>
+          <ActionMessageProvider>
+            <WorkflowPage name="daily-tip-note" account={account} />
+          </ActionMessageProvider>
+        </Router>
+      </QueryClientProvider>,
+    )
+    fireEvent.click(await screen.findByRole('button', { name: 'Start' }))
+
+    const link = await screen.findByRole('link', { name: 'Open the run' })
+    expect(link.getAttribute('href')).toBe('/runs/r11')
+    expect(screen.getByRole('status').textContent).toBe('Daily tip note started.')
+  })
+
   it('shows more runs, then the older ones page by page, until the oldest', async () => {
     vi.spyOn(api, 'readWorkflow').mockResolvedValue(workflow)
     const older = vi.spyOn(api, 'readWorkflowRuns').mockResolvedValue({

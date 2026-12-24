@@ -48,6 +48,12 @@ export interface DashboardQuestion {
   askedAt: string
 }
 
+export interface DashboardWaitingCounts {
+  total: number
+  byApp: Record<string, number>
+  byPage: Record<string, number>
+}
+
 export interface DashboardOverview {
   needsYou: DashboardSection
   questions: DashboardQuestion[]
@@ -156,26 +162,30 @@ export interface SubjectSummary {
 }
 
 export interface SubjectStatus {
-  // Null when no run drives the subject. Druks never ran it.
+  // Null when the subject has no status run. Druks never ran it.
   state: RunState | null
-  // The driving run's id.
+  // The status run's id.
   run: string | null
   // The app writes the words of its board lane from these facts. The backend sends
-  // no prose. ``kind`` is the kind of the driving run. While the run runs, ``agent``
+  // no prose. ``kind`` is the kind of the status run. While the run runs, ``agent``
   // is the agent of its latest agent call.
   kind: string | null
+  label: string | null
+  canRetry: boolean
   agent: string | null
   // The gate of a parked run. The app maps it to its own words.
   gate: string | null
-  // ``failure`` tells why the failed driving run stopped. ``reason`` is the class of
+  // ``failure`` tells why the failed status run stopped. ``reason`` is the class of
   // the stop for code. "gate_timeout" is an unanswered gate, not a crash.
   failure: string | null
   reason: string | null
   // When Druks last took up this subject, and whose work it is. A subject that has a row
   // of its own keeps these facts in its columns.
   triggeredAt: string | null
+  // The last update of a finished, failed or cancelled run.
+  finishedAt?: string | null
   accountUsername: string | null
-  // The live phase of the driving run while it runs. The shell writes the words.
+  // The live phase of the status run while it runs. The shell writes the words.
   // ``phaseEndsAt`` holds the end of a timed phase.
   phase: string | null
   phaseEndsAt: string | null
@@ -345,7 +355,7 @@ export interface TranscriptChunk {
 // One installed app, from the backend registry. The shell builds its navigation and
 // generic pages from it. ``hasFrontend`` tells that the package ships its own built
 // UI, an ESM module that the shell mounts from /app/<name>. ``navigation`` holds the
-// subnav tabs that the app declares, as (url, name) pairs.
+// links of the column that the app declares, as (url, name) pairs.
 export interface App {
   name: string
   icon: string
@@ -376,6 +386,7 @@ export interface Link {
   arguments: Record<string, string>
   url: string
   subject: Follows | null
+  tone?: 'default' | 'primary'
 }
 
 // Where something stands. The app writes the word. The tone selects the presentation.
@@ -566,6 +577,12 @@ export type RowsField = FieldBase & {
   isMany: boolean
 }
 
+export interface Menu {
+  block: 'menu'
+  label: string
+  controls: (Action | Link)[]
+}
+
 // A control that calls one of the app's own operations. The shell finds the method
 // and the URL of the operation in the roster.
 export interface Action {
@@ -644,7 +661,7 @@ export type Block =
       action: Action
       extraActions: Action[]
       submit: 'button' | 'change'
-      layout: 'stack' | 'prose' | 'row'
+      layout: 'stack' | 'prose' | 'row' | 'inplace'
     }
   | CardBlock
   | {
@@ -677,8 +694,14 @@ export interface Follows {
 // What a page function returned at one moment. It is the ``Page`` of the contract.
 export interface PageSnapshot {
   title: string
+  redirect?: Link
+  isRefreshedWithDock?: boolean
+  status?: SubjectStatusValue | null
+  parents?: Link[]
+  tabCounts?: Record<string, number>
+  questionLinks?: Link[]
   description: string
-  controls: (Action | Link)[]
+  controls: (Action | Link | Menu)[]
   filters?: Field[]
   blocks: Block[]
   follows: Follows | null
@@ -737,6 +760,11 @@ export interface WorkflowRow {
 export interface WorkflowList {
   workflows: WorkflowRow[]
   invalid: string[]
+}
+
+export interface WorkflowStart {
+  id: string
+  message: string
 }
 
 export interface WorkflowDetail extends WorkflowRow {
@@ -1183,6 +1211,7 @@ export interface PersonalSettings {
   notificationChannelId: string | null
   /** The provider of the subscription that runs your own chats with Chat. Null follows Chat's row in Settings → Bots. */
   chatSubscription: 'anthropic' | 'openai' | null
+  dockApps: string[] | null
 }
 
 /** A Slack channel that the bot is a member of. A person can send their notifications to it. */
@@ -1215,6 +1244,7 @@ export interface UpdatePersonalSettingsRequest {
   theme?: PersonalSettings['theme']
   notificationChannelId?: string | null
   chatSubscription?: PersonalSettings['chatSubscription']
+  dockApps?: PersonalSettings['dockApps']
 }
 
 export interface UpdateSettingsRequest {

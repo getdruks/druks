@@ -206,8 +206,7 @@ export function SettingsPages({
   const [saving, setSaving] = useState(false)
   const [search, setSearch] = useState('')
   const [searchOpen, setSearchOpen] = useState(false)
-  const desktopSearchInput = useRef<HTMLInputElement>(null)
-  const drawerSearchInput = useRef<HTMLInputElement>(null)
+  const searchInput = useRef<HTMLInputElement>(null)
   const [visited, setVisited] = useState([section])
   if (!visited.includes(section)) setVisited([...visited, section])
   const tick = useTicker()
@@ -593,68 +592,67 @@ export function SettingsPages({
           <a className="skip-navigation" href="#settings-content">
             Skip to content
           </a>
-          <header className="command-header command-header--main">
-            <Sidebar account={account} home={returnTo}>{(surface) => <>
-              <Link className="settings-back sidebar-link" href={returnTo}>
-                <ArrowLeft size={17} aria-hidden="true" />
-                Back to Druks
-              </Link>
-              <div className="settings-sidebar-heading">
-                <h2 className="settings-sidebar-title">Settings</h2>
-                <button
-                  type="button"
-                  className="druks-button druks-button--quiet druks-button--compact"
-                  aria-label={searchOpen ? 'Hide settings search' : 'Show settings search'}
-                  aria-expanded={searchOpen}
-                  aria-controls={`settings-sidebar-search-${surface}`}
-                  onClick={() => {
-                    if (searchOpen) setSearch('')
-                    else requestAnimationFrame(() => (surface === 'desktop' ? desktopSearchInput : drawerSearchInput).current?.focus())
-                    setSearchOpen(!searchOpen)
-                  }}
-                >
-                  <Search size={17} aria-hidden="true" />
-                </button>
-              </div>
-              <div id={`settings-sidebar-search-${surface}`} className={`settings-sidebar-search${searchOpen || search ? ' is-open' : ''}`}>
-                <label className="settings-search druks-field druks-field--compact">
-                  <Search size={17} aria-hidden="true" />
-                  <input
-                    ref={surface === 'desktop' ? desktopSearchInput : drawerSearchInput}
-                    type="search"
-                    aria-label={surface === 'desktop' ? 'Search settings' : 'Search settings in navigation'}
-                    placeholder="Search settings"
-                    value={search}
-                    tabIndex={searchOpen ? 0 : -1}
-                    onChange={(event) => setSearch(event.target.value)}
-                  />
-                </label>
-              </div>
-              <nav className="settings-navigation" aria-label="Settings">
-                {['AI execution', 'Tools & access', 'Organization', 'Personal'].map((group) => (
-                  <div key={group}>
-                    <div className="sidebar-group-title">{group}</div>
-                    {sections.filter((entry) => entry.group === group).map((entry) => (
-                      <Link
-                        key={entry.id}
-                        aria-label={entry.label}
-                        aria-description={
-                          dirtyPages.includes(entry.id) ? 'Unsaved changes' : undefined
-                        }
-                        href={`/settings/${entry.id}`}
-                        className="sidebar-link"
-                        aria-current={section === entry.id ? 'page' : undefined}
-                      >
-                        <entry.icon size={16} aria-hidden="true" />
-                        <span>{entry.label}</span>
-                        {dirtyPages.includes(entry.id) && <span aria-hidden="true">•</span>}
-                      </Link>
-                    ))}
-                  </div>
-                ))}
-              </nav>
-            </>}</Sidebar>
-          </header>
+          <Sidebar home={returnTo}>
+            <Link className="settings-back sidebar-link" href={returnTo}>
+              <ArrowLeft size={17} aria-hidden="true" />
+              Back to Druks
+            </Link>
+            <div className="settings-sidebar-heading">
+              <h2 className="settings-sidebar-title">Settings</h2>
+              <button
+                type="button"
+                className="druks-button druks-button--quiet druks-button--compact"
+                aria-label={searchOpen ? 'Hide settings search' : 'Show settings search'}
+                aria-expanded={searchOpen}
+                aria-controls="settings-sidebar-search"
+                onClick={() => {
+                  if (searchOpen) setSearch('')
+                  else requestAnimationFrame(() => searchInput.current?.focus())
+                  setSearchOpen(!searchOpen)
+                }}
+              >
+                <Search size={17} aria-hidden="true" />
+              </button>
+            </div>
+            <div id="settings-sidebar-search" className={`settings-sidebar-search${searchOpen || search ? ' is-open' : ''}`}>
+              <label className="settings-search druks-field druks-field--compact">
+                <Search size={17} aria-hidden="true" />
+                <input
+                  ref={searchInput}
+                  type="search"
+                  aria-label="Search settings"
+                  placeholder="Search settings"
+                  value={search}
+                  tabIndex={searchOpen ? 0 : -1}
+                  onChange={(event) => setSearch(event.target.value)}
+                />
+              </label>
+            </div>
+            <nav className="settings-navigation" aria-label="Settings">
+              {['AI execution', 'Tools & access', 'Organization', 'Personal'].map((group) => (
+                <div key={group}>
+                  <div className="sidebar-group-title">{group}</div>
+                  {sections.filter((entry) => entry.group === group).map((entry) => (
+                    <Link
+                      key={entry.id}
+                      aria-label={entry.label}
+                      aria-description={
+                        dirtyPages.includes(entry.id) ? 'Unsaved changes' : undefined
+                      }
+                      href={`/settings/${entry.id}`}
+                      className="sidebar-link"
+                      aria-current={section === entry.id ? 'page' : undefined}
+                    >
+                      <entry.icon size={16} aria-hidden="true" />
+                      <span>{entry.label}</span>
+                      {dirtyPages.includes(entry.id) && <span aria-hidden="true">•</span>}
+                    </Link>
+                  ))}
+                </div>
+              ))}
+            </nav>
+            <div className="sidebar-account" title={account.username}>{account.username}</div>
+          </Sidebar>
         </>
       )}
       <Content

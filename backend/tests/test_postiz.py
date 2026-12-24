@@ -16,7 +16,12 @@ from pydantic import ValidationError
 API_URL = "https://postiz.example.com/api"
 API = f"{API_URL}/public/v1"
 KEY = "1f0c9a4e7b2d8c3f5a6e9b0d4c7a2f1e8b3d6c9a"
-LINKEDIN = {"id": "cm4ean69r0003w8w1cdomox9n", "identifier": "linkedin", "disabled": False}
+LINKEDIN = {
+    "id": "cm4ean69r0003w8w1cdomox9n",
+    "name": "Acme",
+    "identifier": "linkedin",
+    "disabled": False,
+}
 MEDIA = {"id": "cm4m1a0b20001w8w1", "name": "launch.png", "path": f"{API_URL}/uploads/launch.png"}
 POST = {
     "type": "schedule",
@@ -64,6 +69,7 @@ workflows:
         with:
           channel_id: "{{ workflow.channel }}"
         outputs:
+          - {name: name, type: text}
           - {name: network, type: text}
           - {name: is_disabled, type: boolean}
           - {name: needs_media, type: boolean}
@@ -388,11 +394,14 @@ async def test_an_upload_gives_the_id_and_path_for_a_post(client, postiz_api):
         ("linkedin-page", False),
     ],
 )
-async def test_a_channel_gives_its_network_and_media_rule(client, postiz_api, network, needs_media):
-    channel = {"id": "0042", "identifier": network, "disabled": True}
+async def test_a_channel_gives_its_name_network_and_media_rule(
+    client, postiz_api, network, needs_media
+):
+    channel = {"id": "0042", "name": "Acme España", "identifier": network, "disabled": True}
     postiz_api.answers = [httpx.Response(200, json=[LINKEDIN, channel])]
 
     assert await client.get_channel("0042") == {
+        "name": "Acme España",
         "network": network,
         "is_disabled": True,
         "needs_media": needs_media,
@@ -407,7 +416,7 @@ async def test_an_unknown_channel_fails_the_call(postiz, client, postiz_api):
 
 
 async def test_a_youtube_draft_uses_the_upload_cover_and_first_line(client, postiz_api):
-    channel = {"id": "video", "identifier": "youtube", "disabled": False}
+    channel = {"id": "video", "name": "Acme", "identifier": "youtube", "disabled": False}
     postiz_api.answers = [
         httpx.Response(200, json=[channel]),
         httpx.Response(201, json=[{"postId": "draft", "integration": "video"}]),
@@ -464,7 +473,7 @@ async def test_a_youtube_draft_uses_the_upload_cover_and_first_line(client, post
     ],
 )
 async def test_a_draft_uses_the_settings_of_its_network(client, postiz_api, network, settings):
-    channel = {"id": "video", "identifier": network, "disabled": False}
+    channel = {"id": "video", "name": "Acme", "identifier": network, "disabled": False}
     postiz_api.answers = [
         httpx.Response(200, json=[channel]),
         httpx.Response(201, json=[{"postId": "draft", "integration": "video"}]),
@@ -481,7 +490,7 @@ async def test_a_draft_uses_the_settings_of_its_network(client, postiz_api, netw
 
 
 async def test_a_network_that_needs_a_file_refuses_text_alone(postiz, client, postiz_api):
-    channel = {"id": "photos", "identifier": "instagram", "disabled": False}
+    channel = {"id": "photos", "name": "Acme", "identifier": "instagram", "disabled": False}
     postiz_api.answers = [httpx.Response(200, json=[channel])]
 
     with pytest.raises(postiz.PostizError, match="instagram"):

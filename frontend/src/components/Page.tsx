@@ -1,4 +1,9 @@
-import type { ReactNode } from 'react'
+import { Fragment, useContext, type ReactNode } from 'react'
+
+import type { Link } from '../api/types'
+import { MessageBar } from './MessageBar'
+import { LinkControl } from '../druksui/LinkControl'
+import { ActionMessageContext, AppPathContext } from '../lib/shell'
 
 /**
  * Page — the shell every route renders its content inside.
@@ -18,15 +23,38 @@ interface PageProps {
   /** Page-specific styling. Page owns width, gutters, and scrolling. */
   className?: string
   header?: ReactNode
+  parents?: Link[]
   scroll?: 'page' | 'internal'
   /** Apply shared content spacing. Omit for full-width lists and split panes. */
   inset?: boolean
 }
 
-export function Page({ children, className, header, scroll = 'page', inset = false }: PageProps) {
+export function Page({
+  children,
+  className,
+  header,
+  parents = [],
+  scroll = 'page',
+  inset = false,
+}: PageProps) {
+  const { message, showMessage } = useContext(ActionMessageContext)
+  const appPath = useContext(AppPathContext)
   const cls = ['page-shell', className].filter(Boolean).join(' ')
   return (
     <div className={cls} data-scroll={scroll} data-inset={inset}>
+      {message && <MessageBar message={message} onClose={() => showMessage(null)} />}
+      {(appPath || parents.length > 0) && (
+        <nav className="nv-path" aria-label="App path">
+          {appPath?.home}
+          {parents.map((link, index) => (
+            <Fragment key={index}>
+              {(appPath || index > 0) && <span aria-hidden="true"> / </span>}
+              <LinkControl link={link} className="" />
+            </Fragment>
+          ))}
+          {appPath?.controls}
+        </nav>
+      )}
       {header !== undefined && <div className="page-shell-header">{header}</div>}
       <div className="page-shell-body">{children}</div>
     </div>

@@ -453,6 +453,6 @@ async def test_a_pinned_commit_that_is_gone_fails_the_step_in_plain_words(tmp_pa
         current_workflow.reset(token)
 
     assert str(raised.value) == (
-        f"The commit {'0' * 40} that the run pinned is no longer in the repository "
+        f"The commit {'0' * 40} that the workflow uses is no longer in the repository "
         "'acme/site', for example after a force push. Start the workflow again."
     )

@@ -1,5 +1,6 @@
 import {
   useCallback,
+  useContext,
   useEffect,
   useLayoutEffect,
   useMemo,
@@ -7,25 +8,28 @@ import {
   useState,
   type RefObject,
 } from 'react'
-import { useQuery } from '@tanstack/react-query'
-import { Activity, AppWindow, ArrowLeft, Bot, CalendarDays, ChartNoAxesCombined, LayoutGrid, MessageSquare, Monitor, MonitorCheck, MonitorOff, Search, Settings, Workflow } from 'lucide-react'
+import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
+import {
+  Activity, AppWindow, ArrowLeft, Bot, CalendarDays, ChartNoAxesCombined, LayoutGrid, Settings, Workflow,
+  type LucideIcon,
+} from 'lucide-react'
 import { Link, Redirect, Route, Router, Switch, useLocation, type RouterProps } from 'wouter'
 import { navigate as browserNavigate, useLocationProperty } from 'wouter/use-browser-location'
 
 import { api, identityApi } from './api/client'
-import type { Account, Identity } from './api/types'
+import type { Account, Identity, App as InstalledApp, PageSnapshot } from './api/types'
 import { onboardingSteps } from './chat/state'
 import type { UnsavedForm } from './components/settings'
-import { useScreenWakeLock } from './lib/useScreenWakeLock'
-import { useTimezone } from './lib/preferences'
+import { Dock, DockPin, WaitingCount } from './components/Dock'
 import { EmptyState } from './components/EmptyState'
-import { NotificationBell } from './components/NotificationBell'
-import { Button } from './components/Control'
-import { AppGlyph } from './components/AppGlyph'
+import { ActionMessageProvider } from './components/MessageBar'
 import { Page } from './components/Page'
 import { SettingsPages } from './components/SettingsPages'
-import { Tooltip } from './components/Tooltip'
 import { Sidebar } from './components/Sidebar'
+import { hrefForLink, pageFilterSearch, pageQueryKey } from './druksui/pages'
+import { dashboardPoll, dashboardWaitingQuery } from './lib/dashboard'
+import { type ActionMessage, ActionMessageContext, AppPathContext } from './lib/shell'
+import { useRawLocation } from './lib/useRawLocation'
 import { EventsPage } from './pages/EventsPage'
 import { RunPage } from './pages/RunPage'
 import { DashboardPage } from './pages/DashboardPage'
@@ -47,10 +51,19 @@ import { registerInstalledApps } from './apps/installed'
 import { appHome, appLabel, appOwning, getAppUI, registeredApps } from './apps/registry'
 
 const ROUTER_BASE = import.meta.env.BASE_URL.replace(/\/$/, '')
-const SHELL_PAGES: Record<string, string> = {
-  '/': 'Dashboard', '/events': 'Activity', '/usage': 'Usage', '/schedules': 'Schedules',
-  '/workflows': 'Workflows',
-}
+const DOCK_SAVE_ERROR = 'Could not save your dock. Try again.'
+/** One link of the column: its address, its name, and for a page of Druks its icon and
+ * the count that it shows. */
+type ColumnLink = readonly [url: string, name: string, icon?: LucideIcon, countKey?: 'total']
+const DRUKS_PAGES: readonly ColumnLink[] = [
+  ['/', 'Dashboard', LayoutGrid, 'total'],
+  ['/events', 'Activity', Activity],
+  ['/workflows', 'Workflows', Workflow],
+  ['/agents', 'Agents', Bot],
+  ['/schedules', 'Schedules', CalendarDays],
+  ['/browsers', 'Browsers', AppWindow],
+  ['/usage', 'Usage', ChartNoAxesCombined],
+]
 
 // Chat leads to Set up Druks until its steps are done.
 function unfinishedOnboardingPath(identity: Identity | undefined): string | undefined {
@@ -157,7 +170,9 @@ export function App({ account }: { account: Account }) {
 
   return (
     <Router base={ROUTER_BASE} aroundNav={aroundNav}>
-      <AppContexts account={account} unsavedFormRef={unsavedFormRef} aroundNav={aroundNav} />
+      <ActionMessageProvider>
+        <AppContexts account={account} unsavedFormRef={unsavedFormRef} aroundNav={aroundNav} />
+      </ActionMessageProvider>
     </Router>
   )
 }
@@ -235,7 +250,6 @@ function AppShell({
 }) {
   const [location, navigate] = useLocation()
   const [chatReturnPath, setChatReturnPath] = useState('/chat')
-  const timezone = useTimezone()
   const identity = useQuery({
     queryKey: ['identity'],
     queryFn: identityApi.me,
@@ -246,6 +260,7 @@ function AppShell({
   const chatPath = onboardingPath ?? '/chat'
   // The Dashboard has nothing for a person with no model, so it opens Set up Druks.
   const setupPath = identity.data?.onboardedAt ? undefined : onboardingPath
+  const waitingQuery = useQuery({ ...dashboardWaitingQuery, ...dashboardPoll })
   const rosterQuery = useQuery({
     queryKey: ['apps'],
     queryFn: api.listApps,
@@ -259,23 +274,58 @@ function AppShell({
   const registered = useMemo(() => {
     registerInstalledApps(rosterQuery.data)
     // A bundled UI registers at import; the roster says whether its app is installed.
-    const installed = new Set(
-      rosterQuery.data?.filter((entry) => !entry.builtin).map((entry) => entry.name),
+    const installed = new Map(
+      rosterQuery.data?.filter((entry) => !entry.builtin).map((entry) => [entry.name, entry]),
     )
-    return registeredApps()
-      .map((entry) => entry.name)
-      .filter((name) => installed.has(name))
+    return registeredApps().flatMap(({ name }) => installed.get(name) ?? [])
   }, [rosterQuery.data])
-  const defaultApp = registered[0] ?? null
+  const queryClient = useQueryClient()
+  const personalQuery = useQuery({
+    queryKey: ['personalSettings'],
+    queryFn: api.getPersonalSettings,
+    // Another tab can change the dock, and a save from this tab would then write the old dock over it.
+    refetchOnWindowFocus: 'always',
+  })
+  const { message, showMessage } = useContext(ActionMessageContext)
+  const allAppsDialog = useRef<HTMLDialogElement>(null)
+  const [saveError, setSaveError] = useState<ActionMessage | null>(null)
+  const dockApps = personalQuery.data?.dockApps
+  const saveDock = useMutation({
+    mutationFn(apps: InstalledApp[]) {
+      const names = apps.map(({ name }) => name)
+      // An app that is not available now keeps its place in the saved dock.
+      for (const [index, name] of (dockApps ?? []).entries()) {
+        const isAvailable = registered.some((app) => app.name === name)
+        if (!isAvailable) names.splice(index, 0, name)
+      }
+      return api.updatePersonalSettings({ dockApps: names })
+    },
+    onSuccess(saved) {
+      queryClient.setQueryData(['personalSettings'], saved)
+      setSaveError(null)
+      // The message of another action stays.
+      if (message?.text === DOCK_SAVE_ERROR) showMessage(null)
+    },
+    onError() {
+      const error: ActionMessage = { role: 'alert', text: DOCK_SAVE_ERROR }
+      if (allAppsDialog.current?.open) setSaveError(error)
+      else showMessage(error)
+    },
+  })
+  let pinnedApps: InstalledApp[] = []
+  if (dockApps) {
+    pinnedApps = dockApps.flatMap((name) => registered.find((app) => app.name === name) ?? [])
+  } else if (dockApps === null || personalQuery.isError) {
+    // A person who made no change has every app, and so does a dock that Druks could not read.
+    pinnedApps = registered
+  }
+  const changeDock = personalQuery.data && !saveDock.isPending ? saveDock.mutate : undefined
+  const defaultApp = registered[0]?.name
   const [lastApp, setLastApp] = useState<string | null>(null)
   const urlApp = appOwning(location, rosterQuery.data)
   if (urlApp && urlApp !== lastApp) setLastApp(urlApp)
   const app = urlApp ?? lastApp ?? defaultApp
   const ui = app ? getAppUI(app) : undefined
-  const [search, setSearch] = useState('')
-  const [appSearchOpen, setAppSearchOpen] = useState(false)
-  const desktopAppSearch = useRef<HTMLInputElement>(null)
-  const drawerAppSearch = useRef<HTMLInputElement>(null)
   const navCount = useRef(-1)
   useEffect(() => {
     navCount.current += 1
@@ -298,8 +348,8 @@ function AppShell({
       const isInField = event.target instanceof HTMLElement
         && (event.target.isContentEditable || event.target.matches('input, select, textarea'))
       if (event.key === 'Escape' && !isInField) {
-        const sharedDetail = location === '/events' || location === '/usage' || location === '/schedules' || location === '/agents'
-        const parent = ui?.parentPath?.(location) ?? (sharedDetail && app ? appHome(app) : undefined)
+        const isBelowDashboard = DRUKS_PAGES.some(([url]) => url !== '/' && url === location)
+        const parent = ui?.parentPath?.(location) ?? (isBelowDashboard ? '/' : undefined)
         if (parent) {
           if (navCount.current > 0) window.history.back()
           else navigate(parent)
@@ -310,359 +360,241 @@ function AppShell({
     return () => window.removeEventListener('keydown', onKey)
   }, [location, app, ui, navigate, defaultApp, hidden])
 
-  const declaredNavigation =
-    ui?.navigationFor?.(settingsQuery.data) ??
-    ui?.navigation ??
-    rosterQuery.data?.find((entry) => entry.name === app)?.navigation
-  const appSettingsPath =
-    account.role === 'admin' && urlApp && settingsQuery.data?.apps.some((entry) => entry.name === urlApp)
-      ? `/apps/${urlApp}/settings`
-      : undefined
-  const isAppSettings = Boolean(appSettingsPath && (location === appSettingsPath || location.startsWith(`${appSettingsPath}/`)))
-  const navigation = urlApp ? (declaredNavigation ?? []) : []
-  const appEntry = urlApp ? rosterQuery.data?.find((entry) => entry.name === urlApp) : undefined
-  const activeTab = navigation
-    .map(([url]) => url)
-    .filter((url) => location === url || location.startsWith(`${url}/`))
-    .sort((left, right) => right.length - left.length)[0]
-  const visibleApps = registered.filter((name) =>
-    appLabel(name).toLowerCase().includes(search.toLowerCase().trim()),
-  )
   const isChat = location === '/chat' || location.startsWith('/chat/')
   // Back to Chat returns to the conversation that the person left for Chat Settings.
   if (isChat && chatReturnPath !== location) setChatReturnPath(location)
-  const isBrowsers = location === '/browsers' || location.startsWith('/browsers/')
-  const isAgents = location === '/agents' || location.startsWith('/agents/')
   const isChatSettings = location === '/apps/chat/settings' || location.startsWith('/apps/chat/settings/')
-  const isWorkflows = location === '/workflows' || location.startsWith('/workflows/')
-  const isMainPage = isChat || isAgents || isBrowsers || isWorkflows || isChatSettings || Object.hasOwn(SHELL_PAGES, location)
+  const openApp = registered.find((entry) => entry.name === urlApp)
+  // The address of an app is no page of Druks, also before the apps load and after that read fails.
+  const isDruksPage = location.startsWith('/runs/')
+    || DRUKS_PAGES.some(([url]) => location === url || location.startsWith(`${url}/`))
+  let pages: readonly ColumnLink[] = []
+  if (openApp) {
+    pages = ui?.navigationFor?.(settingsQuery.data) ?? ui?.navigation ?? openApp.navigation
+  } else if (isDruksPage) {
+    pages = DRUKS_PAGES
+  }
+  const hasColumn = !isChat && !isChatSettings && pages.length > 1
+  const pageUrls = pages.map(([url]) => url)
+  const matchingUrls = pageUrls
+    .filter((url) => location === url || location.startsWith(`${url}/`))
+    .sort((left, right) => right.length - left.length)
+  let currentPage = matchingUrls[0]
+  const { path: rawPath, search, base } = useRawLocation()
+  const openAppName = openApp?.name ?? ''
+  // AppPage reads the open page and keeps it in the cache. The shell watches that entry
+  // and reads nothing.
+  const openPage = useQuery<PageSnapshot>({
+    queryKey: pageQueryKey(
+      openAppName,
+      rawPath.slice(base.length + openAppName.length + 1),
+      pageFilterSearch(search),
+    ),
+    enabled: false,
+  })
+  const listLink = openPage.data?.parents?.[0]
+  const home = openApp && appHome(openApp.name)
+  // The address of a row is outside the address of its list, so only the home of the app
+  // matches it. The page of the row names the list first.
+  if (openApp && listLink && location !== home && matchingUrls.every((url) => url === home)) {
+    const listUrl = hrefForLink(listLink, openApp.name, openApp.pages)
+    if (pageUrls.includes(listUrl)) currentPage = listUrl
+  }
+  const title = openApp ? appLabel(openApp.name) : 'Druks'
+  const pin = openApp && personalQuery.data && (
+    <DockPin app={openApp} pinnedApps={pinnedApps} onChange={changeDock} hasLabel={!hasColumn} />
+  )
+  let settingsLink
+  if (openApp && account.role === 'admin' && settingsQuery.data?.apps.some((entry) => entry.name === openApp.name)) {
+    const appSettingsPath = `/apps/${openApp.name}/settings`
+    const isAppSettings = location === appSettingsPath || location.startsWith(`${appSettingsPath}/`)
+    const label = isAppSettings ? `Back to ${title}` : `${title} app settings`
+    settingsLink = (
+      <Link
+        href={isAppSettings ? appHome(openApp.name) : appSettingsPath}
+        className="druks-button druks-button--quiet druks-button--compact druks-button--icon-only"
+        aria-label={label}
+        title={label}
+      >
+        {isAppSettings ? <ArrowLeft aria-hidden="true" /> : <Settings aria-hidden="true" />}
+      </Link>
+    )
+  }
+
+  let appPath = null
+  if (openApp && !hasColumn) {
+    appPath = {
+      home: <Link href={appHome(openApp.name)}>{title}</Link>,
+      controls: <>{pin}{settingsLink}</>,
+    }
+  }
 
   return (
     <div className="command-center" hidden={hidden}>
       <a className="skip-navigation" href="#main-content">
         Skip to content
       </a>
-      <header className={`command-header${isMainPage ? (isChat ? ' command-header--chat' : ' command-header--main') : urlApp ? ' command-header--app' : ''}`}>
-        <Sidebar account={account} home="/">{(surface) => <>
-          <nav className="sidebar-work" aria-label="Work">
-            <Link
-              href="/"
-              className="sidebar-link"
-              aria-current={location === '/' ? 'page' : undefined}
-            >
-              <LayoutGrid size={17} aria-hidden="true" />
-              Dashboard
-            </Link>
-            <Link href={chatPath} className="sidebar-link" aria-current={isChat ? 'page' : undefined}>
-              <MessageSquare size={17} aria-hidden="true" />
-              Chat
-            </Link>
-            <Link
-              href="/events"
-              className="sidebar-link"
-              aria-current={location === '/events' ? 'page' : undefined}
-            >
-              <Activity size={17} aria-hidden="true" />
-              Activity
-            </Link>
-            <Link
-              href="/usage"
-              className="sidebar-link"
-              aria-current={location === '/usage' ? 'page' : undefined}
-            >
-              <ChartNoAxesCombined size={17} aria-hidden="true" />
-              Usage
-            </Link>
-            <Link
-              href="/schedules"
-              className="sidebar-link"
-              aria-current={location === '/schedules' ? 'page' : undefined}
-            >
-              <CalendarDays size={17} aria-hidden="true" />
-              Schedules
-            </Link>
-            <Link
-              href="/agents"
-              className="sidebar-link"
-              aria-current={isAgents ? 'page' : undefined}
-            >
-              <Bot size={17} aria-hidden="true" />
-              Agents
-            </Link>
-            <Link href="/browsers" className="sidebar-link" aria-current={isBrowsers ? 'page' : undefined}>
-              <AppWindow size={17} aria-hidden="true" />
-              Browsers
-            </Link>
-            <Link
-              href="/workflows"
-              className="sidebar-link"
-              aria-current={isWorkflows ? 'page' : undefined}
-            >
-              <Workflow size={17} aria-hidden="true" />
-              Workflows
-            </Link>
-          </nav>
-          <div className="sidebar-apps">
-            <div className="sidebar-group-title">
-              <span>Apps ({registered.length})</span>
-              <Button
-                variant="quiet"
-                size="compact"
-                iconOnly
-                aria-label={appSearchOpen ? 'Hide app search' : 'Show app search'}
-                title={appSearchOpen ? 'Hide app search' : 'Show app search'}
-                aria-expanded={appSearchOpen}
-                aria-controls={`sidebar-app-search-${surface}`}
-                onClick={() => {
-                  if (appSearchOpen) setSearch('')
-                  else requestAnimationFrame(() => (surface === 'desktop' ? desktopAppSearch : drawerAppSearch).current?.focus())
-                  setAppSearchOpen(!appSearchOpen)
-                }}
+      <Sidebar home="/" hasBrandName={hasColumn}>
+        <Dock
+          apps={registered}
+          pinnedApps={pinnedApps}
+          onChange={changeDock}
+          dialog={allAppsDialog}
+          saveError={saveError}
+          onCloseMessage={() => setSaveError(null)}
+          personal={personalQuery}
+          waiting={waitingQuery.data}
+          roster={rosterQuery}
+          openApp={openApp}
+          isHome={isDruksPage}
+          isChat={isChat || isChatSettings}
+          chatPath={chatPath}
+          username={account.username}
+        />
+        {hasColumn && (
+          <nav className="nv-panel" aria-label={`${title} pages`}>
+            {openApp && (
+              <div className="nv-panel-title">
+                <span title={title}>{title}</span>
+                {pin}
+                {settingsLink}
+              </div>
+            )}
+            {pages.map(([url, name, Icon, countKey]) => (
+              <Link
+                key={url}
+                href={url}
+                className="sidebar-link"
+                aria-current={url === currentPage ? 'page' : undefined}
               >
-                <Search size={16} aria-hidden="true" />
-              </Button>
-            </div>
-            <div
-              className={`sidebar-search-reveal${appSearchOpen ? ' is-open' : ''}`}
-              aria-hidden={!appSearchOpen}
-            >
-              <label id={`sidebar-app-search-${surface}`} className="sidebar-search druks-field druks-field--compact">
-                <Search size={16} aria-hidden="true" />
-                <input
-                  ref={surface === 'desktop' ? desktopAppSearch : drawerAppSearch}
-                  type="search"
-                  tabIndex={appSearchOpen ? 0 : -1}
-                  aria-label="Find an app"
-                  placeholder="Find an app"
-                  value={search}
-                  onChange={(event) => setSearch(event.target.value)}
-                />
-              </label>
-            </div>
-            <nav className="sidebar-app-list" aria-label="Apps">
-              {visibleApps.map((name) => (
-                <Link
-                  key={name}
-                  href={appHome(name)}
-                  className="sidebar-link app-name"
-                  aria-current={urlApp === name ? 'page' : undefined}
-                  title={rosterQuery.data?.find((entry) => entry.name === name)?.description}
-                >
-                  <AppGlyph
-                    name={rosterQuery.data?.find((entry) => entry.name === name)?.icon ?? 'box'}
-                    size={17}
-                  />
-                  <span>{appLabel(name)}</span>
-                </Link>
-              ))}
-              {visibleApps.length === 0 && !rosterQuery.isPending && !rosterQuery.isError && (
-                <p className="sidebar-message">
-                  {search ? 'No matching apps.' : 'No apps installed.'}
-                </p>
-              )}
-              {rosterQuery.isPending && (
-                <p className="sidebar-message" role="status">
-                  Loading apps…
-                </p>
-              )}
-              {rosterQuery.isError && (
-                <div className="sidebar-message" role="alert">
-                  <p>Could not load installed apps.</p>
-                  <button
-                    type="button"
-                    className="sidebar-retry druks-button"
-                    onClick={() => void rosterQuery.refetch()}
-                  >
-                    Try again
-                  </button>
-                </div>
-              )}
-            </nav>
-          </div>
-          <div className="sidebar-footer">
-            <Link href="/settings/providers" className="sidebar-link">
-              <Settings size={17} aria-hidden="true" />
-              Settings
-            </Link>
-            <div className="sidebar-footer-tools">
-              <WakeLockIndicator />
-              <NotificationBell />
-              <Tooltip label={`Times are shown in ${timezone}.`} placement="top">
-                <span className="mono command-timezone" tabIndex={0}>{timezone}</span>
-              </Tooltip>
-            </div>
-          </div>
-        </>}</Sidebar>
-        {urlApp && !isMainPage && <>
-          <div className="command-app-title">
-            <span aria-hidden="true"><AppGlyph name={appEntry?.icon ?? 'box'} size={20} /></span>
-            <span>{appLabel(urlApp)}</span>
-          </div>
-          {appSettingsPath && <Link
-            href={isAppSettings ? appHome(urlApp) : appSettingsPath}
-            className="command-app-settings druks-button druks-button--quiet druks-button--compact"
-            aria-label={isAppSettings ? `Back to ${appLabel(urlApp)}` : `${appLabel(urlApp)} app settings`}
-            title={isAppSettings ? `Back to ${appLabel(urlApp)}` : `${appLabel(urlApp)} app settings`}
-          >
-            {isAppSettings ? <ArrowLeft size={16} aria-hidden="true" /> : <Settings size={16} aria-hidden="true" />}
-            {isAppSettings ? `Back to ${appLabel(urlApp)}` : 'App Settings'}
-          </Link>}
-        </>}
-      </header>
-      {urlApp && !isMainPage && !isAppSettings && navigation.length > 1 && (
-        <nav className="command-app-navigation" aria-label={`${appLabel(urlApp)} pages`}>
-          {navigation.map(([url, name]) => (
-            <Link
-              key={url}
-              href={url}
-              className="command-tab"
-              aria-current={url === activeTab ? 'page' : undefined}
-            >
-              {name}
-            </Link>
-          ))}
-        </nav>
-      )}
+                {Icon && <Icon size={17} aria-hidden="true" />}
+                {name}
+                <WaitingCount count={countKey ? waitingQuery.data?.[countKey] : waitingQuery.data?.byPage[url]} />
+              </Link>
+            ))}
+          </nav>
+        )}
+      </Sidebar>
       <main id="main-content" tabIndex={-1} className="app-main" data-app={app ?? undefined}>
-        <Switch>
-          <Route path="/">
-            {setupPath ? <Redirect to={setupPath} replace /> : (
-              <DashboardPage
-                isAdmin={account.role === 'admin'}
-                apps={
-                  rosterQuery.data?.filter((entry) => !entry.builtin).map((entry) => entry.name) ?? []
-                }
-              />
-            )}
-          </Route>
-          <Route path="/apps/:name/settings/:tab?">
-            {(params) => (
-              <SettingsPages
-                account={account}
-                returnTo={appHome(params.name)}
-                unsavedFormRef={unsavedFormRef}
-                appName={params.name}
-                headingActions={isChatSettings ? (
-                  <Link
-                    href={chatReturnPath}
-                    className="druks-button druks-button--compact"
-                  >
-                    <ArrowLeft size={16} aria-hidden="true" />
-                    Back to Chat
-                  </Link>
-                ) : undefined}
-                active={!hidden}
-              />
-            )}
-          </Route>
-          <Route path="/chat/:id?">
-            {(params) => <ChatPage id={params.id} account={account} />}
-          </Route>
-          <Route path="/usage">
-            <UsagePage />
-          </Route>
-          <Route path="/schedules">
-            <SchedulesPage isAdmin={account.role === 'admin'} />
-          </Route>
-          <Route path="/agents">
-            <AgentsPage account={account} />
-          </Route>
-          <Route path="/agents/new">
-            <AgentEditorPage account={account} />
-          </Route>
-          <Route path="/agents/:id/edit">
-            {(params) => <AgentEditorPage key={params.id} id={params.id} account={account} />}
-          </Route>
-          <Route path="/agents/:id">
-            {(params) => <AgentPage id={params.id} account={account} />}
-          </Route>
-          <Route path="/events">
-            <EventsPage />
-          </Route>
-          <Route path="/runs/:id">
-            {(params) => <RunPage id={params.id} />}
-          </Route>
-          <Route path="/workflows">
-            <WorkflowsPage isAdmin={account.role === 'admin'} />
-          </Route>
-          {/* Only an admin saves a workflow, so no other account gets the editor. */}
-          {account.role === 'admin' && (
-            <Route path="/workflows/new">
-              <WorkflowEditorPage />
-            </Route>
-          )}
-          {account.role === 'admin' && (
-            <Route path="/workflows/edit">
-              <WorkflowEditPage />
-            </Route>
-          )}
-          {account.role === 'admin' && (
-            <Route path="/workflows/steps/:name">
-              {(params) => <StepPage name={params.name} />}
-            </Route>
-          )}
-          <Route path="/workflows/:name">
-            {(params) => <WorkflowPage key={params.name} name={params.name} account={account} />}
-          </Route>
-          <Route path="/browsers">
-            <BrowsersPage isAdmin={account.role === 'admin'} />
-          </Route>
-          <Route path="/browsers/recordings">
-            <BrowsersPage isAdmin={account.role === 'admin'} recordings />
-          </Route>
-          <Route path="/browsers/recordings/:id">
-            {(params) => <RecordingPage key={params.id} id={params.id} />}
-          </Route>
-          <Route path="/browsers/profiles/:id/login">
-            {(params) => <LoginWindowPage id={params.id} />}
-          </Route>
-          {registered.flatMap((name) =>
-            (getAppUI(name)?.routes ?? []).map((route) => (
-              <Route key={`${name}:${route.path}`} path={route.path}>
-                {(params) => route.render(params as Record<string, string>)}
-              </Route>
-            )),
-          )}
-          <Route>
-            <Page>
-              {rosterQuery.isPending ? (
-                <p role="status">Loading apps…</p>
-              ) : (
-                <EmptyState
-                  glyph="∅"
-                  msg={
-                    rosterQuery.isError
-                      ? 'Could not load this app. Use Try again in the sidebar.'
-                      : "No page matches this address, or you can't use its app. Ask an admin if you need it."
+        <AppPathContext.Provider value={appPath}>
+          <Switch>
+            <Route path="/">
+              {setupPath ? <Redirect to={setupPath} replace /> : (
+                <DashboardPage
+                  isAdmin={account.role === 'admin'}
+                  apps={
+                    rosterQuery.data?.filter((entry) => !entry.builtin).map((entry) => entry.name) ?? []
                   }
                 />
               )}
-            </Page>
-          </Route>
-        </Switch>
+            </Route>
+            <Route path="/apps/:name/settings/:tab?">
+              {(params) => (
+                <SettingsPages
+                  account={account}
+                  returnTo={appHome(params.name)}
+                  unsavedFormRef={unsavedFormRef}
+                  appName={params.name}
+                  headingActions={isChatSettings ? (
+                    <Link
+                      href={chatReturnPath}
+                      className="druks-button druks-button--compact"
+                    >
+                      <ArrowLeft size={16} aria-hidden="true" />
+                      Back to Chat
+                    </Link>
+                  ) : undefined}
+                  active={!hidden}
+                />
+              )}
+            </Route>
+            <Route path="/chat/:id?">
+              {(params) => <ChatPage id={params.id} account={account} />}
+            </Route>
+            <Route path="/usage">
+              <UsagePage />
+            </Route>
+            <Route path="/schedules">
+              <SchedulesPage isAdmin={account.role === 'admin'} />
+            </Route>
+            <Route path="/agents">
+              <AgentsPage account={account} />
+            </Route>
+            <Route path="/agents/new">
+              <AgentEditorPage account={account} />
+            </Route>
+            <Route path="/agents/:id/edit">
+              {(params) => <AgentEditorPage key={params.id} id={params.id} account={account} />}
+            </Route>
+            <Route path="/agents/:id">
+              {(params) => <AgentPage id={params.id} account={account} />}
+            </Route>
+            <Route path="/events">
+              <EventsPage />
+            </Route>
+            <Route path="/runs/:id">
+              {(params) => <RunPage id={params.id} />}
+            </Route>
+            <Route path="/workflows">
+              <WorkflowsPage isAdmin={account.role === 'admin'} />
+            </Route>
+            {/* Only an admin saves a workflow, so no other account gets the editor. */}
+            {account.role === 'admin' && (
+              <Route path="/workflows/new">
+                <WorkflowEditorPage />
+              </Route>
+            )}
+            {account.role === 'admin' && (
+              <Route path="/workflows/edit">
+                <WorkflowEditPage />
+              </Route>
+            )}
+            {account.role === 'admin' && (
+              <Route path="/workflows/steps/:name">
+                {(params) => <StepPage name={params.name} />}
+              </Route>
+            )}
+            <Route path="/workflows/:name">
+              {(params) => <WorkflowPage key={params.name} name={params.name} account={account} />}
+            </Route>
+            <Route path="/browsers">
+              <BrowsersPage isAdmin={account.role === 'admin'} />
+            </Route>
+            <Route path="/browsers/recordings">
+              <BrowsersPage isAdmin={account.role === 'admin'} recordings />
+            </Route>
+            <Route path="/browsers/recordings/:id">
+              {(params) => <RecordingPage key={params.id} id={params.id} />}
+            </Route>
+            <Route path="/browsers/profiles/:id/login">
+              {(params) => <LoginWindowPage id={params.id} />}
+            </Route>
+            {registered.flatMap(({ name }) =>
+              (getAppUI(name)?.routes ?? []).map((route) => (
+                <Route key={`${name}:${route.path}`} path={route.path}>
+                  {(params) => route.render(params as Record<string, string>)}
+                </Route>
+              )),
+            )}
+            <Route>
+              <Page>
+                {rosterQuery.isPending ? (
+                  <p role="status">Loading apps…</p>
+                ) : (
+                  <EmptyState
+                    glyph="∅"
+                    msg={
+                      rosterQuery.isError
+                        ? 'Could not load this app. Open All apps and select Try again.'
+                        : "No page matches this address, or you can't use its app. Ask an admin if you need it."
+                    }
+                  />
+                )}
+              </Page>
+            </Route>
+          </Switch>
+        </AppPathContext.Provider>
       </main>
     </div>
-  )
-}
-
-function WakeLockIndicator() {
-  const { active, supported, error } = useScreenWakeLock(true)
-  if (!supported) return null
-  const title = error
-    ? `Screen wake lock failed: ${error}`
-    : active
-      ? 'Keeps the screen awake.'
-      : 'Screen wake lock is inactive while this tab is hidden.'
-  return (
-    <Tooltip label={title} placement="inline-end">
-      <span
-        className={`wake-lock${active ? ' wake-lock-active' : ''}`}
-        aria-label="Screen wake lock status"
-        role="img"
-        tabIndex={0}
-      >
-        {error ? <MonitorOff size={18} aria-hidden="true" /> : active ? <MonitorCheck size={18} aria-hidden="true" /> : <Monitor size={18} aria-hidden="true" />}
-      </span>
-    </Tooltip>
   )
 }

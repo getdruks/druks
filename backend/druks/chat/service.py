@@ -16,6 +16,7 @@ from zoneinfo import ZoneInfo
 
 import asyncssh
 from dbos import DBOS, EnqueueOptions, StepOptions
+from pydantic import ValidationError
 from pydantic_core import to_json
 from sqlalchemy import select, update
 from sqlalchemy.ext.asyncio import AsyncSession
@@ -30,7 +31,7 @@ from druks.browser.models import BrowserPermission, BrowserProfile
 from druks.durable.constants import NOTIFICATIONS_QUEUE
 from druks.durable.engine import enqueue_in_transaction, step_session
 from druks.durable.models import Run
-from druks.durable.schemas import get_display_label
+from druks.durable.schemas import WorkflowStart
 from druks.exceptions import ObjectNotFound
 from druks.files.constants import MAX_UPLOAD_BYTES
 from druks.files.datastructures import File
@@ -601,12 +602,18 @@ async def deliver_command(
             await save_start_results(
                 session, conversation, message, [f"{tool} returned {to_json(result).decode()}."]
             )
-            answer = f"`{word}` is done."
-            # A tool that starts a run returns the id of the run.
-            if run := await session.get(Run, str(result)):
-                answer = f"{get_display_label(run.kind)} started."
+            # The start of a workflow of a file answers with a WorkflowStart. A tool of a
+            # Python app answers with the id of the run alone.
+            try:
+                run_id = WorkflowStart.model_validate(result).id
+            except ValidationError:
+                run_id = str(result)
+            if run := await session.get(Run, run_id):
+                answer = f"{run.workflow.get_label()} started."
                 if link := run.get_link():
                     answer += f" [Open the run]({link})"
+            else:
+                answer = f"`{word}` is done."
     message.state = MessageState.REPLIED
     reply = await conversation.create_message(
         session, answer, role=MessageRole.ASSISTANT, reply_to=message

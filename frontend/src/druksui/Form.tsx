@@ -1,26 +1,42 @@
 import { useQueryClient } from '@tanstack/react-query'
+import { ChevronDown } from 'lucide-react'
 import { useContext, useEffect, useId, useRef, useState } from 'react'
+import type { KeyboardEvent } from 'react'
+import { createPortal } from 'react-dom'
 import { useLocation } from 'wouter'
 
 import { ApiError, api } from '../api/client'
-import { useFlashNote } from '../lib/useFlashNote'
+import { type ActionMessage, ActionMessageContext } from '../lib/shell'
 import { useRawLocation } from '../lib/useRawLocation'
-import type { Action, Field, Operation, PageEntry } from '../api/types'
-import type { PageSnapshot } from '../api/types'
+import type { Action, Block, Field, Menu as PageMenu, Operation, PageSnapshot } from '../api/types'
+import { Menu } from '../components/Menu'
+import { MessageBar } from '../components/MessageBar'
+import { LinkControl } from './LinkControl'
 import { Fields } from './Fields'
-import { fillPath, mergeRegion, pageFilterSearch, pageQueryKey, PagesContext, RegionContext } from './pages'
+import {
+  hrefForLink,
+  isOutbound,
+  isServerHref,
+  mergeRegion,
+  pageFilterSearch,
+  pageQueryKey,
+  PagesContext,
+  RegionContext,
+  startingValue,
+} from './pages'
+import './Form.css'
 
 // What a submitted form or action sends: the action's own arguments first, then
 // the values the operator gave.
 type Payload = Record<string, unknown>
 
-function actionButtonClass(action: Action, extra = '') {
-  const variant = action.tone === 'primary'
-    ? ' druks-button--primary'
-    : action.tone === 'danger'
-      ? ' druks-button--danger'
-      : ''
-  return `druks-button${variant}${extra ? ` ${extra}` : ''}`
+function actionButtonClass(tone: Action['tone'], isInHeader = false) {
+  const classes = ['druks-button']
+  if (tone === 'primary') classes.push('druks-button--primary')
+  if (tone === 'danger') classes.push('druks-button--danger')
+  if (isInHeader) classes.push('druks-button--compact')
+  if (isInHeader && tone === 'danger') classes.push('druks-button--quiet')
+  return classes.join(' ')
 }
 
 /** Inputs and the action that sends them. */
@@ -32,18 +48,14 @@ export function Form({
   extraActions,
   submit,
   layout,
-}: {
-  title: string
-  description: string
-  fields: Field[]
-  action: Action
-  extraActions: Action[]
-  submit: 'button' | 'change'
-  layout: 'stack' | 'prose' | 'row'
-}) {
+}: Omit<Extract<Block, { block: 'form' }>, 'block'>) {
+  const { formActionsElement } = useContext(PagesContext)
+  const isInPlace = layout === 'inplace'
+  const id = useId()
+  const formId = isInPlace ? id : undefined
   const fieldState = useFieldState(fields)
-  const live = submit === 'change'
-  const run = useAction(fields, live ? undefined : fieldState.clear)
+  const isLive = submit === 'change'
+  const run = useAction(fields, { isLive, onSuccess: isLive ? undefined : fieldState.clear })
   // An edit since the last send: a blur with none sends nothing.
   const edited = useRef(false)
   const immediate = new Set(
@@ -57,29 +69,62 @@ export function Form({
     void run.call(next, values)
   }
 
+  const buttons = !isLive && (
+    <div className="dui-form-submit">
+      {run.asked ? (
+        <Confirm action={run.asked.action} run={run} isInHeader={isInPlace} />
+      ) : (
+        <>
+          <button
+            type="submit"
+            form={formId}
+            className={actionButtonClass(action.tone, isInPlace)}
+            disabled={run.blocked}
+            aria-busy={run.pending}
+          >
+            {action.label}
+          </button>
+          {extraActions.map((extra) => (
+            <button
+              key={`${extra.operation}:${extra.label}`}
+              type="button"
+              className={actionButtonClass(extra.tone, isInPlace)}
+              disabled={run.blocked}
+              aria-busy={run.pending}
+              onClick={() => void run.call(extra, fieldState.values)}
+            >
+              {extra.label}
+            </button>
+          ))}
+        </>
+      )}
+    </div>
+  )
+
   return (
     <form
-      className={`dui-form dui-form-${layout}${live ? ' dui-form-live' : ''}`}
+      id={formId}
+      className={`dui-form dui-form-${layout}${isLive ? ' dui-form-live' : ''}`}
       onSubmit={(event) => {
         event.preventDefault()
-        if (live) return
+        if (isLive) return
         void run.call(action, fieldState.values)
       }}
     >
       {title && <h3 className="dui-block-title">{title}</h3>}
       {description && <p className="dui-form-desc dim">{description}</p>}
       <Fields
-        fields={fields}
         values={fieldState.values}
         errors={run.fieldErrors}
         resets={fieldState.resets}
+        fields={fields}
         onChange={(name, value) => {
           fieldState.change(name, value)
           edited.current = true
-          if (live && immediate.has(name)) commit(action, { ...fieldState.values, [name]: value })
+          if (isLive && immediate.has(name)) commit(action, { ...fieldState.values, [name]: value })
         }}
         onBlur={
-          live
+          isLive
             ? () => {
                 if (edited.current) commit(action, fieldState.values)
               }
@@ -87,44 +132,7 @@ export function Form({
         }
         layout={layout}
       />
-      {run.problem && (
-        <div className="dui-form-error" role="alert">
-          {run.problem}
-        </div>
-      )}
-      {live ? null : (
-        <div className="dui-form-submit">
-          {run.asked ? (
-            <Confirm action={run.asked.action} run={run} />
-          ) : (
-            <>
-              <button
-                type="submit"
-                className={actionButtonClass(action)}
-                disabled={run.blocked}
-                aria-busy={run.pending}
-              >
-                {action.label}
-              </button>
-              {extraActions.map((extra) => (
-                <button
-                  key={`${extra.operation}:${extra.label}`}
-                  type="button"
-                  className={actionButtonClass(extra)}
-                  disabled={run.blocked}
-                  aria-busy={run.pending}
-                  onClick={() => void run.call(extra, fieldState.values)}
-                >
-                  {extra.label}
-                </button>
-              ))}
-            </>
-          )}
-        </div>
-      )}
-      <p className="dui-action-note" role="status">
-        {live ? '' : run.note}
-      </p>
+      {isInPlace && formActionsElement ? createPortal(buttons, formActionsElement) : buttons}
     </form>
   )
 }
@@ -140,7 +148,9 @@ export function ActionButton({
   action,
   values = {},
   disabled = false,
+  isInHeader = false,
 }: {
+  isInHeader?: boolean
   action: Action
   values?: Record<string, unknown>
   disabled?: boolean
@@ -154,173 +164,249 @@ export function ActionButton({
       </span>
     )
   }
-  if (action.fields.length) return <FieldAction action={action} />
-  return <ImmediateAction action={action} values={values} disabled={disabled} />
+  if (action.fields.length) return <FieldAction action={action} isInHeader={isInHeader} />
+  return <ImmediateAction action={action} values={values} disabled={disabled} isInHeader={isInHeader} />
 }
 
 function ImmediateAction({
   action,
   values,
   disabled,
+  isInHeader,
 }: {
+  isInHeader: boolean
   action: Action
   values: Record<string, unknown>
   disabled: boolean
 }) {
   const run = useAction()
 
+  if (run.asked) return <Confirm action={run.asked.action} run={run} isInHeader={isInHeader} />
+  return (
+    <button
+      type="button"
+      className={actionButtonClass(action.tone, isInHeader)}
+      disabled={run.blocked || disabled}
+      aria-busy={run.pending}
+      onClick={() => void run.call(action, values)}
+    >
+      {action.label}
+    </button>
+  )
+}
+
+export function ActionMenu({ menu }: { menu: PageMenu }) {
+  const [anchor, setAnchor] = useState<HTMLButtonElement | null>(null)
+  const [selectedAction, setSelectedAction] = useState<Action | null>(null)
+  const trigger = useRef<HTMLButtonElement>(null)
+  const { operations } = useContext(PagesContext)
+  const run = useAction()
+  // The question takes the place of the button, so the focus goes back to the button after
+  // it. A disabled button takes no focus, so the focus waits for the action to end.
+  const hasAsked = useRef(false)
+  useEffect(() => {
+    if (run.asked) {
+      hasAsked.current = true
+    } else if (hasAsked.current && !run.blocked) {
+      hasAsked.current = false
+      trigger.current?.focus()
+    }
+  }, [run.asked, run.blocked])
+
+  function close() {
+    setAnchor(null)
+    trigger.current?.focus()
+  }
+
+  function onMenuKeyDown(event: KeyboardEvent<HTMLDivElement>) {
+    if (event.key === 'Tab') close()
+    if (event.key === 'ArrowDown' || event.key === 'ArrowUp') {
+      event.preventDefault()
+      const items = Array.from(event.currentTarget.querySelectorAll<HTMLElement>('[role="menuitem"]'))
+      const index = items.indexOf(event.target as HTMLElement)
+      const step = event.key === 'ArrowDown' ? 1 : -1
+      items[(index + step + items.length) % items.length]!.focus()
+    }
+  }
+
+  if (run.asked) return <Confirm action={run.asked.action} run={run} isInHeader />
   return (
     <>
-      {run.asked ? (
-        <Confirm action={action} run={run} />
-      ) : (
-        <button
-          type="button"
-          className={actionButtonClass(action)}
-          disabled={run.blocked || disabled}
-          aria-busy={run.pending}
-          onClick={() => void run.call(action, values)}
-        >
-          {action.label}
-        </button>
+      <button
+        type="button"
+        ref={trigger}
+        className="druks-button druks-button--primary druks-button--compact"
+        aria-haspopup="menu"
+        aria-expanded={Boolean(anchor)}
+        disabled={run.blocked}
+        aria-busy={run.pending}
+        onClick={(event) => setAnchor(anchor ? null : event.currentTarget)}
+        onKeyDown={(event) => {
+          if (event.key === 'Enter' || event.key === 'ArrowDown') {
+            event.preventDefault()
+            setAnchor(event.currentTarget)
+          }
+        }}
+      >
+        {menu.label}
+        <ChevronDown size={15} aria-hidden="true" />
+      </button>
+      {anchor && (
+        <Menu anchor={anchor} align="end" className="dui-menu" onClose={close}>
+          <div role="menu" aria-label={menu.label} onKeyDown={onMenuKeyDown}>
+            {menu.controls.map((item, index) => {
+              if (item.block === 'link') {
+                return <LinkControl key={index} link={item} className="" onSelect={close} />
+              }
+              if (operations.some((one) => one.id === item.operation)) {
+                return (
+                  <button
+                    key={index}
+                    type="button"
+                    role="menuitem"
+                    data-tone={item.tone}
+                    tabIndex={-1}
+                    onClick={() => {
+                      close()
+                      if (item.fields.length) setSelectedAction(item)
+                      else void run.call(item, {})
+                    }}
+                  >
+                    {item.label}
+                  </button>
+                )
+              }
+              return (
+                <span
+                  key={index}
+                  role="menuitem"
+                  aria-disabled="true"
+                  tabIndex={-1}
+                  className="dui-action-broken"
+                  title={`no operation named ${item.operation}`}
+                >
+                  {item.label}
+                </span>
+              )
+            })}
+          </div>
+        </Menu>
       )}
-      {run.problem && (
-        <span className="dui-form-error" role="alert">
-          {run.problem}
-        </span>
-      )}
-      <span className="dui-action-note" role="status">
-        {run.note}
-      </span>
+      {selectedAction && <ActionDialog action={selectedAction} onDismiss={() => {
+        setSelectedAction(null)
+        trigger.current?.focus()
+      }} />}
     </>
   )
 }
 
-function FieldAction({ action }: { action: Action }) {
+function FieldAction({ action, isInHeader }: { action: Action; isInHeader: boolean }) {
   const [open, setOpen] = useState(false)
-  const dialog = useRef<HTMLDialogElement>(null)
   const trigger = useRef<HTMLButtonElement>(null)
-  const titleId = useId()
-  const wasOpen = useRef(false)
-  const fieldState = useFieldState(action.fields)
-  const run = useAction(action.fields, () => {
-    fieldState.clear()
-    setOpen(false)
-  })
-
-  useEffect(() => {
-    const node = dialog.current
-    if (!node) return
-    if (open) {
-      if (!node.open) {
-        node.showModal()
-      }
-      const firstField = node.querySelector<HTMLElement>(
-        'input:not(:disabled), textarea:not(:disabled), select:not(:disabled)',
-      )
-      const firstControl = firstField ?? node.querySelector<HTMLElement>('button:not(:disabled)')
-      firstControl?.focus()
-      wasOpen.current = true
-      return
-    }
-    if (!wasOpen.current) return
-    if (node.open) {
-      node.close()
-    }
-    trigger.current?.focus()
-    wasOpen.current = false
-  }, [open])
-
-  function dismiss() {
-    if (run.pending) return
-    run.back()
-    fieldState.clear()
-    setOpen(false)
-  }
-
   return (
     <>
       <button
         ref={trigger}
         type="button"
-        className={actionButtonClass(action, 'dui-dialog-trigger')}
+        className={`${actionButtonClass(action.tone, isInHeader)} dui-dialog-trigger`}
         onClick={() => setOpen(true)}
       >
         {action.label}
       </button>
-      <dialog
-        ref={dialog}
-        className="dui-dialog"
-        aria-labelledby={titleId}
-        onCancel={(event) => {
-          if (run.pending) event.preventDefault()
-        }}
-        onClose={() => {
-          if (open) dismiss()
-        }}
-        onClick={(event) => {
-          if (event.target !== event.currentTarget) return
+      {open && <ActionDialog action={action} onDismiss={() => {
+        setOpen(false)
+        trigger.current?.focus()
+      }} />}
+    </>
+  )
+}
+
+function ActionDialog({ action, onDismiss }: { action: Action; onDismiss: () => void }) {
+  const dialog = useRef<HTMLDialogElement>(null)
+  const titleId = useId()
+  const fieldState = useFieldState(action.fields)
+  const [refusal, setRefusal] = useState<ActionMessage | null>(null)
+  const run = useAction(action.fields, { onRefusal: setRefusal, onSuccess: dismiss })
+
+  useEffect(() => {
+    const node = dialog.current!
+    if (!node.open) node.showModal()
+    const firstField = node.querySelector<HTMLElement>(
+      'input:not(:disabled), textarea:not(:disabled), select:not(:disabled)',
+    )
+    const firstControl = firstField ?? node.querySelector<HTMLElement>('button:not(:disabled)')
+    firstControl?.focus()
+  }, [])
+
+  function dismiss() {
+    dialog.current?.close()
+  }
+
+  return (
+    <dialog
+      ref={dialog}
+      className="dui-dialog"
+      aria-labelledby={titleId}
+      onCancel={(event) => {
+        if (run.pending) event.preventDefault()
+      }}
+      onClose={onDismiss}
+      onClick={(event) => {
+        if (event.target === event.currentTarget) {
           const bounds = event.currentTarget.getBoundingClientRect()
           const outside =
             event.clientX < bounds.left ||
             event.clientX > bounds.right ||
             event.clientY < bounds.top ||
             event.clientY > bounds.bottom
-          if (outside) dismiss()
+          if (outside && !run.pending) dismiss()
+        }
+      }}
+    >
+      {refusal && <MessageBar message={refusal} onClose={() => setRefusal(null)} />}
+      <div className="dui-dialog-head">
+        <h2 id={titleId} className="dui-dialog-title">
+          {action.label}
+        </h2>
+        <button
+          type="button"
+          className="dui-dialog-close druks-button druks-button--compact druks-button--icon-only"
+          aria-label={`Close ${action.label}`}
+          disabled={run.pending}
+          onClick={dismiss}
+        >
+          <span aria-hidden="true">×</span>
+        </button>
+      </div>
+      <form
+        className="dui-form"
+        onSubmit={(event) => {
+          event.preventDefault()
+          void run.call(action, fieldState.values)
         }}
       >
-        <div className="dui-dialog-head">
-          <h2 id={titleId} className="dui-dialog-title">
-            {action.label}
-          </h2>
+        <Fields
+          fields={action.fields}
+          values={fieldState.values}
+          errors={run.fieldErrors}
+          resets={fieldState.resets}
+          onChange={fieldState.change}
+        />
+        <div className="dui-form-submit">
           <button
-            type="button"
-            className="dui-dialog-close druks-button druks-button--compact druks-button--icon-only"
-            aria-label={`Close ${action.label}`}
-            disabled={run.pending}
-            onClick={dismiss}
+            type="submit"
+            className={actionButtonClass(action.tone)}
+            disabled={run.blocked}
+            aria-busy={run.pending}
           >
-            <span aria-hidden="true">×</span>
+            {action.label}
+          </button>
+          <button type="button" className="druks-button" disabled={run.pending} onClick={dismiss}>
+            Cancel
           </button>
         </div>
-        <form
-          className="dui-form"
-          onSubmit={(event) => {
-            event.preventDefault()
-            void run.call(action, fieldState.values)
-          }}
-        >
-          <Fields
-            fields={action.fields}
-            values={fieldState.values}
-            errors={run.fieldErrors}
-            resets={fieldState.resets}
-            onChange={fieldState.change}
-          />
-          {run.problem && (
-            <div className="dui-form-error" role="alert">
-              {run.problem}
-            </div>
-          )}
-          <div className="dui-form-submit">
-            <button
-              type="submit"
-              className={actionButtonClass(action)}
-              disabled={run.blocked}
-              aria-busy={run.pending}
-            >
-              {action.label}
-            </button>
-            <button type="button" className="druks-button" disabled={run.pending} onClick={dismiss}>
-              Cancel
-            </button>
-          </div>
-        </form>
-      </dialog>
-      <span className="dui-action-note" role="status">
-        {run.note}
-      </span>
-    </>
+      </form>
+    </dialog>
   )
 }
 
@@ -356,20 +442,24 @@ export function useFieldState(fields: Field[]) {
 
 // An action that asks first asks in the page, in the page's own type and
 // colour. The browser's own dialog is the one thing an author cannot restyle.
-function Confirm({ action, run }: { action: Action; run: ReturnType<typeof useAction> }) {
+function Confirm({ action, run, isInHeader = false }: {
+  action: Action
+  run: ReturnType<typeof useAction>
+  isInHeader?: boolean
+}) {
   return (
     <span className="dui-confirm">
       <span className="dui-confirm-ask">{action.confirm}</span>
       <button
         type="button"
-        className={actionButtonClass(action)}
+        className={actionButtonClass(action.tone, isInHeader)}
         disabled={run.blocked}
         aria-busy={run.pending}
         onClick={() => void run.confirm()}
       >
         {action.label}
       </button>
-      <button type="button" className="druks-button" disabled={run.blocked} onClick={run.back}>
+      <button type="button" className={actionButtonClass('default', isInHeader)} disabled={run.blocked} onClick={run.back}>
         Back
       </button>
     </span>
@@ -380,15 +470,22 @@ function Confirm({ action, run }: { action: Action; run: ReturnType<typeof useAc
 // send the one payload, keep a second press out while it runs, and then stay,
 // refresh, or navigate. A form shares one run; `call` takes the action.
 // eslint-disable-next-line react-refresh/only-export-components -- drop zones run the same action hook
-export function useAction(fields: Field[] = [], onSuccess?: (result: unknown) => void) {
+export function useAction(fields: Field[] = [], {
+  isLive = false,
+  onSuccess,
+  onRefusal,
+}: {
+  isLive?: boolean
+  onSuccess?: (result: unknown) => void
+  onRefusal?: (message: ActionMessage) => void
+} = {}) {
   const [pending, setPending] = useState(false)
   const [saved, setSaved] = useState(false)
-  const [problem, setProblem] = useState('')
-  const [note, setNote] = useFlashNote<string>()
   // The action that is asking and the payload it holds; null when none asks.
   const [asked, setAsked] = useState<{ action: Action; values: Payload } | null>(null)
   const [fieldErrors, setFieldErrors] = useState<Record<string, string>>({})
   const { app, pages, operations, path: ownPath } = useContext(PagesContext)
+  const { showMessage } = useContext(ActionMessageContext)
   const region = useContext(RegionContext)
   const queryClient = useQueryClient()
   const { path: rawPath, search, base } = useRawLocation()
@@ -405,54 +502,64 @@ export function useAction(fields: Field[] = [], onSuccess?: (result: unknown) =>
   }
 
   async function confirm() {
-    if (pending || saved || !asked) return
-    setAsked(null)
-    await perform(asked.action, asked.values)
+    if (asked && !pending && !saved) {
+      setAsked(null)
+      await perform(asked.action, asked.values)
+    }
   }
 
   async function perform(next: Action, values: Payload) {
+    const pressedPath = window.location.pathname
+    function refuse(text: string) {
+      const refusal: ActionMessage = { role: 'alert', text }
+      // A modal dialog makes the page behind it inert.
+      if (onRefusal) {
+        showMessage(null)
+        onRefusal(refusal)
+      } else {
+        showMessage(refusal)
+      }
+      setPending(false)
+    }
+
     const target = operations.find((one) => one.id === next.operation)
     if (!target) {
-      setProblem(`this app declares no operation named ${next.operation}`)
+      refuse(`this app declares no operation named ${next.operation}`)
       return
     }
     setPending(true)
     setSaved(false)
-    setProblem('')
     setFieldErrors({})
     let result: unknown
     try {
       const { payload, failures } = await store(values)
       if (Object.keys(failures).length) {
         setFieldErrors(failures)
-        setPending(false)
+        refuse(FIELD_MESSAGE)
         return
       }
       const { path, body, missing } = address(target, { ...next.arguments, ...payload })
       if (missing.length) {
-        setProblem(`this action carries no value for ${missing.join(', ')}`)
-        setPending(false)
+        refuse(`this action carries no value for ${missing.join(', ')}`)
         return
       }
       result = await api.callOperation(target.method, path, body)
     } catch (error) {
-      // A validation error names where it came from; the ones naming a field
-      // this form shows go to that field, and everything else is the form's.
+      // A validation error names its source. Errors for fields on this form
+      // belong to those fields. The bar shows the rest.
       const { fields: fieldProblems, rest } = problems(error, fields)
       setFieldErrors(fieldProblems)
-      setProblem(rest)
-      setPending(false)
+      refuse(rest)
       return
     }
     setSaved(true)
     setPending(false)
     try {
-      await finish(next, result)
+      await finish(next, result, pressedPath)
       onSuccess?.(result)
-      setNote(`${next.label} — done`)
       setSaved(false)
     } catch (error) {
-      setProblem(`saved, but the page did not refresh: ${message(error)}`)
+      refuse(`saved, but the page did not refresh: ${message(error)}`)
     }
   }
 
@@ -494,27 +601,46 @@ export function useAction(fields: Field[] = [], onSuccess?: (result: unknown) =>
   }
 
   // A returned row can have a url column, so only an answer of exactly {url}
-  // hands off.
-  async function finish(next: Action, result?: unknown) {
+  // hands off. ``pressedPath`` is the address where the person pressed the action.
+  async function finish(next: Action, result: unknown, pressedPath: string) {
     const outbound = handedOffUrl(result)
     if (outbound) {
       window.location.assign(outbound)
       return
     }
+    const operationMessage = result && typeof result === 'object' && 'message' in result && result.message
+    const text = typeof operationMessage === 'string' && operationMessage ? operationMessage : `${next.label} done.`
+    const success: ActionMessage | null = isLive ? null : { role: 'status', text }
     if (next.link) {
-      // An app page moves inside the shell; anywhere else is the browser's own
-      // navigation, which pushState refuses across origins.
-      const href = destination(next.link, pages)
+      // An app page opens inside the shell. The browser handles server routes
+      // and other origins because pushState cannot cross origins.
+      const href = hrefForLink(next.link, app, pages)
       if (!href) throw new Error(`this action links to no page named ${next.link.page}`)
-      if (next.link.url) window.location.assign(href)
-      else navigate(href)
+      // The person can be on another page by now, and that page stays open.
+      const isActionPageOpen = () => window.location.pathname === pressedPath
+      if (isOutbound(href) || isServerHref(href)) {
+        if (isActionPageOpen()) window.location.assign(href)
+        return
+      }
+      const target = new URL(href, window.location.origin)
+      // AppPage splits /<app><path> into the app and the path for its cache key.
+      const [, owner] = target.pathname.split('/')
+      if (owner) {
+        const path = target.pathname.slice(owner.length + 1)
+        const queryKey = pageQueryKey(owner, path, pageFilterSearch(target.search))
+        await queryClient.resetQueries({ queryKey })
+      }
+      if (!isActionPageOpen()) return
+      navigate(href)
+      showMessage(success, target.pathname + target.search)
       return
     }
     if (next.refresh === 'page') {
-      await queryClient.invalidateQueries({ queryKey: ['page', app] })
+      await queryClient.invalidateQueries({ queryKey: ['page', app], type: 'active' })
       await queryClient.invalidateQueries({ queryKey: ['gate'] })
     }
     if (next.refresh === 'region') await reregion()
+    showMessage(success)
   }
 
   // A region refresh reads the page again and swaps in only the region the
@@ -533,8 +659,6 @@ export function useAction(fields: Field[] = [], onSuccess?: (result: unknown) =>
   return {
     pending,
     blocked: pending || saved,
-    problem,
-    note,
     fieldErrors,
     call,
     confirm,
@@ -570,6 +694,7 @@ function address(
 // own words about a secret can print the token back on screen.
 const SECRET_MESSAGE = 'This value is not valid.'
 const SECRET_FORM_MESSAGE = 'Some of what you entered is not valid.'
+const FIELD_MESSAGE = 'Correct the field that is marked.'
 
 function problems(
   error: unknown,
@@ -580,7 +705,8 @@ function problems(
   // is nothing in it to take away.
   if (!(error instanceof ApiError)) return { fields: {}, rest: message(error) }
   if (!Array.isArray(error.detail)) {
-    return { fields: {}, rest: hasSecret ? SECRET_FORM_MESSAGE : message(error) }
+    const reason = typeof error.detail === 'string' ? error.detail : message(error)
+    return { fields: {}, rest: hasSecret ? SECRET_FORM_MESSAGE : reason }
   }
   const fields: Record<string, string> = {}
   const loose: string[] = []
@@ -611,41 +737,10 @@ function problems(
     loose.push(typeof name === 'string' ? `${name}: ${said}` : said)
   }
   const rest = loose.join('; ')
-  return { fields, rest: rest || (redactForm ? SECRET_FORM_MESSAGE : '') }
-}
-
-// Where an action's result link goes: a page of this app, or an outside URL.
-function destination(link: NonNullable<Action['link']>, pages: PageEntry[]): string {
-  if (link.url) return link.url
-  const target = pages.find((entry) => entry.name === link.page)
-  return target ? fillPath(target.path, link.arguments) : ''
+  const fallback = redactForm ? SECRET_FORM_MESSAGE : FIELD_MESSAGE
+  return { fields, rest: rest || fallback }
 }
 
 function message(error: unknown): string {
   return error instanceof Error ? error.message : 'the operation failed'
-}
-
-function startingValue(field: Field): [string, unknown] {
-  if (field.field === 'multi_upload') return [field.name, []]
-  // An upload starts empty. No value the server sends could put a file back
-  // into a file input, and the browser would refuse it if it tried.
-  if (field.field === 'upload') return [field.name, null]
-  if (field.field === 'secret') return [field.name, '']
-  // A field of one row holds that row, or null, as the operation takes it.
-  if (field.field === 'rows') return [field.name, field.isMany ? field.value : (field.value[0] ?? null)]
-  if (field.field === 'text_area' && field.isList) {
-    const lines = field.value.split('\n').map((line) => line.trim())
-    return [field.name, lines.filter(Boolean)]
-  }
-  if (field.field === 'select' || field.field === 'radio') {
-    if (field.options.some((option) => option.value === field.value)) {
-      return [field.name, field.value]
-    }
-    // A door wants a required select's option id, not its empty declared value.
-    if (field.isRequired) {
-      const first = field.options[0]
-      if (first) return [field.name, first.value]
-    }
-  }
-  return [field.name, field.value]
 }

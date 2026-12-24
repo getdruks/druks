@@ -1,36 +1,98 @@
-import { useQuery, useQueryClient } from '@tanstack/react-query'
-import { useState } from 'react'
-import { useLocation } from 'wouter'
+import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
+import { ChevronLeft, ChevronRight } from 'lucide-react'
+import { useContext, useState } from 'react'
+import { Link, useLocation } from 'wouter'
 
 import { api, ApiError } from '../api/client'
+import type { SubjectStatus } from '../api/types'
+import { Button } from '../components/Control'
 import { EmptyState } from '../components/EmptyState'
+import { RelTime } from '../components/RelTime'
 import { InAppReview } from '../components/RunControls'
+import { refreshDashboard } from '../lib/dashboard'
+import { calendarDaysSince } from '../lib/format'
+import { useFormatters } from '../lib/preferences'
+import { ActionMessageContext } from '../lib/shell'
 import { useRawLocation } from '../lib/useRawLocation'
+import { PagesContext } from './pages'
+import './GateControls.css'
+
+const QUESTION_CHANGED = 'This input request has changed.'
+// The wait before each read of a gate whose answer Druks accepted. Six reads
+// in three seconds, then the page goes on with what it has.
+const ANSWER_WAITS = [0, 100, 200, 400, 800, 1500]
+
+function isGateClosedError(error: unknown) {
+  return error instanceof ApiError && [404, 409].includes(error.status)
+}
+
+export function WorkflowFailure({ status }: { status: SubjectStatus }) {
+  const { app } = useContext(PagesContext)
+  const { showMessage } = useContext(ActionMessageContext)
+  const { absTime } = useFormatters()
+  const queryClient = useQueryClient()
+  const retry = useMutation({
+    mutationFn: () => api.retryRun(status.run!),
+    async onSuccess({ message }) {
+      await queryClient.invalidateQueries({ queryKey: ['page', app], type: 'active' })
+      showMessage({ role: 'status', text: message })
+    },
+    async onError(error) {
+      // Someone started the workflow again first, and the refusal names a run.
+      if (error instanceof ApiError && error.status === 409) {
+        await queryClient.invalidateQueries({ queryKey: ['page', app], type: 'active' })
+        showMessage({ role: 'alert', text: 'This workflow already started again.' })
+      } else {
+        showMessage({ role: 'alert', text: error.message })
+      }
+    },
+  })
+  const { label, state, failure, finishedAt, canRetry } = status
+  const fallback = state === 'cancelled' ? 'Someone cancelled this workflow.' : 'Druks did not record a reason.'
+  return (
+    <section className="dui-workflow-failure">
+      <header>
+        <h2>{label} failed</h2>
+        {finishedAt && (
+          <time dateTime={finishedAt} title={absTime(finishedAt)}>
+            <RelTime iso={finishedAt} isInWords />
+          </time>
+        )}
+      </header>
+      <p>{failure || fallback}</p>
+      {canRetry && (
+        <Button variant="primary" size="compact" disabled={retry.isPending} onClick={() => retry.mutate()}>
+          {label} again
+        </Button>
+      )}
+    </section>
+  )
+}
 
 /** The operator's answer to a parked run. The answer echoes the gate's ``parkedAt``,
  * so the server rejects one for a round that has since changed. ``expected`` is the
- * round an owner link named; a different current round is shown, not answered. */
+ * round an owner link named; a different current round is shown, not answered.
+ * A row in Needs you opens the next row only after Druks accepts the answer. */
 export function GateControls({ run, expected, onAnswer }: { run: string; expected?: string; onAnswer?: () => void }) {
+  const { app, question } = useContext(PagesContext)
+  const { showMessage } = useContext(ActionMessageContext)
+  const { timezone, absDay, clockTime } = useFormatters()
   const queryClient = useQueryClient()
   const { path, base } = useRawLocation()
   const [, navigate] = useLocation()
   const [answeredAt, setAnsweredAt] = useState<string | null>(null)
-  const gate = useQuery({
-    queryKey: ['gate', run],
-    queryFn: () => api.getGate(run),
-    retry: false,
-    refetchOnMount: 'always',
-  })
+  const gateQuery = { queryKey: ['gate', run], queryFn: () => api.getGate(run) }
+  const gate = useQuery({ ...gateQuery, retry: false, refetchOnMount: 'always' })
 
   // The read after an answer finds the run resumed and reports a closed gate.
   if (answeredAt && (!gate.data || gate.data.parkedAt === answeredAt))
     return <p role="status">Answer sent.</p>
   if (!gate.isFetchedAfterMount || gate.isPending)
     return <EmptyState glyph="…" msg="Reading the input request…" />
-  if (!gate.data || (gate.error instanceof ApiError && [404, 409].includes(gate.error.status))) {
+  if (!gate.data || isGateClosedError(gate.error)) {
     return (
       <div role="alert">
-        <EmptyState glyph="·" msg="The input request is unavailable." sub={gate.error?.message} />
+        <EmptyState glyph="·" msg="The input request is unavailable." />
         <button className="druks-button" onClick={() => void gate.refetch()}>
           Retry
         </button>
@@ -40,12 +102,13 @@ export function GateControls({ run, expected, onAnswer }: { run: string; expecte
   if (expected && gate.data.parkedAt !== expected.replace(/\+00:00$/, 'Z')) {
     return (
       <p role="alert">
-        This input request has changed. Return to the Dashboard to open the current request.
+        {QUESTION_CHANGED} Return to the Dashboard to open the current request.
       </p>
     )
   }
-  const parkedAt = gate.data.parkedAt
-  return (
+  const { parkedAt, ask } = gate.data
+  const { label, ...askWithoutLabel } = ask
+  const review = (
     <>
       {gate.isError && (
         <p role="alert">
@@ -58,23 +121,75 @@ export function GateControls({ run, expected, onAnswer }: { run: string; expecte
         // rather than keeping the last round's answers and pending state.
         key={parkedAt}
         runId={run}
-        ask={gate.data.ask}
+        // The card of a question shows the label as its title.
+        ask={question ? askWithoutLabel : ask}
         gate={gate.data.gate}
         disabled={gate.isError}
         send={async (answer) => {
-          await api.answerGate(run, { parkedAt, ...answer })
-          setAnsweredAt(parkedAt)
-          // The address must not name an answered round, because a reload asks for it again.
-          // This reads the live address, because the person can be on another page by now.
-          const query = new URLSearchParams(window.location.search)
-          if (query.get('parkedAt') === expected) {
-            query.delete('parkedAt')
-            navigate(`${path.slice(base.length)}?${query}`, { replace: true })
+          let isAccepted = false
+          try {
+            const { result } = await api.answerGate(run, { parkedAt, ...answer })
+            isAccepted = result === 'answered'
+          } catch (error) {
+            // A request that is answered at its source also refuses with a 409, and
+            // that refusal has its own text.
+            if (!isGateClosedError(error) || ask.presentation !== 'in_app') throw error
           }
-          onAnswer?.()
-          await queryClient.invalidateQueries({ queryKey: ['gate', run] })
+          if (isAccepted) {
+            setAnsweredAt(parkedAt)
+            // The address must not name an answered round, because a reload asks for it again.
+            // This reads the live address, because the person can be on another page by now.
+            const query = new URLSearchParams(window.location.search)
+            if (query.get('parkedAt') === expected) {
+              query.delete('parkedAt')
+              navigate(`${path.slice(base.length)}?${query}`, { replace: true })
+            }
+            // The workflow takes the answer a moment after Druks accepts it. Until
+            // then the dock and the pages still count the question.
+            for (const wait of ANSWER_WAITS) {
+              if (wait) await new Promise((resume) => setTimeout(resume, wait))
+              const current = await queryClient.fetchQuery(gateQuery).catch(() => undefined)
+              if (current?.parkedAt !== parkedAt) break
+            }
+            if (question) {
+              // A cached row or Overview can still list the question we just answered.
+              queryClient.removeQueries({ queryKey: ['page', app], type: 'inactive' })
+              await question.onAnswer()
+            }
+            onAnswer?.()
+          } else {
+            // Someone answered this round first, or the question closed.
+            showMessage({ role: 'alert', text: QUESTION_CHANGED })
+            void queryClient.invalidateQueries({ queryKey: ['page', app], type: 'active' })
+            await queryClient.invalidateQueries({ queryKey: ['gate', run] })
+          }
+          refreshDashboard(queryClient)
         }}
       />
     </>
   )
+  if (!question) return review
+  const day = calendarDaysSince(new Date(parkedAt), timezone) === 0 ? 'today' : absDay(parkedAt)
+  return (
+    <section className="dui-decision dui-question">
+      <header>
+        <h2>{label}</h2>
+        <nav aria-label="Questions">
+          {question.position} of {question.total}
+          <QuestionLink label="Previous" href={question.previous} />
+          <QuestionLink label="Next" href={question.next} />
+        </nav>
+      </header>
+      {review}
+      <time dateTime={parkedAt}>Asked {day} at {clockTime(parkedAt)}</time>
+    </section>
+  )
+}
+
+function QuestionLink({ label, href }: { label: 'Previous' | 'Next'; href?: string }) {
+  const Icon = label === 'Previous' ? ChevronLeft : ChevronRight
+  const className = 'druks-button druks-button--quiet druks-button--icon-only druks-button--compact'
+  const icon = <Icon size={16} aria-hidden="true" />
+  if (href) return <Link href={href} className={className} aria-label={label}>{icon}</Link>
+  return <span role="link" aria-disabled="true" className={className} aria-label={label}>{icon}</span>
 }

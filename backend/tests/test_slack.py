@@ -28,6 +28,7 @@ from druks.chat.enums import ConversationKind, ConversationSource, MessageRole, 
 from druks.chat.exceptions import ChannelHasNoThreadsError, ChatSandboxGone
 from druks.chat.models import Automation, Conversation, Message
 from druks.chat.routes import read_file, read_thread, require_tag
+from druks.contrib.software_factory.workflows import PullRequestReview
 from druks.database import session_scope
 from druks.files import File
 from druks.mcp.enums import Toolkit
@@ -44,7 +45,7 @@ from druks.services.slack import Slack
 from druks.services.slack.client import SlackClient
 from druks.services.slack.webhooks import SlackEvents, SlackInteractivity
 from druks.settings import configure_settings, get_settings
-from druks.testing import asgi_client, configure_app_for_test, make_settings
+from druks.testing import asgi_client, configure_app_for_test, make_settings, seed_run
 from druks.webhooks.router import match_webhook
 from fastapi import Depends, FastAPI
 from fastapi.testclient import TestClient
@@ -798,7 +799,8 @@ async def test_a_tagged_command_gets_a_reply_in_the_thread_without_an_agent_turn
 ):
     ana = await Account.get_or_create(druks_db, "ana@example.com")
     await link_person(druks_db, ana)
-    run_tool = AsyncMock(return_value="review-id")
+    review = await seed_run(druks_db, kind=PullRequestReview.kind)
+    run_tool = AsyncMock(return_value=review.id)
     monkeypatch.setattr(service, "run_tool", run_tool)
     command = f"!software_factory.review {values}"
     await receive(room_event(text=f"<@{BOT}> {command}"))
@@ -822,8 +824,8 @@ async def test_a_tagged_command_gets_a_reply_in_the_thread_without_an_agent_turn
         )
         [note] = notes
         assert note.is_internal and note.state == MessageState.DEFERRED
-        assert "review-id" in note.body
-        assert reply.body == "`!software_factory.review` is done."
+        assert review.id in note.body
+        assert reply.body == "Pull request review started."
     [(method, sent)] = slack
     assert (method, sent["thread_ts"]) == ("chat.postMessage", "10.0")
 

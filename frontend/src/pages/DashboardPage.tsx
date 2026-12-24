@@ -9,25 +9,27 @@ import { Select } from '../components/Control'
 import { Page } from '../components/Page'
 import { PageHeading } from '../components/PageHeading'
 import { StartWorkflows } from '../components/WorkflowTable'
+import { dashboardPoll } from '../lib/dashboard'
 import { workflowLabel } from '../lib/workflows'
 import { httpUrl, initials, relTimeFromIso } from '../lib/format'
 import { useFormatters } from '../lib/preferences'
 import '../dashboard.css'
-
-const POLL = { refetchInterval: 30_000, refetchOnWindowFocus: true, retry: false } as const
 
 export function DashboardPage({ apps, isAdmin }: { apps: string[], isAdmin: boolean }) {
   const [, navigate] = useLocation()
   const app = new URLSearchParams(useSearch()).get('app') ?? ''
   const showWorkflows = !isAdmin && !app
   const workflows = useQuery({
-    queryKey: ['page', '', 'workflows'], queryFn: api.listWorkflows, enabled: showWorkflows, ...POLL,
+    queryKey: ['page', '', 'workflows'],
+    queryFn: api.listWorkflows,
+    enabled: showWorkflows,
+    ...dashboardPoll,
   })
   const overview = useQuery({
     queryKey: ['dashboard', 'overview', app],
     queryFn: () => api.dashboardOverview(app || undefined),
     placeholderData: keepPreviousData,
-    ...POLL,
+    ...dashboardPoll,
   })
   const { timezone } = useFormatters()
   const hour = Number(new Intl.DateTimeFormat('en', {

@@ -14,7 +14,8 @@ import pydantic
 from dbos import EnqueueOptions
 from fastapi import APIRouter, Body, HTTPException, Query, status
 from githubkit.exception import RequestError, RequestFailed
-from sqlalchemy import Select, String, Table, cast, delete, insert, select, update
+from psycopg.errors import UniqueViolation
+from sqlalchemy import Select, String, Table, cast, delete, insert, inspect, select, update
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.ext.asyncio import AsyncSession
 
@@ -26,6 +27,7 @@ from druks.api.dependencies import SessionDep
 from druks.apps import App
 from druks.durable.constants import TASK_QUEUE
 from druks.durable.engine import enqueue_in_transaction
+from druks.durable.schemas import WorkflowStart
 from druks.files import File
 from druks.files.models import FileRecord
 from druks.services.github import Github
@@ -88,11 +90,11 @@ def list_add_entries(
     record: spec.Record, manifest: spec.App, records: dict[str, spec.Record]
 ) -> list[BodyEntry]:
     """The values of the body of the add of ``record``, in the order of the body: its
-    key, then the inputs of each workflow that runs ``onRecordAdd`` on it, each name
+    title or key, then the inputs of each workflow that runs ``onRecordAdd`` on it, each name
     once. An input named like a field takes the type of the field. An input is required
     when one of these workflows requires it, and its default is the first that the file
     gives. An add makes one row, so it takes no rows of a record."""
-    key = next((field for field in record.fields if field.key), None)
+    key = record.key_field
     inputs = [
         entry
         for workflow in manifest.workflows
@@ -101,12 +103,12 @@ def list_add_entries(
     ]
     fields = {field.name: field for field in record.fields}
     entries = []
-    if key:
-        entries.append(BodyEntry(key.name, key, key.get_label(), key.help, True, None))
+    if field := record.title_field or key:
+        entries.append(BodyEntry(field.name, field, field.get_label(), field.help, True, None))
     for entry in inputs:
         declaration = fields.get(entry.name, entry)
         seen = any(each.name == entry.name for each in entries)
-        if seen or (declaration.many and declaration.type in records):
+        if seen or declaration is key or (declaration.many and declaration.type in records):
             continue
         same_name = [other for other in inputs if other.name == entry.name]
         default = next(
@@ -199,6 +201,37 @@ def get_start_operation(workflow: spec.AppWorkflow | spec.Workflow) -> str:
     return f"start_{workflow.name.replace('-', '_')}"
 
 
+def read_value(model, name: str, row):
+    """The value of the field ``name`` of ``row``. Python knows a column by another name
+    than the field, as ``loader.declare_records`` says."""
+    return getattr(row, inspect(model).get_property_by_column(model.__table__.c[name]).key)
+
+
+def make_key(title: str, key_field: spec.Field, title_name: str) -> str:
+    """Make a key from the letters and digits of the title. Refuse a title with no
+    letter or digit and a key longer than the key field permits. Mark the title input."""
+    characters = []
+    for character in title.lower():
+        if character.isalpha() or character.isdigit():
+            characters.append(character)
+        else:
+            characters.append(" ")
+    key = "-".join("".join(characters).split())
+    if not key:
+        raise HTTPException(
+            status.HTTP_422_UNPROCESSABLE_CONTENT,
+            [{"loc": ["body", title_name], "msg": "Give a name with a letter or a digit."}],
+        )
+    limit = key_field.max_length or constants.MAX_LENGTHS.get(key_field.type)
+    if limit and len(key) > limit:
+        message = f"The key can have at most {limit} characters. Give a shorter name."
+        raise HTTPException(
+            status.HTTP_422_UNPROCESSABLE_CONTENT,
+            [{"loc": ["body", title_name], "msg": message}],
+        )
+    return key
+
+
 def declare_add(
     router: APIRouter,
     app: type[App],
@@ -206,9 +239,9 @@ def declare_add(
     manifest: spec.App,
     records: dict[str, spec.Record],
 ) -> None:
-    """Declare on ``router`` the route that adds a row of ``record``. Its body is the key
-    of the record and the inputs of each workflow that runs ``onRecordAdd`` on it. An
-    input is required when one of these workflows requires it.
+    """Declare on ``router`` the route that adds a row of ``record``. Its body holds
+    the title or key and the inputs of each workflow that runs ``onRecordAdd``.
+    An input is required when one of these workflows requires it.
 
     The add starts one run of each of these workflows on the new row, in the order of
     the file, with the inputs that the workflow declares. A new row that joins the list
@@ -219,7 +252,7 @@ def declare_add(
     needs. The row and the runs are one transaction."""
     module = sys.modules[f"{app.package}.manifest"]
     table = getattr(module, record.name).__table__
-    key = next((field for field in record.fields if field.key), None)
+    key = record.key_field
     listeners = [
         workflow
         for workflow in manifest.workflows
@@ -241,6 +274,8 @@ def declare_add(
     async def add(values: body_model, session: SessionDep) -> dict:
         checked = await check_repositories(values.model_dump(), declarations)
         given = await check_sign_ins(checked, declarations)
+        if title := record.title_field:
+            given[key.name] = make_key(given[title.name], key, title.name)
         # An input that is no field goes to the runs and is not kept.
         row = {name: value for name, value in given.items() if name in fields}
         row |= await get_link_columns(session, module, table, links, records, row)
@@ -250,10 +285,20 @@ def declare_add(
             async with session.begin_nested():
                 row_id = await session.scalar(insert(table).values(row).returning(table.c.id))
         except IntegrityError as error:
+            # Only a row with the key of another row is for the person to correct.
+            if error.orig.sqlstate != UniqueViolation.sqlstate:
+                raise
+            label = record.get_label().lower()
+            if title:
+                message = f"A {label} with this name exists. Give another name."
+                raise HTTPException(
+                    status.HTTP_409_CONFLICT,
+                    [{"loc": ["body", title.name], "msg": message}],
+                ) from error
             raise HTTPException(
                 status.HTTP_409_CONFLICT,
                 # A refusal names a sign-in as the person gave it, not by its id.
-                f"A {record.name} with the key '{checked[key.name]}' exists. Give another key.",
+                f"A {label} with the key '{checked[key.name]}' exists. Give another key.",
             ) from error
         await set_timers(session, module, manifest.workflows, record, row_id=row_id, values=row)
         added = await session.get(getattr(module, record.name), row_id)
@@ -283,7 +328,13 @@ def declare_add(
         )
         started += await start_listeners(session, app, starts)
         not_started += change_not_started
-        return {"id": added.id, "key": added.key, "started": started, "not_started": not_started}
+        return {
+            "id": added.id,
+            "key": given[key.name] if title else added.key,
+            "message": f"**{added.key}** added.",
+            "started": started,
+            "not_started": not_started,
+        }
 
     add.__doc__ = " ".join(filter(None, [f"Add a {record.name}.", record.description]))
     if listeners:
@@ -329,10 +380,9 @@ def declare_edit(
     declarations = {entry.name: entry.declaration for entry in entries}
 
     async def edit(row_id: int, values: body_model, session: SessionDep) -> dict:
-        existing = await get_row(session, model, record, records, row_id)
+        existing = await get_row(session, model, record, row_id)
         checked = await check_repositories(values.model_dump(exclude_unset=True), declarations)
         given = await check_sign_ins(checked, declarations)
-        old_key = str(existing)
         try:
             async with session.begin_nested():
                 changed = await update_row(
@@ -345,25 +395,40 @@ def declare_edit(
                     values=given,
                 )
         except IntegrityError as error:
-            key = next(field.name for field in record.fields if field.key)
+            # Only a row with the key of another row is for the person to correct.
+            if error.orig.sqlstate != UniqueViolation.sqlstate:
+                raise
+            label = record.get_label().lower()
+            key = record.key_field.name
             if key in given:
+                conflict = f"A {label} with the key '{checked[key]}' exists. Give another key."
+            elif record.title_field:
+                # The form shows the title and never the key that Druks made from it.
                 conflict = (
-                    f"A {record.name} with the key '{checked[key]}' exists. Give another key."
+                    f"The list that the edit moves the {label} to has a {label} with this "
+                    "name. Link another row."
                 )
             else:
                 # The key of a listed record is unique only among the rows of one owner
                 # row, so a move to the list of another row can find the key there.
+                old_key = read_value(model, key, existing)
                 conflict = (
-                    f"The list that the edit moves the {record.name} to has a "
-                    f"{record.name} with the key '{old_key}'. Link another row, or give "
-                    "another key."
+                    f"The list that the edit moves the {label} to has a {label} with the "
+                    f"key '{old_key}'. Link another row, or give another key."
                 )
             raise HTTPException(status.HTTP_409_CONFLICT, conflict) from error
+        # update_row uses an UPDATE statement, so the loaded row can still have the old key.
+        await session.refresh(existing)
         starts, not_started = await list_listeners(
             session, module, manifest.workflows, records, changed
         )
         started = await start_listeners(session, app, starts)
-        return {"id": row_id, "started": started, "not_started": not_started}
+        return {
+            "id": row_id,
+            "message": f"**{existing.key}** saved.",
+            "started": started,
+            "not_started": not_started,
+        }
 
     edit.__doc__ = " ".join(filter(None, [f"Edit a {record.name}.", record.description]))
     router.add_api_route(
@@ -396,14 +461,18 @@ def declare_remove(
     model = getattr(module, record.name)
 
     async def remove(row_id: int, session: SessionDep) -> dict:
-        row = await get_row(session, model, record, records, row_id)
+        row = await get_row(session, model, record, row_id)
         changed = get_owner_changes(record, records, row)
         await remove_rows(session, module, record, records, [row])
         starts, not_started = await list_listeners(
             session, module, manifest.workflows, records, changed
         )
         started = await start_listeners(session, app, starts)
-        return {"started": started, "not_started": not_started}
+        return {
+            "message": f"**{row.key}** removed.",
+            "started": started,
+            "not_started": not_started,
+        }
 
     remove.__doc__ = " ".join(filter(None, [f"Remove a {record.name}.", record.description]))
     router.add_api_route(
@@ -434,7 +503,7 @@ async def remove_rows(
         for field in owner.fields:
             if field.many and field.type in records:
                 listed = getattr(module, field.type)
-                owner_link = listed.__table__.c[f"_{models.snake_name(owner.name)}_id"]
+                owner_link = listed.__table__.c[owner.link_column]
                 query = select(listed).where(owner_link.in_([row.id for row in owner_rows]))
 
                 if listed_rows := (await session.scalars(query)).all():
@@ -443,7 +512,8 @@ async def remove_rows(
         for workflow in app.workflows.all():
             if workflow.subject is getattr(module, removed_record.name):
                 for row in removed_rows:
-                    await workflow.cancel(row, failure=f"The {record.name} was removed.")
+                    failure = f"The {record.get_label().lower()} was removed."
+                    await workflow.cancel(row, failure=failure)
     result = await session.execute(delete(table).where(table.c.id.in_([row.id for row in rows])))
     return result.rowcount
 
@@ -474,7 +544,7 @@ def declare_list(
     module = sys.modules[f"{app.package}.manifest"]
     model = getattr(module, record.name)
     table = model.__table__
-    key = next((field for field in record.fields if field.key), None)
+    key = record.key_field
     holds_a_sign_in = spec.holds_a_sign_in(record, records)
     query_model = schemas.ListQuery
     if key and not holds_a_sign_in:
@@ -513,7 +583,7 @@ def declare_list(
         rows = (await session.execute(statement)).mappings().all()
         next_cursor = rows[query.limit - 1]["id"] if len(rows) > query.limit else None
         rows = rows[: query.limit]
-        owner_links = {name: f"_{models.snake_name(name)}_id" for name in owners}
+        owner_links = {name: records[name].link_column for name in owners}
         # Two links can name one record, so the ids of each record are read together.
         row_ids = {name: [row[column] for row in rows] for name, column in owner_links.items()}
         for link in links:
@@ -584,14 +654,16 @@ async def read_keys(
     row_ids: list[int | None],
 ) -> dict[int, str | None]:
     """The key of each row of the record ``name`` whose id is in ``row_ids``, by its id,
-    as the row shows itself. A row of a record with no key field shows itself by its
-    record and its id, so its key is None."""
+    as a link input needs it. A row of a record with no key field shows itself by its
+    title or by its record and its id, so its key is None."""
     table = getattr(module, name).__table__
     row_ids = [row_id for row_id in row_ids if row_id]
-    key = next((field.name for field in records[name].fields if field.key), None)
+    key = records[name].key_field
     if not key:
         return dict.fromkeys(row_ids)
-    found = await session.execute(select(table.c.id, table.c[key]).where(table.c.id.in_(row_ids)))
+    found = await session.execute(
+        select(table.c.id, table.c[key.name]).where(table.c.id.in_(row_ids))
+    )
     return {row_id: str(value) for row_id, value in found.all()}
 
 
@@ -621,25 +693,25 @@ def declare_start(
     body_model = python_types.create_model(f"start_{workflow.name}", body, schemas.ManifestInput)
     # A tool call with no arguments sends no body, so a start that requires no input
     # takes none.
-    body_parameter = (
-        Body()
-        if any(default is ... for _, default in body.values())
-        else Body(default_factory=body_model)
-    )
+    if any(default is ... for _, default in body.values()):
+        body_parameter = Body()
+    else:
+        body_parameter = Body(default_factory=body_model)
+    label = started.get_label()
 
     async def start_run(
         session: AsyncSession, values: pydantic.BaseModel, row: models.StoredSubject | None
-    ) -> str:
+    ) -> WorkflowStart:
         try:
             await check_start(session, started, values.model_dump(), row)
         except StartRefusedError as error:
             reason = str(error)
             if error.needs:
                 names = ", ".join(f"'{need}'" for need in error.needs)
+                source = "the call or in the row" if record else "the call"
                 reason = (
                     f"The workflow '{workflow.name}' cannot start, because these needs are "
-                    f"empty: {names}. Give each a value in the call"
-                    f"{' or in the row' if record else ''}, then start the workflow again."
+                    f"empty: {names}. Give each a value in {source}, then start the workflow again."
                 )
             raise HTTPException(status.HTTP_422_UNPROCESSABLE_CONTENT, reason) from error
         # A start whose inputs are all empty gives no input, so it joins the run that waits.
@@ -648,29 +720,37 @@ def declare_start(
         filled = {name: value for name, value in values.model_dump().items() if value is not None}
         checked = await check_repositories(filled, declarations)
         given = await check_sign_ins(checked, declarations)
-        return await started.start(given, subject=row)
+        run_id = await started.start(given, subject=row)
+
+        if row:
+            message = f"**{label}** started for {row.key}."
+        else:
+            message = f"**{label}** started."
+        return WorkflowStart(id=run_id, message=message)
 
     if record:
 
         async def start(
             row_id: int, values: Annotated[body_model, body_parameter], session: SessionDep
-        ) -> str:
-            row = await get_row(session, started.subject, record, records, row_id)
+        ) -> WorkflowStart:
+            row = await get_row(session, started.subject, record, row_id)
             return await start_run(session, values, row)
 
         path = (
             f"/records/{models.snake_name(record.name)}/{{row_id}}/workflows/{workflow.name}/start"
         )
+        description = f"Start {workflow.name} on a {record.name}."
     else:
 
-        async def start(values: Annotated[body_model, body_parameter], session: SessionDep) -> str:
+        async def start(
+            values: Annotated[body_model, body_parameter], session: SessionDep
+        ) -> WorkflowStart:
             return await start_run(session, values, None)
 
         path = f"/workflows/{workflow.name}/start"
+        description = f"Start {workflow.name}."
 
-    start.__doc__ = workflow.description or (
-        f"Start {workflow.name} on a {record.name}." if record else f"Start {workflow.name}."
-    )
+    start.__doc__ = workflow.description or description
     if workflow.inputs:
         start.__doc__ += f" Inputs: {', '.join(entry.name for entry in workflow.inputs)}."
     router.add_api_route(
@@ -761,7 +841,7 @@ async def list_empty_needs(
             field = next(field for field in owner.fields if field.name == name)
             if field.many and field.type in records:
                 listed = getattr(module, field.type).__table__
-                owner_link = listed.c[f"_{models.snake_name(owner.name)}_id"]
+                owner_link = listed.c[owner.link_column]
                 return (
                     await session.scalars(select(listed.c.id).where(owner_link == row_id))
                 ).all()
@@ -851,7 +931,7 @@ async def update_columns(
         changed[record.name, row_id] = get_changed_names(record, differing, stored)
         for owner in records.values():
             field = owner.find_list_of(record)
-            owner_link = f"_{models.snake_name(owner.name)}_id"
+            owner_link = owner.link_column
 
             if field and owner_link in differing:
                 for owner_id in (stored[owner_link], differing[owner_link]):
@@ -933,7 +1013,7 @@ def get_owner_changes(
     changed = {}
     for owner in records.values():
         if field := owner.find_list_of(record):
-            owner_id = getattr(row, f"_{models.snake_name(owner.name)}_id")
+            owner_id = getattr(row, owner.link_column)
 
             if owner_id:
                 changed[owner.name, owner_id] = {owner.name, f"{owner.name}.{field.name}"}
@@ -976,7 +1056,7 @@ async def list_listeners(
                 if field.type == record_name:
                     if field.many:
                         # A listed row names the row that lists it.
-                        owner_link = f"_{models.snake_name(workflow.record)}_id"
+                        owner_link = records[workflow.record].link_column
                         query = select(changed_table.c[owner_link]).where(
                             changed_table.c.id == row_id
                         )
@@ -1076,21 +1156,21 @@ async def check_sign_ins(values: dict, declarations: dict[str, spec.Entry]) -> d
 
 async def get_row(
     session: AsyncSession,
-    model: type[models.Model],
+    model: type[models.StoredSubject],
     record: spec.Record,
-    records: dict[str, spec.Record],
     row_id: int,
 ):
     """The row of ``model`` with the id ``row_id``. An id that names no row is a 404. A
-    row whose key is the sign-in of another person is a 404 too, so the answer does not
-    tell that the row exists."""
-    row = await session.get(model, row_id)
-    if not row or (
-        spec.holds_a_sign_in(record, records) and row.owner_id != current_account_id.get()
-    ):
+    row that the caller does not see is a 404 too, so the answer does not tell that
+    the row exists."""
+    row = await session.scalar(
+        select(model).where(model.id == row_id, model.is_visible_to(current_account_id.get()))
+    )
+    if not row:
         raise HTTPException(
             status.HTTP_404_NOT_FOUND,
-            f"Druks has no {record.name} with the id {row_id}. Give the id of a row.",
+            f"Druks has no {record.get_label().lower()} with the id {row_id}. "
+            "Give the id of a row.",
         )
     return row
 
@@ -1116,7 +1196,7 @@ async def get_link_columns(
                 session, module, records[link.type], link.name, row[link.name]
             )
         columns[link.name] = row_id
-        owner_link = f"_{models.snake_name(link.type)}_id"
+        owner_link = records[link.type].link_column
         if owner_link in table.c:
             columns[owner_link] = row_id
     return columns
@@ -1132,7 +1212,7 @@ async def get_linked_row_id(
     """The id of the row of ``record`` with the key that ``name`` gives.
     A key that names no row or more than one row is a 422."""
     linked = getattr(module, record.name).__table__
-    linked_key = next(field.name for field in record.fields if field.key)
+    linked_key = record.key_field.name
     # The key of a listed record is unique only among the rows of one owner row, so a
     # key can name more than one row.
     row_ids = (
@@ -1143,7 +1223,7 @@ async def get_linked_row_id(
         raise HTTPException(
             status.HTTP_422_UNPROCESSABLE_CONTENT,
             f"'{name}' gives the key '{key}', and it names {found} of "
-            f"'{record.name}'. Give the key of one row.",
+            f"'{record.get_label().lower()}'. Give the key of one row.",
         )
     return row_ids[0]
 

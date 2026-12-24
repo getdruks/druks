@@ -184,7 +184,7 @@ with its `postId` as `post_id` and the `id` of its channel as `integration`.
 
 When Postiz refuses the post, the run fails with the reason of Postiz. When
 Druks gets no answer of Postiz that it can read, Postiz may have created the
-post, so look in Postiz before you retry the run. See
+post, so look in Postiz before you start the workflow again. See
 [A step that calls a client](/manifest-files#a-step-that-calls-a-client).
 
 ### Make and schedule one post
@@ -212,6 +212,7 @@ workflows:
         with:
           channel_id: "{{ workflow.channel }}"
         outputs:
+          - {name: name, type: text}
           - {name: network, type: text}
           - {name: is_disabled, type: boolean}
           - {name: needs_media, type: boolean}
@@ -247,8 +248,9 @@ workflows:
           - {name: published_at, type: time, optional: true}
 ```
 
-- `get_channel` takes the channel ID in `channel_id`. It gives the network name
-  in `network` and two booleans. `is_disabled` tells you if Postiz disabled the
+- `get_channel` takes the channel ID in `channel_id`. It gives the name of the
+  channel in `name`, as Postiz shows it, the network name in `network`, and two
+  booleans. `is_disabled` tells you if Postiz disabled the
   channel. `needs_media` is true for `instagram`, `instagram-standalone`,
   `tiktok` and `youtube`.
 - `upload_file` takes a `file` and gives its `media_id` and `media_path` in

@@ -256,6 +256,13 @@ const appSettings: AppsSettingsResponse = {
     },
   ],
 }
+const defaultPreferences: PersonalSettings = {
+  timezone: 'UTC',
+  theme: 'system',
+  notificationChannelId: null,
+  chatSubscription: null,
+  dockApps: null,
+}
 
 function stubFetch(
   shouldRejectPatch = true,
@@ -335,6 +342,7 @@ function stubFetch(
           theme: 'system',
           notificationChannelId: null,
           chatSubscription: null,
+          dockApps: null,
         }
         if (init?.method === 'PATCH') {
           const changes = JSON.parse(String(init.body))
@@ -438,10 +446,10 @@ function stubFetch(
   )
 }
 
-function renderSettings(workPath?: string, role: AccountRole = 'admin') {
+function renderSettings(workPath?: string, role: AccountRole = 'admin', width = 1280) {
   window.history.replaceState(null, '', workPath ?? '/settings/personal')
   vi.stubGlobal('matchMedia', vi.fn(() => ({
-    matches: true,
+    matches: width >= 650,
     addEventListener: vi.fn(),
     removeEventListener: vi.fn(),
   })))
@@ -511,8 +519,9 @@ describe('SettingsPages app fields', () => {
     stubFetch()
     renderSettings('/field_notes', 'member')
 
-    await screen.findByRole('link', { name: 'Field Notes' })
-    expect(screen.queryByRole('link', { name: 'Field Notes settings' })).toBeNull()
+    const path = await screen.findByRole('navigation', { name: 'App path' })
+    expect(within(path).getByRole('link', { name: 'Field Notes' })).toBeTruthy()
+    expect(screen.queryByRole('link', { name: 'Field Notes app settings' })).toBeNull()
   })
 
   it('treats shared and app settings addresses as unknown for a member', async () => {
@@ -534,11 +543,12 @@ describe('SettingsPages app fields', () => {
     expect(screen.getByRole('link', { name: 'Profiles' }).getAttribute('aria-current')).toBe('page')
   })
 
-  it('opens app settings from the header gear and spells out the app name', async () => {
+  it('opens app settings from the gear beside the app link', async () => {
     stubFetch()
     renderSettings('/field_notes')
 
-    const settings = await screen.findByRole('link', { name: 'Field Notes app settings' })
+    const path = await screen.findByRole('navigation', { name: 'App path' })
+    const settings = await within(path).findByRole('link', { name: 'Field Notes app settings' })
     expect(settings.getAttribute('href')).toBe('/apps/field_notes/settings')
     fireEvent.click(settings)
 
@@ -1086,7 +1096,7 @@ describe('settings resource and keyboard behavior', () => {
     expect(update).toHaveBeenCalledTimes(1)
     expect(update).toHaveBeenCalledWith({ timezone: 'Europe/Madrid' })
     await act(async () => {
-      finish({ timezone: 'Europe/Madrid', theme: 'system', notificationChannelId: null } as PersonalSettings)
+      finish({ ...defaultPreferences, timezone: 'Europe/Madrid' })
     })
     expect(
       (screen.getByRole('button', { name: 'Save changes' }) as HTMLButtonElement).disabled,
@@ -1108,7 +1118,7 @@ describe('settings resource and keyboard behavior', () => {
 
   it('focuses the destination heading after phone drawer navigation', async () => {
     stubFetch(false)
-    renderSettings()
+    renderSettings('/settings/personal', 'admin', 375)
     fireEvent.click(screen.getByRole('button', { name: 'Open navigation' }))
     const drawer = screen.getByRole('dialog', { name: 'Druks navigation' })
     fireEvent.click(within(drawer).getByRole('link', { name: 'Instructions' }))
@@ -1259,7 +1269,7 @@ describe('canonical app settings', () => {
     fireEvent.click(appLink)
     await waitFor(() => expect(window.location.pathname).toBe('/software_factory'))
     expect(screen.queryByRole('navigation', { name: 'Software Factory pages' })).toBeNull()
-    expect(screen.queryByRole('link', { name: 'Software Factory settings' })).toBeNull()
+    expect(screen.queryByRole('link', { name: 'Software Factory app settings' })).toBeNull()
   })
 
   it('saves a workflow cadence through the app settings route', async () => {
@@ -1382,19 +1392,19 @@ describe('canonical app settings', () => {
     stubFetch(false)
     renderSettings('/apps/field_notes/settings')
     fireEvent.change(await screen.findByLabelText('Notebook'), { target: { value: 'travel' } })
-    fireEvent.click(screen.getByRole('link', { name: 'Activity' }))
+    fireEvent.click(screen.getByRole('link', { name: 'Home' }))
     const dialog = screen.getByRole('dialog', { name: 'Save your changes?' })
     fireEvent.click(within(dialog).getByRole('button', { name: 'Stay' }))
     expect(window.location.pathname).toBe('/apps/field_notes/settings')
     expect((screen.getByLabelText('Notebook') as HTMLInputElement).value).toBe('travel')
-    fireEvent.click(screen.getByRole('link', { name: 'Activity' }))
+    fireEvent.click(screen.getByRole('link', { name: 'Home' }))
     fireEvent.click(
       within(screen.getByRole('dialog', { name: 'Save your changes?' })).getByRole('button', {
         name: 'Discard',
       }),
     )
-    await screen.findByRole('heading', { name: 'Current work' })
-    expect(window.location.pathname).toBe('/events')
+    await screen.findByRole('link', { name: 'Dashboard', current: 'page' })
+    expect(window.location.pathname).toBe('/')
     expect(vi.mocked(fetch).mock.calls.some(([, init]) => init?.method === 'PATCH')).toBe(false)
   })
 
@@ -1817,6 +1827,7 @@ it('lists the subscriptions that you connected, and saves a choice or a clear', 
     theme: 'system',
     notificationChannelId: null,
     chatSubscription: 'openai',
+    dockApps: null,
   })
   renderSettings('/settings/personal')
   const chatSubscription = await screen.findByRole('combobox', { name: 'Chat model' })
@@ -1844,7 +1855,7 @@ it('focuses a personal field after preferences finish loading', async () => {
   renderSettings('/settings/personal?field=timezone')
   await screen.findByRole('heading', { name: 'Preferences' })
   expect(screen.queryByRole('combobox', { name: 'Timezone' })).toBeNull()
-  await act(async () => { finish({ timezone: 'UTC', theme: 'system', notificationChannelId: null, chatSubscription: null }) })
+  await act(async () => { finish(defaultPreferences) })
   await waitFor(() => expect(document.activeElement?.id).toBe('personal-timezone'))
 })
 

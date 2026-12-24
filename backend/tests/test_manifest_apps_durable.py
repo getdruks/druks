@@ -2750,7 +2750,7 @@ async def test_a_remove_cancels_the_live_runs_of_the_row_and_of_its_listed_rows_
 
     runs = [await wait_for_the_end(runtime.engine, run_id) for run_id in run_ids]
     assert [(run.state, run.failure) for run in runs] == [
-        (RunState.CANCELLED, "The Product was removed.")
+        (RunState.CANCELLED, "The product was removed.")
     ] * 2
     async with get_session(runtime.engine) as session:
         assert not await session.get(peers, peer.id)
@@ -2793,11 +2793,13 @@ async def test_a_start_with_no_body_runs_as_the_caller_with_the_defaults_and_a_s
             headers={"Authorization": f"Bearer {token}"},
         )
 
+    first_start = first.json()
     async with get_session(runtime.engine) as session:
-        run = await session.get(Run, first.json())
-        waiting = await session.get(Run, second.json())
+        run = await session.get(Run, first_start["id"])
+        waiting = await session.get(Run, second.json()["id"])
         await research.cancel(await session.get(research.subject, peer_id))
     assert (first.status_code, second.status_code) == (202, 202)
+    assert first_start["message"] == "**Research peer** started for getdruks/start."
     assert waiting.state == RunState.SCHEDULED
     assert joined.json() == second.json()
     assert run.account_id == caller.id
@@ -2854,7 +2856,8 @@ async def test_a_start_of_a_workflow_file_runs_once_as_the_caller_with_no_record
         started = await client.post(path, headers=headers)
         refused = await client.post(path, json={"floor": ""}, headers=headers)
 
-    await wait_for_the_end(runtime.engine, started.json())
+    result = started.json()
+    await wait_for_the_end(runtime.engine, result["id"])
     async with get_session(runtime.engine) as session:
         runs = (
             await session.scalars(
@@ -2862,9 +2865,10 @@ async def test_a_start_of_a_workflow_file_runs_once_as_the_caller_with_no_record
             )
         ).all()
     assert started.status_code == 202
+    assert result["message"] == "**Count open peers** started."
     assert refused.status_code == 422
     assert [(run.id, run.account_id, run.subject_key) for run in runs] == [
-        (started.json(), caller.id, None)
+        (result["id"], caller.id, None)
     ]
 
 
@@ -3449,7 +3453,7 @@ async def test_a_called_workflow_that_fails_fails_its_caller_and_a_retry_calls_i
     assert (failed.state, called.state) == (RunState.FAILED, RunState.FAILED)
     assert failed.failure.startswith(
         "The step 'rate' of the workflow 'follow_teams.rate_team' did not finish, because "
-        f"the run {called.id} of the workflow 'rate-a-team' failed: "
+        "the workflow 'rate-a-team' failed: "
     )
     async with session_scope(runtime.engine) as session:
         retry_id = await (await session.get(Run, run_id)).retry()
@@ -3916,7 +3920,7 @@ async def test_an_event_without_a_matching_owner_saves_no_row_and_logs_why(runti
     assert response.status_code == 200
     assert await list_rows(runtime.engine, module.Comment, "body", number=3) == []
     [line] = [message for message in caplog.messages if "saved no Comment" in message]
-    assert "comment.edited" in line and "missing" in line and "no row of 'Entry'" in line
+    assert "comment.edited" in line and "missing" in line and "no row of 'entry'" in line
 
 
 async def test_a_key_or_a_value_that_does_not_fit_saves_nothing_and_gives_a_log_line(
@@ -3945,7 +3949,7 @@ async def test_a_key_or_a_value_that_does_not_fit_saves_nothing_and_gives_a_log_
     )
     assert logged == [
         "The event issue.filed saved no Issue: 'board' gives the key 'nowhere', and it names "
-        "no row of 'Board'. Give the key of one row.",
+        "no row of 'board'. Give the key of one row.",
         "The event issue.saved saved no Entry: its key 'url' is empty.",
         "The event issue.saved saved no Entry: url: Input should be a valid string",
         "The event issue.saved saved no Issue: its key 'url' is empty.",
@@ -4115,7 +4119,7 @@ async def test_a_run_waits_for_a_user_who_does_not_allow_the_app_and_goes_on_whe
     assert ask["context"][0]["text"] == (
         "The step 'send' of the workflow 'lead_desk.answer_lead' acts as you, and none of "
         "your sign-ins to Mailhost allows the app 'lead_desk'. Allow the app on one of them "
-        "in Settings. The run goes on when you allow the app."
+        "in Settings. The workflow goes on when you allow the app."
     )
     assert (ask["context"][1]["label"], ask["context"][1]["url"]) == (
         "Open your sign-ins in Settings",
@@ -5083,7 +5087,8 @@ async def test_once_fails_the_run_after_a_stop_in_the_call(runtime, postiz_api, 
     assert run.failure == (
         "The step 'publish' of the workflow 'publish-a-post-once' called postiz.create_post, and "
         "Druks got no answer of Postiz that it could read. Postiz may have done what the "
-        "step asked. Look in Postiz before you retry the run, because a retry calls it again."
+        "step asked. Look in Postiz before you start the workflow again, because it repeats "
+        "the call."
     )
 
 
@@ -5112,8 +5117,8 @@ async def test_retry_calls_again_after_a_stop_in_a_call_with_once(runtime, posti
         (
             httpx.Response(201, text="<html>Created</html>"),
             "Druks got no answer of Postiz that it could read: JSONDecodeError. Postiz may "
-            "have done what the step asked. Look in Postiz before you retry the run, because "
-            "a retry calls it again.",
+            "have done what the step asked. Look in Postiz before you start the workflow again, "
+            "because it repeats the call.",
         ),
     ],
 )
@@ -5533,7 +5538,7 @@ async def test_continue_approves_the_values_of_the_ask_and_lets_the_workflow_sta
             f"/api/post_creatives/actions/records/placement/{post.id}/workflows/publish_post/start"
         )
     assert published.status_code == 202
-    await wait_for_the_end(runtime.engine, published.json())
+    await wait_for_the_end(runtime.engine, published.json()["id"])
     [given] = list_stdins(box, "publish")
     approval = given["record"]["approval"]
     assert set(approval) == {"by", "at"}
@@ -5612,9 +5617,7 @@ async def test_the_cell_and_the_list_show_only_the_person_and_time_while_the_val
     async def cell():
         async with session_scope(runtime.engine):
             page = await pages.get_record_page(app, app.manifest, record, post.id)
-        return next(
-            fact.value for fact in page.blocks[0].blocks[0].facts if fact.label == "Approval"
-        )
+        return next(fact.value for fact in page.iter_parts(ui.Fact) if fact.label == "Approval")
 
     async with asgi_client(admin_api()) as client:
         path = "/api/post_creatives/actions/records/placement"

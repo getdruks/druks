@@ -986,8 +986,8 @@ textarea.set-textarea { background-image: none; height: auto; min-height: 96px; 
 /* The spend table is a .dui-table. These rules add only what it lacks:
    the card radius, a plain head, a total row and the count line. */
 .dui-table-scroll.us-spend { border-radius: var(--druks-radius-large); }
-.us-spend-table.dui-table :is(th, td) { padding: 12px 16px; border-color: var(--druks-color-border-default); vertical-align: top; }
-.us-spend-table.dui-table thead th { background: none; font-size: inherit; font-weight: 400; line-height: inherit; }
+.us-spend-table.dui-table :is(th, td) { padding: 12px 16px; vertical-align: top; }
+.us-spend-table.dui-table thead th { color: var(--druks-color-text-tertiary); white-space: nowrap; }
 .us-spend-table.dui-table tfoot :is(th, td) { border-top: 1px solid var(--druks-color-border-default); border-bottom: 0; font-weight: 600; }
 .us-spend-table th[scope='row'] { text-align: left; white-space: nowrap; }
 .us-spend-table .us-dot { margin-right: 12px; vertical-align: 1px; }
@@ -1253,11 +1253,12 @@ textarea.set-textarea { background-image: none; height: auto; min-height: 96px; 
   --dui-control-height: 40px;
 }
 .dui-parent { display: inline-block; margin-bottom: 12px; font-size: 13px; text-underline-offset: 3px; }
-.dui-page-head { display: flex; align-items: flex-end; justify-content: space-between; gap: 24px; }
+.dui-title .druks-badge { margin-left: 12px; letter-spacing: normal; }
+.dui-page-head { display: flex; align-items: flex-start; justify-content: space-between; gap: 24px; }
 .dui-page-head-copy { min-width: 0; }
 .dui-page-actions { flex: none; }
-.dui-title { max-width: 28ch; margin: 0; font-size: 28px; font-weight: 600; line-height: 36px; letter-spacing: -0.02em; text-wrap: balance; }
-.dui-description { max-width: 68ch; margin: 6px 0 0; font-size: 15px; line-height: 22px; text-wrap: pretty; }
+.dui-title { margin: 0; font-size: 26px; font-weight: 500; line-height: 1.25; letter-spacing: -0.02em; text-wrap: balance; }
+.dui-description { max-width: 104ch; margin: 6px 0 0; font-size: 15px; line-height: 1.5; color: var(--druks-color-text-secondary); text-wrap: pretty; }
 .dui-filters {
   display: flex;
   flex-wrap: wrap;
@@ -1267,10 +1268,7 @@ textarea.set-textarea { background-image: none; height: auto; min-height: 96px; 
 .dui-filters .dui-field { margin: 0; min-width: 148px; }
 .dui-filters .dui-field-label { margin-bottom: 4px; }
 
-.dui-tabs { display: flex; gap: 4px; margin: 20px 0 4px; border-bottom: 1px solid var(--druks-color-border-default); }
-.dui-tab { padding: 10px 12px; font-size: 13px; font-weight: 500; line-height: 18px; color: var(--druks-color-text-tertiary); border-bottom: 2px solid transparent; margin-bottom: -1px; text-decoration: none; transition: border-color 160ms ease, color 160ms ease; }
-.dui-tab:hover { color: var(--druks-color-text-primary); }
-.dui-tab-active { color: var(--druks-color-text-primary); border-bottom-color: var(--druks-color-accent); }
+.dui-tabs .druks-tab span, .dui-table-head h3 span + span { margin-left: 4px; color: var(--druks-color-text-tertiary); font-weight: 400; }
 
 .dui-section { margin-top: 32px; }
 .dui-section-head { display: flex; align-items: center; justify-content: space-between; gap: 20px; }
@@ -1337,8 +1335,9 @@ a.dui-card:hover { border-color: var(--druks-color-text-secondary); }
 
 @media (max-width: 720px) {
   .dui-page-head, .dui-section-head { align-items: flex-start; flex-direction: column; }
-  .dui-title { font-size: 24px; line-height: 32px; }
-  .dui-tabs { overflow-x: auto; }
+  .dui-title { font-size: 23px; }
+  .druks-tabs.dui-tabs { flex-wrap: nowrap; overflow-x: auto; padding-bottom: var(--druks-size-focus-outline-width); }
+  .dui-tabs .druks-tab { flex: none; white-space: nowrap; }
 }
 
 .dui-block-title { font-size: 16px; line-height: 24px; color: var(--druks-color-text-primary); margin: 20px 0 8px; font-weight: 600; letter-spacing: -0.005em; text-wrap: balance; }
@@ -1352,6 +1351,10 @@ a.dui-status:hover { text-decoration: underline; }
 .dui-status-success { color: var(--druks-color-status-success); }
 .dui-status-warning { color: var(--druks-color-status-warning); }
 .dui-status-danger { color: var(--druks-color-status-danger); }
+.dui-subject-status { font-size: 14px; line-height: 20px; white-space: nowrap; }
+.dui-subject-status:is(.dui-status-warning, .dui-status-danger) { font-weight: 500; }
+.dui-subject-status + .dui-value-desc { color: var(--druks-color-text-secondary); }
+.dui-subject-status + .dui-value-desc:has(time) { white-space: nowrap; }
 
 .dui-timeline-items { list-style: none; margin: 0; padding: 0; border-left: 1px solid var(--druks-color-border-default); }
 .dui-timeline-item { display: flex; align-items: baseline; gap: 10px; flex-wrap: wrap; padding: 8px 0 8px 16px; position: relative; font-size: 14px; line-height: 20px; }
@@ -1458,21 +1461,44 @@ a.dui-status:hover { text-decoration: underline; }
 .dui-fact-label { font-size: 13px; line-height: 18px; }
 .dui-fact-value { margin: 0; font-size: 14px; line-height: 20px; }
 
-.dui-table-head { display: flex; align-items: center; justify-content: space-between; gap: 16px; padding: 0 16px; }
-.dui-table-head .dui-block-title { margin: 0; }
+.dui-table-with-detail { display: grid; grid-template-columns: minmax(0, 1fr) 372px; align-items: start; gap: 24px; }
+.dui-row-detail { min-width: 0; padding: 20px 22px; font-size: 14px; }
+.dui-row-detail .druks-prose { line-height: 1.55; }
+.dui-row-detail h2 { font-size: var(--druks-typography-section-size); font-weight: 500; line-height: 1.35; }
+.dui-row-detail h3 { margin: 16px 0 4px; color: var(--druks-color-text-tertiary); font-size: 12.5px; font-weight: 400; }
+@media (width < 900px) {
+  .dui-table-with-detail { grid-template-columns: minmax(0, 1fr); gap: 20px; }
+}
+.dui-table-head { display: flex; align-items: center; justify-content: space-between; gap: 12px; min-height: 28px; }
+.dui-table-head .dui-block-title { margin: 0; font-size: var(--druks-typography-section-size); font-weight: 500; }
 .dui-table-head .dui-links { margin-top: 0; }
-.dui-table-block:has(.dui-table-head) { display: flex; flex-direction: column; gap: 12px; }
+.dui-table-block { min-width: 0; }
+.dui-table-block:has(.dui-table-head) { display: flex; flex-direction: column; gap: 10px; }
 .dui-table-scroll { overflow-x: auto; border: 1px solid var(--druks-color-border-default); border-radius: var(--dui-radius-large); background: var(--druks-color-surface); scrollbar-color: var(--druks-color-border-subtle) transparent; }
 .dui-table { width: 100%; border-collapse: collapse; font-size: 14px; line-height: 20px; font-variant-numeric: tabular-nums; }
-.dui-table thead th { text-align: left; font-size: 12px; line-height: 16px; color: var(--druks-color-text-tertiary); padding: 14px 16px; border-bottom: 1px solid var(--druks-color-border-default); background: color-mix(in oklch, var(--druks-color-surface-subtle) 45%, var(--druks-color-surface)); font-weight: 500; white-space: nowrap; }
-.dui-table :is(td, tbody th) { text-align: left; font-weight: 400; vertical-align: middle; padding: 16px; border-bottom: 1px solid var(--druks-color-border-subtle); transition: background-color 160ms ease; }
+.dui-table :is(th, td) { text-align: left; font-weight: 400; border-bottom: 1px solid var(--druks-color-border-default); }
+.dui-table :is(th, td)[data-align='end'] { text-align: right; }
+.dui-table-block .dui-table { table-layout: fixed; }
+.dui-table-block :is(th, td) { padding: 0 12px; vertical-align: middle; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+/* Narrower columns can leave room for only the ellipsis. */
+.dui-table-block thead th { width: 8rem; height: 38px; color: var(--druks-color-text-tertiary); font-size: 11px; line-height: 16px; letter-spacing: .08em; text-transform: uppercase; }
+.dui-table-block tbody :is(th, td) { height: 46px; transition: background-color 160ms ease; }
+.dui-table-block tr > :first-child { padding-left: 20px; }
+.dui-table-block tr > :last-child { padding-right: 14px; }
+.dui-table .dui-table-select { width: 44px; padding-right: 0; }
 .dui-table tbody tr:last-child > * { border-bottom: none; }
 .dui-table tbody tr:hover > * { background: var(--druks-color-surface-subtle); }
-.dui-table tbody tr[data-selected='true'] > * { background: var(--druks-color-selection-surface); }
-.dui-table .dui-table-select { width: 1%; padding-right: 0; }
-.dui-table :is(th, td)[data-align='end'] { text-align: right; }
-
-.dui-table tr > :last-child { padding-right: 16px; }
+.dui-table tbody tr[tabindex] { cursor: pointer; }
+.dui-table tbody tr[tabindex]:focus-visible { outline: 2px solid var(--druks-color-accent); outline-offset: -2px; }
+.dui-table tbody tr:is([aria-current='true'], [data-selected='true']:not([tabindex])) > * { background: var(--druks-color-selection-surface); }
+.dui-table .dui-value { display: flex; }
+.dui-table .dui-value > * { overflow: hidden; text-overflow: ellipsis; }
+.dui-table :is(.dui-link, .dui-status) { display: inline-block; max-width: 100%; vertical-align: middle; overflow: hidden; text-overflow: ellipsis; }
+.dui-table .dui-link { min-height: 32px; line-height: 32px; }
+.dui-table .dui-value > .dui-link { width: fit-content; min-height: 0; line-height: inherit; }
+.dui-table .dui-status::before { display: inline-block; margin-right: 7px; }
+.dui-table .dui-links { overflow-x: auto; margin-top: 0; }
+.dui-table :is(.dui-links, .dui-confirm) { flex-wrap: nowrap; }
 .dui-table-empty { font-size: 13px; line-height: 18px; padding: 24px 0; }
 .dui-table-empty:empty { display: none; }
 
@@ -1581,19 +1607,14 @@ a.dui-status:hover { text-decoration: underline; }
   .dui-table-head { align-items: flex-start; flex-direction: column; }
   .dui-columns { flex-direction: column; }
   .dui-columns-sidebar > .dui-column:last-child { flex: 1 1 auto; }
+  /* Times, figures and prose stay on one line. The column widths set
+     how far the table scrolls, even for a long sentence. */
   .dui-table { font-size: 13px; }
-  .dui-table thead th { padding: 10px 12px; }
-  .dui-table :is(td, tbody th) { padding: 12px; }
-  .dui-table tr > :last-child { padding-right: 12px; }
-  /* Times and figures stay on one line. Prose wraps. A long sentence does not
-     set how far the table scrolls. */
-  .dui-table .mono { white-space: nowrap; }
 }
 .dui-chart-mark { stroke: none; }
 
 .dui-form { margin: 16px 0; max-width: 520px; }
 .dui-form-desc { font-size: 13px; line-height: 18px; margin: 0 0 16px; }
-.dui-form-live .dui-action-note:empty { display: none; }
 .dui-form-prose { max-width: none; margin: 0; }
 .dui-form-prose .dui-field { margin-bottom: 8px; }
 .dui-form-prose .dui-field-label {
@@ -1663,7 +1684,6 @@ a.dui-status:hover { text-decoration: underline; }
 .dui-upload::file-selector-button:hover { background: var(--druks-color-surface-raised); color: var(--druks-color-text-primary); border-color: var(--druks-color-text-tertiary); }
 .dui-field-help { font-size: 12px; line-height: 16px; margin-top: 6px; }
 .dui-field-error { font-size: 12px; line-height: 16px; margin-top: 6px; color: var(--druks-color-status-danger); }
-.dui-form-error { font-size: 13px; line-height: 18px; color: var(--druks-color-status-danger); margin: 10px 0; }
 .dui-choices { display: flex; flex-wrap: wrap; gap: 12px 16px; }
 .dui-rows { display: grid; gap: 8px; justify-items: start; }
 .dui-rows-table { width: 100%; border-collapse: collapse; }
@@ -1700,12 +1720,31 @@ a.dui-status:hover { text-decoration: underline; }
 .dui-confirm { display: inline-flex; align-items: center; flex-wrap: wrap; gap: 8px; }
 .dui-confirm-ask { font-size: 13px; line-height: 18px; color: var(--druks-color-text-secondary); }
 
-.dui-action-note { font-size: 13px; line-height: 18px; color: var(--druks-color-status-success); margin: 0; }
-.dui-action-note:empty { display: none; }
+.message-bar {
+  --message-bar-color: var(--druks-color-status-success);
+  display: flex; flex: none; align-items: center; gap: 10px; padding: 10px 14px; margin: 0 0 20px;
+  border: 1px solid var(--message-bar-color); border-radius: 8px;
+  background: var(--druks-color-status-success-surface);
+  font-size: 14px; line-height: 20px; overflow-wrap: anywhere;
+}
+.message-bar[role="alert"] {
+  --message-bar-color: var(--druks-color-status-danger);
+  background: var(--druks-color-status-danger-surface);
+}
+.message-bar > svg { flex: none; color: var(--message-bar-color); }
+.message-bar strong { font-weight: 600; }
+.message-bar button {
+  display: inline-flex; margin-left: auto; padding: 0; border: 0; background: none;
+  color: var(--druks-color-text-tertiary); cursor: pointer;
+}
+@media (max-width: 649px) {
+  .message-bar button {
+    flex: none; width: 44px; height: 44px; margin: -14px -14px -14px auto;
+    align-items: center; justify-content: center;
+  }
+}
 
 .dui-action-broken { color: var(--druks-color-text-tertiary); text-decoration: line-through; cursor: help; }
-.dui-table .dui-link { min-height: 32px; }
-.dui-table .dui-links { margin-top: 0; }
 
 .dui-value { display: inline-flex; flex-direction: column; gap: 2px; }
 .dui-value-desc { font-size: 12px; line-height: 16px; }
@@ -1717,9 +1756,6 @@ a.dui-status:hover { text-decoration: underline; }
 
 .dui-quote { font-size: 14px; line-height: 22px; color: var(--druks-color-text-secondary); max-width: 68ch;
   white-space: pre-wrap; margin: 0; padding-left: 16px; border-left: 1px solid var(--druks-color-border-subtle); }
-
-.dui-row-more { margin-left: 8px; }
-.dui-table .dui-row-detail td { white-space: pre-wrap; color: var(--druks-color-text-secondary); font-size: 12px; line-height: 1.6; padding-top: 0; }
 
 .dui-page > .page-shell-body > * { margin-top: 32px; margin-bottom: 0; }
 .dui-page > .page-shell-body > :first-child { margin-top: 0; }
@@ -1736,7 +1772,8 @@ a.dui-status:hover { text-decoration: underline; }
 }
 
 .dui-page > .page-shell-body > .dui-parent + .dui-page-head { margin-top: 16px; }
-.dui-page > .page-shell-body > .dui-tabs { margin-top: 20px; }
+.dui-page > .page-shell-body > .dui-tabs { margin-top: 24px; }
+.dui-page > .page-shell-body > .dui-tabs + * { margin-top: 24px; }
 
 .dui-section, .dui-card, .dui-column { display: flex; flex-direction: column; }
 .dui-section { gap: 16px; }
@@ -1756,7 +1793,7 @@ a.dui-status:hover { text-decoration: underline; }
 .dui-card-title,
 .dui-card-desc { overflow-wrap: anywhere; }
 
-:is(.dui-action, .dui-link, .dui-tab, .dui-retry, .dui-parent, .dui-checkbox,
+:is(.dui-action, .dui-link, .dui-retry, .dui-parent, .dui-checkbox,
     .dui-choice input, .dui-input, .dui-gallery-item, .dui-dialog-close,
     .dui-decision .review-btn, a.dui-card):focus-visible {
   outline: 2px solid var(--druks-color-accent);

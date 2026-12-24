@@ -405,7 +405,7 @@ def declare_records(app: type[App], manifest: spec.App) -> None:
     for record in manifest.records:
         for field in record.fields:
             if field.many and field.type in records:
-                owners.setdefault(field.type, []).append(record.name)
+                owners.setdefault(field.type, []).append(record)
     plain_types = {"number": float, "boolean": bool, "time": datetime, "approval": dict}
     services = {service.slug: service for service in registry.service_registry.declared()}
     for record in manifest.records:
@@ -423,16 +423,19 @@ def declare_records(app: type[App], manifest: spec.App) -> None:
         # A listed row belongs to one row of one of the records that list it.
         owner_links = []
         for owner in owners.get(record.name, []):
-            owner_link = f"_{models.snake_name(owner)}_id"
-            owner_links.append(owner_link)
-            annotations[owner_link] = Mapped[int | None]
-            attributes[owner_link] = mapped_column(
-                ForeignKey(f"{app.table_prefix}{models.snake_name(owner)}.id", ondelete="CASCADE")
+            owner_links.append(owner.link_column)
+            annotations[owner.link_column] = Mapped[int | None]
+            owner_table = f"{app.table_prefix}{models.snake_name(owner.name)}"
+            attributes[owner.link_column] = mapped_column(
+                ForeignKey(f"{owner_table}.id", ondelete="CASCADE")
             )
+        title_attribute = None
         for position, field in enumerate(record.fields):
             if field.many and field.type in records:
                 continue
             attribute = f"value_{position}"
+            if field.title:
+                title_attribute = attribute
             if field.type == "file":
                 # The check refuses a file as a key, so a file column is never unique.
                 annotations[attribute] = Mapped[File | None]
@@ -487,6 +490,12 @@ def declare_records(app: type[App], manifest: spec.App) -> None:
                             *owner_links, field.name, postgresql_nulls_not_distinct=True
                         )
                     )
+        if title_attribute:
+            # A workflow can give a row its title after the row already has a key.
+            fallback = attributes.get("__str__", base.__str__)
+            attributes["__str__"] = lambda self, title=title_attribute, fallback=fallback: (
+                getattr(self, title) or fallback(self)
+            )
         if record.name in skipping:
             annotations["versions"] = Mapped[dict | None]
             attributes["versions"] = mapped_column("_versions", JSONB)

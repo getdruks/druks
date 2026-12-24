@@ -8,6 +8,8 @@ function status(overrides: Partial<SubjectStatus>): SubjectStatus {
     state: 'running',
     run: null,
     kind: 'software_factory.build',
+    label: 'Build',
+    canRetry: false,
     agent: null,
     gate: null,
     failure: null,

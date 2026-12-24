@@ -98,9 +98,10 @@ class RunResponse(Schema):
     # The app that declares the run's kind, or None for a Workflow file. A subject's timeline
     # lists the runs of every app.
     app: str | None
-    # The durable kind ("software_factory.build"). ``label`` is its display name ("Build").
+    # The durable kind ("software_factory.build"). ``label`` is the name of its workflow
+    # for a person ("Build").
     kind: str
-    label: DisplayLabel = Field(validation_alias="kind")
+    label: str
     retry_from: str | None = None
     state: RunState
     failure: str | None = Field(default=None, validation_alias="failure_message")
@@ -119,13 +120,21 @@ class ActiveRunResponse(Schema):
     model_config = ConfigDict(from_attributes=True)
 
     id: str
-    label: DisplayLabel = Field(validation_alias="kind")
+    label: str
     state: RunState
     subject_key: str | None
     # A running run names its step: the agent call that runs, and the phase it pushed.
     agent_label: DisplayLabel | None = Field(validation_alias="running_agent")
     phase: str | None = Field(validation_alias="live_phase")
     phase_ends_at: datetime | None = Field(validation_alias="live_phase_ends_at")
+
+
+class WorkflowStart(Schema):
+    """The answer of the start of a workflow of an App file or a Workflow file: the id of
+    the run, and the sentence that the page shows."""
+
+    id: str
+    message: str
 
 
 # A subject id is a string wherever it is read — the URL segment, the DBOS
@@ -150,31 +159,37 @@ class SubjectSummary(Schema):
 
 class SubjectStatus(Schema):
     # The subject's lifecycle status for the dashboard lane. The read side derives
-    # it and never stores it. ``state`` is the state of the run driving the
-    # subject. It is None when no run drives it. Everything else is a fact the
+    # it and never stores it. ``state`` is the state of the status run of the
+    # subject. It is None when the subject has none. Everything else is a fact the
     # app's UI renders its own copy from. The platform ships no prose.
     state: RunState | None = None
-    # The driving run's id — identity, so that an app page can name it in a block
+    # The status run's id — identity, so that an app page can name it in a block
     # (GateControls) without reaching for the platform's own read side.
     run: str | None = None
-    # The driving run's kind and, while running, its latest agent call's agent.
+    # The status run's kind and, while running, its latest agent call's agent.
     kind: str | None = None
     agent: str | None = None
+    # The label of the workflow of the status run.
+    label: str | None = None
+    # Whether the caller can start this failed workflow again.
+    can_retry: bool = False
     # A parked run's gate identity. The app's UI maps it to its own words. The
     # ask's content rides the timeline's ``input_request``.
     gate: str | None = None
-    # The driving run's message: a crash's error, or the reason the operator typed
+    # The status run's message: a crash's error, or the reason the operator typed
     # at cancel. It is a message, not a state. Read ``state`` to tell failed from
-    # cancelled from orphaned. ``reason`` is its machine-readable classification
+    # cancelled. ``reason`` is its machine-readable classification
     # (``gate_timeout``): an unanswered gate, not a crash.
     failure: str | None = None
     reason: str | None = None
     # When Druks last picked this subject up, and whose work it is. A subject with
     # a row of its own keeps these in its own columns. One that is identity alone
-    # has only the driving run, which is what everything above already comes from.
+    # has only the status run, which is what everything above already comes from.
     triggered_at: datetime | None = None
+    # The last update of a finished, failed, cancelled or orphaned run.
+    finished_at: datetime | None = None
     account_username: str | None = None
-    # The driving run's live phase while it runs: a start-up step, a wait, or the
+    # The status run's live phase while it runs: a start-up step, a wait, or the
     # agent at work. The shell supplies the words. A timed phase carries the time
     # when it ends separately.
     phase: str | None = None

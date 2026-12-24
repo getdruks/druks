@@ -1,4 +1,4 @@
-from collections.abc import Sequence
+from collections.abc import Iterable, Sequence
 from dataclasses import dataclass
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
@@ -51,11 +51,13 @@ from druks.durable.engine import _step_engine, enqueue_in_transaction
 from druks.durable.enums import (
     ACTIVE_STATES,
     OPEN_STATES,
+    STOPPED_STATES,
     AgentCallStatus,
     RunState,
     WorkflowEvent,
 )
 from druks.durable.exceptions import AgentCallNotFound, ArtifactContentMissing
+from druks.durable.schemas import get_display_label
 from druks.events.models import Event
 from druks.harnesses.artifacts import normalize_token_usage
 from druks.models import Base
@@ -166,6 +168,14 @@ class Run(Base):
     def workflow(self) -> "type[Workflow] | None":
         """The workflow this run is of, or None when no loaded app declares its kind."""
         return get_workflow(self.kind)
+
+    @property
+    def label(self) -> str:
+        """The name of this run's workflow for a person. A run whose kind no loaded app
+        declares keeps the words of its kind."""
+        if self.workflow:
+            return self.workflow.get_label()
+        return get_display_label(self.kind)
 
     @property
     def app(self) -> str | None:
@@ -358,10 +368,17 @@ class Run(Base):
             cls.input_request["presentation"].as_string() != "",
             sqlalchemy.case(
                 (approver.is_not(None), approver == account.username),
-                else_=cls.account_id.in_(
-                    select(Account.id).where((Account.id == account.id) | Account.is_default)
-                ),
+                else_=cls.is_owned_by(account),
             ),
+        )
+
+    @classmethod
+    def is_owned_by(cls, account: Account) -> sqlalchemy.ColumnElement:
+        """Whether the run is the run of ``account``, or a run of the default account,
+        which belongs to every operator. A run that starts with no operator takes the
+        default account, which can be a service account that nobody signs in as."""
+        return cls.account_id.in_(
+            select(Account.id).where((Account.id == account.id) | Account.is_default)
         )
 
     @classmethod
@@ -396,45 +413,100 @@ class Run(Base):
         return (await session.scalars(statement)).first()
 
     @classmethod
-    async def get_latest_for_subjects(
+    async def get_status_runs_for_subjects(
         cls,
         session: AsyncSession,
         identities: list[tuple[str, str]],
         *,
         workflows: Sequence[str],
+        account: Account | None,
     ) -> dict[tuple[str, str], "Run"]:
-        """The driving run of each subject among ``workflows``, keyed by its
-        ``(subject_type, subject_id)``: get_latest_for_subject for subjects of any type
-        in one statement. Agent calls come with it. The status read needs the latest
-        agent of every running row."""
-        subject_type = (
-            workflow_status.c.attributes["subject_type"].as_string().label("subject_type")
-        )
-        subject_id = workflow_status.c.attributes["subject_id"].as_string().label("subject_id")
-        driving = (
-            select(
-                subject_type,
-                subject_id,
-                cls.id.label("run_id"),
-                func.row_number()
-                .over(
-                    partition_by=(subject_type, subject_id),
-                    order_by=(is_dequeued(cls.id).desc(), cls.created_at.desc(), cls.id.desc()),
-                )
-                .label("rank"),
-            )
-            .join_from(cls, workflow_status, workflow_status.c.workflow_uuid == cls.id)
-            .where(tuple_(subject_type, subject_id).in_(identities), cls.kind.in_(workflows))
-            .subquery()
-        )
+        """The status run of each subject among ``workflows``, keyed by its
+        ``(subject_type, subject_id)``. Agent calls come with it. The status read
+        needs the latest agent of every running row.
+
+        ``get_status_runs`` picks the run that gives the subject its status."""
+        status_runs = cls.get_status_runs(workflows, account, identities=identities)
         statement = (
-            select(driving.c.subject_type, driving.c.subject_id, cls)
-            .join_from(cls, driving, driving.c.run_id == cls.id)
-            .where(driving.c.rank == 1)
+            select(status_runs.c.subject_type, status_runs.c.subject_id, cls)
+            .join_from(cls, status_runs, status_runs.c.run_id == cls.id)
             .options(selectinload(cls.agent_calls))
         )
         rows = await session.execute(statement)
         return {(found_type, found_id): run for found_type, found_id, run in rows}
+
+    @classmethod
+    async def list_retryable_ids(
+        cls, session: AsyncSession, runs: Iterable["Run"], account: Account | None
+    ) -> set[str]:
+        """The ids of the failed runs among ``runs`` that ``account`` can start again: the
+        account sees the run, and the chat of the run, when it has one, is not deleted. The
+        caller checks that the account can use the workflows of ``runs``."""
+        # The chat module imports the durable package. This import cannot be at the top.
+        from druks.chat.models import Conversation  # noqa: PLC0415
+
+        failed_run_ids = [run.id for run in runs if run.state == RunState.FAILED]
+        if not account or not failed_run_ids:
+            return set()
+        statement = (
+            select(cls.id)
+            .outerjoin(Conversation, Conversation.id == cls.conversation_id)
+            .where(cls.id.in_(failed_run_ids), cls.is_visible_to(account), Conversation.is_active)
+        )
+        return set(await session.scalars(statement))
+
+    @classmethod
+    def get_status_runs(
+        cls,
+        workflows: Sequence[str],
+        account: Account | None,
+        *,
+        identities: Sequence[tuple[str, str]] | None = None,
+    ) -> sqlalchemy.Subquery:
+        """The status run of each subject: the run that gives it its status across workflows.
+        A person who sees the row sees its status even when they cannot
+        start the workflow.
+
+        For each workflow, use its newest start or the run that DBOS dequeued
+        if others wait in line. Across workflows, the oldest open question for
+        the caller comes first, then other open questions, work in progress,
+        a failure, a cancelled or orphaned run, and the last success. A person
+        still has to look at a failure, so the cancellation of another workflow
+        does not hide it. For successes, use the last finish.
+        The newest start breaks ties, then the highest run id."""
+        ranked = cls._get_ranked_runs(workflows, account)
+        # ast-grep-ignore: rule-2 -- An empty list selects no subjects. None selects all.
+        if identities is not None:
+            columns = ranked.selected_columns
+            subject = tuple_(columns.subject_type, columns.subject_id)
+            ranked = ranked.where(subject.in_(identities))
+        runs = ranked.subquery()
+        run = runs.c
+        identity = (run.subject_type, run.subject_id)
+        priority = sqlalchemy.case(
+            (run.needs_answer, 0),
+            (run.state == RunState.PARKED, 1),
+            (run.state.in_(ACTIVE_STATES), 2),
+            (run.state == RunState.FAILED, 3),
+            (run.state.in_(STOPPED_STATES), 4),
+            else_=5,
+        )
+        asked_at = sqlalchemy.case((run.needs_answer, run.input_requested_at))
+        finished_at = sqlalchemy.case((run.state == RunState.FINISHED, run.updated_at))
+        return (
+            select(runs)
+            .where(run.rank == 1)
+            .distinct(*identity)
+            .order_by(
+                *identity,
+                priority,
+                asked_at,
+                finished_at.desc(),
+                run.created_at.desc(),
+                run.run_id.desc(),
+            )
+            .subquery()
+        )
 
     @classmethod
     async def list_latest_for_workflows(
@@ -559,58 +631,46 @@ class Run(Base):
 
     @classmethod
     def open_subject_ids(cls, subject_type: str, *, workflows: Sequence[str]) -> Select:
-        """The subjects of ``subject_type`` whose run that speaks among ``workflows`` has not
-        handed off, that run's most recent first — a subquery their own read composes."""
-        state = state_expression(cls.id, cls.input_gate).label("state")
-        subject_id = workflow_status.c.attributes["subject_id"].as_string().label("subject_id")
-        driving = (
-            select(
-                subject_id,
-                state,
-                cls.created_at,
-                func.row_number()
-                .over(
-                    partition_by=subject_id,
-                    order_by=(is_dequeued(cls.id).desc(), cls.created_at.desc(), cls.id.desc()),
-                )
-                .label("rank"),
-            )
-            .join_from(cls, workflow_status, workflow_status.c.workflow_uuid == cls.id)
-            .where(
-                workflow_status.c.attributes["subject_type"].as_string() == subject_type,
-                cls.kind.in_(workflows),
-            )
-            .subquery()
-        )
+        """The subjects of ``subject_type`` whose status run among ``workflows`` has not
+        handed off, that run's most recent first — a subquery their own read composes.
+        ``get_status_runs`` picks the run, so a subject is open when its status is.
+        Cancelled work is not open: the person who cancelled it does not want it back in
+        the list."""
+        status_runs = cls.get_status_runs(workflows, None)
         return (
-            select(driving.c.subject_id)
+            select(status_runs.c.subject_id)
             .where(
-                driving.c.rank == 1,
-                driving.c.state.in_([run_state.value for run_state in OPEN_STATES]),
+                status_runs.c.subject_type == subject_type,
+                status_runs.c.state.in_([run_state.value for run_state in OPEN_STATES]),
             )
-            .order_by(driving.c.created_at.desc())
+            .order_by(status_runs.c.created_at.desc())
         )
 
     @classmethod
-    def get_open_subjects(
+    def _get_ranked_runs(
         cls,
-        *,
-        workflows: Sequence[str] | None = None,
-        states: Sequence[RunState] = OPEN_STATES,
-        include_subjectless: bool = False,
+        workflows: Sequence[str] | None,
         account: Account | None,
+        *,
+        include_subjectless: bool = False,
     ) -> Select:
-        """Current runs per kind and subject that ``account`` sees, as
-        ``is_visible_to`` says. The query ranks them before it filters by state."""
+        """The runs of each workflow, their rank on each subject and whether
+        they need an answer from the caller.
+
+        The run that DBOS took from the queue ranks first while it works or
+        waits for an answer. Otherwise the newest start ranks first. The
+        highest run id breaks ties. Each run without a subject ranks on its own."""
+        needs_answer = cls.needs_answer_from(account) if account else sqlalchemy.false()
         state = state_expression(cls.id, cls.input_gate).label("state")
         attributes = workflow_status.c.attributes
         subject_type = attributes["subject_type"].as_string().label("subject_type")
         subject_id = attributes["subject_id"].as_string().label("subject_id")
         subject_key = attributes["subject_key"].as_string().label("subject_key")
-        driving = select(
+        ranked = select(
             subject_type,
             subject_id,
             subject_key,
+            needs_answer.label("needs_answer"),
             cls.id.label("run_id"),
             cls.kind,
             cls.account_id,
@@ -637,26 +697,60 @@ class Run(Base):
         )
         # ast-grep-ignore: rule-2 -- An empty list permits no workflow. None permits all.
         if workflows is not None:
-            driving = driving.where(cls.kind.in_(workflows))
+            ranked = ranked.where(cls.kind.in_(workflows))
         if not include_subjectless:
-            driving = driving.where(subject_id.is_not(None))
-        driving = driving.where(cls.is_visible_to(account)).subquery()
+            ranked = ranked.where(subject_id.is_not(None))
+        return ranked
+
+    @classmethod
+    def get_open_subjects(
+        cls,
+        *,
+        workflows: Sequence[str] | None = None,
+        states: Sequence[RunState] = OPEN_STATES,
+        include_subjectless: bool = False,
+        account: Account | None,
+    ) -> Select:
+        """Current runs per kind and subject that ``account`` sees, as
+        ``is_visible_to`` says. The query ranks them before it filters by state."""
+        ranked = cls._get_ranked_runs(workflows, account, include_subjectless=include_subjectless)
+        visible = ranked.where(cls.is_visible_to(account)).subquery()
         latest_call_id = (
             select(AgentCall.id)
-            .where(AgentCall.run_id == driving.c.run_id)
+            .where(AgentCall.run_id == visible.c.run_id)
             .order_by(AgentCall.created_at.desc(), AgentCall.id.desc())
             .limit(1)
             .scalar_subquery()
             .label("latest_call_id")
         )
         return (
-            select(driving, latest_call_id)
+            select(visible, latest_call_id)
             .where(
-                driving.c.rank == 1,
-                driving.c.state.in_([run_state.value for run_state in states]),
+                visible.c.rank == 1,
+                visible.c.state.in_([run_state.value for run_state in states]),
             )
-            .order_by(driving.c.created_at.desc(), driving.c.run_id.desc())
+            .order_by(visible.c.created_at.desc(), visible.c.run_id.desc())
         )
+
+    @classmethod
+    def get_dashboard_runs(cls, account: Account, workflows: Sequence[str]) -> sqlalchemy.Subquery:
+        """The runs of ``workflows`` that the Dashboard of ``account`` counts and lists:
+        each question for them, and the work and the failures that ``is_owned_by``
+        gives them."""
+        runs = cls.get_open_subjects(
+            workflows=workflows,
+            states=(RunState.PARKED, RunState.RUNNING, RunState.FAILED, RunState.ORPHANED),
+            include_subjectless=True,
+            account=account,
+        ).order_by(None)
+        run = runs.selected_columns
+        owned_run_ids = select(cls.id).where(cls.is_owned_by(account))
+        return runs.where(
+            sqlalchemy.case(
+                (run.state == RunState.PARKED, run.needs_answer),
+                else_=run.run_id.in_(owned_run_ids),
+            )
+        ).subquery()
 
     @classmethod
     async def get_duration(cls, run_id: str, kind: str) -> timedelta:

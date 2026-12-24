@@ -1,20 +1,22 @@
-import { useEffect, useRef, type ReactNode } from 'react'
+import { useEffect, useRef, useState, type ReactNode } from 'react'
 import { Menu, X } from 'lucide-react'
 import { Link, useLocation } from 'wouter'
 
 import brandLockup from '../foundation/brand-lockup.svg?raw'
-import type { Account } from '../api/types'
+
+const DESKTOP_QUERY = '(min-width: 650px)'
 
 export function Sidebar({
-  account,
   home,
+  hasBrandName = true,
   children,
 }: {
-  account: Account
   home: string
-  children: ReactNode | ((surface: 'desktop' | 'drawer') => ReactNode)
+  hasBrandName?: boolean
+  children: ReactNode
 }) {
   const [location] = useLocation()
+  const [isDesktop, setIsDesktop] = useState(() => window.matchMedia(DESKTOP_QUERY).matches)
   const drawer = useRef<HTMLDialogElement>(null)
   const opener = useRef<HTMLButtonElement>(null)
 
@@ -23,25 +25,26 @@ export function Sidebar({
   }, [location])
 
   useEffect(() => {
-    const desktop = window.matchMedia('(min-width: 650px)')
-    const closeOnDesktop = () => {
-      if (desktop.matches) drawer.current?.close()
-    }
-    desktop.addEventListener('change', closeOnDesktop)
-    return () => desktop.removeEventListener('change', closeOnDesktop)
+    const desktop = window.matchMedia(DESKTOP_QUERY)
+    const updateIsDesktop = () => setIsDesktop(desktop.matches)
+    desktop.addEventListener('change', updateIsDesktop)
+    return () => desktop.removeEventListener('change', updateIsDesktop)
   }, [])
 
-  const content = (surface: 'desktop' | 'drawer') => (
+  const content = (
     <>
       <Link href={home} className="sidebar-brand brand-lockup" aria-label="Druks home">
-        <span aria-hidden="true" dangerouslySetInnerHTML={{ __html: brandLockup }} />
+        <span
+          className={hasBrandName ? undefined : 'brand-mark'}
+          aria-hidden="true"
+          dangerouslySetInnerHTML={{ __html: brandLockup }}
+        />
       </Link>
-      {typeof children === 'function' ? children(surface) : children}
-      <div className="sidebar-account" title={account.username}>
-        {account.username}
-      </div>
+      {children}
     </>
   )
+
+  if (isDesktop) return <aside className="sidebar" aria-label="Druks navigation">{content}</aside>
 
   return (
     <>
@@ -58,16 +61,12 @@ export function Sidebar({
       >
         <Menu size={20} aria-hidden="true" />
       </button>
-      <aside className="sidebar sidebar-desktop" aria-label="Druks navigation">
-        {content('desktop')}
-      </aside>
       <dialog
         ref={drawer}
         className="sidebar-drawer"
         aria-label="Druks navigation"
-        onCancel={(event) => event.stopPropagation()}
-        onClose={() => {
-          if (drawer.current?.returnValue !== 'navigation' && !opener.current?.closest('[hidden]'))
+        onClose={(event) => {
+          if (event.currentTarget.returnValue !== 'navigation' && !opener.current?.closest('[hidden]'))
             opener.current?.focus()
         }}
         onClick={(event) => {
@@ -88,7 +87,7 @@ export function Sidebar({
           >
             <X size={20} aria-hidden="true" />
           </button>
-          {content('drawer')}
+          {content}
         </div>
       </dialog>
     </>

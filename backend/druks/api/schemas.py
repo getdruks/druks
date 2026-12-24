@@ -28,6 +28,7 @@ class CancelRunResponse(Schema):
 
 class RetryRunResponse(Schema):
     run: str
+    message: str
 
 
 class RunDetailResponse(Schema):
@@ -131,6 +132,12 @@ class DashboardQuestion(Schema):
     agent: str | None
     question: str
     asked_at: datetime
+
+
+class DashboardWaitingCounts(Schema):
+    total: int
+    by_app: dict[str, int]
+    by_page: dict[str, int]
 
 
 class DashboardOverview(Schema):

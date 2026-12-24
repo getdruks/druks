@@ -52,6 +52,8 @@ const status: SubjectResponse['status'] = {
   state: 'parked',
   run: 'newer',
   kind: 'notes.summarize',
+  label: 'Summarize',
+  canRetry: false,
   agent: null,
   gate: 'review',
   failure: null,
@@ -98,7 +100,6 @@ function mount(page: 'subject' | 'work', path: string) {
 beforeEach(() => {
   vi.mocked(subjectApi.read).mockResolvedValue(subject)
   vi.mocked(buildApi.workItem).mockResolvedValue(item)
-  Element.prototype.scrollIntoView = vi.fn()
 })
 afterEach(() => {
   cleanup()

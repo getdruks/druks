@@ -8,6 +8,8 @@ import { chatApi } from '../chat/api'
 import { api, identityApi } from '../api/client'
 import type { Account, Action, AgentListEntry, App, Block, Field, Identity } from '../api/types'
 import type { Conversation, ConversationAction, Message, Question, RunStatus } from '../chat/state'
+import { ActionMessageProvider } from '../components/MessageBar'
+import { dashboardWaitingQuery } from '../lib/dashboard'
 import { UserPreferencesProvider } from '../lib/preferences'
 import { ChatPage } from './ChatPage'
 
@@ -45,9 +47,11 @@ function mount(path = `/chat/${conversation.id}`, timezone?: string, account = a
   window.history.replaceState(null, '', path)
   const client = new QueryClient({ defaultOptions: { queries: { retry: false } } })
   const page = <Router>
-    <Route path="/chat/:id?">{(params) => <ChatPage id={params.id} account={account} />}</Route>
+    <ActionMessageProvider>
+      <Route path="/chat/:id?">{(params) => <ChatPage id={params.id} account={account} />}</Route>
+    </ActionMessageProvider>
   </Router>
-  if (timezone) vi.spyOn(api, 'getPersonalSettings').mockResolvedValue({ timezone, theme: 'system', notificationChannelId: null, chatSubscription: null })
+  if (timezone) vi.spyOn(api, 'getPersonalSettings').mockResolvedValue({ timezone, theme: 'system', notificationChannelId: null, chatSubscription: null, dockApps: null })
   render(<StrictMode><QueryClientProvider client={client}>
     {timezone ? <UserPreferencesProvider accountId="operator">{page}</UserPreferencesProvider> : page}
   </QueryClientProvider></StrictMode>)
@@ -729,6 +733,18 @@ describe('Chat questions', () => {
     await waitFor(() => expect(turn.queryByRole('button', { name: 'Postgres' })).toBeNull())
     expect(chatApi.send).toHaveBeenCalledExactlyOnceWith(conversation.id, 'Postgres')
     expect(turn.getByText('Your answer').nextElementSibling!.textContent).toBe('Postgres')
+  })
+
+  it('refreshes the waiting count when a person answers a question', async () => {
+    vi.mocked(chatApi.get).mockResolvedValue(asked({ question: runs }))
+    vi.mocked(chatApi.send).mockResolvedValue(answer('Build 7'))
+    const client = mount()
+    client.setQueryData(dashboardWaitingQuery.queryKey, { total: 1, byPage: {}, byApp: {} })
+    await connected()
+
+    fireEvent.click(screen.getByRole('button', { name: 'Build 7' }))
+
+    await waitFor(() => expect(client.getQueryState(dashboardWaitingQuery.queryKey)?.isInvalidated).toBe(true))
   })
 
   it('takes the keys when it shows, moves with the arrow keys, and sends a choice by its number', async () => {

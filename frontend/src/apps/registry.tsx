@@ -27,11 +27,11 @@ export interface AppUI {
   /** The app's default destination. Defaults to /<name>. */
   home?: string
   routes: AppRoute[]
-  // Subnav tabs as (url, label) pairs, for an app whose pages are its own
+  // The links of the column as (url, label) pairs, for an app whose pages are its own
   // JavaScript. A Python-page app leaves this off and declares
   // ``App.navigation`` on its backend class instead.
   navigation?: [string, string][]
-  // When set, the shell asks this for the tabs so an app can hide pages that
+  // When set, the shell asks this for the links of the column so an app can hide pages that
   // only apply under a given setting.
   navigationFor?: (settings?: AppsSettingsResponse) => [string, string][]
   // Where a feed row about one of this app's subjects navigates. The shell knows

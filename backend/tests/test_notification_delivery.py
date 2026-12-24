@@ -728,7 +728,7 @@ async def test_an_approval_writes_a_block_context_as_a_list_and_a_table(druks_db
     body = (
         "# Review\n\n"
         f"- **Note**: [Rack 3](https://druks.example/field_notes/notes/{note.id})\n"
-        "- **Work**: needs you\n\n"
+        "- **Work**: Needs you\n\n"
         "| Fan | Speed |\n| --- | ---: |\n| front | 1,200 rpm |"
     )
     assert ask["body"] == body
@@ -848,7 +848,7 @@ async def test_an_approval_keeps_its_blocks_beside_their_text_form(druks_db):
         f"### Field Notes\n\nnote {note.id}\n\n"
         "# Review: Plan\n\n"
         f"- **Note**: [Rack 3](https://druks.example/field_notes/notes/{note.id})\n"
-        "- **Work**: needs you\n\n"
+        "- **Work**: Needs you\n\n"
         "[All notes](https://druks.example/field_notes)\n\n"
         "Nowhere\n\n"
         "Which rack?\n- Rack 3\n\n"

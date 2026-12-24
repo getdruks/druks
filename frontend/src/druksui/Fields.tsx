@@ -23,66 +23,85 @@ export function Fields({
   resets: number
   onChange: (name: string, value: unknown) => void
   onBlur?: () => void
-  layout?: 'stack' | 'prose' | 'row'
+  layout?: 'stack' | 'prose' | 'row' | 'inplace'
 }) {
   // A page can hold two forms that both take a "body". The id that a label points
   // at thus belongs to this form, not to the field name alone.
   const form = useId()
-  return (
-    <>
-      {fields.map((field, index) => {
-        const id = `${form}${field.name}`
-        const help = field.helpText ? `${id}-help` : ''
-        const error = errors[field.name] ? `${id}-error` : ''
-        const describedBy = [help, error].filter(Boolean).join(' ') || undefined
-        // Radio and multi-select are a group of inputs, not one input. The label then
-        // names the group. It does not point at an id that no element has.
-        const isGroup = ['radio', 'multi_select', 'rows'].includes(field.field)
-        const name = (
-          <>
-            {field.label}
-            {field.isRequired && <span className="dui-field-required"> *</span>}
-          </>
-        )
-        return (
-          <div key={field.name} className="dui-field">
-            {isGroup ? (
-              <div className="dui-field-label" id={`${id}-label`}>
-                {name}
-              </div>
-            ) : (
-              <label className="dui-field-label" htmlFor={id}>
-                {name}
-              </label>
-            )}
-            <Input
-              field={field}
-              id={id}
-              value={values[field.name]}
-              onChange={onChange}
-              onBlur={
-                ['text', 'text_area', 'number', 'secret'].includes(field.field) ? onBlur : undefined
-              }
-              describedBy={describedBy}
-              isInvalid={Boolean(errors[field.name])}
-              resets={resets}
-              isTitle={layout === 'prose' && index === 0}
-            />
-            {field.helpText && (
-              <div className="dui-field-help dim" id={help}>
-                {field.helpText}
-              </div>
-            )}
-            {errors[field.name] && (
-              <div className="dui-field-error" role="alert" id={error}>
-                {errors[field.name]}
-              </div>
-            )}
+  const isInPlace = layout === 'inplace'
+  const controls = []
+  const shortFields = []
+  let shortFieldsIndex = 0
+  for (const [index, field] of fields.entries()) {
+    const id = `${form}${field.name}`
+    const help = field.helpText ? `${id}-help` : ''
+    const error = errors[field.name] ? `${id}-error` : ''
+    const describedBy = [help, error].filter(Boolean).join(' ') || undefined
+    // Radio and multi-select are a group of inputs, not one input. The label then
+    // names the group. It does not point at an id that no element has.
+    const isGroup = ['radio', 'multi_select', 'rows'].includes(field.field)
+    const name = (
+      <>
+        {field.label}
+        {field.isRequired && <span className="dui-field-required"> *</span>}
+      </>
+    )
+    const hasOwnCard = isInPlace && ['text_area', 'upload', 'multi_upload'].includes(field.field)
+    const control = (
+      <div key={field.name} className={hasOwnCard ? 'dui-card' : 'dui-field'}>
+        {hasOwnCard && (
+          <div className="dui-card-title">
+            <label htmlFor={id}>{name}</label>
+            {field.field === 'text_area' && field.isMarkdown && <span>Markdown</span>}
           </div>
-        )
-      })}
-    </>
-  )
+        )}
+        {isGroup && (
+          <div className="dui-field-label" id={`${id}-label`}>
+            {name}
+          </div>
+        )}
+        {!hasOwnCard && !isGroup && (
+          <label className="dui-field-label" htmlFor={id}>
+            {name}
+          </label>
+        )}
+        <Input
+          field={field}
+          id={id}
+          value={values[field.name]}
+          onChange={onChange}
+          onBlur={
+            ['text', 'text_area', 'number', 'secret'].includes(field.field) ? onBlur : undefined
+          }
+          describedBy={describedBy}
+          isInvalid={Boolean(errors[field.name])}
+          resets={resets}
+          isTitle={layout === 'prose' && index === 0}
+          isInPlace={isInPlace}
+        />
+        {field.helpText && (
+          <div className="dui-field-help dim" id={help}>
+            {field.helpText}
+          </div>
+        )}
+        {errors[field.name] && (
+          <div className="dui-field-error" role="alert" id={error}>
+            {errors[field.name]}
+          </div>
+        )}
+      </div>
+    )
+    if (isInPlace && !hasOwnCard) {
+      if (!shortFields.length) shortFieldsIndex = controls.length
+      shortFields.push(control)
+    } else {
+      controls.push(control)
+    }
+  }
+  if (shortFields.length) {
+    controls.splice(shortFieldsIndex, 0, <div key={form} className="dui-card">{shortFields}</div>)
+  }
+  return <>{controls}</>
 }
 
 function Input({
@@ -95,6 +114,7 @@ function Input({
   isInvalid,
   resets,
   isTitle,
+  isInPlace = false,
 }: {
   field: Field
   id: string
@@ -105,6 +125,7 @@ function Input({
   isInvalid: boolean
   resets: number
   isTitle: boolean
+  isInPlace?: boolean
 }) {
   const picker = useRef<HTMLInputElement>(null)
   const timeZone = useTimezone()
@@ -156,8 +177,8 @@ function Input({
           onBlur={onBlur}
         />
       )
-    case 'text_area':
-      if (field.isMarkdown) {
+    case 'text_area': {
+      if (field.isMarkdown && !isInPlace) {
         return (
           <MarkdownEditor
             key={resets}
@@ -183,17 +204,23 @@ function Input({
           />
         )
       }
+      let rows = field.rows
+      if (field.isMarkdown) {
+        const lines = field.value.split('\n').length
+        rows = Math.max(rows, 6, Math.min(15, lines + 4))
+      }
       return (
         <textarea
           {...shared}
           className="dui-input"
-          rows={field.rows}
+          rows={rows}
           placeholder={field.placeholder}
           value={String(value ?? '')}
           onChange={(event) => onChange(field.name, event.target.value)}
           onBlur={onBlur}
         />
       )
+    }
     case 'date_time':
       return (
         <input

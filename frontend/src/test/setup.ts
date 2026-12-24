@@ -1,5 +1,7 @@
 import { beforeEach, vi } from 'vitest'
 
+Element.prototype.scrollIntoView = vi.fn()
+
 beforeEach(() => {
   // jsdom has no DataTransfer. File inputs in tests receive File[] through
   // fireEvent.change, so the replacement selection uses the same shape.

@@ -76,6 +76,7 @@ import type {
   LinkedNumber,
   DashboardOverview,
   DashboardSchedules,
+  DashboardWaitingCounts,
   UnlinkedNumber,
   WahaSession,
 } from './types'
@@ -283,11 +284,7 @@ async function sendOperation(method: string, path: string, body: unknown): Promi
   }
   const text = await response.text()
   if (!text) return undefined
-  try {
-    return JSON.parse(text)
-  } catch {
-    return undefined
-  }
+  return JSON.parse(text)
 }
 
 export function eventQuery(params: EventFilters & { limit?: number; before?: string; cursor?: string }): string {
@@ -299,6 +296,7 @@ export function eventQuery(params: EventFilters & { limit?: number; before?: str
 }
 
 export const api = {
+  dashboardWaiting: () => getJSON<DashboardWaitingCounts>('/api/dashboard/waiting'),
   dashboardOverview: (app?: string) => getJSON<DashboardOverview>(
     `/api/dashboard/overview${app ? `?app=${encodeURIComponent(app)}` : ''}`,
   ),
@@ -350,7 +348,7 @@ export const api = {
   cancelRun: (runId: string, reason: string) =>
     postJSON<{ run: string; result: string }>(`/api/runs/${runId}/cancel`, { reason }),
   retryRun: (runId: string) =>
-    postJSON<{ run: string }>(`/api/runs/${runId}/retry`, undefined),
+    postJSON<{ run: string; message: string }>(`/api/runs/${runId}/retry`, undefined),
   listEvents: (params: EventFilters & { limit?: number; before?: string } = {}) => {
     const query = eventQuery(params)
     return getJSON<FeedResponse>(`/api/events${query ? `?${query}` : ''}`)

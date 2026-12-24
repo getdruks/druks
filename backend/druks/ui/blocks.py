@@ -3,7 +3,7 @@ from collections.abc import Iterable, Iterator, Sequence
 from datetime import UTC, datetime
 from decimal import Decimal
 from typing import TYPE_CHECKING, Annotated, Literal, TypeVar
-from urllib.parse import quote
+from urllib.parse import quote, urlencode
 
 from pydantic import (
     AfterValidator,
@@ -255,6 +255,7 @@ class Link(PageBlock):
     arguments: dict[str, str] = Field(default_factory=dict)
     url: str = ""
     subject: Watched = None
+    tone: Literal["default", "primary"] = "default"
 
     def __init__(self, label: str = "", **data):
         super().__init__(label=label, **data)
@@ -297,6 +298,15 @@ class Link(PageBlock):
                 # A link without an argument of its page's route has no address.
                 if page.name == self.page and set(page.parameters) <= set(self.arguments):
                     address = f"/{app}{page.get_path(self.arguments)}".rstrip("/")
+                    query = {
+                        name: value
+                        for name, value in self.arguments.items()
+                        if name not in page.parameters
+                    }
+                    if query:
+                        # The shell uses the full URL as the key for the page count.
+                        # Match how it encodes * and ~.
+                        address += "?" + urlencode(query, safe="*").replace("~", "%7E")
         return address
 
     def to_markdown(self) -> str:
@@ -382,11 +392,31 @@ class Action(PageBlock):
         raise NoTextFormError(type(self).__name__)
 
 
+class Menu(PageBlock):
+    """A button in the page header that opens a list of actions and links."""
+
+    block: Literal["menu"] = "menu"
+    label: str = Field(min_length=1)
+    controls: list[Action | Link] = Field(min_length=1)
+
+    def __init__(self, label: str = "", controls: Sequence[Action | Link] = (), **data):
+        super().__init__(label=label, controls=controls, **data)
+
+    def check_placement(self, *, followed: bool, regions: set[str], region: str = "") -> None:
+        for control in self.controls:
+            control.check_placement(followed=followed, regions=regions, region=region)
+
+    def to_markdown(self) -> str:
+        return _titled(self.label, _controls(self.controls))
+
+
 class Form(PageBlock):
     """Inputs and the action that submits them. The shell sends the action's
     arguments and the field values as one object. ``extra_actions`` are more
     buttons that send the same fields. ``submit="change"`` sends on blur for
-    text and on change for a select, with no button."""
+    text and on change for a select, with no button. With ``layout="inplace"``, the
+    shell puts the buttons in the page header, and each long text and each upload in a
+    card of its own."""
 
     block: Literal["form"] = "form"
     title: str = ""
@@ -395,7 +425,7 @@ class Form(PageBlock):
     action: Action
     extra_actions: list[Action] = Field(default_factory=list)
     submit: Literal["button", "change"] = "button"
-    layout: Literal["stack", "prose", "row"] = "stack"
+    layout: Literal["stack", "prose", "row", "inplace"] = "stack"
 
     def check_placement(self, *, followed: bool, regions: set[str], region: str = "") -> None:
         self.action.check_placement(followed=followed, regions=regions, region=region)
@@ -404,6 +434,8 @@ class Form(PageBlock):
 
     @model_validator(mode="after")
     def _one_name_for_each_value(self) -> "Form":
+        if self.layout == "inplace" and self.submit != "button":
+            raise ValueError('An inplace form needs a button. Set submit="button".')
         if self.action.fields or any(extra.fields for extra in self.extra_actions):
             raise ValueError(
                 f"form {self.title!r} has fields on its action. Put all form fields on the form."
@@ -605,15 +637,15 @@ class StatusValue(PageValue):
 
 
 class SubjectStatus(PageValue):
-    """Where the work on one subject stands. The shell shows "needs you" when
+    """Where the work on one subject stands. The shell shows "Needs you" when
     the subject waits on the operator. It shows the phase of a run that starts or
-    waits, and ``working`` while a run is scheduled or its agent works. Otherwise
-    it shows what stopped the run, or "idle". Druks reads ``status`` each time it
-    serves the value. A stored value keeps no status."""
+    waits, and ``working`` while a run is scheduled or its agent works. It shows
+    "Failed" with what stopped the work. Otherwise it shows no word. Druks reads
+    ``status`` each time it serves the value. A stored value keeps no status."""
 
     value: Literal["subject_status"] = "subject_status"
     subject: Subject
-    working: str = "working"
+    working: str = "Working"
     status: dict | None = Field(default=None, exclude_if=lambda status: not status)
 
     def __init__(self, subject, **data):
@@ -632,18 +664,16 @@ class SubjectStatus(PageValue):
         if not self.status:
             return ""
         if self.status["gate"]:
-            return "needs you"
+            return "Needs you"
         if self.status["state"] in ("failed", "cancelled", "orphaned"):
-            return self.status["state"]
+            return "Failed"
         if self.status["state"] in ("scheduled", "running"):
             return self.working
-        return "idle"
+        return ""
 
 
 class GateControls(PageBlock):
-    """The operator's answer to what a subject waits on. The shell reads the
-    ask, the options, and the artifact. It shows nothing while the subject
-    waits on nothing."""
+    """The question that needs an answer or the failure that stopped work on a subject."""
 
     block: Literal["gate_controls"] = "gate_controls"
     subject: Subject
@@ -1075,8 +1105,19 @@ class Table(PageBlock):
         # that selects rows has one only then.
         actions = _controls(self.actions)
         body = ""
+        details = []
         if self.rows:
-            cells = [[cell.to_markdown() for cell in row.cells] for row in self.rows]
+            cells = []
+            for number, row in enumerate(self.rows, start=1):
+                values = [cell.to_markdown() for cell in row.cells]
+                cells.append(values)
+                if not row.detail:
+                    continue
+                if row.detail.startswith(("# ", "## ", "### ", "#### ", "##### ", "###### ")):
+                    details.append(row.detail)
+                else:
+                    name = " ".join(values[0].splitlines()) if values else ""
+                    details.append(_titled(name or row.key or f"Row {number}", row.detail))
             body = _table(
                 [column.label for column in self.columns],
                 cells,
@@ -1084,7 +1125,7 @@ class Table(PageBlock):
             )
         elif self.empty:
             body = self.empty.to_markdown()
-        return _titled(self.title, _join([actions, body]))
+        return _titled(self.title, _join([actions, body, *details]))
 
 
 class List(PageBlock):

@@ -14,16 +14,20 @@ export function LinkControl({
   link,
   label = link.label,
   className = 'dui-link',
+  onSelect,
 }: {
   link: Link
   label?: string
   className?: string
+  onSelect?: () => void
 }) {
   const { app, pages, path } = useContext(PagesContext)
+  const menuItem = onSelect ? { role: 'menuitem', tabIndex: -1, onClick: onSelect } : {}
   const href = hrefForLink(link, app, pages)
   if (opensInNewTab(link, href, path)) {
     return (
       <a
+        {...menuItem}
         className={className}
         href={href}
         target="_blank"
@@ -38,14 +42,14 @@ export function LinkControl({
   }
   if (isServerHref(href)) {
     return (
-      <a className={className} href={href}>
+      <a {...menuItem} className={className} href={href}>
         {label}
       </a>
     )
   }
   if (href) {
     return (
-      <RouteLink href={href} className={className}>
+      <RouteLink {...menuItem} href={href} className={className}>
         {label}
       </RouteLink>
     )

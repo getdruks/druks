@@ -1,6 +1,6 @@
 import { useEffect, useState } from 'react'
 
-import { calendarDaysSince, timeAway } from '../lib/format'
+import { calendarDaysSince, relativeTimeInWords, secondsSince, timeAway } from '../lib/format'
 import { useTimezone } from '../lib/preferences'
 
 interface RelTimeProps {
@@ -8,9 +8,16 @@ interface RelTimeProps {
   fallback?: string
   intervalMs?: number
   calendarDays?: boolean
+  isInWords?: boolean
 }
 
-export function RelTime({ iso, fallback = '—', intervalMs = 30_000, calendarDays = false }: RelTimeProps) {
+export function RelTime({
+  iso,
+  fallback = '—',
+  intervalMs = 30_000,
+  calendarDays = false,
+  isInWords,
+}: RelTimeProps) {
   const timezone = useTimezone()
   const [, setTick] = useState(0)
   useEffect(() => {
@@ -20,6 +27,7 @@ export function RelTime({ iso, fallback = '—', intervalMs = 30_000, calendarDa
   }, [iso, intervalMs])
 
   if (!iso) return <>{fallback}</>
+  if (isInWords) return <>{relativeTimeInWords(secondsSince(iso))}</>
   if (calendarDays) {
     const date = new Date(iso)
     const daysAgo = calendarDaysSince(date, timezone)

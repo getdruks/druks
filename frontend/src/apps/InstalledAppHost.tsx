@@ -3,7 +3,6 @@ import { useLocation } from 'wouter'
 
 import { EmptyState } from '../components/EmptyState'
 import { Markdown } from '../components/Markdown'
-import { Page } from '../components/Page'
 import { appAccent } from '../lib/appColors'
 import { appLabel, registeredApps } from './registry'
 
@@ -37,10 +36,10 @@ interface EntryModule {
   mount?: unknown
 }
 
-// Mounts an installed app's shipped ESM bundle below the chrome: loads
+// Mounts an installed app's shipped ESM bundle beside the dock: loads
 // its stylesheet, imports /app/<name>/entry.js, checks the contract, and hands
-// the app a container plus the ShellContext. The chrome (switcher, events,
-// usage) stays mounted — crossing shell↔app is a route change, not a document
+// the app a container plus the ShellContext. The dock and the column
+// stay mounted — crossing shell↔app is a route change, not a document
 // swap. Any contract failure renders a visible panel, never a blank page.
 export function InstalledAppHost({ name }: { name: string }) {
   const containerRef = useRef<HTMLDivElement>(null)
@@ -100,7 +99,7 @@ export function InstalledAppHost({ name }: { name: string }) {
     }
   }, [name])
 
-  // Re-broadcast shell-side location changes (subnav tabs, ctx.navigate,
+  // Re-broadcast shell-side location changes (the links of the column, ctx.navigate,
   // back/forward alike) as popstate so the mounted app re-reads the pathname
   // without holding a reference into the shell's router.
   useEffect(() => {
@@ -108,11 +107,7 @@ export function InstalledAppHost({ name }: { name: string }) {
   }, [location])
 
   if (error) {
-    return (
-      <Page>
-        <EmptyState glyph="✕" msg={`${appLabel(name)} failed to mount: ${error}`} />
-      </Page>
-    )
+    return <EmptyState glyph="✕" msg={`${appLabel(name)} failed to mount: ${error}`} />
   }
   return <div className="installed-app" ref={containerRef} />
 }

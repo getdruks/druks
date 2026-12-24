@@ -77,7 +77,7 @@ it('shows the text answers of the steps of the run', async () => {
 
 it('opens the new run after a retry', async () => {
   getRun.mockResolvedValue(failed)
-  vi.mocked(api.retryRun).mockResolvedValue({ run: 'run-2' })
+  vi.mocked(api.retryRun).mockResolvedValue({ run: 'run-2', message: '**Digest** started again.' })
   const location = mount()
   fireEvent.click(await screen.findByRole('button', { name: /retry/i }))
   await waitFor(() => expect(location.history.at(-1)).toBe('/runs/run-2'))

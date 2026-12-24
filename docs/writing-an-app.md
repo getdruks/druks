@@ -3205,8 +3205,8 @@ underscores as spaces. `label=` overrides it.
 `App.pages()` enumerates the pages in route-match order: literal segments
 before parameters, at every depth. Declaration order never decides a match.
 
-`navigation` names the pages that the appbar shows as subnav tabs, in order.
-Each one must be a static top-level page. The tab shows the page's label. An
+`navigation` names the pages that the column of the app shows, in order.
+Each one must be a static top-level page. The link shows the page's label. An
 app then never writes a label twice:
 
 ```python
@@ -3247,9 +3247,8 @@ This does not belong in Druks:
 
 ### A page function is a pure read
 
-Druks reruns a page function on the first load, on an event, on a reconnect, on a
-manual refresh, and on a retry. Druks guarantees neither the call count nor the
-call order. These are the rules.
+Druks can run a page function again at any time, as
+[Page purity](druks-ui.md#page-purity) says. These are the rules.
 
 A page function can:
 
@@ -3298,8 +3297,9 @@ Scroll position, focus, and half-filled inputs outside the region then survive.
 A region that follows a subject must have a name. That is how the shell finds
 it.
 
-`GateControls` takes the subject. The shell shows nothing while the subject
-waits on nothing. Otherwise it shows the ask, its options, its context, and its
+`GateControls` takes the subject. If no question is open, the shell shows a
+[card for failed work](druks-ui.md#gates) or nothing.
+Otherwise it shows the ask, its options, its context, and its
 artifact. It sends the operator's answer. A `GateControls` block must be
 inside something that follows a subject. Otherwise an answered gate stays on
 screen.
@@ -3374,7 +3374,8 @@ that needs a query parameter answers 422 when the action runs.
 
 V1 has no `Tabs` block, no accordion, no general modal block, no inline reveal
 form, and no general client-state API. Static child pages give tabs. The URL
-holds the current one. Use `TableRow.detail` for expandable row text.
+holds the current one. Use `TableRow.detail` for the long text of a row. It
+opens at the side of the table.
 
 `MoneyValue`, `PercentValue`, `DurationValue`, and date and time input fields
 have agreed names. Druks adds each one when an app needs it. Ask for one. Do not
@@ -3386,23 +3387,25 @@ actions, and liveness.
 ## Frontends
 
 An installed app is visible in the dashboard without a custom UI. The shell
-reads the installed roster from `/api/apps`. It gives each app an entry in the
-Apps sidebar and generic pages. Each subject type gets a board. Each subject
+reads the installed roster from `/api/apps`. It gives each app generic pages,
+and a tile in the dock until the person
+[changes the dock](configuration.md#personal-and-installation-settings).
+Each subject type gets a board. Each subject
 gets a page with its timeline, transcripts, and gate controls. The subject
 summary fields form the board row.
 
-No additional declaration is necessary. The shell derives the sidebar label
+No additional declaration is necessary. The shell derives the label of the tile
 from `name` (underscores become spaces).
 
 An app that needs full control of its interface ships a frontend instead. A
 frontend is the exception, not the ordinary path. Its pages are its own
-JavaScript. It declares its own tabs there and leaves `App.navigation` empty.
+JavaScript. It declares the links of its column there and leaves `App.navigation` empty.
 
 The scaffold writes no JavaScript and no `dist/`. If the block catalog cannot show
 what your app must show, add one. Otherwise add none.
 
 The frontend is an ES module that the shell mounts inside its own document,
-below the chrome. The scaffold writes none. An app that chooses this approach creates
+beside the dock. The scaffold writes none. An app that chooses this approach creates
 `druks_night_watch/dist/` itself. It sends the output of its frontend build there.
 The contract uses `shellApi: 1`:
 
@@ -3447,7 +3450,7 @@ Import from concern namespaces, not from `druks.durable` or internal modules:
 | `druks.db.fields` | `EncryptedJsonField`, `EncryptedTextField`, `Secret`, `SecretsMapping` |
 | `druks.exceptions` | `DruksError`, `ObjectNotFound`, `UnknownMachineError` |
 | `druks.schemas` | `Schema`, `InstructionOutput` |
-| `druks.ui` | `Action`, `Block`, `Callout`, `Card`, `Cards`, `Chart`, `ChartSeries`, `CheckboxField`, `Columns`, `ControlsValue`, `Divider`, `EmptyState`, `Fact`, `Facts`, `Field`, `FileSummary`, `Files`, `Follows`, `Form`, `GateControls`, `Image`, `ImageGallery`, `Link`, `List`, `Markdown`, `Metric`, `Metrics`, `MultiSelectField`, `MultiUploadField`, `NumberField`, `NumberValue`, `Option`, `Page`, `Progress`, `ProgressStep`, `Quote`, `RadioField`, `Section`, `SecretField`, `SelectField`, `Stack`, `StatusValue`, `SubjectStatus`, `Table`, `TableColumn`, `TableRow`, `Text`, `TextAreaField`, `TextField`, `TextValue`, `TimeValue`, `Timeline`, `TimelineItem`, `UploadField`, `Value`, `Video`, `page` |
+| `druks.ui` | `Action`, `Block`, `Callout`, `Card`, `Cards`, `Chart`, `ChartSeries`, `CheckboxField`, `Columns`, `ControlsValue`, `Divider`, `EmptyState`, `Fact`, `Facts`, `Field`, `FileSummary`, `Files`, `Follows`, `Form`, `GateControls`, `Image`, `ImageGallery`, `Link`, `List`, `Markdown`, `Menu`, `Metric`, `Metrics`, `MultiSelectField`, `MultiUploadField`, `NumberField`, `NumberValue`, `Option`, `Page`, `Progress`, `ProgressStep`, `Quote`, `RadioField`, `Section`, `SecretField`, `SelectField`, `Stack`, `StatusValue`, `SubjectStatus`, `Table`, `TableColumn`, `TableRow`, `Text`, `TextAreaField`, `TextField`, `TextValue`, `TimeValue`, `Timeline`, `TimelineItem`, `UploadField`, `Value`, `Video`, `page` |
 | `druks.signals` | `subscribe` |
 | `druks.events` | `Event` |
 | `druks.files` | `File`, `FileField` |

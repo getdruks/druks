@@ -6,6 +6,7 @@ import { memoryLocation } from 'wouter/memory-location'
 
 import { api } from '../api/client'
 import type { Action, Block, Operation, PageEntry, SubjectStatus, SubjectStatusValue, Value } from '../api/types'
+import { ActionMessageProvider } from '../components/MessageBar'
 import { Blocks } from './Blocks'
 import { PagesContext } from './pages'
 
@@ -34,7 +35,7 @@ function renderBlocks(blocks: Block[], operations: Operation[] = []) {
     <QueryClientProvider client={queryClient}>
       <Router hook={hook}>
         <PagesContext.Provider value={{ app: 'field_notes', pages: PAGES, operations }}>
-          <Blocks blocks={blocks} />
+          <ActionMessageProvider><Blocks blocks={blocks} /></ActionMessageProvider>
         </PagesContext.Provider>
       </Router>
     </QueryClientProvider>,
@@ -51,6 +52,8 @@ function status(facts: Partial<SubjectStatus>): SubjectStatus {
     state: null,
     run: null,
     kind: null,
+    label: null,
+    canRetry: false,
     agent: null,
     gate: null,
     failure: null,
@@ -167,7 +170,7 @@ describe('values', () => {
     expect(live.getAttribute('title')).toBe('Opens in a new tab')
   })
 
-  it('holds actions in a table cell', () => {
+  it('lets a cell button ask for confirmation without choosing the row', () => {
     const action: Action = {
       block: 'action',
       label: 'Post',
@@ -175,7 +178,7 @@ describe('values', () => {
       arguments: {},
       fields: [],
       tone: 'primary',
-      confirm: '',
+      confirm: 'Post this note?',
       refresh: 'page',
       link: null,
     }
@@ -189,9 +192,10 @@ describe('values', () => {
             { label: 'Do', align: 'start' },
           ],
           rows: [
+            { cells: [TEXT, STATUS], detail: 'First peer', key: '' },
             {
-              cells: [TEXT, { value: 'controls', controls: [action] }],
-              detail: '',
+              cells: [NUMBER, { value: 'controls', controls: [action] }],
+              detail: 'Second peer',
               key: '',
             },
           ],
@@ -203,10 +207,15 @@ describe('values', () => {
       [{ id: 'write_note', method: 'POST', path: '/api/field_notes/notes' }],
     )
 
-    expect(screen.getByRole('button', { name: 'Post' })).toBeTruthy()
+    const button = screen.getByRole('button', { name: 'Post' })
+    expect(fireEvent.keyDown(button, { key: 'Enter' })).toBe(true)
+    fireEvent.click(button)
+
+    expect(screen.getByText('Post this note?')).toBeTruthy()
+    expect(screen.getByRole('complementary').textContent).toBe('First peer')
   })
 
-  it('sends the selected row keys with a table action', async () => {
+  it('sends the checked row keys without changing the open detail', async () => {
     const callOperation = vi.mocked(api.callOperation)
     callOperation.mockResolvedValue(undefined)
     const action: Action = {
@@ -227,10 +236,10 @@ describe('values', () => {
           title: 'Peers',
           columns: [{ label: 'Peer', align: 'start' }],
           rows: [
-            { cells: [TEXT], detail: '', key: '7' },
+            { cells: [TEXT], detail: 'First peer', key: '7' },
             {
               cells: [{ value: 'text', text: 'peer-9', description: '', link: null }],
-              detail: '',
+              detail: 'Second peer',
               key: '9',
             },
           ],
@@ -245,7 +254,10 @@ describe('values', () => {
     const park = screen.getByRole('button', { name: 'Park' })
     expect((park as HTMLButtonElement).disabled).toBe(true)
     fireEvent.click(screen.getByRole('checkbox', { name: 'Select peer-7' }))
-    fireEvent.click(screen.getByRole('checkbox', { name: 'Select peer-9' }))
+    const checkbox = screen.getByRole('checkbox', { name: 'Select peer-9' })
+    fireEvent.keyDown(checkbox, { key: 'Enter' })
+    fireEvent.click(checkbox)
+    expect(screen.getByRole('complementary').textContent).toBe('First peer')
     expect((park as HTMLButtonElement).disabled).toBe(false)
     fireEvent.click(park)
 
@@ -295,75 +307,77 @@ describe('values', () => {
     expect(screen.getByText('1,234,567.25')).toBeTruthy()
   })
 
-  it('writes the words for where the work on a subject stands', () => {
+  it('leaves the status empty in a fact when work has not started', () => {
+    renderBlocks([{ block: 'facts', title: '', facts: [{ label: 'Work', value: subjectStatus({}) }] }])
+
+    expect(screen.getByRole('definition').textContent).toBe('')
+  })
+
+  it('leaves the status empty in a table when work has finished', () => {
+    const finished = subjectStatus({ state: 'finished', triggeredAt: '2026-08-29T09:14:02Z' })
     renderBlocks([
       {
-        block: 'list',
+        block: 'table',
         title: '',
-        items: [
-          subjectStatus({ state: 'parked', gate: 'review', run: 'run-1' }),
-          subjectStatus({ state: 'failed', run: 'run-2', failure: 'The crawl timed out.' }),
-          subjectStatus({ state: 'running', run: 'run-3' }),
-          subjectStatus({ state: 'finished', run: 'run-4' }),
-        ],
+        columns: [{ label: 'Peer', align: 'start' }, { label: 'Status', align: 'start' }],
+        rows: [{ cells: [TEXT, finished], detail: '', key: '' }],
+        empty: null,
+        select: '',
+        actions: [],
       },
     ])
 
-    expect(screen.getByText('needs you')).toBeTruthy()
-    expect(screen.getByText('failed')).toBeTruthy()
-    expect(screen.getByText('The crawl timed out.')).toBeTruthy()
-    expect(screen.getByText('auditing')).toBeTruthy()
-    expect(screen.getByText('idle')).toBeTruthy()
+    expect(screen.getByRole('cell').textContent).toBe('')
   })
 
-  it('says when the run of a subject started, with the exact time on hover', () => {
+  it('shows only a warning when a question needs an answer', () => {
+    const question = subjectStatus({ state: 'parked', gate: 'review', triggeredAt: '2026-08-29T09:14:02Z' })
+    renderBlocks([{ block: 'list', title: '', items: [question] }])
+
+    expect(screen.getByRole('listitem').textContent).toBe('Needs you')
+    expect(screen.getByText('Needs you').classList.contains('dui-status-warning')).toBe(true)
+  })
+
+  it.each(['failed', 'cancelled', 'orphaned'] as const)('shows Failed and the reason for %s work', (state) => {
+    const work = subjectStatus({
+      state, failure: 'The crawl timed out.', triggeredAt: '2026-08-29T09:14:02Z',
+    })
+    renderBlocks([{ block: 'list', title: '', items: [work] }])
+
+    const label = screen.getByText('Failed')
+    expect(label.classList.contains('dui-status-danger')).toBe(true)
+    expect(label.classList.contains('dui-status')).toBe(false)
+    expect(label.nextElementSibling?.textContent).toBe('The crawl timed out.')
+    expect(label.parentElement?.querySelector('time')).toBeNull()
+  })
+
+  it('names the running workflow and shows its exact start time on hover', () => {
+    const work = subjectStatus({
+      state: 'running', kind: 'tracker.scan', label: 'Scout peer', triggeredAt: '2026-08-29T09:14:02Z',
+    })
     vi.useFakeTimers({ toFake: ['Date'] })
-    vi.setSystemTime(new Date('2026-08-29T09:19:02Z'))
+    vi.setSystemTime(new Date('2026-08-29T09:16:02Z'))
     try {
-      renderBlocks([
-        {
-          block: 'list',
-          title: '',
-          items: [
-            subjectStatus({ state: 'finished', run: 'run-1', triggeredAt: '2026-08-29T09:14:02Z' }),
-            subjectStatus({
-              state: 'failed',
-              run: 'run-2',
-              failure: 'The crawl timed out.',
-              triggeredAt: '2026-08-29T07:19:02Z',
-            }),
-          ],
-        },
-      ])
+      renderBlocks([{ block: 'facts', title: '', facts: [{ label: 'Status', value: { ...work, working: 'Working' } }] }])
+
+      const label = screen.getByText('Working')
+      expect(label.className).toBe('dui-subject-status')
+      expect(label.nextElementSibling?.textContent).toBe('Scout peer · started 2 min ago')
+      const started = screen.getByText('2 min ago')
+      expect(started.getAttribute('dateTime')).toBe('2026-08-29T09:14:02Z')
+      expect(started.getAttribute('title')).toBe('2026-08-29 09:14:02')
     } finally {
       vi.useRealTimers()
     }
-
-    const started = screen.getByText('5m ago')
-    expect(started.tagName).toBe('TIME')
-    expect(started.getAttribute('dateTime')).toBe('2026-08-29T09:14:02Z')
-    expect(started.getAttribute('title')).toBe('2026-08-29 09:14:02')
-    expect(started.parentElement?.textContent).toBe('Started 5m ago')
-    expect(screen.getByText('idle')).toBeTruthy()
-    expect(screen.getByText('2h ago')).toBeTruthy()
-    expect(screen.getByText('failed')).toBeTruthy()
-    expect(screen.getByText('The crawl timed out.')).toBeTruthy()
   })
 
-  it('says no time for a subject that no run drives', () => {
-    const { container } = renderBlocks([
-      {
-        block: 'list',
-        title: '',
-        items: [
-          subjectStatus({}),
-          { value: 'subject_status', subject: { subjectType: 'note', subjectId: '8' }, working: 'auditing' },
-        ],
-      },
-    ])
+  it('keeps the app label above the name of a workflow that just started', () => {
+    const work = subjectStatus({
+      state: 'scheduled', kind: 'tracker.make_roadmap', label: 'Make roadmap', triggeredAt: new Date().toISOString(),
+    })
+    renderBlocks([{ block: 'list', title: '', items: [work] }])
 
-    expect(screen.getByText('idle')).toBeTruthy()
-    expect(container.querySelector('time')).toBeNull()
+    expect(screen.getByText('auditing').nextElementSibling?.textContent).toBe('Make roadmap · started just now')
   })
 
   it('writes the phase of a run that waits, not the app word', () => {
@@ -457,6 +471,37 @@ describe('values', () => {
 })
 
 describe('Table', () => {
+  const peers: Block = {
+    block: 'table',
+    title: 'Peers',
+    columns: [{ label: 'Peer', align: 'start' }],
+    rows: [
+      { cells: [TEXT], detail: '## First peer\n\n[Open the note](/field_notes/notes/7)', key: '' },
+      {
+        cells: [
+          {
+            value: 'text',
+            text: 'peer-9',
+            description: '',
+            link: {
+              block: 'link',
+              label: '',
+              page: 'note',
+              arguments: { note_id: '9' },
+              url: '',
+              subject: null,
+            },
+          },
+        ],
+        detail: 'Second peer',
+        key: '',
+      },
+    ],
+    empty: null,
+    select: '',
+    actions: [],
+  }
+
   it('shows the app words when it has no rows, and none of its own', () => {
     renderBlocks([
       {
@@ -504,9 +549,7 @@ describe('Table', () => {
       },
     ])
 
-    const heading = screen.getByRole('heading', { name: 'Peers' })
-    expect(heading.tagName).toBe('H3')
-    expect(heading.closest('.dui-table-head')).toBeTruthy()
+    const heading = screen.getByRole('heading', { level: 3, name: 'Peers 1' })
     expect(heading.compareDocumentPosition(screen.getByRole('table', { name: 'Peers' }))).toBe(
       Node.DOCUMENT_POSITION_FOLLOWING,
     )
@@ -537,28 +580,59 @@ describe('Table', () => {
     expect(container.querySelectorAll('td')[0]?.getAttribute('data-align')).toBe('end')
   })
 
-  it('folds a row detail away until it is asked for', () => {
+  it('opens the first row that has a detail and skips a row without one', () => {
+    const plain = { cells: [NUMBER], detail: '', key: '' }
+    renderBlocks([{ ...peers, rows: [plain, ...peers.rows] }])
+
+    const table = screen.getByRole('table')
+    const panel = screen.getByRole('complementary', { name: 'peer-7' })
+    expect(table.contains(panel)).toBe(false)
+    expect(within(table).getByRole('row', { current: true }).textContent).toBe('peer-7')
+    expect(within(table).getByRole('row', { name: /1,234/ }).tabIndex).toBe(-1)
+  })
+
+  it('renders the Markdown heading and link in the detail', () => {
+    renderBlocks([peers])
+
+    const panel = screen.getByRole('complementary')
+    expect(within(panel).getByRole('heading', { name: 'First peer' })).toBeTruthy()
+    expect(within(panel).getByRole('link', { name: 'Open the note' }).getAttribute('href')).toBe(
+      '/field_notes/notes/7',
+    )
+  })
+
+  it.each([
+    { gesture: 'click', key: '' },
+    { gesture: 'Enter', key: 'Enter' },
+    { gesture: 'Space', key: ' ' },
+  ])('updates the detail and marks the current row on $gesture', ({ key }) => {
+    renderBlocks([peers])
+    const row = screen.getByRole('row', { name: 'peer-9', current: false })
+    expect(row.tabIndex).toBe(0)
+    if (key) fireEvent.keyDown(row, { key })
+    else fireEvent.click(within(row).getByRole('rowheader'))
+
+    expect(screen.getByRole('row', { current: true })).toBe(row)
+    expect(screen.getByRole('complementary').textContent).toBe('Second peer')
+  })
+
+  it('leaves the detail in place when a person uses a cell link', () => {
+    renderBlocks([peers])
+    const link = screen.getByRole('link', { name: 'peer-9' })
+    expect(fireEvent.keyDown(link, { key: 'Enter' })).toBe(true)
+    fireEvent.click(link)
+
+    expect(link.getAttribute('href')).toBe('/field_notes/notes/9')
+    expect(screen.getByRole('row', { current: true }).textContent).toBe('peer-7')
+  })
+
+  it('shows a panel only for the table with details', () => {
     renderBlocks([
-      {
-        block: 'table',
-        title: '',
-        columns: [{ label: 'Peer', align: 'start' }],
-        rows: [
-          {
-            cells: [{ value: 'text', text: 'peer-7', description: '', link: null }],
-            detail: 'the GitHub App has no access to this repository',
-            key: '',
-          },
-        ],
-        empty: null,
-        select: '',
-        actions: [],
-      },
+      { ...peers, title: 'Totals', rows: [{ cells: [NUMBER], detail: '', key: '' }] },
+      peers,
     ])
 
-    expect(screen.queryByText(/no access/)).toBeNull()
-    fireEvent.click(screen.getByRole('button', { name: 'More' }))
-    expect(screen.getByText(/no access/)).toBeTruthy()
+    expect(screen.getByRole('complementary').getAttribute('aria-label')).toBe('peer-7')
   })
 })
 

@@ -61,7 +61,7 @@ model, so the first step is done. Take the next step, one step at a time:
   when it waits for an approval.
 - When they answer "What next?", help with their choice. For Slack, tell them to connect
   it under Settings → Connections → Services, on the Slack card. For a schedule, set it
-  up with create_schedule. For the Dashboard, tell them that it is in the sidebar.
+  up with create_schedule. For the Dashboard, tell them to open Home in the dock.
 
 These are the services of the installation. Each line has the slug of a service and its
 title. It ends with (set up) when an admin set the service up, and with (connected) when

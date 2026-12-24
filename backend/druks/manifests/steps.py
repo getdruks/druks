@@ -143,7 +143,7 @@ class PinnedWorkspace(RepoWorkspace):
                 )
         except CommitNotFoundError as error:
             raise FatalError(
-                f"The commit {self.commit} that the run pinned is no longer in the "
+                f"The commit {self.commit} that the workflow uses is no longer in the "
                 f"repository '{self.repo}', for example after a force push. Start the "
                 "workflow again."
             ) from error
@@ -805,7 +805,7 @@ def declare_step(
     }
     if workflow_step.remove:
         listed = records[lists[workflow_step.remove].type]
-        key_name = next(field.name for field in listed.fields if field.key)
+        key_name = listed.key_field.name
     file_needs = []
     for need in workflow_step.needs:
         field = spec.find_field(record, records, need.split("."))
@@ -1017,7 +1017,9 @@ def declare_step(
         listed_rows = {}
         if approval:
             if not approval["by"]:
-                raise FatalError(f"{failure} has no approver. Answer the ask as a signed-in user.")
+                raise FatalError(
+                    f"{failure} has no approver. Answer the question as a signed-in user."
+                )
             fields[workflow_step.approves] = approval | {"at": datetime.now(UTC).isoformat()}
         for checked in checked_answers:
             # An optional output that the step leaves out changes no field.
@@ -1087,7 +1089,7 @@ def declare_step(
         module = sys.modules[type(self).__module__]
         model = getattr(module, listed.name)
         table = model.__table__
-        owner_link = table.c[f"_{models.snake_name(record.name)}_id"]
+        owner_link = table.c[record.link_column]
         written = []
         starts = []
 
@@ -1112,8 +1114,8 @@ def declare_step(
         return FatalError(
             f"The step '{workflow_step.name}' of the workflow '{self.kind}' called "
             f"{workflow_step.call}, and Druks got no answer of {title} that it could read{cause}. "
-            f"{title} may have done what the step asked. Look in {title} before you retry the "
-            "run, because a retry calls it again."
+            f"{title} may have done what the step asked. Look in {title} before you start the "
+            "workflow again, because it repeats the call."
         )
 
     async def answer(
@@ -1445,7 +1447,7 @@ def declare_step(
                     f"{failure} did not start the workflow '{workflow_file.name}': "
                     f"{started['reason']}"
                 )
-            called_run = f"the run {started['run']} of the workflow '{workflow_file.name}'"
+            called_run = f"the workflow '{workflow_file.name}'"
             # A wait through a handle records the called run, so that a retry goes back
             # to the start of that run and starts it again.
             called = await DBOS.retrieve_workflow_async(started["run"], existing_workflow=False)
@@ -1649,7 +1651,7 @@ async def find_user_sign_ins(
                 "service": slug,
                 "notice": (
                     f"The step '{workflow_step.name}' of the workflow '{run.kind}' acts as "
-                    f"you, and {fix} The run goes on when you allow the app."
+                    f"you, and {fix} The workflow goes on when you allow the app."
                 ),
             }
         sign_ins[slug] = live[0].id
@@ -1797,8 +1799,9 @@ def get_asked(
     item of a ``many`` text is one question. Each other value is one block of the
     context, by its type: a ``markdown`` is a ``ui.Markdown``, a ``text`` is a
     ``ui.Text``, a ``file`` is what ``pages.get_file_block`` gives, and rows are a
-    ``ui.Table`` with one column for each plain field. The step shows each other type that
-    it approves as text with the label of the field. An empty value gives nothing."""
+    ``ui.Table`` of plain fields. A title field comes first and replaces the key.
+    The step shows other values that it approves as text with the field label.
+    An empty value gives nothing."""
     questions = []
     blocks = []
     for name, declaration in asked:
@@ -1821,6 +1824,13 @@ def get_asked(
                 for field in (listed.fields if listed else declaration.fields)
                 if not field.many and field.type not in records
             ]
+            if listed and (title := listed.title_field):
+                fields = [title, *(field for field in fields if not field.key and not field.title)]
+                if key := listed.key_field:
+                    value = [
+                        {**row, title.name: row.get(title.name) or str(row[key.name])}
+                        for row in value
+                    ]
             blocks.append(
                 ui.Table(
                     columns=[ui.TableColumn(field.get_label()) for field in fields],
@@ -2217,7 +2227,7 @@ async def take_event(session: AsyncSession, name: str, published: dict) -> list[
                 if entry.type == connection.service.slug
             }
         record = listener.records[manifest.record] if manifest.record else None
-        key = record and next(field for field in record.fields if field.key)
+        key = record and record.key_field
         item_name = emits.key if emits and listener.subject is Connection else None
         is_item = listener.subject is Connection and bool(run.subject or item_name)
         value = None
@@ -2353,10 +2363,10 @@ async def save_row(
     module = sys.modules[f"{app.package}.manifest"]
     model = getattr(module, record.name)
     table = model.__table__
-    key = next(field for field in record.fields if field.key)
+    key = record.key_field
     list_name = record.saves.list_name
     owner = records[list_name.partition(".")[0]] if list_name else None
-    owner_key_field = owner and next(field for field in owner.fields if field.key)
+    owner_key_field = owner and owner.key_field
     save = record.saves.on_event[name]
     fields = [field for field in record.fields if field.takes_event_value(records)]
     try:
@@ -2391,7 +2401,7 @@ async def save_row(
             key_type = pydantic.TypeAdapter(python_types.value_type(owner_key_field, records))
             owner_key = key_type.validate_python(owner_key)
             owner_id = await actions.get_linked_row_id(session, module, owner, key_name, owner_key)
-            identity[f"_{models.snake_name(owner.name)}_id"] = owner_id
+            identity[owner.link_column] = owner_id
             changed[owner.name, owner_id] = {owner.name, list_name}
 
         columns = values | await actions.get_link_columns(
@@ -2461,7 +2471,8 @@ async def list_tick_starts(
     ``IS_UNCHANGED`` says. The tick asks with no transaction open. It writes nothing,
     so a step that runs again lists the same rows.
 
-    Each row shows by its key, or by "row <id>" when it belongs to one account. Give the
+    Each row shows by its title, or by its key if the title is absent or empty.
+    A row that belongs to one account shows as "row <id>". Give the
     starts, each as ``start_listed`` takes it and with how its row shows as ``name``; the
     rows not started, each with its empty needs; and the rows that did not change, each
     with the version that its last finished run saved."""
@@ -2684,7 +2695,8 @@ async def write_fields(
         raise FatalError(f"{failure} wrote no field: {error.detail}") from error
     except IntegrityError as error:
         raise FatalError(
-            f"{failure} wrote no field, because the {record.name} refused the value: {error.orig}"
+            f"{failure} wrote no field, because the {record.get_label().lower()} refused the "
+            f"value: {error.orig}"
         ) from error
 
 
@@ -2726,7 +2738,7 @@ async def save_rows(
     listed = records[field.type]
     table = getattr(module, listed.name).__table__
     app = registry.get_app_by_module(module.__name__)
-    owner_link = table.c[f"_{models.snake_name(owner.name)}_id"]
+    owner_link = table.c[owner.link_column]
     key = next((each.name for each in listed.fields if each.key), None)
     links = [each for each in listed.fields if each.type in records and not each.many]
     lists = [each for each in listed.fields if each.type in records and each.many]
@@ -2846,8 +2858,8 @@ async def save_rows(
         raise FatalError(f"{failure} saved no row of '{field.name}': {error.detail}") from error
     except IntegrityError as error:
         raise FatalError(
-            f"{failure} saved no row of '{field.name}', because the {listed.name} refused "
-            f"the row: {error.orig}"
+            f"{failure} saved no row of '{field.name}', because the "
+            f"{listed.get_label().lower()} refused the row: {error.orig}"
         ) from error
     if any(counts.values()):
         changed.setdefault((owner.name, owner_id), {owner.name}).add(f"{owner.name}.{field.name}")
@@ -2877,7 +2889,7 @@ async def read_record(
         if field.type in records:
             linked = getattr(module, field.type).__table__
             if field.many:
-                owner_link = linked.c[f"_{models.snake_name(record.name)}_id"]
+                owner_link = linked.c[record.link_column]
                 rows = await session.execute(
                     actions.select_rows(records[field.type], linked)
                     .where(owner_link == row_id)

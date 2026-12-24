@@ -1,7 +1,15 @@
-import type { RunState, RunSummary } from '../api/types'
+import type { RunState, RunSummary, SubjectStatus } from '../api/types'
 
 export const isActiveRun = (run: RunSummary) =>
   run.state === 'running' || run.state === 'parked' || run.state === 'scheduled'
+
+export function workState(status?: SubjectStatus) {
+  const state = status?.state
+  if (!state || state === 'finished') return state
+  if (status.gate) return 'waiting'
+  if (state === 'failed' || state === 'cancelled' || state === 'orphaned') return 'stopped'
+  return 'working'
+}
 
 interface StateStyle {
   color: string

@@ -78,15 +78,24 @@ def test_a_list_reads_as_a_list_whose_items_keep_their_lines():
     )
 
 
-def test_a_table_reads_as_a_markdown_table_without_its_row_detail():
+def test_a_table_keeps_each_row_detail_below_the_markdown_table():
     table = ui.Table(
         title="Notes",
         columns=[ui.TableColumn("Note"), ui.TableColumn("Answers", align="end")],
-        rows=[ui.TableRow(["fan | rack\r\n3", 1234.5], detail="Read twice.", key="7")],
+        rows=[
+            ui.TableRow(["fan | rack\r\n3", 1234.5], detail="Read **twice**."),
+            ui.TableRow(["light", 2]),
+            ui.TableRow(["door", 1], detail="## Door\n\nClose it.\n\nCheck the lock."),
+            ui.TableRow(["", 3], key="window", detail="Open it."),
+            ui.TableRow(["", 4], detail="Paint it."),
+        ],
     )
 
     assert text(table) == (
-        "### Notes\n\n| Note | Answers |\n| --- | ---: |\n| fan \\| rack 3 | 1,234.5 |"
+        "### Notes\n\n| Note | Answers |\n| --- | ---: |\n| fan \\| rack 3 | 1,234.5 |\n"
+        "| light | 2 |\n| door | 1 |\n|  | 3 |\n|  | 4 |\n\n"
+        "### fan | rack 3\n\nRead **twice**.\n\n## Door\n\nClose it.\n\nCheck the lock.\n\n"
+        "### window\n\nOpen it.\n\n### Row 5\n\nPaint it."
     )
 
 
@@ -198,14 +207,14 @@ def test_a_value_reads_as_its_words(value, written):
 @pytest.mark.parametrize(
     "status, written",
     [
-        ({"state": "parked", "gate": "review"}, "needs you"),
+        ({"state": "parked", "gate": "review"}, "Needs you"),
         ({"state": "running", "gate": None}, "summarizing"),
         ({"state": "scheduled", "gate": None}, "summarizing"),
-        ({"state": "failed", "gate": None}, "failed"),
-        ({"state": "cancelled", "gate": None}, "cancelled"),
-        ({"state": "orphaned", "gate": None}, "orphaned"),
-        ({"state": "finished", "gate": None}, "idle"),
-        ({"state": None, "gate": None}, "idle"),
+        ({"state": "failed", "gate": None}, "Failed"),
+        ({"state": "cancelled", "gate": None}, "Failed"),
+        ({"state": "orphaned", "gate": None}, "Failed"),
+        ({"state": "finished", "gate": None}, ""),
+        ({"state": None, "gate": None}, ""),
     ],
 )
 def test_a_subject_status_reads_as_the_word_the_dashboard_shows(status, written):

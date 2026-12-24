@@ -5,7 +5,29 @@ import pydantic
 from druks.apps.schemas import Operation
 from druks.durable.enums import RunState
 from druks.schemas import Schema
-from druks.ui import Page
+from druks.ui import Link, Page
+
+
+class RedirectPage(Page):
+    """The home of an App file opens its only visible row."""
+
+    redirect: Link
+
+
+class RefreshedPage(Page):
+    """The shell reads this page again each time it reads the dock.
+    No stream reports changes to Overview. On a long list, the board stream
+    misses changes to rows beyond its limit."""
+
+    is_refreshed_with_dock: bool = True
+
+
+class RecordPage(Page):
+    """The counts on the tabs, and a link to each row with a question for the caller, in
+    the order of Needs you."""
+
+    tab_counts: dict[str, int]
+    question_links: list[Link] = []
 
 
 class ManifestInput(pydantic.BaseModel):

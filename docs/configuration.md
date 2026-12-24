@@ -338,7 +338,7 @@ notifications use the
 run account's preferences. Unattended runs record the default account.
 Druks refuses to start a run before account setup.
 
-**Schedules**, below **Usage**, lists each thing that runs at a set time, by the
+**Schedules**, in the column of Home, lists each thing that runs at a set time, by the
 day of its next run: the workflows that declare a schedule, your schedules with
 agents, and your reminders. Open one to change its time and its days, pause or
 resume it, run it now, or delete it. An admin changes the schedule of a workflow,
@@ -364,8 +364,17 @@ its scheduled ticks.
 
 The API exposes installation settings at `GET/PATCH /api/settings` and your
 preferences at `GET/PATCH /api/settings/personal`. The personal route uses the
-authenticated account. It returns `timezone`, `theme`, `notificationChannelId`, and
-`chatSubscription`. `chatSubscription` is the provider of the subscription that runs your
+authenticated account. It returns `timezone`, `theme`, `notificationChannelId`,
+`chatSubscription`, and `dockApps`.
+
+`dockApps` lists the apps in your dock in order. Until you change the dock,
+`GET` returns `null` and the dock shows all your apps except the builtins.
+To change the dock, send the full list of app names in a `PATCH`. List each
+name only once. An empty list removes all app tiles. If you omit `dockApps`
+or send `null`, the dock stays as it is. The API stores the names you send.
+The dock shows only apps that you can use.
+
+`chatSubscription` is the provider of the subscription that runs your
 own chats with Chat: `anthropic`, `openai`, or `null`, which follows Chat's row. A
 `PATCH` without `chatSubscription` leaves it as it is, and `null` clears it. The route
 rejects a subscription that you have not connected. See

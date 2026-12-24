@@ -256,6 +256,7 @@ def test_a_status_can_reach_the_thing_it_names():
             "arguments": {},
             "url": "https://ada.example",
             "subject": None,
+            "tone": "default",
         },
     }
 

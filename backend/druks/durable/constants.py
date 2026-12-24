@@ -12,18 +12,18 @@ NOTIFICATIONS_QUEUE = "druks_notifications"
 # The failure a run records when a newer run replaces it.
 REPLACED_FAILURE = "A newer run replaced this run."
 # The failure a run records when Druks cancels it, still parked after its ask expired.
-STALE_PARKED_FAILURE = "No worker ran this run after its ask expired."
+STALE_PARKED_FAILURE = "No worker continued this workflow after its question expired."
 # The failure a run records when Druks cancels it at start-up, because the file of its
 # workflow changed or went away while the run went on.
 FILE_CHANGED_FAILURE = (
-    "The file of the workflow changed while the run went on, so the run cannot go on. "
+    "The file of the workflow changed while it worked, so it cannot go on. "
     "Start the workflow again."
 )
 # The failure of a run whose replay met a step that the code of its workflow no longer
 # has at that place: the code changed while the run went on.
 STEP_CHANGED_FAILURE = (
-    "The code of the workflow changed while the run went on. The run ran {recorded} where "
-    "the code now runs {expected}. Retry runs the workflow again from that step."
+    "The code of the workflow changed while it worked. It did {recorded} where the code "
+    "now does {expected}. Start it again to go on from that step."
 )
 # The workflow that records that failure. The run cannot: a step of its own can meet the
 # same mismatch.

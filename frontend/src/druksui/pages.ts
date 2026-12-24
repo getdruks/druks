@@ -1,7 +1,7 @@
 import { createContext } from 'react'
 import { getAppUI, type SubjectTarget } from '../apps/registry'
 
-import type { Block, Follows, Link, Operation, PageEntry, PageSnapshot } from '../api/types'
+import type { Block, Field, Follows, Link, Operation, PageEntry, PageSnapshot } from '../api/types'
 
 // Which app's pages a block tree belongs to. A Link carries a page name. Only
 // this table turns that name into a URL. The renderer reads the table here. No
@@ -11,6 +11,14 @@ export const PagesContext = createContext<{
   target?: SubjectTarget
   pages: PageEntry[]
   operations: Operation[]
+  formActionsElement?: HTMLDivElement | null
+  question?: {
+    position: number
+    total: number
+    previous?: string
+    next?: string
+    onAnswer: () => Promise<void>
+  }
   /** The path of the page, when the browser's address is not the page's own. */
   path?: string
 }>({
@@ -30,15 +38,20 @@ export const HasTextFormContext = createContext(false)
 /** Empty when an argument is missing, which reads as a broken link. */
 export function fillPath(path: string, args: Record<string, string>): string {
   let missing = false
+  const query = new URLSearchParams(args)
   const filled = path.replace(/\{([a-zA-Z_][a-zA-Z0-9_]*)(:path)?\}/g, (_whole, name: string) => {
     const value = args[name]
     if (value === undefined) {
       missing = true
       return ''
     }
-    return encodeURIComponent(value)
+    query.delete(name)
+    return encodeURIComponent(value).replace(/[!'()*]/g, (mark) =>
+      '%' + mark.charCodeAt(0).toString(16).toUpperCase(),
+    )
   })
-  return missing ? '' : filled
+  if (missing) return ''
+  return query.size ? `${filled}?${query}` : filled
 }
 
 /** Empty when the page name or an argument is missing. A subject opens the
@@ -130,6 +143,46 @@ export function pageQueryKey(
   return ['page', app, path, search]
 }
 
+export function startingValue(field: Field): [string, unknown] {
+  if (field.field === 'multi_upload') return [field.name, []]
+  // An upload starts empty. No value the server sends could put a file back
+  // into a file input, and the browser would refuse it if it tried.
+  if (field.field === 'upload') return [field.name, null]
+  if (field.field === 'secret') return [field.name, '']
+  // A field of one row holds that row, or null, as the operation takes it.
+  if (field.field === 'rows') return [field.name, field.isMany ? field.value : (field.value[0] ?? null)]
+  if (field.field === 'text_area' && field.isList) {
+    const lines = field.value.split('\n').map((line) => line.trim())
+    return [field.name, lines.filter(Boolean)]
+  }
+  if (field.field === 'select' || field.field === 'radio') {
+    if (field.options.some((option) => option.value === field.value)) {
+      return [field.name, field.value]
+    }
+    // A door wants a required select's option id, not its empty declared value.
+    if (field.isRequired) {
+      const first = field.options[0]
+      if (first) return [field.name, first.value]
+    }
+  }
+  return [field.name, field.value]
+}
+
+export function formsNeedFreshValues(blocks: Block[]): boolean {
+  return blocks.some((block) => {
+    const children = block.block === 'cards' ? block.cards : inside(block)
+    if (children) return formsNeedFreshValues(children)
+    if (block.block !== 'form') return false
+    if (block.layout === 'inplace') return true
+    return block.fields.some((field) => {
+      const [, value] = startingValue(field)
+      // A form sends zero and false even when the person makes no change.
+      if (Array.isArray(value)) return value.length > 0
+      return value != null && value !== ''
+    })
+  })
+}
+
 /** Every subject this snapshot watches: the page's own, and each named
  * region's. One entry per subject. A page that follows the same subject
  * twice opens one stream. */
@@ -139,21 +192,27 @@ export function followedSubjects(snapshot: PageSnapshot): Follows[] {
     if (follows) found.set(`${follows.subjectType}/${follows.subjectId}`, follows)
   }
   take(snapshot.follows)
+  take(snapshot.status?.subject ?? null)
   for (const region of regionsIn(snapshot.blocks)) take(region.follows)
 
   return [...found.values()]
 }
 
+export function pageWatches(page: PageSnapshot, subject: Follows): boolean {
+  return watches(page.follows, subject) || watches(page.status?.subject ?? null, subject)
+}
+
 /** Take the regions that watch ``subject`` from ``fresh`` and put them in place
- * of the ones ``previous`` holds. Everything else stays the object it already
- * was. Nothing else re-renders. The fresh snapshot replaces a page that watches
+ * of the ones ``previous`` holds. The same read gives the tab counts and
+ * whether the list still needs updates from the dock.
+ * Nothing else re-renders. The fresh snapshot replaces a page that watches
  * ``subject`` itself. */
 export function mergeRegions(
   previous: PageSnapshot,
   fresh: PageSnapshot,
   subject: Follows,
 ): PageSnapshot {
-  if (watches(previous.follows, subject)) return fresh
+  if (pageWatches(previous, subject)) return fresh
   const standing = regionsIn(previous.blocks).filter((region) => watches(region.follows, subject))
   if (standing.length === 0) return previous
   const replacements = new Map(
@@ -165,7 +224,12 @@ export function mergeRegions(
   // Nothing is left to merge into. Take the new one whole.
   if (standing.length !== replacements.size) return fresh
   if (standing.some((region) => !replacements.has(region.name))) return fresh
-  return { ...previous, blocks: replaceRegions(previous.blocks, replacements) }
+  return {
+    ...previous,
+    isRefreshedWithDock: fresh.isRefreshedWithDock,
+    tabCounts: fresh.tabCounts,
+    blocks: replaceRegions(previous.blocks, replacements),
+  }
 }
 
 function watches(follows: Follows | null, subject: Follows): boolean {

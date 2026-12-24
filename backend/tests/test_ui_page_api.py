@@ -2,6 +2,7 @@ from datetime import UTC, datetime
 
 import httpx
 import pytest
+from druks.chat.models import Conversation
 from druks.contrib.software_factory.workflows import PullRequestReview
 from druks.testing import seed_run
 from druks_field_notes.models import Note
@@ -54,7 +55,8 @@ async def test_the_landing_page_answers_at_the_bare_pages_path(druks_client: htt
     assert action["fields"][0]["name"] == "body"
     (cards,) = section["blocks"]
     assert cards["cards"] == []
-    assert cards["empty"]["controls"][0]["page"] == "new_note"
+    [write] = cards["empty"]["controls"]
+    assert (write["page"], write["tone"]) == ("new_note", "primary")
 
 
 async def test_a_page_projects_the_app_data(druks_client: httpx.AsyncClient, note: Note):
@@ -74,6 +76,7 @@ async def test_a_page_projects_the_app_data(druks_client: httpx.AsyncClient, not
         "arguments": {"note_id": str(note.id)},
         "url": "",
         "subject": None,
+        "tone": "default",
     }
 
 
@@ -111,6 +114,32 @@ async def test_a_static_child_of_the_landing_page_answers(druks_client: httpx.As
 
     assert response.status_code == 200
     assert response.json()["title"] == "Recent notes"
+
+
+async def test_the_new_note_menu_offers_an_action_and_a_link(druks_client: httpx.AsyncClient):
+    page = (await druks_client.get("/api/field_notes/pages/recent")).json()
+
+    [menu] = page["controls"]
+    assert (menu["block"], menu["label"]) == ("menu", "New note")
+    action, link = menu["controls"]
+    assert action["operation"] == "write_note"
+    assert (link["page"], link["arguments"]) == ("new_note", {})
+
+
+async def test_the_edit_link_of_a_note_opens_the_inplace_form_on_its_page(
+    druks_client: httpx.AsyncClient, note: Note
+):
+    path = f"/api/field_notes/pages/notes/{note.id}"
+    page = (await druks_client.get(path)).json()
+
+    [link] = page["controls"]
+    assert (link["label"], link["page"]) == ("Edit", "note")
+    assert link["arguments"] == {"note_id": str(note.id), "edit": "1"}
+    editor = (await druks_client.get(path, params={"edit": link["arguments"]["edit"]})).json()
+    form = editor["blocks"][0]
+    assert (form["layout"], form["action"]["operation"]) == ("inplace", "edit_note")
+    assert [field["value"] for field in form["fields"]] == [note.body]
+    assert [control["label"] for control in editor["controls"]] == ["Cancel"]
 
 
 async def test_a_page_of_plain_values_serves_typed_values(
@@ -179,6 +208,41 @@ async def test_a_parked_run_puts_gate_controls_in_the_followed_region(
     assert controls["status"]["gate"] == "review"
 
 
+async def test_the_note_page_shows_when_work_was_cancelled_without_offering_a_retry(
+    druks_client, druks_db, note
+):
+    await seed_run(
+        druks_db, kind=Summarize.kind, subject=note, state="cancelled", failure="Wrong note."
+    )
+
+    page = (await druks_client.get(f"/api/field_notes/pages/notes/{note.id}")).json()
+
+    [controls] = page["blocks"][2]["blocks"]
+    status = controls["status"]
+    assert status["failure"] == "Wrong note."
+    assert status["finishedAt"]
+    assert status["canRetry"] is False
+
+
+async def test_a_deleted_conversation_prevents_a_retry_on_the_note_page(
+    druks_client, druks_db, note
+):
+    failed = await seed_run(druks_db, kind=Summarize.kind, subject=note, state="failed")
+    conversation = await Conversation.create(druks_db, account_id=failed.account_id)
+    failed.conversation_id = conversation.id
+    await druks_db.flush()
+
+    async def read_can_retry():
+        page = (await druks_client.get(f"/api/field_notes/pages/notes/{note.id}")).json()
+        [controls] = page["blocks"][2]["blocks"]
+        return controls["status"]["canRetry"]
+
+    assert await read_can_retry() is True
+    conversation.deleted_at = datetime.now(UTC)
+    await druks_db.flush()
+    assert await read_can_retry() is False
+
+
 async def test_a_page_shows_where_the_work_on_each_subject_stands(
     druks_client: httpx.AsyncClient, druks_db, note: Note
 ):
@@ -193,6 +257,8 @@ async def test_a_page_shows_where_the_work_on_each_subject_stands(
     assert status["working"] == "summarizing"
     assert status["status"]["state"] == "failed"
     assert status["status"]["failure"] == "The model timed out."
+    assert status["status"]["label"] == "Summarize"
+    assert status["status"]["canRetry"] is True
 
 
 async def test_a_page_shows_only_its_own_apps_runs_on_a_subject(
@@ -226,4 +292,5 @@ async def test_the_history_page_shows_the_domain_and_points_at_the_platform(
         "arguments": {},
         "url": "",
         "subject": {"subjectType": "note", "subjectId": str(note.id)},
+        "tone": "default",
     }
