@@ -422,6 +422,8 @@ export function Facts({ title, facts }: { title: string; facts: Fact[] }) {
   )
 }
 
+const TABLE_PAGE_SIZE = 10
+
 export function Table({
   title,
   columns,
@@ -439,13 +441,21 @@ export function Table({
 }) {
   const titleId = useId()
   const selectable = Boolean(select)
+  const [askedPage, setAskedPage] = useState(1)
+  const lastPage = Math.max(1, Math.ceil(rows.length / TABLE_PAGE_SIZE))
+  // A fresh read can hold fewer rows than the page that the person is on.
+  const page = Math.min(askedPage, lastPage)
+  const start = (page - 1) * TABLE_PAGE_SIZE
+  const pageRows = rows.slice(start, start + TABLE_PAGE_SIZE)
   const keys = rows.map((row) => row.key)
+  const pageKeys = pageRows.map((row) => row.key)
   const [picked, setPicked] = useState<string[]>([])
   const chosen = picked.filter((key) => keys.includes(key))
+  const chosenOnPage = pageKeys.filter((key) => chosen.includes(key))
   const [detailKey, setDetailKey] = useState<string>()
   const currentRow =
-    rows.find((row, index) => row.detail && rowKey(row, index) === detailKey) ??
-    rows.find((row) => row.detail)
+    pageRows.find((row, index) => row.detail && rowKey(row, start + index) === detailKey) ??
+    pageRows.find((row) => row.detail)
   const allBox = useRef<HTMLInputElement>(null)
   const heading = title ? (
     <h3 className="dui-block-title">
@@ -455,12 +465,30 @@ export function Table({
 
   useEffect(() => {
     if (allBox.current) {
-      allBox.current.indeterminate = chosen.length > 0 && chosen.length < keys.length
+      allBox.current.indeterminate = chosenOnPage.length > 0 && chosenOnPage.length < pageKeys.length
     }
-  }, [chosen.length, keys.length])
+  }, [chosenOnPage.length, pageKeys.length])
+
+  const pager = lastPage > 1 && (
+    <nav className="dui-table-pager" aria-label={title ? `Pages of ${title}` : 'Pages of the table'}>
+      <span aria-live="polite">
+        {start + 1} to {start + pageRows.length} of {rows.length}
+      </span>
+      {page > 1 && (
+        <button type="button" className="druks-action-link" onClick={() => setAskedPage(page - 1)}>
+          Previous
+        </button>
+      )}
+      {page < lastPage && (
+        <button type="button" className="druks-action-link" onClick={() => setAskedPage(page + 1)}>
+          Next
+        </button>
+      )}
+    </nav>
+  )
 
   const head =
-    title || selectable ? (
+    title || selectable || pager ? (
       <div className="dui-table-head">
         {heading}
         {selectable && (
@@ -475,6 +503,7 @@ export function Table({
             ))}
           </div>
         )}
+        {pager}
       </div>
     ) : null
 
@@ -510,8 +539,11 @@ export function Table({
                     ref={allBox}
                     className="dui-checkbox"
                     type="checkbox"
-                    checked={keys.length > 0 && chosen.length === keys.length}
-                    onChange={(event) => setPicked(event.target.checked ? keys : [])}
+                    checked={chosenOnPage.length === pageKeys.length}
+                    onChange={(event) => {
+                      const others = chosen.filter((key) => !pageKeys.includes(key))
+                      setPicked(event.target.checked ? [...others, ...pageKeys] : others)
+                    }}
                     aria-label="Select all rows"
                   />
                 </th>
@@ -524,16 +556,16 @@ export function Table({
             </tr>
           </thead>
           <tbody>
-            {rows.map((row, index) => (
+            {pageRows.map((row, index) => (
               <Row
-                key={rowKey(row, index)}
+                key={rowKey(row, start + index)}
                 row={row}
                 columns={columns}
                 selectable={selectable}
                 selected={chosen.includes(row.key)}
                 onSelect={toggle}
                 isCurrent={row === currentRow}
-                onShowDetail={() => setDetailKey(rowKey(row, index))}
+                onShowDetail={() => setDetailKey(rowKey(row, start + index))}
               />
             ))}
           </tbody>

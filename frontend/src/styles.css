@@ -1470,9 +1470,10 @@ a.dui-status:hover { text-decoration: underline; }
 @media (width < 900px) {
   .dui-table-with-detail { grid-template-columns: minmax(0, 1fr); gap: 20px; }
 }
-.dui-table-head { display: flex; align-items: center; justify-content: space-between; gap: 12px; min-height: 28px; }
+.dui-table-head { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 12px; min-height: 28px; }
 .dui-table-head .dui-block-title { margin: 0; font-size: var(--druks-typography-section-size); font-weight: 500; }
 .dui-table-head .dui-links { margin-top: 0; }
+.dui-table-pager { display: flex; gap: 12px; margin-left: auto; color: var(--druks-color-text-secondary); font-size: 13px; line-height: 20px; white-space: nowrap; }
 .dui-table-block { min-width: 0; }
 .dui-table-block:has(.dui-table-head) { display: flex; flex-direction: column; gap: 10px; }
 .dui-table-scroll { overflow-x: auto; border: 1px solid var(--druks-color-border-default); border-radius: var(--dui-radius-large); background: var(--druks-color-surface); scrollbar-color: var(--druks-color-border-subtle) transparent; }
