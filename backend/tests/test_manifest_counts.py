@@ -112,9 +112,8 @@ async def test_the_list_counts_each_roadmap_and_its_open_items(
     )
 
 
-async def test_one_query_counts_a_column_for_all_rows(manifests, declared_services, druks_db):
-    tracker = TRACKER.replace("name, items, open_items", "name, open_items")
-    records = await load_records(manifests, druks_db, "count_queries", tracker)
+async def test_one_query_counts_both_columns_for_all_rows(manifests, declared_services, druks_db):
+    records = await load_records(manifests, druks_db, "count_queries", TRACKER)
     for name in ("One", "Two", "Three"):
         owner = await add_row(druks_db, records.Product, {"name": name})
         await add_row(druks_db, records.Item, {"_product_id": owner, "code": "a", "state": "open"})
@@ -133,7 +132,7 @@ async def test_one_query_counts_a_column_for_all_rows(manifests, declared_servic
             event.remove(connection, "before_cursor_execute", record_query)
 
     _, rows = read_table(page, "product")
-    assert [row[1] for row in rows] == [1, 1, 1]
+    assert [row[1:] for row in rows] == [[1, 1], [1, 1], [1, 1]]
     assert len(queries) == 1
 
 
@@ -378,6 +377,115 @@ async def test_the_row_shows_the_number_as_a_fact_and_the_add_omits_it(
     assert [field["name"] for field in form["fields"]] == ["company"]
 
 
+async def test_the_strip_of_a_row_is_first_and_the_rest_of_the_page_stays(
+    manifests, declared_services, druks_db
+):
+    desk = DESK.replace("name: stage,", "name: stage, label: Progress,")
+    records = await load_records(manifests, druks_db, "lead_strip", desk)
+    lead = await add_row(druks_db, records.Lead, {"company": "One", "stage": "new"})
+    await add_row(druks_db, records.Contact, {"_lead_id": lead, "code": "a", "minutes": 12})
+    path = f"/api/lead_strip/pages/lead/{lead}"
+    async with asgi_client(mount_app_files()) as client:
+        plain = (await client.get(path)).json()
+
+    desk = desk.replace(
+        "  - name: Lead",
+        """  - name: Lead
+    metrics:
+      - stage
+      - {field: minutes, label: Call time, description: "For {{ record.company }}"}""",
+    )
+    await load_records(manifests, druks_db, "lead_strip", desk)
+    async with asgi_client(mount_app_files()) as client:
+        page = (await client.get(path)).json()
+        add = (await client.get("/api/lead_strip/pages/lead/add")).json()
+
+    strip = page["blocks"].pop(0)
+    assert strip["block"] == "metrics"
+    [section] = page["blocks"]
+    stage, minutes = strip["metrics"]
+    assert (stage["label"], stage["value"]["text"]) == ("Progress", "new")
+    assert (minutes["label"], minutes["value"]["number"], minutes["description"]) == (
+        "Call time",
+        12,
+        "For One",
+    )
+    assert [block["block"] for block in section["blocks"]] == ["gate_controls", "form"]
+    assert page == plain
+    assert [block["block"] for block in add["blocks"]] == ["form"]
+
+
+async def test_the_row_description_reads_both_counts_of_each_product(
+    manifests, declared_services, druks_db
+):
+    tracker = TRACKER.replace(
+        "  - name: Product",
+        """  - name: Product
+    metrics:
+      - field: open_items
+        description: '{{ record.items - record.open_items }} closed by {{ record.team }}'""",
+    )
+    records = await load_records(manifests, druks_db, "product_lines", tracker)
+    first = await add_row(druks_db, records.Product, {"name": "First", "team": "Support"})
+    second = await add_row(druks_db, records.Product, {"name": "Second", "team": "Sales"})
+    for code, state in [("a", "open"), ("b", "closed"), ("c", "closed")]:
+        await add_row(druks_db, records.Item, {"_product_id": first, "code": code, "state": state})
+
+    expected = [(first, 1, "2 closed by Support"), (second, 0, "0 closed by Sales")]
+    async with asgi_client(mount_app_files()) as client:
+        for product, count, line in expected:
+            page = (await client.get(f"/api/product_lines/pages/product/{product}")).json()
+            [number] = page["blocks"][0]["metrics"]
+            assert (number["value"]["number"], number["description"]) == (count, line)
+
+
+async def test_a_roadmap_metric_shows_the_list_size_and_reads_the_product_deadline(
+    manifests, declared_services, druks_db
+):
+    tracker = TRACKER.replace(
+        "    fields:",
+        """    metrics:
+      - field: roadmap
+        description: >-
+          {% if record.is_ready is false and record.due %}{{ record.points }} points due{% endif %}
+    fields:
+      - {name: is_ready, type: boolean}
+      - {name: due, type: time}
+      - {name: points, type: number}""",
+        1,
+    )
+    records = await load_records(manifests, druks_db, "roadmap_strip", tracker)
+    product = await add_row(
+        druks_db,
+        records.Product,
+        {"name": "First", "is_ready": False, "due": datetime(2026, 12, 1, tzinfo=UTC), "points": 5},
+    )
+    await add_row(druks_db, records.Item, {"_product_id": product, "code": "a"})
+
+    async with asgi_client(mount_app_files()) as client:
+        page = (await client.get(f"/api/roadmap_strip/pages/product/{product}")).json()
+
+    [roadmap] = page["blocks"][0]["metrics"]
+    assert (roadmap["value"]["number"], roadmap["description"]) == (1, "5 points due")
+
+
+async def test_an_empty_number_leaves_the_row_description_empty(
+    manifests, declared_services, druks_db
+):
+    desk = DESK.replace(
+        "  - name: Lead",
+        '  - name: Lead\n    metrics: [{field: stage, description: "{{ 60 / record.minutes }}"}]',
+    )
+    records = await load_records(manifests, druks_db, "empty_minutes", desk)
+    lead = await add_row(druks_db, records.Lead, {"company": "One", "stage": "new"})
+
+    async with asgi_client(mount_app_files()) as client:
+        page = (await client.get(f"/api/empty_minutes/pages/lead/{lead}")).json()
+
+    [stage] = page["blocks"][0]["metrics"]
+    assert (stage["value"]["text"], stage["description"]) == ("new", "")
+
+
 async def test_only_the_record_that_days_reads_keeps_the_time_of_each_add(
     manifests, declared_services, druks_db
 ):
@@ -409,11 +517,17 @@ async def test_the_table_and_the_list_action_leave_a_counted_field_out(
 
 
 @pytest.mark.parametrize("has_page", [True, False])
-async def test_app_counts_only_the_callers_sign_ins(
+async def test_the_app_and_row_strips_count_only_the_callers_sign_ins(
     manifests, declared_services, druks_db, has_page
 ):
     tracker = (
-        RECORDS
+        RECORDS.replace(
+            "  - name: Peer\n    fields:",
+            """  - name: Peer
+    metrics: [inboxes]
+    fields:
+      - {name: inboxes, type: number, count: Inbox}""",
+        )
         + """
 fields:
   - {name: inboxes, type: number, count: Inbox}
@@ -428,6 +542,7 @@ metrics: [inboxes]
         )
         name = "private_page_counts"
     records = await load_records(manifests, druks_db, name, tracker)
+    peer = await add_row(druks_db, records.Peer, {"repo": "team/desk"})
     ana = await Account.get_or_create(druks_db, "ana@example.com")
     bo = await Account.get_or_create(druks_db, "bo@example.com")
     for account in (ana, bo):
@@ -443,9 +558,12 @@ metrics: [inboxes]
 
     async with call_as(ana) as client:
         page = (await client.get(f"/api/{name}/pages/peer")).json()
+        row = (await client.get(f"/api/{name}/pages/peer/{peer}")).json()
 
     [number] = page["blocks"][0]["metrics"]
     assert (number["label"], number["value"]["number"]) == ("Inboxes", 1)
+    [inboxes] = row["blocks"][0]["metrics"]
+    assert inboxes["value"]["number"] == 1
 
 
 @pytest.mark.parametrize(
@@ -553,6 +671,45 @@ def test_a_metric_names_a_field_of_the_app(tmp_path, entry, key, reason):
         check_manifests([path])
 
     assert f"{path}: metrics.0.{key}:" in str(refused.value)
+    assert reason in str(refused.value)
+
+
+@pytest.mark.parametrize(
+    ("entry", "key", "reason"),
+    [
+        ("unknown", "field", "Name a field of the record"),
+        ("status", "field", "no field 'status'"),
+        ("notes", "field", "Name a field that a list column can show"),
+        ({"field": "items", "value": 3}, "value", "no key 'value'"),
+        ({"link": "/all"}, "link", "no key 'link'"),
+        (
+            {"field": "items", "description": "{{ record.missing }}"},
+            "description",
+            "no field 'missing'",
+        ),
+        ({"field": "items", "description": "{{ record.roadmap }}"}, "description", "one text"),
+        ({"field": "items", "description": "{{ record.first }}"}, "description", "one text"),
+        ({"field": "items", "description": "{{ app.items }}"}, "description", "record.<name>"),
+        ({"field": "items", "description": "{{ record }}"}, "description", "record.<name>"),
+        ({"field": "items", "description": "{{ record[record.team] }}"}, "description", "by name"),
+    ],
+)
+def test_the_check_refuses_an_invalid_row_metric(tmp_path, entry, key, reason):
+    tracker = yaml.safe_load(TRACKER)
+    product = tracker["records"][0]
+    product["fields"].extend(
+        [{"name": "first", "type": "Item"}, {"name": "notes", "type": "markdown"}]
+    )
+    product["metrics"] = [entry]
+    path = tmp_path / "tracker.yaml"
+    path.write_text(
+        yaml.safe_dump({"kind": "App", "apiVersion": "druks/v1", "name": "tracker", **tracker})
+    )
+
+    with pytest.raises(ManifestError) as refused:
+        check_manifests([path])
+
+    assert f"{path}: records.0.metrics.0.{key}:" in str(refused.value)
     assert reason in str(refused.value)
 
 

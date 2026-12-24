@@ -326,6 +326,20 @@ class Field(Entry):
         return bool(self.count_keys)
 
     @property
+    def holds_one_plain_value(self) -> bool:
+        """Whether the field holds one text, number, true or false, or time. The line
+        under a number of a strip reads such a field by its name."""
+        return not self.many and (self.type or "text") in (
+            "text",
+            "markdown",
+            "slug",
+            "repository",
+            "number",
+            "boolean",
+            "time",
+        )
+
+    @property
     def path(self) -> str:
         """The path of a counted field, as the file gives it."""
         return getattr(self, self.operation)
@@ -552,11 +566,30 @@ class Saves(Part):
     on_event: dict[str, EventSave]
 
 
+class Metric(Part):
+    """One number of a strip: of the app, on top of Overview and of each list page, or
+    of a record, on top of the page of each row. An entry of ``metrics`` names a field
+    of the app or of the record, or it is a map with ``field``, ``label`` and
+    ``description``."""
+
+    field: Slug
+    label: str = ""
+    description: str = ""
+
+    @model_validator(mode="before")
+    @classmethod
+    def take_a_name(cls, entry: object) -> object:
+        if type(entry) is str:
+            return {"field": entry}
+        return entry
+
+
 class Record(Part):
     name: RecordName
     label: str | None = None
     description: str | None = None
     columns: list[str] = []
+    metrics: list[Metric] = []
     fields: Annotated[list[Field], AfterValidator(refuse_a_name_twice)]
     saves: Saves | None = None
 
@@ -1240,23 +1273,6 @@ def list_declarations(
 
 class Manifest(Part):
     api_version: Literal["druks/v1"]
-
-
-class Metric(Part):
-    """One number of the strip on top of the pages of an app. An entry of ``metrics``
-    names a field of the app, or it is a map with ``field``, ``label`` and
-    ``description``."""
-
-    field: Slug
-    label: str = ""
-    description: str = ""
-
-    @model_validator(mode="before")
-    @classmethod
-    def take_a_name(cls, entry: object) -> object:
-        if type(entry) is str:
-            return {"field": entry}
-        return entry
 
 
 class App(Manifest):

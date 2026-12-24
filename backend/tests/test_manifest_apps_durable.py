@@ -3977,10 +3977,11 @@ async def test_an_edit_to_a_new_time_starts_one_run_at_the_new_time_and_none_at_
     contender = await add_row(
         runtime.engine, get_workflow(REMIND).subject, repo="getdruks/timed-move"
     )
-    old, new = soon(6), soon(7)
 
     async with asgi_client(admin_api()) as client:
         path = f"/api/watch_contenders/actions/records/contender/{contender.id}/edit"
+        # The load of the apps is no write of the test, so the times start after it.
+        old, new = soon(6), soon(7)
         for due in (old, new):
             await client.post(path, json={"due": due.isoformat()})
 

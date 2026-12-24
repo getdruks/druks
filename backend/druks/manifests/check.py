@@ -895,10 +895,12 @@ class Installation:
 
     def check_counts(self, app, records):
         """Check each counted field of a record and of the app, and the ``metrics`` of
-        the app. Refuse counted fields that count each other in a circle."""
+        each record and of the app. Refuse counted fields that count each other in a
+        circle."""
         counts = {}
         keys = {}
         for number, record in enumerate(app.records):
+            yield from self.check_metrics(record, "record", f"records.{number}.metrics")
             for index, field in enumerate(record.fields):
                 if field.is_counted:
                     name = f"{record.name}.{field.name}"
@@ -920,25 +922,56 @@ class Installation:
                     key,
                     "The app has no row. Give a number with 'count', 'sum', 'max' or 'median'.",
                 )
-        names = {field.name for field in app.fields}
-        for index, metric in enumerate(app.metrics):
-            if metric.field not in names:
+        yield from self.check_metrics(app, "app", "metrics")
+
+    def check_metrics(self, owner: spec.App | spec.Record, root: str, place: str):
+        """Check the ``metrics`` of ``owner``, the app or a record, at the key ``place``.
+        An entry names a field of the owner that a list shows in a cell. Its description
+        reads only ``root``, ``app`` or ``record``, and through it each field that holds
+        one plain value."""
+        fields = {field.name: field for field in owner.fields}
+
+        for index, metric in enumerate(owner.metrics):
+            key = f"{place}.{index}.field"
+            if metric.field not in fields:
                 yield (
-                    f"metrics.{index}.field",
-                    f"The app has no field '{metric.field}'. Name a field of the app.",
+                    key,
+                    f"The {root} has no field '{metric.field}'. Name a field of the {root}.",
                 )
-            key = f"metrics.{index}.description"
+            elif fields[metric.field].type == "markdown":
+                yield (
+                    key,
+                    f"'{metric.field}' holds markdown. Name a field that a list column can show.",
+                )
+            key = f"{place}.{index}.description"
             parsed = yield from parse_template(metric.description, key)
-            if parsed:
-                template, roots = parsed
-                for other in template.find_all(
-                    (nodes.Include, nodes.Import, nodes.FromImport, nodes.Extends)
-                ):
-                    yield key, f"Line {other.lineno} reads another template. Remove the line."
-                for root in sorted(roots - {"app"}):
-                    yield key, f"'{root}' names nothing here. Read a field as app.<name>."
-                for name in sorted(get_field_reads(template, "app") - names):
-                    yield key, f"The app has no field '{name}'. Read a field as app.<name>."
+
+            if not parsed:
+                continue
+            template, roots = parsed
+            for other in template.find_all(
+                (nodes.Include, nodes.Import, nodes.FromImport, nodes.Extends)
+            ):
+                yield key, f"Line {other.lineno} reads another template. Remove the line."
+            for name in sorted(roots - {root}):
+                yield key, f"'{name}' names nothing here. Read a field as {root}.<name>."
+            field_roots = {
+                id(read.node)
+                for read in template.find_all((nodes.Getattr, nodes.Getitem))
+                if spec.split_read(read)[0] == root
+            }
+            for read in template.find_all(nodes.Name):
+                if read.name == root and read.ctx == "load" and id(read) not in field_roots:
+                    yield key, f"Read each field by name as {root}.<name>."
+            for name in sorted(get_field_reads(template, root)):
+                if name not in fields:
+                    yield key, f"The {root} has no field '{name}'. Read a field as {root}.<name>."
+                elif not fields[name].holds_one_plain_value:
+                    yield (
+                        key,
+                        f"The line cannot read '{root}.{name}'. Read a field that holds one "
+                        "text, number, true or false, or time.",
+                    )
 
     def check_counted_field(self, field, key, owner, records):
         """Check the path and the filters of the counted ``field`` of ``owner``, which is
