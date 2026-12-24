@@ -307,8 +307,7 @@ it('shows a recorded block context through the app pages, with no status it neve
 
   const request = await screen.findByRole('region', { name: 'Recorded request' })
   expect((await within(request).findByRole('link', { name: 'Pump A' })).getAttribute('href')).toBe('/field_notes/notes/7')
-  expect(within(request).getByText('Work')).toBeTruthy()
-  expect(within(request).queryByText(/needs you|summarizing|idle/)).toBeNull()
+  expect(within(request).getByText('Work').nextElementSibling?.textContent).toBe('')
   expect(within(within(request).getByRole('table', { name: 'Readings' })).getByText('bar')).toBeTruthy()
   expect(within(request).getByRole('button', { name: 'Archive' }).closest('fieldset')?.disabled).toBe(true)
 })

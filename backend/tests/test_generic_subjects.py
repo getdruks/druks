@@ -201,6 +201,35 @@ async def test_status_aggregates_across_runs_and_timeline_spans_them(client: Tes
     assert [c["agent"] for c in detail["timeline"][1]["agentCalls"]] == ["implement"]
 
 
+async def test_work_in_progress_takes_precedence_over_a_newer_failure(client: TestClient, druks_db):
+    active_run = await _seed_run(druks_db, subject_id="1", kind=Flow.kind, state="running")
+    await _seed_run(druks_db, subject_id="1", kind=Survey.kind, state="failed")
+
+    detail = (await client.get("/api/faketest/thing/1")).json()
+
+    assert detail["status"]["run"] == active_run.id
+
+
+async def test_a_success_clears_only_its_own_workflows_failure(druks_db):
+    await _seed_run(druks_db, subject_id="1", kind=Survey.kind, state="failed")
+    cancellation = await _seed_run(druks_db, subject_id="1", kind=Flow.kind, state="cancelled")
+
+    for subject_id in ("1", "2"):
+        await _seed_run(
+            druks_db, subject_id=subject_id, kind=PullRequestReview.kind, state="failed"
+        )
+        await _seed_run(
+            druks_db, subject_id=subject_id, kind=PullRequestReview.kind, state="finished"
+        )
+
+    statuses = await get_subject_statuses(
+        druks_db, "thing", ["1", "2"], workflows=[Flow, Survey, PullRequestReview]
+    )
+
+    assert statuses["1"].run == cancellation.id
+    assert statuses["2"].state == "finished"
+
+
 async def test_parked_run_surfaces_needs_you(client: TestClient, druks_db):
     run = await _seed_run(
         druks_db,

@@ -2,6 +2,7 @@
 
 import dataclasses
 import sys
+from collections.abc import Sequence
 from types import ModuleType
 
 import pydantic
@@ -13,7 +14,6 @@ from druks.accounts.context import current_account_id
 from druks.accounts.models import Account
 from druks.apps import App
 from druks.db import db_session
-from druks.durable import Run
 from druks.exceptions import ObjectNotFound
 from druks.files.constants import INLINE_CONTENT_TYPES
 from druks.files.models import FileRecord
@@ -83,11 +83,11 @@ async def get_home_page(app: type[App], manifest: spec.App) -> ui.Page:
                     blocks=blocks,
                 )
             )
-    workflows = {
-        f"{app.name}.{workflow.name}": workflow
+    workflows = [
+        workflow
         for workflow in manifest.workflows
         if not workflow.record and workflow.runs.on_demand
-    }
+    ]
     if workflows:
         cards, signs_in = await get_workflow_cards(module, workflows, records)
         links = [
@@ -117,32 +117,23 @@ def find_owner_link(
     return links[-1] if links else None
 
 
-async def get_workflow_cards(module, workflows: dict, records: dict) -> tuple[list[ui.Card], list]:
-    """A card for each of ``workflows``, a workflow with no record, by the kind of its
-    runs. A workflow that does not run ``onDemand`` has no form, and its card says so. A
-    card has the ``description`` of a Workflow file, the newest run of the workflow that
-    the caller may see, and a form that starts it, with a field for each input, as
-    ``get_form_field`` says. Its button is the ``label`` of the workflow. A form cannot
-    give rows inside a row, so the card of a workflow whose start takes them says so.
+async def get_workflow_cards(
+    module, workflows: Sequence[spec.AppWorkflow | spec.Workflow], records: dict
+) -> tuple[list[ui.Card], list]:
+    """A card for each of ``workflows``, a workflow with no record.
+    A workflow that does not run ``onDemand`` has no form, and its card says so. A
+    card has the ``description`` of a Workflow file and a form that starts it, with
+    a field for each input, as ``get_form_field`` says. Its button is the ``label``
+    of the workflow. A form cannot give rows inside a row, so the card of a
+    workflow whose start takes them says so.
     Also gives each service that the forms ask for a sign-in of, so the page can link
     to the sign-in. ``module`` holds the tables of the records of an App file."""
     services = {service.slug: service for service in registry.service_registry.declared()}
-    account_id = current_account_id.get()
-    account = await db_session().get(Account, account_id) if account_id else None
-    latest = await Run.list_latest_for_workflows(db_session(), list(workflows), account, limit=1)
     cards = []
     signs_in = {}
-    for kind, workflow in workflows.items():
+    for workflow in workflows:
         name = spec.make_label(workflow.name)
-        [run] = latest.get(kind, [None])
-        if run:
-            facts = [
-                ui.Fact("Latest run", ui.TextValue(run.state, link=ui.Link(url=f"/runs/{run.id}"))),
-                ui.Fact("Started", ui.TimeValue(run.created_at)),
-            ]
-        else:
-            facts = [ui.Fact("Latest run", ui.TextValue("No runs yet."))]
-        blocks = [ui.Facts(facts)]
+        blocks = []
         entries = actions.list_start_entries(workflow, records)
         if not workflow.runs.on_demand:
             blocks.append(ui.Text("Druks starts it. It does not run on demand."))
@@ -571,7 +562,7 @@ async def get_record_page(
     of another person is a row that does not exist. The first section shows the fields
     of the row, a card for each markdown and each file, and the rows that it lists.
     When a workflow works on the record, the section follows the row and shows its
-    status, the question of an ``ask`` step and the latest runs. The page then has Remove.
+    status and the question of an ``ask`` step. The page then has Remove.
     A file shows as ``get_file_block`` says, or as ``FILE_GONE``. A list of a record
     that a workflow works on has a section of its own, which follows the listed rows, with
     the form that adds a row to the list. Under the sections are the forms that edit the
@@ -638,8 +629,6 @@ async def get_record_page(
                 blocks=listed_blocks,
             )
         )
-    if subject:
-        details.append(await get_runs_table(app, manifest, model, row))
     blocks = [ui.Section(name="row", follows=subject, blocks=details), *lists]
     blocks += await get_edit_blocks(module, record, records, lookups, row)
     controls = []
@@ -652,7 +641,7 @@ async def get_record_page(
                 operation=actions.get_record_operation("remove", record),
                 arguments={"row_id": str(row.id)},
                 tone="danger",
-                confirm=f"Remove {row.key}? Its runs that are still going stop.",
+                confirm=f"Remove {row.key}? Druks stops the work on it.",
                 link=ui.Link(url=f"/{app.name}"),
             )
         )
@@ -683,33 +672,6 @@ async def get_listed_table(
         columns,
         rows,
         field.get_label(),
-    )
-
-
-async def get_runs_table(app: type[App], manifest: spec.App, model, row) -> ui.Table:
-    """The latest ten runs of the workflows of the file on ``row``, newest first. Each
-    opens its own page, which shows the whole run."""
-    workflows = {f"{app.name}.{workflow.name}": workflow for workflow in manifest.workflows}
-    runs = await Run.list_for_subject(
-        db_session(), model.subject_type, str(row.id), workflows=list(workflows), limit=10
-    )
-    return ui.Table(
-        title="Runs",
-        columns=[ui.TableColumn("Workflow"), ui.TableColumn("State"), ui.TableColumn("Started")],
-        rows=[
-            ui.TableRow(
-                [
-                    ui.TextValue(
-                        spec.make_label(workflows[run.kind].name),
-                        link=ui.Link(url=f"/runs/{run.id}"),
-                    ),
-                    ui.TextValue(run.state),
-                    ui.TimeValue(run.created_at),
-                ]
-            )
-            for run in runs
-        ],
-        empty=ui.EmptyState("No runs yet."),
     )
 
 

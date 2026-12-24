@@ -404,33 +404,46 @@ class Run(Base):
         workflows: Sequence[str],
     ) -> dict[tuple[str, str], "Run"]:
         """The driving run of each subject among ``workflows``, keyed by its
-        ``(subject_type, subject_id)``: get_latest_for_subject for subjects of any type
-        in one statement. Agent calls come with it. The status read needs the latest
-        agent of every running row."""
+        ``(subject_type, subject_id)``. Agent calls come with it. The status read
+        needs the latest agent of every running row.
+
+        For each workflow, use its newest start or the run that DBOS dequeued
+        if others wait in line. Across workflows, an open question comes first,
+        then work in progress, then a failure, then a success. The newest start
+        breaks ties."""
         subject_type = (
             workflow_status.c.attributes["subject_type"].as_string().label("subject_type")
         )
         subject_id = workflow_status.c.attributes["subject_id"].as_string().label("subject_id")
-        driving = (
-            select(
-                subject_type,
-                subject_id,
-                cls.id.label("run_id"),
-                func.row_number()
-                .over(
-                    partition_by=(subject_type, subject_id),
-                    order_by=(is_dequeued(cls.id).desc(), cls.created_at.desc(), cls.id.desc()),
-                )
-                .label("rank"),
-            )
+        workflow_key = (subject_type, subject_id, cls.kind)
+        workflow_runs = (
+            select(subject_type, subject_id, cls.id.label("run_id"))
             .join_from(cls, workflow_status, workflow_status.c.workflow_uuid == cls.id)
             .where(tuple_(subject_type, subject_id).in_(identities), cls.kind.in_(workflows))
+            .distinct(*workflow_key)
+            .order_by(
+                *workflow_key, is_dequeued(cls.id).desc(), cls.created_at.desc(), cls.id.desc()
+            )
             .subquery()
         )
+        priority = sqlalchemy.case(
+            {
+                RunState.PARKED.value: 0,
+                RunState.RUNNING.value: 1,
+                RunState.SCHEDULED.value: 1,
+                RunState.FAILED.value: 2,
+                RunState.CANCELLED.value: 2,
+                RunState.ORPHANED.value: 2,
+                RunState.FINISHED.value: 3,
+            },
+            value=cls.state,
+        )
+        identity = (workflow_runs.c.subject_type, workflow_runs.c.subject_id)
         statement = (
-            select(driving.c.subject_type, driving.c.subject_id, cls)
-            .join_from(cls, driving, driving.c.run_id == cls.id)
-            .where(driving.c.rank == 1)
+            select(*identity, cls)
+            .join_from(cls, workflow_runs, workflow_runs.c.run_id == cls.id)
+            .distinct(*identity)
+            .order_by(*identity, priority, cls.created_at.desc(), cls.id.desc())
             .options(selectinload(cls.agent_calls))
         )
         rows = await session.execute(statement)

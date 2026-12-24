@@ -426,20 +426,25 @@ ui.TableRow([target.name, ui.SubjectStatus(target, working="auditing")])
 
 When Druks serves the page, one read gets the status of every subject on it,
 whatever their types. The status comes only from the runs of the app that serves
-the page. A run of another app on the same subject does not show. The shell writes
-the word:
+the page. A run of another app on the same subject does not show.
 
-- "needs you" while the subject waits on the operator
-- "failed", "cancelled", or "orphaned" when the work stopped, with its message
-- The phase of the run while it starts or waits, such as "Waiting for a sandbox
-  slot…", in the words of the run page
-- The `working` word while a run of the subject is scheduled, or while its agent
-  works
-- "idle" otherwise.
+For each workflow, Druks uses the newest start on the subject. If starts wait
+in line, the one in progress takes precedence over the ones in line.
 
-Under the word, the cell says when the run that it describes started, such as
-"Started 5m ago". The exact time shows on hover. A subject with no run shows the
-word "idle" and no time.
+Druks shows the first applicable state below. If two workflows have the same
+state, the newer start takes precedence.
+
+- **Needs you** means a question needs an answer. No second line appears.
+- **Working** means the workflow is scheduled or in progress. Use `working`
+  to give it another word, such as "auditing". During startup or a wait, the
+  phase takes its place, such as "Waiting for a sandbox slot…". The next line
+  names the workflow and shows when it started, as in "Scout peer · started
+  2 min ago". Hover over the time to see the exact time.
+- **Failed** means the work failed, stopped after a cancellation, or lost its
+  execution record. The next line gives the reason when one is available.
+  When a workflow finishes successfully, it clears only its own failure.
+
+Otherwise the value is empty.
 
 `subjects()` on a block or a page gives the `(subject_type, subject_id)` of every
 `SubjectStatus` and `GateControls` inside it, at any depth. Druks gets the status
@@ -2092,7 +2097,7 @@ uses another tone. `link` opens the thing that it names.
 class SubjectStatus:
     value: Literal["subject_status"] = "subject_status"
     subject: Follows
-    working: str = "working"
+    working: str = "Working"
     status: dict | None = None
 ```
 

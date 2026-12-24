@@ -172,7 +172,7 @@ describe('InAppReview', () => {
     )
 
     expect(screen.getByText('Fan noise on rack 3.')).toBeTruthy()
-    expect(screen.getByText('needs you')).toBeTruthy()
+    expect(screen.getByText('Needs you')).toBeTruthy()
     expect(screen.getByRole('table', { name: 'Notes' })).toBeTruthy()
     expect(screen.getByRole('link', { name: 'Note 7' }).getAttribute('href')).toBe('/field_notes/notes/7')
     expect(screen.queryByText('Critique')).toBeNull()

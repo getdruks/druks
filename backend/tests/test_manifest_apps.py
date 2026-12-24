@@ -26,6 +26,7 @@ from druks.api import artifacts, runs, subjects
 from druks.apps import loader
 from druks.browser import BrowserClient
 from druks.chat.models import Conversation
+from druks.durable.dbos_state import workflow_status
 from druks.durable.models import Artifact, Run
 from druks.events.models import Event
 from druks.exceptions import ObjectNotFound, PermissionDenied
@@ -3890,7 +3891,7 @@ async def test_the_page_of_a_row_shows_its_fields_its_lists_and_its_forms(
     [remove] = page["controls"]
     assert (remove["operation"], remove["confirm"]) == (
         "remove_peer",
-        "Remove getdruks/druks? Its runs that are still going stop.",
+        "Remove getdruks/druks? Druks stops the work on it.",
     )
     [facts] = live["facts"]
     assert [
@@ -3906,10 +3907,9 @@ async def test_the_page_of_a_row_shows_its_fields_its_lists_and_its_forms(
     ]
     [card] = live["card"]
     assert (card["title"], card["blocks"][0]["text"]) == ("Profile", "# Druks")
-    features, runs = live["table"]
+    [features] = live["table"]
     # A Feature is no subject, so its key opens no page and it has no status.
     assert read_cells(features) == [["Runs", 3], ["Pages", ""]]
-    assert runs["empty"]["title"] == "No runs yet."
     assert [(field["name"], field["value"]) for field in forms["Edit Peer"]["fields"]] == [
         ("title", "Druks"),
         ("score", 12),
@@ -4011,7 +4011,7 @@ async def test_a_link_and_a_listed_key_open_an_editable_row_without_a_workflow(
     assert [section["name"] for section in home["blocks"]] == ["product"]
     assert linked["title"] == key == "acme/site"
     _, blocks, _ = read_row_page(page)
-    peers, _ = blocks["table"]
+    [peers] = blocks["table"]
     assert read_cells(peers) == [[("acme/site", str(peer)), "", 0]]
 
 
@@ -4125,15 +4125,13 @@ async def test_a_form_of_the_page_of_a_row_sends_an_empty_value_as_no_value(
     assert keyless.status_code == 422
 
 
-async def test_the_page_of_a_row_lists_its_latest_ten_runs_and_its_question(
+async def test_a_row_keeps_its_question_while_another_workflow_works(
     manifests, declared_services, druks_db
 ):
     records = await load_records(manifests, druks_db, "row_runs", PAGE_RECORDS)
     peer_id = await add_row(druks_db, records.Peer, {"repo": "getdruks/druks"})
     peer = await druks_db.get(records.Peer, peer_id)
-    for _ in range(10):
-        await seed_run(druks_db, kind="row_runs.watch_peer", subject=peer, state="finished")
-    parked = await seed_run(
+    question = await seed_run(
         druks_db,
         kind="row_runs.compare_peer",
         subject=peer,
@@ -4141,17 +4139,41 @@ async def test_the_page_of_a_row_lists_its_latest_ten_runs_and_its_question(
         input_gate="ask",
         input_request={"presentation": "in_app", "controls": ["approve"], "questions": []},
     )
+    waiting = await seed_run(druks_db, kind=question.kind, subject=peer, state="scheduled")
+    watching = await seed_run(druks_db, kind="row_runs.watch_peer", subject=peer)
+
+    # Both workflows need a dequeued run so queue order alone cannot give the question priority.
+    for run in (question, waiting, watching):
+        await druks_db.execute(
+            update(workflow_status)
+            .where(workflow_status.c.workflow_uuid == run.id)
+            .values(queue_partition_key=f"{run.kind}:{peer_id}")
+        )
 
     async with call_as(await Account.get_or_create(druks_db, "ana@example.com")) as client:
         page = (await client.get(f"/api/row_runs/pages/peer/{peer_id}")).json()
 
     _, live, _ = read_row_page(page)
-    runs = live["table"][-1]
-    rows = read_cells(runs)
-    assert len(rows) == 10
-    assert rows[0][:2] == [("Compare peer", f"/runs/{parked.id}"), "parked"]
-    assert rows[1][0][0] == "Watch peer"
-    assert live["gate_controls"][0]["status"]["gate"]
+    status = live["facts"][0]["facts"][0]["value"]["status"]
+    assert (status["run"], status["gate"]) == (question.id, "ask")
+    assert live["gate_controls"][0]["status"] == status
+
+
+async def test_a_row_shows_the_workflow_that_still_works_on_it(
+    manifests, declared_services, druks_db
+):
+    records = await load_records(manifests, druks_db, "row_work", PAGE_RECORDS)
+    peer_id = await add_row(druks_db, records.Peer, {"repo": "getdruks/druks"})
+    peer = await druks_db.get(records.Peer, peer_id)
+    watching = await seed_run(druks_db, kind="row_work.watch_peer", subject=peer)
+    await seed_run(druks_db, kind="row_work.compare_peer", subject=peer, state="finished")
+
+    async with call_as(await Account.get_or_create(druks_db, "ana@example.com")) as client:
+        page = (await client.get("/api/row_work/pages")).json()
+
+    table = page["blocks"][0]["blocks"][0]
+    cell = table["rows"][0]["cells"][-1]
+    assert cell["status"]["kind"] == watching.kind
 
 
 async def test_the_page_of_a_row_with_the_sign_in_of_another_person_is_empty(
@@ -4292,39 +4314,18 @@ def read_workflow_cards(page):
     return {block["title"]: block for block in section["blocks"] if block["block"] == "card"}
 
 
-def read_card(card):
-    """The facts of ``card`` as label and shown value, and its form or its text."""
-    facts, rest = card["blocks"][0], card["blocks"][1]
-    shown = [
-        (
-            fact["label"],
-            fact["value"].get("text", fact["value"].get("when")),
-            (fact["value"].get("link") or {}).get("url"),
-        )
-        for fact in facts["facts"]
-    ]
-    return shown, rest
-
-
 async def test_the_home_page_lists_each_workflow_with_no_record_that_runs_on_demand(
     manifests, declared_services, druks_db
 ):
     await load_records(manifests, druks_db, "home_starts", SHELVES + WORKFLOW_CARDS)
+    await seed_run(druks_db, kind="home_starts.stock_shelves")
 
     async with call_as(await Account.get_or_create(druks_db, "ana@example.com")) as client:
-        empty = (await client.get("/api/home_starts/pages")).json()
-        await seed_run(druks_db, kind="home_starts.count_shelves", state="finished")
-        newest = await seed_run(druks_db, kind="home_starts.count_shelves")
         page = (await client.get("/api/home_starts/pages")).json()
 
     cards = read_workflow_cards(page)
     assert list(cards) == ["Count shelves", "Stock shelves", "Nest shelves"]
-    assert read_card(read_workflow_cards(empty)["Count shelves"])[0] == [
-        ("Latest run", "No runs yet.", None)
-    ]
-    facts, _ = read_card(cards["Count shelves"])
-    assert facts[0] == ("Latest run", "running", f"/runs/{newest.id}")
-    _, form = read_card(cards["Stock shelves"])
+    [form] = cards["Stock shelves"]["blocks"]
     assert form["action"] == {
         **form["action"],
         "label": "Stock now",
@@ -4338,7 +4339,7 @@ async def test_the_home_page_lists_each_workflow_with_no_record_that_runs_on_dem
         3,
         [{"size": 2, "note": None}],
     )
-    _, nested = read_card(cards["Nest shelves"])
+    [nested] = cards["Nest shelves"]["blocks"]
     assert nested == {
         **nested,
         "block": "text",

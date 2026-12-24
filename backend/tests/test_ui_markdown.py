@@ -198,14 +198,14 @@ def test_a_value_reads_as_its_words(value, written):
 @pytest.mark.parametrize(
     "status, written",
     [
-        ({"state": "parked", "gate": "review"}, "needs you"),
+        ({"state": "parked", "gate": "review"}, "Needs you"),
         ({"state": "running", "gate": None}, "summarizing"),
         ({"state": "scheduled", "gate": None}, "summarizing"),
-        ({"state": "failed", "gate": None}, "failed"),
-        ({"state": "cancelled", "gate": None}, "cancelled"),
-        ({"state": "orphaned", "gate": None}, "orphaned"),
-        ({"state": "finished", "gate": None}, "idle"),
-        ({"state": None, "gate": None}, "idle"),
+        ({"state": "failed", "gate": None}, "Failed"),
+        ({"state": "cancelled", "gate": None}, "Failed"),
+        ({"state": "orphaned", "gate": None}, "Failed"),
+        ({"state": "finished", "gate": None}, ""),
+        ({"state": None, "gate": None}, ""),
     ],
 )
 def test_a_subject_status_reads_as_the_word_the_dashboard_shows(status, written):

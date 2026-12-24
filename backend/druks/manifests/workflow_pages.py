@@ -190,9 +190,8 @@ async def get_workflow(
     start = None
     operations = []
     if is_loaded and manifest.runs.on_demand:
-        [card], _ = await pages.get_workflow_cards(None, {name: manifest}, {})
-        # The first block of the card is its newest run, which the page shows apart.
-        start = ui.Page("Start it", blocks=card.blocks[1:])
+        [card], _ = await pages.get_workflow_cards(None, [manifest], {})
+        start = ui.Page("Start it", blocks=card.blocks)
         operations = [
             Operation(
                 id=actions.get_start_operation(manifest),

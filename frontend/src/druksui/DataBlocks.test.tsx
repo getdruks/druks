@@ -295,75 +295,67 @@ describe('values', () => {
     expect(screen.getByText('1,234,567.25')).toBeTruthy()
   })
 
-  it('writes the words for where the work on a subject stands', () => {
+  it('leaves the status empty in a fact and a table when no work remains', () => {
+    const finished = subjectStatus({ state: 'finished', triggeredAt: '2026-08-29T09:14:02Z' })
     renderBlocks([
+      { block: 'facts', title: '', facts: [{ label: 'Work', value: subjectStatus({}) }] },
       {
-        block: 'list',
+        block: 'table',
         title: '',
-        items: [
-          subjectStatus({ state: 'parked', gate: 'review', run: 'run-1' }),
-          subjectStatus({ state: 'failed', run: 'run-2', failure: 'The crawl timed out.' }),
-          subjectStatus({ state: 'running', run: 'run-3' }),
-          subjectStatus({ state: 'finished', run: 'run-4' }),
-        ],
+        columns: [{ label: 'Peer', align: 'start' }, { label: 'Status', align: 'start' }],
+        rows: [{ cells: [TEXT, finished], detail: '', key: '' }],
+        empty: null,
+        select: '',
+        actions: [],
       },
     ])
 
-    expect(screen.getByText('needs you')).toBeTruthy()
-    expect(screen.getByText('failed')).toBeTruthy()
-    expect(screen.getByText('The crawl timed out.')).toBeTruthy()
-    expect(screen.getByText('auditing')).toBeTruthy()
-    expect(screen.getByText('idle')).toBeTruthy()
+    expect(screen.getByRole('definition').textContent).toBe('')
+    expect(screen.getByRole('cell').textContent).toBe('')
   })
 
-  it('says when the run of a subject started, with the exact time on hover', () => {
+  it('shows only a warning when a question needs an answer', () => {
+    const question = subjectStatus({ state: 'parked', gate: 'review', triggeredAt: '2026-08-29T09:14:02Z' })
+    renderBlocks([{ block: 'list', title: '', items: [question] }])
+
+    expect(screen.getByRole('listitem').textContent).toBe('Needs you')
+    expect(screen.getByText('Needs you').classList.contains('dui-status-warning')).toBe(true)
+  })
+
+  it.each(['failed', 'cancelled', 'orphaned'] as const)('shows Failed and the reason for %s work', (state) => {
+    const stopped = subjectStatus({ state, failure: 'The crawl timed out.', triggeredAt: '2026-08-29T09:14:02Z' })
+    renderBlocks([{ block: 'list', title: '', items: [stopped] }])
+
+    const word = screen.getByText('Failed')
+    expect(word.classList.contains('dui-status-danger')).toBe(true)
+    expect(word.classList.contains('dui-status')).toBe(false)
+    expect(word.nextElementSibling?.textContent).toBe('The crawl timed out.')
+    expect(word.parentElement?.querySelector('time')).toBeNull()
+  })
+
+  it('names the working workflow and shows its exact start time on hover', () => {
+    const work = subjectStatus({ state: 'running', kind: 'tracker.scout_peer', triggeredAt: '2026-08-29T09:14:02Z' })
     vi.useFakeTimers({ toFake: ['Date'] })
-    vi.setSystemTime(new Date('2026-08-29T09:19:02Z'))
+    vi.setSystemTime(new Date('2026-08-29T09:16:02Z'))
     try {
-      renderBlocks([
-        {
-          block: 'list',
-          title: '',
-          items: [
-            subjectStatus({ state: 'finished', run: 'run-1', triggeredAt: '2026-08-29T09:14:02Z' }),
-            subjectStatus({
-              state: 'failed',
-              run: 'run-2',
-              failure: 'The crawl timed out.',
-              triggeredAt: '2026-08-29T07:19:02Z',
-            }),
-          ],
-        },
-      ])
+      renderBlocks([{ block: 'facts', title: '', facts: [{ label: 'Status', value: { ...work, working: 'Working' } }] }])
+
+      const word = screen.getByText('Working')
+      expect(word.className).toBe('dui-subject-status')
+      expect(word.nextElementSibling?.textContent).toBe('Scout peer · started 2 min ago')
+      const started = screen.getByText('2 min ago')
+      expect(started.getAttribute('dateTime')).toBe('2026-08-29T09:14:02Z')
+      expect(started.getAttribute('title')).toBe('2026-08-29 09:14:02')
     } finally {
       vi.useRealTimers()
     }
-
-    const started = screen.getByText('5m ago')
-    expect(started.tagName).toBe('TIME')
-    expect(started.getAttribute('dateTime')).toBe('2026-08-29T09:14:02Z')
-    expect(started.getAttribute('title')).toBe('2026-08-29 09:14:02')
-    expect(started.parentElement?.textContent).toBe('Started 5m ago')
-    expect(screen.getByText('idle')).toBeTruthy()
-    expect(screen.getByText('2h ago')).toBeTruthy()
-    expect(screen.getByText('failed')).toBeTruthy()
-    expect(screen.getByText('The crawl timed out.')).toBeTruthy()
   })
 
-  it('says no time for a subject that no run drives', () => {
-    const { container } = renderBlocks([
-      {
-        block: 'list',
-        title: '',
-        items: [
-          subjectStatus({}),
-          { value: 'subject_status', subject: { subjectType: 'note', subjectId: '8' }, working: 'auditing' },
-        ],
-      },
-    ])
+  it('keeps the app word above the name of a workflow that just started', () => {
+    const work = subjectStatus({ state: 'scheduled', kind: 'tracker.make_roadmap', triggeredAt: new Date().toISOString() })
+    renderBlocks([{ block: 'list', title: '', items: [work] }])
 
-    expect(screen.getByText('idle')).toBeTruthy()
-    expect(container.querySelector('time')).toBeNull()
+    expect(screen.getByText('auditing').nextElementSibling?.textContent).toBe('Make roadmap · started just now')
   })
 
   it('writes the phase of a run that waits, not the app word', () => {
