@@ -1,0 +1,150 @@
+"""Load the apps and the manifest files of a release in the apps box."""
+
+import logging
+import tempfile
+from importlib.metadata import entry_points
+from pathlib import Path
+from typing import get_type_hints
+
+from dbos._dbos import _get_or_create_dbos_registry
+from pydantic import TypeAdapter
+from sqlalchemy.orm import configure_mappers
+
+from druks import registry
+from druks.apps import App
+from druks.apps.loader import collect_error, discover_apps, load_installed_apps
+from druks.manifests.exceptions import ManifestError
+from druks.workflows import Workflow
+
+from .exceptions import AppRefusedError, FilesRefusedError
+
+logger = logging.getLogger(__name__)
+
+
+def load_files(files: dict[str, str]) -> dict:
+    """Load every app of the installation together with ``files``, the text of each manifest
+    file by its name, and return the manifest of the box. An app that fails is in the
+    manifest with its error. ``FilesRefusedError`` when the files do not load. Python cannot
+    unload a class, so a process calls this once."""
+    errors: dict[str, Exception] = {}
+    with tempfile.TemporaryDirectory() as name:
+        folder = Path(name)
+        for file_name, text in files.items():
+            (folder / file_name).write_text(text, encoding="utf-8")
+        try:
+            load_installed_apps(folder=folder, errors=errors)
+            # This imports the package that an App file names in ``python``.
+            discover_apps(errors)
+            # A model with a wrong relationship breaks the models of every app. SQLAlchemy
+            # finds it here, and not in the first query of a run.
+            configure_mappers()
+        except ManifestError as error:
+            refusals = str(error).replace(f"{folder}/", "").splitlines()
+            raise FilesRefusedError(refusals) from error
+        except Exception as error:
+            logger.exception("The apps box cannot load the files.")
+            raise FilesRefusedError([describe_error(error)]) from error
+    return get_manifest(errors)
+
+
+def describe_error(error: Exception) -> str:
+    return f"{type(error).__name__}: {error}"
+
+
+def get_manifest(errors: dict[str, Exception]) -> dict:
+    """What the box serves: each app with its workflows, and the workflows of the Workflow
+    files, which belong to no app. ``errors`` holds the error of each app that failed. An
+    app that ships with Druks runs in web, so it is here only when it failed."""
+    apps = {}
+    for app in registry.iter_apps():
+        if app.name in errors or app.package.startswith("druks."):
+            continue
+        with collect_error(app.name, errors):
+            check_app(app)
+            apps[app.name] = {
+                "name": app.name,
+                "version": get_version(app),
+                "status": "loaded",
+                "workflows": [describe_workflow(workflow) for workflow in app.workflows.all()],
+            }
+    for name, error in errors.items():
+        logger.error("The app %s does not load in the apps box.", name, exc_info=error)
+        apps[name] = {
+            "name": name,
+            "version": None,
+            "status": "failed",
+            "error": describe_error(error),
+            "workflows": [],
+        }
+    return {
+        "apps": [apps[name] for name in sorted(apps)],
+        "workflows": [
+            describe_workflow(workflow)
+            for workflow in registry.workflow_registry.all()
+            # The workflow of a Watcher file has no manifest.
+            if workflow.manifest
+        ],
+    }
+
+
+def get_version(app: type[App]) -> str | None:
+    """The version that an App file gives, or else that of the installed package."""
+    if app.has_app_file:
+        return app.manifest.version
+    [entry] = entry_points(group="druks.apps", name=app.name)
+    return entry.dist.version
+
+
+def describe_workflow(workflow: type[Workflow]) -> dict:
+    input_model = workflow._run_input_model
+    return {
+        "kind": workflow.kind,
+        "input_schema": input_model.model_json_schema() if input_model else None,
+        "every": workflow.every,
+        "fingerprint": workflow._fingerprint,
+    }
+
+
+def check_app(app: type[App]) -> None:
+    """Raise ``AppRefusedError`` for a part of ``app`` that the box cannot run."""
+    # A task registers with DBOS when Python defines it, also in a process with no DBOS.
+    for name in _get_or_create_dbos_registry().workflow_info_map:
+        owner, _, task = name.partition(".")
+        if owner == app.name:
+            raise AppRefusedError(
+                f"The app {app.name} has the @task {task}, and the apps box runs no task. "
+                "Make it a Workflow."
+            )
+    for workflow in app.workflows.all():
+        # Druks writes the steps of a workflow of a file.
+        if not workflow.manifest:
+            check_return_types(workflow)
+
+
+def check_return_types(workflow: type[Workflow]) -> None:
+    """Raise ``AppRefusedError`` for a step of ``workflow`` whose return type cannot make a
+    saved result a Python value again."""
+    for name, member in vars(workflow).items():
+        method = getattr(member, "__wrapped__", None)
+        if not getattr(method, "_durable_step", False):
+            continue
+        label = f"{workflow.__module__}.{workflow.__name__}.{name}()"
+        try:
+            return_type = get_type_hints(method)["return"]
+        except KeyError:
+            raise AppRefusedError(
+                f"{label} declares no return type. The apps box reads the saved result of a "
+                "step with it. Declare it, or declare None."
+            ) from None
+        except Exception as error:
+            raise AppRefusedError(
+                f"Python cannot read the types of {label}: {error}. Import each type that "
+                "the method names."
+            ) from error
+        try:
+            TypeAdapter(return_type)
+        except Exception as error:
+            raise AppRefusedError(
+                f"{label} returns {return_type}, which Pydantic cannot read. Return plain "
+                "values or a Pydantic model."
+            ) from error
