@@ -17,7 +17,8 @@ export const PagesContext = createContext<{
     total: number
     previous?: string
     next?: string
-    onAnswer: () => Promise<void>
+    /** Called after Druks accepts an answer, with the control of that answer. */
+    onAnswer: (control: string) => Promise<void>
   }
   /** The path of the page, when the browser's address is not the page's own. */
   path?: string

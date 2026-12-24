@@ -156,7 +156,7 @@ export function GateControls({ run, expected, onAnswer }: { run: string; expecte
             if (question) {
               // A cached row or Overview can still list the question we just answered.
               queryClient.removeQueries({ queryKey: ['page', app], type: 'inactive' })
-              await question.onAnswer()
+              await question.onAnswer(answer.control)
             }
             onAnswer?.()
           } else {
