@@ -1208,22 +1208,26 @@ async def get_linked_row_id(
     record: spec.Record,
     name: str,
     key: object,
+    *,
+    field: spec.Field | None = None,
 ) -> int:
-    """The id of the row of ``record`` with the key that ``name`` gives.
-    A key that names no row or more than one row is a 422."""
+    """The id of the row of ``record`` whose ``field`` holds ``key``, the value that
+    ``name`` gives. Without ``field``, the key of the record finds the row. A value
+    that names no row or more than one row is a 422."""
     linked = getattr(module, record.name).__table__
-    linked_key = record.key_field.name
-    # The key of a listed record is unique only among the rows of one owner row, so a
-    # key can name more than one row.
+    field = field or record.key_field
+    kind = "key" if field.key else "value"
+    # The key of a listed record is unique only among the rows of one owner row, and a
+    # field that is no key is not unique, so a value can name more than one row.
     row_ids = (
-        await session.scalars(select(linked.c.id).where(linked.c[linked_key] == key).limit(2))
+        await session.scalars(select(linked.c.id).where(linked.c[field.name] == key).limit(2))
     ).all()
     if len(row_ids) != 1:
         found = "more than one row" if row_ids else "no row"
         raise HTTPException(
             status.HTTP_422_UNPROCESSABLE_CONTENT,
-            f"'{name}' gives the key '{key}', and it names {found} of "
-            f"'{record.get_label().lower()}'. Give the key of one row.",
+            f"'{name}' gives the {kind} '{key}', and it names {found} of "
+            f"'{record.get_label().lower()}'. Give the {kind} of one row.",
         )
     return row_ids[0]
 

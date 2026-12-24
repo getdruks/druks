@@ -3125,9 +3125,25 @@ def test_the_check_refuses_a_line_for_a_field_that_takes_nothing_from_an_event(t
             {"lookup": {"Peer.repo": "{{ event.sender }}", "Peer.notes": "{{ event.subject }}"}},
             "Give exactly one entry in 'lookup'.",
         ),
-        ({"lookup": {"repo": "{{ event.sender }}"}}, "Use 'Peer.repo' in 'lookup'."),
-        ({"lookup": {"Product.repo": "{{ event.sender }}"}}, "Use 'Peer.repo' in 'lookup'."),
-        ({"lookup": {"Peer.notes": "{{ event.sender }}"}}, "Use 'Peer.repo' in 'lookup'."),
+        (
+            {"lookup": {"repo": "{{ event.sender }}"}},
+            "'lookup' names 'repo', and that is no field of 'Peer'. Name a field as "
+            "'Peer.<field>', such as 'Peer.repo'.",
+        ),
+        (
+            {"lookup": {"Peer.nothing": "{{ event.sender }}"}},
+            "'lookup' names 'Peer.nothing', and that is no field of 'Peer'.",
+        ),
+        (
+            {"lookup": {"Peer.profile": "{{ event.sender }}"}},
+            "'lookup' names 'Peer.profile', and 'profile' is no key and no 'text' field "
+            "without 'many'. Druks finds the owner row by one of them. Use 'Peer.repo' or "
+            "such a field in 'lookup'.",
+        ),
+        (
+            {"lookup": {"Peer.tags": "{{ event.sender }}"}},
+            "'lookup' names 'Peer.tags', and 'tags' is no key and no 'text' field without 'many'.",
+        ),
         ({"lookup": {"Peer.repo": "{{ workspace.repo }}"}}, "'workspace' names nothing."),
         (
             {"lookup": {"Peer.repo": "{{ event['repository'] }}"}},
@@ -3139,6 +3155,7 @@ def test_the_check_refuses_a_save_that_cannot_find_the_owner_row(tmp_path, save,
     def change(manifest):
         save_mails(manifest)
         fields(manifest).append({"name": "mails", "type": "Mail", "many": True})
+        fields(manifest).append({"name": "tags", "type": "text", "many": True})
         saves = manifest["records"][2]["saves"]
         saves["in"] = "Peer.mails"
         saves["onEvent"]["cloudflare.deployed"] = save
@@ -3149,6 +3166,18 @@ def test_the_check_refuses_a_save_that_cannot_find_the_owner_row(tmp_path, save,
         check_manifests(paths)
 
     assert reason in str(refused.value)
+
+
+def test_the_check_accepts_a_lookup_by_a_field_with_choices_and_no_type(tmp_path):
+    def change(manifest):
+        save_mails(manifest)
+        choose_the_stage_of_a_peer(manifest)
+        fields(manifest).append({"name": "mails", "type": "Mail", "many": True})
+        saves = manifest["records"][2]["saves"]
+        saves["in"] = "Peer.mails"
+        saves["onEvent"]["cloudflare.deployed"] = {"lookup": {"Peer.stage": "{{ event.subject }}"}}
+
+    check_manifests(write_installation(tmp_path, "peer-tracker.yaml", change))
 
 
 def choose_the_stage_of_a_peer(manifest):

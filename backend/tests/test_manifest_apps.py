@@ -3782,6 +3782,66 @@ records:
     assert await druks_db.scalar(select(records.Ping.__table__.c._host_id)) == host
 
 
+LABELED_HOSTS = """
+records:
+  - name: Host
+    fields:
+      - {name: name, type: text, key: true}
+      - {name: label, type: text}
+      - {name: pings, type: Ping, many: true}
+  - name: Ping
+    fields:
+      - {name: host, type: text, key: true}
+    saves:
+      in: Host.pings
+      onEvent:
+        pinger.pinged:
+          lookup:
+            Host.label: "{{ event.owner }}"
+workflows:
+  - name: read_pings
+    record: Host
+    runs:
+      onRecordChange: [Host.pings]
+    steps:
+      - {name: read, run: "true"}
+"""
+
+
+async def test_lookup_finds_the_owner_row_by_a_text_field(manifests, druks_db, pinger):
+    records = await load_records(manifests, druks_db, "labeled_pings", LABELED_HOSTS)
+    await add_row(druks_db, records.Host, {"name": "db", "label": "Bo"})
+    host = await add_row(druks_db, records.Host, {"name": "web", "label": "Ana"})
+
+    [start] = await take_event(druks_db, "pinger.pinged", {"host": "eu-1", "owner": "Ana"})
+
+    assert await druks_db.scalar(select(records.Ping.__table__.c._host_id)) == host
+    assert (start["workflow"], start["row"]) == ("labeled_pings.read_pings", host)
+
+
+@pytest.mark.parametrize(
+    ("name", "owner", "reason"),
+    [
+        ("shared_labels", "Ana", "'Host.label' gives the value 'Ana', and it names more than one"),
+        ("empty_labels", "", "the value of 'Host.label' for the owner row is empty."),
+    ],
+)
+async def test_lookup_by_a_text_field_saves_nothing_without_one_owner_row(
+    manifests, druks_db, pinger, caplog, name, owner, reason
+):
+    records = await load_records(manifests, druks_db, name, LABELED_HOSTS)
+    await add_row(druks_db, records.Host, {"name": "web", "label": "Ana"})
+    await add_row(druks_db, records.Host, {"name": "db", "label": "Ana"})
+    await add_row(druks_db, records.Host, {"name": "cache", "label": ""})
+    caplog.set_level("INFO", logger="druks.manifests.steps")
+
+    assert await take_event(druks_db, "pinger.pinged", {"host": "eu-1", "owner": owner}) == []
+
+    assert not await druks_db.scalar(select(records.Ping.__table__.c.host))
+    [line] = caplog.messages
+    assert line.startswith("The event pinger.pinged saved no Ping: ") and reason in line
+
+
 @pytest.mark.parametrize(
     ("name", "save", "reason"),
     [
