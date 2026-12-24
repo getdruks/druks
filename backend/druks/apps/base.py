@@ -816,10 +816,7 @@ class App:
             session: AsyncSession, subject_id: str, account: Account, workflows: list[str]
         ) -> SubjectResponse | None:
             subject = await subject_class.get_or_none(id=subject_id)
-            # A row of another account answers as a row that does not exist. A SQL
-            # expression has no truth value.
-            # ast-grep-ignore: rule-2
-            if subject and (subject_class.owner_id is None or subject.owner_id == account.id):
+            if subject and subject.is_visible_to(account):
                 return await reads.get_subject_response(
                     session,
                     subject_type,

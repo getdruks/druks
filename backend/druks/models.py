@@ -21,6 +21,7 @@ from sqlalchemy import (
 )
 from sqlalchemy.dialects.postgresql import JSONB
 from sqlalchemy.ext.asyncio import AsyncAttrs, AsyncSession, async_object_session
+from sqlalchemy.ext.hybrid import hybrid_method
 from sqlalchemy.orm import DeclarativeBase, Mapped, mapped_column
 from sqlalchemy.types import TypeDecorator
 
@@ -278,11 +279,19 @@ class StoredSubject(Model):
             .limit(BOARD_LIMIT)
         )
 
+    @hybrid_method
+    def is_visible_to(self, account: "Account | None") -> bool:
+        """Whether ``account`` sees this row. On the class, it is the same rule as a SQL
+        condition. A class with no ``owner_id`` shows each row to every account. A class
+        with one shows a row only to its owner, and a row with an empty owner only to a
+        caller with no account."""
+        # A SQL expression has no truth value.
+        # ast-grep-ignore: rule-2
+        return type(self).owner_id is None or self.owner_id == get_account_id(account)
+
+    @is_visible_to.inplace.expression
     @classmethod
-    def is_visible_to(cls, account: "Account | None") -> ColumnElement[bool]:
-        """Whether ``account`` sees a row, as a SQL condition. A class with
-        an ``owner_id`` shows a row only to its owner. Each other class shows its rows to
-        every account."""
+    def _is_visible_to(cls, account: "Account | None") -> ColumnElement[bool]:
         # A SQL expression has no truth value.
         # ast-grep-ignore: rule-2
         if cls.owner_id is not None:

@@ -186,6 +186,25 @@ def test_a_summary_carries_the_subjects_own_key(druks_db):
         _ThingSummary(id=1, key="   ", title="First")
 
 
+@pytest.mark.parametrize("username", ["ana@example.com", "bo@example.com"])
+async def test_each_account_sees_a_shared_subject(druks_db, username):
+    account = await Account.get_or_create(druks_db, username)
+
+    assert Ticket(id="owner/repo#7").is_visible_to(account)
+
+
+@pytest.mark.parametrize("username", ["ana@example.com", "bo@example.com", None])
+async def test_a_shared_row_is_visible_with_or_without_an_account(druks_db, username):
+    account = None
+    if username:
+        account = await Account.get_or_create(druks_db, username)
+    row = await Thing.create()
+
+    assert row.is_visible_to(account)
+    visible_ids = await druks_db.scalars(select(Thing.id).where(Thing.is_visible_to(account)))
+    assert row.id in set(visible_ids)
+
+
 async def test_status_aggregates_across_runs_and_timeline_spans_them(client: TestClient, druks_db):
     # Subject "1" lived across two runs: an earlier finished one and a current
     # running one. Status is that of the running one, and the timeline is every run,
@@ -536,6 +555,14 @@ async def test_unknown_subject_is_404(client: TestClient, druks_db):
     assert (await client.get("/api/faketest/thing/nope")).status_code == 404
     # An id the subject could never wear misses the same way, row or no row.
     assert (await client.get("/api/faketest/ticket/nope")).status_code == 404
+
+
+async def test_the_subject_route_returns_404_when_the_subject_refuses_access(client, monkeypatch):
+    monkeypatch.setattr(Ticket, "is_visible_to", lambda self, account: False)
+
+    response = await client.get("/api/faketest/ticket/owner/repo%237")
+
+    assert response.status_code == 404
 
 
 async def test_an_id_spanning_separators_reaches_the_board_and_its_page(

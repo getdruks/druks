@@ -30,6 +30,7 @@ from druks.durable.engine import enqueue_in_transaction
 from druks.durable.schemas import WorkflowStart
 from druks.files import File
 from druks.files.models import FileRecord
+from druks.services import Connection
 from druks.services.github import Github
 from druks.services.github.exceptions import RepositoryNotFoundError
 from druks.workflows import Workflow
@@ -569,7 +570,9 @@ def declare_list(
         given = query.model_fields_set
         statement = select_rows(record, table).order_by(table.c.id.desc()).limit(query.limit + 1)
         if holds_a_sign_in:
-            statement = statement.where(model.owner_id == current_account_id.get())
+            # A record without a page is not a subject. Its sign-in names the owner.
+            account = await Account.get_caller(session)
+            statement = statement.where(Connection.is_owned_by(table.c[key.name], account))
         if query.before:
             statement = statement.where(table.c.id < query.before)
         if "key" in given:

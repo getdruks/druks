@@ -12,6 +12,7 @@ from urllib.parse import parse_qsl, urlparse
 import httpx
 import pytest
 from conftest import connect_service
+from druks.accounts.dependencies import current_account
 from druks.accounts.models import Account
 from druks.db import db_session
 from druks.redis import close_client
@@ -28,12 +29,13 @@ from druks.services.github.client import GitHubAppClient
 from druks.services.github.webhooks import GitHubEvents
 from druks.services.oauth import OauthClient, forget_revocation, post_revocation
 from druks.settings import configure_settings
-from druks.testing import configure_app_for_test, make_settings
+from druks.testing import asgi_client, configure_app_for_test, make_settings
 from druks.workflows import Instruction
-from fastapi import HTTPException
+from druks_field_notes.app import FieldNotes
+from fastapi import FastAPI, HTTPException
 from fastapi.testclient import TestClient
 from pydantic import BaseModel, SecretStr
-from sqlalchemy import text
+from sqlalchemy import literal, select, text
 
 _PEM = "-----BEGIN RSA PRIVATE KEY-----\nline-one\nline-two\n-----END RSA PRIVATE KEY-----\n"
 _SECRET = "hook-secret-value"
@@ -816,6 +818,39 @@ def acme(declared_services, monkeypatch):
         lambda: httpx.AsyncClient(transport=httpx.MockTransport(handler)),
     )
     return Acme
+
+
+@pytest.mark.parametrize(
+    ("owner_username", "can_open", "status_code"),
+    [("ana@example.com", True, 200), ("bo@example.com", False, 404), (None, False, 404)],
+)
+async def test_only_the_owner_can_open_a_connection(
+    acme, druks_db, owner_username, can_open, status_code
+):
+    account = await Account.get_or_create(druks_db, "ana@example.com")
+    owner_id = None
+    if owner_username:
+        owner_id = (await Account.get_or_create(druks_db, owner_username)).id
+    row = await VaultSecret.connect(
+        druks_db,
+        Audience.service(acme.slug),
+        account_id=owner_id,
+        refresh_token="token",
+        scopes=[],
+    )
+    connection = Connection(acme, row)
+    api = FastAPI()
+    api.include_router(FieldNotes._get_subject_routes(Connection))
+    api.dependency_overrides[current_account] = lambda: account
+
+    async with asgi_client(api) as client:
+        response = await client.get(f"/connection/{connection.id}")
+
+    assert connection.is_visible_to(account) is can_open
+    assert (
+        await druks_db.scalar(select(Connection.is_owned_by(literal(row.id), account))) is can_open
+    )
+    assert response.status_code == status_code
 
 
 @pytest.fixture
