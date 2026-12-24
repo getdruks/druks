@@ -35,6 +35,7 @@ from collections.abc import Awaitable, Callable
 from datetime import UTC, datetime
 from pathlib import Path
 from types import ModuleType, NoneType
+from typing import Annotated
 from zoneinfo import ZoneInfo
 
 import jinja2
@@ -55,6 +56,7 @@ from druks import models, registry, ui
 from druks.accounts.models import Account
 from druks.agents.models import Agent
 from druks.apps import App
+from druks.apps_box.replay import current_replay
 from druks.core.models import uuid7_str
 from druks.durable import FatalError, Run, RunState
 from druks.durable.engine import autocommit_session, bound_session, step_session
@@ -281,44 +283,30 @@ def declare_steps(
     async def read_values(self: Workflow) -> dict:
         values = self.input.model_dump(mode="json")
         given = self.input.model_dump(exclude_none=True)
-        zone = ZoneInfo(self.account.local_timezone)
         fields = {}
         starts = []
         async with step_session() as session:
-            run = await session.get(Run, self.workflow_id)
-            started_at = (await run.get_first_started_at()).astimezone(zone)
-            values |= {"started_at": started_at.isoformat(), "since": None}
-            if record:
-                row = await self.subject
-                finished_run = await Run.get_latest_for_subject(
-                    session,
-                    subject_type=row.subject_type,
-                    subject_id=str(row.id),
-                    kind=self.kind,
-                    state=RunState.FINISHED,
-                )
-                if finished_run:
-                    since = (await finished_run.get_first_started_at()).astimezone(zone)
-                    values["since"] = since.isoformat()
-                if field_inputs:
-                    module = sys.modules[type(self).__module__]
-                    stored = await read_record(session, module, record, records, row.id)
-                    taken, fields = read_field_inputs(stored, given)
-                    values |= taken
-                    if fields:
-                        changed = await write_fields(
-                            session,
-                            module,
-                            workflows,
-                            record,
-                            records,
-                            row_id=row.id,
-                            fields=fields,
-                            failure=f"The inputs of the workflow '{self.kind}'",
-                        )
-                        starts = await list_change_starts(
-                            session, module, workflows, records, changed, own=self.kind
-                        )
+            row = await self.subject if record else None
+            values |= await read_run_times(session, self, row)
+            if field_inputs:
+                module = sys.modules[type(self).__module__]
+                stored = await read_record(session, module, record, records, row.id)
+                taken, fields = read_field_inputs(stored, given)
+                values |= taken
+                if fields:
+                    changed = await write_fields(
+                        session,
+                        module,
+                        workflows,
+                        record,
+                        records,
+                        row_id=row.id,
+                        fields=fields,
+                        failure=f"The inputs of the workflow '{self.kind}'",
+                    )
+                    starts = await list_change_starts(
+                        session, module, workflows, records, changed, own=self.kind
+                    )
             # The run reads a file that the start gave as what the file is, as a row holds it.
             for name in file_inputs & given.keys():
                 values[name] = StoredFile.model_validate(
@@ -1294,6 +1282,11 @@ def declare_step(
                     ) from error
         return checked_answers
 
+    def restore_record(ran: dict) -> dict:
+        if ran.get("record"):
+            return ran | {"record": restore_times(ran["record"], record, records)}
+        return ran
+
     # The models of what ``answer`` gives, in its order.
     answer_models = [
         *([filled_model] if templates else []),
@@ -1302,7 +1295,9 @@ def declare_step(
 
     async def answer_step(
         self: Workflow, values: dict, acting: dict | None, *, is_first_try: bool
-    ) -> dict | None:
+    ) -> Annotated[dict, pydantic.AfterValidator(restore_record)] | None:
+        # The apps box keeps the answer as JSON. The write compares the times of the record
+        # with those of the answers, so the type of the answer makes them times again.
         if workflow_step.once:
             title = await DBOS.get_event_async(self.workflow_id, call_started, timeout_seconds=0)
 
@@ -1519,6 +1514,55 @@ def declare_step(
         methods[f"{attribute}.actor"] = read_actor
         run = run_as_user(run)
     return methods, run, get_skip_reason, shape, try_answer
+
+
+async def read_run_times(
+    session: AsyncSession, run: Workflow, row: models.StoredSubject | None
+) -> dict[str, str | None]:
+    """``started_at`` and ``since`` of ``run``, a run on ``row``, as ``declare_steps``
+    says. In the apps box, which has no table of the runs, core sends them with the call."""
+    since = None
+    if replay := current_replay.get():
+        zone = replay.call.timezone
+        started_at = replay.call.started_at
+        since = replay.call.since
+    else:
+        zone = ZoneInfo(run.account.local_timezone)
+        started_at = await (await session.get(Run, run.workflow_id)).get_first_started_at()
+        if run.manifest.record:
+            finished_run = await Run.get_latest_for_subject(
+                session,
+                subject_type=row.subject_type,
+                subject_id=str(row.id),
+                kind=run.kind,
+                state=RunState.FINISHED,
+            )
+            if finished_run:
+                since = await finished_run.get_first_started_at()
+    return {
+        "started_at": started_at.astimezone(zone).isoformat(),
+        "since": since.astimezone(zone).isoformat() if since else None,
+    }
+
+
+def restore_times(values: dict, record: spec.Record, records: dict[str, spec.Record]) -> dict:
+    """``values``, what ``read_record`` gave of a row of ``record``, after JSON made each
+    time a text: each ``time`` field is a time again, also in a linked or a listed row."""
+    restored = dict(values)
+    for field in record.fields:
+        value = values.get(field.name)
+        if value and field.type == "time":
+            restored[field.name] = (
+                [datetime.fromisoformat(time) for time in value]
+                if field.many
+                else datetime.fromisoformat(value)
+            )
+        elif field.type in records and type(value) is list:
+            listed = records[field.type]
+            restored[field.name] = [restore_times(row, listed, records) for row in value]
+        elif field.type in records and type(value) is dict:
+            restored[field.name] = restore_times(value, records[field.type], records)
+    return restored
 
 
 async def get_pin(repo: str | None) -> dict | None:
