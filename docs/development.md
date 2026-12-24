@@ -193,15 +193,15 @@ Mintlify builds `docs/` directly. Its GitHub App owns deployments and
 pull-request previews. The repository does not require a documentation-specific
 GitHub Actions workflow.
 
-### Chat end to end
+### End to end
 
-The `On Pull Request E2E` workflow runs Chat end to end with Playwright on every
+The `On Pull Request E2E` workflow runs Druks end to end with Playwright on every
 pull request. It builds the Druks image from the pull request and installs it
 with `scripts/install.sh` on the docker provider. Only the model is fake:
 scripted Anthropic and OpenAI APIs in the Playwright process answer for
-`api.anthropic.com` and `api.openai.com`. The specs run Chat on Claude, Codex,
-and OpenCode. The box, the secrets proxy, the sandbox image, and the CLIs are
-real.
+`api.anthropic.com` and `api.openai.com`. The box, the secrets proxy, the
+sandbox image, and the CLIs are real. The specs run Chat on Claude, Codex, and
+OpenCode. They also check what a theme, a role, and a team change for a person.
 
 Run the lane on Linux or on macOS with Docker Desktop. The stack uses the host
 network and the ports of an installed Druks, so stop any other Druks stack

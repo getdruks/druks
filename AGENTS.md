@@ -192,7 +192,7 @@ npm --prefix frontend test
 npm --prefix frontend run build
 ```
 
-Run the Chat end-to-end lane against the stack that
+Run the end-to-end lane against the stack that
 `frontend/e2e/install-stack.sh` installs. `docs/development.md` describes a
 local run:
 
