@@ -85,8 +85,9 @@ class BrowserSessionSignedOutError(FatalError):
 class BrowserLaunchError(BrowserApiError):
     status_code = 502
 
-    def __init__(self, site: str, detail: str) -> None:
-        super().__init__(f"The browser for {site!r} did not open: {detail}")
+    def __init__(self, site: str | None, detail: str) -> None:
+        browser = f"The browser for {site!r}" if site else "The browser with no site"
+        super().__init__(f"{browser} did not open: {detail}")
 
 
 class BrowserExportError(BrowserApiError):

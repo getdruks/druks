@@ -1300,7 +1300,7 @@ export interface BrowserPermission {
 /** What an agent did in one open browser. */
 export interface BrowserRecording {
   id: string
-  site: string
+  site: string | null
   profileId: string | null
   conversationId: string | null
   agentCallId: string | null

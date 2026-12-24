@@ -103,9 +103,9 @@ First the check decides what one file can decide by itself:
 - Each output of a step with `instruction` has a `value`. The agent answers
   only the outputs of the instruction.
 - An instruction has a `prompt`, or `skills` and no `prompt`.
-- The `site` of a `browser` is a bare host, such as `linkedin.com`. A
-  `browser` with `anonymous` has no `persist`. A Step file with `browser` has a
-  `prompt`.
+- The `site` of a `browser` is a bare host, such as `linkedin.com`. Only a
+  `browser` with `anonymous` can have no `site`. A `browser` with `anonymous`
+  has no `persist`. A Step file with `browser` has a `prompt`.
 - The `agent` of a workflow is the slug of a saved agent: lowercase letters
   and digits with hyphens between them, such as `release-manager`.
 - `onRecordAdd` needs a workflow with a `record`.
@@ -2471,8 +2471,8 @@ A rename of the agent keeps its slug, so the file needs no change.
 
 ### An instruction that drives a browser
 
-An instruction with `browser` drives a signed-in browser for one site, as an
-instruction of a Python app does with
+An instruction with `browser` drives a browser, as an instruction of a Python
+app does with
 [a browser session](writing-an-app.md#give-an-instruction-a-browser-session).
 A Step file with a `prompt` takes `browser` too:
 
@@ -2504,11 +2504,25 @@ steps:
 
 | Key | What it does |
 | --- | --- |
-| `site` | The site, a bare host such as `linkedin.com`. Required. |
+| `site` | The site, a bare host such as `linkedin.com`. The browser opens only this site. Required, unless the browser has `anonymous`. |
 | `persist` | Druks writes the state of the browser back to the profile after each call. Use it for a site that signs out a login that it does not see in use. |
 | `headless` | The browser runs with no screen. Use it only for a site that accepts a headless browser. |
 | `readOnly` | The browser drops each request that is not a GET. A site that loads its data with POST, such as LinkedIn, then shows an error page, so keep it off there and say "only read" in the prompt. |
-| `anonymous` | The browser opens with an empty profile, and nobody signs in. It has no `persist`. |
+| `anonymous` | The browser opens with an empty profile, and nobody signs in. It has no `persist`. With no `site`, it opens each public address. |
+
+An anonymous browser with no `site` opens the address that the prompt gives,
+such as the form that each row holds on a different host:
+
+```yaml
+instructions:
+  - name: fill_form
+    prompt: Open {{ record.form }} and fill the form with the answers below.
+    browser: {anonymous: true}
+```
+
+The rules of its container block each private address of the network, as for
+each browser: see [Browser profiles](configuration.md#browser-profiles). It
+does not use the browser proxy.
 
 The keys are those of `BrowserSession`. Druks starts PinchTab beside Chrome, and
 the agent drives the browser with the `browser` tools. The call also gets the
@@ -2520,7 +2534,8 @@ Each instruction with `browser` has a browser session of its own, with the id
 of the instruction. The session of an App file belongs to its app. A Workflow
 file and a Step file have no app, so their sessions belong to the file.
 **Browsers** lists the site with the name of the app or of the file, under
-**Apps**, also for a Workflow file or a Step file. Two instructions that name
+**Apps**, also for a Workflow file or a Step file. A browser with no `site` has
+no line there. Two instructions that name
 one site borrow the same profile, as the example does: one reads, and the other
 sends.
 

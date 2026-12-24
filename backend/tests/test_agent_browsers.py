@@ -66,13 +66,16 @@ class FakeBrowser:
 
 
 @pytest.fixture
-def atlas(druks_db, tmp_path, monkeypatch):
-    """A session whose borrow records its client and token instead of launching."""
+def borrow_recorder(druks_db, tmp_path, monkeypatch):
+    """Make the borrow of a session record its client and token instead of launching."""
     settings = make_settings(
         tmp_path, urls={"webhook_host": "druks.example", "mcp_url": "http://100.64.0.5/mcp"}
     )
     monkeypatch.setattr("druks.mcp.inbound.get_settings", lambda: settings)
-    session = BrowserSession(site="atlas.example", read_only=True)
+    return record_borrows
+
+
+def record_borrows(session: BrowserSession) -> BrowserSession:
     session.borrows = []
 
     @asynccontextmanager
@@ -88,6 +91,11 @@ def atlas(druks_db, tmp_path, monkeypatch):
 
     session._borrow = borrow
     return session
+
+
+@pytest.fixture
+def atlas(borrow_recorder):
+    return borrow_recorder(BrowserSession(site="atlas.example", read_only=True))
 
 
 @pytest.fixture
@@ -254,6 +262,25 @@ async def test_the_tools_drive_the_bridge_on_the_call_s_tab(
     assert json.loads(navigate.content) == {"url": "https://atlas.example/", "newTab": True}
     # The bridge keeps one tab for each caller.
     assert navigate.headers["x-agent-id"] == text.headers["x-agent-id"]
+
+
+async def test_a_browser_with_no_site_records_the_host_of_each_page(
+    druks_db, borrow_recorder, account, bridge_requests, wire
+):
+    forms = borrow_recorder(BrowserSession(anonymous=True))
+    run = await seed_run(druks_db, kind="chat.run_task", account_id=account.id)
+    call = await seed_call(druks_db, run, "fill")
+    async with AgentBrowser.lend(
+        forms, BrowserClient.PINCHTAB, account_id=account.id, call_id=call.id
+    ) as (_, secret):
+        headers = await bearer_of(druks_db, secret)
+        for url in ("https://forms.example/apply", "https://other.example/join"):
+            await wire.post("/api/browser/navigate", headers=headers, json={"url": url})
+
+    [recording] = await druks_db.scalars(select(BrowserRecording))
+    assert not recording.site
+    steps = await druks_db.scalars(select(BrowserEntry.step).order_by(BrowserEntry.started_at))
+    assert steps.all() == ["Opened forms.example/apply", "Opened other.example/join"]
 
 
 async def test_a_refused_command_reaches_the_agent_with_the_browser_s_reason(

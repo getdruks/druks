@@ -236,7 +236,7 @@ function Player({ recording }: { recording: BrowserRecordingDetail }) {
         <div className="br-address"><AppWindow size={15} aria-hidden="true" /><span>{step?.address || recording.site}</span></div>
         {recording.hasScreen ? <LiveScreen id={recording.id} />
           : shot?.screenRecording && !isOpen ? null
-          : shot?.screenshot ? <BrowserScreenshot src={shot.screenshot.url} alt={step?.step ?? recording.site} />
+          : shot?.screenshot ? <BrowserScreenshot src={shot.screenshot.url} alt={step?.step ?? recording.site ?? 'The page'} />
           : <p className="br-missing">No screenshot for this step.</p>}
         {!isOpen && [shot, next].map(entry => entry?.screenRecording && (
           <ScreenRecording key={entry.screenRecording.id} entry={entry} time={time} ref={entry === shot ? video : undefined} hidden={entry === next} />

@@ -874,6 +874,19 @@ def test_each_instruction_of_an_app_file_with_a_browser_drives_a_session_of_the_
     ]
 
 
+def test_an_anonymous_browser_of_an_instruction_needs_no_site(manifests):
+    (manifests / "outreach.yaml").write_text(
+        APP_FILE.replace("peer_tracker", "outreach")
+        + "\ninstructions:\n  - name: fill_form\n    prompt: Fill the form.\n"
+        "    browser: {anonymous: true}\n"
+    )
+
+    loader.load_installed_apps()
+
+    session = get_instruction("outreach.fill_form").browser
+    assert (session.site, session.anonymous) == (None, True)
+
+
 def test_the_browser_session_of_a_workflow_file_or_a_step_file_belongs_to_the_file(manifests):
     (manifests / "linkedin-reply-to-leads.yaml").write_text(
         WORKFLOW_FILE.replace("osv-scan-dependencies", "linkedin-reply-to-leads").replace(
