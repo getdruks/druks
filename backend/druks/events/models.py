@@ -87,7 +87,7 @@ class Event(Base):
                         sa.or_(
                             cls.app != owner.name,
                             cls.subject_type.is_distinct_from(subject.subject_type),
-                            cls.subject_id.in_(subject.owned_ids(account_id)),
+                            subject.is_owned_by(cls.subject_id, account_id),
                         )
                     )
         if app:

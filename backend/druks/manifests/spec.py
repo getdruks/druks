@@ -382,12 +382,19 @@ class Field(Entry):
 
 
 class OnEvent(Part):
-    """The condition and the key of a row that an event gives. With ``includeBots``, the
-    entry also takes the event of a bot."""
+    """The condition of an entry of an event. With ``includeBots``, the entry also takes
+    the event of a bot."""
 
     when: str = pydantic.Field("", min_length=1)
-    lookup: dict[str, str] = {}
     include_bots: bool = False
+
+
+class EventSave(OnEvent):
+    """The templates that tell Druks when and how to save a row from one event.
+    ``lookup`` gives the key of the owner row."""
+
+    lookup: dict[str, str] = {}
+    fields: dict[str, str] = {}
 
     @field_validator("lookup")
     @classmethod
@@ -398,12 +405,6 @@ class OnEvent(Part):
                 "A row has one key. Give exactly one entry in 'lookup'.",
             )
         return lookup
-
-
-class EventSave(OnEvent):
-    """The templates that tell Druks when and how to save a row from one event."""
-
-    fields: dict[str, str] = {}
 
 
 class Saves(Part):
@@ -791,8 +792,11 @@ Steps = Annotated[list[WorkflowStep], AfterValidator(refuse_a_name_twice)]
 
 
 class EventRun(OnEvent):
-    """The templates that tell Druks when and how to start a workflow from one event."""
+    """The templates that tell Druks when and how to start a workflow from one event.
+    ``subject`` gives the key of what the run is about: the key of the row of a workflow
+    with a record, or else of an item of the sign-in of the event."""
 
+    subject: str = pydantic.Field("", min_length=1)
     inputs: dict[str, str] = {}
 
 
@@ -1274,13 +1278,31 @@ class EventField(Part):
 
 
 class Emits(Part):
+    """The event of a watcher. ``key`` names the field that identifies the item of one
+    event, such as an email, and ``title`` names the field that shows the item to a person.
+    A run that the event starts on a sign-in is about that item."""
+
     name: str
     label: str | None = None
+    key: Slug | None = None
+    title: Slug | None = None
     fields: list[EventField] = []
 
     @property
     def field_names(self) -> list[str]:
         return [field.name for field in self.fields]
+
+    @model_validator(mode="after")
+    def refuse_a_name_of_no_field(self) -> "Emits":
+        for word, name in (("key", self.key), ("title", self.title)):
+            if name and name not in self.field_names:
+                raise PydanticCustomError(
+                    "name_of_no_field",
+                    "'{word}' names '{name}', which is no field of the event. Name a field "
+                    "of 'fields'.",
+                    {"word": word, "name": name},
+                )
+        return self
 
 
 class Watcher(Manifest):

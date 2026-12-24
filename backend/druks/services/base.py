@@ -7,7 +7,7 @@ from typing import TYPE_CHECKING, Any, ClassVar, Self
 
 from pydantic import BaseModel, ConfigDict, ValidationError, create_model
 from pydantic.fields import FieldInfo
-from sqlalchemy import Select, select
+from sqlalchemy import ColumnElement, func, select
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from druks.apps.base import NAME_RE
@@ -51,28 +51,35 @@ class Connection(Subject):
     A sign-in is also what a run can be about, as ``subject = Connection`` says. Its id
     is the id of its vault row, and it shows itself by its login. It belongs to the
     account that signed in, so only that account sees a run on it. ``row.apps`` names
-    the apps and the Workflow files that this person lets run on it."""
+    the apps and the Workflow files that this person lets run on it.
+
+    A run can also be about one item of the sign-in, such as an email, which ``item``
+    names by its key. The id is then ``<id of the vault row>/<key>``, and Druks saves
+    nothing of the item."""
 
     service: "type[Service]"
     row: VaultSecret
+    item: str | None
 
-    def __init__(self, service: "type[Service]", row: VaultSecret) -> None:
+    def __init__(self, service: "type[Service]", row: VaultSecret, item: str | None = None) -> None:
         # The class is frozen, as each subject is.
-        object.__setattr__(self, "id", row.id)
+        object.__setattr__(self, "id", f"{row.id}/{item}" if item else row.id)
         object.__setattr__(self, "service", service)
         object.__setattr__(self, "row", row)
+        object.__setattr__(self, "item", item)
 
     def __str__(self) -> str:
-        return self.login or self.id
+        return self.item or self.login or self.id
 
     @classmethod
     async def get_or_none(cls, id: str) -> Self | None:
-        """The sign-in of a person with the id ``id``, to a service that is on. A revoked
-        sign-in keeps its row, so a run on it still shows its login."""
-        row = await db_session().get(VaultSecret, id)
+        """The sign-in of a person with the id ``id``, or the item of one, to a service
+        that is on. A revoked sign-in keeps its row, so a run on it still shows its login."""
+        row_id, _, item = id.partition("/")
+        row = await db_session().get(VaultSecret, row_id)
         is_sign_in = row and row.kind == SecretKind.OAUTH and row.account_id
         if is_sign_in and (service := service_registry.get(row.audience_name)):
-            return cls(service, row)
+            return cls(service, row, item or None)
 
     @classmethod
     async def list_summaries(cls, account_id: str | None) -> list[SubjectSummary]:
@@ -84,9 +91,13 @@ class Connection(Subject):
         ]
 
     @classmethod
-    def owned_ids(cls, account_id: str | None) -> Select[tuple[str]]:
-        """The ids of the sign-ins of the account ``account_id``, as a query."""
-        return select(VaultSecret.id).where(VaultSecret.account_id == account_id)
+    def is_owned_by(
+        cls, subject_id: ColumnElement[str], account_id: str | None
+    ) -> ColumnElement[bool]:
+        """Whether ``subject_id`` names a sign-in of the account ``account_id`` or an
+        item of one, as a SQL condition."""
+        owned = select(VaultSecret.id).where(VaultSecret.account_id == account_id)
+        return func.split_part(subject_id, "/", 1).in_(owned)
 
     @property
     def scopes(self) -> list[str] | None:

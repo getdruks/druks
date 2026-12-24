@@ -2290,19 +2290,12 @@ def test_the_check_refuses_a_step_file_whose_sign_in_is_no_key_of_the_row(tmp_pa
             "Line 1: Druks cannot compile the pattern '[' (unterminated character set",
         ),
         ({"when": "{{ record.repo }}"}, "'record' names nothing."),
-        ({"lookup": {"Peer.repo": "{{ workflow.repo }}"}}, "'workflow' names nothing."),
+        ({"subject": "{{ workflow.repo }}"}, "'workflow' names nothing."),
+        ({"lookup": {"Peer.repo": "{{ event.repo }}"}}, "The format has no key 'lookup' here."),
         ({"inputs": {"branch": "{{ workspace.path }}"}}, "'workspace' names nothing."),
         ({"inputs": {"branch": "{{ event.ref }}"}}, "has no field 'ref'."),
         ({"inputs": {"title": "{{ event.repo }}"}}, "has no input 'title'."),
         ({"inputs": {"notes": "{{ event.repo }}"}}, "reads 'notes' from the row"),
-        ({"lookup": {}}, "Give exactly one entry in 'lookup'."),
-        (
-            {"lookup": {"Peer.repo": "{{ event.repo }}", "Peer.notes": "{{ event.repo }}"}},
-            "Give exactly one entry in 'lookup'.",
-        ),
-        ({"lookup": {"repo": "{{ event.repo }}"}}, "Use 'Peer.repo' in 'lookup'."),
-        ({"lookup": {"Product.repo": "{{ event.repo }}"}}, "Use 'Peer.repo' in 'lookup'."),
-        ({"lookup": {"Peer.notes": "{{ event.repo }}"}}, "Use 'Peer.repo' in 'lookup'."),
     ],
 )
 def test_the_check_refuses_an_event_that_cannot_start_the_workflow(tmp_path, run, reason):
@@ -2319,18 +2312,18 @@ def test_the_check_refuses_an_event_that_cannot_start_the_workflow(tmp_path, run
     assert reason in str(refused.value)
 
 
-def test_the_check_refuses_a_lookup_without_a_record(tmp_path):
+def test_the_check_refuses_a_subject_without_a_record_on_an_event_of_no_sign_in(tmp_path):
     def change(manifest):
-        manifest.update(
-            runs={"onEvent": {"github.repo_pushed": {"lookup": {"Peer.repo": "{{ event.repo }}"}}}}
-        )
+        manifest.update(runs={"onEvent": {"github.repo_pushed": {"subject": "{{ event.repo }}"}}})
 
     paths = write_installation(tmp_path, "osv-scan-dependencies.yaml", change)
 
     with pytest.raises(ManifestError) as refused:
         check_manifests(paths)
 
-    assert "'lookup' needs a workflow with a record." in str(refused.value)
+    assert "'subject' needs a workflow with a record, or the event of a watcher" in str(
+        refused.value
+    )
 
 
 def test_the_check_takes_a_value_of_an_instruction_that_reads_the_answer_of_its_agent(tmp_path):

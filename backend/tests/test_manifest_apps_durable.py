@@ -743,8 +743,7 @@ workflows:
           when: "{{ event.to_default_branch }}"
         site.forked: {includeBots: true}
         site.tagged:
-          lookup:
-            Site.repo: "{{ event.owner }}/{{ event.project }}"
+          subject: "{{ event.owner }}/{{ event.project }}"
           inputs:
             paths: "{{ event.files | default(['fallback.html']) | list }}"
     needs: [note]
@@ -993,7 +992,9 @@ runs:
   onSchedule: "0 0 1 1 *"
 emits:
   name: mailhost.mail_listed
-  fields: [sender]
+  key: mail_id
+  title: topic
+  fields: [mail_id, sender, topic]
 call: mailhost.list_new_mail
 with:
   folder: Billing
@@ -1012,6 +1013,19 @@ workflows:
       - {name: account, type: mailhost}
     steps:
       - {name: file, run: file}
+"""
+THREAD_WORKFLOW_FILE = """
+apiVersion: druks/v1
+kind: Workflow
+name: thread-new-mail
+runs:
+  onEvent:
+    mailhost.mail_listed:
+      subject: "{{ event.sender }}"
+inputs:
+  - {name: account, type: mailhost}
+steps:
+  - {name: thread, run: thread, access: [mailhost.read]}
 """
 # The example of the docs of a Service file and its watcher, with the cron of a test.
 ORDERS_SERVICE_FILE = """
@@ -1403,6 +1417,7 @@ async def runtime(tmp_path_factory):
     (data_dir / "manifests" / "meeting-notes.yaml").write_text(MEETING_APP_FILE)
     (data_dir / "manifests" / "mailhost-list-new-mail.yaml").write_text(LIST_WATCHER_FILE)
     (data_dir / "manifests" / "file-bills.yaml").write_text(BILLS_APP_FILE)
+    (data_dir / "manifests" / "thread-new-mail.yaml").write_text(THREAD_WORKFLOW_FILE)
     (data_dir / "manifests" / "acme-orders.yaml").write_text(ORDERS_SERVICE_FILE)
     (data_dir / "manifests" / "acme-new-orders.yaml").write_text(ORDERS_WATCHER_FILE)
     (data_dir / "manifests" / "confirm-new-orders.yaml").write_text(CONFIRM_WORKFLOW_FILE)
@@ -3549,7 +3564,7 @@ async def test_a_false_when_skips_only_the_workflow_that_names_it(runtime, box):
     assert await list_new_runs(runtime, NOTE, notes | {noted.id}) == []
 
 
-async def test_lookup_starts_a_run_on_the_row_named_by_two_event_values(runtime, box):
+async def test_subject_starts_a_run_on_the_row_named_by_two_event_values(runtime, box):
     answering_scripts(box)
     site = await add_site(runtime, "acme/tags", note="ready")
 
@@ -4449,6 +4464,90 @@ async def test_a_call_that_cannot_succeed_fails_the_run_at_once_and_publishes_no
     saved = await get_position(runtime, sign_in, LIST)
     assert (saved.position, saved.run_id) == ("old", "seed")
     assert published == []
+
+
+async def list_two_mails(runtime, monkeypatch, username, app):
+    """An account signed in to mailhost that lets ``app`` run on the sign-in, and the id
+    of the sign-in. The watcher that calls mailhost finds two mails of one sender there."""
+    account, sign_in = await sign_in_to(runtime, "mailhost", username, ["mail.read"])
+    async with session_scope(runtime.engine) as session:
+        (await session.get(VaultSecret, sign_in)).apps = [app]
+    mails = [
+        {"mail_id": "m1", "sender": "a@example.com", "topic": "First bill"},
+        {"mail_id": "m2", "sender": "a@example.com", "topic": ""},
+    ]
+    answering_calls(monkeypatch, lambda credential, position: ("42", mails))
+    return account, sign_in
+
+
+async def test_each_item_of_a_sign_in_starts_a_run_about_the_item_that_waits_for_no_other_run(
+    runtime, box, inboxes, monkeypatch
+):
+    ana, sign_in = await list_two_mails(runtime, monkeypatch, "ana-bills@example.com", "file_bills")
+    ben, _ = await sign_in_to(runtime, "mailhost", "ben-bills@example.com")
+    both_scripts = asyncio.Barrier(2)
+
+    async def script(command, **kwargs):
+        # No script ends before the scripts of both runs go.
+        async with asyncio.timeout(10):
+            await both_scripts.wait()
+        return printing({})
+
+    box.script = AsyncMock(side_effect=script)
+    before = await list_run_ids(runtime, "file_bills.file_mail")
+
+    await tick_runs(runtime, LIST)
+
+    runs = await list_new_runs(runtime, "file_bills.file_mail", before)
+    # A mail with no title shows its key.
+    assert {(run.state, run.subject_key, run.account_id) for run in runs} == {
+        (RunState.FINISHED, "First bill", ana.id),
+        (RunState.FINISHED, "m2", ana.id),
+    }
+    async with get_session(runtime.engine) as session:
+        [first] = await Run.list_for_subject(
+            session, Connection.subject_type, f"{sign_in}/m1", kind="file_bills.file_mail"
+        )
+        assert first.subject_key == "First bill"
+        for account in (ana, ben):
+            # Only the person who signed in sees a run on an item, and its Activity.
+            seen = await session.scalars(
+                select(Run.is_visible_to(account)).where(Run.id.in_([run.id for run in runs]))
+            )
+            assert seen.all() == [account is ana] * 2
+            history = Event.get_history(
+                apps=[app_registry.get("file_bills")], account_id=account.id
+            ).where(Event.subject_id == f"{sign_in}/m1")
+            assert bool((await session.scalars(history)).all()) is (account is ana)
+
+
+async def test_two_items_that_give_the_same_subject_go_in_order(runtime, box, inboxes, monkeypatch):
+    _, sign_in = await list_two_mails(
+        runtime, monkeypatch, "ana-threads@example.com", "thread-new-mail"
+    )
+    active = []
+    most = []
+
+    async def script(command, **kwargs):
+        active.append(command)
+        most.append(len(active))
+        await asyncio.sleep(0.2)
+        active.pop()
+        return printing({})
+
+    box.script = AsyncMock(side_effect=script)
+    before = await list_run_ids(runtime, "thread-new-mail")
+
+    await tick_runs(runtime, LIST)
+
+    runs = await list_new_runs(runtime, "thread-new-mail", before)
+    assert [run.state for run in runs] == [RunState.FINISHED] * 2
+    async with get_session(runtime.engine) as session:
+        on_sender = await Run.list_for_subject(
+            session, Connection.subject_type, f"{sign_in}/a@example.com", kind="thread-new-mail"
+        )
+    assert {run.id for run in on_sender} == {run.id for run in runs}
+    assert most == [1, 1]
 
 
 ORDERS = "acme-new-orders"

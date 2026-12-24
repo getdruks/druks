@@ -330,16 +330,17 @@ app, a service of Druks that `druks.toml` does not turn off or a Service file.
   with `onWorkflowFinished`, not with an event.
   `druks check manifest` loads the apps that the installation enables, as the
   start does, so it knows the events of their webhooks.
-- Each event in `runs.onEvent` takes only `when`, `lookup`, `inputs` and
+- Each event in `runs.onEvent` takes only `when`, `subject`, `inputs` and
   `includeBots`. Each event in `saves.onEvent` takes only `when`, `lookup`,
   `fields` and `includeBots`. The check refuses a template that does not parse
   or reads another template. Druks gives each template only `event`, `now`,
   `duration` and `time`. In `event.<name>`, the event has a field named
   `<name>`. The check stops at the first name. A field of the event of a
   Watcher file takes any value.
-- Only a workflow with a record takes `lookup`. It has one entry for the key
-  field of that record. Without `lookup`, the event has a field with the name
-  of that key. Each line of `inputs` names an input of the workflow that is
+- Only a workflow with a record, and a workflow on the event of a watcher on a
+  sign-in, take `subject`. For a workflow with a record, it gives the key of the
+  row. Without `subject`, the event has a field with the name of that key. Each
+  line of `inputs` names an input of the workflow that is
   no field of its record. See [A start by an event](#a-start-by-an-event).
 - A record with `saves` has a `key` field, and the key is not `editable`. Its
   rows hold no sign-in. Only a listed record takes `saves.in`, and it must
@@ -2876,7 +2877,7 @@ events are those that a webhook declares as a `WebhookEvent` class;
 [Stripe facts](writing-an-app.md#stripe-facts) and
 [Tracker events](writing-an-app.md#tracker-events) list them.
 
-Under each event, you can give `when`, `lookup`, `inputs` and `includeBots`.
+Under each event, you can give `when`, `subject`, `inputs` and `includeBots`.
 All four are optional. With `{}`, Druks takes the key and the inputs by name.
 With `when`, Druks reads the template as it reads the `when` of a step. If it
 gives false, the event does not start this workflow.
@@ -2889,8 +2890,7 @@ workflows:
       onEvent:
         github.repo_pushed:
           when: "{{ event.to_default_branch }}"
-          lookup:
-            Peer.repo: "{{ event.repo }}"
+          subject: "{{ event.repo }}"
     steps:
       - {name: publish, uses: wrangler-deploy-repo}
   - name: note_push
@@ -2930,11 +2930,11 @@ field.
 
 Druks gives the templates only `event`, `now`, `duration` and `time`. The value
 of `event` holds the fields of the event that the delivery has. In `when` and
-`lookup`, a field that the delivery does not have reads as empty.
+`subject`, a field that the delivery does not have reads as empty.
 
-For a workflow with a record, `lookup` gives the key of the row. Write one
-line with the record and its key field as `<Record>.<field>`. The workflow
-starts on each row with the key that the template gives. Without `lookup`,
+`subject` gives the key of what the run is about. For a workflow with a
+record, that is the key of the row. The workflow
+starts on each row with the key that the template gives. Without `subject`,
 Druks takes the value of the event with the name of the key field. No such
 row means no run, and nothing is recorded. An empty value, and a value that
 does not fit the type of the key, name no row. The key of a listed record is
@@ -2963,9 +2963,9 @@ the default account. When the person has no Druks account, an app with a team
 refuses the start, and an app with no team or a Workflow file starts the workflow as
 the default account.
 
-If the template of `when` or `lookup` fails, Druks skips the workflow and
+If the template of `when` or `subject` fails, Druks skips the workflow and
 logs one line with the workflow, the event and the reason. A `when` that does
-not give true or false fails. A `lookup` that gives a value of the wrong type
+not give true or false fails. A `subject` that gives a value of the wrong type
 for the key also fails.
 
 A workflow that does not start because a template in `inputs` fails, because
@@ -3053,7 +3053,9 @@ runs:
   onSchedule: "*/5 * * * *"
 emits:
   name: <service>.item_opened
-  fields: [title]
+  key: item_id
+  title: title
+  fields: [item_id, title]
 run: |
   async def poll(client, position, folder):
       position, items = await client.<call>(position, folder)
@@ -3062,6 +3064,11 @@ run: |
 with:
   folder: <folder>
 ```
+
+In `emits`, `key` names the field that identifies one item, and `title` names
+the field that shows the item to a person. Both are optional, and each names a
+field of `fields`. A run that the event starts on a sign-in is about that
+item. See [A workflow on a sign-in](#a-workflow-on-a-sign-in).
 
 When the code grows, move `poll` into a Python package that is installed on the
 server, and import it:
@@ -3293,10 +3300,31 @@ workflows:
 
 The input typed with the service takes the sign-in of the event. Each other
 input takes its value by name or from its template in `inputs` under the
-event. A workflow on a sign-in takes `when` and `includeBots`, and no `lookup`.
-The run belongs to the person who signed in, and only that person sees it. Each
-run waits for the run before it on the same sign-in, so the items of one
-sign-in run in their order. A step gives its box the sign-in when its `access`
+event. The run belongs to the person who signed in, and only that person sees
+it.
+
+Each run is about one item of the sign-in, such as one email. The Watcher file
+names the field of the event that identifies the item in `key`, and the field
+that shows the item to a person in `title`. A run waits only for a run of the
+same workflow on the same item, so an item that waits for an answer stops no
+other item. Druks saves nothing of the item.
+
+To keep a larger thing in order, such as one conversation, give its key in
+`subject`. The runs whose `subject` gives the same value go one after the
+other:
+
+```yaml
+    runs:
+      onEvent:
+        gmail.email_received:
+          subject: "{{ event.thread_id }}"
+```
+
+When the Watcher file names no `key` and the event has no `subject`, the run
+is on the sign-in itself, and each run waits for the run before it on that
+sign-in.
+
+A step gives its box the sign-in when its `access`
 names the service of the input, as
 [The sign-in in a box](#the-sign-in-in-a-box) says.
 

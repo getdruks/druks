@@ -6,6 +6,7 @@ from typing import TYPE_CHECKING, Any, ClassVar, Literal, Self
 
 from pydantic import TypeAdapter
 from sqlalchemy import (
+    ColumnElement,
     DateTime,
     Enum,
     Integer,
@@ -263,10 +264,12 @@ class StoredSubject(Model):
         return list(await db_session().scalars(statement))
 
     @classmethod
-    def owned_ids(cls, account_id: str | None) -> Select[tuple[str]]:
-        """The ids of the rows of the account ``account_id``, as a query, for a class
-        with an ``owner_id``."""
-        return select(cast(cls.id, Text)).where(cls.owner_id == account_id)
+    def is_owned_by(
+        cls, subject_id: ColumnElement[str], account_id: str | None
+    ) -> ColumnElement[bool]:
+        """Whether ``subject_id`` names a row of the account ``account_id``, as a SQL
+        condition, for a class with an ``owner_id``."""
+        return subject_id.in_(select(cast(cls.id, Text)).where(cls.owner_id == account_id))
 
     @classmethod
     def _list_app_workflows(cls) -> "list[type[Workflow]]":
