@@ -493,8 +493,10 @@ async def test_retry_run_retries_a_failed_run(druks_db, monkeypatch):
     retry.assert_awaited_once_with()
 
 
-async def test_retry_run_names_only_the_workflow_when_the_run_has_no_row(druks_db, monkeypatch):
-    run = await seed_run(druks_db, kind=Summarize.kind, state="failed")
+async def test_retry_run_names_only_the_workflow_when_its_row_is_gone(druks_db, monkeypatch):
+    item = await make_test_note()
+    run = await seed_note_run(druks_db, note=item, state="failed")
+    await item.delete()
     monkeypatch.setattr(Run, "retry", mock.AsyncMock(return_value="retried-run"))
 
     result = await runs.retry_run(druks_db, run.id)

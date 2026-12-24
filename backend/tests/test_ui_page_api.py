@@ -218,13 +218,17 @@ async def test_a_deleted_conversation_prevents_a_retry_on_the_note_page(
     failed = await seed_run(druks_db, kind=Summarize.kind, subject=note, state="failed")
     conversation = await Conversation.create(druks_db, account_id=failed.account_id)
     failed.conversation_id = conversation.id
-    conversation.deleted_at = datetime.now(UTC)
     await druks_db.flush()
 
-    page = (await druks_client.get(f"/api/field_notes/pages/notes/{note.id}")).json()
+    async def read_can_retry():
+        page = (await druks_client.get(f"/api/field_notes/pages/notes/{note.id}")).json()
+        [controls] = page["blocks"][2]["blocks"]
+        return controls["status"]["canRetry"]
 
-    [controls] = page["blocks"][2]["blocks"]
-    assert controls["status"]["canRetry"] is False
+    assert await read_can_retry() is True
+    conversation.deleted_at = datetime.now(UTC)
+    await druks_db.flush()
+    assert await read_can_retry() is False
 
 
 async def test_a_page_shows_where_the_work_on_each_subject_stands(

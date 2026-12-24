@@ -405,7 +405,7 @@ def declare_records(app: type[App], manifest: spec.App) -> None:
     for record in manifest.records:
         for field in record.fields:
             if field.many and field.type in records:
-                owners.setdefault(field.type, []).append(record.name)
+                owners.setdefault(field.type, []).append(record)
     plain_types = {"number": float, "boolean": bool, "time": datetime, "approval": dict}
     services = {service.slug: service for service in registry.service_registry.declared()}
     for record in manifest.records:
@@ -423,13 +423,13 @@ def declare_records(app: type[App], manifest: spec.App) -> None:
         # A listed row belongs to one row of one of the records that list it.
         owner_links = []
         for owner in owners.get(record.name, []):
-            owner_link = f"_{models.snake_name(owner)}_id"
-            owner_links.append(owner_link)
-            annotations[owner_link] = Mapped[int | None]
-            attributes[owner_link] = mapped_column(
-                ForeignKey(f"{app.table_prefix}{models.snake_name(owner)}.id", ondelete="CASCADE")
+            owner_links.append(owner.link_column)
+            annotations[owner.link_column] = Mapped[int | None]
+            owner_table = f"{app.table_prefix}{models.snake_name(owner.name)}"
+            attributes[owner.link_column] = mapped_column(
+                ForeignKey(f"{owner_table}.id", ondelete="CASCADE")
             )
-        title_attribute = ""
+        title_attribute = None
         for position, field in enumerate(record.fields):
             if field.many and field.type in records:
                 continue

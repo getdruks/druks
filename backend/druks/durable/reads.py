@@ -1,16 +1,15 @@
 # The durable read side: every query that composes rows into response shapes.
 # Schemas stay pure projections. Routes call in here.
 import asyncio
-from collections.abc import AsyncIterator, Iterable, Sequence
+from collections.abc import AsyncIterator, Sequence
 from datetime import UTC, datetime
 from pathlib import Path
 from typing import TYPE_CHECKING, Literal
 
-from sqlalchemy import Engine, select
+from sqlalchemy import Engine
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from druks.accounts.models import Account
-from druks.chat.models import Conversation
 from druks.database import session_scope
 from druks.durable.exceptions import AgentCallNotFound
 from druks.durable.live import keepalive_comment, serialize_model_event
@@ -122,25 +121,10 @@ async def get_statuses_for_subjects(
     driving_runs = await Run.get_driving_for_subjects(
         session, identities, workflows=[workflow.kind for workflow in workflows], account=account
     )
-    retryable_runs = await list_retryable_run_ids(session, driving_runs.values(), account)
+    retryable_run_ids = await Run.list_retryable_ids(session, driving_runs.values(), account)
     return {
-        identity: _status(driving_runs.get(identity), retryable_runs) for identity in identities
+        identity: _status(driving_runs.get(identity), retryable_run_ids) for identity in identities
     }
-
-
-async def list_retryable_run_ids(
-    session: AsyncSession, driving_runs: Iterable[Run], account: "Account | None"
-) -> set[str]:
-    """The caller already has access to the workflows in this read."""
-    failed_run_ids = [run.id for run in driving_runs if run.state == RunState.FAILED]
-    if not account or not failed_run_ids:
-        return set()
-    statement = (
-        select(Run.id)
-        .outerjoin(Conversation, Conversation.id == Run.conversation_id)
-        .where(Run.id.in_(failed_run_ids), Run.is_visible_to(account), Conversation.is_active)
-    )
-    return set(await session.scalars(statement))
 
 
 async def get_subject_response(
@@ -150,7 +134,7 @@ async def get_subject_response(
     *,
     summary: SubjectSummary,
     workflows: Sequence[str],
-    account: "Account",
+    account: Account,
 ) -> SubjectResponse:
     runs = await Run.list_for_subject(
         session, subject_type, subject_id, workflows=workflows, include_calls=True
@@ -158,10 +142,10 @@ async def get_subject_response(
     driving_runs = await Run.get_driving_for_subjects(
         session, [(subject_type, subject_id)], workflows=workflows, account=account
     )
-    retryable_runs = await list_retryable_run_ids(session, driving_runs.values(), account)
+    retryable_run_ids = await Run.list_retryable_ids(session, driving_runs.values(), account)
     return SubjectResponse(
         summary=summary,
-        status=_status(driving_runs.get((subject_type, subject_id)), retryable_runs),
+        status=_status(driving_runs.get((subject_type, subject_id)), retryable_run_ids),
         timeline=await _timeline(runs),
     )
 
@@ -199,7 +183,7 @@ async def get_run_response(run: Run) -> RunResponse:
     return RunResponse.model_validate(run).model_copy(update={"input_request": ask})
 
 
-def _status(driving_run: Run | None, retryable_runs: set[str]) -> SubjectStatus:
+def _status(driving_run: Run | None, retryable_run_ids: set[str]) -> SubjectStatus:
     # Facts only. The app's UI renders its copy from them.
     if not driving_run:
         # No run drives it. It wears no run's state.
@@ -221,7 +205,7 @@ def _status(driving_run: Run | None, retryable_runs: set[str]) -> SubjectStatus:
         run=driving_run.id,
         kind=driving_run.kind,
         label=driving_run.workflow.get_label(),
-        can_retry=driving_run.id in retryable_runs,
+        can_retry=driving_run.id in retryable_run_ids,
         agent=agent,
         gate=driving_run.input_gate if parked else None,
         failure=driving_run.failure_message,

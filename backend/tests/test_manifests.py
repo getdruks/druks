@@ -545,12 +545,6 @@ def fields(manifest):
         ),
         (
             "peer-tracker.yaml",
-            lambda manifest: manifest["workflows"][0]["runs"].pop("onDemand"),
-            "workflows.0",
-            "'label' and no 'onDemand'",
-        ),
-        (
-            "peer-tracker.yaml",
             lambda manifest: manifest["workflows"][0].pop("record"),
             "workflows.0",
             "'onRecordAdd' and has no 'record'",
@@ -3561,6 +3555,26 @@ def rank_two_records_with_one_instruction(manifest):
             "records.1.columns",
             "The columns of 'Product' leave out its key 'name'. The key links a row of the list "
             "to its page. Add the key to 'columns'.",
+        ),
+        (
+            lambda manifest: manifest["records"][1]["fields"].append(
+                {"name": "names", "type": "text", "many": True, "title": True}
+            ),
+            "records.1.fields.2.title",
+            "A title names one row. Give it a single text, slug or repository.",
+        ),
+        (
+            lambda manifest: manifest["records"][1]["fields"].append(
+                {"name": "rank", "type": "number", "title": True}
+            ),
+            "records.1.fields.2.title",
+            "A title names one row. Give it a single text, slug or repository.",
+        ),
+        (
+            lambda manifest: fields(manifest)[0].update(title=True),
+            "records.0.fields",
+            "Druks makes the key from the title. Give the record a separate text or slug key "
+            "without choices.",
         ),
     ],
 )

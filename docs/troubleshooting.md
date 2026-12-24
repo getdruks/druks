@@ -282,7 +282,7 @@ A run that is still parked after this timeout has no worker, for example a run
 that an older application version started. No reply can answer it, and it holds
 its subject slot. The `cancel_stale_parked_runs` task runs every hour and cancels
 each run that is still parked one hour after this timeout. The run's failure is
-"No worker ran this run after its ask expired." The next start on its subject
+"No worker continued this workflow after its question expired." The next start on its subject
 opens a new run.
 
 ### A Software Factory build waits for the review on a local install
@@ -323,7 +323,7 @@ the DBOS system state disappeared or why Druks uses the wrong database.
 When Druks starts, it cancels each live run of an App, Workflow or Watcher file
 whose workflow changed or went away since the run started. It cancels the run
 before DBOS can recover it. The failure of the run is "The file of the workflow
-changed while the run went on". Druks posts the cancel to the chat that started
+changed while it worked". Druks posts the cancel to the chat that started
 the run and updates the status message of the run. Start the workflow again.
 
 A run of a Python workflow, or the cron run of a file workflow with no record, has
@@ -334,7 +334,7 @@ no such check. See [Update and redeploy](deployment.md#update-and-redeploy).
 After a restart, DBOS replays each live run on the new code. When the new code
 has another step at a place where the run recorded a step, the run fails.
 Within five minutes, Druks records the failure: "The code of the workflow
-changed while the run went on". The failure names the step that the run
+changed while it worked". The failure names the step that the run
 recorded and the step that the code now runs at its place. Druks clears the
 run's ask and tells the person, as for any failed run.
 

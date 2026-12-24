@@ -55,11 +55,13 @@ async def stream(
     # diffing. The client renders the latest snapshot it receives; keepalive
     # comments cover unchanged ticks so proxies don't drop the idle connection.
     # Ends when snapshot() returns None (the subject is gone) or the client
-    # disconnects.
+    # disconnects. A ``gone`` event comes first, so the client stops showing the
+    # last snapshot.
     previous: str | None = None
     while True:
         current = await snapshot()
         if current is None:
+            yield serialize_event("gone", {})
             return
         data = current.model_dump(by_alias=True, mode="json")
         serialized = json.dumps(data, separators=(",", ":"), sort_keys=True)

@@ -47,12 +47,13 @@ def get_refusal(response) -> dict:
     match answer:
         case {"code": str(), "message": str()}:
             return answer
-        case {"error": "VALIDATION_ERROR", "detail": list(field_errors)}:
+        # A route can also mark a field itself, with a status of its own.
+        case {"error": str(code), "detail": list(field_errors)}:
             message = "; ".join(
                 f"{'.'.join(map(str, field_error['loc'][1:]))}: {field_error['msg']}"
                 for field_error in field_errors
             )
-            return {"code": "VALIDATION_ERROR", "message": message, "retryable": False}
+            return {"code": code, "message": message, "retryable": False}
         case {"error": str(code), "detail": str(detail)}:
             return {"code": code, "message": detail, "retryable": False}
     return {

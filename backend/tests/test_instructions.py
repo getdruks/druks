@@ -1577,8 +1577,8 @@ async def test_body_level_invalid_output_retries_once_then_reraises(
     assert str(raised.value) == (
         "The agent of the instruction 'agent_probes.dummy' in the workflow 'test' gave an "
         "answer that does not fit its outputs: ok: Field required; unexpected: Extra inputs "
-        "are not permitted (the agent gave true). The answer must fit these outputs. When a run "
-        "fails with this reason, start the workflow again, or make the prompt of the "
+        "are not permitted (the agent gave true). The answer must fit these outputs. When a "
+        "workflow fails with this reason, start it again, or make the prompt of the "
         "instruction 'agent_probes.dummy' ask for these outputs."
     )
     sleep.assert_awaited_once_with(0.0)

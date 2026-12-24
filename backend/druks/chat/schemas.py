@@ -140,13 +140,6 @@ class ConversationDetailResponse(ConversationResponse):
     messages: list[MessageResponse]
 
 
-class WorkflowStart(BaseModel):
-    """A tool gives this answer when it starts a workflow in an App file, Workflow file, or app."""
-
-    id: str
-    message: str
-
-
 class RunStatusResponse(Schema):
     # The status that a run reported, as its message shows it.
     id: str

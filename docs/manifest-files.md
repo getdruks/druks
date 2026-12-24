@@ -79,8 +79,8 @@ First the check decides what one file can decide by itself:
 - A record has at most one field with `key: true`. A `key` field has no
   `many`, because a key holds one value.
 - Each entry of `columns` is a field of the record or `status`, once. No
-  column is a `markdown` field. If the rows have a page, `columns` must
-  include the key field or the title field when the record has a key. See
+  column is a `markdown` field. If the rows have a page, and the record has a
+  key and no title field, `columns` must include the key field. See
   [The home page of an App file](#the-home-page-of-an-app-file).
 - The `name` of a record is letters, digits and underscores, and it starts
   with a letter, such as `PeerRepo`. A record does not take the name of a
@@ -108,8 +108,7 @@ First the check decides what one file can decide by itself:
   `prompt`.
 - The `agent` of a workflow is the slug of a saved agent: lowercase letters
   and digits with hyphens between them, such as `release-manager`.
-- `label` on a workflow needs `onDemand`. `onRecordAdd` needs a workflow with a
-  `record`.
+- `onRecordAdd` needs a workflow with a `record`.
 - A Workflow file has no record, so it has no `onRecordAdd`. Give the App file
   that owns the record a workflow with that start, and name the Workflow file
   in a `uses` step of it.
@@ -1537,8 +1536,9 @@ comes first, as in "Launch video / News". Both tables show only rows the
 person can open. A row that waits for someone else appears in neither table.
 Druks hides an empty table. When both tables are empty, Overview says
 "Nothing waits for you."
-When Overview or a list with more than 100 rows is open in the active
-window, Druks updates it with the dock every 30 seconds.
+Druks updates some pages with the dock every 30 seconds while the window is
+active. These are Overview, a row page with a question card, and a list with
+more than 100 rows.
 
 The number on the app tile in the dock is the sum of the page counts.
 Each visible row with a question for the person who opens the app counts
@@ -1557,7 +1557,7 @@ answer from the person who reads the list come first, then rows that failed,
 then the other rows. Each group shows the newest movement first. The higher
 row id comes first when two rows changed at the same time.
 A list of a record whose key is a sign-in shows only the rows of
-the person who reads it. A list updates while runs move on its rows.
+the person who reads it. A list updates while workflows work on its rows.
 When a `many` field of another record lists the record, its rows are on
 [the page of the row](#the-page-of-a-row) that lists them and on the list
 page of their record if it has one.
@@ -1575,7 +1575,8 @@ records:
       - {name: compared_at, type: time}
 ```
 
-A title field always comes first and replaces the key. With no `columns`,
+A title field replaces the key. It keeps its place in `columns`, and comes
+first when `columns` leaves it out. With no `columns`,
 the list shows the title or key, then each other field in the order
 of the file, then `status`. Only a record that a workflow works on has
 `status`. A `markdown` field has no column, because a cell holds one line. A
@@ -1632,8 +1633,7 @@ field of its type:
 | A service | A select of your own sign-ins to the service. |
 | An input with `fields` | A table of rows, with a column for each field. With `many`, "Add row" adds a row up to `maxItems`. With no `many`, the table holds one row at most. An empty cell is null. |
 
-An option of a sign-in shows its login and its email, such as
-"ana (ana@example.com)", and sends its login, else its email. When you have
+An option of a sign-in shows and sends its login. When you have
 no sign-in to the service, the select is empty and its help says so. Under the
 form, a link such as "Connect a Gmail sign-in" opens the sign-in at the
 service, and the service sends you back to the home page. The next time you
@@ -1715,10 +1715,11 @@ and when Druks asked. The counter shows the position of the row, for example
 For a question that waits for someone else, Overview shows the usual
 controls without the counter.
 
-When Druks accepts an answer on the card, it opens the next row. If there
-is no next row, it opens the app's Overview or the app home if the app has
-no Overview. The message names the row the person answered, for example
-"Answer sent for **Launch video**." If someone else answered first or the
+When Druks accepts an answer on the card, it opens the next row that waits.
+After the last row, it opens the first other row that still waits. When no
+other row waits, it opens the app home. The message names the row the
+person answered, for example "Answer sent for **Launch video**." If
+someone else answered first or the
 question changed, the person stays on the page. Druks says that the
 question changed and removes it or shows the new question.
 
@@ -1734,7 +1735,8 @@ Each `many` field that lists a record adds a tab in file order. The tab
 shows the field label and the row count. The field label is the table title.
 Druks shows the row count beside each table title. The table uses the
 `columns` of that record. Only a record that a workflow works on has
-`status`. A list follows work on its rows. If the add form takes a link to
+`status`. A list follows work on its rows. Select a row to read its other
+fields at the side of the table. If the add form takes a link to
 the owner, it appears below the table. The form has no field for the link
 to this row, because it always sends this row.
 
@@ -1767,7 +1769,7 @@ the inputs keep what you typed.
 
 Only a record that a workflow works on has a Remove button. It appears in
 the header during an edit. If the row has no fields to edit, it appears
-on Overview. Remove asks first, cancels the runs of the row that still go,
+on Overview. Remove asks first, cancels the workflows that still work on the row,
 and opens the home page. When the app has an Overview page and the record
 has a list page, Remove opens that list instead.
 

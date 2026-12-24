@@ -11,7 +11,11 @@ from druks.contrib.software_factory.workflows import PullRequestReview
 from druks.db import db_session
 from druks.durable import AgentCall, Run
 from druks.durable.datastructures import Subject
-from druks.durable.reads import get_statuses_for_subjects, get_subject_statuses
+from druks.durable.reads import (
+    get_statuses_for_subjects,
+    get_subject_status,
+    get_subject_statuses,
+)
 from druks.durable.schemas import SubjectSummary
 from druks.models import StoredSubject
 from druks.registry import iter_apps
@@ -207,17 +211,6 @@ async def test_work_in_progress_takes_precedence_over_a_newer_failure(client, dr
     detail = (await client.get("/api/faketest/thing/1")).json()
 
     assert detail["status"]["run"] == active_run.id
-
-
-async def test_the_newest_run_of_a_workflow_gives_the_status(druks_db):
-    await _seed_run(druks_db, subject_id="1", state="parked", input_gate="review")
-    newest = await _seed_run(druks_db, subject_id="1", state="running")
-
-    statuses = await get_subject_statuses(druks_db, "thing", ["1"], workflows=[Flow])
-
-    status = statuses["1"]
-    assert (status.run, status.state, status.kind) == (newest.id, "running", Flow.kind)
-    assert not status.gate
 
 
 async def test_a_success_clears_only_its_own_workflows_failure(druks_db):
@@ -439,50 +432,58 @@ async def test_a_subject_class_reads_only_its_own_apps_runs(druks_db):
 
 
 async def test_a_subject_class_reads_the_status_as_the_caller_sees_it(druks_db):
-    # The person whose run failed can start it again, on a page and in this read.
-    thing = await _seed_run(druks_db, subject_id="1", state="failed")
-    await _seed_run(druks_db, subject_type="ticket", subject_id="o/r#1", state="failed")
+    # The person whose run failed can start it again, on a page and in each read.
+    failed = await _seed_run(druks_db, subject_id="1", state="failed")
+    thing = ("thing", "1")
 
-    token = current_account_id.set(thing.account_id)
+    token = current_account_id.set(failed.account_id)
     try:
-        things = await Thing.get_statuses([1])
-        ticket = await Ticket(id="o/r#1").get_status()
+        statuses = [
+            (await Thing.get_statuses([1]))["1"],
+            await Thing(id=1).get_status(),
+            (await _ThingApp.get_statuses_for_subjects(druks_db, [thing]))[thing],
+        ]
     finally:
         current_account_id.reset(token)
-
-    assert (things["1"].can_retry, ticket.can_retry) == (True, True)
-
-
-async def test_a_subject_is_open_while_its_status_is_a_failure(druks_db):
-    # A newer success of another workflow leaves the failure as the status, so the
-    # subject stays open. A newer success of the same workflow closes it.
-    failed = await _seed_run(druks_db, subject_type="ticket", subject_id="o/r#1", state="failed")
-    await _seed_run(
-        druks_db, subject_type="ticket", subject_id="o/r#1", kind=Survey.kind, state="finished"
+    statuses.append(
+        await get_subject_status(druks_db, *thing, workflows=[Flow], account_id=failed.account_id)
     )
-    await _seed_run(druks_db, subject_type="ticket", subject_id="o/r#2", state="failed")
-    await _seed_run(druks_db, subject_type="ticket", subject_id="o/r#2", state="finished")
 
-    statuses = await get_subject_statuses(druks_db, "ticket", ["o/r#1"], workflows=[Flow, Survey])
+    assert [(status.run, status.can_retry) for status in statuses] == [(failed.id, True)] * 4
+
+
+async def test_a_failure_gives_the_status_until_its_own_workflow_succeeds(druks_db):
+    async def seed(number, *runs):
+        return [
+            await _seed_run(
+                druks_db, subject_type="ticket", subject_id=f"o/r#{number}", kind=kind, state=state
+            )
+            for kind, state in runs
+        ]
+
+    # A newer success of another workflow leaves the failure as the status.
+    [beside_a_success, _] = await seed(1, (Flow.kind, "failed"), (Survey.kind, "finished"))
+    # A newer success of the same workflow replaces it.
+    [_, succeeded] = await seed(2, (Flow.kind, "failed"), (Flow.kind, "finished"))
+    # Someone cancelled other work after the failure.
+    [before_a_cancellation, _] = await seed(3, (Survey.kind, "failed"), (Flow.kind, "cancelled"))
+    # Of two failures, the newer start gives the status.
+    [_, newer_failure] = await seed(4, (Survey.kind, "failed"), (Flow.kind, "failed"))
+    # A cancelled run comes before a success, also a newer one.
+    [cancelled, _] = await seed(5, (Flow.kind, "cancelled"), (Survey.kind, "finished"))
+
+    tickets = [f"o/r#{number}" for number in range(1, 6)]
+    statuses = await get_subject_statuses(druks_db, "ticket", tickets, workflows=[Flow, Survey])
     open_tickets = await Ticket.list_open(workflows=[Flow, Survey])
 
-    assert statuses["o/r#1"].run == failed.id
-    assert [ticket.id for ticket in open_tickets] == ["o/r#1"]
-
-
-async def test_a_later_cancellation_of_other_work_leaves_a_failed_subject_open(druks_db):
-    # Workflow Survey failed on the first ticket, and then someone cancelled Flow on it.
-    failed = await _seed_run(
-        druks_db, subject_type="ticket", subject_id="o/r#1", kind=Survey.kind, state="failed"
-    )
-    await _seed_run(druks_db, subject_type="ticket", subject_id="o/r#1", state="cancelled")
-    await _seed_run(druks_db, subject_type="ticket", subject_id="o/r#2", state="cancelled")
-
-    statuses = await get_subject_statuses(druks_db, "ticket", ["o/r#1"], workflows=[Flow, Survey])
-    open_tickets = await Ticket.list_open(workflows=[Flow, Survey])
-
-    assert statuses["o/r#1"].run == failed.id
-    assert [ticket.id for ticket in open_tickets] == ["o/r#1"]
+    assert [statuses[ticket].run for ticket in tickets] == [
+        beside_a_success.id,
+        succeeded.id,
+        before_a_cancellation.id,
+        newer_failure.id,
+        cancelled.id,
+    ]
+    assert sorted(ticket.id for ticket in open_tickets) == ["o/r#1", "o/r#3", "o/r#4"]
 
 
 async def test_the_board_and_its_stream_hand_the_caller_to_list_summaries(druks_db):
@@ -534,11 +535,11 @@ async def test_a_subjects_stream_wins_over_the_greedy_id_matcher(
 ):
     # The id matcher spans separators, so ``/stream`` has to stay a suffix and not
     # get swallowed into the id — whatever shape the id is. A stream for a subject
-    # that names nothing closes at once, which is what proves it got there.
+    # that names nothing says so and closes at once, which is what proves it got there.
     response = await client.get(f"/api/faketest/{path}/stream")
 
     assert response.status_code == 200
-    assert response.text == ""
+    assert response.text == "event: gone\ndata: {}\n\n"
 
 
 @pytest.mark.parametrize("subject_class", [Thing, Ticket])

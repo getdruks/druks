@@ -85,6 +85,10 @@ async def board(
         updated_since = Base.utc_now() - timedelta(days=30)
     projects = await Project.list_all()
     repos = await ProjectRepo.list_all()
+    repo_choices = [item for item in repos if not project or item.project_id == project]
+    # The address keeps the repo when a person selects another project.
+    if repo not in [item.id for item in repo_choices]:
+        repo = None
     accounts = await Account.filter(kind=AccountKind.OPERATOR)
     account_names = {account.id: account.username for account in accounts}
     tickets = await Ticket.list_matching(
@@ -96,7 +100,6 @@ async def board(
         repo_id=repo,
         updated_since=updated_since,
     )
-    repo_choices = [item for item in repos if not project or item.project_id == project]
     cards: dict[Status, list[ui.Card]] = {item: [] for item in Status}
     for ticket in tickets:
         description = [ticket.identifier]

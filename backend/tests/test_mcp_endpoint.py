@@ -59,6 +59,7 @@ from druks.testing import asgi_client, configure_app_for_test, make_settings
 from druks.usage.models import UsageScrape
 from druks.workflows import Workflow, current_workflow
 from druks_field_notes.models import Note
+from druks_field_notes.workflows import Summarize
 from fastapi import APIRouter, FastAPI
 from fastmcp.client import Client
 from fastmcp.client.transports import StreamableHttpTransport
@@ -934,8 +935,7 @@ async def test_software_factory_start_opens_the_build_in_the_calling_chat(
     [run] = await druks_db.scalars(select(Run))
     assert run.conversation_id == conversation.id
     await druks_db.refresh(conversation, ["messages"])
-    _, note, reply = conversation.messages
-    assert "**Build** started for ENG-831." in note.body
+    *_, reply = conversation.messages
     assert reply.body == f"Build started. [Open the run](https://druks.example.com/runs/{run.id})"
 
 
@@ -949,15 +949,17 @@ async def test_a_command_whose_tool_answers_only_the_run_id_links_to_the_run(
     tool = ("field_notes_summarize", {"required": []})
     monkeypatch.setattr(chat, "get_chat_command", AsyncMock(return_value=tool))
     monkeypatch.setattr(chat, "run_tool", AsyncMock(return_value=run.id))
+    # The reply names the workflow by its label, which a file can give.
+    monkeypatch.setattr(Summarize, "get_label", classmethod(lambda cls: "Write the gist"))
 
     await chat.deliver_command(druks_db, conversation, command)
 
     await druks_db.refresh(conversation, ["messages"])
     link = f"https://druks.example.com/runs/{run.id}"
-    assert conversation.messages[-1].body == f"Summarize started. [Open the run]({link})"
+    assert conversation.messages[-1].body == f"Write the gist started. [Open the run]({link})"
 
 
-@pytest.mark.parametrize("result", [{"id": "ENG-831"}, "Done", ["ENG-831"]])
+@pytest.mark.parametrize("result", ["Done", {"id": "ENG-831", "message": "Saved."}])
 async def test_a_command_whose_tool_starts_no_workflow_says_that_it_is_done(
     account, druks_db, monkeypatch, result
 ):
@@ -1072,7 +1074,7 @@ async def test_a_chat_key_needs_a_chat_and_only_druks_starts_a_run(
         repeated = await client.post(path, headers=headers, json=values)
     assert repeated.status_code == 409
     [run] = await druks_db.scalars(select(Run))
-    assert run.id == started["id"]
+    assert run.id == started
 
 
 async def test_the_chat_keeps_the_whole_start_and_rolls_back_its_work(

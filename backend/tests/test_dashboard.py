@@ -632,6 +632,20 @@ async def test_app_filter_scopes_counts_previews_and_recorded_times(client, druk
     assert client.get("/api/dashboard/overview?app=").status_code == 404
 
 
+async def test_a_failure_with_no_text_of_its_own_shows_the_last_error_of_its_agent(
+    client, druks_db
+):
+    note = await Note.create(body="Fan noise on rack 3.")
+    run = await seed_run(druks_db, kind=Summarize.kind, subject=note, state="failed")
+    call = await seed_call(druks_db, run=run, agent="summarize")
+    call.last_error = "The sandbox ran out of disk."
+    await druks_db.flush()
+
+    [row] = overview(client)["failed"]["rows"]
+
+    assert row["failure"] == "The sandbox ran out of disk."
+
+
 async def test_preview_bounds_text_and_preserves_request_identity(client, druks_db):
     note = await Note.create(body="s" * 300)
     run = await seed_run(

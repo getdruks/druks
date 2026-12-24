@@ -86,13 +86,16 @@ def test_a_table_keeps_each_row_detail_below_the_markdown_table():
             ui.TableRow(["fan | rack\r\n3", 1234.5], detail="Read **twice**."),
             ui.TableRow(["light", 2]),
             ui.TableRow(["door", 1], detail="## Door\n\nClose it.\n\nCheck the lock."),
+            ui.TableRow(["", 3], key="window", detail="Open it."),
+            ui.TableRow(["", 4], detail="Paint it."),
         ],
     )
 
     assert text(table) == (
         "### Notes\n\n| Note | Answers |\n| --- | ---: |\n| fan \\| rack 3 | 1,234.5 |\n"
-        "| light | 2 |\n| door | 1 |\n\n"
-        "### fan | rack 3\n\nRead **twice**.\n\n## Door\n\nClose it.\n\nCheck the lock."
+        "| light | 2 |\n| door | 1 |\n|  | 3 |\n|  | 4 |\n\n"
+        "### fan | rack 3\n\nRead **twice**.\n\n## Door\n\nClose it.\n\nCheck the lock.\n\n"
+        "### window\n\nOpen it.\n\n### Row 5\n\nPaint it."
     )
 
 

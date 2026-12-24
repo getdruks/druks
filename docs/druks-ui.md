@@ -150,7 +150,8 @@ the exact cause.
   variadic parameter is a boot error.
 - A catch-all is the last segment of its route. A catch-all anywhere else
   matches every route under it. It is a boot error.
-- A static child is a tab. The parent is the first tab.
+- A static child is a tab. The parent is the first tab. A child with no
+  parameter of its own stays a tab when the parent has a parameter.
 - A parameterized child is not a tab. A `Link` opens it.
 - A detail page shows a link back to its parent unless it gives a path in `parents`.
 - Tab order is the parent, then the static children in declaration order.
@@ -331,8 +332,8 @@ fields are empty. For other layouts, it waits if a form field starts with a valu
 An action dialog does not wait for a fresh read.
 A page whose only inputs are its filters does not wait.
 
-When Druks accepts an answer on a question card, the shell drops the cached
-copy of each page of that app that is no longer open. It reads the next page
+After an answer on a question card, the shell drops the cached copy of each
+closed page of that app. It reads the next page
 before it shows it. If the person goes back, the shell reads the row again.
 
 A `Page` or a named region declares what it watches:
@@ -430,13 +431,8 @@ on screen.
 In a package app, the operator stays on the page after an answer. The
 followed region refreshes and removes the controls for that question.
 
-On [the page of a row](manifest-files.md#the-page-of-a-row) in an App file,
-the operator sees the same controls if the question is for someone else.
-If the row is in **Needs you** for the operator, a card above the facts
-shows the question and a counter. When Druks accepts the answer, it opens
-the next row in that order or the app home and names the row in a message.
-If the question changed, the operator stays on the page. The message bar
-says that the question changed. The shell reads the page and the gate again.
+[The page of a row](manifest-files.md#the-page-of-a-row) in an App file
+shows a question card for the operator.
 
 For a failure, the card shows the workflow label followed by "failed", the
 reason and how long ago work stopped. If Druks has no reason, the card says
@@ -1733,6 +1729,34 @@ shows the values. Put a Cancel link in `Page.controls`. Set the action's
 one such form, including forms inside other blocks. It must use
 `submit="button"`.
 
+```python
+@ui.page("/notes/{note_id}")
+async def note(note_id: int, edit: str = ""):
+    found = await Note.get(id=note_id)
+    arguments = {"note_id": note_id}
+    cancel = ui.Link("Cancel", page="note", arguments=arguments)
+    if edit != "1":
+        edit_link = ui.Link("Edit", page="note", arguments={**arguments, "edit": "1"})
+        return ui.Page(found.title, controls=[edit_link], blocks=[ui.Markdown(found.body)])
+    return ui.Page(
+        found.title,
+        controls=[cancel],
+        blocks=[
+            ui.Form(
+                layout="inplace",
+                fields=[ui.TextAreaField(name="body", label="Body", value=found.body)],
+                action=ui.Action(
+                    label="Save",
+                    operation="edit_note",
+                    arguments=arguments,
+                    tone="primary",
+                    link=cancel,
+                ),
+            )
+        ],
+    )
+```
+
 ### Timeline
 
 ```python
@@ -2742,8 +2766,7 @@ when it finished. Otherwise the page shows its `description`, if it has one.
 
 `parents` gives the links above the title, outermost first. Give each link a
 label. The shell puts " / " between links and omits the back link. In an app
-with no column, the path starts with the app name. A child with no parameter
-of its own stays a tab when the parent has a parameter.
+with no column, the path starts with the app name.
 
 A page's controls belong to that page. The shell chooses where to show them. An
 action in `blocks` stays with the body content.

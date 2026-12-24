@@ -358,16 +358,11 @@ def test_a_menu_writes_its_label_above_its_controls():
     )
 
 
-def test_a_menu_checks_the_placement_of_each_action():
+def test_a_menu_checks_the_placement_of_each_control():
     action = Action(label="Write", operation="write_note", refresh="region")
 
     with pytest.raises(ValueError, match="in no region"):
-        Page("Notes", controls=[Menu("More", [action])])
-
-
-def test_a_menu_checks_the_label_of_each_link():
-    with pytest.raises(ValueError, match="has no label"):
-        Page("Notes", controls=[Menu("More", [Link(url="/")])])
+        Page("Notes", controls=[Menu("More", [Link("Open", url="/"), action])])
 
 
 def test_page_validation_checks_operations_inside_menus():

@@ -25,6 +25,7 @@ from pydantic_core import PydanticCustomError
 
 from druks.browser.constants import SITE_RE
 from druks.mcp.constants import HEADER_NAME_PATTERN
+from druks.models import snake_name
 
 from . import constants
 from .contracts import StoredFile
@@ -364,8 +365,8 @@ class Field(Entry):
     @field_validator("name")
     @classmethod
     def refuse_a_name_that_druks_keeps(cls, name: str) -> str:
-        # Druks shows ``key`` for the row on each screen, run and event, and ``status``
-        # is the state of the work on the row.
+        # Druks shows ``key`` for a row with no title, and ``status`` is the state of the
+        # work on the row.
         if name in {"id", "key", "status", "created_at", "updated_at"}:
             raise PydanticCustomError(
                 "reserved_name",
@@ -433,8 +434,18 @@ class Record(Part):
         return f"{self.get_label()}s"
 
     @property
+    def key_field(self) -> Field | None:
+        return next((field for field in self.fields if field.key), None)
+
+    @property
     def title_field(self) -> Field | None:
         return next((field for field in self.fields if field.title), None)
+
+    @property
+    def link_column(self) -> str:
+        """The column of a listed row that holds the id of the row of this record that
+        lists it."""
+        return f"_{snake_name(self.name)}_id"
 
     def find_list_of(self, listed: "Record") -> Field | None:
         """The ``many`` field of this record that lists rows of ``listed``."""
@@ -859,14 +870,15 @@ class WorkflowPart(Part):
     outputs: Outputs = []
     steps: Steps
 
+    def get_label(self) -> str:
+        return self.label or make_label(self.name)
+
+    def get_start_label(self) -> str:
+        """The text of a button that only starts this workflow."""
+        return self.label or f"Start {self.get_label().lower()}"
+
     @model_validator(mode="after")
     def refuse_a_start_that_cannot_happen(self) -> "WorkflowPart":
-        if self.label and not self.runs.on_demand:
-            raise PydanticCustomError(
-                "label_without_on_demand",
-                "The workflow has 'label' and no 'onDemand'. 'label' is the text of "
-                "the Start button. Add 'onDemand: true' to 'runs', or remove 'label'.",
-            )
         if self.runs.on_record_add and not self.record:
             raise PydanticCustomError(
                 "on_record_add_without_record",
@@ -1106,6 +1118,14 @@ class App(Manifest):
             workflow
             for workflow in self.workflows
             if not workflow.record and workflow.runs.on_demand
+        ]
+
+    def list_start_workflows(self, record: Record) -> list[AppWorkflow]:
+        """The workflows that a person starts on a row of ``record``."""
+        return [
+            workflow
+            for workflow in self.workflows
+            if workflow.record == record.name and workflow.runs.on_demand
         ]
 
     @property

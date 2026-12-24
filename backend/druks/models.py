@@ -260,9 +260,10 @@ class StoredSubject(Model):
 
     @classmethod
     def select_board_rows(cls, account_id: str | None, *priority: ColumnElement) -> Select:
-        """The first 100 visible rows, in board order within each priority group."""
+        """The first ``BOARD_LIMIT`` visible rows, in board order within each priority
+        group."""
         ordering = cls._get_order_by() or [cls.updated_at.desc(), cls.id.desc()]
-        # The first hundred cover a board. A bigger one selects for itself.
+        # ``BOARD_LIMIT`` rows cover a board. A bigger one selects for itself.
         return (
             select(cls)
             .where(cls.is_visible_to(account_id))

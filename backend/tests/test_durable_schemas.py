@@ -36,7 +36,7 @@ def test_status_carries_the_latest_agent_call_agent():
         RunState.RUNNING,
         agent_calls=[AgentCall(agent="generate_plan"), AgentCall(agent="implement")],
     )
-    assert _status(run, retryable_runs=set()).agent == "implement"
+    assert _status(run, retryable_run_ids=set()).agent == "implement"
 
 
 def test_parked_status_carries_no_agent_even_when_the_run_has_calls():
@@ -49,7 +49,7 @@ def test_parked_status_carries_no_agent_even_when_the_run_has_calls():
         "review",
         agent_calls=[AgentCall(agent="implement")],
     )
-    status = _status(run, retryable_runs=set())
+    status = _status(run, retryable_run_ids=set())
     assert not status.agent
     assert status.gate == "review"
 
@@ -58,14 +58,14 @@ def test_status_carries_the_gate_timeout_reason():
     # The gate timeout's stamped failure_code rides the status as ``reason``. The
     # board renders the re-trigger hint from it instead of a bare "failed".
     run = _run("new", Summarize.kind, RunState.FAILED, failure_code=GateTimeout.code)
-    status = _status(run, retryable_runs=set())
+    status = _status(run, retryable_run_ids=set())
     assert status.reason == GateTimeout.code
     assert status.kind == Summarize.kind
 
 
 def test_status_carries_failure_but_no_reason_when_the_run_crashed():
     run = _run("new", Summarize.kind, RunState.FAILED, failure="boom")
-    status = _status(run, retryable_runs=set())
+    status = _status(run, retryable_run_ids=set())
     assert not status.reason
     assert status.failure == "boom"
 

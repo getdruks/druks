@@ -29,7 +29,7 @@ from druks.durable.dbos_state import latest_invocations
 from druks.durable.engine import trigger_schedule
 from druks.durable.enums import RunState
 from druks.durable.exceptions import ScheduleUnavailable
-from druks.durable.models import Artifact, Run
+from druks.durable.models import AgentCall, Artifact, Run
 from druks.events.models import Event
 from druks.manifests.pages import list_page_count_queries
 from druks.registry import get_workflow, iter_apps, workflow_registry
@@ -67,7 +67,7 @@ async def get_waiting_counts(
     for app in app_files.values():
         counts.extend(list_page_count_queries(app, waiting, account.id))
     question_count = (
-        Message.get_open_questions(account.id)
+        Message.select_open_questions(account.id)
         .order_by(None)
         .with_only_columns(func.count(Message.id))
     )
@@ -106,7 +106,7 @@ async def get_overview(
         workflows = apps[app].workflows.all()
     else:
         workflows = await account.list_usable_workflows()
-        messages = await session.execute(Message.get_open_questions(account.id))
+        messages = await session.execute(Message.select_open_questions(account.id))
         questions = [
             DashboardQuestion(
                 id=message.id,
@@ -167,6 +167,10 @@ async def get_overview(
         )
         .subquery()
     )
+    # A crash leaves a run with no failure of its own. The error of its last agent call
+    # is then the reason, as ``Run.failure_message`` says.
+    last_error = case((ranked_runs.c.state == RunState.FAILED, AgentCall.last_error))
+    failure = func.coalesce(func.nullif(ranked_runs.c.failure, ""), last_error)
     previews = (
         select(
             ranked_runs.c.section,
@@ -183,8 +187,9 @@ async def get_overview(
             func.left(Artifact.title, 240).label("artifact_title"),
             ranked_runs.c.presentation,
             ranked_runs.c.request_url,
-            func.left(ranked_runs.c.failure, 2048).label("failure"),
+            func.left(failure, 2048).label("failure"),
         )
+        .outerjoin(AgentCall, AgentCall.id == ranked_runs.c.latest_call_id)
         .outerjoin(Artifact, Artifact.agent_call_id == ranked_runs.c.latest_call_id)
         .where(ranked_runs.c.position <= PREVIEW_SIZE)
         .order_by(ranked_runs.c.section, ranked_runs.c.position)
