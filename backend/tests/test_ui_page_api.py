@@ -134,7 +134,7 @@ async def test_the_edit_link_of_a_note_opens_the_inplace_form_on_its_page(
 
     [link] = page["controls"]
     assert (link["label"], link["page"]) == ("Edit", "note")
-    assert link["arguments"] == {"note_id": note.id, "edit": 1}
+    assert link["arguments"] == {"note_id": str(note.id), "edit": "1"}
     editor = (await druks_client.get(path, params={"edit": link["arguments"]["edit"]})).json()
     form = editor["blocks"][0]
     assert (form["layout"], form["action"]["operation"]) == ("inplace", "edit_note")

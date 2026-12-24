@@ -345,7 +345,7 @@ it('keeps the form and the typed text when the answer comes during Edit', async 
   openRow('post', '?edit=1')
   const input = await screen.findByRole('textbox', { name: 'Title' })
   fireEvent.change(input, { target: { value: 'Launch video, second cut' } })
-  fireEvent.click(screen.getByRole('button', { name: 'Continue' }))
+  fireEvent.click(await screen.findByRole('button', { name: 'Continue' }))
 
   await waitFor(() => {
     const messages = screen.getAllByRole('status').map((message) => message.textContent)
