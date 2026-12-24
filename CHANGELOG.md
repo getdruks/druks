@@ -3,6 +3,129 @@
 All notable changes to Druks. Versions follow [semantic versioning](https://semver.org);
 while Druks is pre-1.0, a minor bump may break compatibility.
 
+## [0.16.0] — 2026-12-24
+
+### Breaking changes
+
+- **A Watcher file polls with the client of its service.** `run` holds Python
+  that defines `async def poll(client, position)`, or `call` names a call of the
+  client. The script on stdin and stdout, its `shell`, and its secret variables
+  are gone. A watcher cannot watch a service whose client Druks cannot make, such
+  as Stripe or Zoom.
+- **An event in a manifest file takes `when` in place of filters.**
+  `github.repo_pushed: {to_default_branch: true}` is now
+  `when: "{{ event.to_default_branch }}"` under the event, in the `onEvent` of a
+  workflow and in the `saves` of a record.
+- **A row that a step saves in a list starts the workflows that name its record in
+  `onRecordChange`.** Before, only the row that holds the list counted as changed.
+  The check refuses a circle through such a list.
+- **`github.pr_review_submitted` also comes from bots.** A subscriber that wants
+  only people filters on `author_is_bot=False`.
+- **An instruction that an `after_agent` hook calls runs in the box of the hooked
+  agent**, in place of a box of its own. Both instructions need the same provider
+  and billing.
+- **An empty `UploadField` sends no value**, in place of `null`. An optional
+  parameter of the operation needs a default.
+- **`PostizClient.create_post` returns `{"posts": [...]}`**, with the `post_id`
+  and the `integration` of each post, in place of a list.
+- **`DRUKS_CODEX_PRICES_JSON` is gone.** Druks reads the prices of OpenAI models
+  from Models.dev once a day. A workflow call on a model with no price records its
+  tokens and no cost.
+
+### Added
+
+- **Watchers come with services.** Druks ships 11 watchers: a new email in Gmail
+  or Outlook, a new event in Google Calendar or Outlook Calendar, a new file in
+  Google Drive, a new or edited page in a Notion database, a new issue in Sentry, a
+  new ticket in Zendesk, the daily views of a tagged link in Umami, and the figures
+  of a Postiz post after 48 hours and seven days. An admin picks the event in **New
+  workflow** before anyone signs in, and can open and copy a shipped watcher on the
+  Workflows page. `druks setup` enables these services in a new `druks.toml`.
+- **Instagram, Facebook Pages, TikTok, and LinkedIn are services.** Each publishes
+  an event for a comment, and Instagram and Facebook Pages also for a message. A
+  step replies on Instagram, Facebook Pages, and TikTok, in public or in private.
+- **A step calls a service with no box.** `call` names a call of the service's
+  client, and `with` gives its arguments. A step can read an email, a Notion page,
+  or a Google Drive file, publish a post with Postiz, and reply to a comment.
+  `once: true` stops a call from running twice after a restart.
+- **More steps for a workflow in a manifest file.** `when` runs a step only when a
+  condition holds, `fail` ends the run with a reason, `repeat` tries a step again
+  until its answer is ready, and `remove` removes rows from a list. Templates can
+  use `now`, `duration`, `time`, `regex_search`, and `regex_escape`.
+- **An event fills rows and inputs with templates.** Under an event, `fields` and
+  `inputs` map its values, `subject` and `lookup` find the row, and `includeBots`
+  takes the events of bots. `saves.in` saves a row in a list, and `onRecordChange`
+  can name the fields that start a workflow.
+- **A record holds files and approvals.** A `file` field takes an upload or a file
+  that a step made. An `approval` field holds who approved which values, and reads
+  as empty when a value changes.
+- **An instruction in a manifest file can drive a signed-in browser**, with
+  `browser` and the site.
+- **A secret of a Service file names its `header`.** The service gets a client for
+  its watchers, and a box sends the secret in the same header.
+- **Skill collections sync on each push.** A collection comes from GitHub,
+  GitLab.com, or a host of the new service Forgejo. When a sync fails, the skills
+  stay and each admin gets a notification.
+- **`github.pr_review_requested`, `github.pr_review_dismissed`,
+  `gitlab.repo_pushed`, and `forgejo.repo_pushed`** are new events.
+- **`ui.Video` plays an MP4 in a page.** Slack and Teams show it as a link.
+- **An admin reads what the installation used.** `GET /api/usage/installation`
+  gives the agent calls, chat turns, and sandbox boxes that ended in a time window.
+- **More author tools.** `agent_services=` on a call as a saved agent keeps fewer
+  of its services. `Service.docs` links a card to its guide. `GoogleError` has the
+  `status_code` of the refusal.
+
+### Changed
+
+- **A workflow that a saved agent does gets the MCP servers of the agent's
+  services.** `services` on a step keeps only the ones that it names.
+- **A run on a sign-in can be about one item**, such as one email. A Watcher file
+  names the item in `emits.key`, as the shipped watchers on sign-ins do. An item that
+  waits for an answer then holds no other item.
+- **A manifest file turns on the services that it names**, with no table in
+  `druks.toml`.
+- **Only its owner can reach a private agent.** An admin can no longer open it, and
+  only the owner sees the runs of its tasks.
+- **Usage is in the main menu again**, with a clearer page. A window says when it
+  runs out at the current pace.
+- **Slack shows a build as one card.** The question of a run goes in the thread of
+  its status, and an **Open in Druks** button replaces the address of the run.
+- **The pages of an App file show more.** A record with an editable field has a
+  list and a page with no workflow. Listed rows show on the page of the row that
+  lists them, and no longer on the home page.
+- **The page of a workflow** shows your sign-ins with a switch for each, and says
+  what started each run.
+- **A managed service card names its manager before its install too.** On the other
+  cards, an admin gets a link to the guide.
+- **Software Factory comments on a ticket that matches no repository**, and cancels
+  the work item of a waiting ticket that leaves the trigger status. A build runs the
+  full test suite once, and counts its wait for CI from the last push.
+- **Druks deletes a usage reading after 30 days.**
+
+### Fixed
+
+- **Only people who can see a chat can open its files.** Before, each signed-in
+  person with the id of a file could open it.
+- **Caddy writes no request headers to its logs.** Before, the headers of an
+  identity proxy went to the log in clear text.
+- **Druks sends a chat reply again** when its channel refuses it.
+- **A step no longer writes back a value that it only read**, so it does not undo
+  the change of another run.
+- **A build with no approval gate waits for a person** when its pull request is not
+  ready. Before, it could end as done with red CI.
+- **A build goes on when its branch already holds the merge of its blocker.**
+- **A run whose steps changed while it waited fails with the reason**, and **Retry**
+  starts at the changed step.
+- **`ssh rig` ends when its tunnel drops**, and the commands of a box share one
+  connection, so they no longer stall each other.
+- **exe.dev accepts a box whose template adds a browser.** The base image is one
+  third smaller.
+- **`druks sandboxes build` waits up to an hour** for the download of a base image.
+- **Chat works on a new install on OrbStack.**
+- **A live sign-in shows Reconnect only when it lacks a permission.**
+- **A page shows the next step after you answer its question**, also from a
+  Dashboard link.
+
 ## [0.15.0] — 2026-12-18
 
 ### Breaking changes
