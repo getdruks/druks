@@ -1430,6 +1430,10 @@ class Installation:
                             f"uses the instruction '{instruction.name}', so nothing gives "
                             "its type. Give the output a 'type'.",
                         )
+                    elif output.writes:
+                        yield from self.check_writes(
+                            output, f"{key}.outputs.{index}.writes", output, records
+                        )
                 continue
             # A workflow on an unknown record takes its own refusal, and gives no type.
             placed = [
@@ -1503,6 +1507,51 @@ class Installation:
                         f"that use the instruction '{instruction.name}' do not give it "
                         "one type. Give the output a 'type'.",
                     )
+                if output.writes and declarations:
+                    yield from self.check_writes(
+                        output, f"{key}.outputs.{index}.writes", declarations[0], records
+                    )
+
+    def check_writes(self, output, key, declaration, records):
+        """Check the fields that ``writes`` of ``output`` names. ``declaration`` gives
+        the type of the output."""
+        listed = records.get(declaration.type) if declaration.many else None
+        if output.value:
+            yield (
+                key,
+                f"The output '{output.name}' has 'writes' and 'value'. 'writes' names the "
+                "fields that the agent gives, and Druks fills a 'value' with no agent. "
+                "Remove 'writes'.",
+            )
+        elif listed and listed.key_field:
+            fields = {field.name: field for field in listed.fields}
+            for name in output.writes:
+                field = fields.get(name)
+                if not field:
+                    yield (
+                        key,
+                        f"'writes' names '{name}', and the record '{listed.name}' has no "
+                        f"field with that name. Name a field of '{listed.name}'.",
+                    )
+                elif field.key:
+                    yield (
+                        key,
+                        f"'writes' names '{name}', the key of '{listed.name}'. The agent "
+                        f"gives the key of each row. Remove '{name}' from 'writes'.",
+                    )
+                elif field.type == "approval":
+                    yield (
+                        key,
+                        f"'writes' names '{name}', an approval. A step cannot write an "
+                        f"approval. Remove '{name}' from 'writes'.",
+                    )
+        else:
+            yield (
+                key,
+                f"The output '{output.name}' has 'writes', and it is no 'many' output of "
+                "a record with a key. Druks finds each row that the agent writes by its "
+                "key. Remove 'writes'.",
+            )
 
     def list_answers(self, step, instructions):
         """The outputs that a step gives: its own, those of its instruction and those

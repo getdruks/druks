@@ -37,6 +37,10 @@ instructions:
           - {name: fit, choices: [good, poor]}
           - {name: note, type: text, optional: true}
       - {name: copy, type: markdown}
+  - name: tier_plans
+    prompt: "Give each plan of {{ record.name }} its tier."
+    outputs:
+      - {name: plans, writes: [tier]}
 workflows:
   - name: research_vendor
     record: Vendor
@@ -81,3 +85,7 @@ workflows:
           echo '{"plans": []}'
         outputs:
           - name: plans
+  - name: tier_buyer
+    record: Buyer
+    steps:
+      - {name: tier, instruction: tier_plans}

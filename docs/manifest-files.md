@@ -313,6 +313,10 @@ app, a service of Druks that `druks.toml` does not turn off or a Service file.
 - An instruction that no step uses gives each of its outputs a `type` or a
   text `value`, because no workflow gives the type. This holds in an App file and
   in a Workflow file.
+- Only an output of an instruction of an App file takes `writes`. The output
+  is `many`, has the type of a record with a key, and has no `value`. `writes`
+  names one or more fields of that record. It does not name the key or an
+  approval.
 - No workflows start each other with no end. A workflow starts each other
   workflow that names its record in `onRecordChange`, each workflow that
   names it in `onWorkflowFinished`, and each Workflow file that one of its
@@ -732,7 +736,7 @@ answers with one value for each output of the instruction that has no
 | `choices` | One of the choices. |
 | A record | Text: the key of one row. |
 | `many` with a plain type | A list of at most `maxItems` values. |
-| `many` with a record | A list of rows. A row has each field of the record except an approval, and each field but its `key` field can be empty. |
+| `many` with a record | A list of rows. A row has each field of the record except an approval, and each field but its `key` field can be empty. With `writes`, a row has only its key and the fields that `writes` names. |
 | `fields` | One row with these fields. A field of the row can be empty only when it is `optional`. |
 
 When the answer of the agent does not fit, Druks asks the agent once more and
@@ -1030,6 +1034,22 @@ workflows:
     steps:
       - {name: scout, instruction: discover}
       - {name: enrich, needs: [questions], instruction: discover}
+```
+
+For an output that lists a record, an agent gives each field of each row
+except an approval. To let the agent give only some fields, name them in
+`writes` of the output of its instruction. Then a row of the answer holds its
+key and those fields, and each other field of the row keeps its value. A row
+with a new key is added, and each other field of it is empty. A later step
+reads in `workflow.plans` only what the agent gave. Here the agent gives only
+the `code` and the `tier` of each plan:
+
+```yaml
+instructions:
+  - name: tier_plans
+    prompt: "Give each plan of {{ record.name }} its tier."
+    outputs:
+      - {name: plans, writes: [tier]}
 ```
 
 Druks keeps the `markdown` output of an instruction as the document of the

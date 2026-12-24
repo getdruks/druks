@@ -526,7 +526,8 @@ def declare_instructions(
     """Make one ``Instruction`` for each instruction of a manifest file, and for a Step
     file with a ``prompt``, by its name. Its contract has one field for each output
     that the agent gives. An output with a
-    ``value`` is not in the contract, because Druks fills it. A call keeps the
+    ``value`` is not in the contract, because Druks fills it. A row of an output with
+    ``writes`` holds only its key and the fields that ``writes`` names. A call keeps the
     ``markdown`` output of the contract as its document, under the label of the output,
     or else its name. ``workflows`` and ``records`` are those of the file. An
     instruction with a ``browser`` gets a ``BrowserSession`` of its own, which its
@@ -547,7 +548,9 @@ def declare_instructions(
             declaration = spec.list_declarations(
                 output, instruction, workflows, records, named, step_files, workflow_files
             )[0]
-            python_type = python_types.value_type(declaration, records, is_answer=True)
+            python_type = python_types.value_type(
+                declaration, records, is_answer=True, writes=output.writes
+            )
             answers[output.name] = (python_type | None if output.optional else python_type, ...)
             if declaration.type == "markdown" and not declaration.many:
                 document = (output.name, output.label or output.name)

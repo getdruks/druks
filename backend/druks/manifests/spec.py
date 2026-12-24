@@ -572,6 +572,8 @@ RowValue = Annotated[dict[str, str | bool | int | float], pydantic.Field(min_len
 class Output(Value):
     name: ValueName
     value: str | Annotated[list[RowValue], pydantic.Field(min_length=1)] | None = None
+    # The fields that an agent writes in the rows of a ``many`` output of a record.
+    writes: Annotated[list[Slug], pydantic.Field(min_length=1)] = []
 
     @field_validator("value", mode="wrap")
     @classmethod
@@ -593,6 +595,18 @@ class Output(Value):
 
 class StepOutput(Output):
     source: str = pydantic.Field("", alias="from", min_length=1)
+
+
+def refuse_writes(outputs: list[Output]) -> list[Output]:
+    for output in outputs:
+        if output.writes:
+            raise PydanticCustomError(
+                "writes_outside_instruction",
+                "The output '{name}' has 'writes'. Only an output of an instruction of an "
+                "App file takes 'writes'. Remove 'writes'.",
+                {"name": output.name},
+            )
+    return outputs
 
 
 Inputs = Annotated[list[Input], AfterValidator(refuse_a_name_twice)]
@@ -682,7 +696,9 @@ class WorkflowStep(Part):
     needs: list[str] = []
     when: str = pydantic.Field("", min_length=1)
     repeat: Repeat | None = None
-    outputs: Annotated[list[StepOutput], AfterValidator(refuse_a_name_twice)] = []
+    outputs: Annotated[
+        list[StepOutput], AfterValidator(refuse_a_name_twice), AfterValidator(refuse_writes)
+    ] = []
 
     @model_validator(mode="after")
     def refuse_a_wrong_mix(self) -> "WorkflowStep":
@@ -867,7 +883,7 @@ class WorkflowPart(Part):
     runs: Runs = Runs()
     needs: list[str] = []
     inputs: Inputs = []
-    outputs: Outputs = []
+    outputs: Annotated[Outputs, AfterValidator(refuse_writes)] = []
     steps: Steps
 
     def get_label(self) -> str:
@@ -1211,7 +1227,7 @@ class Step(Manifest):
     name: PoolName
     description: str | None = None
     inputs: Inputs = []
-    outputs: Outputs = []
+    outputs: Annotated[Outputs, AfterValidator(refuse_writes)] = []
     # Each service whose sign-in the box gets, with a dot and a name of what its token
     # can do when the service gives such names: ``gmail.read``, or ``github``.
     access: list[str] = []
