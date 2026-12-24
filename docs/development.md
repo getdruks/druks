@@ -245,14 +245,18 @@ suite needs no cleanup between runs. To start over, run
 ## Working with sandboxes
 
 Backend tests mock most provider boundaries. For a real local sandbox, run
-Drukbox on the host from its own checkout
-(`DOCKER_SSH_USERNAME=druks make dev` in
-[getdruks/drukbox](https://github.com/getdruks/drukbox)) and set:
+Drukbox on the host from its own checkout of
+[getdruks/drukbox](https://github.com/getdruks/drukbox):
+
+```bash
+DOCKER_DEFAULT_IMAGE=ghcr.io/getdruks/druks/sandbox:latest DOCKER_SSH_USERNAME=druks make dev
+```
+
+Then set:
 
 ```toml
 [sandbox]
 service_url = "http://127.0.0.1:8000"
-image = "ghcr.io/getdruks/druks/sandbox:latest"
 ```
 
 The token is a secret. Set `DRUKS_SANDBOX_SERVICE_TOKEN=dev-token` in `.env`.

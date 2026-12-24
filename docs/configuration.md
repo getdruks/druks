@@ -1531,7 +1531,7 @@ Druks provisions a VM.
 | `sandbox.service_url` | Drukbox API base URL. An empty value disables sandbox-backed execution |
 | `sandbox.service_token` | Drukbox API token. A [secret](#secrets) |
 | `sandbox.timeout` | Control-plane request timeout. The default is 180 seconds. A request for a template waits up to an hour |
-| `sandbox.image` | Optional image override. It applies only on the provider of the default [machine](#machines) |
+| `sandbox.image` | Optional image override. If it is empty, Drukbox uses the default image of the provider. On `docker`, that is the Druks sandbox image of the installed [channel](deployment.md#channels). The override applies only on the provider of the default [machine](#machines) |
 | `sandbox.registry_host`, `sandbox.registry_username`, `sandbox.registry_password` | Access to private sandbox images on one registry host, for example `ghcr.io`. Set the three together. The password is the secret [`REGISTRY_PASSWORD`](#secrets-of-an-installation). See [Drukbox](https://github.com/getdruks/drukbox/blob/main/docs/deploy.md#private-image-registry) |
 | `sandbox.template_repository` | The repository path on that host where Drukbox publishes sandbox templates. The exe provider requires it |
 | `[sandbox.host_limits]` | Hosts per provider, one `<provider> = <count>` line each, for example `exe = 28`. A provider not named has no limit. At the limit Drukbox refuses a create. The run then waits for a slot in the phase `queued_for_vm`, up to one host lease |

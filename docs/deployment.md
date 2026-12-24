@@ -409,10 +409,32 @@ recreates the stack as the deployment user.
 A new installation does not require
 this step. `install.sh` and the deployment user own its files from the start.
 
-`main` and `latest` are the edge channel. For a tagged installation, get the
-installer from that tag. Set `DRUKS_REF` to the same tag. The installer selects
-the related image tag. See [Releasing Druks](releasing.md) for the
-immutable install shape.
+### Channels
+
+| Channel | What the installer installs |
+| --- | --- |
+| `stable` | The latest release. A new installation uses this channel |
+| `main` | The newest build of `main`, the development version. It can break |
+
+Set `DRUKS_CHANNEL` to select the channel. Later runs keep it:
+
+```bash
+curl -fsSL https://druks.ai/install.sh | DRUKS_CHANNEL=main bash
+```
+
+On `stable`, the backend image and the deploy files come from one release. With a
+release after v0.16.0, so does the Druks sandbox image of the `docker` provider.
+
+If you move from `main` to `stable`, the release can be older than your database
+schema. The installer then stops when it migrates the database, before it
+starts the older version. `.env` and `compose.yaml` then name the release, so do
+not run `docker compose up`. To go back, run the installer with
+`DRUKS_CHANNEL=main`. Move to `stable` after a release that is newer than your
+installation.
+
+To install one exact version, set `DRUKS_REF` to its tag or full SHA. See
+[Releasing Druks](releasing.md#install-an-immutable-version). The next run
+without `DRUKS_REF` goes back to the channel.
 
 ## Rollback
 
@@ -424,6 +446,9 @@ Pin a specific build by setting `DRUKS_TAG` in `.env`:
 DRUKS_TAG=sha-0123456789abcdef0123456789abcdef01234567 docker compose up -d
 docker compose exec web druks sandboxes build
 ```
+
+If you roll back to a release, also set `DRUKS_SANDBOX_TAG` to its tag. It selects
+the Druks sandbox image.
 
 These commands roll back the image, not the database schema. `druks init-db`
 only upgrades migrations. It does not downgrade them. Before you select an

@@ -20,7 +20,9 @@ GAPS_EXIT_CODE = 3
 _COMPOSE_ENV_KEYS = (
     "DRUKS_UID",
     "DRUKS_GID",
+    "DRUKS_CHANNEL",
     "DRUKS_TAG",
+    "DRUKS_SANDBOX_TAG",
     "DRUKS_WEB_BIND_HOST",
     "DRUKS_DOCKER_GID",
     "COMPOSE_FILE",
@@ -165,6 +167,15 @@ def run_setup(
             document.setdefault("services", {})[folder.parent.name] = {"enabled": True}
     else:
         document = tomlkit.parse(toml_path.read_text())
+        # An empty image follows the installed version. This one would hold a
+        # release on the sandbox image of main.
+        if (
+            _get_string(document, ("sandbox", "provider")) == "docker"
+            and _get_string(document, ("sandbox", "image"))
+            == "ghcr.io/getdruks/druks/sandbox:latest"
+        ):
+            _set_value(document, ("sandbox", "image"), "")
+            is_changed = True
 
     for assignment in set_values:
         value_path, value = _parse_assignment(assignment)
@@ -237,6 +248,8 @@ harness_config_root = ""
 [sandbox]
 provider = ""
 service_url = ""
+# The base image of the sandboxes. If it is empty, drukbox uses the default image
+# of the provider. For docker, that is the Druks sandbox image of this version.
 image = ""
 # Access to private sandbox images on one registry host, for example ghcr.io.
 # The password is the secret REGISTRY_PASSWORD in .env.
@@ -296,7 +309,6 @@ def _fresh_values(*, provider: str, home: str) -> tuple[tuple[tuple[str, ...], s
             # matches the origin every local doc prints.
             (("urls", "endpoint"), "http://127.0.0.1:8001"),
             (("sandbox", "service_url"), "http://127.0.0.1:8780"),
-            (("sandbox", "image"), "ghcr.io/getdruks/druks/sandbox:latest"),
             # Sandbox containers reach the host at the bridge gateway.
             (("sandbox", "proxy_url"), "http://172.17.0.1:8880"),
         )
