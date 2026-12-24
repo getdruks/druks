@@ -180,7 +180,7 @@ function ImmediateAction({
 }) {
   const run = useAction()
 
-  if (run.asked) return <Confirm action={action} run={run} header={header} />
+  if (run.asked) return <Confirm action={run.asked.action} run={run} header={header} />
   return (
     <button
       type="button"
