@@ -17,9 +17,10 @@ import { Markdown } from '../components/Markdown'
 import { RelTime } from '../components/RelTime'
 import { phaseLine } from '../lib/phase'
 import { useFormatters } from '../lib/preferences'
+import { workState } from '../lib/states'
 import { ActionButton, ActionMenu } from './Form'
 import { LinkControl } from './LinkControl'
-import { HasTextFormContext, workState } from './pages'
+import { HasTextFormContext } from './pages'
 import { Image, Status } from './RunBlocks'
 
 // The plot's own coordinates. CSS gives it its real size.

@@ -48,7 +48,7 @@ export interface DashboardQuestion {
   askedAt: string
 }
 
-export interface DashboardWaiting {
+export interface DashboardWaitingCounts {
   total: number
   byApp: Record<string, number>
   byPage: Record<string, number>

@@ -17,6 +17,7 @@ from sqlalchemy import (
     desc,
     false,
     select,
+    true,
 )
 from sqlalchemy.dialects.postgresql import JSONB
 from sqlalchemy.ext.asyncio import AsyncAttrs, AsyncSession, async_object_session
@@ -255,24 +256,30 @@ class StoredSubject(Model):
         board."""
         from druks.db import db_session
 
-        return list(await db_session().scalars(cls._select_board(account_id)))
+        return list(await db_session().scalars(cls.select_board_rows(account_id)))
 
     @classmethod
-    def _select_board(cls, account_id: str | None, *priority: ColumnElement) -> Select:
+    def select_board_rows(cls, account_id: str | None, *priority: ColumnElement) -> Select:
         """The first 100 visible rows, in board order within each priority group."""
         ordering = cls._get_order_by() or [cls.updated_at.desc(), cls.id.desc()]
         # The first hundred cover a board. A bigger one selects for itself.
-        return cls._select_for_account(account_id).order_by(*priority, *ordering).limit(BOARD_LIMIT)
+        return (
+            select(cls)
+            .where(cls.is_visible_to(account_id))
+            .order_by(*priority, *ordering)
+            .limit(BOARD_LIMIT)
+        )
 
     @classmethod
-    def _select_for_account(cls, account_id: str | None) -> Select:
-        """All rows the caller can see, before a page orders or limits them."""
-        statement = select(cls)
+    def is_visible_to(cls, account_id: str | None) -> ColumnElement[bool]:
+        """Whether the account ``account_id`` sees a row, as a SQL condition. A class with
+        an ``owner_id`` shows a row only to its owner. Each other class shows its rows to
+        every account."""
         # A SQL expression has no truth value.
         # ast-grep-ignore: rule-2
         if cls.owner_id is not None:
-            statement = statement.where(cls.owner_id == account_id)
-        return statement
+            return cls.owner_id == account_id
+        return true()
 
     @classmethod
     def is_owned_by(

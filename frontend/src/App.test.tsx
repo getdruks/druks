@@ -10,7 +10,7 @@ import type { Identity, App as InstalledApp, PersonalSettings } from './api/type
 import { registerAppUI } from './apps/registry'
 import { Page } from './components/Page'
 import { GateControls } from './druksui/GateControls'
-import { ActionMessageContext } from './druksui/pages'
+import { ActionMessageContext } from './lib/shell'
 
 vi.mock('./apps', () => ({}))
 vi.mock('./api/client', () => ({

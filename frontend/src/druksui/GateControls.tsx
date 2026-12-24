@@ -9,11 +9,12 @@ import { Button } from '../components/Control'
 import { EmptyState } from '../components/EmptyState'
 import { RelTime } from '../components/RelTime'
 import { InAppReview } from '../components/RunControls'
-import { refreshWaiting } from '../lib/dashboard'
+import { refreshDashboard } from '../lib/dashboard'
 import { calendarDaysSince } from '../lib/format'
 import { useFormatters } from '../lib/preferences'
+import { ActionMessageContext } from '../lib/shell'
 import { useRawLocation } from '../lib/useRawLocation'
-import { ActionMessageContext, PagesContext } from './pages'
+import { PagesContext } from './pages'
 import './GateControls.css'
 
 const QUESTION_CHANGED = 'This input request has changed.'
@@ -147,7 +148,7 @@ export function GateControls({ run, expected, onAnswer }: { run: string; expecte
             void queryClient.invalidateQueries({ queryKey: ['page', app], type: 'active' })
           }
           await queryClient.invalidateQueries({ queryKey: ['gate', run] })
-          refreshWaiting(queryClient)
+          refreshDashboard(queryClient)
         }}
       />
     </>

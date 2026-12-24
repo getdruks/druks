@@ -26,9 +26,9 @@ export function Sidebar({
 
   useEffect(() => {
     const desktop = window.matchMedia(DESKTOP)
-    const resize = () => setIsDesktop(desktop.matches)
-    desktop.addEventListener('change', resize)
-    return () => desktop.removeEventListener('change', resize)
+    const updateIsDesktop = () => setIsDesktop(desktop.matches)
+    desktop.addEventListener('change', updateIsDesktop)
+    return () => desktop.removeEventListener('change', updateIsDesktop)
   }, [])
 
   const content = (

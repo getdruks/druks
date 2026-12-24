@@ -1,9 +1,9 @@
 import { Fragment, useContext, type ReactNode } from 'react'
 
 import type { Link } from '../api/types'
-import { ActionBar } from '../druksui/ActionBar'
+import { MessageBar } from '../druksui/ActionBar'
 import { LinkControl } from '../druksui/LinkControl'
-import { ActionMessageContext, AppPathContext } from '../druksui/pages'
+import { ActionMessageContext, AppPathContext } from '../lib/shell'
 
 /**
  * Page — the shell every route renders its content inside.
@@ -42,7 +42,7 @@ export function Page({
   const cls = ['page-shell', className].filter(Boolean).join(' ')
   return (
     <div className={cls} data-scroll={scroll} data-inset={inset}>
-      {message && <ActionBar message={message} onClose={() => showMessage(null)} />}
+      {message && <MessageBar message={message} onClose={() => showMessage(null)} />}
       {(appPath || parents.length > 0) && (
         <nav className="nv-path" aria-label="App path">
           {appPath?.home}

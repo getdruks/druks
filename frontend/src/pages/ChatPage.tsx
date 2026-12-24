@@ -28,7 +28,7 @@ import { Fields } from '../druksui/Fields'
 import { useFieldState } from '../druksui/Form'
 import { HasTextFormContext, pageQueryKey } from '../druksui/pages'
 import { PageHeading } from '../components/PageHeading'
-import { refreshWaiting } from '../lib/dashboard'
+import { refreshDashboard } from '../lib/dashboard'
 import { useFormatters } from '../lib/preferences'
 import { calendarDaysSince } from '../lib/format'
 import { phaseLine } from '../lib/phase'
@@ -379,7 +379,7 @@ export function ConversationThread({ id, summary, onPin, pinPending = false, dra
         }
       } else if (id) {
         const message = originalMessage ? await chatApi.retry(id, originalMessage.id) : await chatApi.send(id, body)
-        if (lastQuestion && !message.isInternal) refreshWaiting(queryClient)
+        if (lastQuestion && !message.isInternal) refreshDashboard(queryClient)
         if (mounted.current) {
           dispatch({ type: 'saved', message })
           if (!originalMessage && draftRef.current === body) onDraft('')

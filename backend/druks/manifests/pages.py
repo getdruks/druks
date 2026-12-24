@@ -19,8 +19,6 @@ from druks.apps import App
 from druks.db import db_session
 from druks.durable.enums import STOPPED_STATES, RunState
 from druks.durable.models import AgentCall, Run
-from druks.durable.reads import get_workflow_label
-from druks.durable.schemas import get_display_label
 from druks.exceptions import ObjectNotFound
 from druks.files.constants import INLINE_CONTENT_TYPES
 from druks.files.models import FileRecord
@@ -30,8 +28,7 @@ from druks.ui.page import PageFunction, PageRoute
 from . import actions, python_types, spec
 from .check import find_key
 from .datastructures import BodyEntry
-from .models import read_value
-from .schemas import HomePage, RecordPage, RefreshedPage
+from .schemas import RecordPage, RedirectPage, RefreshedPage
 
 # What a cell and the page of a row show for a file that someone deleted.
 FILE_GONE = "The file is gone."
@@ -78,13 +75,14 @@ async def get_home_page(app: type[App], manifest: spec.App) -> ui.Page:
     workflows = manifest.overview_workflows
     if workflows:
         module = sys.modules[f"{app.package}.manifest"]
-        cards, signs_in = await get_workflow_cards(module, workflows, records)
-        links = [
-            ui.Link(
-                f"Connect a {service.title} sign-in", url=getattr(app, service.slug).connect_url
-            )
-            for service in signs_in
+        cards = await get_workflow_cards(module, workflows, records)
+        entries = [
+            entry
+            for workflow in workflows
+            for entry in actions.list_start_entries(workflow, records)
         ]
+        services = {service.slug: service for service in registry.service_registry.declared()}
+        links = list_sign_in_links(app, entries, services)
         sections.append(ui.Section(name="workflows", title="Workflows", blocks=[*cards, *links]))
     if manifest.has_overview:
         return RefreshedPage("Overview", description=app.description, blocks=sections)
@@ -122,7 +120,7 @@ def list_owners(manifest: spec.App, record: spec.Record) -> Iterator[tuple[spec.
             yield owner, f"_{models.snake_name(owner.name)}_id"
 
 
-def get_page_records(
+def get_records_by_model(
     module: ModuleType, manifest: spec.App
 ) -> dict[type[models.StoredSubject], spec.Record]:
     """The records whose rows have pages, keyed by their table class."""
@@ -147,7 +145,7 @@ async def list_rows_needing_attention(
     only rows that the caller can still open."""
     session = db_session()
     module = sys.modules[f"{app.package}.manifest"]
-    records = get_page_records(module, manifest)
+    records = get_records_by_model(module, manifest)
     work = await get_runs_needing_attention(app, [model.subject_type for model in records])
     since = case((work.c.needs_answer, work.c.input_requested_at), else_=work.c.updated_at)
     statement = (
@@ -169,8 +167,9 @@ async def list_rows_needing_attention(
     for model, record in records.items():
         if model.subject_type not in row_ids:
             continue
-        statement = model._select_for_account(current_account_id.get()).where(
-            model.id.in_(row_ids[model.subject_type])
+        statement = select(model).where(
+            model.is_visible_to(current_account_id.get()),
+            model.id.in_(row_ids[model.subject_type]),
         )
         owners = list(list_owners(manifest, record))
         for owner, column in owners:
@@ -222,7 +221,7 @@ async def get_overview_rows(
 
     session = db_session()
     module = sys.modules[f"{app.package}.manifest"]
-    records = get_page_records(module, manifest)
+    records = get_records_by_model(module, manifest)
     subject_types = [model.subject_type for model in records]
     account_id = current_account_id.get()
     account = await session.get(Account, account_id) if account_id else None
@@ -244,15 +243,15 @@ async def get_overview_rows(
     ).where(open_work.c.needs_answer, has_no_row_page(open_work, subject_types))
 
     for moment, run_id, key, kind in await session.execute(statement):
-        title = key or get_display_label(kind)
+        workflow = app.workflows.get(kind)
         link = ui.Link(url=f"/runs/{run_id}")
-        questions.append((moment, run_id, title, app.workflows.get(kind), link))
+        questions.append((moment, run_id, key or workflow.get_label(), workflow, link))
 
     question_rows = [
         ui.TableRow(
             [
                 ui.TextValue(title),
-                ui.TextValue(get_workflow_label(workflow)),
+                ui.TextValue(workflow.get_label()),
                 ui.TimeValue(moment),
                 ui.TextValue("Review", link=link),
             ]
@@ -262,7 +261,7 @@ async def get_overview_rows(
     return question_rows, failures
 
 
-def _pages_by_path(pages: Sequence[PageRoute]) -> dict[str, PageRoute]:
+def get_pages_by_path(pages: Sequence[PageRoute]) -> dict[str, PageRoute]:
     return {page.route: page for page in pages}
 
 
@@ -270,20 +269,20 @@ def get_list_link(app: type[App], record: spec.Record) -> ui.Link:
     """Open the page at the list path, also when the package declares it.
     The list stays open even when the caller sees only one row."""
     path = f"/{models.snake_name(record.name)}"
-    page = _pages_by_path(app.page_routes.all())[path]
+    page = get_pages_by_path(app.page_routes.all())[path]
     return ui.Link(page.label, page=page.name)
 
 
-def get_page_counts(app: type[App], waiting: CTE, account_id: str) -> list[Select]:
+def list_page_count_queries(app: type[App], waiting: CTE, account_id: str) -> list[Select]:
     """Count distinct visible rows on each page of the app.
     Each question without a row page counts on the home page of the app."""
     manifest = app.manifest
     module = sys.modules[f"{app.package}.manifest"]
     home = f"/{app.name}"
-    records = get_page_records(module, manifest)
+    records = get_records_by_model(module, manifest)
     subject_types = [model.subject_type for model in records]
 
-    def list_path(record: spec.Record) -> ColumnElement:
+    def get_list_path(record: spec.Record) -> ColumnElement:
         if record.name in manifest.navigation_record_names:
             link = get_list_link(app, record)
             return literal(link.get_address(app.name, app.page_routes.all()))
@@ -293,7 +292,7 @@ def get_page_counts(app: type[App], waiting: CTE, account_id: str) -> list[Selec
         for owner, column in list_owners(manifest, record):
             parent = getattr(module, owner.name).__table__
             paths.append(
-                select(list_path(owner)).where(parent.c.id == table.c[column]).scalar_subquery()
+                select(get_list_path(owner)).where(parent.c.id == table.c[column]).scalar_subquery()
             )
         return func.coalesce(*paths) if paths else null()
 
@@ -306,12 +305,15 @@ def get_page_counts(app: type[App], waiting: CTE, account_id: str) -> list[Selec
         .having(func.count() > 0)
     ]
     for model, record in records.items():
-        page = func.coalesce(list_path(record), home).label("page")
+        page = func.coalesce(get_list_path(record), home).label("page")
         rows = (
-            model._select_for_account(account_id)
-            .with_only_columns(model.id, page)
+            select(model.id, page)
             .join(waiting, waiting.c.subject_id == cast(model.id, Text))
-            .where(waiting.c.app == app.name, waiting.c.subject_type == model.subject_type)
+            .where(
+                model.is_visible_to(account_id),
+                waiting.c.app == app.name,
+                waiting.c.subject_type == model.subject_type,
+            )
             .subquery()
         )
         counts.append(
@@ -340,17 +342,17 @@ async def get_list_page(
     account_id = current_account_id.get()
     work = await get_runs_needing_attention(app, [model.subject_type])
     priority = case((work.c.needs_answer, 0), (work.c.run_id.is_not(None), 1), else_=2)
-    statement = model._select_board(account_id, priority).outerjoin(
+    statement = model.select_board_rows(account_id, priority).outerjoin(
         work, work.c.subject_id == cast(model.id, Text)
     )
     # An extra row means the board stream can miss a change to the list.
     rows = list(await db_session().scalars(statement.limit(models.BOARD_LIMIT + 1)))
     if is_home and len(rows) == 1:
         [row] = rows
-        return HomePage(row.key, redirect=ui.Link(subject=row))
+        return RedirectPage(row.key, redirect=ui.Link(subject=row))
 
     controls = []
-    pages = _pages_by_path(app.page_routes.all())
+    pages = get_pages_by_path(app.page_routes.all())
 
     if add_page := pages.get(f"/{models.snake_name(record.name)}/add"):
         controls.append(ui.Link(add_page.label, page=add_page.name, tone="primary"))
@@ -391,18 +393,16 @@ def find_owner_link(
 
 async def get_workflow_cards(
     module, workflows: Sequence[spec.AppWorkflow | spec.Workflow], records: dict
-) -> tuple[list[ui.Card], list]:
+) -> list[ui.Card]:
     """A card for each of ``workflows``, a workflow with no record.
     A workflow that does not run ``onDemand`` has no form, and its card says so. A
     card has the ``description`` of a Workflow file and a form that starts it, with
     a field for each input, as ``get_form_field`` says. Its button is the ``label``
     of the workflow. A form cannot give rows inside a row, so the card of a
     workflow whose start takes them says so.
-    Also gives each service that the forms ask for a sign-in of, so the page can link
-    to the sign-in. ``module`` holds the tables of the records of an App file."""
+    ``module`` holds the tables of the records of an App file."""
     services = {service.slug: service for service in registry.service_registry.declared()}
     cards = []
-    signs_in = {}
     for workflow in workflows:
         name = spec.make_label(workflow.name)
         blocks = []
@@ -412,11 +412,7 @@ async def get_workflow_cards(
         elif holds_rows_in_a_row(entries):
             blocks.append(ui.Text("Start it from Chat: a form cannot hold its inputs."))
         else:
-            fields = []
-            for entry in entries:
-                if entry.declaration.type in services:
-                    signs_in[entry.declaration.type] = services[entry.declaration.type]
-                fields.append(await get_form_field(module, entry, records, services))
+            fields = [await get_form_field(module, entry, records, services) for entry in entries]
             blocks.append(
                 ui.Form(
                     fields=fields,
@@ -427,7 +423,7 @@ async def get_workflow_cards(
                 )
             )
         cards.append(ui.Card(title=name, description=workflow.description or "", blocks=blocks))
-    return cards, list(signs_in.values())
+    return cards
 
 
 async def get_add_blocks(
@@ -666,11 +662,19 @@ async def get_table(
         if list_field:
             key = str(row.id)
             cells = dict(zip(names, values, strict=True))
-            parts.append(f"## {get_detail_text(cells[heading_name].text)}")
+            parts.append(f"## {escape_markdown(cells[heading_name].text)}")
             for name in detail_names:
                 field = fields[name]
-                if value := get_detail_value(field, cells[name], manifest.name, pages):
-                    parts.extend([f"### {get_detail_text(field.get_label())}", value])
+                cell = cells[name]
+                if field.type == "markdown":
+                    value = cell.text
+                elif cell.value == "text" and cell.link:
+                    address = cell.link.get_address(manifest.name, pages)
+                    value = escape_markdown(cell.text, address)
+                else:
+                    value = escape_markdown(cell.to_markdown())
+                if value:
+                    parts.extend([f"### {escape_markdown(field.get_label())}", value])
             values = [cells[name] for name in columns]
         table_rows.append(ui.TableRow(values, key=key, detail="\n\n".join(parts)))
     label = record.get_label()
@@ -686,15 +690,7 @@ async def get_table(
     )
 
 
-def get_detail_value(field: spec.Field, cell: ui.Value, app: str, pages: Sequence) -> str:
-    if field.type == "markdown":
-        return cell.text
-    if cell.value == "text" and cell.link:
-        return get_detail_text(cell.text, cell.link.get_address(app, pages))
-    return get_detail_text(cell.to_markdown())
-
-
-def get_detail_text(text: str, address: str = "") -> str:
+def escape_markdown(text: str, address: str = "") -> str:
     """Keep plain words literal in a Markdown panel. A dashboard link works
     even when the installation has no public address."""
     marks = r"\`*_<>#|~"
@@ -724,7 +720,7 @@ async def get_lookups(
     model = getattr(module, record.name)
     for field in record.fields:
         if field.name in columns and field.type == "file":
-            ids = [file.id for row in rows if (file := read_value(model, field.name, row))]
+            ids = [file.id for row in rows if (file := actions.read_value(model, field.name, row))]
             lookups[field.name] = set(
                 await session.scalars(
                     select(FileRecord.id).where(
@@ -734,7 +730,7 @@ async def get_lookups(
             )
             continue
         if field.name in columns and field.type == "user":
-            ids = [read_value(model, field.name, row) for row in rows]
+            ids = [actions.read_value(model, field.name, row) for row in rows]
             usernames = await session.execute(
                 select(Account.id, Account.username).where(Account.id.in_(ids))
             )
@@ -753,7 +749,7 @@ async def get_lookups(
             )
             lookups[field.name] = dict(counts.all())
             continue
-        ids = [read_value(model, field.name, row) for row in rows]
+        ids = [actions.read_value(model, field.name, row) for row in rows]
         linked_key = next(each.name for each in records[field.type].fields if each.key)
         title_column = null()
         if title := records[field.type].title_field:
@@ -774,7 +770,7 @@ def get_row_title(record: spec.Record, row) -> str:
         return str(row)
     label = models.snake_name(record.name).replace("_", " ")
     title = record.title_field
-    value = title and read_value(type(row), title.name, row)
+    value = title and actions.read_value(type(row), title.name, row)
     return value or f"{label} {row.id}"
 
 
@@ -805,14 +801,16 @@ def get_cells(
         if field.many and field.type in records:
             cells.append(ui.NumberValue(lookups[name].get(row.id, 0)))
         elif field.type in records:
-            cells.append(get_link_cell(lookups[name], read_value(model, name, row)))
+            cells.append(get_link_cell(lookups[name], actions.read_value(model, name, row)))
         elif field.type == "user":
-            cells.append(ui.TextValue(lookups[name].get(read_value(model, name, row), "")))
+            cells.append(ui.TextValue(lookups[name].get(actions.read_value(model, name, row), "")))
         elif field.type == "approval":
-            values = {column: read_value(model, column, row) for column in [name, *field.covers]}
+            values = {
+                column: actions.read_value(model, column, row) for column in [name, *field.covers]
+            }
             cells.append(get_value_cell(field, record.get_approval(field, values)))
         elif field.type == "file":
-            file = read_value(model, name, row)
+            file = actions.read_value(model, name, row)
             if not file:
                 cells.append(ui.TextValue(""))
             elif file.id in lookups[name]:
@@ -820,7 +818,7 @@ def get_cells(
             else:
                 cells.append(ui.TextValue(file.name, link=ui.Link(url=file.url)))
         else:
-            cells.append(get_value_cell(field, read_value(model, name, row)))
+            cells.append(get_value_cell(field, actions.read_value(model, name, row)))
     return cells
 
 
@@ -881,7 +879,7 @@ def discover(app: type[App], manifest: spec.App) -> list[ModuleType]:
     modules = super(app, app).discover()
     module = sys.modules[f"{app.package}.manifest"]
     declared = app.page_routes.all()
-    paths = _pages_by_path(declared)
+    paths = get_pages_by_path(declared)
     claimed = {page.subject.subject_type for page in declared if page.subject}
     records_with_pages = manifest.records_with_pages
     records = {record.name: record for record in manifest.records}
@@ -921,7 +919,7 @@ def discover(app: type[App], manifest: spec.App) -> list[ModuleType]:
                 declare_page(f"/{name}/add", f"add:{name}", title, read_add)
         return listing
 
-    def row_page(record: spec.Record, name: str, field: spec.Field | None = None):
+    def make_row_page(record: spec.Record, name: str, field: spec.Field | None = None):
         async def read_row(row_id: int, edit: str = "") -> ui.Page:
             return await get_record_page(app, manifest, record, row_id, field, edit=edit)
 
@@ -946,17 +944,17 @@ def discover(app: type[App], manifest: spec.App) -> list[ModuleType]:
             continue
         name = model.subject_type
         overview = ui.page(f"/{name}/{{row_id}}", label="Overview", subject=model)(
-            row_page(record, name)
+            make_row_page(record, name)
         )
         for field in record.fields:
             if field.many and field.type in records:
                 overview.child(f"/{field.name}", label=field.get_label())(
-                    row_page(record, f"{name}.{field.name}", field)
+                    make_row_page(record, f"{name}.{field.name}", field)
                 )
     return modules
 
 
-async def get_parents(
+async def list_parent_links(
     app: type[App], manifest: spec.App, record: spec.Record, row
 ) -> list[ui.Link]:
     """Follow the row that lists this row in a ``many`` field, then its owner, while
@@ -968,7 +966,7 @@ async def get_parents(
     for owner, column in list_owners(manifest, record):
         if owner.name in manifest.records_with_pages and (owner_id := getattr(row, column)):
             parent = await getattr(module, owner.name).get(id=owner_id)
-            parents = await get_parents(app, manifest, owner, parent)
+            parents = await list_parent_links(app, manifest, owner, parent)
             return [*parents, ui.Link(str(parent), subject=parent)]
     return []
 
@@ -989,7 +987,7 @@ async def get_record_page(
 
     Overview shows the open question or failure first, then the fields of the row
     and a card for each markdown and each file. A file shows as ``get_file_block``
-    says, or as ``FILE_GONE``. The header offers the starts from ``get_start_actions``
+    says, or as ``FILE_GONE``. The header offers the starts from ``list_start_actions``
     and Edit when the row has editable fields.
 
     With ``edit="1"``, the form shows the editable fields. The other fields stay on
@@ -1002,15 +1000,15 @@ async def get_record_page(
     form if the new row can link to its owner."""
     module = sys.modules[f"{app.package}.manifest"]
     model = getattr(module, record.name)
-    row = await model.get_or_none(id=row_id)
-    # A SQL expression has no truth value.
-    # ast-grep-ignore: rule-2
-    if not row or (model.owner_id is not None and row.owner_id != current_account_id.get()):
+    row = await db_session().scalar(
+        select(model).where(model.id == row_id, model.is_visible_to(current_account_id.get()))
+    )
+    if not row:
         raise ObjectNotFound(record.name, {"id": row_id})
     records = {each.name: each for each in manifest.records}
     subjects = manifest.subjects
     records_with_pages = manifest.records_with_pages
-    parents = await get_parents(app, manifest, record, row)
+    parents = await list_parent_links(app, manifest, record, row)
     counts = {}
     owner_link = f"_{models.snake_name(record.name)}_id"
     for field in record.fields:
@@ -1039,7 +1037,7 @@ async def get_record_page(
                     listed,
                     manifest,
                     records,
-                    arguments={link: read_value(model, key, row)},
+                    arguments={link: actions.read_value(model, key, row)},
                 )
         section = ui.Section(name=f"list_{list_field.name}", follows=follows, blocks=blocks)
         return RecordPage(
@@ -1051,8 +1049,16 @@ async def get_record_page(
     arguments = {"row_id": str(row.id)}
     controls = []
     links = []
+    services = {service.slug: service for service in registry.service_registry.declared()}
     if not inputs:
-        starts, links = await get_start_actions(app, module, record, manifest, records, row)
+        starts = await list_start_actions(module, record, manifest, records, services, row)
+        start_entries = [
+            entry
+            for workflow in manifest.workflows
+            if workflow.record == record.name and workflow.runs.on_demand
+            for entry in actions.list_start_entries(workflow, records)
+        ]
+        links = list_sign_in_links(app, start_entries, services)
         if len(starts) > 1:
             controls.append(ui.Menu("Start", starts))
         else:
@@ -1096,13 +1102,12 @@ async def get_record_page(
     ]
     main = []
     if inputs:
-        services = {service.slug: service for service in registry.service_registry.declared()}
         overview = ui.Link("Cancel", page=model.subject_type, arguments=arguments)
         controls.append(overview)
         main.append(
             ui.Form(
                 layout="inplace",
-                fields=await get_edit_fields(module, entries, records, services, lookups, row),
+                fields=await list_edit_fields(module, entries, records, services, lookups, row),
                 action=ui.Action(
                     label="Save",
                     operation=actions.get_record_operation("edit", record),
@@ -1117,7 +1122,7 @@ async def get_record_page(
     for field in record.fields:
         if field.type not in ("markdown", "file"):
             continue
-        value = read_value(model, field.name, row)
+        value = actions.read_value(model, field.name, row)
         if not value:
             continue
         if field.name in inputs:
@@ -1187,7 +1192,7 @@ async def get_listed_table(
     return await get_table(module, listed_record, records, manifest, columns, rows, field)
 
 
-async def get_edit_fields(
+async def list_edit_fields(
     module, entries: list[BodyEntry], records: dict, services: dict, lookups: dict, row
 ) -> list[ui.Field]:
     """The fields of the edit, one for each value that the edit takes, as
@@ -1198,7 +1203,7 @@ async def get_edit_fields(
     model = type(row)
     fields = []
     for entry in entries:
-        value = read_value(model, entry.name, row)
+        value = actions.read_value(model, entry.name, row)
         if entry.declaration.type in services:
             # The column holds the id of the sign-in, and the body takes its name.
             value = row.key
@@ -1214,17 +1219,16 @@ async def get_edit_fields(
     return fields
 
 
-async def get_start_actions(
-    app: type[App], module, record: spec.Record, manifest: spec.App, records: dict, row
-) -> tuple[list[ui.Action], list[ui.Link]]:
+async def list_start_actions(
+    module, record: spec.Record, manifest: spec.App, records: dict, services: dict, row
+) -> list[ui.Action]:
     """One action for each workflow of ``record`` that starts ``onDemand`` on ``row``.
     Each action shows the label of the workflow or its name in words. Only a
     single workflow with no label gets "Start" before its name.
     Each input has a field, as ``get_form_field`` says. An input named like a
     field takes the value of the row when the form leaves it empty. A form
-    cannot hold rows inside a row, so the page omits those starts. Each service
-    that the inputs ask for has a link to connect a sign-in."""
-    services = {service.slug: service for service in registry.service_registry.declared()}
+    cannot hold rows inside a row, so the page omits those starts. ``services`` gives
+    each declared service by its slug."""
     field_names = {field.name for field in record.fields}
     choices = []
     for workflow in manifest.workflows:
@@ -1234,17 +1238,14 @@ async def get_start_actions(
                 choices.append((workflow, entries))
 
     starts = []
-    signs_in = {}
     for workflow, entries in choices:
         fields = []
         for entry in entries:
             if entry.name in field_names:
                 kept = "Leave it empty to keep the value of this row."
                 entry = dataclasses.replace(entry, help=kept)
-            if entry.declaration.type in services:
-                signs_in[entry.declaration.type] = services[entry.declaration.type]
             fields.append(await get_form_field(module, entry, records, services))
-        label = workflow.label or spec.make_label(workflow.name)
+        label = registry.get_workflow(f"{manifest.name}.{workflow.name}").get_label()
         if len(choices) == 1 and not workflow.label:
             label = f"Start {label.lower()}"
         starts.append(
@@ -1256,8 +1257,4 @@ async def get_start_actions(
                 tone="primary",
             )
         )
-    links = [
-        ui.Link(f"Connect a {service.title} sign-in", url=getattr(app, service.slug).connect_url)
-        for service in signs_in.values()
-    ]
-    return starts, links
+    return starts

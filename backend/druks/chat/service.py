@@ -31,7 +31,6 @@ from druks.browser.models import BrowserPermission, BrowserProfile
 from druks.durable.constants import NOTIFICATIONS_QUEUE
 from druks.durable.engine import enqueue_in_transaction, step_session
 from druks.durable.models import Run
-from druks.durable.schemas import get_display_label
 from druks.exceptions import ObjectNotFound
 from druks.files.constants import MAX_UPLOAD_BYTES
 from druks.files.datastructures import File
@@ -610,7 +609,7 @@ async def deliver_command(
             else:
                 run = await session.get(Run, start.id)
             if run:
-                answer = f"{get_display_label(run.kind)} started."
+                answer = f"{run.workflow.get_label()} started."
                 if link := run.get_link():
                     answer += f" [Open the run]({link})"
             else:

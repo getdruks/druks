@@ -7,7 +7,7 @@ import { memoryLocation } from 'wouter/memory-location'
 import { ApiError, api } from '../api/client'
 import type { Action, App, Block, Field, Operation, PageEntry, PageSnapshot } from '../api/types'
 import { Page } from '../components/Page'
-import { ActionMessages } from './ActionBar'
+import { ActionMessageProvider } from './ActionBar'
 import { AppPage } from './AppPage'
 import { Blocks } from './Blocks'
 import { pageQueryKey, PagesContext } from './pages'
@@ -62,11 +62,11 @@ function renderBlocks(blocks: Block[]) {
     wrapper: ({ children }) => (
       <QueryClientProvider client={queryClient}>
         <Router hook={location.hook} searchHook={location.searchHook}>
-          <ActionMessages>
+          <ActionMessageProvider>
             <PagesContext.Provider value={{ app: 'field_notes', pages: PAGES, operations: OPERATIONS }}>
               <Page>{children}</Page>
             </PagesContext.Provider>
-          </ActionMessages>
+          </ActionMessageProvider>
         </Router>
       </QueryClientProvider>
     ),
@@ -110,12 +110,12 @@ function renderPage(path = '/field_notes/notes/new') {
   const rendered = render(
     <QueryClientProvider client={queryClient}>
       <Router hook={memory.hook} searchHook={memory.searchHook}>
-        <ActionMessages>
+        <ActionMessageProvider>
           <Switch>
             <Route key="notes" path="/field_notes"><AppPage app="field_notes" page="notes" /></Route>
             <Route key="new_note" path="/field_notes/notes/new"><AppPage app="field_notes" page="new_note" /></Route>
           </Switch>
-        </ActionMessages>
+        </ActionMessageProvider>
       </Router>
     </QueryClientProvider>,
   )

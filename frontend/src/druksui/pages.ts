@@ -1,21 +1,7 @@
-import { createContext, type ReactNode } from 'react'
+import { createContext } from 'react'
 import { getAppUI, type SubjectTarget } from '../apps/registry'
 
-import type { Block, Field, Follows, Link, Operation, PageEntry, PageSnapshot, SubjectStatus } from '../api/types'
-
-export const AppPathContext = createContext<{ home: ReactNode; controls: ReactNode } | null>(null)
-
-export type ActionMessage = { role: 'status' | 'alert'; text: string }
-
-export const ActionMessageContext = createContext<{
-  message: ActionMessage | null
-  showMessage: (message: ActionMessage | null, destination?: string) => void
-}>({
-  message: null,
-  showMessage() {
-    throw new Error('An action needs ActionMessages.')
-  },
-})
+import type { Block, Field, Follows, Link, Operation, PageEntry, PageSnapshot } from '../api/types'
 
 // Which app's pages a block tree belongs to. A Link carries a page name. Only
 // this table turns that name into a URL. The renderer reads the table here. No
@@ -25,7 +11,7 @@ export const PagesContext = createContext<{
   target?: SubjectTarget
   pages: PageEntry[]
   operations: Operation[]
-  formActions?: HTMLDivElement | null
+  formActionsElement?: HTMLDivElement | null
   question?: {
     position: number
     total: number
@@ -319,14 +305,6 @@ function replaceRegions(blocks: Block[], replacements: Map<string, Region>): Blo
   })
   if (changed) return next
   return blocks
-}
-
-export function workState(status?: SubjectStatus) {
-  const state = status?.state
-  if (!state || state === 'finished') return state
-  if (status.gate) return 'waiting'
-  if (state === 'failed' || state === 'cancelled' || state === 'orphaned') return 'stopped'
-  return 'working'
 }
 
 /** Runs with a decision control in this page, including nested cards and regions. */

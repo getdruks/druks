@@ -16,7 +16,8 @@ import { api } from '../api/client'
 import type { Block, Field, Follows, PageEntry, PageSnapshot } from '../api/types'
 import { EmptyState } from '../components/EmptyState'
 import { Page } from '../components/Page'
-import { refreshWaiting, waitingQuery } from '../lib/dashboard'
+import { dashboardWaitingQuery, refreshDashboard } from '../lib/dashboard'
+import { ActionMessageContext } from '../lib/shell'
 import { useRawLocation } from '../lib/useRawLocation'
 import { AppSurface } from './AppSurface'
 import { Blocks } from './Blocks'
@@ -24,7 +25,6 @@ import { Controls, SubjectStatus, WorkflowLine } from './DataBlocks'
 import { Fields } from './Fields'
 import { LinkControl } from './LinkControl'
 import {
-  ActionMessageContext,
   followedSubjects,
   formsNeedFreshValues,
   gateRuns,
@@ -117,7 +117,7 @@ function usePageSnapshot(app: string, path: string, filters: string) {
       // A snapshot can open, change, or close a gate on a run this page
       // already shows, so the gates read themselves again.
       void queryClient.invalidateQueries({ queryKey: ['gate'] })
-      if (subject) refreshWaiting(queryClient)
+      if (subject) refreshDashboard(queryClient)
       return
     }
     if (pending.get(target) === readId) {
@@ -146,7 +146,7 @@ function usePageSnapshot(app: string, path: string, filters: string) {
       if (
         event.type === 'updated' &&
         event.action.type === 'success' &&
-        event.query === cache.find(waitingQuery) &&
+        event.query === cache.find(dashboardWaitingQuery) &&
         event.query.state.dataUpdateCount > 1
       ) {
         refresh()
@@ -184,7 +184,7 @@ export function AppPage({ app, page }: { app: string; page: string }) {
   const run = query.get('run')
   const parkedAt = query.get('parkedAt')
   const target = run && parkedAt ? { run, parkedAt } : undefined
-  const [formActions, setFormActions] = useState<HTMLDivElement | null>(null)
+  const [formActionsElement, setFormActionsElement] = useState<HTMLDivElement | null>(null)
   const roster = useQuery({ queryKey: ['apps'], queryFn: api.listApps, staleTime: 60_000 })
   const installed = roster.data?.find((entry) => entry.name === app)
   const pages = installed?.pages ?? []
@@ -243,7 +243,7 @@ export function AppPage({ app, page }: { app: string; page: string }) {
   }
 
   const split = hasSplit(snapshot.data.blocks)
-  const heading = <PageChrome {...chrome} snapshot={snapshot.data} setFormActions={setFormActions} />
+  const heading = <PageChrome {...chrome} snapshot={snapshot.data} setFormActionsElement={setFormActionsElement} />
   const { questionRows = [], status, title } = snapshot.data
   const currentSubject = status?.subject
   const questionIndex = questionRows.findIndex(({ subject }) =>
@@ -284,7 +284,7 @@ export function AppPage({ app, page }: { app: string; page: string }) {
           onSnapshot={snapshot.reread}
         />
       ))}
-      <PagesContext.Provider value={{ app, pages, operations, target, formActions, question }}>
+      <PagesContext.Provider value={{ app, pages, operations, target, formActionsElement, question }}>
         <Page
           inset
           parents={snapshot.data.parents}
@@ -339,7 +339,7 @@ function PageChrome({
   root,
   tabs,
   snapshot,
-  setFormActions,
+  setFormActionsElement,
 }: {
   app: string
   page: string
@@ -348,7 +348,7 @@ function PageChrome({
   root?: PageEntry
   tabs: PageEntry[]
   snapshot?: PageSnapshot
-  setFormActions?: (element: HTMLDivElement | null) => void
+  setFormActionsElement?: (element: HTMLDivElement | null) => void
 }) {
   // The title is the app's to compute, so it is held rather than
   // guessed: a page label would show the wrong words first.
@@ -372,7 +372,7 @@ function PageChrome({
         </div>
         <div className="dui-page-actions">
           {controls && <Controls controls={controls} header />}
-          <div className="dui-form-actions" ref={setFormActions} />
+          <div className="dui-form-actions" ref={setFormActionsElement} />
         </div>
       </div>
       {tabs.length > 0 && root && (

@@ -8,7 +8,7 @@ from druks.schemas import Schema
 from druks.ui import Link, Page
 
 
-class HomePage(Page):
+class RedirectPage(Page):
     """The home of an App file opens its only visible row."""
 
     redirect: Link

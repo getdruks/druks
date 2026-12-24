@@ -134,7 +134,7 @@ class DashboardQuestion(Schema):
     asked_at: datetime
 
 
-class DashboardWaiting(Schema):
+class DashboardWaitingCounts(Schema):
     model_config = ConfigDict(from_attributes=True)
 
     total: int

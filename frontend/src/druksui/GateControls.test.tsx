@@ -5,7 +5,7 @@ import { afterEach, describe, expect, it, vi } from 'vitest'
 import { api, ApiError } from '../api/client'
 import type { Gate } from '../api/types'
 import { GateControls } from './GateControls'
-import { ActionMessageContext } from './pages'
+import { ActionMessageContext } from '../lib/shell'
 
 vi.mock('../api/client', async (importOriginal) => ({
   ...(await importOriginal<typeof import('../api/client')>()),

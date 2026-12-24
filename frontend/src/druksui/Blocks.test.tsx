@@ -6,7 +6,7 @@ import { memoryLocation } from 'wouter/memory-location'
 
 import { api } from '../api/client'
 import type { Action, Block, CardBlock, EmptyStateBlock, Operation, PageEntry } from '../api/types'
-import { ActionMessages } from './ActionBar'
+import { ActionMessageProvider } from './ActionBar'
 import { Blocks } from './Blocks'
 import { PagesContext } from './pages'
 
@@ -61,7 +61,7 @@ function renderBlocks(blocks: Block[], path?: string) {
         <PagesContext.Provider
           value={{ app: 'field_notes', pages: PAGES, operations: OPERATIONS, path }}
         >
-          <ActionMessages><Blocks blocks={blocks} /></ActionMessages>
+          <ActionMessageProvider><Blocks blocks={blocks} /></ActionMessageProvider>
         </PagesContext.Provider>
       </Router>
     </QueryClientProvider>,
