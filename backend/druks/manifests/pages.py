@@ -98,29 +98,39 @@ async def list_strip_blocks(app: type[App], account: Account | None) -> list[ui.
         return []
     session = db_session()
     module = sys.modules[f"{app.package}.manifest"]
-    fields = {field.name: field for field in manifest.fields}
     numbers = []
     for field in manifest.fields:
         model = getattr(module, field.path.partition(".")[0])
         numbers.append(model.select_counted_field(field, account).scalar_subquery())
     values = (await session.execute(select(*numbers))).one()
-    counts = dict(zip(fields, values, strict=True))
+    counts = {}
+    cells = {}
+    for field, value in zip(manifest.fields, values, strict=True):
+        counts[field.name] = value
+        cells[field.name] = get_value_cell(field, value)
+    return [await get_metric_strip(manifest, cells, app=counts)]
+
+
+async def get_metric_strip(
+    owner: spec.App | spec.Record, cells: dict[str, ui.Value], **context: dict
+) -> ui.Metrics:
+    """The strip of the ``metrics`` of ``owner``, the app or a record. ``cells`` gives
+    what each number shows, by the name of its field. ``context`` gives what the
+    descriptions read: ``app`` or ``record``, with the value of each field by name. A
+    description is empty when its template cannot give a text."""
+    fields = {field.name: field for field in owner.fields}
     metrics = []
-    for entry in manifest.metrics:
+    for entry in owner.metrics:
         field = fields[entry.field]
         try:
-            description = await get_template_from_text(entry.description).render_async(app=counts)
+            description = await get_template_from_text(entry.description).render_async(**context)
         except constants.TEMPLATE_ERRORS:
             # A number over no rows is empty, and a line that divides by it has no text.
             description = ""
         metrics.append(
-            ui.Metric(
-                entry.label or field.get_label(),
-                get_value_cell(field, counts[field.name]),
-                description=description,
-            )
+            ui.Metric(entry.label or field.get_label(), cells[field.name], description=description)
         )
-    return [ui.Metrics(metrics)]
+    return ui.Metrics(metrics)
 
 
 def select_runs_needing_attention(
@@ -813,10 +823,11 @@ async def get_lookups(
         account = await Account.get_caller(session)
         table = model.__table__
         ids = [row.id for row in rows]
-        for field in counted:
-            number = model.get_field_value(field, table, account)
-            counts = await session.execute(select(table.c.id, number).where(table.c.id.in_(ids)))
-            lookups[field.name] = dict(counts.all())
+        numbers = [model.get_field_value(field, table, account) for field in counted]
+        statement = select(table.c.id, *numbers).where(table.c.id.in_(ids))
+        counts = (await session.execute(statement)).all()
+        for index, field in enumerate(counted, start=1):
+            lookups[field.name] = {each.id: each[index] for each in counts}
     for field in record.fields:
         if field.name in columns and field.type == "file":
             ids = [file.id for row in rows if (file := actions.read_value(model, field.name, row))]
@@ -1104,7 +1115,7 @@ async def get_record_page(
     Overview shows the open question or failure first, then a card for each markdown
     and each file, and the fields of the row in Details at their side. A file shows as
     ``get_file_block`` says, or as ``FILE_GONE``. The header offers the starts from
-    ``list_start_actions``.
+    ``list_start_actions``. A record with ``metrics`` shows their strip above all of it.
 
     A row with editable fields shows them in one in-place form, which is Details and
     the card of each editable markdown and file. A field that nobody edits is a fact of
@@ -1197,11 +1208,13 @@ async def get_record_page(
         and field.name not in edited
     ]
     files = [field.name for field in record.fields if field.type == "file"]
+    metric_names = [entry.field for entry in record.metrics]
+    columns = list(dict.fromkeys([*shown, *metric_names]))
     lookups = await get_lookups(
-        module, record, records, records_with_pages, [*shown, *files, *edited], [row]
+        module, record, records, records_with_pages, [*columns, *files, *edited], [row]
     )
-    cells = get_cells(model, record, records, records_with_pages, shown, lookups, row)
-    facts = dict(zip(shown, cells, strict=True))
+    values = get_cells(model, record, records, records_with_pages, columns, lookups, row)
+    cells = dict(zip(columns, values, strict=True))
     fields = await list_edit_fields(module, entries, records, services, lookups, row)
     inputs = dict(zip(edited, fields, strict=True))
     details = []
@@ -1209,8 +1222,8 @@ async def get_record_page(
     for field in record.fields:
         if field.name in inputs:
             details.append(inputs[field.name])
-        elif field.name in facts:
-            details.append(ui.Fact(field.get_label(), facts[field.name]))
+        elif field.name in shown:
+            details.append(ui.Fact(field.get_label(), cells[field.name]))
         if field.type not in ("markdown", "file"):
             continue
         value = actions.read_value(model, field.name, row)
@@ -1275,13 +1288,22 @@ async def get_record_page(
             blocks = [ui.Columns([ui.Stack(blocks), side], layout="sidebar")]
         else:
             blocks = [*question, side]
+    strip = []
+    if record.metrics:
+        row_values = {}
+        for field in record.fields:
+            if field.is_counted:
+                row_values[field.name] = lookups[field.name][row.id]
+            elif field.holds_one_plain_value:
+                row_values[field.name] = actions.read_value(model, field.name, row)
+        strip.append(await get_metric_strip(record, cells, record=row_values))
     return RecordPage(
         str(row),
         parents=parents,
         status=status,
         tab_counts=tab_counts,
         question_links=question_links,
-        blocks=[ui.Section(name="row", blocks=blocks), *links],
+        blocks=[*strip, ui.Section(name="row", blocks=blocks), *links],
         controls=controls,
     )
 

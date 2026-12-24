@@ -1644,6 +1644,21 @@ label of the field. `description` is the line under the number: a template
 that reads each field of the app as `app.<name>`. When the template cannot
 give a text, such as a division by a number that is empty, the line is empty.
 
+A record takes `metrics` too. The strip then shows on top of
+[the page of each row](#the-page-of-a-row), above the question or the
+failure. An entry names a field of the record that a list can show as a
+column, counted or not, and the strip shows its value for the row. A
+`description` reads the row as `record.<name>`: each counted field, and each
+field that holds one text, number, true or false, or time.
+
+```yaml
+records:
+  - name: Lead
+    metrics:
+      - calls
+      - {field: minutes, label: Minutes this week, description: "in {{ record.calls }} calls"}
+```
+
 ### The home page of an App file
 
 The `navigation` of an App file names the records that have a list page,
