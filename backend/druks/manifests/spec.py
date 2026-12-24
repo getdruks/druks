@@ -398,7 +398,7 @@ class OnEvent(Part):
 
 class EventSave(OnEvent):
     """The templates that tell Druks when and how to save a row from one event.
-    ``lookup`` gives the key of the owner row."""
+    ``lookup`` names one field of the owner row and gives its value."""
 
     lookup: dict[str, str] = {}
     fields: dict[str, str] = {}
@@ -409,7 +409,7 @@ class EventSave(OnEvent):
         if len(lookup) != 1:
             raise PydanticCustomError(
                 "lookup_without_one_key",
-                "A row has one key. Give exactly one entry in 'lookup'.",
+                "One field finds the owner row. Give exactly one entry in 'lookup'.",
             )
         return lookup
 

@@ -354,8 +354,8 @@ app, a service of Druks that `druks.toml` does not turn off or a Service file.
 - In `saves.onEvent`, each line of `fields` names a field that can take a value
   from the event. The key of the record needs a line in `fields` or an event
   field with its name. Only a record with `saves.in` takes `lookup`. It has one
-  entry for the key of the owner record. Without `lookup`, the event has a field
-  with the name of that key. See
+  entry for a field of the owner record: its key, or a `text` field without
+  `many`. Without `lookup`, the event has a field with the name of that key. See
   [A row that an event saves](#a-row-that-an-event-saves).
 - For each event of the `saves` of its record, a workflow that runs
   `onRecordAdd` does not require an input that is no field of the record and
@@ -2892,7 +2892,7 @@ Under an event, `fields` maps each field of the record that you name to a
 template. This also applies to the key field. A field of the type `number`,
 `boolean` or `time` and a `many` field keep the type of the expression. A field
 of each other type takes the text that the template gives. In `lookup`, the
-same rule applies to the key field of the owner.
+same rule applies to the field of the owner.
 
 A field without a line in `fields` takes the value of the event with its own
 name. A field with no line and no value of that name keeps its value. In the
@@ -2957,10 +2957,20 @@ event with the name of the key field of the owner. To give that key with a
 template, write one line in `lookup`. Name the owner record and its key field
 as `<Record>.<field>`. Here, `ticket_id` gives the key of the Ticket.
 
+`lookup` can also name a `text` field of the owner that is no key and has no
+`many`. Druks then finds the owner row whose field holds the value. Here, a
+Ticket has the field `{name: thread, type: text}` for the thread of its mail,
+and each reply joins the Ticket of its thread:
+
+```yaml
+          lookup:
+            Ticket.thread: "{{ event.thread_id }}"
+```
+
 If the same event adds the owner row, put the owner record first in the file.
-Druks saves the records in the order of the file. If the key names no owner
-row or more than one, Druks saves nothing for the listed record and writes
-one line to the log with the reason.
+Druks saves the records in the order of the file. If the value is empty, or
+names no owner row or more than one, Druks saves nothing for the listed
+record and writes one line to the log with the reason.
 
 Druks looks for the key of the listed row only in the list of that owner row.
 A row with that key takes only the values that the event gives. A row with a
