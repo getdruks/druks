@@ -2265,13 +2265,13 @@ run: "true"
 """
 
 
-@pytest.mark.parametrize("services", [[], ["github"]])
+@pytest.mark.parametrize("kept_services", [[], ["github"]])
 def test_the_check_takes_services_on_a_step_that_the_agent_of_its_workflow_answers(
-    tmp_path, services
+    tmp_path, kept_services
 ):
     def keep_services(manifest):
         manifest["workflows"][0].update(agent="release-manager")
-        step(manifest, "compare").update(services=services)
+        step(manifest, "compare").update(services=kept_services)
 
     check_manifests(write_installation(tmp_path, "peer-tracker.yaml", keep_services))
 
