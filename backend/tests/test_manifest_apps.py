@@ -33,7 +33,7 @@ from druks.exceptions import ObjectNotFound, PermissionDenied
 from druks.files import File
 from druks.files.models import FileRecord
 from druks.files.routes import router as files_router
-from druks.manifests import spec
+from druks.manifests import actions, spec
 from druks.manifests.check import check_manifests
 from druks.manifests.exceptions import (
     ManifestError,
@@ -76,6 +76,7 @@ from githubkit.exception import RequestFailed
 from githubkit.response import Response
 from pydantic import BaseModel
 from sqlalchemy import insert, inspect, select, text, update
+from sqlalchemy.exc import IntegrityError
 
 
 def declare_gmail():
@@ -4206,6 +4207,20 @@ async def test_a_duplicate_key_marks_the_title_and_keeps_the_first_row(
     assert (await druks_db.scalars(select(records.Article.__table__.c.name))).all() == [
         "Pricing page"
     ]
+
+
+async def test_an_add_reports_only_a_repeated_key_as_a_duplicate(
+    manifests, declared_services, druks_db, monkeypatch
+):
+    await load_records(manifests, druks_db, "post_refusal", POSTS)
+    # The table refuses a row with no key. No other row has this name.
+    monkeypatch.setattr(actions, "get_file_columns", AsyncMock(return_value={"code": None}))
+
+    async with asgi_client(mount_app_files()) as client:
+        with pytest.raises(IntegrityError, match="not-null"):
+            await client.post(
+                "/api/post_refusal/actions/records/article/add", json={"name": "Pricing page"}
+            )
 
 
 async def test_a_list_links_the_title_first_and_falls_back_to_the_key(

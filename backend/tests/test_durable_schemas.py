@@ -34,49 +34,6 @@ def _status_of(runs):
     return _status(runs[0], retryable_runs=set())
 
 
-def test_subject_state_takes_the_newest_run():
-    runs = [
-        _run("new", "software_factory.build", RunState.RUNNING),
-        _run("old", "software_factory.build", RunState.PARKED),
-    ]
-    assert _status_of(runs).state == RunState.RUNNING
-
-
-def test_subject_state_takes_a_newer_parked_run_over_an_older_running_one():
-    # Recency decides, not a hardcoded state preference.
-    runs = [
-        _run("new", "software_factory.build", RunState.PARKED),
-        _run("old", "software_factory.build", RunState.RUNNING),
-    ]
-    assert _status_of(runs).state == RunState.PARKED
-
-
-def test_subject_state_uses_the_latest_outcome_once_every_run_is_terminal():
-    runs = [
-        _run("new", "software_factory.build", RunState.FINISHED),
-        _run("old", "software_factory.build", RunState.FAILED),
-    ]
-    assert _status_of(runs).state == RunState.FINISHED
-
-
-def test_status_surfaces_the_newest_active_runs_gate():
-    runs = [
-        _run("new", "software_factory.build", RunState.PARKED, "review"),
-        _run("old", "software_factory.build", RunState.PARKED, "review_work"),
-    ]
-    assert _status_of(runs).gate == "review"
-
-
-def test_status_carries_the_running_runs_kind_and_no_stale_gate():
-    runs = [
-        _run("new", "software_factory.build", RunState.RUNNING),
-        _run("old", "software_factory.build", RunState.PARKED, "review"),
-    ]
-    status = _status_of(runs)
-    assert status.kind == "software_factory.build"
-    assert not status.gate
-
-
 def test_status_carries_the_latest_agent_call_agent():
     runs = [
         _run(

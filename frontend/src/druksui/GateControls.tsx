@@ -126,10 +126,7 @@ export function GateControls({ run, expected, onAnswer }: { run: string; expecte
           } catch (error) {
             if (!question || !isClosedGate(error)) throw error
           }
-          if (question && !isAccepted) {
-            showMessage({ role: 'alert', text: QUESTION_CHANGED })
-            void queryClient.invalidateQueries({ queryKey: ['page', app], type: 'active' })
-          } else {
+          if (isAccepted) {
             setAnsweredAt(parkedAt)
             // The address must not name an answered round, because a reload asks for it again.
             // This reads the live address, because the person can be on another page by now.
@@ -144,6 +141,10 @@ export function GateControls({ run, expected, onAnswer }: { run: string; expecte
               question.onAnswer()
             }
             onAnswer?.()
+          } else {
+            // Someone answered this round first, or the question closed.
+            showMessage({ role: 'alert', text: QUESTION_CHANGED })
+            void queryClient.invalidateQueries({ queryKey: ['page', app], type: 'active' })
           }
           await queryClient.invalidateQueries({ queryKey: ['gate', run] })
           refreshWaiting(queryClient)

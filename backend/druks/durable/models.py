@@ -593,33 +593,14 @@ class Run(Base):
 
     @classmethod
     def open_subject_ids(cls, subject_type: str, *, workflows: Sequence[str]) -> Select:
-        """The subjects of ``subject_type`` whose run that speaks among ``workflows`` has not
-        handed off, that run's most recent first — a subquery their own read composes."""
-        state = state_expression(cls.id, cls.input_gate).label("state")
-        subject_id = workflow_status.c.attributes["subject_id"].as_string().label("subject_id")
-        driving = (
-            select(
-                subject_id,
-                state,
-                cls.created_at,
-                func.row_number()
-                .over(
-                    partition_by=subject_id,
-                    order_by=(is_dequeued(cls.id).desc(), cls.created_at.desc(), cls.id.desc()),
-                )
-                .label("rank"),
-            )
-            .join_from(cls, workflow_status, workflow_status.c.workflow_uuid == cls.id)
-            .where(
-                workflow_status.c.attributes["subject_type"].as_string() == subject_type,
-                cls.kind.in_(workflows),
-            )
-            .subquery()
-        )
+        """The subjects of ``subject_type`` whose driving run among ``workflows`` has not
+        handed off, that run's most recent first — a subquery their own read composes.
+        ``get_driving_runs`` picks the run, so a subject is open when its status is."""
+        driving = cls.get_driving_runs(workflows, None)
         return (
             select(driving.c.subject_id)
             .where(
-                driving.c.rank == 1,
+                driving.c.subject_type == subject_type,
                 driving.c.state.in_([run_state.value for run_state in OPEN_STATES]),
             )
             .order_by(driving.c.created_at.desc())

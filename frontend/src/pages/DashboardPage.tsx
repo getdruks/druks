@@ -9,7 +9,7 @@ import { Select } from '../components/Control'
 import { Page } from '../components/Page'
 import { PageHeading } from '../components/PageHeading'
 import { StartWorkflows } from '../components/WorkflowTable'
-import { dashboardPoll, waitingQuery } from '../lib/dashboard'
+import { dashboardPoll } from '../lib/dashboard'
 import { workflowLabel } from '../lib/workflows'
 import { httpUrl, initials, relTimeFromIso } from '../lib/format'
 import { useFormatters } from '../lib/preferences'
@@ -25,7 +25,6 @@ export function DashboardPage({ apps, isAdmin }: { apps: string[], isAdmin: bool
     enabled: showWorkflows,
     ...dashboardPoll,
   })
-  const counts = useQuery(waitingQuery)
   const overview = useQuery({
     queryKey: ['dashboard', 'overview', app],
     queryFn: () => api.dashboardOverview(app || undefined),
@@ -37,10 +36,9 @@ export function DashboardPage({ apps, isAdmin }: { apps: string[], isAdmin: bool
     timeZone: timezone, hour: 'numeric', hourCycle: 'h23',
   }).format(new Date()))
   const greeting = hour < 12 ? 'Good morning.' : hour < 18 ? 'Good afternoon.' : 'Good evening.'
-  const data = counts.data && overview.data
-  const error = overview.error ?? counts.error
+  const data = overview.data
   const questions = data?.questions ?? []
-  const waiting = (app ? data?.needsYou.total : counts.data?.total) ?? 0
+  const waiting = questions.length + (data?.needsYou.total ?? 0)
   const primary = data && (waiting ? 'needsYou' : data.failed.total ? 'failed' : data.running.total ? 'running' : null)
   const section = data && primary ? data[primary] : null
   const heading = primary === 'needsYou' ? 'Needs you' : primary === 'failed' ? 'Failed work' : 'Running work'
@@ -72,23 +70,16 @@ export function DashboardPage({ apps, isAdmin }: { apps: string[], isAdmin: bool
           </Select>
         }
       />
-      {error && (
+      {overview.isError && (
         <p className="dashboard-alert" role="alert">
-          Could not refresh Dashboard. {error.message}{' '}
+          Could not refresh Dashboard. {overview.error.message}{' '}
           {data ? 'This data is stale.' : 'No data is available.'}
-          <button
-            className="druks-button"
-            disabled={overview.isFetching || counts.isFetching}
-            onClick={() => {
-              void overview.refetch()
-              void counts.refetch()
-            }}
-          >
+          <button disabled={overview.isFetching} onClick={() => { void overview.refetch() }} className="druks-button">
             <RefreshCw size={14} aria-hidden="true" /> Retry
           </button>
         </p>
       )}
-      {!error && !data && <p role="status">Loading Dashboard…</p>}
+      {overview.isPending && <p role="status">Loading Dashboard…</p>}
       {data && <>
         {section ? (
           <section className="dashboard-primary" aria-label={heading}>

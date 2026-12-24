@@ -14,6 +14,7 @@ import pydantic
 from dbos import EnqueueOptions
 from fastapi import APIRouter, Body, HTTPException, Query, status
 from githubkit.exception import RequestError, RequestFailed
+from psycopg.errors import UniqueViolation
 from sqlalchemy import Select, String, Table, cast, delete, insert, select, update
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.ext.asyncio import AsyncSession
@@ -278,6 +279,9 @@ def declare_add(
             async with session.begin_nested():
                 row_id = await session.scalar(insert(table).values(row).returning(table.c.id))
         except IntegrityError as error:
+            # Only a row with the key of another row is for the person to correct.
+            if error.orig.sqlstate != UniqueViolation.sqlstate:
+                raise
             if title:
                 label = record.get_label().lower()
                 message = f"A {label} with this name exists. Give another name."
