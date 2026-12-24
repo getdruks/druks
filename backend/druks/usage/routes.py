@@ -14,7 +14,7 @@ from druks.secrets.datastructures import Audience
 from druks.secrets.enums import SecretKind
 from druks.secrets.models import VaultSecret
 from druks.settings import get_settings
-from druks.usage.exceptions import UsageWindowError
+from druks.usage.exceptions import UsageDaysError
 from druks.usage.models import UsageScrape
 from druks.usage.reads import (
     list_finished_calls,
@@ -211,7 +211,7 @@ async def get_usage_installation(
     A missing ``until`` reads as today."""
     try:
         days = await list_usage_days(session, since=since, until=until)
-    except UsageWindowError as error:
+    except UsageDaysError as error:
         raise HTTPException(422, str(error)) from error
     except DeletedHostsUnavailableError as error:
         raise HTTPException(502, str(error)) from error

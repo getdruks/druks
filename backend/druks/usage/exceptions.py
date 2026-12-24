@@ -1,5 +1,5 @@
 from druks.exceptions import DruksError
 
 
-class UsageWindowError(DruksError):
-    """A window of usage that ends before it starts."""
+class UsageDaysError(DruksError):
+    """Days of usage that end before they start."""

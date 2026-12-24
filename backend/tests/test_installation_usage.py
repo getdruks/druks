@@ -7,7 +7,7 @@ from unittest.mock import AsyncMock
 import druks.settings
 import pytest
 from drukbox_sdk import DeletedSandboxHost
-from drukbox_sdk.exceptions import SandboxUnavailableError
+from drukbox_sdk.exceptions import SandboxAuthError, SandboxUnavailableError
 from druks import cli
 from druks.chat.models import Conversation
 from druks.durable.dbos_state import workflow_status
@@ -89,9 +89,9 @@ async def test_installation_usage_totals_what_ended_on_each_day(druks_db, druks_
     tokenless.harness = "claude"
     tokenless.finished_at = _at(first, 13)
     tokenless.cost_usd = 0.1
-    # A call on a model with no price has no cost. One on a free model costs 0.
-    unpriced = await seed_call(druks_db, run, "field_notes.write_gist", model="local/qwen")
-    unpriced.harness = "opencode"
+    # Druks prices a Codex call, and stores no cost for a model with no price.
+    unpriced = await seed_call(druks_db, run, "field_notes.write_gist", model="openai/unlisted")
+    unpriced.harness = "codex"
     unpriced.finished_at = _at(first, 15)
     free = await seed_call(druks_db, run, "field_notes.write_gist", model="anthropic/opus")
     free.harness = "claude"
@@ -131,6 +131,8 @@ async def test_installation_usage_totals_what_ended_on_each_day(druks_db, druks_
         turn.harness, turn.model = "claude", "anthropic/opus"
         turn.token_usage, turn.cost_usd = tokens, cost_usd
     await _seed_turn(druks_db, conversation, delivered_at=_at(second, 10), finished_at=None)
+    for outside in (_at(empty, 0) - timedelta(seconds=1), _at(today, 0)):
+        await _seed_turn(druks_db, conversation, delivered_at=outside, finished_at=outside)
 
     drukbox.hosts.extend(
         [
@@ -218,8 +220,8 @@ async def test_installation_usage_totals_what_ended_on_each_day(druks_db, druks_
                         "costUnknown": 0,
                     },
                     {
-                        "harness": "opencode",
-                        "model": "local/qwen",
+                        "harness": "codex",
+                        "model": "openai/unlisted",
                         "count": 1,
                         "costUsd": "0.0000",
                         "tokens": tokens,
@@ -339,7 +341,7 @@ def test_the_usage_command_prints_the_totals_of_each_day_as_json(
 def test_the_usage_command_fails_when_drukbox_does_not_list_the_boxes(
     drukbox, command_settings, monkeypatch
 ):
-    drukbox.list_deleted_hosts = AsyncMock(side_effect=SandboxUnavailableError("no route"))
+    drukbox.list_deleted_hosts = AsyncMock(side_effect=SandboxAuthError("401 Unauthorized"))
     today = Base.utc_now().date().isoformat()
     monkeypatch.setattr(sys, "argv", ["druks", "usage", "--since", today, "--until", today])
 
@@ -347,7 +349,7 @@ def test_the_usage_command_fails_when_drukbox_does_not_list_the_boxes(
         cli.main()
 
     assert exited.value.code == (
-        "druks usage: Drukbox did not list the deleted boxes: no route. Check that Drukbox "
+        "druks usage: Drukbox did not list the deleted boxes: 401 Unauthorized. Check that Drukbox "
         "runs, that its build lists deleted boxes, and that it accepts the sandbox service "
         "token."
     )

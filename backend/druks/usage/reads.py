@@ -1,5 +1,5 @@
+import datetime
 from collections import Counter
-from datetime import UTC, date, datetime, time, timedelta  # ast-grep-ignore: R21 -- as routes.py
 from decimal import Decimal
 
 from sqlalchemy import Row, and_, or_, select
@@ -14,12 +14,16 @@ from druks.harnesses.artifacts import normalize_token_usage
 from druks.sandbox.client import sandbox_client
 from druks.sandbox.constants import MACHINE_LABEL
 from druks.secrets.models import VaultSecret
-from druks.usage.exceptions import UsageWindowError
+from druks.usage.exceptions import UsageDaysError
 
 
 async def list_finished_calls(
-    session: AsyncSession, account_id: str | None, *, since: datetime, until: datetime
-) -> list[tuple[str, float | None, int, datetime]]:
+    session: AsyncSession,
+    account_id: str | None,
+    *,
+    since: datetime.datetime,
+    until: datetime.datetime,
+) -> list[tuple[str, float | None, int, datetime.datetime]]:
     """Each workflow call that finished in the window: its model, cost, tokens and finish.
     No account means the calls on an API key."""
     result = await session.execute(
@@ -43,8 +47,12 @@ async def list_finished_calls(
 
 
 async def list_finished_turns(
-    session: AsyncSession, account_id: str | None, *, since: datetime, until: datetime
-) -> list[tuple[str, float, int, datetime]]:
+    session: AsyncSession,
+    account_id: str | None,
+    *,
+    since: datetime.datetime,
+    until: datetime.datetime,
+) -> list[tuple[str, float, int, datetime.datetime]]:
     """Each chat turn that began in the window and has ended: its model, cost, tokens and
     start. No account means the turns on an API key."""
     result = await session.execute(
@@ -60,7 +68,7 @@ async def list_finished_turns(
 
 
 async def list_installation_calls(
-    session: AsyncSession, *, since: datetime, until: datetime
+    session: AsyncSession, *, since: datetime.datetime, until: datetime.datetime
 ) -> list[AgentCall]:
     """Each agent call of the installation that ended at or after ``since`` and before
     ``until``. It loads no account and no secret."""
@@ -100,7 +108,7 @@ async def list_installation_calls(
 
 
 async def list_installation_turns(
-    session: AsyncSession, *, since: datetime, until: datetime
+    session: AsyncSession, *, since: datetime.datetime, until: datetime.datetime
 ) -> list[Row]:
     """Each chat turn of the installation that ended at or after ``since`` and before
     ``until``."""
@@ -117,35 +125,41 @@ async def list_installation_turns(
 
 
 async def list_usage_days(
-    session: AsyncSession, *, since: date, until: date | None = None
+    session: AsyncSession, *, since: datetime.date, until: datetime.date | None = None
 ) -> list[dict]:
     """What the installation used on each UTC day from ``since`` through ``until``, never
     past today, which a missing ``until`` means. Each day is in the answer, one with no use
     too. Drukbox keeps a deleted box for its retention, 30 days by default, so an older day
     has no sandbox minutes. Raises ``DeletedHostsUnavailableError`` when Drukbox does not
     list the boxes, because an answer without them would read as days with none, and
-    ``UsageWindowError`` when ``until`` comes before ``since``."""
+    ``UsageDaysError`` when ``until`` comes before ``since``."""
     if until and until < since:
-        raise UsageWindowError(f"The window ends on {until}, before it starts on {since}.")
-    today = datetime.now(UTC).date()
+        raise UsageDaysError(f"The days end on {until}, before they start on {since}.")
+    today = datetime.datetime.now(datetime.UTC).date()
     until = min(until or today, today)
     days = {
-        since + timedelta(days=offset): {"sandbox_minutes": Counter(), "calls": {}, "turns": {}}
+        since + datetime.timedelta(days=offset): {
+            "sandbox_minutes": Counter(),
+            "calls": {},
+            "turns": {},
+        }
         for offset in range((until - since).days + 1)
     }
-    start = datetime.combine(since, time(), UTC)
-    end = datetime.combine(until + timedelta(days=1), time(), UTC)
+    start = datetime.datetime.combine(since, datetime.time(), datetime.UTC)
+    end = datetime.datetime.combine(
+        until + datetime.timedelta(days=1), datetime.time(), datetime.UTC
+    )
     for host in await sandbox_client.list_deleted_hosts(since=start, until=end):
-        ended_at = datetime.fromisoformat(host.deleted_at)
+        ended_at = datetime.datetime.fromisoformat(host.deleted_at)
         # A warm box counts from when Druks got it.
-        started_at = datetime.fromisoformat(host.claimed_at or host.created_at)
-        sandbox_minutes = days[ended_at.astimezone(UTC).date()]["sandbox_minutes"]
+        started_at = datetime.datetime.fromisoformat(host.claimed_at or host.created_at)
+        sandbox_minutes = days[ended_at.astimezone(datetime.UTC).date()]["sandbox_minutes"]
         sandbox_minutes[host.provider, host.labels[MACHINE_LABEL]] += (
             ended_at - started_at
         ).total_seconds() / 60
     for call in await list_installation_calls(session, since=start, until=end):
         entry = _add_to_entry(
-            days[call.ended_at.astimezone(UTC).date()]["calls"],
+            days[call.ended_at.astimezone(datetime.UTC).date()]["calls"],
             call.harness,
             call.model,
             call.token_usage,
@@ -160,7 +174,7 @@ async def list_usage_days(
             entry["cost_unknown"] += 1
     for turn in await list_installation_turns(session, since=start, until=end):
         _add_to_entry(
-            days[turn.ended_at.astimezone(UTC).date()]["turns"],
+            days[turn.ended_at.astimezone(datetime.UTC).date()]["turns"],
             turn.harness,
             turn.model,
             turn.token_usage,

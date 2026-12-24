@@ -39,11 +39,15 @@ def main() -> None:
         "usage",
         help=(
             "Print what the installation used on each UTC day from --since through "
-            "--until, or today, as JSON. Exits non-zero when Drukbox does not list the boxes."
+            "--until, or today, as JSON. Exits non-zero when it cannot give the whole answer."
         ),
     )
-    usage_parser.add_argument("--since", required=True, type=date.fromisoformat)
-    usage_parser.add_argument("--until", type=date.fromisoformat)
+    usage_parser.add_argument(
+        "--since", required=True, type=date.fromisoformat, help="The first day, as YYYY-MM-DD."
+    )
+    usage_parser.add_argument(
+        "--until", type=date.fromisoformat, help="The last day, included. Not before --since."
+    )
     sandboxes_parser = subparsers.add_parser("sandboxes", help="Manage sandbox templates.")
     sandboxes_subparsers = sandboxes_parser.add_subparsers(dest="action", required=True)
     sandboxes_subparsers.add_parser(
