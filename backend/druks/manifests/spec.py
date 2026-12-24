@@ -8,7 +8,9 @@ import re
 from datetime import UTC, datetime
 from typing import Annotated, Literal
 
+import jinja2
 import pydantic
+from jinja2 import nodes
 from pydantic import (
     AfterValidator,
     BaseModel,
@@ -29,6 +31,7 @@ from druks.models import snake_name
 
 from . import constants
 from .contracts import StoredFile
+from .exceptions import ManifestError
 
 
 def named(pattern: str, fix: str) -> AfterValidator:
@@ -139,6 +142,25 @@ ServiceCall = Annotated[
         "is not a call. Write the slug of the service, a dot and the name of a call of its client.",
     ),
 ]
+
+
+def split_read(read) -> tuple[str, list[str]]:
+    """The root and field names of a direct read. A template must have only that read."""
+    match read:
+        case nodes.Template(body=[nodes.Output(nodes=[expression])]):
+            read = expression
+    path = []
+    while True:
+        match read:
+            case (
+                nodes.Getattr(node=read, attr=name)
+                | nodes.Getitem(node=read, arg=nodes.Const(value=str() as name))
+            ):
+                path.insert(0, name)
+            case nodes.Name(name=root):
+                return root, path
+            case _:
+                return "", []
 
 
 def refuse_a_value_of_the_run(name: str) -> str:
@@ -269,12 +291,121 @@ class Entry(Part):
 
 class Field(Entry):
     """A field of a record. A field with ``choices`` or ``title: true`` needs no ``type``.
-    It holds text."""
+    It holds text.
+
+    A field with ``count``, ``sum``, ``max`` or ``median`` is a counted field: a number
+    that Druks counts over rows when it reads, and that no table holds. The key gives the
+    path to the rows or to the number of each row. ``where`` keeps the rows that match,
+    and ``days`` the rows that Druks added in the last days of that number. The
+    ``fields`` of the app are counted fields too."""
 
     key: bool = False
     title: bool = False
     editable: bool = False
     covers: list[Slug] = pydantic.Field([], alias="of")
+    count: str = pydantic.Field("", min_length=1)
+    sum: str = pydantic.Field("", min_length=1)
+    max: str = pydantic.Field("", min_length=1)
+    median: str = pydantic.Field("", min_length=1)
+    where: dict[Slug, JsonValue] = {}
+    days: Annotated[int, at_least(1)] = 0
+
+    @property
+    def count_keys(self) -> set[str]:
+        return self.model_fields_set & {"count", "sum", "max", "median"}
+
+    @property
+    def operation(self) -> str:
+        """How a counted field counts: the one of ``count``, ``sum``, ``max`` and
+        ``median`` that it has."""
+        [operation] = self.count_keys
+        return operation
+
+    @property
+    def is_counted(self) -> bool:
+        return bool(self.count_keys)
+
+    @property
+    def path(self) -> str:
+        """The path of a counted field, as the file gives it."""
+        return getattr(self, self.operation)
+
+    def get_count_path(
+        self, owner: "Record | None", records: dict[str, "Record"]
+    ) -> tuple[list["Record"], "Field | None"]:
+        """The records that the path of a counted field visits, and the field that it
+        ends at, if it names one. ``owner`` is the record that holds the field, and None
+        for a field of the app. A path that starts at a list of the row leaves ``owner``
+        out. Raise ``ManifestError`` for a path that names nothing, and for a ``sum``, a
+        ``max`` or a ``median`` that ends at no number."""
+        names = self.path.split(".")
+        path = []
+        record = owner
+
+        if names[0] in records:
+            record = records[names.pop(0)]
+            path.append(record)
+        elif not owner:
+            raise ManifestError(f"'{self.path}' starts at no record. Start with a record name.")
+
+        value = None
+        for index, name in enumerate(names):
+            field = next((each for each in record.fields if each.name == name), None)
+
+            if field and field.many and field.type in records:
+                record = records[field.type]
+                path.append(record)
+            elif field and path and index == len(names) - 1:
+                value = field
+            else:
+                raise ManifestError(
+                    f"'{name}' in '{self.path}' names no list of '{record.name}'. "
+                    "Follow a 'many' field that lists a record, or end at a field of that record."
+                )
+        if not self.count and (not value or value.type != "number" or value.many):
+            raise ManifestError(
+                f"'{self.path}' gives no single number per row. End at a field of type 'number'."
+            )
+        return path, value
+
+    def get_where_value(self, name: str, owner: "Record | None") -> "JsonValue | Field":
+        """What the filter ``name`` of a counted field compares with: the value as the
+        file gives it, or the field of ``owner`` that the text reads as
+        ``{{ record.<field> }}``. Raise ``ManifestError`` for another text with ``{{``."""
+        value = self.where[name]
+        if type(value) is not str or "{{" not in value:
+            return value
+        if not owner:
+            raise ManifestError("The app has no row. Give a value without a template.")
+        try:
+            root, path = split_read(jinja2.Environment().parse(value))
+        except jinja2.TemplateSyntaxError as error:
+            raise ManifestError(f"{error.message}. Correct the template.") from error
+        fields = {field.name: field for field in owner.fields}
+        if root != "record" or len(path) != 1 or path[0] not in fields:
+            raise ManifestError(
+                f"'{value}' is not one read of a field of '{owner.name}'. Write only one "
+                "read, as {{ record.<field> }}."
+            )
+        return fields[path[0]]
+
+    @model_validator(mode="after")
+    def refuse_a_wrong_count(self) -> "Field":
+        if not self.is_counted and not self.model_fields_set & {"where", "days"}:
+            return self
+        if len(self.count_keys) != 1 or self.type != "number":
+            raise PydanticCustomError(
+                "counted_number",
+                "Give a counted field 'type: number' and one of 'count', 'sum', 'max' or 'median'.",
+            )
+        for key in ("editable", "key", "title", "many", "choices"):
+            if key in self.model_fields_set:
+                raise PydanticCustomError(
+                    "counted_option",
+                    "Druks counts '{name}' when it reads. Remove '{key}'.",
+                    {"name": self.name, "key": key},
+                )
+        return self
 
     @property
     def is_required(self) -> bool:
@@ -287,6 +418,8 @@ class Field(Entry):
 
     def takes_event_value(self, records: dict[str, "Record"]) -> bool:
         """Whether an event can give this field a value."""
+        if self.is_counted:
+            return False
         return self.type not in ("user", "file", "approval") and not (
             self.many and self.type in records
         )
@@ -426,6 +559,11 @@ class Record(Part):
     columns: list[str] = []
     fields: Annotated[list[Field], AfterValidator(refuse_a_name_twice)]
     saves: Saves | None = None
+
+    @property
+    def stored_fields(self) -> list[Field]:
+        """The fields that the table holds: each field but the counted ones."""
+        return [field for field in self.fields if not field.is_counted]
 
     def get_label(self) -> str:
         return self.label or make_label(self.name)
@@ -1104,6 +1242,23 @@ class Manifest(Part):
     api_version: Literal["druks/v1"]
 
 
+class Metric(Part):
+    """One number of the strip on top of the pages of an app. An entry of ``metrics``
+    names a field of the app, or it is a map with ``field``, ``label`` and
+    ``description``."""
+
+    field: Slug
+    label: str = ""
+    description: str = ""
+
+    @model_validator(mode="before")
+    @classmethod
+    def take_a_name(cls, entry: object) -> object:
+        if type(entry) is str:
+            return {"field": entry}
+        return entry
+
+
 class App(Manifest):
     kind: Literal["App"]
     name: Slug
@@ -1111,6 +1266,8 @@ class App(Manifest):
     icon: str | None = None
     description: str | None = None
     records: list[Record] = []
+    fields: Annotated[list[Field], AfterValidator(refuse_a_name_twice)] = []
+    metrics: list[Metric] = []
     navigation: list[RecordName] = []
     # The id of an instruction and the kind of a workflow hold the name.
     instructions: Annotated[list[Instruction], AfterValidator(refuse_a_name_twice)] = []
@@ -1136,6 +1293,20 @@ class App(Manifest):
         return self.subjects | {
             record.name for record in self.records if any(field.editable for field in record.fields)
         }
+
+    @property
+    def records_counted_by_days(self) -> set[str]:
+        """The records that a counted field with ``days`` ends at. Such a field reads
+        when Druks added each row."""
+        records = {record.name: record for record in self.records}
+        holders = [(None, self.fields), *((record, record.fields) for record in self.records)]
+        ends = set()
+        for holder, fields in holders:
+            for field in fields:
+                if field.is_counted and field.days:
+                    path, _ = field.get_count_path(holder, records)
+                    ends.add(path[-1].name)
+        return ends
 
     @property
     def navigation_record_names(self) -> list[str]:

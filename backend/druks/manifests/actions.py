@@ -605,7 +605,7 @@ def declare_list(
         answered = []
         for row in rows:
             fields = {}
-            for field in record.fields:
+            for field in record.stored_fields:
                 if (field.many and field.type in records) or (
                     field.type == "markdown" and "key" not in given
                 ):

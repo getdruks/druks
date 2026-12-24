@@ -33,7 +33,7 @@ from .check import is_cron
 from .contracts import ManifestOutput
 from .datastructures import WatchedCard
 from .exceptions import ServiceFileError
-from .models import Number, Times
+from .models import Number, RecordRows, Times
 
 logger = logging.getLogger(__name__)
 
@@ -392,16 +392,19 @@ def declare_records(app: type[App], manifest: spec.App) -> None:
     ``value_<position>``, so a name of an author is never an attribute of the class: a
     row is written and read by name through the table of the class. A ``many`` field
     that lists a record is no column: the listed record links to the row that holds it
-    in the column ``_<owner>_id``, a name that no field can take. A record that a
+    in the column ``_<owner>_id``, a name that no field can take. A counted field is no
+    column either. A record without a page that a counted field with ``days`` ends at
+    gets the column ``created_at``, which a record with a page has. A record that a
     workflow with ``skipUnchanged`` works on gets the column ``_versions``: for each
     such workflow, by its kind, the value of the field that changes and its version, as
     the last finished run of the workflow saved them. A ``file`` field is a ``FileField``,
     which links a file of Druks."""
     name = f"{app.package}.manifest"
     module = sys.modules[name] = importlib.util.module_from_spec(ModuleSpec(name, None))
-    records = {record.name for record in manifest.records}
+    records = {record.name: record for record in manifest.records}
     records_with_pages = manifest.records_with_pages
     skipping = {workflow.record for workflow in manifest.workflows if workflow.runs.skip_unchanged}
+    counted_by_days = manifest.records_counted_by_days
     owners = {}
     for record in manifest.records:
         for field in record.fields:
@@ -421,6 +424,9 @@ def declare_records(app: type[App], manifest: spec.App) -> None:
             base = models.Model
             annotations["id"] = Mapped[int]
             attributes["id"] = mapped_column(primary_key=True)
+            if record.name in counted_by_days:
+                annotations["created_at"] = Mapped[datetime]
+                attributes["created_at"] = mapped_column(default=models.Base.utc_now)
         # A listed row belongs to one row of one of the records that list it.
         owner_links = []
         for owner in owners.get(record.name, []):
@@ -431,7 +437,7 @@ def declare_records(app: type[App], manifest: spec.App) -> None:
                 ForeignKey(f"{owner_table}.id", ondelete="CASCADE")
             )
         title_attribute = None
-        for position, field in enumerate(record.fields):
+        for position, field in enumerate(record.stored_fields):
             if field.many and field.type in records:
                 continue
             attribute = f"value_{position}"
@@ -504,9 +510,11 @@ def declare_records(app: type[App], manifest: spec.App) -> None:
         # finds a model by its class name, so the class takes the name of its app too.
         model = type(
             f"{app.name}_{record.name}",
-            (base,),
+            (RecordRows, base),
             {
                 "__module__": name,
+                "record": record,
+                "records": records,
                 "__tablename__": f"{app.table_prefix}{models.snake_name(record.name)}",
                 "__annotations__": annotations,
                 "__table_args__": tuple(constraints),

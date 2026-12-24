@@ -239,7 +239,7 @@ def declare_steps(
     record = records[workflow.record] if workflow.record else None
     columns = [
         field
-        for field in (record.fields if record else [])
+        for field in (record.stored_fields if record else [])
         if not (field.many and field.type in records)
     ]
     column_names = {field.name for field in columns}
@@ -628,7 +628,9 @@ def declare_steps(
             refusals.append(
                 f"The workflow '{self.kind}' has no record, so the sample has no 'record'."
             )
-        elif record and (extra := sorted(set(row) - {field.name for field in record.fields})):
+        elif record and (
+            extra := sorted(set(row) - {field.name for field in record.stored_fields})
+        ):
             refusals.append(
                 f"The record '{workflow.record}' has no field {', '.join(extra)}. Name only "
                 "fields of the record in the 'record' of the sample."
@@ -1065,7 +1067,9 @@ def declare_step(
         for name, (template, declaration) in templates.items():
             try:
                 if type(template) is list:
-                    fields = {field.name: field for field in records[declaration.type].fields}
+                    fields = {
+                        field.name: field for field in records[declaration.type].stored_fields
+                    }
                     value = [await fill_row(row, fields, given) for row in template]
                 else:
                     value = await fill_template(template, declaration, given)
@@ -1919,7 +1923,7 @@ def get_asked(
             listed = records.get(declaration.type)
             fields = [
                 field
-                for field in (listed.fields if listed else declaration.fields)
+                for field in (listed.stored_fields if listed else declaration.fields)
                 if not field.many and field.type not in records
             ]
             if listed and (title := listed.title_field):
@@ -2904,7 +2908,7 @@ async def save_rows(
             kept_rows = [by_key.get(row[key]) for row in rows]
         else:
             # An insert leaves each column that the row does not give empty.
-            columns = [column.name for column in table.c if column.name != "id"]
+            columns = [column.name for column in table.c if column.name not in ("id", "created_at")]
             kept_rows = [None] * len(rows)
             if len(stored_rows) == len(new_rows) and not any(
                 actions.is_changed(values.get(name), stored[name])

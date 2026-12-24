@@ -23,9 +23,10 @@ from druks.durable.models import AgentCall, Run
 from druks.exceptions import ObjectNotFound
 from druks.files.constants import INLINE_CONTENT_TYPES
 from druks.files.models import FileRecord
+from druks.prompts.resolver import get_template_from_text
 from druks.ui.page import PageFunction, PageRoute
 
-from . import actions, python_types, spec
+from . import actions, constants, python_types, spec
 from .datastructures import BodyEntry
 from .schemas import RecordPage, RedirectPage, RefreshedPage
 
@@ -48,7 +49,8 @@ async def get_home_page(app: type[App], manifest: spec.App) -> ui.Page:
             return await get_list_page(app, manifest, records[lists[0]], is_home=True)
         return ui.Page(app.title, description=app.description)
 
-    questions, failures = await get_overview_rows(app, manifest)
+    account = await Account.get_caller(db_session())
+    questions, failures = await get_overview_rows(app, manifest, account)
     blocks = []
     for title, detail, rows in (
         ("Needs you", "Question", questions),
@@ -78,7 +80,47 @@ async def get_home_page(app: type[App], manifest: spec.App) -> ui.Page:
         services = {service.slug: service for service in registry.service_registry.declared()}
         links = list_sign_in_links(app, start_entries, services)
         sections.append(ui.Section(name="workflows", title="Workflows", blocks=[*cards, *links]))
-    return RefreshedPage("Overview", description=app.description, blocks=sections)
+    return RefreshedPage(
+        "Overview",
+        description=app.description,
+        blocks=[*await list_strip_blocks(app, account), *sections],
+    )
+
+
+async def list_strip_blocks(app: type[App], account: Account | None) -> list[ui.Metrics]:
+    """The strip of numbers on top of Overview and of each list page: one ``ui.Metrics``
+    with the ``metrics`` of the App file, or nothing for a file with none. It counts the
+    rows that ``account`` sees, each field of the app in the same query. A description
+    reads each of them as ``app.<name>``, and it is empty when its template cannot give
+    a text."""
+    manifest = app.manifest
+    if not manifest.metrics:
+        return []
+    session = db_session()
+    module = sys.modules[f"{app.package}.manifest"]
+    fields = {field.name: field for field in manifest.fields}
+    numbers = []
+    for field in manifest.fields:
+        model = getattr(module, field.path.partition(".")[0])
+        numbers.append(model.select_counted_field(field, account).scalar_subquery())
+    values = (await session.execute(select(*numbers))).one()
+    counts = dict(zip(fields, values, strict=True))
+    metrics = []
+    for entry in manifest.metrics:
+        field = fields[entry.field]
+        try:
+            description = await get_template_from_text(entry.description).render_async(app=counts)
+        except constants.TEMPLATE_ERRORS:
+            # A number over no rows is empty, and a line that divides by it has no text.
+            description = ""
+        metrics.append(
+            ui.Metric(
+                entry.label or field.get_label(),
+                get_value_cell(field, counts[field.name]),
+                description=description,
+            )
+        )
+    return [ui.Metrics(metrics)]
 
 
 def select_runs_needing_attention(
@@ -215,7 +257,7 @@ async def list_rows_needing_attention(
 
 
 async def get_overview_rows(
-    app: type[App], manifest: spec.App
+    app: type[App], manifest: spec.App, account: Account | None
 ) -> tuple[list[ui.TableRow], list[ui.TableRow]]:
     """The "Needs you" table lists questions for the caller, longest wait first.
     Review opens the row. Each question without a row page links to its run.
@@ -225,7 +267,6 @@ async def get_overview_rows(
     questions = []
     failures = []
     session = db_session()
-    account = await Account.get_caller(session)
     rows = await list_rows_needing_attention(app, manifest, account)
 
     for row, title, needs_answer, since, run in rows:
@@ -396,7 +437,7 @@ async def get_list_page(
         record.get_list_label(),
         description=record.description or "",
         controls=controls,
-        blocks=[section],
+        blocks=[*await list_strip_blocks(app, account), section],
     )
 
 
@@ -761,10 +802,21 @@ async def get_lookups(
     the subject type when the row has a page. An edit needs the key. A ``many`` field
     holds no column, so its cells show the number of rows that name the row in the column
     ``_<record>_id``. A ``user`` field holds the id of an account, so its cells show the
-    username. A ``file`` field gives the id of each file that is gone."""
+    username. A ``file`` field gives the id of each file that is gone. A counted field
+    holds no column either: it gives its number for each row, over the rows that the
+    caller sees."""
     lookups = {}
     session = db_session()
     model = getattr(module, record.name)
+    counted = [field for field in record.fields if field.name in columns and field.is_counted]
+    if counted and rows:
+        account = await Account.get_caller(session)
+        table = model.__table__
+        ids = [row.id for row in rows]
+        for field in counted:
+            number = model.get_field_value(field, table, account)
+            counts = await session.execute(select(table.c.id, number).where(table.c.id.in_(ids)))
+            lookups[field.name] = dict(counts.all())
     for field in record.fields:
         if field.name in columns and field.type == "file":
             ids = [file.id for row in rows if (file := actions.read_value(model, field.name, row))]
@@ -864,6 +916,8 @@ def get_cells(
                 cells.append(ui.TextValue(FILE_GONE))
             else:
                 cells.append(ui.TextValue(file.name, link=ui.Link(url=file.url)))
+        elif field.is_counted:
+            cells.append(get_value_cell(field, lookups[name][row.id]))
         else:
             cells.append(get_value_cell(field, actions.read_value(model, name, row)))
     return cells
