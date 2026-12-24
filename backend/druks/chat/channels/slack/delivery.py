@@ -725,7 +725,7 @@ def get_parts(
         case ui.Form(submit="button") if token:
             parts = get_form(
                 index,
-                block.fields,
+                block.inputs,
                 {
                     encode_action(token, index, number): action
                     for number, action in enumerate([block.action, *block.extra_actions])

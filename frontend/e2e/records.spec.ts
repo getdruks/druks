@@ -312,20 +312,16 @@ test('one of two files goes, and the other stays', async ({ page, request }) => 
     cover: await upload(request, 'cover.png', RED_PICTURE),
     extra: await upload(request, 'extra.txt', Buffer.from('The extra file.')),
   })
-  const remove = page.getByRole('button', { name: 'Remove cover', exact: true })
-  const back = page.getByRole('button', { name: 'Back', exact: true })
+  const remove = page.getByRole('button', { name: 'Remove cover.png', exact: true })
 
   await page.goto(`/e2e_records/post/${post.id}?edit=1`)
   await remove.click()
-  await expect(back).toBeVisible()
-  await back.click()
-  await expect(back).toHaveCount(0)
+  await expect(remove).toHaveCount(0)
+  // Remove changes the form only. The row keeps the file until Save.
   expect(await getFields(request, post)).toMatchObject({ cover: { name: 'cover.png' } })
 
-  await remove.click()
-  // The question in the page has a button of the same name.
-  await remove.click()
-  await expect(remove).toHaveCount(0)
-  await expect(page.getByRole('button', { name: 'Remove extra', exact: true })).toBeVisible()
+  await page.getByRole('button', { name: 'Save', exact: true }).click()
+  await expect(page.getByRole('status').filter({ hasText: `${post.key} saved.` })).toBeVisible()
+  await expect(page.getByRole('link', { name: 'extra.txt' })).toBeVisible()
   expect(await getFields(request, post)).toMatchObject({ cover: null, extra: { name: 'extra.txt' } })
 })

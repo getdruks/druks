@@ -596,6 +596,7 @@
           "field": "upload",
           "name": "photo",
           "label": "Photo",
+          "value": null,
           "accept": "image/*",
           "helpText": "A picture of the shopfront.",
           "isRequired": false
@@ -604,6 +605,7 @@
           "field": "multi_upload",
           "name": "photos",
           "label": "Photos",
+          "value": [],
           "accept": "image/*",
           "helpText": "Pictures of the shop.",
           "isRequired": false

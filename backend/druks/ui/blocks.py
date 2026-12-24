@@ -25,6 +25,7 @@ from druks.settings import get_settings
 
 from .exceptions import NoTextFormError
 from .fields import Field as FormField
+from .fields import MultiUploadField, Option, UploadField
 
 if TYPE_CHECKING:
     from .page import PageRoute
@@ -414,14 +415,20 @@ class Form(PageBlock):
     """Inputs and the action that submits them. The shell sends the action's
     arguments and the field values as one object. ``extra_actions`` are more
     buttons that send the same fields. ``submit="change"`` sends on blur for
-    text and on change for a select, with no button. With ``layout="inplace"``, the
-    shell puts the buttons in the page header, and each long text and each upload in a
-    card of its own."""
+    text and on change for a select, with no button. A ``Fact`` in ``fields`` is a value
+    that nobody edits: the form shows it in its place and does not send it.
+
+    With ``layout="inplace"``, the form is the page of its values. While nobody edits,
+    the shell shows each value as text, and offers Edit in the page header. Edit puts an
+    input in the place of each value, and the buttons of the form in the header. Each
+    long text and each upload has a card of its own, and the other fields share one
+    card, with ``title`` as its title. A form whose action has a ``link`` opens with its
+    inputs at once."""
 
     block: Literal["form"] = "form"
     title: str = ""
     description: str = ""
-    fields: list[FormField] = Field(default_factory=list)
+    fields: "list[FormField | Fact]" = Field(default_factory=list)
     action: Action
     extra_actions: list[Action] = Field(default_factory=list)
     submit: Literal["button", "change"] = "button"
@@ -452,16 +459,21 @@ class Form(PageBlock):
             )
         _check_field_names(
             owner=f"form {self.title!r}",
-            fields=self.fields,
+            fields=self.inputs,
             arguments=self.action.arguments,
         )
         for extra in self.extra_actions:
             _check_field_names(
                 owner=f"form {self.title!r} action {extra.label!r}",
-                fields=self.fields,
+                fields=self.inputs,
                 arguments=extra.arguments,
             )
         return self
+
+    @property
+    def inputs(self) -> list[FormField]:
+        """The fields that the form sends: each entry of ``fields`` but the facts."""
+        return [field for field in self.fields if not isinstance(field, Fact)]
 
     def to_markdown(self) -> str:
         # Only a form that holds the address of its page has a text form. Its actions link to
@@ -1389,6 +1401,12 @@ Block = Annotated[
     Field(discriminator="block"),
 ]
 
+# An option holds a link, an upload holds a file, and a form holds a fact. This module
+# defines them below the classes that name them.
+Option.model_rebuild()
+UploadField.model_rebuild()
+MultiUploadField.model_rebuild()
+Form.model_rebuild()
 Card.model_rebuild()
 Cards.model_rebuild()
 Section.model_rebuild()

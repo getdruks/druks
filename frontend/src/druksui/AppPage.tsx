@@ -23,7 +23,7 @@ import { AppSurface } from './AppSurface'
 import { Blocks } from './Blocks'
 import { Controls, SubjectStatus, WorkflowLine } from './DataBlocks'
 import { Fields } from './Fields'
-import { formsNeedFreshValues } from './fieldValues'
+import { formsNeedFreshValues, listForms } from './fieldValues'
 import { LinkControl } from './LinkControl'
 import {
   followedSubjects,
@@ -251,6 +251,19 @@ export function AppPage({ app, page }: { app: string; page: string }) {
     return appError(app, detail, () => snapshot.retry())
   }
 
+  let editHref
+  let cancelHref
+  // A form whose Save opens another page adds a thing. It has no read state.
+  if (listForms(snapshot.data.blocks).some((form) => form.layout === 'inplace' && !form.action.link)) {
+    if (query.get('edit') === '1') {
+      query.delete('edit')
+      cancelHref = location + (query.size ? `?${query}` : '') + window.location.hash
+    } else {
+      query.set('edit', '1')
+      editHref = `${location}?${query}${window.location.hash}`
+    }
+  }
+
   const split = hasSplit(snapshot.data.blocks)
   const heading = <PageChrome {...chrome} snapshot={snapshot.data} setFormActionsElement={setFormActionsElement} />
   const { questionLinks = [], status } = snapshot.data
@@ -316,7 +329,7 @@ export function AppPage({ app, page }: { app: string; page: string }) {
           onGone={snapshot.refresh}
         />
       ))}
-      <PagesContext.Provider value={{ app, pages, operations, target, formActionsElement, question }}>
+      <PagesContext.Provider value={{ app, pages, operations, target, formActionsElement, editHref, cancelHref, question }}>
         <Page
           inset
           parents={snapshot.data.parents}
@@ -385,6 +398,7 @@ function PageChrome({
   // The title is the app's to compute, so it is held rather than
   // guessed: a page label would show the wrong words first.
   const { title = '…', description, controls, filters, status, parents, tabCounts } = snapshot ?? {}
+  const { editHref, cancelHref } = useContext(PagesContext)
   return (
     <>
       {!parents?.length && parent && (
@@ -403,7 +417,9 @@ function PageChrome({
           <WorkflowLine status={status?.status} description={description} />
         </div>
         <div className="dui-page-actions">
-          {controls && <Controls controls={controls} isInHeader />}
+          {editHref && <RouteLink href={editHref} className="dui-action druks-button druks-button--compact">Edit</RouteLink>}
+          {!cancelHref && controls && <Controls controls={controls} isInHeader />}
+          {cancelHref && <RouteLink href={cancelHref} className="dui-action druks-button druks-button--compact">Cancel</RouteLink>}
           <div className="dui-form-actions" ref={setFormActionsElement} />
         </div>
       </div>

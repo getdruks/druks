@@ -8,12 +8,14 @@ import { useLocation } from 'wouter'
 import { ApiError, api } from '../api/client'
 import { type ActionMessage, ActionMessageContext } from '../lib/shell'
 import { useRawLocation } from '../lib/useRawLocation'
-import type { Action, Block, Field, Menu as PageMenu, Operation, PageSnapshot } from '../api/types'
+import type {
+  Action, Block, Field, FileSummary, Menu as PageMenu, Operation, PageSnapshot,
+} from '../api/types'
 import { Menu } from '../components/Menu'
 import { MessageBar } from '../components/MessageBar'
 import { LinkControl } from './LinkControl'
 import { Fields } from './Fields'
-import { startingValue } from './fieldValues'
+import { listInputs, startingValue } from './fieldValues'
 import {
   hrefForLink,
   isOutbound,
@@ -49,19 +51,40 @@ export function Form({
   submit,
   layout,
 }: Omit<Extract<Block, { block: 'form' }>, 'block'>) {
-  const { formActionsElement } = useContext(PagesContext)
+  const { formActionsElement, editHref, cancelHref } = useContext(PagesContext)
   const isInPlace = layout === 'inplace'
   // The edit of a row of an App file writes only the fields that it gets.
   const isRowEdit = isInPlace && 'row_id' in action.arguments
   const id = useId()
   const formId = isInPlace ? id : undefined
-  const fieldState = useFieldState(fields)
+  const inputs = listInputs(fields)
+  const fieldState = useFieldState(inputs)
   const isLive = submit === 'change'
-  const run = useAction(fields, { isLive, onSuccess: isLive ? undefined : fieldState.clear })
+  const run = useAction(inputs, {
+    isLive,
+    onSuccess: isLive ? undefined : fieldState.clear,
+    returnHref: isInPlace ? cancelHref : undefined,
+  })
   // An edit since the last send: a blur with none sends nothing.
   const edited = useRef(false)
+  // The title of an in-place form is the title of the card that its short fields share.
+  const heading = (
+    <>
+      {title && !isInPlace && <h3 className="dui-block-title">{title}</h3>}
+      {description && <p className="dui-form-desc dim">{description}</p>}
+    </>
+  )
+  if (isInPlace && editHref) {
+    return (
+      <div className="dui-form dui-form-inplace">
+        {heading}
+        <Fields fields={fields} title={title} layout="inplace" isReadOnly />
+      </div>
+    )
+  }
+
   const immediate = new Set(
-    fields
+    inputs
       .filter((field) => !['text', 'text_area', 'number', 'secret'].includes(field.field))
       .map((field) => field.name),
   )
@@ -83,6 +106,7 @@ export function Form({
     )
   }
 
+  const submitTone = isInPlace && cancelHref && action.tone === 'default' ? 'primary' : action.tone
   const buttons = !isLive && (
     <div className="dui-form-submit">
       {run.asked ? (
@@ -92,7 +116,7 @@ export function Form({
           <button
             type="submit"
             form={formId}
-            className={actionButtonClass(action.tone, isInPlace)}
+            className={actionButtonClass(submitTone, isInPlace)}
             disabled={run.blocked}
             aria-busy={run.pending}
           >
@@ -125,13 +149,13 @@ export function Form({
         void run.call(action, getValuesToSend())
       }}
     >
-      {title && <h3 className="dui-block-title">{title}</h3>}
-      {description && <p className="dui-form-desc dim">{description}</p>}
+      {heading}
       <Fields
         values={fieldState.values}
         errors={run.fieldErrors}
         resets={fieldState.resets}
         fields={fields}
+        title={isInPlace ? title : undefined}
         onChange={(name, value) => {
           fieldState.change(name, value)
           edited.current = true
@@ -490,10 +514,12 @@ function Confirm({ action, run, isInHeader = false }: {
 // eslint-disable-next-line react-refresh/only-export-components -- drop zones run the same action hook
 export function useAction(fields: Field[] = [], {
   isLive = false,
+  returnHref,
   onSuccess,
   onRefusal,
 }: {
   isLive?: boolean
+  returnHref?: string
   onSuccess?: (result: unknown) => void
   onRefusal?: (message: ActionMessage) => void
 } = {}) {
@@ -589,7 +615,7 @@ export function useAction(fields: Field[] = [], {
     const failures: Record<string, string> = {}
     for (const field of fields) {
       if (field.field !== 'multi_upload' || !Object.hasOwn(values, field.name)) continue
-      const files = values[field.name] as File[]
+      const files = values[field.name] as (File | FileSummary)[]
       if (field.isRequired && files.length === 0) {
         failures[field.name] = 'Choose at least one file.'
         continue
@@ -597,7 +623,8 @@ export function useAction(fields: Field[] = [], {
       try {
         const ids: string[] = []
         for (const file of files) {
-          ids.push((await api.upload(app, file)).id)
+          // A file that the field holds has an id already.
+          ids.push(file instanceof File ? (await api.upload(app, file)).id : file.id)
         }
         payload[field.name] = ids
       } catch (error) {
@@ -613,7 +640,11 @@ export function useAction(fields: Field[] = [], {
       }
     }
     for (const field of fields) {
-      if (field.field === 'upload' && values[field.name] === null) delete payload[field.name]
+      if (field.field !== 'upload') continue
+      const value = values[field.name] as FileSummary | File | null
+      // The file that the field holds is not sent again, and an empty field sends
+      // nothing. A field whose file the person removed sends null.
+      if (!(value instanceof File) && value?.id === field.value?.id) delete payload[field.name]
     }
     return { payload, failures }
   }
@@ -629,11 +660,9 @@ export function useAction(fields: Field[] = [], {
     const operationMessage = result && typeof result === 'object' && 'message' in result && result.message
     const text = typeof operationMessage === 'string' && operationMessage ? operationMessage : `${next.label} done.`
     const success: ActionMessage | null = isLive ? null : { role: 'status', text }
-    if (next.link) {
-      // An app page opens inside the shell. The browser handles server routes
-      // and other origins because pushState cannot cross origins.
-      const href = hrefForLink(next.link, app, pages)
-      if (!href) throw new Error(`this action links to no page named ${next.link.page}`)
+    const href = next.link ? hrefForLink(next.link, app, pages) : returnHref
+    if (next.link && !href) throw new Error(`this action links to no page named ${next.link.page}`)
+    if (href) {
       // The person can be on another page by now, and that page stays open.
       const isActionPageOpen = () => window.location.pathname === pressedPath
       if (isOutbound(href) || isServerHref(href)) {

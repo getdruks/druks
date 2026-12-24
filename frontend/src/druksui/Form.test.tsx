@@ -8,6 +8,7 @@ import { ApiError, api } from '../api/client'
 import type { Action, App, Block, Field, Operation, PageEntry, PageSnapshot } from '../api/types'
 import { Page } from '../components/Page'
 import { ActionMessageProvider } from '../components/MessageBar'
+import { timeAway } from '../lib/format'
 import { AppPage } from './AppPage'
 import { Blocks } from './Blocks'
 import { pageQueryKey, PagesContext } from './pages'
@@ -438,35 +439,271 @@ describe('a form on a cached page', () => {
   })
 })
 
-describe('in-place editing', () => {
-  const cancel = { block: 'link', label: 'Cancel', page: 'new_note', arguments: {}, url: '', subject: null } as const
-  const editNote = action({ operation: 'edit_note', arguments: { row_id: '7' } })
-  const overview: PageSnapshot = {
-    ...notePage([]),
-    controls: [{ ...cancel, label: 'Edit', arguments: { edit: '1' } }],
-    blocks: [{ block: 'text', text: 'Fan noise' }],
+// A long text measures itself while nobody edits, and jsdom has no ResizeObserver.
+function stubResizeObserver() {
+  vi.stubGlobal('ResizeObserver', class {
+    observe() {}
+    disconnect() {}
+  })
+}
+
+describe('one in-place form for reading and editing', () => {
+  beforeEach(stubResizeObserver)
+  afterEach(() => {
+    vi.restoreAllMocks()
+  })
+
+  function noteWithForm(fields: Field[], save = action()): PageSnapshot {
+    return { ...notePage([]), blocks: [form(fields, save, { layout: 'inplace' })] }
   }
-  function editorPage(value: string): PageSnapshot {
+
+  it('shows the short fields as facts in one card without inputs or required marks', async () => {
+    const when = '2026-12-07T09:30:00Z'
+    readPage.mockResolvedValue(noteWithForm([
+      { ...AUTHOR, isRequired: true },
+      { ...BODY, field: 'date_time', name: 'due', label: 'Due', value: when },
+      { ...BODY, field: 'number', name: 'count', label: 'Count', value: 0, minimum: null, maximum: null, step: null },
+      { ...BODY, field: 'checkbox', name: 'notify', label: 'Notify', value: false },
+      BODY,
+    ]))
+    const { container } = renderPage()
+
+    await screen.findByText('Ana')
+    expect(container.querySelectorAll('.dui-card')).toHaveLength(1)
+    expect(Array.from(container.querySelectorAll('.dui-fact dt'), (label) => label.textContent))
+      .toEqual(['Author', 'Due', 'Count', 'Notify', 'Note'])
+    expect(Array.from(container.querySelectorAll('.dui-fact dd'), (cell) => cell.textContent))
+      .toEqual(['Ana', timeAway(when), '0', 'No', ''])
+    expect(screen.getByTitle(when)).toBeTruthy()
+    expect(container.querySelector('input, textarea, select, .dui-field-required')).toBeNull()
+  })
+
+  it('shows the chosen labels of a select, a radio group and a multi-select', async () => {
+    const options = [{ label: 'First', value: 'a' }, { label: 'Second', value: 'b' }, { label: 'Last', value: 'c' }]
+    readPage.mockResolvedValue(noteWithForm([
+      { ...BODY, field: 'select', options, value: 'b' },
+      { ...AUTHOR, field: 'radio', options, value: 'a' },
+      { ...REPOS, field: 'multi_select', options, value: ['a', 'c'] },
+    ]))
+    const { container } = renderPage()
+
+    await screen.findByText('First, Last')
+    expect(Array.from(container.querySelectorAll('dd'), (cell) => cell.textContent))
+      .toEqual(['Second', 'First', 'First, Last'])
+    expect(container.querySelector('input, select')).toBeNull()
+  })
+
+  it('folds Markdown and plain text in separate cards and keeps plain line breaks', async () => {
+    vi.spyOn(HTMLElement.prototype, 'getBoundingClientRect')
+      .mockReturnValue(new DOMRect(0, 0, 500, 300))
+    const value = '**Fan noise**\nRack 3'
+    readPage.mockResolvedValue(noteWithForm([
+      { ...BODY, field: 'text_area', rows: 4, value, isMarkdown: true },
+      AUTHOR,
+      { ...BODY, field: 'text_area', name: 'copy', label: 'Copy', rows: 4, value },
+    ]))
+    const { container } = renderPage()
+
+    const markdown = await screen.findByText('Fan noise', { selector: 'strong' })
+    expect(markdown.closest('.dui-card')?.querySelector('.dui-card-title')?.textContent).toBe('Note')
+    const cards = container.querySelectorAll('.dui-card')
+    expect(cards[1]?.textContent).toContain('Ana')
+    expect(cards[2]?.querySelector('.dui-card-title')?.textContent).toBe('Copy')
+    expect(cards[2]?.querySelector('.dui-text')?.textContent).toBe(value)
+    expect(screen.getAllByRole('button', { name: 'Show more' })).toHaveLength(2)
+    expect(screen.queryByRole('textbox')).toBeNull()
+  })
+
+  it('omits empty long text, uploads and secrets and keeps the file summary on the page', async () => {
+    const file = { id: '7', name: 'rack.png', contentType: 'image/png', size: 512, url: '/files/7' }
+    const page = noteWithForm([{ ...BODY, field: 'text_area', rows: 3 }, PHOTO, PHOTOS, SECRET])
+    page.blocks.push({ block: 'files', title: 'Attachment', files: [file] })
+    readPage.mockResolvedValue(page)
+    const { container } = renderPage()
+
+    const attachment = await screen.findByRole('link', { name: file.name })
+    expect(attachment.getAttribute('href')).toBe(file.url)
+    expect(screen.getByText('512 B')).toBeTruthy()
+    expect(container.querySelector('.dui-card, input, textarea')).toBeNull()
+    expect(screen.queryByText('Access token')).toBeNull()
+  })
+
+  it('shows the values in each row under their column labels', async () => {
+    readPage.mockResolvedValue(noteWithForm([{
+      field: 'rows', name: 'lines', label: 'Lines', helpText: '', isRequired: false,
+      fields: [AUTHOR, { ...BODY, field: 'checkbox', value: false }, SECRET], isMany: true, maxRows: null,
+      value: [{ author: 'Bo', body: true }, { author: 'Sam', body: false }],
+    }]))
+    renderPage()
+
+    const table = within(await screen.findByRole('table'))
+    expect(table.getAllByRole('columnheader').map((header) => header.textContent)).toEqual(['Author', 'Note'])
+    expect(table.getAllByRole('cell').map((cell) => cell.textContent)).toEqual(['Bo', 'Yes', 'Sam', 'No'])
+  })
+
+  it('keeps the draft when the same page sends new values during Edit', async () => {
+    readPage.mockResolvedValue(noteWithForm([AUTHOR]))
+    const { queryClient } = renderPage()
+    fireEvent.click(await screen.findByRole('link', { name: 'Edit' }))
+    const input = await screen.findByLabelText<HTMLInputElement>('Author')
+    fireEvent.change(input, { target: { value: 'Draft' } })
+    queryClient.setQueryData(pageQueryKey('field_notes', '/notes/new', 'edit=1'), {
+      ...noteWithForm([{ ...AUTHOR, value: 'Bo' }]), title: 'Changed note',
+    })
+
+    await screen.findByRole('heading', { name: 'Changed note' })
+    expect(screen.getByDisplayValue('Draft')).toBe(input)
+  })
+
+  it('returns to the same query after Save and shows the new value and message', async () => {
+    readPage.mockResolvedValueOnce(noteWithForm([AUTHOR]))
+      .mockResolvedValue(noteWithForm([{ ...AUTHOR, value: 'Bo' }]))
+    callOperation.mockResolvedValueOnce({ message: 'Note saved.' })
+    const { memory } = renderPage('/field_notes/notes/new?tag=a%26b&edit=1')
+    fireEvent.change(await screen.findByLabelText('Author'), { target: { value: 'Bo' } })
+    fireEvent.click(screen.getByRole('button', { name: 'Save' }))
+
+    await screen.findByText('Bo')
+    expect(memory.history.at(-1)).toBe('/field_notes/notes/new?tag=a%26b')
+    expect(screen.getByRole('status').textContent).toBe('Note saved.')
+    expect(callOperation).toHaveBeenCalledWith('POST', '/api/field_notes/notes', { author: 'Bo' })
+  })
+
+  it('opens a form whose action has a link with its inputs at once, and the link after Save', async () => {
+    const link = { block: 'link', label: 'Notes', page: 'notes', arguments: {}, url: '', subject: null } as const
+    readPage.mockResolvedValueOnce(noteWithForm([AUTHOR], action({ link })))
+      .mockResolvedValue({ ...notePage([]), title: 'Notes', blocks: [] })
+    const { memory } = renderPage()
+    const author = await screen.findByLabelText('Author')
+    expect(screen.queryByRole('link', { name: 'Edit' })).toBeNull()
+    expect(screen.queryByRole('link', { name: 'Cancel' })).toBeNull()
+    fireEvent.change(author, { target: { value: 'Bo' } })
+    fireEvent.click(screen.getByRole('button', { name: 'Save' }))
+
+    await screen.findByRole('heading', { name: 'Notes' })
+    expect(memory.history.at(-1)).toBe('/field_notes')
+  })
+
+  it('shows a fact in its place before and after Edit and does not send it', async () => {
+    const source = { label: 'Source', value: { value: 'text', text: 'Inbox', description: '', link: null } } as const
+    readPage.mockResolvedValue({
+      ...notePage([]),
+      blocks: [{ ...form([], action(), { layout: 'inplace' }), fields: [source, AUTHOR] }],
+    })
+    const { container } = renderPage()
+
+    await screen.findByText('Inbox')
+    expect(container.querySelector('.dui-form-shared > .dui-card-title')?.textContent).toBe('New note')
+    expect(Array.from(container.querySelectorAll('.dui-fact dt'), (label) => label.textContent))
+      .toEqual(['Source', 'Author'])
+    fireEvent.click(screen.getByRole('link', { name: 'Edit' }))
+
+    await screen.findByLabelText('Author')
+    const shared = container.querySelector('.dui-form-shared')!
+    expect(Array.from(shared.querySelectorAll('.dui-field-label'), (label) => label.textContent))
+      .toEqual(['Source', 'Author'])
+    expect(within(shared as HTMLElement).getByText('Inbox')).toBeTruthy()
+    fireEvent.click(screen.getByRole('button', { name: 'Save' }))
+    await waitFor(() => expect(callOperation).toHaveBeenCalledWith('POST', '/api/field_notes/notes', { author: 'Ana' }))
+  })
+
+  it('shows the chosen option as its link while nobody edits', async () => {
+    const link = { block: 'link', label: '', page: 'notes', arguments: {}, url: '', subject: null } as const
+    readPage.mockResolvedValue(noteWithForm([{
+      ...BODY, field: 'select', value: 'b',
+      options: [{ label: 'First', value: 'a' }, { label: 'Second', value: 'b', link }],
+    }]))
+    renderPage()
+
+    const chosen = await screen.findByRole('link', { name: 'Second' })
+    expect(chosen.getAttribute('href')).toBe('/field_notes')
+    expect(screen.queryByRole('combobox')).toBeNull()
+  })
+
+  it('shows the picture that an upload holds, and its name with Remove during Edit', async () => {
+    const held = { id: '7', name: 'rack.png', contentType: 'image/png', size: 512, url: '/api/files/7' }
+    readPage.mockResolvedValue(noteWithForm([{ ...PHOTO, value: held }]))
+    const { container } = renderPage()
+
+    const picture = await screen.findByRole('img', { name: 'rack.png' })
+    expect(picture.getAttribute('src')).toBe(held.url)
+    expect(picture.closest('.dui-card')?.querySelector('.dui-card-title')?.textContent).toBe('Photo')
+    expect(container.querySelector('input')).toBeNull()
+    fireEvent.click(screen.getByRole('link', { name: 'Edit' }))
+
+    expect((await screen.findByRole('link', { name: 'rack.png' })).getAttribute('href')).toBe(held.url)
+    expect(screen.getByRole('button', { name: 'Remove rack.png' }).textContent).toBe('Remove')
+    expect(screen.getByLabelText('Photo').getAttribute('type')).toBe('file')
+  })
+
+  it('does not send the file that an upload holds', async () => {
+    const held = { id: '7', name: 'rack.png', contentType: 'image/png', size: 512, url: '/api/files/7' }
+    renderBlocks([form([{ ...PHOTO, value: held }, AUTHOR], action(), { layout: 'inplace' })])
+    fireEvent.click(screen.getByRole('button', { name: 'Save' }))
+
+    await waitFor(() => expect(callOperation).toHaveBeenCalledWith('POST', '/api/field_notes/notes', { author: 'Ana' }))
+    expect(upload).not.toHaveBeenCalled()
+  })
+
+  it('sends null for the file that the person removed from an upload', async () => {
+    const held = { id: '7', name: 'rack.png', contentType: 'image/png', size: 512, url: '/api/files/7' }
+    renderBlocks([form([{ ...PHOTO, value: held }, AUTHOR], action(), { layout: 'inplace' })])
+    fireEvent.click(screen.getByRole('button', { name: 'Remove rack.png' }))
+    expect(screen.queryByRole('link', { name: 'rack.png' })).toBeNull()
+    fireEvent.click(screen.getByRole('button', { name: 'Save' }))
+
+    await waitFor(() => expect(callOperation).toHaveBeenCalledWith(
+      'POST', '/api/field_notes/notes', { author: 'Ana', photo: null },
+    ))
+  })
+
+  it('sends the id of the file that replaces the one that an upload holds', async () => {
+    const held = { id: '7', name: 'rack.png', contentType: 'image/png', size: 512, url: '/api/files/7' }
+    upload.mockResolvedValueOnce({ ...held, id: '8', name: SHOPFRONT.name })
+    renderBlocks([form([{ ...PHOTO, value: held }], action(), { layout: 'inplace' })])
+    fireEvent.change(screen.getByLabelText('Photo'), { target: { files: [SHOPFRONT] } })
+    expect(screen.queryByRole('link', { name: 'rack.png' })).toBeNull()
+    fireEvent.click(screen.getByRole('button', { name: 'Save' }))
+
+    await waitFor(() => expect(callOperation).toHaveBeenCalledWith('POST', '/api/field_notes/notes', { photo: '8' }))
+  })
+
+  it('sends the files that a multi-upload still holds, then the new files', async () => {
+    const first = { id: '7', name: 'rack.png', contentType: 'image/png', size: 512, url: '/api/files/7' }
+    const second = { ...first, id: '8', name: 'fan.png', url: '/api/files/8' }
+    upload.mockResolvedValueOnce({ ...first, id: '9', name: SHOPFRONT.name })
+    renderBlocks([form([{ ...PHOTOS, value: [first, second] }], action(), { layout: 'inplace' })])
+    fireEvent.change(screen.getByLabelText('Photos'), { target: { files: [SHOPFRONT] } })
+    fireEvent.click(screen.getByRole('button', { name: 'Remove rack.png' }))
+    fireEvent.click(screen.getByRole('button', { name: 'Save' }))
+
+    await waitFor(() => expect(callOperation).toHaveBeenCalledWith(
+      'POST', '/api/field_notes/notes', { photos: ['8', '9'] },
+    ))
+  })
+})
+
+describe('in-place editing of a generated row', () => {
+  const editNote = action({ operation: 'edit_note', arguments: { row_id: '7' } })
+  // One page serves both states. The address says whether the person edits.
+  function rowPage(value: string, extraActions: Action[] = []): PageSnapshot {
     return {
-      ...overview,
-      controls: [cancel],
+      ...notePage([]),
       blocks: [
         form(
           [{ ...BODY, field: 'text_area', value, isMarkdown: true, rows: 4 }],
-          { ...editNote, link: cancel },
-          { layout: 'inplace' },
+          editNote,
+          { layout: 'inplace', extraActions },
         ),
       ],
     }
   }
-  const editor = editorPage('Fan noise')
+  const note = rowPage('Fan noise')
 
-  async function readNote(_app: string, _path: string, search?: string) {
-    return search === 'edit=1' ? editor : overview
-  }
+  beforeEach(stubResizeObserver)
 
   it('opens a filled Markdown input under its card title', async () => {
-    readPage.mockImplementation(readNote)
+    readPage.mockResolvedValue(note)
     renderPage()
     fireEvent.click(await screen.findByRole('link', { name: 'Edit' }))
     const input = await screen.findByDisplayValue('Fan noise')
@@ -490,7 +727,7 @@ describe('in-place editing', () => {
   })
 
   it('opens the filled editor again on reload', async () => {
-    readPage.mockImplementation(readNote)
+    readPage.mockResolvedValue(note)
     const { memory, unmount } = renderPage()
     fireEvent.click(await screen.findByRole('link', { name: 'Edit' }))
     await screen.findByDisplayValue('Fan noise')
@@ -500,9 +737,7 @@ describe('in-place editing', () => {
   })
 
   it('sends the body from the header and shows the saved row on Overview', async () => {
-    readPage.mockResolvedValueOnce(overview).mockResolvedValueOnce(editor).mockResolvedValue({
-      ...overview, blocks: [{ block: 'text', text: 'Fan fixed' }],
-    })
+    readPage.mockResolvedValueOnce(note).mockResolvedValueOnce(note).mockResolvedValue(rowPage('Fan fixed'))
     callOperation.mockResolvedValueOnce({ message: '**Rack 3** saved.' })
     const { memory } = renderPage()
     fireEvent.click(await screen.findByRole('link', { name: 'Edit' }))
@@ -536,7 +771,7 @@ describe('in-place editing', () => {
   })
 
   it('saves an unchanged row with an empty body and shows the message on Overview', async () => {
-    readPage.mockImplementation(readNote)
+    readPage.mockResolvedValue(note)
     callOperation.mockResolvedValueOnce({ message: '**Rack 3** saved.' })
     const { memory } = renderPage('/field_notes/notes/new?edit=1')
 
@@ -564,7 +799,7 @@ describe('in-place editing', () => {
   })
 
   it('keeps the typed value after the server refuses Save', async () => {
-    readPage.mockResolvedValue(editor)
+    readPage.mockResolvedValue(note)
     callOperation.mockRejectedValueOnce(new ApiError('Invalid', 422, 'Choose another name.'))
     renderPage('/field_notes/notes/new?edit=1')
     fireEvent.change(await screen.findByLabelText('Note'), { target: { value: 'Draft' } })
@@ -574,7 +809,7 @@ describe('in-place editing', () => {
   })
 
   it('ties Save in the header to the form of the inputs, and the refusal of a field to its input', async () => {
-    readPage.mockResolvedValue(editor)
+    readPage.mockResolvedValue(note)
     callOperation.mockRejectedValueOnce(
       new ApiError('validation', 422, [{ loc: ['body', 'body'], msg: 'Give a note.' }]),
     )
@@ -600,11 +835,7 @@ describe('in-place editing', () => {
       tone: 'danger',
       confirm: 'Remove the note?',
     })
-    const pages = {
-      '': { ...overview, controls: [start, overview.controls[0]!] },
-      'edit=1': { ...editor, controls: [remove, cancel] },
-    }
-    readPage.mockImplementation(async (_app, _path, search = '') => pages[search as keyof typeof pages])
+    readPage.mockResolvedValue({ ...rowPage('Fan noise', [remove]), controls: [start] })
     renderPage()
     fireEvent.click(await screen.findByRole('link', { name: 'Edit' }))
     fireEvent.click(await screen.findByRole('button', { name: 'Remove note' }))
@@ -620,7 +851,7 @@ describe('in-place editing', () => {
   })
 
   it('closes the refusal of Save on Cancel', async () => {
-    readPage.mockImplementation(readNote)
+    readPage.mockResolvedValue(note)
     callOperation.mockRejectedValueOnce(new ApiError('Invalid', 422, 'Choose another name.'))
     renderPage('/field_notes/notes/new?edit=1')
     fireEvent.change(await screen.findByLabelText('Note'), { target: { value: 'Draft' } })
@@ -633,7 +864,7 @@ describe('in-place editing', () => {
   })
 
   it('discards the draft on Cancel and shows the original value', async () => {
-    readPage.mockImplementation(readNote)
+    readPage.mockResolvedValue(note)
     const { memory } = renderPage()
     fireEvent.click(await screen.findByRole('link', { name: 'Edit' }))
     fireEvent.change(await screen.findByLabelText('Note'), { target: { value: 'Draft' } })
@@ -644,9 +875,8 @@ describe('in-place editing', () => {
   })
 
   it('keeps the form while filtering and removes Save immediately on Cancel', async () => {
-    const filtered = { ...editor, filters: [{ ...BODY, name: 'author', label: 'Author' }] }
-    readPage.mockImplementation(async (_app, _path, search) => search ? filtered : overview)
-    renderPage('/field_notes/notes/new?mode=draft')
+    readPage.mockResolvedValue({ ...note, filters: [{ ...BODY, name: 'author', label: 'Author' }] })
+    renderPage('/field_notes/notes/new?edit=1')
     const author = await screen.findByLabelText('Author')
     fireEvent.change(author, { target: { value: 'Ana' } })
     expect(screen.getByLabelText('Author')).toBe(author)
@@ -657,23 +887,23 @@ describe('in-place editing', () => {
 
   it('starts a second edit with the values from Save', async () => {
     readPage
-      .mockResolvedValueOnce(overview)
-      .mockResolvedValueOnce(editor)
-      .mockResolvedValueOnce({ ...overview, blocks: [{ block: 'text', text: 'Fan fixed' }] })
-      .mockResolvedValueOnce(editorPage('Fan fixed'))
+      .mockResolvedValueOnce(note)
+      .mockResolvedValueOnce(note)
+      .mockResolvedValueOnce(rowPage('Fan fixed'))
+      .mockResolvedValueOnce(rowPage('Fan fixed'))
     const { queryClient } = renderPage()
     fireEvent.click(await screen.findByRole('link', { name: 'Edit' }))
     fireEvent.change(await screen.findByLabelText('Note'), { target: { value: 'Fan fixed' } })
     fireEvent.click(screen.getByRole('button', { name: 'Save' }))
     const edit = await screen.findByRole('link', { name: 'Edit' })
-    expect(queryClient.getQueryData(pageQueryKey('field_notes', '/notes/new', 'edit=1'))).toEqual(editor)
+    expect(queryClient.getQueryData(pageQueryKey('field_notes', '/notes/new', 'edit=1'))).toEqual(note)
     fireEvent.click(edit)
     expect(screen.queryByRole('button', { name: 'Save' })).toBeNull()
     expect(await screen.findByDisplayValue('Fan fixed')).toBeTruthy()
   })
 
   async function cancelEmptyEdit() {
-    readPage.mockResolvedValueOnce(editorPage('')).mockResolvedValueOnce(overview)
+    readPage.mockResolvedValueOnce(rowPage('')).mockResolvedValueOnce(note)
     renderPage('/field_notes/notes/new?edit=1')
     fireEvent.click(await screen.findByRole('link', { name: 'Cancel' }))
     return screen.findByRole('link', { name: 'Edit' })
@@ -681,7 +911,7 @@ describe('in-place editing', () => {
 
   it('waits for the saved text on a second edit of an empty note', async () => {
     const edit = await cancelEmptyEdit()
-    readPage.mockResolvedValue(editor)
+    readPage.mockResolvedValue(note)
     fireEvent.click(edit)
     expect(screen.getByText('loading Field Notes')).toBeTruthy()
     expect(screen.queryByLabelText('Note')).toBeNull()
@@ -699,11 +929,10 @@ describe('in-place editing', () => {
   })
 
   it('shows a danger action in the header as quiet text and asks before sending', async () => {
-    readPage.mockResolvedValue({
-      ...editor,
-      controls: [action({ label: 'Remove note', tone: 'danger', confirm: 'Remove this note?' }), cancel],
-    })
-    renderPage()
+    readPage.mockResolvedValue(
+      rowPage('Fan noise', [action({ label: 'Remove note', tone: 'danger', confirm: 'Remove this note?' })]),
+    )
+    renderPage('/field_notes/notes/new?edit=1')
     const remove = await screen.findByRole('button', { name: 'Remove note' })
     expect(remove.classList.contains('druks-button--quiet')).toBe(true)
     expect(remove.classList.contains('druks-button--danger')).toBe(true)
@@ -720,7 +949,7 @@ describe('in-place editing', () => {
         blocks: [form([BODY], action(), { layout: 'inplace', extraActions: [action({ label: 'Copy' })] })],
       }],
     })
-    renderPage()
+    renderPage('/field_notes/notes/new?edit=1')
     const copy = await screen.findByRole('button', { name: 'Copy' })
     expect(copy.closest('.dui-page-head')).toBeTruthy()
     expect(screen.getByRole('button', { name: 'Save' }).closest('.dui-page-head')).toBeTruthy()

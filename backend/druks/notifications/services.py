@@ -223,7 +223,7 @@ async def get_action_request(
     match position:
         case [index, _]:
             # A form keeps the fields that each of its actions sends.
-            declared = ui.Form.model_validate(notification.blocks[index]).fields
+            declared = ui.Form.model_validate(notification.blocks[index]).inputs
         case _:
             # An action keeps its own, alone or in a cell of a table.
             declared = ui.Action.model_validate(action).fields

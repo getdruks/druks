@@ -3319,10 +3319,9 @@ async def test_a_failure_leaves_the_three_newest_lines_under_the_failure_card(ru
     async with session_scope(runtime.engine), asgi_client(admin_api()) as client:
         page = await client.get(f"/api/run_peers/pages/memo/{memo.id}")
 
-    [columns] = page.json()["blocks"][0]["blocks"]
-    gate, card = columns["blocks"][0]["blocks"]
+    gate, card, form = page.json()["blocks"][0]["blocks"]
     assert gate["status"]["state"] == "failed"
-    assert card["title"] == "What happened"
+    assert (card["title"], form["title"]) == ("What happened", "Details")
     assert [line["text"] for line in card["blocks"][0]["lines"]] == [
         failed.failure,
         "op@example.com approved the memo.",

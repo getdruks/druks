@@ -1,5 +1,5 @@
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query'
-import { cleanup, fireEvent, render, screen, waitFor, within } from '@testing-library/react'
+import { act, cleanup, fireEvent, render, screen, waitFor, within } from '@testing-library/react'
 import type { ContextType } from 'react'
 import { afterEach, describe, expect, it, vi } from 'vitest'
 import { Route, Router, Switch } from 'wouter'
@@ -112,6 +112,86 @@ const NOTES: PageSnapshot = {
   blocks: [{ block: 'text', text: 'a jotted observation' }],
   follows: null,
 }
+
+describe('the header of a page with an in-place form', () => {
+  const note: PageSnapshot = {
+    ...NOTES,
+    controls: [{ block: 'link', label: 'All notes', page: 'notes', arguments: {}, url: '', subject: null }],
+    blocks: [
+      {
+        block: 'form', title: '', description: '', submit: 'button', layout: 'inplace', extraActions: [],
+        fields: [{
+          field: 'text', label: 'Note', name: 'body', value: 'Rack 3', placeholder: '', helpText: '', isRequired: false,
+        }],
+        action: {
+          block: 'action', label: 'Save', operation: 'write_note', arguments: {}, fields: [],
+          tone: 'default', link: null, confirm: '', refresh: 'page',
+        },
+      },
+      ...NOTES.blocks,
+    ],
+  }
+
+  it('keeps the other query values and blocks when Edit and Cancel change the address', async () => {
+    const address = '/field_notes/notes/7?tag=a%26b&tag=c&empty='
+    renderAt(address, 'note', note)
+    const edit = await screen.findByRole('link', { name: 'Edit' })
+    expect(edit.closest('.dui-page-head')).toBeTruthy()
+    expect(edit.getAttribute('href')).toBe(`${address}&edit=1`)
+    expect(screen.getByText('a jotted observation')).toBeTruthy()
+    expect(screen.getByRole('link', { name: 'All notes' })).toBeTruthy()
+    fireEvent.click(edit)
+
+    const cancel = await screen.findByRole('link', { name: 'Cancel' })
+    expect(cancel.getAttribute('href')).toBe(address)
+    expect(screen.getByDisplayValue('Rack 3')).toBeTruthy()
+    expect(screen.getByText('a jotted observation')).toBeTruthy()
+    fireEvent.click(cancel)
+
+    expect(await screen.findByText('Rack 3')).toBeTruthy()
+    expect(screen.getByRole('link', { name: 'Edit' }).getAttribute('href')).toBe(`${address}&edit=1`)
+  })
+
+  it('discards the draft on browser Back and restores the address before Edit', async () => {
+    const address = '/field_notes/notes/7?tag=fan'
+    window.history.replaceState(null, '', address)
+    listApps.mockResolvedValue(ROSTER)
+    readPage.mockResolvedValue(note)
+    const page = render(
+      <QueryClientProvider client={new QueryClient()}>
+        <Router><AppPage app="field_notes" page="note" /></Router>
+      </QueryClientProvider>,
+    )
+    try {
+      fireEvent.click(await screen.findByRole('link', { name: 'Edit' }))
+      fireEvent.change(await screen.findByRole('textbox'), { target: { value: 'Draft' } })
+      await act(async () => { window.history.back() })
+
+      expect(await screen.findByText('Rack 3')).toBeTruthy()
+      expect(window.location.pathname + window.location.search).toBe(address)
+      expect(screen.queryByRole('textbox')).toBeNull()
+    } finally {
+      page.unmount()
+      window.history.replaceState(null, '', '/')
+    }
+  })
+
+  it('shows only Cancel and Save during Edit', async () => {
+    const { container } = renderAt('/field_notes/notes/7?edit=1', 'note', note)
+    const save = await screen.findByRole('button', { name: 'Save' })
+    expect(save.classList.contains('druks-button--primary')).toBe(true)
+    expect(Array.from(container.querySelectorAll('.dui-page-head a, .dui-page-head button'), (item) => item.textContent))
+      .toEqual(['Cancel', 'Save'])
+  })
+
+  // The shell writes edit=1 and reads no other value.
+  it.each(['0', 'true'])('offers Edit for edit=%s', async (value) => {
+    renderAt(`/field_notes/notes/7?edit=${value}`, 'note', note)
+    const edit = await screen.findByRole('link', { name: 'Edit' })
+    expect(edit.getAttribute('href')).toBe('/field_notes/notes/7?edit=1')
+    expect(screen.queryByRole('textbox')).toBeNull()
+  })
+})
 
 describe('a declared page', () => {
   async function openHomeWithOneNote() {

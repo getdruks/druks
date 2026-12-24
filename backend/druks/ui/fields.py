@@ -1,8 +1,11 @@
-from typing import Annotated, Literal
+from typing import TYPE_CHECKING, Annotated, Literal
 
 from pydantic import AwareDatetime, Discriminator
 
 from druks.schemas import Schema
+
+if TYPE_CHECKING:
+    from .blocks import FileSummary, Link
 
 
 class Option(Schema):
@@ -10,6 +13,9 @@ class Option(Schema):
     label: str
     # Empty: a flat choice. Set: the shell nests this option in an ``<optgroup>``.
     group: str = ""
+    # The page of what the option names. While nobody edits an in-place form, the chosen
+    # option shows as this link.
+    link: "Link | None" = None
 
     def __init__(self, label: str, **data):
         super().__init__(label=label, **data)
@@ -24,8 +30,8 @@ class PageField(Schema):
     label: str
     help_text: str = ""
     is_required: bool = False
-    # No ``value`` here: an upload and a secret have none. A field with nowhere to hold a
-    # value cannot send a stored secret to the browser.
+    # No ``value`` here: a secret has none. A field with nowhere to hold a value cannot
+    # send a stored secret to the browser.
 
 
 class TextField(PageField):
@@ -90,9 +96,12 @@ class CheckboxField(PageField):
 
 class UploadField(PageField):
     """One file that the operator picks. The shell stores it through the platform and
-    submits its id, so the operation takes a plain string."""
+    submits its id, so the operation takes a plain string. ``value`` is the file that the
+    field holds. The shell does not send it again, and it sends null when the operator
+    removes it."""
 
     field: Literal["upload"] = "upload"
+    value: "FileSummary | None" = None
     # The file dialog uses this filter, for example "image/*" or ".csv,.tsv". It narrows
     # the choices. It does not validate the bytes.
     accept: str = ""
@@ -100,9 +109,12 @@ class UploadField(PageField):
 
 class MultiUploadField(PageField):
     """Several files that the operator picks. The shell stores each file and
-    submits their ids, so the operation takes a plain list of strings."""
+    submits their ids, so the operation takes a plain list of strings. ``value`` is the
+    files that the field holds. The shell lists them with the files that the operator
+    picks, and submits the id of each file that the list still has."""
 
     field: Literal["multi_upload"] = "multi_upload"
+    value: "list[FileSummary]" = []
     # The file dialog uses this filter, for example "image/*" or ".csv,.tsv". It narrows
     # the choices. It does not validate the bytes.
     accept: str = ""

@@ -1336,7 +1336,7 @@ async def test_the_conversation_read_gives_a_reply_its_question(druks_db, conver
                     "label": "Tags",
                     "helpText": "Where it goes",
                     "isRequired": False,
-                    "options": [{"value": "rack", "label": "Rack", "group": ""}],
+                    "options": [{"value": "rack", "label": "Rack", "group": "", "link": None}],
                     "value": [],
                     "isSearchable": True,
                 },

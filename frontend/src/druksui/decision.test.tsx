@@ -188,7 +188,7 @@ function rowPage(subjectType: string, rows = questionLinks): PageSnapshot {
 }
 
 const editForm: Block = {
-  block: 'form', title: '', description: '', submit: 'button', layout: 'stack', extraActions: [],
+  block: 'form', title: '', description: '', submit: 'button', layout: 'inplace', extraActions: [],
   fields: [{
     field: 'text', name: 'title', label: 'Title', value: 'Launch video', placeholder: '', helpText: '',
     isRequired: false,
@@ -369,6 +369,7 @@ it('opens no row whose question another person answered after the read of the li
 it('keeps the form and the typed text when the answer comes during Edit', async () => {
   openRow('post', '?edit=1')
   const input = await screen.findByRole('textbox', { name: 'Title' })
+  expect(screen.getByRole('link', { name: 'Cancel' })).toBeTruthy()
   fireEvent.change(input, { target: { value: 'Launch video, second cut' } })
   fireEvent.click(await screen.findByRole('button', { name: 'Continue' }))
 

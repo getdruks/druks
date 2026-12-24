@@ -8,6 +8,7 @@ import type { Account, Block, Field, WorkflowDetail, WorkflowRun, WorkflowStart 
 import { Button } from '../components/Control'
 import { Menu } from '../components/Menu'
 import { Fields } from '../druksui/Fields'
+import { listInputs } from '../druksui/fieldValues'
 import { useAction, useFieldState } from '../druksui/Form'
 import { Page } from '../components/Page'
 import { StepList } from '../components/WorkflowParts'
@@ -184,7 +185,7 @@ function WorkflowBody({ workflow, account }: { workflow: WorkflowDetail; account
               {Object.keys(workflow.signIns).length > 0 && (
                 <div><dt>Services</dt><dd>{Object.entries(workflow.signIns).map(([slug, title]) => {
                   const input = manifest.inputs?.find((one) => one.type === slug)
-                  const field = form?.fields.find((one) => one.name === input?.name)
+                  const field = form && listInputs(form.fields).find((one) => one.name === input?.name)
                   return field?.field === 'select'
                     ? <span key={slug}>{title}{field.options.length > 0 && <small>With your sign-in</small>}</span>
                     : <SignIns key={slug} slug={slug} title={title} name={manifest.name} busy={busy} act={act} />
@@ -243,7 +244,8 @@ function WorkflowBody({ workflow, account }: { workflow: WorkflowDetail; account
 }
 
 function StartForm({ workflow, form }: { workflow: WorkflowDetail, form: Extract<Block, { block: 'form' }> }) {
-  const { fields, action } = form
+  const { action } = form
+  const fields = listInputs(form.fields)
   const { values, change, clear, resets, fill } = useFieldState(fields)
   const [started, setStarted] = useState<WorkflowStart | null>(null)
   const run = useAction(fields, {

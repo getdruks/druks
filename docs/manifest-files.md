@@ -1697,7 +1697,7 @@ field of its type:
 | `time` | A date and a time, in the time zone of the person. |
 | `choices` | A select of the choices. |
 | `user` | A select of the usernames of the users who can use the app. |
-| `file` | An upload of one file of at most 25 MB. The field starts empty. |
+| `file` | An upload of one file of at most 25 MB. In an edit, it shows the file that the row holds. |
 | A record | A select that shows the title of each row and sends its key. |
 | `many` with a plain type or `choices` | A text box with one value on each line. |
 | A service | A select of your own sign-ins to the service. |
@@ -1845,18 +1845,17 @@ button with the same label. Each input starts with its `default`. An input
 named like a field starts empty, and a start that leaves it empty takes the
 value of the row. A workflow whose inputs hold rows inside a row has no form.
 
-When the record has an `editable` field, **Edit** opens Overview with
-`?edit=1`. The form appears on the left. It has one field for each value
-of the edit, as the add form has, and each field starts with the value of
-the row. Each long text and file has a card. Short fields share a card
-with each label above its input.
-**Details** keeps the facts that a person cannot edit. The open question or
-failure stays in place. Reloading the page opens the editor with the stored values.
+When the record has an `editable` field, the header has **Edit**. Each
+value keeps its place when you select it: a value of **Details** becomes an
+input in **Details**, with its label above it, and a long text or a file
+becomes an input in its card. A fact that nobody edits stays as it is. The
+open question or failure stays in place. Each field has the input that the
+add form gives it and starts with the value of the row. The address then has
+`?edit=1`, so reloading the page opens the inputs with the stored values.
 
-An upload starts empty, and an edit that leaves it empty keeps the file of
-the row. Each editable `file` field that holds a file has a separate button
-to remove it. The button appears after the form in the left column.
-A sign-in starts with the name of the row.
+The input of a file shows the name of the file that the row holds, with
+**Remove**. An edit that leaves the input as it is keeps the file. A sign-in
+starts with the name of the row.
 
 During an edit, the header has **Cancel** and **Save**. It has no **Start**.
 **Cancel** returns to Overview without saving. **Save** returns to Overview
@@ -1867,7 +1866,7 @@ the inputs keep what you typed.
 
 Only a record that a workflow works on has a Remove button. It appears in
 the header during an edit. If the row has no fields to edit, it appears
-on Overview. Remove asks first, cancels the workflows that still work on the row,
+in the header of Overview. Remove asks first, cancels the workflows that still work on the row,
 and opens the home page. When the app has an Overview page and the record
 has a list page, Remove opens that list instead.
 
