@@ -125,6 +125,8 @@ For app-surface changes, inspect the proof app at
   the runtime of App, Workflow, Step, Service, and Watcher files, and the check of
   Agent files. `Agent.load_files` in `backend/druks/agents/` loads an Agent file. An
   installation keeps its files in `<DRUKS_DATA_DIR>/manifests/`.
+- **Apps box:** `backend/druks/apps_box/` contains the server of `druks apps serve`, which
+  loads the apps in a process with no DBOS and answers the signed requests of core.
 - **Services:** `backend/druks/services/` contains the base that every service
   shares and one package for each service of Druks, such as
   `backend/druks/services/github/`. A package holds the card of the service in
