@@ -78,7 +78,7 @@ x-drukbox: &drukbox
     # The image of a docker box that names none: the browser, and a box on a
     # docker machine beside another default provider. Drukbox's stock image has
     # no druks user, and a box that boots it stops at once.
-    DOCKER_DEFAULT_IMAGE: ${DOCKER_DEFAULT_IMAGE:-ghcr.io/getdruks/druks/sandbox:latest}
+    DOCKER_DEFAULT_IMAGE: ${DOCKER_DEFAULT_IMAGE:-ghcr.io/getdruks/druks/sandbox:${DRUKS_SANDBOX_TAG:-latest}}
     # The public certificate of the secrets proxy, delivered into each sandbox
     # with secrets. The proxy writes its CA into the volume at its first start.
     # The key file is readable by the proxy user only.

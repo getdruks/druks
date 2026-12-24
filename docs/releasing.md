@@ -6,7 +6,8 @@ icon: "package"
 ---
 
 Druks publishes the backend and sandbox as container images. It publishes the
-Python distribution to PyPI. `main` is the edge channel. A successful build
+Python distribution to PyPI. `main` is the development version, the `main`
+[channel](deployment.md#channels) of the installer. A successful build
 from `main` updates `latest` and publishes an immutable
 `sha-<full-git-sha>` tag. A `v*` Git tag publishes the version tag and the
 immutable SHA tag. It does not move `latest`.
@@ -30,7 +31,8 @@ git push origin v0.1.0
 ```
 
 Wait for both image workflows. Then make sure that GHCR contains the version and
-SHA tags. Create the GitHub release from the same tag.
+SHA tags. Create the GitHub release from the same tag. The `stable`
+[channel](deployment.md#channels) then installs that release.
 
 ## Publish to PyPI
 

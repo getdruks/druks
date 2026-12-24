@@ -192,9 +192,10 @@ development Druks environment and invoke its documented trigger or
 
 ## Sandbox image
 
-`[sandbox].image` selects the image Drukbox starts. The shipped
-`ghcr.io/getdruks/druks/sandbox:latest` image contains the non-root `druks`
-user plus Git, GitHub CLI, Node, and the supported agent CLIs.
+`[sandbox].image` selects the image Drukbox starts. If it is empty, Drukbox
+starts the `ghcr.io/getdruks/druks/sandbox` image of the installed
+[channel](deployment.md#channels). This image contains the non-root `druks` user
+plus Git, GitHub CLI, Node, and the supported agent CLIs.
 
 If you change the sandbox, build the image from the repository:
 

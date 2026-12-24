@@ -19,7 +19,11 @@
 #   DRUKS_INSTALL_DIR     default ~/druks
 #   DRUKS_REPO            default getdruks/druks — GitHub repository to fetch
 #                         deploy files from
-#   DRUKS_REF             default main — tag or full SHA to fetch deploy files from
+#   DRUKS_CHANNEL         stable, the latest release, or main, every commit. A
+#                         new installation defaults to stable. Later runs keep
+#                         the channel
+#   DRUKS_REF             one exact version for this run in place of the channel —
+#                         tag or full SHA to fetch deploy files from
 #   DRUKS_TAG             image tag to pull/run; defaults to the v* DRUKS_REF,
 #                         sha-<DRUKS_REF> for a full SHA, or latest for main
 #   DRUKS_PROVIDER        default docker — sandbox provider on the first run,
@@ -51,10 +55,60 @@ set_env_var() {
   fi
 }
 
+# A release installs with its own installer, because this one can be newer.
+install_latest_release() {
+  # GitHub redirects to the page of the release, which ends in its tag.
+  RELEASE_URL=$(curl -fsSLI -o /dev/null -w '%{url_effective}' "https://github.com/$REPO/releases/latest")
+  RELEASE="${RELEASE_URL##*/}"
+  if [[ "$RELEASE" != v* ]]; then
+    echo "$REPO has no release. Set DRUKS_CHANNEL=main, or DRUKS_REF to a full SHA." >&2
+    exit 1
+  fi
+  echo "→ installing Druks $RELEASE"
+  install_rc=0
+  curl -fsSL "https://raw.githubusercontent.com/$REPO/$RELEASE/scripts/install.sh" \
+    | DRUKS_REF="$RELEASE" bash || install_rc=$?
+  # The installer of an older release does not save the channel.
+  if [ "$install_rc" = 0 ]; then
+    cd "$INSTALL_DIR"
+    set_env_var DRUKS_CHANNEL stable
+  elif [ "$CURRENT_CHANNEL" = "main" ]; then
+    cd "$INSTALL_DIR"
+    set_env_var DRUKS_CHANNEL main
+    echo "Druks $RELEASE did not install. It can be older than the database of this installation." >&2
+    echo "To go back, run the installer with DRUKS_CHANNEL=main. Do not run docker compose up before that." >&2
+  fi
+  return "$install_rc"
+}
+
 main() {
   INSTALL_DIR="${DRUKS_INSTALL_DIR:-$HOME/druks}"
   REPO="${DRUKS_REPO:-getdruks/druks}"
-  REF="${DRUKS_REF:-main}"
+  need curl
+  # The channel that the installation follows. Without a saved one, the image tag
+  # tells it: only a release has a v* tag.
+  CURRENT_CHANNEL=$(sed -n 's/^DRUKS_CHANNEL=//p' "$INSTALL_DIR/.env" 2>/dev/null || true)
+  if [ -z "$CURRENT_CHANNEL" ]; then
+    if grep -qs '^DRUKS_TAG=[^v]' "$INSTALL_DIR/.env"; then
+      CURRENT_CHANNEL="main"
+    else
+      CURRENT_CHANNEL="stable"
+    fi
+  fi
+  CHANNEL="${DRUKS_CHANNEL:-$CURRENT_CHANNEL}"
+  if [ "$CHANNEL" != "stable" ] && [ "$CHANNEL" != "main" ]; then
+    echo "DRUKS_CHANNEL must be stable or main, not $CHANNEL" >&2
+    exit 1
+  fi
+
+  if [ -n "${DRUKS_REF:-}" ]; then
+    REF="$DRUKS_REF"
+  elif [ "$CHANNEL" = "main" ]; then
+    REF="main"
+  else
+    install_latest_release
+    return
+  fi
   SKIP_PULL="${DRUKS_SKIP_PULL:-}"
   # Validated by ``druks setup`` (the single authority on provider names).
   PROVIDER="${DRUKS_PROVIDER:-docker}"
@@ -68,9 +122,13 @@ main() {
   else
     IMAGE_TAG="latest"
   fi
+  # Each release has a sandbox image. A commit has one only if it changes the image.
+  SANDBOX_TAG="latest"
+  if [[ "$REF" == v* ]]; then
+    SANDBOX_TAG="$REF"
+  fi
 
   need docker
-  need curl
   docker compose version >/dev/null 2>&1 \
     || { echo "missing prerequisite: docker compose plugin" >&2; exit 1; }
   mkdir -p "$INSTALL_DIR"
@@ -145,7 +203,9 @@ main() {
   # (and writable to) the deploy user.
   set_env_var DRUKS_UID "$(id -u)"
   set_env_var DRUKS_GID "$(id -g)"
+  set_env_var DRUKS_CHANNEL "$CHANNEL"
   set_env_var DRUKS_TAG "$IMAGE_TAG"
+  set_env_var DRUKS_SANDBOX_TAG "$SANDBOX_TAG"
   if [ "$(uname -s)" = "Darwin" ]; then
     set_env_var DRUKS_WEB_BIND_HOST "0.0.0.0"
   else
@@ -251,8 +311,11 @@ main() {
   # template. A first pull can take longer than that request may. If this
   # pull fails, the install goes on: drukbox pulls again with its own registry
   # credentials, and a locally built image has no registry.
-  SANDBOX_IMAGE=$(sed -n 's/^image = "\(.*\)"$/\1/p' druks.toml)
-  if [ "$PROVIDER" = "docker" ] && [ -n "$SANDBOX_IMAGE" ]; then
+  if [ "$PROVIDER" = "docker" ]; then
+    SANDBOX_IMAGE=$(sed -nE "s/^image *= *[\"']([^\"']*)[\"'].*/\1/p" druks.toml)
+    if [ -z "$SANDBOX_IMAGE" ]; then
+      SANDBOX_IMAGE=$(docker compose config | sed -n 's/^ *DOCKER_DEFAULT_IMAGE: //p' | sort -u)
+    fi
     docker pull "$SANDBOX_IMAGE" || true
   fi
 

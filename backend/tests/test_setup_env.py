@@ -473,6 +473,7 @@ def test_compose_plane_env_additions_survive_rerender(tmp_path):
     env_path.write_text(
         env_path.read_text()
         + "DRUKS_UID=1000\nDRUKS_DOCKER_GID=988\nDRUKS_SBX_HOME=/home/op\n"
+        + "DRUKS_CHANNEL=stable\nDRUKS_SANDBOX_TAG=v0.17.0\n"
         + "COMPOSE_FILE=compose.yaml:compose.override.yaml\nCOMPOSE_PROFILES=hosted\n"
     )
 
@@ -482,9 +483,23 @@ def test_compose_plane_env_additions_survive_rerender(tmp_path):
     assert values["DRUKS_UID"] == "1000"
     assert values["DRUKS_DOCKER_GID"] == "988"
     assert values["DRUKS_SBX_HOME"] == "/home/op"
+    assert values["DRUKS_CHANNEL"] == "stable"
+    assert values["DRUKS_SANDBOX_TAG"] == "v0.17.0"
+    assert "DRUKS_CHANNEL" not in _read_secrets(env_path)
+    assert "DRUKS_SANDBOX_TAG" not in _read_secrets(env_path)
     assert values["COMPOSE_FILE"] == "compose.yaml:compose.override.yaml"
     assert values["COMPOSE_PROFILES"] == "hosted"
     assert "# OPERATOR ADDITIONS" in env_path.read_text()
+
+
+def test_a_rerun_clears_the_sandbox_image_of_main(tmp_path):
+    env_path = tmp_path / ".env"
+    image = "ghcr.io/getdruks/druks/sandbox:latest"
+    _run(env_path, provider="docker", set_values=(f"sandbox.image={image}",))
+
+    _run(env_path, provider="docker")
+
+    assert _read_toml(tmp_path / "druks.toml")["sandbox"]["image"] == ""
 
 
 def test_operator_edits_survive_a_writer_pass(tmp_path):
