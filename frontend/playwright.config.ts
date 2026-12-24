@@ -21,6 +21,6 @@ export default defineConfig({
   },
   projects: [
     { name: 'sign-in', testMatch: /\.setup\.ts$/ },
-    { name: 'chat', dependencies: ['sign-in'] },
+    { name: 'specs', dependencies: ['sign-in'] },
   ],
 })

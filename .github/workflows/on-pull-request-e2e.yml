@@ -1,6 +1,6 @@
 name: On Pull Request E2E
 
-# Chat end to end on the stack that scripts/install.sh makes from this pull request. Only the
+# Druks end to end on the stack that scripts/install.sh makes from this pull request. Only the
 # model is fake: scripted Anthropic and OpenAI APIs in the Playwright process. The workflow has
 # no path filter, because a required check must always report.
 on:
