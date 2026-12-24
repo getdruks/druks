@@ -453,11 +453,6 @@ function CardsDrop({
           {block.title && <h3 className="dui-block-title">{block.title}</h3>}
           {inside}
         </div>
-        {run.problem ? (
-          <div className="dui-form-error" role="alert">
-            {run.problem}
-          </div>
-        ) : null}
       </div>
     </CardsZoneContext.Provider>
   )

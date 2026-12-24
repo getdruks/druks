@@ -181,7 +181,11 @@ async def test_review_request_returns_the_run_id_start_hands_back(
     ]
 
     assert [response.status_code for response in responses] == [202, 202]
-    assert [response.json() for response in responses] == [live_run_id, live_run_id]
+    for response in responses:
+        assert response.json() == {
+            "id": live_run_id,
+            "message": "**Pull request review** started for acme/app#7.",
+        }
     assert [call["subject"].identity for call in starts] == [
         {"type": "pull_request", "id": "acme/app#7"},
         {"type": "pull_request", "id": "acme/app#7"},
@@ -259,7 +263,10 @@ async def test_software_factory_start_dispatches_the_tracker_ticket(
     )
 
     assert response.status_code == 202
-    assert response.json() == "build-run-id"
+    assert response.json() == {
+        "id": "build-run-id",
+        "message": "**Build** started for ENG-831.",
+    }
     assert dispatched == [("ENG-831", "acme/app")]
     assert fake.calls == [("get_ticket", "ENG-831"), "aclose"]
 

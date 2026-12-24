@@ -6,6 +6,7 @@ import { memoryLocation } from 'wouter/memory-location'
 
 import { api } from '../api/client'
 import type { Action, Block, Operation, PageEntry, SubjectStatus, SubjectStatusValue, Value } from '../api/types'
+import { ActionMessages } from './ActionBar'
 import { Blocks } from './Blocks'
 import { PagesContext } from './pages'
 
@@ -34,7 +35,7 @@ function renderBlocks(blocks: Block[], operations: Operation[] = []) {
     <QueryClientProvider client={queryClient}>
       <Router hook={hook}>
         <PagesContext.Provider value={{ app: 'field_notes', pages: PAGES, operations }}>
-          <Blocks blocks={blocks} />
+          <ActionMessages><Blocks blocks={blocks} /></ActionMessages>
         </PagesContext.Provider>
       </Router>
     </QueryClientProvider>,

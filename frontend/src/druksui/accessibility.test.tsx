@@ -6,6 +6,8 @@ import { memoryLocation } from 'wouter/memory-location'
 
 import { api } from '../api/client'
 import type { Block, Operation, PageEntry, PageSnapshot } from '../api/types'
+import { Page } from '../components/Page'
+import { ActionMessages } from './ActionBar'
 import { Blocks } from './Blocks'
 import { Fields } from './Fields'
 import catalog from './catalog.json'
@@ -77,7 +79,9 @@ function renderBlocks(blocks: Block[]) {
         <PagesContext.Provider
           value={{ app: 'field_notes', pages: PAGES, operations: OPERATIONS }}
         >
-          <Blocks blocks={blocks} />
+          <ActionMessages>
+            <Page><Blocks blocks={blocks} /></Page>
+          </ActionMessages>
         </PagesContext.Provider>
       </Router>
     </QueryClientProvider>,
@@ -227,19 +231,7 @@ describe('every V1 renderer', () => {
 
   it('keeps two forms that share a field name apart', async () => {
     const form = (catalog as PageSnapshot).blocks.find((block) => block.block === 'form')
-    const { container } = render(
-      <QueryClientProvider
-        client={new QueryClient({ defaultOptions: { queries: { retry: false } } })}
-      >
-        <Router hook={memoryLocation({ path: '/field_notes' }).hook}>
-          <PagesContext.Provider
-            value={{ app: 'field_notes', pages: PAGES, operations: OPERATIONS }}
-          >
-            <Blocks blocks={[form!, form!]} />
-          </PagesContext.Provider>
-        </Router>
-      </QueryClientProvider>,
-    )
+    const { container } = renderBlocks([form!, form!])
 
     const ids = Array.from(
       container.querySelectorAll<HTMLElement>('input[id], textarea[id], select[id]'),

@@ -4,7 +4,7 @@ import { useRef, useState } from 'react'
 import { Link, useLocation } from 'wouter'
 
 import { api } from '../api/client'
-import type { Account, Block, Field, WorkflowDetail, WorkflowRun } from '../api/types'
+import type { Account, Block, Field, WorkflowDetail, WorkflowRun, WorkflowStart } from '../api/types'
 import { Button } from '../components/Control'
 import { Menu } from '../components/Menu'
 import { Fields } from '../druksui/Fields'
@@ -245,12 +245,12 @@ function WorkflowBody({ workflow, account }: { workflow: WorkflowDetail; account
 function StartForm({ workflow, form }: { workflow: WorkflowDetail, form: Extract<Block, { block: 'form' }> }) {
   const { fields, action } = form
   const { values, change, clear, resets, fill } = useFieldState(fields)
-  const [started, setStarted] = useState<{ id: string, value: string } | null>(null)
-  const run = useAction(fields, (result) => {
-    const first = fields[0]
-    const value = first?.field === 'text' ? String(values[first.name] ?? '') : ''
-    setStarted({ id: String(result), value })
-    clear()
+  const [started, setStarted] = useState<WorkflowStart | null>(null)
+  const run = useAction(fields, {
+    onSuccess(result) {
+      setStarted(result as WorkflowStart)
+      clear()
+    },
   })
   const optional = new Set(workflow.manifest.inputs?.filter((input) => input.optional).map((input) => input.name))
   const extra = fields.filter((field) => optional.has(field.name))
@@ -298,11 +298,10 @@ function StartForm({ workflow, form }: { workflow: WorkflowDetail, form: Extract
         <summary>{extra.map((field, index) => index ? field.label.toLowerCase() : field.label).join(', ')} (optional)</summary>
         <div className="wf-form">{extra.map(input)}</div>
       </details>}
-      {run.problem && <p className="dui-form-error" role="alert">{run.problem}</p>}
       <Button type="submit" variant="primary" disabled={run.blocked}>Start</Button>
-      {started ? <div className="druks-callout druks-callout--success" role="status">
-        <span>Started{started.value && ` for ${started.value}`}. See Recent runs. <Link className="druks-action-link" href={`/runs/${started.id}`}>Open the run</Link></span>
-      </div> : <p className="wf-note">You can also ask @Druks for it, in Chat or in Slack.</p>}
+      {started
+        ? <Link className="druks-action-link" href={`/runs/${started.id}`}>Open the run</Link>
+        : <p className="wf-note">You can also ask @Druks for it, in Chat or in Slack.</p>}
     </form>
   </>
 }

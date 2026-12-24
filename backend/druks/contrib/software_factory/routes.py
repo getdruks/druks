@@ -302,8 +302,10 @@ async def start_work_item(
         ),
     ),
     account: Account = Depends(current_account),
-) -> str:
-    """Open the build for a tracker ticket in a repository and return its run id. The
+) -> dict[str, str]:
+    """Open the build for a tracker ticket in a repository.
+
+    The tool returns the run ID in `id` and a start message in `message`. The
     build reports to the chat that started it when it parks for approval, finishes, or
     fails. A ticket with a build already in flight returns that run, which reports where
     it started. A ticket keeps the repository of its first build. The ticket comes from
@@ -322,7 +324,9 @@ async def start_work_item(
         except tracker.known_exceptions as error:
             logger.warning("Could not read ticket %s.", ticket, exc_info=True)
             raise TrackerRefused(str(error)) from error
-    return await Build.dispatch(ticket=payload, project_repo=await ProjectRepo.get_or_create(repo))
+    project_repo = await ProjectRepo.get_or_create(repo)
+    run_id = await Build.dispatch(ticket=payload, project_repo=project_repo)
+    return {"id": run_id, "message": f"**Build** started for {payload['identifier']}."}
 
 
 reviews_router = APIRouter(prefix="/reviews")
@@ -357,12 +361,18 @@ async def request_review(
         description="What the reviewer must pay attention to, in the words of whoever asks.",
     ),
     account: Account = Depends(current_account),
-) -> str:
-    """Start a pull request review."""
+) -> dict[str, str]:
+    """Start a pull request review.
+
+    The tool returns the run ID in `id` and a start message in `message`."""
     project_repo = await ProjectRepo.get_or_create(repo)
-    return await PullRequestReview.dispatch(
+    run_id = await PullRequestReview.dispatch(
         repo=project_repo.full_name, pr_number=pr_number, account=account, note=note
     )
+    return {
+        "id": run_id,
+        "message": f"**Pull request review** started for {project_repo.full_name}#{pr_number}.",
+    }
 
 
 async def require_board() -> None:

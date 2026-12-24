@@ -798,7 +798,12 @@ async def test_a_tagged_command_gets_a_reply_in_the_thread_without_an_agent_turn
 ):
     ana = await Account.get_or_create(druks_db, "ana@example.com")
     await link_person(druks_db, ana)
-    run_tool = AsyncMock(return_value="review-id")
+    run_tool = AsyncMock(
+        return_value={
+            "id": "review-id",
+            "message": "**Pull request review** started for acme/api#12.",
+        }
+    )
     monkeypatch.setattr(service, "run_tool", run_tool)
     command = f"!software_factory.review {values}"
     await receive(room_event(text=f"<@{BOT}> {command}"))

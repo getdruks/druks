@@ -1,4 +1,5 @@
 import type { App } from '../api/types'
+import { Page } from '../components/Page'
 import { AppPage } from '../druksui/AppPage'
 import { SubjectPage } from '../pages/SubjectPage'
 import { InstalledAppHost } from './InstalledAppHost'
@@ -34,7 +35,7 @@ function installedUI(info: App): AppUI {
         {
           // One route owns the whole namespace; the app routes inside it.
           path: `/${name}/*?`,
-          render: () => <InstalledAppHost name={name} />,
+          render: () => <Page scroll="internal"><InstalledAppHost name={name} /></Page>,
         },
       ],
     }

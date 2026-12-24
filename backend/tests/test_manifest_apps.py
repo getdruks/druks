@@ -1508,6 +1508,7 @@ async def test_an_add_makes_one_row_and_a_second_add_of_its_key_is_refused(
     assert added.status_code == 201
     assert rows == [(added.json()["id"], "getdruks/druks")]
     assert added.json()["key"] == "getdruks/druks"
+    assert added.json()["message"] == "**getdruks/druks** added."
     assert again.status_code == 409
     assert again.json()["detail"] == (
         "A Vendor with the key 'getdruks/druks' exists. Give another key."
@@ -2994,7 +2995,12 @@ async def test_an_edit_writes_only_the_fields_that_it_gives_and_moves_updated_at
             select(table.c.title, table.c.stage, table.c.shelf, table.c.updated_at)
         )
     ).one()
-    assert edited.json() == {"id": book.json()["id"], "started": [], "not_started": []}
+    assert edited.json() == {
+        "id": book.json()["id"],
+        "message": "**Dune** saved.",
+        "started": [],
+        "not_started": [],
+    }
     assert tuple(row[:3]) == ("Dune", "read", shelf.json()["id"])
     assert row.updated_at > datetime(2026, 1, 1, tzinfo=UTC)
 
@@ -3275,6 +3281,7 @@ async def test_a_remove_deletes_the_row_and_the_rows_it_lists_and_empties_a_link
         )
 
     assert removed.status_code == 200
+    assert removed.json()["message"] == "**a1** removed."
     assert not (await druks_db.scalars(select(records.Shelf.__table__.c.id))).all()
     assert not (await druks_db.scalars(select(books.c.id))).all()
     assert (await druks_db.execute(select(loans.c.reader, loans.c.book))).all() == [("ana", None)]
@@ -3490,6 +3497,7 @@ async def test_an_edit_reads_a_repository_that_it_gives_and_writes_the_name_that
 
     assert secret.status_code == 422
     assert (renamed.status_code, notes.status_code) == (200, 200)
+    assert renamed.json()["message"] == "**python/cpython** saved."
     assert (await druks_db.execute(select(sites.c.repo, sites.c.notes))).all() == [
         ("python/cpython", "Read it.")
     ]
@@ -4372,6 +4380,7 @@ async def test_a_start_from_the_rows_of_a_form_gives_the_workflow_its_rows(
         refused = await client.post(path, json={"crates": [{"size": None, "note": "a"}]})
 
     assert answer.status_code == 202
+    assert answer.json() == {"id": "run-1", "message": "**Stock now** started."}
     assert started == [
         {
             "floor": "ground",

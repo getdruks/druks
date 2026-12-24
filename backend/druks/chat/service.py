@@ -16,6 +16,7 @@ from zoneinfo import ZoneInfo
 
 import asyncssh
 from dbos import DBOS, EnqueueOptions, StepOptions
+from pydantic import ValidationError
 from pydantic_core import to_json
 from sqlalchemy import select, update
 from sqlalchemy.ext.asyncio import AsyncSession
@@ -137,6 +138,7 @@ from .exceptions import (
     TranscriptionError,
 )
 from .models import Conversation, Message
+from .schemas import WorkflowStart
 from .services import SpeechToText
 
 logger = logging.getLogger(__name__)
@@ -601,12 +603,18 @@ async def deliver_command(
             await save_start_results(
                 session, conversation, message, [f"{tool} returned {to_json(result).decode()}."]
             )
-            answer = f"`{word}` is done."
-            # A tool that starts a run returns the id of the run.
-            if run := await session.get(Run, str(result)):
+            try:
+                start = WorkflowStart.model_validate(result)
+            except ValidationError:
+                run = None
+            else:
+                run = await session.get(Run, start.id)
+            if run:
                 answer = f"{get_display_label(run.kind)} started."
                 if link := run.get_link():
                     answer += f" [Open the run]({link})"
+            else:
+                answer = f"`{word}` is done."
     message.state = MessageState.REPLIED
     reply = await conversation.create_message(
         session, answer, role=MessageRole.ASSISTANT, reply_to=message

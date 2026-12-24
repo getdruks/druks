@@ -1,4 +1,4 @@
-import { keepPreviousData, useQuery, useQueryClient } from '@tanstack/react-query'
+import { useQuery, useQueryClient } from '@tanstack/react-query'
 import { useMemo, useRef, type ReactNode } from 'react'
 import { Link as RouteLink, useLocation } from 'wouter'
 
@@ -50,7 +50,8 @@ export function AppPage({ app, page }: { app: string; page: string }) {
   const snapshot = useQuery({
     queryKey: key,
     queryFn: () => (filters ? api.readPage(app, path, filters) : api.readPage(app, path)),
-    placeholderData: keepPreviousData,
+    placeholderData: (previous, query) =>
+      query?.queryKey[1] === app && query.queryKey[2] === path ? previous : undefined,
     // The stream is what keeps this page fresh. Without this, a background
     // refetch would write the cache outside the numbered reads below and could
     // land after a newer snapshot.

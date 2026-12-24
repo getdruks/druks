@@ -1,7 +1,21 @@
-import { createContext } from 'react'
+import { createContext, type ReactNode } from 'react'
 import { getAppUI, type SubjectTarget } from '../apps/registry'
 
 import type { Block, Follows, Link, Operation, PageEntry, PageSnapshot } from '../api/types'
+
+export const AppPathContext = createContext<ReactNode>(null)
+
+export type ActionMessage = { role: 'status' | 'alert'; text: string }
+
+export const ActionMessageContext = createContext<{
+  message: ActionMessage | null
+  showMessage: (message: ActionMessage | null, destination?: string) => void
+}>({
+  message: null,
+  showMessage() {
+    throw new Error('An action needs ActionMessages.')
+  },
+})
 
 // Which app's pages a block tree belongs to. A Link carries a page name. Only
 // this table turns that name into a URL. The renderer reads the table here. No

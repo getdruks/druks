@@ -8,6 +8,7 @@ import { chatApi } from '../chat/api'
 import { api, identityApi } from '../api/client'
 import type { Account, Action, AgentListEntry, App, Block, Field, Identity } from '../api/types'
 import type { Conversation, ConversationAction, Message, Question, RunStatus } from '../chat/state'
+import { ActionMessages } from '../druksui/ActionBar'
 import { UserPreferencesProvider } from '../lib/preferences'
 import { ChatPage } from './ChatPage'
 
@@ -45,7 +46,9 @@ function mount(path = `/chat/${conversation.id}`, timezone?: string, account = a
   window.history.replaceState(null, '', path)
   const client = new QueryClient({ defaultOptions: { queries: { retry: false } } })
   const page = <Router>
-    <Route path="/chat/:id?">{(params) => <ChatPage id={params.id} account={account} />}</Route>
+    <ActionMessages>
+      <Route path="/chat/:id?">{(params) => <ChatPage id={params.id} account={account} />}</Route>
+    </ActionMessages>
   </Router>
   if (timezone) vi.spyOn(api, 'getPersonalSettings').mockResolvedValue({ timezone, theme: 'system', notificationChannelId: null, chatSubscription: null })
   render(<StrictMode><QueryClientProvider client={client}>
