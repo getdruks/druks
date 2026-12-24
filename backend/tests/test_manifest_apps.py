@@ -33,6 +33,7 @@ from druks.exceptions import ObjectNotFound, PermissionDenied
 from druks.files import File
 from druks.files.models import FileRecord
 from druks.files.routes import router as files_router
+from druks.manifests import spec
 from druks.manifests.check import check_manifests
 from druks.manifests.exceptions import (
     ManifestError,
@@ -41,7 +42,7 @@ from druks.manifests.exceptions import (
     TableMismatchError,
 )
 from druks.manifests.routes import router as workflows_router
-from druks.manifests.steps import get_box_secrets, take_event
+from druks.manifests.steps import get_asked, get_box_secrets, take_event
 from druks.manifests.tables import change_file_tables, check_file_tables, list_table_changes
 from druks.mcp.gateway import routes as gateway
 from druks.models import Base
@@ -2583,7 +2584,7 @@ async def test_a_row_shows_an_image_plays_an_mp4_links_each_other_file_and_says_
     _, live, _ = read_row_page(page)
     [facts] = live["facts"]
     table = next(section for section in home["blocks"] if section["name"] == "creative")
-    assert [fact["label"] for fact in facts["facts"]] == ["Status", "Title"]
+    assert [fact["label"] for fact in facts["facts"]] == ["Title"]
     # A field with no file shows no card.
     assert [(card["title"], card["blocks"]) for card in live["card"]] == [
         (
@@ -2620,7 +2621,7 @@ async def test_the_home_page_lists_a_row_with_a_sign_in_only_for_its_owner(
     assert read_table(other, "mailbox") == (["Account", "Label", "Status"], [])
     [section] = other["blocks"]
     assert (section["title"], section["blocks"][0]["empty"]["title"]) == (
-        "Mailbox",
+        "Mailboxs",
         "No Mailbox yet.",
     )
 
@@ -3805,6 +3806,378 @@ async def test_a_peer_added_with_its_product_shows_among_the_peers_of_the_produc
     assert owner == product.json()["id"]
 
 
+POSTS = """
+records:
+  - name: Article
+    label: Post
+    columns: [status, name]
+    fields:
+      - {name: code, type: slug, key: true}
+      - {name: name, title: true, editable: true}
+      - {name: replies, type: Reply, many: true, label: Comments}
+      - {name: drafts, type: Draft, many: true}
+  - name: Reply
+    fields:
+      - {name: code, type: text, key: true}
+      - {name: article, type: Article, editable: true}
+  - name: Draft
+    fields:
+      - {name: text, type: text, key: true}
+workflows:
+  - name: write_post
+    record: Article
+    runs: {onDemand: true}
+    steps:
+      - {name: write, run: "true"}
+"""
+
+
+def test_a_record_refuses_two_titles(manifests):
+    path = manifests / "posts.yaml"
+    two = POSTS.replace(
+        "      - {name: replies", "      - {name: other, title: true}\n      - {name: replies"
+    )
+    path.write_text(APP_FILE + two)
+
+    with pytest.raises(ManifestError, match="Keep 'title' on one field"):
+        check_manifests([path])
+
+
+def test_a_title_needs_a_key_to_store_the_name_that_an_add_makes(manifests):
+    path = manifests / "posts.yaml"
+    path.write_text(APP_FILE + POSTS.replace("type: slug, key: true", "type: slug"))
+
+    with pytest.raises(ManifestError, match="Give the record a separate text or slug key"):
+        check_manifests([path])
+
+
+def test_a_question_shows_the_title_or_key_in_its_table_and_text():
+    article = spec.Record(
+        name="Article",
+        fields=[
+            spec.Field(name="code", type="slug", key=True),
+            spec.Field(name="name", title=True),
+        ],
+    )
+    posts = spec.Field(name="posts", type="Article", many=True)
+    rows = [{"code": "launch", "name": "Launch video"}, {"code": "second", "name": ""}]
+
+    _, [table] = get_asked([("posts", posts)], {"posts": rows}, {"Article": article})
+
+    assert table.to_markdown().splitlines() == [
+        "| Name |",
+        "| --- |",
+        "| Launch video |",
+        "| second |",
+    ]
+
+
+async def test_a_message_names_its_row_by_title(manifests, declared_services, druks_db):
+    records = await load_records(manifests, druks_db, "post_message", POSTS)
+    row_id = await add_row(druks_db, records.Article, {"code": "launch", "name": "Launch video"})
+    post = await druks_db.get(records.Article, row_id)
+    workflow = await seed_run(druks_db, kind="post_message.write_post", subject=post)
+
+    assert (await get_run_card(workflow)).description == "Launch video"
+
+
+async def test_an_add_form_asks_for_the_title_in_place_of_the_key(
+    manifests, declared_services, druks_db
+):
+    await load_records(manifests, druks_db, "post_form", POSTS)
+    async with asgi_client(mount_app_files()) as client:
+        home = (await client.get("/api/post_form/pages")).json()
+
+    form = read_form(home, "article")
+    assert form["title"] == "Add Post"
+    assert [field["name"] for field in form["fields"]] == ["name"]
+
+
+async def test_an_add_keeps_the_title_with_the_key_it_makes(manifests, declared_services, druks_db):
+    records = await load_records(manifests, druks_db, "post_add", POSTS)
+    async with asgi_client(mount_app_files()) as client:
+        added = await client.post(
+            "/api/post_add/actions/records/article/add", json={"name": "Pricing page"}
+        )
+
+    assert added.json()["key"] == "pricing-page"
+    assert added.json()["message"] == "**Pricing page** added."
+    table = records.Article.__table__
+    assert (await druks_db.execute(select(table.c.code, table.c.name))).one() == (
+        "pricing-page",
+        "Pricing page",
+    )
+
+
+async def test_an_edit_names_the_row_by_its_new_title(manifests, declared_services, druks_db):
+    records = await load_records(manifests, druks_db, "post_edit", POSTS)
+    post = await add_row(druks_db, records.Article, {"code": "launch", "name": "Launch video"})
+
+    async with asgi_client(mount_app_files()) as client:
+        saved = await client.post(
+            f"/api/post_edit/actions/records/article/{post}/edit", json={"name": "Launch day"}
+        )
+
+    assert saved.json()["message"] == "**Launch day** saved."
+
+
+async def test_a_remove_names_the_row_by_title(manifests, declared_services, druks_db):
+    records = await load_records(manifests, druks_db, "post_remove", POSTS)
+    post = await add_row(druks_db, records.Article, {"code": "launch", "name": "Launch video"})
+
+    async with asgi_client(mount_app_files()) as client:
+        removed = await client.delete(f"/api/post_remove/actions/records/article/{post}")
+
+    assert removed.json()["message"] == "**Launch video** removed."
+
+
+async def test_a_start_names_the_row_by_title(manifests, declared_services, druks_db, monkeypatch):
+    records = await load_records(manifests, druks_db, "post_start", POSTS)
+    post = await add_row(druks_db, records.Article, {"code": "launch", "name": "Launch video"})
+    monkeypatch.setattr(get_workflow("post_start.write_post"), "start", AsyncMock(return_value="1"))
+
+    async with asgi_client(mount_app_files()) as client:
+        started = await client.post(
+            f"/api/post_start/actions/records/article/{post}/workflows/write_post/start"
+        )
+
+    assert started.json()["message"] == "**Write post** started for Launch video."
+
+
+async def test_a_title_keeps_unicode_letters_and_digits_and_groups_separators(
+    manifests, declared_services, druks_db
+):
+    await load_records(manifests, druks_db, "post_letters", POSTS)
+    async with asgi_client(mount_app_files()) as client:
+        added = await client.post(
+            "/api/post_letters/actions/records/article/add", json={"name": "  ÉTÉ_ / 東京! 42..."}
+        )
+
+    assert added.json()["key"] == "été-東京-42"
+
+
+async def test_a_title_needs_a_letter_or_digit(manifests, declared_services, druks_db):
+    records = await load_records(manifests, druks_db, "post_empty", POSTS)
+    async with asgi_client(mount_app_files()) as client:
+        refused = await client.post(
+            "/api/post_empty/actions/records/article/add", json={"name": "!? —"}
+        )
+
+    assert refused.status_code == 422
+    assert refused.json()["detail"][0]["loc"] == ["body", "name"]
+    assert not (await druks_db.scalars(select(records.Article))).all()
+
+
+async def test_a_title_must_fit_the_limit_of_the_key(manifests, declared_services, druks_db):
+    posts = POSTS.replace("type: slug, key: true", "type: slug, key: true, maxLength: 3")
+    await load_records(manifests, druks_db, "post_limit", posts)
+    async with asgi_client(mount_app_files()) as client:
+        refused = await client.post(
+            "/api/post_limit/actions/records/article/add", json={"name": "Page"}
+        )
+
+    assert refused.status_code == 422
+    assert refused.json()["detail"][0]["loc"] == ["body", "name"]
+
+
+async def test_a_duplicate_key_marks_the_title_and_keeps_the_first_row(
+    manifests, declared_services, druks_db
+):
+    records = await load_records(manifests, druks_db, "post_duplicate", POSTS)
+    await add_row(druks_db, records.Article, {"code": "pricing-page", "name": "Pricing page"})
+    async with asgi_client(mount_app_files()) as client:
+        refused = await client.post(
+            "/api/post_duplicate/actions/records/article/add", json={"name": "Pricing / PAGE"}
+        )
+
+    assert refused.status_code == 409
+    assert refused.json()["detail"] == [
+        {"loc": ["body", "name"], "msg": "A post with this name exists. Give another name."}
+    ]
+    assert (await druks_db.scalars(select(records.Article.__table__.c.name))).all() == [
+        "Pricing page"
+    ]
+
+
+async def test_a_list_links_the_title_first_and_falls_back_to_the_key(
+    manifests, declared_services, druks_db
+):
+    records = await load_records(manifests, druks_db, "post_names", POSTS)
+    first = await add_row(druks_db, records.Article, {"code": "first", "name": "Launch video"})
+    last = await add_row(druks_db, records.Article, {"code": "second", "name": ""})
+
+    async with asgi_client(mount_app_files()) as client:
+        home = (await client.get("/api/post_names/pages")).json()
+        page = (await client.get(f"/api/post_names/pages/article/{last}")).json()
+
+    assert home["blocks"][0]["title"] == "Posts"
+    columns, rows = read_table(home, "article")
+    assert columns == ["Name", "Status"]
+    assert [row[0] for row in rows] == [
+        ("second", "article", str(last)),
+        ("Launch video", "article", str(first)),
+    ]
+    assert page["title"] == "second"
+
+
+async def test_a_listed_row_with_no_page_or_key_uses_its_id_when_the_title_is_empty(
+    manifests, declared_services, druks_db
+):
+    posts = POSTS.replace("name: text, type: text, key: true", "name: text, title: true")
+    posts = posts.replace("name: write,", "name: write, outputs: [{name: drafts}],")
+    records = await load_records(manifests, druks_db, "post_drafts", posts)
+    post = await add_row(druks_db, records.Article, {"code": "launch"})
+    draft = await add_row(druks_db, records.Draft, {"_article_id": post})
+
+    async with asgi_client(mount_app_files()) as client:
+        page = (await client.get(f"/api/post_drafts/pages/article/{post}/drafts")).json()
+
+    assert read_table(page, "list_drafts")[1] == [[f"draft {draft}"]]
+
+
+async def test_a_listed_detail_shows_the_title_in_place_of_the_key(
+    manifests, declared_services, druks_db
+):
+    posts = POSTS.replace(
+        "      - {name: text,", "      - {name: name, title: true}\n      - {name: text,"
+    )
+    records = await load_records(manifests, druks_db, "post_details", posts)
+    post = await add_row(druks_db, records.Article, {"code": "launch"})
+    await add_row(druks_db, records.Draft, {"_article_id": post, "text": "first", "name": "Intro"})
+    await add_row(druks_db, records.Draft, {"_article_id": post, "text": "second", "name": ""})
+
+    async with asgi_client(mount_app_files()) as client:
+        page = (await client.get(f"/api/post_details/pages/article/{post}/drafts")).json()
+
+    [table] = page["blocks"][0]["blocks"]
+    assert [row["detail"] for row in table["rows"]] == ["## Intro", "## second"]
+
+
+async def read_reply_page(manifests, session, name):
+    """The page of a reply and the id of the post that lists it."""
+    records = await load_records(manifests, session, name, POSTS)
+    post = await add_row(session, records.Article, {"code": "launch", "name": "Launch video"})
+    reply = await add_row(
+        session, records.Reply, {"code": "one", "article": post, "_article_id": post}
+    )
+    async with asgi_client(mount_app_files()) as client:
+        page = (await client.get(f"/api/{name}/pages/reply/{reply}")).json()
+    return page, post
+
+
+async def test_a_listed_row_links_to_the_home_list_then_its_owner(
+    manifests, declared_services, druks_db
+):
+    page, post = await read_reply_page(manifests, druks_db, "post_path")
+
+    home, owner = page["parents"]
+    assert (home["label"], home["url"]) == ("Posts", "/post_path")
+    assert (owner["label"], owner["subject"]) == (
+        "Launch video",
+        {"subjectType": "article", "subjectId": str(post)},
+    )
+
+
+async def test_a_link_cell_opens_the_row_by_its_title(manifests, declared_services, druks_db):
+    page, post = await read_reply_page(manifests, druks_db, "post_cell")
+
+    _, blocks, _ = read_row_page(page)
+    value = blocks["facts"][0]["facts"][1]["value"]
+    assert value["text"] == "Launch video"
+    assert value["link"]["subject"] == {"subjectType": "article", "subjectId": str(post)}
+
+
+async def test_a_select_shows_the_title_and_sends_the_stored_key(
+    manifests, declared_services, druks_db
+):
+    page, _ = await read_reply_page(manifests, druks_db, "post_select")
+
+    _, _, forms = read_row_page(page)
+    [field] = forms["Edit Reply"]["fields"]
+    [option] = field["options"]
+    assert (option["label"], option["value"], field["value"]) == (
+        "Launch video",
+        "launch",
+        "launch",
+    )
+
+
+async def test_a_move_to_a_list_with_the_same_key_names_the_key_of_the_titled_row(
+    manifests, declared_services, druks_db
+):
+    posts = POSTS.replace(
+        "      - {name: article,", "      - {name: name, title: true}\n      - {name: article,"
+    )
+    records = await load_records(manifests, druks_db, "post_move", posts)
+    for code in ["first", "second"]:
+        post = await add_row(druks_db, records.Article, {"code": code})
+        reply = await add_row(
+            druks_db,
+            records.Reply,
+            {"code": "one", "name": "My reply", "article": post, "_article_id": post},
+        )
+
+    async with asgi_client(mount_app_files()) as client:
+        refused = await client.post(
+            f"/api/post_move/actions/records/reply/{reply}/edit", json={"article": "first"}
+        )
+
+    assert refused.status_code == 409
+    assert "with the key 'one'" in refused.json()["detail"]
+
+
+async def test_each_tab_counts_only_the_rows_in_each_list_of_its_owner(
+    manifests, declared_services, druks_db
+):
+    records = await load_records(manifests, druks_db, "post_tabs", POSTS)
+    post = await add_row(
+        druks_db, records.Article, {"code": "getdruks/druks", "name": "Launch video"}
+    )
+    await add_row(druks_db, records.Reply, {"code": "one", "_article_id": post})
+    await add_row(druks_db, records.Reply, {"code": "other"})
+    app = get_app("post_tabs")
+    overview = next(page for page in app.pages() if page.name == "article")
+    routes = [overview, *overview.children]
+    assert [route.label for route in routes] == ["Overview", "Comments", "Drafts"]
+
+    async with asgi_client(mount_app_files()) as client:
+        for route in routes:
+            path = route.get_path({"row_id": str(post)})
+            page = (await client.get(f"/api/post_tabs/pages{path}")).json()
+            assert page["tabCounts"] == {"article.replies": 1, "article.drafts": 0}
+            assert page["title"] == "Launch video"
+
+
+async def test_only_overview_has_the_row_controls(manifests, declared_services, druks_db):
+    records = await load_records(manifests, druks_db, "post_controls", POSTS)
+    post = await add_row(druks_db, records.Article, {"code": "launch", "name": "Launch video"})
+    path = f"/api/post_controls/pages/article/{post}"
+
+    async with asgi_client(mount_app_files()) as client:
+        overview = (await client.get(path)).json()
+        comments = (await client.get(f"{path}/replies")).json()
+
+    [remove] = overview["controls"]
+    assert (remove["label"], remove["confirm"]) == (
+        "Remove Post",
+        "Remove Launch video? Druks stops the work on it.",
+    )
+    assert not comments["controls"]
+
+
+async def test_an_empty_list_tab_names_the_list_in_the_table_and_empty_message(
+    manifests, declared_services, druks_db
+):
+    records = await load_records(manifests, druks_db, "post_empty_list", POSTS)
+    post = await add_row(druks_db, records.Article, {"code": "launch"})
+
+    async with asgi_client(mount_app_files()) as client:
+        page = (await client.get(f"/api/post_empty_list/pages/article/{post}/replies")).json()
+
+    [table] = page["blocks"][0]["blocks"]
+    assert (table["title"], table["empty"]["title"]) == ("Comments", "No Comments yet.")
+
+
 PAGE_RECORDS = """
 records:
   - name: Peer
@@ -3871,7 +4244,7 @@ def read_cells(table):
     return rows
 
 
-async def test_the_page_of_a_row_shows_its_fields_its_lists_and_its_forms(
+async def test_overview_shows_the_fields_and_forms_of_the_row(
     manifests, declared_services, druks_db
 ):
     records = await load_records(manifests, druks_db, "row_page", PAGE_RECORDS)
@@ -3892,10 +4265,14 @@ async def test_the_page_of_a_row_shows_its_fields_its_lists_and_its_forms(
     await add_row(druks_db, records.Feature, {"title": "Pages", "_peer_id": peer})
 
     async with call_as(await Account.get_or_create(druks_db, "ana@example.com")) as client:
-        page = (await client.get(f"/api/row_page/pages/peer/{peer}")).json()
+        path = f"/api/row_page/pages/peer/{peer}"
+        page = (await client.get(path)).json()
+        features = (await client.get(f"{path}/features")).json()
 
     _, live, forms = read_row_page(page)
-    assert (page["title"], page["description"]) == ("getdruks/druks", "Peer")
+    assert (page["title"], page["description"]) == ("getdruks/druks", "")
+    assert page["parents"][0]["label"] == "Peers"
+    assert "table" not in live
     [remove] = page["controls"]
     assert (remove["operation"], remove["confirm"]) == (
         "remove_peer",
@@ -3906,7 +4283,6 @@ async def test_the_page_of_a_row_shows_its_fields_its_lists_and_its_forms(
         (fact["label"], fact["value"].get("text", fact["value"].get("number")))
         for fact in facts["facts"]
     ] == [
-        ("Status", None),
         ("Repo", "getdruks/druks"),
         ("Title", "Druks"),
         ("Score", 12),
@@ -3915,7 +4291,7 @@ async def test_the_page_of_a_row_shows_its_fields_its_lists_and_its_forms(
     ]
     [card] = live["card"]
     assert (card["title"], card["blocks"][0]["text"]) == ("Profile", "# Druks")
-    [features] = live["table"]
+    [features] = features["blocks"][0]["blocks"]
     # A Feature is no subject, so its key opens no page and it has no status.
     assert read_cells(features) == [["Runs", 3], ["Pages", ""]]
     assert [(field["name"], field["value"]) for field in forms["Edit Peer"]["fields"]] == [
@@ -3975,7 +4351,7 @@ async def test_the_home_page_lists_editable_rows_without_a_workflow(
     )
 
 
-async def test_an_editable_row_without_a_workflow_shows_its_fields_list_and_edit_form(
+async def test_an_editable_row_without_a_workflow_shows_its_fields_and_edit_form(
     manifests, declared_services, druks_db
 ):
     records = await load_records(manifests, druks_db, "editable_row", EDITABLE_PEERS)
@@ -3987,14 +4363,13 @@ async def test_an_editable_row_without_a_workflow_shows_its_fields_list_and_edit
 
     section, blocks, forms = read_row_page(page)
     assert not section["follows"]
-    assert list(blocks) == ["facts", "table"]
+    assert page["tabCounts"] == {"peer.features": 1}
+    assert list(blocks) == ["facts"]
     [facts] = blocks["facts"]
     assert [(fact["label"], fact["value"]["text"]) for fact in facts["facts"]] == [
         ("Repo", "acme/site"),
         ("Title", "Site"),
     ]
-    [features] = blocks["table"]
-    assert read_cells(features) == [["Pages"]]
     edit = forms["Edit Peer"]
     [field] = edit["fields"]
     assert (field["name"], field["value"]) == ("title", "Site")
@@ -4014,12 +4389,11 @@ async def test_a_link_and_a_listed_key_open_an_editable_row_without_a_workflow(
         _, [row] = read_table(home, "product")
         key, record, row_id = row[1]
         linked = (await client.get(f"/api/editable_links/pages/{record}/{row_id}")).json()
-        page = (await client.get(f"/api/editable_links/pages/product/{product}")).json()
+        page = (await client.get(f"/api/editable_links/pages/product/{product}/peers")).json()
 
     assert [section["name"] for section in home["blocks"]] == ["product"]
     assert linked["title"] == key == "acme/site"
-    _, blocks, _ = read_row_page(page)
-    [peers] = blocks["table"]
+    [peers] = page["blocks"][0]["blocks"]
     assert read_cells(peers) == [[("acme/site", str(peer)), "", 0]]
 
 
@@ -4029,7 +4403,12 @@ async def test_only_records_with_a_workflow_or_an_editable_field_have_a_page(
     await load_records(manifests, druks_db, "editable_pages", EDITABLE_PEERS)
     app = get_app("editable_pages")
 
-    assert {page.route for page in app.pages()} == {"/product/{row_id}", "/peer/{row_id}"}
+    assert {page.route for page in app.pages()} == {
+        "/product/{row_id}",
+        "/product/{row_id}/peers",
+        "/peer/{row_id}",
+        "/peer/{row_id}/features",
+    }
     assert [subject.subject_type for subject in app.subjects()] == ["product"]
 
 
@@ -4103,7 +4482,7 @@ records:
     )
 
     async with asgi_client(mount_app_files()) as client:
-        page = (await client.get(f"/api/listed_details/pages/product/{product}")).json()
+        page = (await client.get(f"/api/listed_details/pages/product/{product}/peers")).json()
 
     _, blocks, _ = read_row_page(page)
     [table] = blocks["table"]
@@ -4132,7 +4511,7 @@ async def test_a_listed_row_and_its_add_form_are_on_the_page_of_its_owner_and_no
 
     async with asgi_client(mount_app_files()) as client:
         home = (await client.get("/api/listed_peers/pages")).json()
-        page = (await client.get(f"/api/listed_peers/pages/product/{product}")).json()
+        page = (await client.get(f"/api/listed_peers/pages/product/{product}/peers")).json()
         loose = await add_row(druks_db, records.Peer, {"repo": "acme/loose"})
         home_with_loose = (await client.get("/api/listed_peers/pages")).json()
 
@@ -4162,7 +4541,7 @@ async def test_the_add_form_stays_on_the_home_page_when_the_add_cannot_name_the_
 
     async with asgi_client(mount_app_files()) as client:
         home = (await client.get("/api/listed_alone/pages")).json()
-        page = (await client.get(f"/api/listed_alone/pages/product/{product}")).json()
+        page = (await client.get(f"/api/listed_alone/pages/product/{product}/peers")).json()
 
     assert read_form(home, "peer")["title"] == "Add Peer"
     assert not read_form(page, "list_peers")
@@ -4222,7 +4601,7 @@ async def test_a_row_keeps_its_question_while_another_workflow_works(
         page = (await client.get(f"/api/row_runs/pages/peer/{peer_id}")).json()
 
     _, live, _ = read_row_page(page)
-    status = live["facts"][0]["facts"][0]["value"]["status"]
+    status = page["status"]["status"]
     assert (status["run"], status["gate"]) == (question.id, "ask")
     assert live["gate_controls"][0]["status"] == status
 
@@ -4242,6 +4621,30 @@ async def test_a_row_shows_the_workflow_that_still_works_on_it(
     table = page["blocks"][0]["blocks"][0]
     cell = table["rows"][0]["cells"][-1]
     assert cell["status"]["kind"] == watching.kind
+
+
+async def test_a_list_tab_reads_the_last_success_without_a_status_in_its_blocks(
+    manifests, declared_services, druks_db
+):
+    records = await load_records(manifests, druks_db, "row_finish", PAGE_RECORDS)
+    peer_id = await add_row(druks_db, records.Peer, {"repo": "getdruks/druks"})
+    peer = await druks_db.get(records.Peer, peer_id)
+    first = await seed_run(druks_db, kind="row_finish.compare_peer", subject=peer, state="finished")
+    await seed_run(druks_db, kind="row_finish.watch_peer", subject=peer, state="finished")
+    finished = datetime(2099, 12, 22, 15, 56, tzinfo=UTC)
+    await druks_db.execute(
+        update(workflow_status)
+        .where(workflow_status.c.workflow_uuid == first.id)
+        .values(updated_at=int(finished.timestamp() * 1000))
+    )
+    await druks_db.refresh(first, ["updated_at"])
+
+    async with asgi_client(mount_app_files()) as client:
+        page = (await client.get(f"/api/row_finish/pages/peer/{peer_id}/features")).json()
+
+    assert not page["description"]
+    assert page["status"]["status"]["kind"] == first.kind
+    assert page["status"]["status"]["finishedAt"] == "2099-12-22T15:56:00Z"
 
 
 async def test_the_page_of_a_row_with_the_sign_in_of_another_person_is_empty(
@@ -4294,6 +4697,7 @@ async def test_the_key_of_a_row_on_the_home_page_opens_the_page_of_the_row(
 
     assert {name: page.route for name, page in pages.items()} == {
         "peer": "/peer/{row_id}",
+        "peer.features": "/peer/{row_id}/features",
         "product": "/product/{row_id}",
     }
     assert link.get_address(app.name, app.pages()) == "/row_links/peer/7"

@@ -8,6 +8,12 @@ from druks.schemas import Schema
 from druks.ui import Page
 
 
+class RecordPage(Page):
+    """Druks counts the lists on each read of a row."""
+
+    tab_counts: dict[str, int]
+
+
 class ManifestInput(pydantic.BaseModel):
     """The input of a workflow of a manifest file."""
 

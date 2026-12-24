@@ -2,13 +2,19 @@ from datetime import UTC, datetime
 from decimal import Decimal
 from typing import Any
 
-from sqlalchemy import ForeignKey, Numeric
+from sqlalchemy import ForeignKey, Numeric, inspect
 from sqlalchemy.dialects.postgresql import JSONB
 from sqlalchemy.orm import Mapped, mapped_column
 from sqlalchemy.types import TypeDecorator
 
 from druks.core.utils.time import ensure_utc
 from druks.models import Base
+
+
+def read_value(model, name: str, row):
+    """The value of the field ``name`` of ``row``. Python knows a column by another name
+    than the field, as ``loader.declare_records`` says."""
+    return getattr(row, inspect(model).get_property_by_column(model.__table__.c[name]).key)
 
 
 class WatcherPosition(Base):

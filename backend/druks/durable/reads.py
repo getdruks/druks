@@ -180,6 +180,9 @@ async def _status(driving_run: Run | None) -> SubjectStatus:
     agent = None
     if not parked and driving_run.agent_calls:
         agent = driving_run.agent_calls[-1].agent
+    finished_at = None
+    if driving_run.state == RunState.FINISHED:
+        finished_at = driving_run.updated_at
     return SubjectStatus(
         state=RunState(driving_run.state),
         run=driving_run.id,
@@ -189,6 +192,7 @@ async def _status(driving_run: Run | None) -> SubjectStatus:
         failure=driving_run.failure_message,
         reason=driving_run.failure_code,
         triggered_at=driving_run.created_at,
+        finished_at=finished_at,
         account_username=driving_run.account.username,
         phase=driving_run.live_phase,
         phase_ends_at=driving_run.live_phase_ends_at,

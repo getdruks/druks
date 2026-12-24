@@ -156,6 +156,8 @@ async def note(note_id: int):
     found = await Note.get(id=note_id)
     return ui.Page(
         f"Note {note_id}",
+        status=ui.SubjectStatus(found),
+        parents=[ui.Link("Notes", page="notes")],
         description=found.gist or "Waiting for its gist.",
         blocks=[
             ui.Markdown(found.body),

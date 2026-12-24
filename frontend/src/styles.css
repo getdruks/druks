@@ -1253,11 +1253,12 @@ textarea.set-textarea { background-image: none; height: auto; min-height: 96px; 
   --dui-control-height: 40px;
 }
 .dui-parent { display: inline-block; margin-bottom: 12px; font-size: 13px; text-underline-offset: 3px; }
-.dui-page-head { display: flex; align-items: flex-end; justify-content: space-between; gap: 24px; }
+.dui-title .druks-badge { margin-left: 12px; letter-spacing: normal; }
+.dui-page-head { display: flex; align-items: flex-start; justify-content: space-between; gap: 24px; }
 .dui-page-head-copy { min-width: 0; }
 .dui-page-actions { flex: none; }
-.dui-title { max-width: 28ch; margin: 0; font-size: 28px; font-weight: 600; line-height: 36px; letter-spacing: -0.02em; text-wrap: balance; }
-.dui-description { max-width: 68ch; margin: 6px 0 0; font-size: 15px; line-height: 22px; text-wrap: pretty; }
+.dui-title { margin: 0; font-size: 26px; font-weight: 500; line-height: 1.25; letter-spacing: -0.02em; text-wrap: balance; }
+.dui-description { max-width: 104ch; margin: 6px 0 0; font-size: 15px; line-height: 1.5; color: var(--druks-color-text-secondary); text-wrap: pretty; }
 .dui-filters {
   display: flex;
   flex-wrap: wrap;
@@ -1267,10 +1268,7 @@ textarea.set-textarea { background-image: none; height: auto; min-height: 96px; 
 .dui-filters .dui-field { margin: 0; min-width: 148px; }
 .dui-filters .dui-field-label { margin-bottom: 4px; }
 
-.dui-tabs { display: flex; gap: 4px; margin: 20px 0 4px; border-bottom: 1px solid var(--druks-color-border-default); }
-.dui-tab { padding: 10px 12px; font-size: 13px; font-weight: 500; line-height: 18px; color: var(--druks-color-text-tertiary); border-bottom: 2px solid transparent; margin-bottom: -1px; text-decoration: none; transition: border-color 160ms ease, color 160ms ease; }
-.dui-tab:hover { color: var(--druks-color-text-primary); }
-.dui-tab-active { color: var(--druks-color-text-primary); border-bottom-color: var(--druks-color-accent); }
+.dui-tabs .druks-tab span, .dui-table-head h3 span + span { margin-left: 4px; color: var(--druks-color-text-tertiary); font-weight: 400; }
 
 .dui-section { margin-top: 32px; }
 .dui-section-head { display: flex; align-items: center; justify-content: space-between; gap: 20px; }
@@ -1337,8 +1335,9 @@ a.dui-card:hover { border-color: var(--druks-color-text-secondary); }
 
 @media (max-width: 720px) {
   .dui-page-head, .dui-section-head { align-items: flex-start; flex-direction: column; }
-  .dui-title { font-size: 24px; line-height: 32px; }
-  .dui-tabs { overflow-x: auto; }
+  .dui-title { font-size: 23px; }
+  .druks-tabs.dui-tabs { flex-wrap: nowrap; overflow-x: auto; padding-bottom: var(--druks-size-focus-outline-width); }
+  .dui-tabs .druks-tab { flex: none; white-space: nowrap; }
 }
 
 .dui-block-title { font-size: 16px; line-height: 24px; color: var(--druks-color-text-primary); margin: 20px 0 8px; font-weight: 600; letter-spacing: -0.005em; text-wrap: balance; }
@@ -1773,7 +1772,8 @@ a.dui-status:hover { text-decoration: underline; }
 }
 
 .dui-page > .page-shell-body > .dui-parent + .dui-page-head { margin-top: 16px; }
-.dui-page > .page-shell-body > .dui-tabs { margin-top: 20px; }
+.dui-page > .page-shell-body > .dui-tabs { margin-top: 24px; }
+.dui-page > .page-shell-body > .dui-tabs + * { margin-top: 24px; }
 
 .dui-section, .dui-card, .dui-column { display: flex; flex-direction: column; }
 .dui-section { gap: 16px; }
@@ -1793,7 +1793,7 @@ a.dui-status:hover { text-decoration: underline; }
 .dui-card-title,
 .dui-card-desc { overflow-wrap: anywhere; }
 
-:is(.dui-action, .dui-link, .dui-tab, .dui-retry, .dui-parent, .dui-checkbox,
+:is(.dui-action, .dui-link, .dui-retry, .dui-parent, .dui-checkbox,
     .dui-choice input, .dui-input, .dui-gallery-item, .dui-dialog-close,
     .dui-decision .review-btn, a.dui-card):focus-visible {
   outline: 2px solid var(--druks-color-accent);

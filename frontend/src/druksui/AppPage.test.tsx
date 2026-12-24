@@ -1,5 +1,6 @@
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query'
-import { cleanup, fireEvent, render, screen, waitFor } from '@testing-library/react'
+import { cleanup, fireEvent, render, screen, waitFor, within } from '@testing-library/react'
+import type { ContextType } from 'react'
 import { afterEach, describe, expect, it, vi } from 'vitest'
 import { Router } from 'wouter'
 import { memoryLocation } from 'wouter/memory-location'
@@ -8,6 +9,7 @@ import { api } from '../api/client'
 import type { App, PageSnapshot } from '../api/types'
 import { ActionMessages } from './ActionBar'
 import { AppPage } from './AppPage'
+import { AppPathContext } from './pages'
 
 vi.mock('../api/client', () => ({
   api: { listApps: vi.fn(), readPage: vi.fn() },
@@ -81,7 +83,12 @@ const ROSTER = [
   },
 ] as App[]
 
-function renderAt(location: string, page: string, snapshot: PageSnapshot) {
+function renderAt(
+  location: string,
+  page: string,
+  snapshot: PageSnapshot,
+  appPath: ContextType<typeof AppPathContext> = null,
+) {
   listApps.mockResolvedValue(ROSTER)
   readPage.mockResolvedValue(snapshot)
   const memory = memoryLocation({ path: location, record: true })
@@ -89,7 +96,9 @@ function renderAt(location: string, page: string, snapshot: PageSnapshot) {
   return render(
     <QueryClientProvider client={queryClient}>
       <Router hook={memory.hook} searchHook={memory.searchHook}>
-        <ActionMessages><AppPage app="field_notes" page={page} /></ActionMessages>
+        <AppPathContext.Provider value={appPath}>
+          <ActionMessages><AppPage app="field_notes" page={page} /></ActionMessages>
+        </AppPathContext.Provider>
       </Router>
     </QueryClientProvider>,
   )
@@ -209,15 +218,15 @@ describe('a declared page', () => {
 
 describe('tabs', () => {
   it('shows the parent first, then its static children in declaration order', async () => {
-    const { container } = renderAt('/field_notes', 'notes', NOTES)
+    renderAt('/field_notes', 'notes', NOTES)
 
-    await waitFor(() => expect(container.querySelector('.dui-tabs')).toBeTruthy())
-    const tabs = Array.from(container.querySelectorAll('.dui-tab'), (tab) => tab.textContent)
+    const strip = await screen.findByRole('navigation', { name: /page tabs/ })
+    const tabs = within(strip).getAllByRole('link').map(tab => tab.textContent)
     expect(tabs).toEqual(['notes', 'recent notes'])
   })
 
   it('takes the current tab from the URL', async () => {
-    const { container } = renderAt('/field_notes/recent', 'recent_notes', {
+    renderAt('/field_notes/recent', 'recent_notes', {
       title: 'Recent notes',
       description: '',
       controls: [],
@@ -225,13 +234,12 @@ describe('tabs', () => {
       follows: null,
     })
 
-    await waitFor(() => expect(container.querySelector('.dui-tab-active')).toBeTruthy())
-    expect(container.querySelector('.dui-tab-active')?.textContent).toBe('recent notes')
-    expect(container.querySelector('[aria-current="page"]')?.textContent).toBe('recent notes')
+    const current = await screen.findByRole('link', { current: 'page' })
+    expect(current.textContent).toBe('recent notes')
   })
 
   it('carries the route parameter into a detail page tab', async () => {
-    const { container } = renderAt('/field_notes/notes/7', 'note', {
+    renderAt('/field_notes/notes/7', 'note', {
       title: 'Note 7',
       description: '',
       controls: [],
@@ -239,10 +247,8 @@ describe('tabs', () => {
       follows: null,
     })
 
-    await waitFor(() => expect(container.querySelector('.dui-tabs')).toBeTruthy())
-    const hrefs = Array.from(container.querySelectorAll('.dui-tab'), (tab) =>
-      tab.getAttribute('href'),
-    )
+    const strip = await screen.findByRole('navigation', { name: /page tabs/ })
+    const hrefs = within(strip).getAllByRole('link').map(tab => tab.getAttribute('href'))
     expect(hrefs).toEqual(['/field_notes/notes/7', '/field_notes/notes/7/history'])
   })
 
@@ -261,6 +267,38 @@ describe('tabs', () => {
 })
 
 describe('the parent link', () => {
+  it('uses the path of the row in place of the back link', async () => {
+    renderAt('/field_notes/notes/7', 'note', {
+      ...NOTES,
+      parents: [
+        { block: 'link', label: 'Posts', page: 'notes', arguments: {}, url: '', subject: null },
+        { block: 'link', label: 'Launch video', page: 'note', arguments: { note_id: '3' }, url: '', subject: null },
+      ],
+    })
+
+    const path = await screen.findByRole('navigation', { name: 'App path' })
+    expect(path.textContent).toBe('Posts / Launch video')
+    expect(screen.queryByRole('link', { name: 'notes' })).toBeNull()
+    expect(Array.from(path.querySelectorAll('a'), link => link.getAttribute('href'))).toEqual([
+      '/field_notes', '/field_notes/notes/3',
+    ])
+  })
+
+  it('puts the parents between the app and its settings on one path without a column', async () => {
+    renderAt('/field_notes/notes/7', 'note', {
+      ...NOTES,
+      parents: [{ block: 'link', label: 'Notes', page: 'notes', arguments: {}, url: '', subject: null }],
+    }, {
+      home: <a href="/field_notes">Field Notes</a>,
+      controls: <a href="/apps/field_notes/settings" aria-label="Settings" />,
+    })
+
+    await screen.findByRole('link', { name: 'Notes' })
+    const path = screen.getByRole('navigation', { name: 'App path' })
+    expect(path.textContent).toBe('Field Notes / Notes')
+    expect(within(path).getAllByRole('link').at(-1)).toBe(screen.getByRole('link', { name: 'Settings' }))
+  })
+
   it('takes a parameterized detail page back to its longest declared prefix', async () => {
     renderAt('/field_notes/notes/7', 'note', {
       title: 'Note 7',

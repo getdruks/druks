@@ -267,9 +267,11 @@ class Entry(Part):
 
 
 class Field(Entry):
-    """A field of a record. A field with ``choices`` needs no ``type``: it holds text."""
+    """A field of a record. A field with ``choices`` or ``title: true`` needs no ``type``.
+    It holds text."""
 
     key: bool = False
+    title: bool = False
     editable: bool = False
     covers: list[Slug] = pydantic.Field([], alias="of")
 
@@ -287,6 +289,10 @@ class Field(Entry):
         return self.type not in ("user", "file", "approval") and not (
             self.many and self.type in records
         )
+
+    def model_post_init(self, context: object) -> None:
+        if self.title and "type" not in self.model_fields_set:
+            self.type = "text"
 
     @model_validator(mode="after")
     def refuse_no_type(self) -> "Field":
@@ -359,7 +365,7 @@ class Field(Entry):
     @classmethod
     def refuse_a_name_that_druks_keeps(cls, name: str) -> str:
         # Druks shows ``key`` for the row on each screen, run and event, and ``status``
-        # is the state of the latest run of the row.
+        # is the state of the work on the row.
         if name in {"id", "key", "status", "created_at", "updated_at"}:
             raise PydanticCustomError(
                 "reserved_name",
@@ -414,10 +420,21 @@ class Saves(Part):
 
 class Record(Part):
     name: RecordName
+    label: str | None = None
     description: str | None = None
     columns: list[str] = []
     fields: Annotated[list[Field], AfterValidator(refuse_a_name_twice)]
     saves: Saves | None = None
+
+    def get_label(self) -> str:
+        return self.label or make_label(self.name)
+
+    def get_list_label(self) -> str:
+        return f"{self.get_label()}s"
+
+    @property
+    def title_field(self) -> Field | None:
+        return next((field for field in self.fields if field.title), None)
 
     def find_list_of(self, listed: "Record") -> Field | None:
         """The ``many`` field of this record that lists rows of ``listed``."""
@@ -479,6 +496,17 @@ class Record(Part):
                 "The fields {names} each have 'key'. A record has at most one key. Keep "
                 "one of them.",
                 {"names": " and ".join(keys)},
+            )
+        return self
+
+    @model_validator(mode="after")
+    def refuse_two_titles(self) -> "Record":
+        titles = [field.name for field in self.fields if field.title]
+        if len(titles) > 1:
+            raise PydanticCustomError(
+                "two_titles",
+                "The fields {names} each have 'title'. Keep 'title' on one field.",
+                {"names": " and ".join(titles)},
             )
         return self
 

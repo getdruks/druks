@@ -4,16 +4,27 @@ from pydantic import Field, model_validator
 
 from druks.schemas import Schema
 
-from .blocks import Action, Block, Columns, Link, Part, Watched, iter_parts
+from .blocks import (
+    Action,
+    Block,
+    Columns,
+    Link,
+    Part,
+    SubjectStatus,
+    Watched,
+    iter_parts,
+)
 from .fields import Field as PageField
 
 
 class Page(Schema):
     """One screen, as a page function projects it. The shared dashboard renders
-    it, and rereads it on every snapshot of what ``follows`` watches."""
+    it, and rereads it when a subject in ``follows`` or ``status`` changes."""
 
     title: str
     description: str = ""
+    status: SubjectStatus | None = None
+    parents: list[Link] = Field(default_factory=list)
     controls: list[Action | Link] = Field(default_factory=list)
     filters: list[PageField] = Field(default_factory=list)
     blocks: list[Block] = Field(default_factory=list)
@@ -25,10 +36,11 @@ class Page(Schema):
     @model_validator(mode="after")
     def _blocks_sit_where_they_work(self) -> "Page":
         regions: set[str] = set()
-        for control in self.controls:
-            control.check_placement(followed=bool(self.follows), regions=regions)
-        for block in self.blocks:
-            block.check_placement(followed=bool(self.follows), regions=regions)
+        followed = bool(self.follows or self.status)
+        if self.status:
+            self.status.check_placement(followed=followed, regions=regions)
+        for part in [*self.parents, *self.controls, *self.blocks]:
+            part.check_placement(followed=followed, regions=regions)
         splits = [part for part in self.iter_parts(Columns) if part.layout == "split"]
         sole = self.blocks[0] if len(self.blocks) == 1 else None
         if splits and not (len(splits) == 1 and sole is splits[0]):
@@ -46,4 +58,8 @@ class Page(Schema):
     def subjects(self) -> list[tuple[str, str]]:
         """The ``(subject_type, subject_id)`` of every status and gate on the page,
         however deep. A read gets where the work on each of them stands."""
-        return [subject for block in self.blocks for subject in block.subjects()]
+        subjects = [subject for block in self.blocks for subject in block.subjects()]
+        if self.status:
+            subject = self.status.subject
+            subjects.append((subject.subject_type, subject.subject_id))
+        return subjects

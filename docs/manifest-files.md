@@ -53,8 +53,8 @@ First the check decides what one file can decide by itself:
 - The check converts no value. It refuses `key: "yes"`, because `key` takes
   `true` or `false`.
 - A type is `text`, `markdown`, `number`, `boolean`, `time`, `slug`,
-  `repository`, `user`, `file`, `approval` or a name. A field of a record has a `type` or
-  `choices`. A field with `choices` and no `type` holds text. Each choice is a
+  `repository`, `user`, `file`, `approval` or a name. A field of a record needs a
+  `type` unless it has `choices` or `title: true`. Both default to text. Each choice is a
   text, so a `number`, a `boolean`, a `time`, a `user`, a `file` and an
   `approval` have no `choices`.
 - A `user` holds one user of Druks, so it has no `many`, and it is not the
@@ -80,7 +80,7 @@ First the check decides what one file can decide by itself:
   `many`, because a key holds one value.
 - Each entry of `columns` is a field of the record or `status`, once. No
   column is a `markdown` field. If the rows have a page, `columns` must
-  include the key field when the record has one. See
+  include the key field or the title field when the record has a key. See
   [The home page of an App file](#the-home-page-of-an-app-file).
 - The `name` of a record is letters, digits and underscores, and it starts
   with a letter, such as `PeerRepo`. A record does not take the name of a
@@ -409,7 +409,7 @@ app, a service of Druks that `druks.toml` does not turn off or a Service file.
   field of that type holds one sign-in.
 - A field does not take the name `id`, `key`, `status`, `created_at` or
   `updated_at`. Druks keeps these names for its own values of a record. `key`
-  is the name that Druks shows for a row on each screen, run and event.
+  identifies a row. Its [title](#the-page-of-a-row) names it on screen.
   `status` shows where the work on the row stands. A field takes each other
   name, such as `session` or `peer_id`.
 - No two records of the installation have one name, in one App file or in
@@ -1226,8 +1226,7 @@ table of the class, such as `insert(Peer.__table__).values(repo=...)`:
 
 The `key` field must have a value, and no two rows have the same key. The key
 of a listed record is unique only among the rows of one owner row. Each other
-column can be empty. A
-record shows itself by the value of its `key` field.
+column can be empty. See [The page of a row](#the-page-of-a-row) for the name of a row.
 
 Druks makes one add action for each record that a workflow of the file works
 on. The action is the route `POST /api/<app>/actions/records/<record>/add`,
@@ -1240,7 +1239,8 @@ With `saves.in`, an event can add a row to a list, as a step can. The actions on
 row whose key is a sign-in are only for the person who signed in: see
 [A row that holds a sign-in](#a-row-that-holds-a-sign-in).
 
-The body of the add holds the `key` field and the inputs of each workflow that
+The add takes the title field if the record has one. Otherwise it takes the
+key field if present. It also takes the inputs of each workflow that
 runs `onRecordAdd` on the record, with the types and the limits of the table
 above. An input that one of these workflows requires is required. An input
 that the call leaves out takes its `default`, a required one too, or else stays
@@ -1249,17 +1249,18 @@ that is not required and holds an empty text stays empty. An input
 named like a field gives the value of that field. Druks checks each other
 input and gives it to the runs that the add starts, and does not keep it in
 the row. An input that holds rows of a record is not in the
-add. The `help` of the `key` field, or of an input, or else of the field that
+add. The `help` of the title or key field, of an input, or of the field that
 gives the type of the input, is the description of its argument in the tool.
 
 The value of a field that links to a record is the key of one row of that
 record. When the record lists this record in a `many` field, the new row also
 joins the list of that row. A value outside the choices or the limits, or a
 key that names no row or more than one row, is a 422 that names the field, and
-Druks makes no row. A key that is taken is a 409 that names the key. The key of
-a listed record is taken only among the rows of its owner row.
+Druks makes no row. A duplicate key gives a 409. If Druks made the key from
+the title, it marks the title field. The key of a listed record is taken only
+among the rows of its owner row.
 
-Druks asks GitHub about each `repository` value of the body: the `key` field,
+Druks asks GitHub about each `repository` value of the body: the title or key field,
 and each input of the type `repository`. A `many` value is read name by name.
 When the GitHub App of the installation covers the repository, Druks reads it
 through the App. Else Druks reads it with no token, which works for a public
@@ -1386,7 +1387,7 @@ it to the edit, the remove and the start. The list reads only. It answers
 }
 ```
 
-`key` is the value that the row shows itself by, and null for a record with
+`key` is the stored key of the row, and null for a record with
 no key field. `fields` holds each field by its name. A link holds the `id`
 and the `key` of the linked row, or null. A `many` field that lists a record
 is not in `fields`: the list of that record gives its rows, and `owner` gives
@@ -1525,10 +1526,11 @@ records:
       - {name: compared_at, type: time}
 ```
 
-With no `columns`, the list shows the key, then each other field in the order
+A title field always comes first and replaces the key. With no `columns`,
+the list shows the title or key, then each other field in the order
 of the file, then `status`. Only a record that a workflow works on has
 `status`. A `markdown` field has no column, because a cell holds one line. A
-record with no key gets a first column that shows the record name and the id
+record with no title or key gets a first column that shows the record name and the id
 of the row, such as "peer 3". Each cell shows its field:
 
 | Field | Cell |
@@ -1540,15 +1542,15 @@ of the row, such as "peer 3". Each cell shows its field:
 | `user` | The username. |
 | `file` | The name of the file, which opens it. "The file is gone." when someone deleted the file. |
 | `approval` | The username and the time while the approved values match the row. |
-| The key | The key, which opens [the page of the row](#the-page-of-a-row). |
-| A record | The key of the linked row. It opens the page of that row if it has one. |
+| The title or key | The name of the row, which opens [the page of the row](#the-page-of-a-row). |
+| A record | The title or key of the linked row. It opens the page of that row if it has one. |
 | `many` with a record | The number of rows that the field lists. |
 | `many` with a plain type | The values, joined by commas. |
 
 An empty value is an empty cell. The title of a column is the `label` of its
 field. With no `label`, Druks makes one from the name: it turns each
 underscore into a space and capitalizes the first letter, so `compared_at` is
-"Compared at". The title of a list is the name of its record. The table of an
+"Compared at". Druks adds "s" to the record label for the list title. The table of an
 `ask` step titles its columns the same way.
 
 If the record has an add action, a form such as "Add Peer" goes under the
@@ -1572,7 +1574,7 @@ field of its type:
 | `choices` | A select of the choices. |
 | `user` | A select of the usernames of the users who can use the app. |
 | `file` | An upload of one file of at most 25 MB. The field starts empty. |
-| A record | A select of the keys of the rows of that record. |
+| A record | A select that shows the title of each row and sends its key. |
 | `many` with a plain type or `choices` | A text box with one value on each line. |
 | A service | A select of your own sign-ins to the service. |
 | An input with `fields` | A table of rows, with a column for each field. With `many`, "Add row" adds a row up to `maxItems`. With no `many`, the table holds one row at most. An empty cell is null. |
@@ -1602,38 +1604,67 @@ home page instead.
 
 ### The page of a row
 
-Each row has a page at `/<app>/<record>/<id>` if a workflow of the file works
-on its record or the record has an `editable` field. The key cell in a list
-and a link to the row open its page. A decision on the Dashboard also opens
-the page. The title of the page is the key of the row, or the name of the
-record and the id of the row for a record with no key. The page
-of a row that holds a sign-in opens only for the person who signed in. For
-anyone else it says that no such row exists.
+A row has a page at `/<app>/<record>/<id>` if a workflow works on its record
+or the record has an `editable` field. A link to the row opens Overview. A
+decision on the Dashboard opens the same page. Only the person who owns a
+sign-in can open the page of its row. For anyone else it says that no such
+row exists.
 
-When no workflow works on the record, the page shows the fields, the rows
-that the row lists and the edit form. It has no status or question.
+```yaml
+records:
+  - name: Article
+    label: Post
+    fields:
+      - {name: code, type: slug, key: true}
+      - {name: name, title: true}
+```
 
-When a workflow works on the record, the page shows the work of the row in
-one part that updates while runs move:
+The `label` names one row. Here Druks shows "Add Post", "Remove Post" and
+"Posts". With no label, Druks makes one from the record name.
 
-- [Where the work on the row stands](druks-ui.md#where-the-work-stands), as
-  the status cell of the home page shows it, and then each field of the row
-  with its cell, in the order of the file. The status value is empty when
-  nothing needs an answer, nothing works and no failure is left. A
-  link opens the page of the linked row. A `markdown` field shows as formatted
-  text under its label. A `file` field shows under its label: an image, an MP4
-  video that plays in the page, or else a link that opens the file. A file that
-  someone deleted shows "The file is gone."
-- The question of an `ask` step that waits on the row, with its answer.
-- For each `many` field that lists a record, a table of the rows that it lists,
-  in the `columns` of the listed record. The key opens the page of the listed
-  row if it has one. Only a record that a workflow works on has `status`. A list
-  of a record that a workflow works on is a part of its own. It
-  updates while runs move on its rows. Under it is the form that adds a row to
-  the list, such as "Add Peer". The form has no field for the link to this row,
-  because it always sends this row.
+Give at most one field `title: true`. It holds one text, slug or repository.
+The default type for a title is text. Druks uses the title in lists, links,
+messages and the page heading. An empty or missing title shows the key.
+With neither value, Druks shows the record name and the row id.
 
-Under these parts, a form edits the row when the record has an `editable` field. It has
+When a record has a title field, its add form asks for the title. Druks
+keeps that text. Give the key a separate text or slug field without choices.
+Druks makes its value from the title. It keeps letters and digits, uses
+lower case and puts one hyphen between groups. "Pricing page" gives `pricing-page`. Druks marks the
+title if the key exists or the title has no letter or digit.
+
+The path above the title links to the list on the app home page. Each row
+that lists the next one adds a link. For example, "Posts / Launch video"
+opens the list and the post. In an app with no column, the app name comes
+first, as in "Peer Tracker / Products".
+
+When no workflow works on the record, the page shows the fields and edit form
+on Overview and the listed rows on their tabs. It has no status or question.
+
+The page updates when the [state](druks-ui.md#where-the-work-stands) of the
+row changes. An open question shows "Needs you". A failure shows "Failed".
+Neither has a workflow line. While a workflow works on the row, the badge
+says "Working" and the line names the workflow and shows how long ago it
+started. The page shows no badge when nothing needs an answer, nothing
+works and no failure is left. After success, the line names the last
+workflow to finish and shows when it finished.
+
+Overview shows the facts, the open question and a card for each nonempty
+`markdown` or `file` field. A link opens the page of the linked row.
+A `markdown` field shows as formatted text under its label. A `file` field
+shows under its label: an image, an MP4 video that plays in the page, or
+else a link that opens the file. A file that someone deleted shows "The
+file is gone."
+
+Each `many` field that lists a record adds a tab in file order. The tab
+shows the field label and the row count. The field label is the table title.
+Druks shows the row count beside each table title. The table uses the
+`columns` of that record. Only a record that a workflow works on has
+`status`. A list follows work on its rows. If the add form takes a link to
+the owner, it appears below the table. The form has no field for the link
+to this row, because it always sends this row.
+
+On Overview, a form edits the row when the record has an `editable` field. It has
 one field for each value of the edit, as the add form has, and each field
 starts with the value of the row. An upload starts empty, and an edit that
 leaves it empty keeps the file of the row. A button under the form removes the
@@ -1642,9 +1673,9 @@ runs `onDemand` has a form that starts it on the row. Its button is the
 `label` of the workflow, or "Start" and its name. Each input starts with its
 `default`. An input named like a field starts empty, and a start that leaves
 it empty takes the value of the row. A workflow whose inputs hold rows inside a
-row has no form. Only a record that a workflow works on has Remove.
-Remove asks first, cancels the runs of the row that still go, and opens the
-home page.
+row has no form. Only a record that a workflow works on has a Remove button.
+It appears on Overview. Remove asks first, cancels the runs of the row that
+still go, and opens the home page.
 
 When the `python` package of the file declares a page with `subject=` for a
 record, that page is the page of its rows instead.

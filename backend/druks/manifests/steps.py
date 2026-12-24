@@ -1797,8 +1797,9 @@ def get_asked(
     item of a ``many`` text is one question. Each other value is one block of the
     context, by its type: a ``markdown`` is a ``ui.Markdown``, a ``text`` is a
     ``ui.Text``, a ``file`` is what ``pages.get_file_block`` gives, and rows are a
-    ``ui.Table`` with one column for each plain field. The step shows each other type that
-    it approves as text with the label of the field. An empty value gives nothing."""
+    ``ui.Table`` of plain fields. A title field comes first and replaces the key.
+    The step shows other values that it approves as text with the field label.
+    An empty value gives nothing."""
     questions = []
     blocks = []
     for name, declaration in asked:
@@ -1821,6 +1822,14 @@ def get_asked(
                 for field in (listed.fields if listed else declaration.fields)
                 if not field.many and field.type not in records
             ]
+            if listed and listed.title_field:
+                title = listed.title_field
+                fields = [title, *(field for field in fields if not field.key and not field.title)]
+                if key := next((field for field in listed.fields if field.key), None):
+                    value = [
+                        {**row, title.name: row.get(title.name) or str(row[key.name])}
+                        for row in value
+                    ]
             blocks.append(
                 ui.Table(
                     columns=[ui.TableColumn(field.get_label()) for field in fields],
@@ -2461,7 +2470,8 @@ async def list_tick_starts(
     ``IS_UNCHANGED`` says. The tick asks with no transaction open. It writes nothing,
     so a step that runs again lists the same rows.
 
-    Each row shows by its key, or by "row <id>" when it belongs to one account. Give the
+    Each row shows by its title, or by its key if the title is absent or empty.
+    A row that belongs to one account shows as "row <id>". Give the
     starts, each as ``start_listed`` takes it and with how its row shows as ``name``; the
     rows not started, each with its empty needs; and the rows that did not change, each
     with the version that its last finished run saved."""
