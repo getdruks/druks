@@ -1320,6 +1320,8 @@ class Markdown:
 ```
 
 The shell renders the markdown. It strips raw HTML.
+When `Markdown` is the only block of a `Card` that is no link, the shell shows
+about six lines of a longer text, with **Show more** to open the rest.
 
 ### Quote
 

@@ -1,5 +1,5 @@
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query'
-import { cleanup, fireEvent, render, screen, waitFor } from '@testing-library/react'
+import { act, cleanup, fireEvent, render, screen, waitFor } from '@testing-library/react'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { Router } from 'wouter'
 import { memoryLocation } from 'wouter/memory-location'
@@ -317,6 +317,104 @@ describe('Cards', () => {
       dropEffect: 'move',
     }
   }
+
+  describe('Markdown in a card', () => {
+    const profile: CardBlock = {
+      ...card('Profile'),
+      blocks: [{ block: 'markdown', text: '**First paragraph**\n\nLast paragraph' }],
+    }
+    let height: number
+    let resize: () => void
+
+    beforeEach(() => {
+      height = 300
+      vi.spyOn(HTMLElement.prototype, 'getBoundingClientRect').mockImplementation(function (this: HTMLElement) {
+        if (this.tagName === 'A') {
+          const top = this.textContent === 'First' ? 220 : 420
+          return new DOMRect(0, top, 60, 20)
+        }
+        return new DOMRect(0, 200, 500, height)
+      })
+      vi.stubGlobal('ResizeObserver', class {
+        constructor(measure: () => void) { resize = measure }
+        observe() {}
+        disconnect() {}
+      })
+    })
+
+    afterEach(() => {
+      vi.restoreAllMocks()
+      vi.unstubAllGlobals()
+    })
+
+    it('folds only the Markdown that fills a card and keeps it open after a press', () => {
+      const blocks: Block[] = [
+        profile,
+        { block: 'markdown', text: 'Outside' },
+        { ...card('Notes'), blocks: [{ block: 'markdown', text: 'Inside' }, { block: 'divider' }] },
+      ]
+      const { rerender } = render(<Blocks blocks={blocks} />)
+      const more = screen.getByRole('button', { name: 'Show more' })
+      const text = document.getElementById(more.getAttribute('aria-controls')!)!
+      expect(text.contains(screen.getByText('First paragraph'))).toBe(true)
+      expect(text.style.maxHeight).toBe('152.4px')
+      expect(text.style.overflow).toBe('clip')
+
+      fireEvent.click(more)
+      // The text stays open when the page reads itself again.
+      rerender(<Blocks blocks={blocks} />)
+
+      expect(text.style.maxHeight).toBe('')
+      expect(text.contains(screen.getByText('Last paragraph'))).toBe(true)
+      expect(screen.queryByRole('button')).toBeNull()
+    })
+
+    it('offers Show more only while the text exceeds the fold height', () => {
+      height = 153
+      renderBlocks([profile])
+      const more = screen.getByRole('button', { name: 'Show more' })
+      const text = document.getElementById(more.getAttribute('aria-controls')!)!
+
+      height = 152.4
+      act(() => resize())
+      expect(screen.queryByRole('button')).toBeNull()
+      expect(text.style.maxHeight).toBe('')
+
+      height = 200
+      act(() => resize())
+      expect(screen.getByRole('button', { name: 'Show more' })).toBeTruthy()
+    })
+
+    it('keeps links below the fold out of keyboard focus until Show more opens the text', () => {
+      renderBlocks([{
+        ...profile,
+        blocks: [{ block: 'markdown', text: '[First](/first)\n\n[Last](/last)' }],
+      }])
+      expect(screen.getByRole('link', { name: 'First' }).hasAttribute('inert')).toBe(false)
+      expect(screen.getByRole('link', { name: 'Last' }).hasAttribute('inert')).toBe(true)
+      const more = screen.getByRole('button', { name: 'Show more', expanded: false })
+      expect(more.tagName).toBe('BUTTON')
+      expect(more.tabIndex).toBe(0)
+      more.focus()
+      expect(document.activeElement).toBe(more)
+
+      // jsdom does not send the native click for Enter.
+      expect(fireEvent.keyDown(more, { key: 'Enter' })).toBe(true)
+      fireEvent.click(more, { detail: 0 })
+
+      expect(document.activeElement?.id).toBe(more.getAttribute('aria-controls'))
+      const last = screen.getByRole('link', { name: 'Last' })
+      expect(last.hasAttribute('inert')).toBe(false)
+      last.focus()
+      expect(document.activeElement).toBe(last)
+    })
+
+    it('folds no card that is a link', () => {
+      renderBlocks([{ ...ticketCard('Note', '7'), blocks: profile.blocks }])
+      expect(screen.getByRole('link').getAttribute('href')).toBe('/field_notes/notes/7')
+      expect(screen.queryByRole('button', { name: 'Show more' })).toBeNull()
+    })
+  })
 
   it('shows one card for each thing, under the title', () => {
     const { container } = renderBlocks([

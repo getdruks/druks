@@ -1,4 +1,7 @@
-import { createContext, useContext, useEffect, useId, useRef, useSyncExternalStore } from 'react'
+import {
+  createContext, useContext, useEffect, useId, useLayoutEffect, useRef, useState,
+  useSyncExternalStore, type ReactNode,
+} from 'react'
 import { Link as RouteLink } from 'wouter'
 
 import type { Action, Block, CardBlock } from '../api/types'
@@ -217,6 +220,10 @@ function BlockContent({ block }: { block: Block }) {
         </div>
       )
     case 'card':
+      // A card that is a link opens the whole text, so only a plain card folds.
+      if (!block.link && block.blocks.length === 1 && block.blocks[0]!.block === 'markdown') {
+        return <MarkdownCard block={block} />
+      }
       return <CardPanel block={block} />
     case 'cards':
       if (!block.drop) return <CardsStatic block={block} />
@@ -256,7 +263,74 @@ function BlockContent({ block }: { block: Block }) {
   }
 }
 
-function CardPanel({ block }: { block: CardBlock }) {
+// Six lines of text at 14px and a line height of 1.6, with the gaps between paragraphs.
+const MARKDOWN_FOLD_HEIGHT = 152.4
+
+/** A card whose only block is a long text shows the first part of the text and
+ * "Show more". The text stays open after the press. */
+function MarkdownCard({ block }: { block: CardBlock }) {
+  const textId = useId()
+  const text = useRef<HTMLDivElement>(null)
+  const [isLong, setIsLong] = useState(false)
+  const [isOpen, setIsOpen] = useState(false)
+  const isFolded = isLong && !isOpen
+
+  // The text draws its links again on each render, so each render marks them again.
+  useLayoutEffect(() => {
+    if (isOpen) return
+    const content = text.current!.querySelector('.dui-markdown')!
+    // A code block or a table that scrolls takes focus as a link does.
+    const controls = content.querySelectorAll('a, pre, table')
+    function measure() {
+      const { top, height } = content.getBoundingClientRect()
+      const isOverFold = height > MARKDOWN_FOLD_HEIGHT
+      setIsLong(isOverFold)
+      // The keyboard must not reach a control that the fold hides.
+      controls.forEach((control) => {
+        const isHidden = isOverFold && control.getBoundingClientRect().bottom > top + MARKDOWN_FOLD_HEIGHT
+        control.toggleAttribute('inert', isHidden)
+      })
+    }
+    measure()
+    const observer = new ResizeObserver(measure)
+    observer.observe(content)
+    return () => {
+      observer.disconnect()
+      controls.forEach((control) => control.removeAttribute('inert'))
+    }
+  })
+
+  return (
+    <CardPanel block={block}>
+      <div
+        className="dui-card-markdown"
+        id={textId}
+        ref={text}
+        tabIndex={-1}
+        style={isFolded ? { maxHeight: MARKDOWN_FOLD_HEIGHT, overflow: 'clip' } : undefined}
+      >
+        <Blocks blocks={block.blocks} />
+      </div>
+      {isFolded && (
+        <button
+          type="button"
+          className="druks-action-link dui-show-more"
+          aria-controls={textId}
+          aria-expanded={false}
+          onClick={() => {
+            setIsOpen(true)
+            // The button goes away, and the focus would go with it.
+            text.current!.focus({ preventScroll: true })
+          }}
+        >
+          Show more
+        </button>
+      )}
+    </CardPanel>
+  )
+}
+
+function CardPanel({ block, children }: { block: CardBlock; children?: ReactNode }) {
   const { app, pages, path } = useContext(PagesContext)
   const wrapHref = block.link && !block.controls.length ? hrefForLink(block.link, app, pages) : ''
   const title = block.title && (
@@ -272,7 +346,7 @@ function CardPanel({ block }: { block: CardBlock }) {
     <>
       {title}
       {block.description && <div className="dui-card-desc dim">{block.description}</div>}
-      <Blocks blocks={block.blocks} />
+      {children ?? <Blocks blocks={block.blocks} />}
       <Controls controls={block.controls} />
     </>
   )
