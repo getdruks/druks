@@ -602,13 +602,13 @@ async def deliver_command(
             await save_start_results(
                 session, conversation, message, [f"{tool} returned {to_json(result).decode()}."]
             )
+            # A tool that starts a workflow answers with the id of the run, alone or
+            # beside a message.
             try:
-                start = WorkflowStart.model_validate(result)
+                run_id = WorkflowStart.model_validate(result).id
             except ValidationError:
-                run = None
-            else:
-                run = await session.get(Run, start.id)
-            if run:
+                run_id = str(result)
+            if run := await session.get(Run, run_id):
                 answer = f"{run.workflow.get_label()} started."
                 if link := run.get_link():
                     answer += f" [Open the run]({link})"

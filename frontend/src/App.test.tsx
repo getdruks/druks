@@ -330,7 +330,7 @@ describe('personal dock', () => {
     expect(dockLinks()).toEqual(['Home', 'Chat', 'Headless', 'Settings'])
   })
 
-  it('keeps the other pins when adding a search result', async () => {
+  it('keeps the other pins and the app that is not available when adding a search result', async () => {
     preferences.dockApps = ['absent', 'headless']
     renderApp('/')
     const list = openAllApps()
@@ -338,7 +338,7 @@ describe('personal dock', () => {
     fireEvent.change(list.getByRole('searchbox'), { target: { value: 'Notes' } })
     fireEvent.click(list.getByRole('button', { name: 'Keep Notes in the dock', pressed: false }))
     await list.findByRole('button', { name: 'Keep Notes in the dock', pressed: true })
-    expect(preferences.dockApps).toEqual(['headless', 'notes'])
+    expect(preferences.dockApps).toEqual(['headless', 'notes', 'absent'])
   })
 
   it('blocks pin and move actions while the dock saves', async () => {
@@ -375,6 +375,17 @@ describe('personal dock', () => {
     fireEvent.click(move)
     await waitFor(() => expect(dockLinks()).toEqual(['Home', 'Chat', 'External', 'Notes', 'Headless', 'Settings']))
     expect(list.queryByRole('alert')).toBeNull()
+  })
+
+  it('keeps the message of another action when the dock saves', async () => {
+    renderApp('/external')
+    fireEvent.click(await screen.findByRole('button', { name: 'Save' }))
+    expect(screen.getByText('Saved.')).toBeTruthy()
+    const list = openAllApps()
+    fireEvent.click(await list.findByRole('button', { name: 'Move Notes down' }))
+
+    await waitFor(() => expect(dockLinks()).toEqual(['Home', 'Chat', 'External', 'Notes', 'Headless', 'Settings']))
+    expect(screen.getByText('Saved.')).toBeTruthy()
   })
 
   it('shows a failed pin above the app path until the next save succeeds', async () => {
@@ -475,7 +486,11 @@ describe('command center navigation', () => {
       run: 'review', gate: 'review', parkedAt, artifact: null,
       ask: { presentation: 'in_app', controls: [{ id: 'approve', note_required: false }] },
     })
-    vi.mocked(api.answerGate).mockResolvedValue({ run: 'review', parkedAt, result: 'answered' })
+    vi.mocked(api.answerGate).mockImplementation(async () => {
+      // The workflow takes the answer, so the next read finds the gate closed.
+      vi.mocked(api.getGate).mockRejectedValue(new Error('Run review is not parked on a gate.'))
+      return { run: 'review', parkedAt, result: 'answered' }
+    })
     renderApp('/notes/review')
     const dock = within(screen.getByRole('navigation', { name: 'Apps' }))
     await dock.findByRole('link', { name: 'Home, 1 waiting on you' })

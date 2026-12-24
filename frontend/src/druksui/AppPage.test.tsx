@@ -11,9 +11,10 @@ import { ActionMessageProvider } from './ActionBar'
 import { AppPage } from './AppPage'
 import { ActionMessageContext, AppPathContext } from '../lib/shell'
 
-vi.mock('../api/client', () => ({
-  api: { listApps: vi.fn(), readPage: vi.fn() },
-}))
+vi.mock('../api/client', async () => {
+  const real = await vi.importActual<typeof import('../api/client')>('../api/client')
+  return { ApiError: real.ApiError, api: { listApps: vi.fn(), readPage: vi.fn() } }
+})
 
 const listApps = vi.mocked(api.listApps)
 const readPage = vi.mocked(api.readPage)

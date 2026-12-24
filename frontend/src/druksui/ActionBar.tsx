@@ -5,13 +5,15 @@ import { type ActionMessage, ActionMessageContext } from '../lib/shell'
 import { useRawLocation } from '../lib/useRawLocation'
 
 export function ActionMessageProvider({ children }: { children: ReactNode }) {
-  const { path, base } = useRawLocation()
-  const location = path.slice(base.length)
-  const [message, setMessage] = useState<(ActionMessage & { path: string }) | null>(null)
-  if (message && message.path !== location) setMessage(null)
+  const { path, search, base } = useRawLocation()
+  // A message belongs to one address. Edit and Cancel differ only in the query.
+  let address = path.slice(base.length)
+  if (search) address += `?${search}`
+  const [message, setMessage] = useState<(ActionMessage & { address: string }) | null>(null)
+  if (message && message.address !== address) setMessage(null)
 
-  function showMessage(next: ActionMessage | null, destination = location) {
-    setMessage(next && { ...next, path: destination })
+  function showMessage(next: ActionMessage | null, destination = address) {
+    setMessage(next && { ...next, address: destination })
   }
 
   return (

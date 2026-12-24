@@ -4,7 +4,7 @@ import { afterEach, describe, expect, it, vi } from 'vitest'
 import { Route, Router, Switch } from 'wouter'
 import { memoryLocation } from 'wouter/memory-location'
 
-import { api } from '../api/client'
+import { api, ApiError } from '../api/client'
 import { useSSE } from '../api/sse'
 import type { App, Block, PageSnapshot } from '../api/types'
 import { AppPage } from './AppPage'
@@ -13,7 +13,7 @@ import { pageQueryKey } from './pages'
 vi.mock('../api/client', async () => {
   const real = await vi.importActual<typeof import('../api/client')>('../api/client')
   const stubs = { listApps: vi.fn(), readPage: vi.fn(), getGate: vi.fn() }
-  return { subjectApi: real.subjectApi, api: stubs }
+  return { ApiError: real.ApiError, subjectApi: real.subjectApi, api: stubs }
 })
 vi.mock('../api/sse', () => ({ useSSE: vi.fn() }))
 
@@ -132,6 +132,16 @@ describe('a return to a cached page', () => {
     expect(screen.getByText('Old note')).toBeTruthy()
     await screen.findByText('New note')
     expect(readPage).toHaveBeenCalledTimes(2)
+  })
+
+  it('shows the error in place of the cached page when its row is gone', async () => {
+    const gone = new ApiError('No note 7.', 404, 'No note 7.')
+    readPage.mockRejectedValueOnce(gone).mockRejectedValueOnce(gone).mockRejectedValueOnce(gone)
+    renderPage(fresh, cached)
+    expect(screen.getByText('Old note')).toBeTruthy()
+
+    await screen.findByText('No note 7.', {}, { timeout: 3000 })
+    expect(screen.queryByText('Old note')).toBeNull()
   })
 })
 
