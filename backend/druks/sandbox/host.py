@@ -750,12 +750,18 @@ class Host:
         joined = shlex.join(cmd)
         if cwd:
             joined = f"cd {shlex.quote(cwd)} && {joined}"
-        # asyncssh sends a text in `input` and then closes stdin. With no text it keeps stdin
-        # open, and a CLI that reads stdin to its end waits until the timeout. DEVNULL closes
-        # stdin in that case.
-        completed = await conn.run(
-            joined, check=False, timeout=timeout, input=stdin, stdin=asyncssh.DEVNULL
-        )
+        if stdin:
+            process = await conn.create_process(joined)
+            # A command can end before Druks writes its input. The write then fails, but
+            # the command still has its exit code and its output.
+            with contextlib.suppress(BrokenPipeError):
+                process.stdin.write(stdin)
+                process.stdin.write_eof()
+        else:
+            # asyncssh keeps stdin open when Druks writes nothing, and a CLI that reads stdin
+            # to its end waits until the timeout. DEVNULL closes stdin.
+            process = await conn.create_process(joined, stdin=asyncssh.DEVNULL)
+        completed = await process.wait(check=False, timeout=timeout)
         # asyncssh's returncode is the exit status, or the negative signal number when
         # the command was killed (an OOM'd clone dies on SIGKILL → -9), or None if the
         # channel closed with neither. A signal death must read as failure — coercing it

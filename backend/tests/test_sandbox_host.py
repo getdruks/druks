@@ -3,7 +3,7 @@ import subprocess
 from dataclasses import dataclass, replace
 from datetime import UTC, datetime
 from pathlib import Path
-from typing import Any, Self
+from typing import Self
 from unittest.mock import AsyncMock
 
 import asyncssh
@@ -51,11 +51,46 @@ class _FakeSFTP:
         return None
 
 
+class _FakeStdin:
+    """The stdin of a command. As in asyncssh, a write raises ``BrokenPipeError`` after the
+    command ended."""
+
+    def __init__(self, *, is_closed: bool) -> None:
+        self.is_closed = is_closed
+        self.has_eof = False
+        self.text = ""
+
+    def write(self, data: str) -> None:
+        if self.is_closed:
+            raise BrokenPipeError("Channel not open for sending")
+        self.text += data
+
+    def write_eof(self) -> None:
+        self.has_eof = True
+
+
+class _FakeProcess:
+    def __init__(
+        self, command: str, stdin_source: int, result: _FakeCompletedProcess, *, is_closed: bool
+    ) -> None:
+        self.command = command
+        self.stdin_source = stdin_source
+        self.stdin = _FakeStdin(is_closed=is_closed)
+        self.result = result
+        self.waited_with: dict[str, bool | float] = {}
+
+    async def wait(self, *, check: bool, timeout: float) -> _FakeCompletedProcess:
+        self.waited_with = {"check": check, "timeout": timeout}
+        return self.result
+
+
 class _FakeConnection:
     def __init__(self) -> None:
         self.sftp = _FakeSFTP()
-        self.run_calls: list[tuple[str, dict[str, Any]]] = []
+        self.processes: list[_FakeProcess] = []
         self.run_result = _FakeCompletedProcess()
+        # True: each command ends before Druks writes its input.
+        self.is_stdin_closed = False
         self.closed = False
         self.wait_closed_called = False
 
@@ -64,19 +99,10 @@ class _FakeConnection:
         # tests use ``async with``.
         return self.sftp
 
-    async def run(
-        self,
-        command: str,
-        *,
-        check: bool,
-        timeout: float,
-        input: str,
-        stdin: int,
-    ) -> _FakeCompletedProcess:
-        self.run_calls.append(
-            (command, {"check": check, "timeout": timeout, "input": input, "stdin": stdin})
-        )
-        return self.run_result
+    async def create_process(self, command: str, *, stdin: int = asyncssh.PIPE) -> _FakeProcess:
+        process = _FakeProcess(command, stdin, self.run_result, is_closed=self.is_stdin_closed)
+        self.processes.append(process)
+        return process
 
     def close(self) -> None:
         self.closed = True
@@ -298,13 +324,12 @@ async def test_exec_oneshot_shell_quotes_argv(
 
     await sandbox.exec(["git", "commit", "-m", "hello world; rm -rf /"])
 
-    sent, _ = fake_conn.run_calls[-1]
     # Each argv element shell-quoted independently — no expansion of the
     # semicolon, no globbing on the slash.
-    assert sent == "git commit -m 'hello world; rm -rf /'"
+    assert fake_conn.processes[-1].command == "git commit -m 'hello world; rm -rf /'"
 
 
-async def test_exec_gives_the_command_its_stdin_text(
+async def test_exec_gives_the_command_its_stdin_text_and_then_eof(
     fake_record: SandboxHostRecord,
     patched_asyncssh: tuple[AsyncMock, _FakeConnection],
 ):
@@ -313,8 +338,29 @@ async def test_exec_gives_the_command_its_stdin_text(
 
     await sandbox.exec(["python3", "tally.py"], stdin='{"rows": []}')
 
-    _, sent = fake_conn.run_calls[-1]
-    assert sent["input"] == '{"rows": []}'
+    stdin = fake_conn.processes[-1].stdin
+    assert stdin.text == '{"rows": []}'
+    assert stdin.has_eof
+
+
+async def test_exec_returns_the_result_of_a_command_that_ended_before_its_stdin_came(
+    fake_record: SandboxHostRecord,
+    patched_asyncssh: tuple[AsyncMock, _FakeConnection],
+):
+    # A script that does not read its input can end before Druks writes it.
+    _, fake_conn = patched_asyncssh
+    fake_conn.is_stdin_closed = True
+    fake_conn.run_result = _FakeCompletedProcess(
+        exit_status=3, stdout="partial\n", stderr="config.json: not found\n"
+    )
+    sandbox = Host(record=fake_record)
+
+    result = await sandbox.exec(["sh", "step.sh"], stdin='{"rows": []}', timeout=12.0)
+
+    assert result.returncode == 3
+    assert result.stdout == "partial\n"
+    assert result.stderr == "config.json: not found\n"
+    assert fake_conn.processes[-1].waited_with == {"check": False, "timeout": 12.0}
 
 
 async def test_exec_without_stdin_closes_the_stdin_of_the_command(
@@ -328,9 +374,9 @@ async def test_exec_without_stdin_closes_the_stdin_of_the_command(
 
     await sandbox.exec(["cat"])
 
-    _, sent = fake_conn.run_calls[-1]
-    assert sent["input"] == ""
-    assert sent["stdin"] == asyncssh.DEVNULL
+    process = fake_conn.processes[-1]
+    assert process.stdin.text == ""
+    assert process.stdin_source == asyncssh.DEVNULL
 
 
 async def test_exec_oneshot_returns_typed_result_with_ok_helper(
