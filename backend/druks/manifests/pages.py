@@ -973,9 +973,9 @@ def discover(app: type[App], manifest: spec.App) -> list[ModuleType]:
         *,
         is_activity: bool = False,
     ):
-        async def read_row(row_id: int, edit: bool = False) -> ui.Page:
+        async def read_row(row_id: int) -> ui.Page:
             return await get_record_page(
-                app, manifest, record, row_id, field, is_edit=edit, is_activity=is_activity
+                app, manifest, record, row_id, field, is_activity=is_activity
             )
 
         # A page is named for its function, and Druks finds its app by its module.
@@ -1040,7 +1040,6 @@ async def get_record_page(
     row_id: int,
     list_field: spec.Field | None = None,
     *,
-    is_edit: bool = False,
     is_activity: bool = False,
 ) -> ui.Page:
     """The page of the row ``row_id`` of ``record``, for the caller. A row with a sign-in
@@ -1051,12 +1050,13 @@ async def get_record_page(
     Overview shows the open question or failure first, then a card for each markdown
     and each file, and the fields of the row in Details at their side. A file shows as
     ``get_file_block`` says, or as ``FILE_GONE``. The header offers the starts from
-    ``list_start_actions`` and Edit when the row has editable fields.
+    ``list_start_actions``.
 
-    With ``is_edit``, the form shows the editable fields. The other fields stay on
-    the page. The question or failure stays first. Cancel and Save return to Overview.
-    Only a record with a workflow has Remove. It appears during the edit, or on
-    Overview when the row has no editable fields.
+    A row with editable fields shows them in one in-place form, which is Details and
+    the card of each editable markdown and file. A field that nobody edits is a fact of
+    that form, in its place. The shell offers Edit, and shows the question or failure
+    first in both states. Only a record with a workflow has Remove. It is a button of
+    the form, or of the header when the row has no editable fields.
 
     A tab for ``list_field`` shows the section of ``get_listed_section``. With
     ``is_activity``, the tab shows the activity of the row. A record with that tab also
@@ -1103,30 +1103,24 @@ async def get_record_page(
         )
 
     entries = actions.list_edit_entries(record, records)
-    inputs = {entry.name for entry in entries} if is_edit else set()
     arguments = {"row_id": str(row.id)}
-    controls = []
-    links = []
     services = {service.slug: service for service in registry.service_registry.declared()}
-    if not inputs:
-        form_starts = list_form_starts(manifest.list_start_workflows(record), records)
-        starts = await list_start_actions(module, record, form_starts, records, services, row)
-        start_entries = [entry for _, entries in form_starts for entry in entries]
-        links = list_sign_in_links(app, start_entries, services)
-        if len(starts) > 1:
-            controls.append(ui.Menu("Start", starts))
-        else:
-            controls.extend(starts)
-        if entries:
-            controls.append(
-                ui.Link("Edit", page=model.subject_type, arguments={**arguments, "edit": "1"})
-            )
-    if status and (inputs or not entries):
+    form_starts = list_form_starts(manifest.list_start_workflows(record), records)
+    starts = await list_start_actions(module, record, form_starts, records, services, row)
+    start_entries = [entry for _, start_inputs in form_starts for entry in start_inputs]
+    links = list_sign_in_links(app, [*start_entries, *entries], services)
+    controls = []
+    if len(starts) > 1:
+        controls.append(ui.Menu("Start", starts))
+    else:
+        controls.extend(starts)
+    removes = []
+    if status:
         if manifest.has_overview and record.name in manifest.navigation_record_names:
             destination = get_list_link(app, record)
         else:
             destination = ui.Link(url=f"/{app.name}")
-        controls.append(
+        removes.append(
             ui.Action(
                 label=f"Remove {record.get_label().lower()}",
                 operation=actions.get_record_operation("remove", record),
@@ -1136,68 +1130,65 @@ async def get_record_page(
                 link=destination,
             )
         )
+    if not entries:
+        controls.extend(removes)
     title_field = record.title_field
+    edited = [entry.name for entry in entries]
     shown = [
         field.name
         for field in record.fields
         if field.type not in ("markdown", "file")
         and not (field.many and field.type in records)
         and not (field.key and title_field)
-        and field.name not in inputs
+        and field.name not in edited
     ]
     files = [field.name for field in record.fields if field.type == "file"]
     lookups = await get_lookups(
-        module, record, records, records_with_pages, [*shown, *files, *inputs], [row]
+        module, record, records, records_with_pages, [*shown, *files, *edited], [row]
     )
     cells = get_cells(model, record, records, records_with_pages, shown, lookups, row)
-    fields = {field.name: field for field in record.fields}
-    facts = [
-        ui.Fact(fields[name].get_label(), cell) for name, cell in zip(shown, cells, strict=True)
-    ]
-    main = []
-    if inputs:
-        cancel = ui.Link("Cancel", page=model.subject_type, arguments=arguments)
-        controls.append(cancel)
-        main.append(
-            ui.Form(
-                layout="inplace",
-                fields=await list_edit_fields(module, entries, records, services, lookups, row),
-                action=ui.Action(
-                    label="Save",
-                    operation=actions.get_record_operation("edit", record),
-                    arguments=arguments,
-                    tone="primary",
-                    link=cancel,
-                ),
-            )
-        )
-        main.extend(list_sign_in_links(app, entries, services))
-
+    facts = dict(zip(shown, cells, strict=True))
+    fields = await list_edit_fields(module, entries, records, services, lookups, row)
+    inputs = dict(zip(edited, fields, strict=True))
+    details = []
+    cards = []
     for field in record.fields:
+        if field.name in inputs:
+            details.append(inputs[field.name])
+        elif field.name in facts:
+            details.append(ui.Fact(field.get_label(), facts[field.name]))
         if field.type not in ("markdown", "file"):
             continue
         value = actions.read_value(model, field.name, row)
         if not value:
             continue
-        if field.name in inputs:
-            if field.type == "file":
-                main.append(
-                    ui.Action(
-                        label=f"Remove {field.get_label().lower()}",
-                        operation=actions.get_record_operation("edit", record),
-                        arguments={**arguments, field.name: None},
-                        tone="danger",
-                        confirm=f"Remove {value.name} from {row}?",
-                    )
-                )
-            continue
-        if field.type == "markdown":
-            content = ui.Markdown(value)
-        elif value.id in lookups[field.name]:
+        if field.type == "file" and value.id in lookups[field.name]:
             content = ui.Text(FILE_GONE)
+        elif field.name in inputs:
+            # The form shows this text or file in a card of its own.
+            continue
+        elif field.type == "markdown":
+            content = ui.Markdown(value)
         else:
             content = get_file_block(ui.FileSummary.model_validate(value))
-        main.append(ui.Card(title=field.get_label(), blocks=[content]))
+        cards.append(ui.Card(title=field.get_label(), blocks=[content]))
+    main = []
+    if inputs:
+        main.append(
+            ui.Form(
+                layout="inplace",
+                title="Details",
+                fields=details,
+                action=ui.Action(
+                    label="Save",
+                    operation=actions.get_record_operation("edit", record),
+                    arguments=arguments,
+                    tone="primary",
+                ),
+                extra_actions=removes,
+            )
+        )
+    main.extend(cards)
 
     question_links = []
     if status:
@@ -1224,12 +1215,12 @@ async def get_record_page(
             )
     question = [ui.GateControls(row)] if status else []
     blocks = [*question, *main]
-    if facts:
-        details = ui.Card(title="Details", blocks=[ui.Facts(facts)])
+    if details and not inputs:
+        side = ui.Card(title="Details", blocks=[ui.Facts(details)])
         if main:
-            blocks = [ui.Columns([ui.Stack(blocks), details], layout="sidebar")]
+            blocks = [ui.Columns([ui.Stack(blocks), side], layout="sidebar")]
         else:
-            blocks = [*question, details]
+            blocks = [*question, side]
     return RecordPage(
         str(row),
         parents=parents,
@@ -1284,24 +1275,34 @@ async def list_edit_fields(
     """The fields of the edit, one for each value that the edit takes, as
     ``get_form_field`` says. Each starts with the value of the row. A link starts with the key
     of the linked row and a user with the username. The edit gets both from
-    ``lookups`` by id. A sign-in starts with the name of the row. An upload
-    starts empty. A separate action removes a file that the row holds."""
+    ``lookups`` by id. A sign-in starts with the name of the row. An upload holds
+    the file of the row, unless the file is gone. The option of a linked row links to the
+    page of that row, when it has one."""
     model = type(row)
     fields = []
     for entry in entries:
-        value = actions.read_value(model, entry.name, row)
+        held = actions.read_value(model, entry.name, row)
+        value = held
         if entry.declaration.type in services:
             # The column holds the id of the sign-in, and the body takes its name.
             value = row.key
         elif entry.declaration.type in records:
-            value = lookups[entry.name][value][0] if value in lookups[entry.name] else ""
+            value = lookups[entry.name][held][0] if held in lookups[entry.name] else ""
         elif entry.declaration.type == "user":
-            value = lookups[entry.name].get(value, "")
+            value = lookups[entry.name].get(held, "")
         elif entry.declaration.type == "file":
-            # An upload starts empty, and an edit that leaves it out keeps the file.
+            # The body takes the id of a new file, and an edit that leaves it out keeps
+            # the file.
             value = None
         starting = dataclasses.replace(entry, default=pydantic_core.to_jsonable_python(value))
-        fields.append(await get_form_field(module, starting, records, services))
+        field = await get_form_field(module, starting, records, services)
+        if entry.declaration.type == "file" and held and held.id not in lookups[entry.name]:
+            field.value = ui.FileSummary.model_validate(held)
+        elif entry.declaration.type in records and held in lookups[entry.name]:
+            for option in field.options:
+                if option.value == value:
+                    option.link = get_link_cell(lookups[entry.name], held).link
+        fields.append(field)
     return fields
 
 

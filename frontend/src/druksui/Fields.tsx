@@ -1,38 +1,84 @@
 import { useId, useRef, useState } from 'react'
 
-import type { Cell, Field, Option, RowsField } from '../api/types'
-import { MarkdownEditor } from './MarkdownEditor'
+import type { Cell, Fact, Field, FileSummary, Option, RowsField } from '../api/types'
 import { Select } from '../components/Control'
+import { Markdown } from '../components/Markdown'
 import { zonedInput, zonedToUtc } from '../lib/format'
 import { useTimezone } from '../lib/preferences'
+import { Datum } from './DataBlocks'
+import { FoldedText } from './FoldedText'
+import { MarkdownEditor } from './MarkdownEditor'
+import { Files, Image, Video } from './RunBlocks'
 
-/** Every input in a form, with the value that the operator gave it so far, and what
- * the server said about it. */
-export function Fields({
-  fields,
-  values,
-  errors,
-  resets,
-  onChange,
-  onBlur,
-  layout,
-}: {
-  fields: Field[]
+/** The fields of a form. An in-place form gives each long text and each upload a card
+ * of its own, and the other entries one card that they share, with `title` on it. An
+ * entry shows as text while nobody edits, and a fact shows as text in both states. */
+export function Fields(props: { fields: (Field | Fact)[]; title?: string } & ({
+  layout: 'inplace'
+  isReadOnly: true
+} | {
+  isReadOnly?: false
   values: Record<string, unknown>
   errors: Record<string, string>
   resets: number
   onChange: (name: string, value: unknown) => void
   onBlur?: () => void
   layout?: 'stack' | 'prose' | 'row' | 'inplace'
-}) {
+})) {
   // A page can hold two forms that both take a "body". The id that a label points
   // at thus belongs to this form, not to the field name alone.
   const form = useId()
+  const { fields, layout, title } = props
   const isInPlace = layout === 'inplace'
   const controls = []
-  const shortFields = []
-  let shortFieldsIndex = 0
+  const sharedEntries = []
+  let sharedIndex = -1
   for (const [index, field] of fields.entries()) {
+    const isFact = !('field' in field)
+    const hasOwnCard = !isFact && isInPlace && (
+      ['upload', 'multi_upload'].includes(field.field) || (field.field === 'text_area' && !field.isList)
+    )
+    if (isInPlace && !hasOwnCard && sharedIndex < 0) sharedIndex = controls.length
+    if (isFact || props.isReadOnly) {
+      const value = isFact ? <Datum value={field.value} /> : <FieldValue field={field} />
+      if (hasOwnCard) {
+        if (hasValue(field)) {
+          controls.push(
+            <div key={index} className="dui-card">
+              <div className="dui-card-title">{field.label}</div>
+              {field.field === 'text_area' ? <FoldedText>{value}</FoldedText> : value}
+            </div>,
+          )
+        }
+        continue
+      }
+      // A secret shows nothing while nobody edits.
+      if (!isFact && field.field === 'secret') continue
+      let entry
+      if (props.isReadOnly) {
+        entry = (
+          <div key={index} className="dui-fact">
+            <dt className="dui-fact-label dim">{field.label}</dt>
+            <dd className="dui-fact-value">{value}</dd>
+          </div>
+        )
+      } else {
+        entry = (
+          <div key={index} className="dui-field">
+            <div className="dui-field-label">{field.label}</div>
+            <div>{value}</div>
+          </div>
+        )
+      }
+      if (isInPlace) {
+        sharedEntries.push(entry)
+      } else {
+        controls.push(entry)
+      }
+      continue
+    }
+
+    const { values, errors, resets, onChange, onBlur } = props
     const id = `${form}${field.name}`
     const help = field.helpText ? `${id}-help` : ''
     const error = errors[field.name] ? `${id}-error` : ''
@@ -46,7 +92,6 @@ export function Fields({
         {field.isRequired && <span className="dui-field-required"> *</span>}
       </>
     )
-    const hasOwnCard = isInPlace && ['text_area', 'upload', 'multi_upload'].includes(field.field)
     const control = (
       <div key={field.name} className={hasOwnCard ? 'dui-card' : 'dui-field'}>
         {hasOwnCard && (
@@ -92,16 +137,91 @@ export function Fields({
       </div>
     )
     if (isInPlace && !hasOwnCard) {
-      if (!shortFields.length) shortFieldsIndex = controls.length
-      shortFields.push(control)
+      sharedEntries.push(control)
     } else {
       controls.push(control)
     }
   }
-  if (shortFields.length) {
-    controls.splice(shortFieldsIndex, 0, <div key={form} className="dui-card">{shortFields}</div>)
+  if (sharedEntries.length) {
+    controls.splice(sharedIndex, 0,
+      <div key={form} className="dui-card dui-form-shared">
+        {title && <div className="dui-card-title">{title}</div>}
+        {props.isReadOnly ? <dl className="dui-fact-list">{sharedEntries}</dl> : sharedEntries}
+      </div>,
+    )
   }
   return <>{controls}</>
+}
+
+// Whether a long text or an upload has something to show while nobody edits.
+function hasValue(field: Field) {
+  if (field.field === 'text_area') return Boolean(field.value)
+  if (field.field === 'upload') return Boolean(field.value)
+  return field.field === 'multi_upload' && Boolean(field.value?.length)
+}
+
+/** The value of a field as text, in the form that fits its kind. */
+function FieldValue({ field, value: given }: { field: Field; value?: unknown }) {
+  if (field.field === 'secret') return null
+  const value = given === undefined ? field.value : given
+  if (value == null) return null
+  switch (field.field) {
+    case 'text':
+      return String(value)
+    case 'text_area': {
+      if (field.isList) return String(value).split('\n').filter(Boolean).join(', ')
+      if (field.isMarkdown) return <Markdown source={String(value)} className="dui-markdown" />
+      return <div className="dui-text">{String(value)}</div>
+    }
+    case 'select':
+    case 'radio': {
+      const chosen = field.options.find((option) => option.value === value)
+      if (!chosen) return null
+      return <Datum value={{ value: 'text', text: chosen.label, description: '', link: chosen.link ?? null }} />
+    }
+    case 'multi_select':
+      return field.options.filter((option) => (value as string[]).includes(option.value))
+        .map((option) => option.label).join(', ')
+    case 'checkbox':
+      return value ? 'Yes' : 'No'
+    case 'number':
+      return <Datum value={{ value: 'number', number: Number(value), unit: '', tone: 'neutral' }} />
+    case 'date_time':
+      return <Datum value={{ value: 'time', when: String(value), empty: '' }} />
+    case 'upload':
+      return <HeldFile file={value as FileSummary} />
+    case 'multi_upload':
+      return <Files title="" files={value as FileSummary[]} />
+    case 'rows': {
+      const columns = field.fields.filter((column) => column.field !== 'secret')
+      if (!columns.length || !field.value.length) return null
+      return (
+        <table className="dui-rows-table">
+          <thead>
+            <tr>{columns.map((column) => <th key={column.name} scope="col">{column.label}</th>)}</tr>
+          </thead>
+          <tbody>
+            {field.value.map((row, index) => (
+              <tr key={index}>
+                {columns.map((column) => (
+                  <td key={column.name}><FieldValue field={column} value={row[column.name] ?? null} /></td>
+                ))}
+              </tr>
+            ))}
+          </tbody>
+        </table>
+      )
+    }
+  }
+}
+
+// A picture and an MP4 video show in the page. Another file is a link that opens it.
+function HeldFile({ file }: { file: FileSummary }) {
+  if (file.contentType.startsWith('image/')) {
+    return <Image url={file.url} alternativeText={file.name} caption="" />
+  }
+  if (file.contentType === 'video/mp4') return <Video url={file.url} title={file.name} />
+  return <a className="dui-link" href={file.url}>{file.name}</a>
 }
 
 function Input({
@@ -341,23 +461,41 @@ function Input({
           onBlur={onBlur}
         />
       )
-    case 'upload':
+    case 'upload': {
+      const held = value instanceof File ? null : (value as FileSummary | null)
       return (
-        <input
-          {...shared}
-          // A reset gives this input a new identity, so the browser drops the file
-          // that it holds. A reset of the React state alone does not drop it.
-          key={resets}
-          className="dui-input dui-upload"
-          type="file"
-          // onChange sends the picked file itself. The form stores it and submits its
-          // id, so this input never carries a value of its own to put back.
-          accept={field.accept || undefined}
-          onChange={(event) => onChange(field.name, event.target.files?.[0] ?? null)}
-        />
+        <>
+          {held && (
+            <div className="dui-upload-held">
+              <a className="dui-link" href={held.url}>{held.name}</a>
+              <button
+                type="button"
+                className="druks-action-link"
+                aria-label={`Remove ${held.name}`}
+                onClick={() => onChange(field.name, null)}
+              >
+                Remove
+              </button>
+            </div>
+          )}
+          <input
+            {...shared}
+            // A reset gives this input a new identity, so the browser drops the file
+            // that it holds. A reset of the React state alone does not drop it.
+            key={resets}
+            className="dui-input dui-upload"
+            type="file"
+            // onChange sends the picked file itself. The form stores it and submits its
+            // id, so this input never carries a value of its own to put back. An input
+            // that the person empties shows the file that the field holds again.
+            accept={field.accept || undefined}
+            onChange={(event) => onChange(field.name, event.target.files?.[0] ?? field.value ?? null)}
+          />
+        </>
       )
+    }
     case 'multi_upload': {
-      const files = value as File[]
+      const files = value as (File | FileSummary)[]
       return (
         <>
           <input
@@ -372,7 +510,10 @@ function Input({
             aria-required={field.isRequired}
             onChange={(event) => {
               const chosen = Array.from(event.target.files!)
-              if (chosen.length) onChange(field.name, chosen)
+              // A selection replaces the files that the person picked before. The files
+              // that the field holds stay.
+              const held = files.filter((file) => !(file instanceof File))
+              if (chosen.length) onChange(field.name, [...held, ...chosen])
             }}
           />
           {files.length > 0 && (
@@ -388,7 +529,9 @@ function Input({
                       const remaining = files.filter((_, one) => one !== index)
                       // The native list of files then matches the list on the page.
                       const selection = new DataTransfer()
-                      for (const file of remaining) selection.items.add(file)
+                      for (const file of remaining) {
+                        if (file instanceof File) selection.items.add(file)
+                      }
                       picker.current!.files = selection.files
                       onChange(field.name, remaining)
                       picker.current!.focus()

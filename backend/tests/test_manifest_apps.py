@@ -2497,7 +2497,7 @@ async def test_the_add_form_uploads_a_file_and_an_edit_keeps_it_unless_it_gives_
         file_id = uploaded.json()["id"]
         added = await client.post(f"{creatives}/add", json={"title": "Launch", "asset": file_id})
         creative = added.json()["id"]
-        page = (await client.get(f"/api/file_desk/pages/creative/{creative}?edit=1")).json()
+        page = (await client.get(f"/api/file_desk/pages/creative/{creative}")).json()
         await client.post(f"{creatives}/{creative}/edit", json={"note": "Brighter."})
         kept = await read_asset()
         listed = (await client.get(creatives)).json()
@@ -2509,8 +2509,7 @@ async def test_the_add_form_uploads_a_file_and_an_edit_keeps_it_unless_it_gives_
         await client.post(f"{creatives}/{creative}/edit", json={"asset": None})
 
     [form] = add_page["blocks"]
-    [edit, removal], _ = read_row_columns(page)
-    edit_fields = {field["name"]: field for field in edit["fields"]}
+    _, edit_fields = read_row_form(page)
     assert [(field["field"], field["name"]) for field in form["fields"]] == [
         ("text", "title"),
         ("upload", "asset"),
@@ -2518,21 +2517,23 @@ async def test_the_add_form_uploads_a_file_and_an_edit_keeps_it_unless_it_gives_
     assert added.status_code == 201
     # The input of the run holds the id of the file, as an input of a link holds a key.
     assert started == [{"title": "Launch", "asset": file_id}]
-    # An upload starts empty, so an edit that leaves it out keeps the file.
+    # The upload holds the file of the row. The shell does not send it again, so an edit
+    # that leaves it out keeps the file.
     assert edit_fields["asset"] == {
         "field": "upload",
         "name": "asset",
         "label": "Asset",
         "helpText": "",
         "isRequired": False,
+        "value": {
+            "id": file_id,
+            "name": "launch.png",
+            "contentType": "image/png",
+            "size": 3,
+            "url": f"/api/files/{file_id}",
+        },
         "accept": "",
     }
-    # An upload cannot empty the field, so a button of the page sends the null.
-    assert (removal["label"], removal["operation"], removal["arguments"]) == (
-        "Remove asset",
-        edit["action"]["operation"],
-        {"row_id": str(creative), "asset": None},
-    )
     assert kept == file_id
     assert [row["fields"] for row in listed["rows"]] == [
         {
@@ -4143,7 +4144,6 @@ async def test_the_nearest_list_page_starts_the_path_of_a_row_and_its_copy(
     async with asgi_client(mount_app_files()) as client:
         page = (await client.get(f"/api/copy_path/pages/post/{post}")).json()
         child = (await client.get(f"/api/copy_path/pages/copy/{copy}")).json()
-        child_editor = (await client.get(f"/api/copy_path/pages/copy/{copy}?edit=1")).json()
 
     [posts] = page["parents"]
     assert (posts["label"], posts["page"]) == ("Posts", "list:post")
@@ -4152,7 +4152,8 @@ async def test_the_nearest_list_page_starts_the_path_of_a_row_and_its_copy(
     [remove] = page["controls"]
     assert remove["link"] == posts
     # A copy has no list page, so its Remove opens the app home.
-    remove_copy, _ = child_editor["controls"]
+    form, _ = read_row_form(child)
+    [remove_copy] = form["extraActions"]
     assert (remove_copy["label"], remove_copy["link"]["url"]) == ("Remove copy", "/copy_path")
 
 
@@ -4249,8 +4250,8 @@ async def test_remove_returns_home_to_the_row_that_stays(manifests, declared_ser
 
     async with asgi_client(mount_app_files()) as client:
         home = (await client.get("/api/post_pair/pages")).json()
-        editor = (await client.get(f"/api/post_pair/pages/article/{second}?edit=1")).json()
-        remove, _ = editor["controls"]
+        form, _ = read_row_form((await client.get(f"/api/post_pair/pages/article/{second}")).json())
+        [remove] = form["extraActions"]
         await client.delete(f"/api/post_pair/actions/records/article/{second}")
         after = (await client.get("/api/post_pair/pages")).json()
 
@@ -4529,7 +4530,7 @@ async def test_a_listed_detail_shows_the_title_in_place_of_the_key(
     assert [row["detail"] for row in table["rows"]] == ["## Intro", "## second"]
 
 
-async def read_reply_page(manifests, session, name, *, edit=False):
+async def read_reply_page(manifests, session, name):
     """The page of a reply and the id of the post that lists it."""
     records = await load_records(manifests, session, name, POSTS)
     post = await add_row(session, records.Article, {"code": "launch", "name": "Launch video"})
@@ -4537,35 +4538,24 @@ async def read_reply_page(manifests, session, name, *, edit=False):
         session, records.Reply, {"code": "one", "article": post, "_article_id": post}
     )
     async with asgi_client(mount_app_files()) as client:
-        page = (
-            await client.get(f"/api/{name}/pages/reply/{reply}", params={"edit": int(edit)})
-        ).json()
+        page = (await client.get(f"/api/{name}/pages/reply/{reply}")).json()
     return page, post
 
 
-async def test_a_link_cell_opens_the_row_by_its_title(manifests, declared_services, druks_db):
-    page, post = await read_reply_page(manifests, druks_db, "post_cell")
-
-    [details] = page["blocks"][0]["blocks"]
-    [facts] = details["blocks"]
-    value = facts["facts"][1]["value"]
-    assert value["text"] == "Launch video"
-    assert value["link"]["subject"] == {"subjectType": "article", "subjectId": str(post)}
-
-
-async def test_a_select_shows_the_title_and_sends_the_stored_key(
+async def test_a_select_shows_the_title_sends_the_stored_key_and_opens_the_chosen_row(
     manifests, declared_services, druks_db
 ):
-    page, _ = await read_reply_page(manifests, druks_db, "post_select", edit=True)
+    page, post = await read_reply_page(manifests, druks_db, "post_select")
 
-    [form], _ = read_row_columns(page)
-    [field] = form["fields"]
-    [option] = field["options"]
-    assert (option["label"], option["value"], field["value"]) == (
+    _, fields = read_row_form(page)
+    [option] = fields["article"]["options"]
+    assert (option["label"], option["value"], fields["article"]["value"]) == (
         "Launch video",
         "launch",
         "launch",
     )
+    # While nobody edits, the shell shows the chosen option as this link.
+    assert option["link"]["subject"] == {"subjectType": "article", "subjectId": str(post)}
 
 
 async def test_a_move_that_would_duplicate_a_name_does_not_report_the_hidden_key(
@@ -4636,7 +4626,7 @@ async def test_a_list_named_activity_keeps_its_address_beside_the_activity_tab(
     ]
 
 
-async def test_the_row_controls_depend_on_the_tab_and_edit_mode(
+async def test_a_row_offers_its_start_in_the_header_and_remove_beside_save(
     manifests, declared_services, druks_db
 ):
     records = await load_records(manifests, druks_db, "post_controls", POSTS)
@@ -4646,36 +4636,26 @@ async def test_the_row_controls_depend_on_the_tab_and_edit_mode(
     async with asgi_client(mount_app_files()) as client:
         overview = (await client.get(path)).json()
         comments = (await client.get(f"{path}/replies")).json()
-        editor = (await client.get(f"{path}?edit=1")).json()
 
-    start, edit = overview["controls"]
+    # The shell offers Edit, and the page has no link for it.
+    [start] = overview["controls"]
     assert (start["block"], start["operation"], start["fields"]) == (
         "action",
         "start_write_post",
         [],
     )
-    assert (edit["label"], edit["page"], edit["arguments"]) == (
-        "Edit",
-        "article",
-        {"row_id": str(post), "edit": "1"},
-    )
-    remove, cancel = editor["controls"]
+    form, _ = read_row_form(overview)
+    [remove] = form["extraActions"]
     assert (remove["label"], remove["tone"], remove["confirm"]) == (
         "Remove post",
         "danger",
         "Remove Launch video? Druks stops the work on it.",
     )
-    assert (cancel["label"], cancel["page"], cancel["arguments"]) == (
-        "Cancel",
-        "article",
-        {"row_id": str(post)},
-    )
-    _, form = editor["blocks"][0]["blocks"]
     save = form["action"]
     assert (save["operation"], save["arguments"], save["link"]) == (
         "edit_article",
         {"row_id": str(post)},
-        cancel,
+        None,
     )
     assert not comments["controls"]
 
@@ -4689,13 +4669,11 @@ async def test_a_row_without_editable_fields_keeps_remove_on_overview(
 
     async with asgi_client(mount_app_files()) as client:
         page = (await client.get(f"/api/post_read/pages/article/{post}")).json()
-        editor = (await client.get(f"/api/post_read/pages/article/{post}?edit=1")).json()
 
-    for read in (page, editor):
-        assert [control["label"] for control in read["controls"]] == [
-            "Start write post",
-            "Remove post",
-        ]
+    assert [control["label"] for control in page["controls"]] == [
+        "Start write post",
+        "Remove post",
+    ]
 
 
 async def test_an_empty_list_tab_names_the_list_in_the_table_and_empty_message(
@@ -4761,6 +4739,13 @@ def read_row_columns(page):
     return cards, facts["facts"]
 
 
+def read_row_form(page):
+    """The in-place form of the page of a row with editable fields, and its fields by
+    name. A fact of the form has no name."""
+    form = next(block for block in page["blocks"][0]["blocks"] if block["block"] == "form")
+    return form, {entry["name"]: entry for entry in form["fields"] if "field" in entry}
+
+
 def read_question_card(page):
     """The first block of the page of a row, or of its left column when it has two."""
     first = page["blocks"][0]["blocks"][0]
@@ -4807,7 +4792,7 @@ async def open_peer_page(manifests, druks_db, name):
         yield client, f"/api/{name}/pages/peer/{peer}"
 
 
-async def test_overview_shows_the_profile_beside_the_row_details(
+async def test_overview_shows_details_as_one_form_with_a_fact_for_the_field_that_nobody_edits(
     manifests, declared_services, druks_db
 ):
     async with open_peer_page(manifests, druks_db, "row_page") as (client, path):
@@ -4816,25 +4801,18 @@ async def test_overview_shows_the_profile_beside_the_row_details(
     assert (page["title"], page["description"]) == ("getdruks/druks", "")
     assert page["parents"][0]["label"] == "Peers"
     [section] = page["blocks"]
-    [columns] = section["blocks"]
-    assert (columns["layout"], columns["blocks"][1]["title"]) == ("sidebar", "Details")
-    # The question card is first in the left column, so Details keeps its place.
-    gate, _ = columns["blocks"][0]["blocks"]
+    # The question card is first, and the card of a text that nobody edits is last.
+    gate, form, card = section["blocks"]
     assert gate["block"] == "gate_controls"
-    [card], facts = read_row_columns(page)
-    repo, title, score, product, tags = facts
-    assert [
-        (repo["label"], repo["value"]["text"]),
-        (title["label"], title["value"]["text"]),
-        (score["label"], score["value"]["number"]),
-        (product["label"], product["value"]["text"]),
-        (tags["label"], tags["value"]["text"]),
-    ] == [
-        ("Repo", "getdruks/druks"),
-        ("Title", "Druks"),
-        ("Score", 12),
-        ("Product", "druks"),
-        ("Tags", "fast, small"),
+    assert (form["layout"], form["title"]) == ("inplace", "Details")
+    # Each value keeps the place that the record gives it, so the fact is first.
+    repo, *fields = form["fields"]
+    assert (repo["label"], repo["value"]["text"]) == ("Repo", "getdruks/druks")
+    assert [(field["name"], field["value"]) for field in fields] == [
+        ("title", "Druks"),
+        ("score", 12),
+        ("product", "druks"),
+        ("tags", "fast\nsmall"),
     ]
     assert (card["title"], card["blocks"][0]["text"]) == ("Profile", "# Druks")
 
@@ -4850,34 +4828,14 @@ async def test_the_features_tab_shows_each_feature_and_its_size(
     assert read_cells(features) == [["Runs", 3], ["Pages", ""]]
 
 
-async def test_edit_moves_only_editable_fields_into_the_form(
-    manifests, declared_services, druks_db
-):
-    async with open_peer_page(manifests, druks_db, "row_editor") as (client, path):
-        page = (await client.get(path)).json()
-        editor = (await client.get(f"{path}?edit=1")).json()
-
-    [card], facts = read_row_columns(page)
-    [form, profile], read_only_facts = read_row_columns(editor)
-    assert profile == card
-    assert read_only_facts == facts[:1]
-    assert form["layout"] == "inplace"
-    assert [(field["name"], field["value"]) for field in form["fields"]] == [
-        ("title", "Druks"),
-        ("score", 12),
-        ("product", "druks"),
-        ("tags", "fast\nsmall"),
-    ]
-
-
 async def test_overview_offers_one_start_action_with_its_inputs(
     manifests, declared_services, druks_db
 ):
     async with open_peer_page(manifests, druks_db, "row_start") as (client, path):
         page = (await client.get(path)).json()
 
-    start, edit = page["controls"]
-    assert (start["block"], start["label"], edit["label"]) == ("action", "Compare again", "Edit")
+    [start] = page["controls"]
+    assert (start["block"], start["label"]) == ("action", "Compare again")
     assert [
         (field["name"], field["value"], field["isRequired"], field["helpText"])
         for field in start["fields"]
@@ -4908,7 +4866,7 @@ async def test_start_lists_only_the_on_demand_workflows_of_this_row(
     async with asgi_client(mount_app_files()) as client:
         page = (await client.get(f"/api/peer_menu/pages/peer/{peer}")).json()
 
-    menu, _ = page["controls"]
+    [menu] = page["controls"]
     assert (menu["block"], menu["label"]) == ("menu", "Start")
     compare, scout = menu["controls"]
     assert (compare["label"], scout["label"]) == ("Compare again", "Scout peer")
@@ -4920,7 +4878,7 @@ async def test_start_lists_only_the_on_demand_workflows_of_this_row(
     )
 
 
-async def test_edit_shows_the_markdown_source_and_keeps_the_key_in_details(
+async def test_an_editable_markdown_is_a_field_of_the_form_and_the_key_is_its_fact(
     manifests, declared_services, druks_db
 ):
     peers = PAGE_RECORDS.replace("type: markdown}", "type: markdown, editable: true}")
@@ -4928,12 +4886,13 @@ async def test_edit_shows_the_markdown_source_and_keeps_the_key_in_details(
     peer = await add_row(druks_db, records.Peer, {"repo": "acme/site", "profile": "## Site"})
 
     async with asgi_client(mount_app_files()) as client:
-        page = (await client.get(f"/api/peer_edit/pages/peer/{peer}?edit=1")).json()
+        page = (await client.get(f"/api/peer_edit/pages/peer/{peer}")).json()
 
-    [form], facts = read_row_columns(page)
-    field = next(field for field in form["fields"] if field["name"] == "profile")
-    assert (field["isMarkdown"], field["value"]) == (True, "## Site")
-    assert [fact["label"] for fact in facts] == ["Repo"]
+    form, fields = read_row_form(page)
+    assert (fields["profile"]["isMarkdown"], fields["profile"]["value"]) == (True, "## Site")
+    assert [entry["label"] for entry in form["fields"] if "field" not in entry] == ["Repo"]
+    # The form shows the text, so the page has no second card for it.
+    assert [block["block"] for block in page["blocks"][0]["blocks"]] == ["gate_controls", "form"]
 
 
 EDITABLE_PEERS = """
@@ -4978,7 +4937,7 @@ async def test_a_list_page_shows_editable_rows_without_a_workflow(
     )
 
 
-async def test_an_editable_row_without_a_workflow_shows_its_fields_and_edit_form(
+async def test_an_editable_row_without_a_workflow_shows_its_fields_in_one_form(
     manifests, declared_services, druks_db
 ):
     records = await load_records(manifests, druks_db, "editable_row", EDITABLE_PEERS)
@@ -4988,24 +4947,17 @@ async def test_an_editable_row_without_a_workflow_shows_its_fields_and_edit_form
     async with asgi_client(mount_app_files()) as client:
         path = f"/api/editable_row/pages/peer/{peer}"
         page = (await client.get(path)).json()
-        editor = (await client.get(f"{path}?edit=1")).json()
 
     [section] = page["blocks"]
     assert not section["follows"]
     assert page["tabCounts"] == {"peer.features": 1}
-    [details] = section["blocks"]
-    [facts] = details["blocks"]
-    assert [(fact["label"], fact["value"]["text"]) for fact in facts["facts"]] == [
-        ("Repo", "acme/site"),
-        ("Title", "Site"),
-    ]
-    [cancel] = editor["controls"]
-    assert cancel["label"] == "Cancel"
-    [edit], [repo] = read_row_columns(editor)
-    assert repo["value"]["text"] == "acme/site"
-    [field] = edit["fields"]
+    assert not page["controls"]
+    [edit] = section["blocks"]
+    repo, field = edit["fields"]
+    assert (repo["label"], repo["value"]["text"]) == ("Repo", "acme/site")
     assert (field["name"], field["value"]) == ("title", "Site")
-    assert edit["action"]["operation"] == "edit_peer"
+    # No workflow works on a peer, so nothing removes one.
+    assert (edit["action"]["operation"], edit["extraActions"]) == ("edit_peer", [])
 
 
 async def test_a_link_and_a_listed_key_open_an_editable_row_without_a_workflow(
@@ -5230,13 +5182,10 @@ async def test_a_row_keeps_its_question_while_another_workflow_runs(
     async with call_as(await Account.get_or_create(druks_db, "ana@example.com")) as client:
         path = f"/api/row_runs/pages/peer/{peer_id}"
         page = (await client.get(path)).json()
-        editor = (await client.get(f"{path}?edit=1")).json()
 
     status = page["status"]["status"]
     assert (status["run"], status["gate"]) == (question.id, "ask")
-    for snapshot in (page, editor):
-        gate = read_question_card(snapshot)
-        assert gate["status"] == status
+    assert read_question_card(page)["status"] == status
 
 
 async def test_a_row_shows_the_active_workflow_after_another_finishes(
@@ -5288,14 +5237,12 @@ async def test_the_page_of_a_row_with_the_sign_in_of_another_person_is_empty(
     async with call_as(ana) as client:
         path = f"/api/mail_row_page/pages/mailbox/{row.id}"
         own = (await client.get(path)).json()
-        editor = (await client.get(f"{path}?edit=1")).json()
     async with call_as(bo) as client:
         page = (await client.get(f"/api/mail_row_page/pages/mailbox/{row.id}")).json()
 
     assert own["title"] == "Ana@Example.com"
-    [form], _ = read_row_columns(editor)
-    [field] = form["fields"]
-    assert (field["name"], own["controls"][0]["label"]) == ("label", "Start sort mail")
+    _, fields = read_row_form(own)
+    assert (list(fields), own["controls"][0]["label"]) == (["label"], "Start sort mail")
     assert page["title"] == f"No Mailbox with id {row.id}"
     assert page["blocks"][0]["block"] == "empty_state"
 
@@ -5310,7 +5257,7 @@ async def add_editable_mailbox(manifests, druks_db, name):
         added = await client.post(
             f"/api/{name}/actions/records/mailbox/add", json={"account": "ana@example.com"}
         )
-    return ana, f"/api/{name}/pages/mailbox/{added.json()['id']}?edit=1"
+    return ana, f"/api/{name}/pages/mailbox/{added.json()['id']}"
 
 
 async def test_the_edit_form_of_a_row_starts_on_its_sign_in(manifests, declared_services, druks_db):
@@ -5318,8 +5265,8 @@ async def test_the_edit_form_of_a_row_starts_on_its_sign_in(manifests, declared_
     async with call_as(ana) as client:
         page = (await client.get(path)).json()
 
-    _, form, _ = page["blocks"][0]["blocks"]
-    account = form["fields"][0]
+    _, fields = read_row_form(page)
+    account = fields["account"]
     assert (account["name"], account["value"], account["field"]) == (
         "account",
         "Ana@Example.com",
@@ -5341,9 +5288,9 @@ async def test_the_edit_form_links_to_a_new_sign_in_when_the_row_has_a_revoked_o
         add_page = (await client.get("/api/mail_reconnect/pages/mailbox/add")).json()
         page = (await client.get(path)).json()
 
-    _, form, link = page["blocks"][0]["blocks"]
-    assert not form["fields"][0]["options"]
-    assert [(link["label"], link["url"])] == read_links(add_page)
+    _, fields = read_row_form(page)
+    assert not fields["account"]["options"]
+    assert read_links(page) == read_links(add_page)
 
 
 async def test_a_subject_link_opens_the_generated_page_for_its_row(

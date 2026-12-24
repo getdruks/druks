@@ -29,7 +29,7 @@ def test_the_ticket_s_example_reads_as_its_two_fields():
             "label": "Where",
             "help_text": "",
             "is_required": False,
-            "options": [{"value": "staging", "label": "Staging", "group": ""}],
+            "options": [{"value": "staging", "label": "Staging", "group": "", "link": None}],
             "value": "",
         },
     ]

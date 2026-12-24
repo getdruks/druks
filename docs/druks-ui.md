@@ -1177,10 +1177,7 @@ A link that stands on its own needs a label. Druks rejects one without a label
 when it builds the page.
 
 A `page` names a declared page of the same app. `arguments` fills that page's
-route parameters. Each other argument goes in the query string. For example,
-`ui.Link("Edit", page="peer", arguments={"peer_id": 7, "edit": 1})` opens
-`/night_watch/peers/7?edit=1`. The page function reads the query value with
-`async def peer(peer_id: int, edit: bool = False)`.
+route parameters. Each other argument goes in the query string.
 
 The shell resolves the page and its path against the page table. It shows a
 `Link` that it cannot resolve as broken, and names the page that it wanted. The
@@ -1653,7 +1650,7 @@ class Form:
     block: Literal["form"] = "form"
     title: str = ""
     description: str = ""
-    fields: list[Field] = []
+    fields: list[Field | Fact] = []
     action: Action
     extra_actions: list[Action] = []
     submit: Literal["button", "change"] = "button"
@@ -1718,48 +1715,72 @@ lines. A person cannot add a line break to it. `layout="row"` is a labeled
 property. A form cannot both submit on change and set `confirm` or
 `extra_actions`.
 
-With `layout="inplace"`, the shell puts the buttons of the form in the page
-header. Place the form where the inputs must appear in the body. Each
-`text_area`, `upload` and `multi_upload` has a card of its own. The field
-label is the card title. A Markdown field shows the source text and puts
-"Markdown" to the right of the title. The other fields share one card.
-The shell stacks them with each label above its input. The cards follow
-the order of `fields`. The shared card appears at its first field and
-keeps its fields in order.
-
-For example, when `edit` is true, return the form in place of the block that
-shows the values. Put a Cancel link in `Page.controls`. Set the action's
-`link` to open the page without the query after Save. A page can have only
-one such form, including forms inside other blocks. It must use
+With `layout="inplace"`, the form is the page of its values. Write each field
+once. The shell shows the values and puts **Edit** in the page header. A page
+can have only one such form, including forms inside other blocks. It must use
 `submit="button"`.
 
 ```python
-@ui.page("/notes/{note_id}")
-async def note(note_id: int, edit: bool = False):
+@ui.page("/notes/{note_id}", subject=Note)
+async def note(note_id: int):
     found = await Note.get(id=note_id)
-    arguments = {"note_id": note_id}
-    if edit:
-        cancel = ui.Link("Cancel", page="note", arguments=arguments)
-        return ui.Page(
-            found.title,
-            controls=[cancel],
-            blocks=[
-                ui.Form(
-                    layout="inplace",
-                    fields=[ui.TextAreaField(name="body", label="Body", value=found.body)],
-                    action=ui.Action(
-                        label="Save",
-                        operation="edit_note",
-                        arguments=arguments,
-                        tone="primary",
-                        link=cancel,
-                    ),
-                )
-            ],
-        )
-    edit_link = ui.Link("Edit", page="note", arguments={**arguments, "edit": 1})
-    return ui.Page(found.title, controls=[edit_link], blocks=[ui.Markdown(found.body)])
+    return ui.Page(
+        f"Note {note_id}",
+        blocks=[
+            ui.Form(
+                layout="inplace",
+                title="Details",
+                fields=[
+                    ui.TextAreaField(name="body", label="Note", value=found.body),
+                    ui.Fact("Written by", ui.TextValue(found.written_by or "")),
+                ],
+                action=ui.Action(
+                    label="Save", operation="edit_note", arguments={"note_id": found.id}
+                ),
+            ),
+        ],
+    )
 ```
+
+A value that nobody edits is a [`Fact`](#facts) in `fields`. The shell shows
+it in its place before and after **Edit**, and the form does not send it. A
+form of another layout shows a fact as a label and its value.
+
+Each long text and each upload has a card with the field label as its title.
+The shell renders Markdown when `is_markdown=True`. Plain text keeps its line
+breaks. **Show more** opens a long text in full. An empty text area and an
+upload with no `value` have no card. The shell also hides secret fields.
+
+The other fields and the facts share a card at the position of the first of
+them, with the `title` of the form as its title. The card lists each label
+and value in field order. An empty value leaves the space beside the label
+blank. On a wide screen the card stands at the side of the other cards of the
+form. Put the form in a `Section` with other cards, and the card stands at
+the side of those too.
+
+| Field | What the person sees |
+| --- | --- |
+| Text | The text |
+| Text area with `is_list=True` | The lines, with a comma between them |
+| Select or radio | The label of the selected option, as a link when the option has a `link` |
+| Multi-select | The selected labels, with a comma between them |
+| Checkbox | Yes or No |
+| Number | The number with the same digit groups as in `Facts` |
+| Date and time | The relative time as in `TimeValue` |
+| Upload | The file of `value`: a picture, an MP4 video with its player, or a link |
+| Multi-upload | The files of `value` as in `Files` |
+| Rows | A table with a label for each column |
+
+**Edit** adds `edit=1` to the address and keeps the other query values. The
+page function reads no parameter for it. The shell replaces the values with
+inputs, and each value keeps its place. A Markdown input shows the source.
+The other blocks stay in place. The header shows only **Cancel** and the
+buttons of the form. **Cancel** and a successful **Save** return to the page
+without `edit`.
+
+A form whose action has a `link` adds a thing, so it has no values to show.
+The shell opens it with its inputs at once, and opens the `link` after
+success.
 
 ### Timeline
 
@@ -2407,9 +2428,9 @@ class TextAreaField:
 {"field": "text_area", "name": "body", "label": "Note", "value": "", "placeholder": "", "helpText": "", "isRequired": false, "rows": 4, "isMarkdown": false, "isList": false}
 ```
 
-`is_markdown=True` keeps the value as markdown source. A form with
-`layout="inplace"` shows that source. In other layouts, the shell renders
-formatted text in place. A selection toolbar applies marks, headings, lists, and
+`is_markdown=True` keeps the value as markdown source. To edit the source,
+use an [in-place form](#form). In other layouts, the shell renders formatted
+text in place. A selection toolbar applies marks, headings, lists, and
 links. Submit sends markdown. Read-only `Markdown` blocks use the GFM renderer.
 
 `is_list=True` takes one value on each line. The shell sends the lines as a list
@@ -2464,6 +2485,7 @@ class Option:
     value: str
     label: str
     group: str = ""
+    link: Link | None = None
 
 
 class SelectField:
@@ -2495,7 +2517,10 @@ ui.SelectField(
   "field": "select",
   "name": "severity",
   "label": "Severity",
-  "options": [{"value": "low", "label": "Low", "group": ""}, {"value": "high", "label": "High", "group": ""}],
+  "options": [
+    {"value": "low", "label": "Low", "group": "", "link": null},
+    {"value": "high", "label": "High", "group": "", "link": null}
+  ],
   "value": "low",
   "helpText": "",
   "isRequired": true
@@ -2531,7 +2556,7 @@ class MultiSelectField:
   "field": "multi_select",
   "name": "tags",
   "label": "Tags",
-  "options": [{"value": "rack", "label": "Rack", "group": ""}],
+  "options": [{"value": "rack", "label": "Rack", "group": "", "link": null}],
   "value": ["rack"],
   "helpText": "",
   "isRequired": false,
@@ -2562,7 +2587,7 @@ class RadioField:
   "field": "radio",
   "name": "decision",
   "label": "Decision",
-  "options": [{"value": "approve", "label": "Approve", "group": ""}],
+  "options": [{"value": "approve", "label": "Approve", "group": "", "link": null}],
   "value": "",
   "helpText": "",
   "isRequired": true
@@ -2592,19 +2617,24 @@ class UploadField:
     field: Literal["upload"] = "upload"
     name: str
     label: str
+    value: FileSummary | None = None
     accept: str = ""
     help_text: str = ""
     is_required: bool = False
 ```
 
 ```json
-{"field": "upload", "name": "photo", "label": "Add a photo", "accept": "image/*", "helpText": "", "isRequired": false}
+{"field": "upload", "name": "photo", "label": "Add a photo", "value": null, "accept": "image/*", "helpText": "", "isRequired": false}
 ```
 
-The field takes one file and starts empty. Nothing that the server
-sends can fill a file input. An empty field sends no value, so an operation
-that edits keeps the file that it holds. Give an optional parameter a default,
-such as `None`.
+The field takes one file. Nothing that the server sends can fill a file
+input. An empty field sends no value, so an operation that edits keeps the
+file that it holds. Give an optional parameter a default, such as `None`.
+
+`value` is the file that the field holds, as a [`FileSummary`](#files). The
+shell shows its name above the file input, with **Remove**. The shell does
+not send that file again. It sends `null` when the person removes it, and the
+id of the new file when the person picks another.
 
 Druks passes `accept` as it is to the filter of the file picker, in its own syntax,
 such as `"image/*"` or `".csv,.tsv"`. It narrows what the operator can pick. It
@@ -2637,19 +2667,25 @@ class MultiUploadField:
     field: Literal["multi_upload"] = "multi_upload"
     name: str
     label: str
+    value: list[FileSummary] = []
     accept: str = ""
     help_text: str = ""
     is_required: bool = False
 ```
 
 ```json
-{"field": "multi_upload", "name": "photos", "label": "Photos", "accept": "image/*", "helpText": "", "isRequired": false}
+{"field": "multi_upload", "name": "photos", "label": "Photos", "value": [], "accept": "image/*", "helpText": "", "isRequired": false}
 ```
 
 `MultiUploadField` lets the operator select several files in one native file
 dialog. The shell shows their names and a Remove button for each file before
-submit. Another selection replaces the list. The field has no `value`. A page
-cannot put stored files into the picker.
+submit. Another selection replaces the files that the operator selected
+before.
+
+`value` is the files that the field holds. The shell lists them with the
+selected files, and a selection does not replace them. On submit the shell
+sends the id of each file in the list: the files that the field still holds,
+then the new files.
 
 `accept` has the same file-dialog filter syntax as
 [`UploadField`](#uploadfield). It does not validate the bytes. `is_required=True`

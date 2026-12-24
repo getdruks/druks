@@ -429,7 +429,7 @@ def draw(
                 for number, action in enumerate([block.action, *block.extra_actions])
             ]
             with contextlib.suppress(FormError):
-                elements = get_form(block.fields, buttons, index)
+                elements = get_form(block.inputs, buttons, index)
                 if block.description:
                     elements.insert(0, get_text_block(escape_markdown(block.description)))
                 return with_title(block.title, elements)

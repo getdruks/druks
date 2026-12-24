@@ -12,6 +12,8 @@ export const PagesContext = createContext<{
   pages: PageEntry[]
   operations: Operation[]
   formActionsElement?: HTMLDivElement | null
+  editHref?: string
+  cancelHref?: string
   question?: {
     position: number
     total: number

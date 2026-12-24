@@ -41,9 +41,44 @@
 .dui-form-inplace {
   display: grid;
   grid-template-columns: minmax(0, 1fr);
-  gap: 20px;
+  gap: 16px;
 }
 .dui-form-inplace > .dui-card { margin: 0; gap: 12px; }
+.dui-form-inplace .dui-text { line-height: 1.6; white-space: pre-wrap; }
+.dui-fact-value .dui-rows-table td:last-child { width: auto; white-space: normal; }
+.dui-form-shared > .dui-fact-list { margin: 0; }
+.dui-upload-held { display: flex; align-items: center; gap: 12px; }
+
+/* The card that the short fields of an in-place form share stands at the side of the
+   other cards of the form, as the Details of a row. In a section that holds other
+   cards, the form gives its cards to the grid of the section, so that the shared card
+   stands at the side of those too. The last row takes the height that the side card
+   needs beyond the cards beside it, so that it moves none of them. */
+@media (min-width: 721px) {
+  .dui-form-inplace:has(> .dui-form-shared):has(> .dui-card:not(.dui-form-shared)),
+  .dui-page .dui-section:has(> .dui-form-inplace > .dui-form-shared):has(> .dui-card, > .dui-form-inplace > .dui-card:not(.dui-form-shared)) {
+    display: grid;
+    grid-template-columns: minmax(0, 1fr) 280px;
+    grid-template-rows: repeat(20, auto) 1fr;
+    gap: 0 24px;
+    align-items: start;
+    margin-bottom: -16px;
+  }
+  .dui-page .dui-section:has(> .dui-form-inplace > .dui-form-shared):has(> .dui-card, > .dui-form-inplace > .dui-card:not(.dui-form-shared)) > .dui-form-inplace {
+    display: contents;
+  }
+  .dui-form-inplace:has(> .dui-form-shared):has(> .dui-card:not(.dui-form-shared)) > *,
+  .dui-page .dui-section:has(> .dui-form-inplace > .dui-form-shared):has(> .dui-card, > .dui-form-inplace > .dui-card:not(.dui-form-shared)) > *,
+  .dui-page .dui-section:has(> .dui-form-inplace > .dui-form-shared):has(> .dui-card, > .dui-form-inplace > .dui-card:not(.dui-form-shared)) > .dui-form-inplace > * {
+    grid-column: 1;
+    margin-bottom: 16px;
+  }
+  .dui-form-inplace:has(> .dui-form-shared):has(> .dui-card:not(.dui-form-shared)) > .dui-form-shared,
+  .dui-page .dui-section:has(> .dui-form-inplace > .dui-form-shared):has(> .dui-card, > .dui-form-inplace > .dui-card:not(.dui-form-shared)) > .dui-form-inplace > .dui-form-shared {
+    grid-column: 2;
+    grid-row: 1 / -1;
+  }
+}
 .dui-form-inplace > .dui-card > .dui-card-title {
   display: flex;
   align-items: center;

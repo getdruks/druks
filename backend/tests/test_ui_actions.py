@@ -178,6 +178,7 @@ def test_multi_upload_fields_round_trip_through_the_page(owner: str):
             "field": "multi_upload",
             "name": "photos",
             "label": "Photos",
+            "value": [],
             "accept": "image/*",
             "helpText": "Pictures of the shop.",
             "isRequired": True,
@@ -204,8 +205,8 @@ def test_a_select_option_carries_its_group():
     )
 
     assert block["fields"][0]["options"] == [
-        {"value": "12", "label": "acme/app", "group": "Acme"},
-        {"value": "14", "label": "beta/api", "group": "Beta"},
+        {"value": "12", "label": "acme/app", "group": "Acme", "link": None},
+        {"value": "14", "label": "beta/api", "group": "Beta", "link": None},
     ]
 
 

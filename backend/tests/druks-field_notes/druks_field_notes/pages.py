@@ -165,38 +165,26 @@ async def new_note():
 
 
 @ui.page("/notes/{note_id}", subject=Note)
-async def note(note_id: int, edit: bool = False):
+async def note(note_id: int):
     found = await Note.get(id=note_id)
-    arguments = {"note_id": found.id}
-    if edit:
-        cancel = ui.Link("Cancel", page="note", arguments=arguments)
-        controls = [cancel]
-        body = ui.Form(
-            layout="inplace",
-            fields=[
-                ui.TextAreaField(
-                    name="body", label="Note", value=found.body, is_required=True, rows=3
-                )
-            ],
-            action=ui.Action(
-                label="Save",
-                operation="edit_note",
-                arguments=arguments,
-                tone="primary",
-                link=cancel,
-            ),
-        )
-    else:
-        controls = [ui.Link("Edit", page="note", arguments={**arguments, "edit": 1})]
-        body = ui.Markdown(found.body)
     return ui.Page(
         f"Note {note_id}",
         status=ui.SubjectStatus(found),
         parents=[ui.Link("Notes", page="notes")],
         description=found.gist or "Waiting for its gist.",
-        controls=controls,
         blocks=[
-            body,
+            ui.Form(
+                layout="inplace",
+                title="Details",
+                fields=[
+                    ui.TextAreaField(name="body", label="Note", value=found.body),
+                    # Nobody edits who wrote the note, so it is a fact of the form.
+                    ui.Fact("Written by", ui.TextValue(found.written_by or "")),
+                ],
+                action=ui.Action(
+                    label="Save", operation="edit_note", arguments={"note_id": found.id}
+                ),
+            ),
             ui.Card(
                 title="Gist",
                 description=found.gist or "Waiting for its gist.",

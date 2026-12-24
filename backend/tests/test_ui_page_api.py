@@ -1,4 +1,5 @@
 from datetime import UTC, datetime
+from inspect import signature
 from unittest.mock import AsyncMock
 
 import httpx
@@ -9,6 +10,7 @@ from druks.chat.models import Conversation
 from druks.contrib.software_factory.workflows import PullRequestReview
 from druks.events.models import Event
 from druks.testing import seed_run
+from druks_field_notes import pages
 from druks_field_notes.models import Note
 from druks_field_notes.workflows import Summarize
 
@@ -88,7 +90,7 @@ async def test_a_page_reads_its_route_parameter(druks_client: httpx.AsyncClient,
     page = (await druks_client.get(f"/api/field_notes/pages/notes/{note.id}")).json()
 
     assert page["title"] == f"Note {note.id}"
-    assert page["blocks"][0] == {"block": "markdown", "text": "Fan noise on rack 3."}
+    assert page["blocks"][0]["action"]["arguments"] == {"note_id": note.id}
 
 
 async def test_a_route_parameter_the_signature_rejects_answers_422(
@@ -130,20 +132,37 @@ async def test_the_new_note_menu_offers_an_action_and_a_link(druks_client: httpx
     assert (link["page"], link["arguments"]) == ("new_note", {})
 
 
-async def test_the_edit_link_of_a_note_opens_the_inplace_form_on_its_page(
+async def test_the_note_page_serves_one_form_with_and_without_edit(
     druks_client: httpx.AsyncClient, note: Note
 ):
     path = f"/api/field_notes/pages/notes/{note.id}"
     page = (await druks_client.get(path)).json()
+    editor = (await druks_client.get(path, params={"edit": 1})).json()
 
-    [link] = page["controls"]
-    assert (link["label"], link["page"]) == ("Edit", "note")
-    assert link["arguments"] == {"note_id": str(note.id), "edit": "1"}
-    editor = (await druks_client.get(path, params={"edit": link["arguments"]["edit"]})).json()
-    form = editor["blocks"][0]
+    assert "edit" not in signature(pages.note.function).parameters
+    assert editor == page
+    assert not page["controls"]
+    form = page["blocks"][0]
     assert (form["layout"], form["action"]["operation"]) == ("inplace", "edit_note")
-    assert [field["value"] for field in form["fields"]] == [note.body]
-    assert [control["label"] for control in editor["controls"]] == ["Cancel"]
+    assert not form["action"]["link"]
+    body, written_by = form["fields"]
+    assert (body["name"], body["value"]) == ("body", note.body)
+    # A fact of the form has a label and a value, and no name to send.
+    assert written_by == {
+        "label": "Written by",
+        "value": {"value": "text", "text": "", "description": "", "link": None},
+    }
+
+
+async def test_the_note_form_shows_the_saved_body(druks_client: httpx.AsyncClient, note: Note):
+    response = await druks_client.post(
+        f"/api/field_notes/notes/{note.id}/body", json={"body": "Fan replaced."}
+    )
+    page = (await druks_client.get(f"/api/field_notes/pages/notes/{note.id}")).json()
+
+    assert response.json()["message"] == f"Note {note.id} saved."
+    field, _ = page["blocks"][0]["fields"]
+    assert field["value"] == "Fan replaced."
 
 
 async def test_a_page_of_plain_values_serves_typed_values(

@@ -535,6 +535,7 @@ export interface Option {
   value: string
   label: string
   group?: string
+  link?: Link | null
 }
 
 interface FieldBase {
@@ -576,8 +577,8 @@ export type Cell =
     })
   | (FieldBase & { field: 'radio'; options: Option[]; value: string })
   | (FieldBase & { field: 'checkbox'; value: boolean })
-  | (FieldBase & { field: 'upload'; accept: string })
-  | (FieldBase & { field: 'multi_upload'; accept: string })
+  | (FieldBase & { field: 'upload'; accept: string; value?: FileSummary | null })
+  | (FieldBase & { field: 'multi_upload'; accept: string; value?: FileSummary[] })
   | (FieldBase & { field: 'secret' })
 
 // A table of rows. It sends a list of objects, or with ``isMany`` false one object or
@@ -671,7 +672,8 @@ export type Block =
       block: 'form'
       title: string
       description: string
-      fields: Field[]
+      // A fact is a value that nobody edits. It has no name, so the form does not send it.
+      fields: (Field | Fact)[]
       action: Action
       extraActions: Action[]
       submit: 'button' | 'change'
