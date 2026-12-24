@@ -4628,7 +4628,7 @@ async def test_each_item_of_a_sign_in_starts_a_run_about_the_item_that_waits_for
             )
             assert seen.all() == [account is ana] * 2
             history = Event.get_history(
-                apps=[app_registry.get("file_bills")], account_id=account.id
+                apps=[app_registry.get("file_bills")], account=account
             ).where(Event.subject_id == f"{sign_in}/m1")
             assert bool((await session.scalars(history)).all()) is (account is ana)
 

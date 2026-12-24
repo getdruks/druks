@@ -1828,12 +1828,13 @@ If you keep no row for a subject, subclass `Subject`. The platform requires only
 an identity. The ID is the full record and its name:
 
 ```python
+from druks.accounts import Account
 from druks.workflows import Subject, SubjectSummary
 
 
 class PullRequest(Subject):
     @classmethod
-    async def list_summaries(cls, account_id: str | None) -> list[SubjectSummary]:
+    async def list_summaries(cls, account: Account | None) -> list[SubjectSummary]:
         return [pull_request.get_summary() for pull_request in await cls.list_open()]
 ```
 
@@ -1846,10 +1847,9 @@ as `Model.get`. Code that already has the parts builds the subject directly:
 `PullRequest(id=f"{repo}#{number}")`.
 
 An identity-only `Subject` that a workflow declares must implement
-`list_summaries()`. A `StoredSubject` has a board by default. The board reads
-the method and passes the caller. `account_id` is the signed-in account, or None
-outside a request. If each operator has a separate board, use it to scope the
-rows. If all operators share one board, ignore it.
+`list_summaries()`. A `StoredSubject` has a board by default. The board passes
+the caller's `Account` to the method. Without a caller, `account` is `None`.
+Use `account` to select the rows of one operator. Ignore it for a shared board.
 
 A model method never reads request context. Druks validates the method at load.
 If a `Subject` does not have it, the app does not load. The error names the app, the
@@ -1902,7 +1902,7 @@ A page that lists subjects uses `get_statuses()` instead. It takes the ids and
 returns one status for each id, in a single read:
 
 ```python
-summaries = await Repository.list_summaries(account_id)
+summaries = await Repository.list_summaries(account)
 statuses = await Repository.get_statuses([summary.id for summary in summaries])
 ```
 
@@ -2364,14 +2364,16 @@ router = APIRouter(prefix="/reviews")
 Your routes require authentication. The loader puts each router behind the
 platform identity gate. The gate accepts a Bearer PAT or the signed-in session.
 The gate blocks anonymous requests before your code. You do not implement
-authentication. If a route uses account scope, read the caller:
+authentication. If a route needs the caller, ask for the account.
 
 ```python
-from druks.accounts import current_account_id
+from fastapi import Depends
+
+from druks.accounts import Account, current_account
 
 @router.get("/reviews")
-def list_reviews() -> list[ReviewResponse]:
-    return Review.list_for_account(current_account_id.get())
+async def list_reviews(account: Account = Depends(current_account)) -> list[ReviewResponse]:
+    return await Review.list_for_account(account)
 ```
 
 `Account` is a `Model`. Your rows relate to it with `relationship(Account)`.
@@ -2819,7 +2821,7 @@ connection. Workflow code reads them through the declaration. It gets one token
 for each connection:
 
 ```python
-for connection in await NightWatch.acme.list_for_account(account_id):
+for connection in await NightWatch.acme.list_for_account(self.account):
     token = await connection.get_access_token()
 ```
 
@@ -2829,16 +2831,16 @@ the service:
 ```python
 from druks.services.github import Github
 
-sign_ins = await Github.list_for_account(self.account_id)
+sign_ins = await Github.list_for_account(self.account)
 ```
 
 Each connection's `login` names the GitHub user. The direct read
 does not add the app to the service's scope declarations. An empty list means
 that the account has no live sign-in. Both reads exclude revoked connections.
 
-`account_id` is the caller: `self.account_id` in a run body,
-`current_account_id.get()` in a route, the handler's argument in a subscriber,
-the platform's argument in `list_summaries`.
+Pass the caller's `Account`. Use `self.account` in a workflow and `account` in
+a route or in `list_summaries` when it has a caller. A subscriber that gets an
+`account_id` reads the account with `await Account.get(id=account_id)`.
 `await NightWatch.acme.get(connection_id)` returns one connection when your own
 row stored its id.
 

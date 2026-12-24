@@ -1,7 +1,7 @@
 from datetime import UTC, datetime
 
 from druks import ui
-from druks.accounts import Account, current_account_id
+from druks.accounts import Account
 from druks.browser.models import BrowserPermission, BrowserProfile
 from druks.db import db_session
 from druks.exceptions import ObjectNotFound
@@ -29,7 +29,7 @@ async def model_card():
     first person gets Continue, and a teammate chooses what their own chats run on: the
     team's key or a subscription of their own."""
     session = db_session()
-    account = await session.get(Account, current_account_id.get())
+    account = await Account.get_caller(session)
     settings = await InstallationSettings.get_or_create(session)
     bot = get_app("chat").bot
     _, model, billing = await get_agent_execution(
@@ -121,7 +121,7 @@ async def model_card():
 @ui.page("/tools/{message_id}")
 async def tools_card(message_id: str):
     session = db_session()
-    account = await session.get(Account, current_account_id.get())
+    account = await Account.get_caller(session)
     message = await session.get(Message, message_id)
     conversation = None
     if message and message.task_services:
@@ -167,7 +167,7 @@ async def tools_card(message_id: str):
             and service.Authentication.has_sign_in()
             and "client_id" in (await service.get()).identity
         ):
-            if await service.list_for_account(account.id):
+            if await service.list_for_account(account):
                 sign_in = ui.StatusValue("Connected", tone="success")
             else:
                 sign_in = ui.ControlsValue(
@@ -261,7 +261,7 @@ async def browser_card(message_id: str):
     the profile for the site of the agent's last page, or to sign in to it. It reads the
     profile each time the web chat draws it."""
     session = db_session()
-    account = await session.get(Account, current_account_id.get())
+    account = await Account.get_caller(session)
     conversation, message = await get_browser_card(session, message_id, account)
     name = conversation.agent.name if conversation.agent else BOT_NAME
     host = message.browser_host

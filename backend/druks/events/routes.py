@@ -45,7 +45,7 @@ async def list_feed(
     _check_range(from_at, until)
     history = Event.get_history(
         apps=await account.list_usable_apps(),
-        account_id=account.id,
+        account=account,
         app=app,
         search=search,
         topic=topic,
@@ -71,7 +71,7 @@ async def list_feed_topics(
     account: Account = Depends(current_account),
 ) -> list[dict[str, str]]:
     return await reads.list_topics(
-        session, app, apps=await account.list_usable_apps(), account_id=account.id
+        session, app, apps=await account.list_usable_apps(), account=account
     )
 
 
@@ -80,7 +80,7 @@ async def get_feed_destinations(
     session: SessionDep, seq: int, account: Account = Depends(current_account)
 ) -> FeedDestinations:
     event = await session.scalar(
-        Event.get_history(apps=await account.list_usable_apps(), account_id=account.id).where(
+        Event.get_history(apps=await account.list_usable_apps(), account=account).where(
             Event.id == seq
         )
     )
@@ -106,7 +106,7 @@ async def stream_feed(
     _check_range(from_at, until)
     history = Event.get_history(
         apps=await account.list_usable_apps(),
-        account_id=account.id,
+        account=account,
         app=app,
         search=search,
         topic=topic,

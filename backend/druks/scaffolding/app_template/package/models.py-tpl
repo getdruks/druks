@@ -10,7 +10,7 @@ from druks.db import Model, StoredSubject
 # ticket. Subclass ``StoredSubject`` for that one and point a workflow at it with
 # ``subject = ThatModel``: it also gets an id, created_at, updated_at, a board, and a
 # page. Its ``__str__`` is its name on runs and the Activity feed. Override
-# ``list_summaries()`` to scope the board by caller. Something you keep no row for
-# subclasses ``druks.workflows.Subject`` instead and implements ``list_summaries()``
-# itself.
+# ``list_summaries(cls, account: Account | None)`` to select rows for the caller.
+# A subject without a row subclasses ``druks.workflows.Subject`` and implements
+# the same method. Import ``Account`` from ``druks.accounts``.
 # After adding a model: ``druks makemigrations {{ name }} -m "..." && druks init-db``.

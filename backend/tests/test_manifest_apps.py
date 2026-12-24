@@ -63,7 +63,7 @@ from druks.registry import (
 from druks.sandbox.datastructures import SandboxSecret
 from druks.secrets.datastructures import Audience
 from druks.secrets.models import VaultSecret
-from druks.services import Service, auth
+from druks.services import Connection, Service, auth
 from druks.services.exceptions import ServiceNotConnectedError
 from druks.services.github import Github
 from druks.services.github.exceptions import GitHubAppNotInstalledError
@@ -1638,6 +1638,26 @@ async def call_as(account):
         current_account_id.reset(token)
 
 
+async def test_connection_summaries_show_only_the_callers_sign_ins(
+    manifests, declared_services, druks_db
+):
+    ana, _ = await load_mailboxes(manifests, druks_db, "mail_summaries")
+
+    summaries = await Connection.list_summaries(ana)
+
+    assert [summary.key for summary in summaries] == ["Ana@Example.com"]
+
+
+async def test_a_scoped_service_lists_only_the_given_accounts_sign_ins(
+    manifests, declared_services, druks_db
+):
+    _, bo = await load_mailboxes(manifests, druks_db, "mail_scope")
+
+    connections = await get_app("mail_scope").gmail.list_for_account(account=bo)
+
+    assert [connection.login for connection in connections] == ["bo@example.com"]
+
+
 async def test_a_record_whose_key_is_a_sign_in_has_each_action(
     manifests, declared_services, druks_db
 ):
@@ -2256,8 +2276,9 @@ async def test_the_page_of_a_row_links_the_sign_in_that_its_start_takes(
     on_demand = INPUT_SIGN_IN.replace("      onRecordAdd: true\n", "      onDemand: true\n")
     records = await load_records(manifests, druks_db, "start_sign_in", on_demand)
     memo = await add_row(druks_db, records.Memo, {"title": "launch"})
+    ana = await Account.get_or_create(druks_db, "ana@example.com")
 
-    async with asgi_client(mount_app_files()) as client:
+    async with call_as(ana) as client:
         page = (await client.get(f"/api/start_sign_in/pages/memo/{memo}")).json()
 
     assert read_links(page) == [
@@ -2823,12 +2844,12 @@ async def test_only_the_owner_finds_the_activity_of_a_row_with_a_sign_in(
     await Event.announce(druks_db, row, "mailbox.sorted", {"summary": "sorted"})
     app = get_app("mail_feed")
 
-    async def list_topics(account_id):
-        history = Event.get_history(apps=[app], account_id=account_id)
+    async def list_topics(account):
+        history = Event.get_history(apps=[app], account=account)
         return list(await druks_db.scalars(history.with_only_columns(Event.type)))
 
-    assert await list_topics(ana.id) == ["mailbox.sorted"]
-    assert await list_topics(bo.id) == []
+    assert await list_topics(ana) == ["mailbox.sorted"]
+    assert await list_topics(bo) == []
 
 
 async def test_a_list_gives_the_newest_rows_part_by_part_with_their_links_and_no_long_text(

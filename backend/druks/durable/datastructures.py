@@ -2,6 +2,7 @@ from collections.abc import Sequence
 from dataclasses import dataclass
 from typing import TYPE_CHECKING, Any, ClassVar, Self
 
+from druks.accounts.models import Account
 from druks.db import atomic, db_session
 from druks.durable.schemas import SubjectSummary
 from druks.events.models import Event
@@ -76,9 +77,9 @@ class Subject:
         return SubjectSummary.model_validate(self)
 
     @classmethod
-    async def list_summaries(cls, account_id: str | None) -> Sequence[SubjectSummary]:
+    async def list_summaries(cls, account: Account | None) -> Sequence[SubjectSummary]:
         """The subjects on this class's board, newest movement first, each as its
-        summary. ``account_id`` is the caller, or None outside a request. A shared
+        summary. ``account`` is the caller, or None when there is no caller. A shared
         board ignores it. Returns a covariant ``Sequence`` so an app can return
         a ``list`` of its own ``SubjectSummary`` subclass. Required once a workflow
         declares it."""
@@ -96,34 +97,34 @@ class Subject:
         """Where this subject stands across its app's workflows or for ``workflow`` alone.
         A question for the caller comes first, then another open question, then work in
         progress, then a failure."""
-        from druks.accounts.context import current_account_id
         from druks.durable.reads import get_subject_status
 
         if workflow:
             workflows = [workflow]
         else:
             workflows = self._list_app_workflows()
+        session = db_session()
         return await get_subject_status(
-            db_session(),
+            session,
             self.subject_type,
             self.id,
             workflows=workflows,
-            account_id=current_account_id.get(),
+            account=await Account.get_caller(session),
         )
 
     @classmethod
     async def get_statuses(cls, subject_ids: Sequence[str]) -> "dict[str, SubjectStatus]":
         """Where a whole board stands, keyed by subject id — one read for the whole
         board, so a page listing subjects does not ask once per row."""
-        from druks.accounts.context import current_account_id
         from druks.durable.reads import get_subject_statuses
 
+        session = db_session()
         return await get_subject_statuses(
-            db_session(),
+            session,
             cls.subject_type,
             list(subject_ids),
             workflows=cls._list_app_workflows(),
-            account_id=current_account_id.get(),
+            account=await Account.get_caller(session),
         )
 
     @classmethod

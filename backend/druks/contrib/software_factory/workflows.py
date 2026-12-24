@@ -210,8 +210,10 @@ class Build(Workflow):
         assignee_github_login = None
         # The assignee's own GitHub sign-in names their login, so the plan does not search
         # GitHub for it.
-        if account_id and (sign_ins := await Github.list_for_account(account_id)):
-            assignee_github_login = sign_ins[0].row.identity["login"]
+        if account_id:
+            assignee = await Account.get(id=account_id)
+            if sign_ins := await Github.list_for_account(assignee):
+                assignee_github_login = sign_ins[0].row.identity["login"]
         return await cls.start(
             subject=item,
             account_id=account_id,
@@ -939,7 +941,7 @@ class PullRequestReview(Workflow):
             (await self.subject).repo, raise_on_missing=True
         )
         # The reviewer writes on GitHub. The requester goes by their GitHub login there.
-        sign_ins = await Github.list_for_account(self.account.id)
+        sign_ins = await Github.list_for_account(self.account)
         requested_by = sign_ins[0].row.identity["login"] if sign_ins else self.account.username
         return {
             "siblings": await project_repo.get_siblings(),

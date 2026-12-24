@@ -65,7 +65,7 @@ async def get_waiting_counts(
     counts = [select(waiting.c.app, null().label("page"), func.count()).group_by(waiting.c.app)]
     # An App file gets its tile count from its pages. Each visible row counts once.
     for app in app_files.values():
-        counts.extend(list_page_count_queries(app, waiting, account.id))
+        counts.extend(list_page_count_queries(app, waiting, account))
     question_count = (
         Message.select_open_questions(account.id)
         .order_by(None)

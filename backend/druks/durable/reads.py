@@ -77,10 +77,10 @@ async def get_subject_status(
     subject_id: str,
     *,
     workflows: "Sequence[type[Workflow]]",
-    account_id: str | None = None,
+    account: Account | None = None,
 ) -> SubjectStatus:
     statuses = await get_statuses_for_subjects(
-        session, [(subject_type, subject_id)], workflows=workflows, account_id=account_id
+        session, [(subject_type, subject_id)], workflows=workflows, account=account
     )
     return statuses[(subject_type, subject_id)]
 
@@ -91,7 +91,7 @@ async def get_subject_statuses(
     subject_ids: list[str],
     *,
     workflows: "Sequence[type[Workflow]]",
-    account_id: str | None = None,
+    account: Account | None = None,
 ) -> dict[str, SubjectStatus]:
     """The status of every subject on a board, keyed by subject id — one read of the
     status runs for the whole page."""
@@ -99,7 +99,7 @@ async def get_subject_statuses(
         session,
         [(subject_type, subject_id) for subject_id in subject_ids],
         workflows=workflows,
-        account_id=account_id,
+        account=account,
     )
     return {subject_id: statuses[(subject_type, subject_id)] for subject_id in subject_ids}
 
@@ -109,15 +109,12 @@ async def get_statuses_for_subjects(
     identities: list[tuple[str, str]],
     *,
     workflows: "Sequence[type[Workflow]]",
-    account_id: str | None = None,
+    account: Account | None = None,
 ) -> dict[tuple[str, str], SubjectStatus]:
     """The status of each ``(subject_type, subject_id)`` from the runs of
     ``workflows``, keyed by it — one read of the status runs for subjects of any type.
-    ``account_id`` is the caller. Their question comes first. A person who can see a
+    ``account`` is the caller. Their question comes first. A person who can see a
     failed run and use its workflow can retry it."""
-    account = None
-    if account_id:
-        account = await session.get(Account, account_id)
     status_runs = await Run.get_status_runs_for_subjects(
         session, identities, workflows=[workflow.kind for workflow in workflows], account=account
     )

@@ -273,7 +273,7 @@ def declare_add(
 
     async def add(values: body_model, session: SessionDep) -> dict:
         checked = await check_repositories(values.model_dump(), declarations)
-        given = await check_sign_ins(checked, declarations)
+        given = await check_sign_ins(session, checked, declarations)
         if title := record.title_field:
             given[key.name] = make_key(given[title.name], key, title.name)
         # An input that is no field goes to the runs and is not kept.
@@ -382,7 +382,7 @@ def declare_edit(
     async def edit(row_id: int, values: body_model, session: SessionDep) -> dict:
         existing = await get_row(session, model, record, row_id)
         checked = await check_repositories(values.model_dump(exclude_unset=True), declarations)
-        given = await check_sign_ins(checked, declarations)
+        given = await check_sign_ins(session, checked, declarations)
         try:
             async with session.begin_nested():
                 changed = await update_row(
@@ -719,7 +719,7 @@ def declare_start(
         # ast-grep-ignore: rule-2
         filled = {name: value for name, value in values.model_dump().items() if value is not None}
         checked = await check_repositories(filled, declarations)
-        given = await check_sign_ins(checked, declarations)
+        given = await check_sign_ins(session, checked, declarations)
         run_id = await started.start(given, subject=row)
 
         if row:
@@ -1128,7 +1128,9 @@ async def check_repositories(values: dict, declarations: dict[str, spec.Entry]) 
     return checked
 
 
-async def check_sign_ins(values: dict, declarations: dict[str, spec.Entry]) -> dict:
+async def check_sign_ins(
+    session: AsyncSession, values: dict, declarations: dict[str, spec.Entry]
+) -> dict:
     """``values`` with the id of a sign-in in place of each value typed with a service.
     ``declarations`` gives the part that types each name. A person gives the login of one
     of their own sign-ins, so nobody names the sign-in of another person.
@@ -1140,7 +1142,8 @@ async def check_sign_ins(values: dict, declarations: dict[str, spec.Entry]) -> d
         # The edit leaves out the fields that it does not change.
         if not (service and values.get(name)):
             continue
-        connections = await service.list_for_account(current_account_id.get())
+        account = await Account.get_caller(session)
+        connections = await service.list_for_account(account)
         given = values[name].casefold()
         matched = [connection for connection in connections if connection.login.casefold() == given]
         if not matched:
@@ -1163,8 +1166,9 @@ async def get_row(
     """The row of ``model`` with the id ``row_id``. An id that names no row is a 404. A
     row that the caller does not see is a 404 too, so the answer does not tell that
     the row exists."""
+    account = await Account.get_caller(session)
     row = await session.scalar(
-        select(model).where(model.id == row_id, model.is_visible_to(current_account_id.get()))
+        select(model).where(model.id == row_id, model.is_visible_to(account))
     )
     if not row:
         raise HTTPException(

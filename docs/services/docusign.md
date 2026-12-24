@@ -75,7 +75,7 @@ a fresh access token only on requests to the server of the card under
 
 `Docusign.get_client(connection)`, from `druks.services.docusign`, gives the
 client of the sign-in `connection`, such as one of
-`await Docusign.list_for_account(account_id)`. It makes these calls of the
+`await Docusign.list_for_account(account)`. It makes these calls of the
 [eSignature REST API](https://developers.docusign.com/docs/esign-rest-api/),
 version 2.1, in the account of the card. Each call sends Docusign's JSON as it
 is, and returns Docusign's answer:
