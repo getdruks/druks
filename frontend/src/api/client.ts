@@ -338,7 +338,7 @@ export const api = {
   // form then submits the id it answers with.
   upload: (app: string, file: File) => postFiles<FileSummary>(`/api/${app}/uploads`, 'file', [file]),
   answerGate: (run: string, answer: GateAnswer) =>
-    postJSON<{ run: string; parkedAt: string; result: string }>(
+    postJSON<{ run: string; parkedAt: string; result: string; message: string }>(
       `/api/gates/${run}/answer`,
       answer,
     ),

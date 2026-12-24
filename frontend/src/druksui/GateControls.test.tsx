@@ -68,7 +68,7 @@ function renderWithMessages(showMessage: () => void) {
 function mockAcceptedAnswer() {
   answerGate.mockImplementation(async (run, { parkedAt }) => {
     getGate.mockRejectedValue(CLOSED)
-    return { run, parkedAt, result: 'answered' }
+    return { run, parkedAt, result: 'answered', message: 'Answer sent for **Plan**.' }
   })
 }
 
@@ -193,7 +193,7 @@ describe('GateControls', () => {
       getGate.mockResolvedValueOnce(GATE).mockReturnValue(new Promise((_, reject) => {
         closeGate = reject
       }))
-      return { run, parkedAt, result: 'answered' }
+      return { run, parkedAt, result: 'answered', message: 'Answer sent for **Plan**.' }
     })
     const onAnswer = vi.fn()
     render(
@@ -214,7 +214,9 @@ describe('GateControls', () => {
 
   it('warns and reads the request again when someone answered the round first', async () => {
     getGate.mockResolvedValue(GATE)
-    answerGate.mockResolvedValue({ run: GATE.run, parkedAt: GATE.parkedAt, result: 'already_answered' })
+    answerGate.mockResolvedValue({
+      run: GATE.run, parkedAt: GATE.parkedAt, result: 'already_answered', message: 'This question has an answer already.',
+    })
     const showMessage = vi.fn()
     renderWithMessages(showMessage)
     fireEvent.click(await screen.findByText('Approve'))

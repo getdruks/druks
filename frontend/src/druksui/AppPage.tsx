@@ -253,7 +253,7 @@ export function AppPage({ app, page }: { app: string; page: string }) {
 
   const split = hasSplit(snapshot.data.blocks)
   const heading = <PageChrome {...chrome} snapshot={snapshot.data} setFormActionsElement={setFormActionsElement} />
-  const { questionLinks = [], status, title } = snapshot.data
+  const { questionLinks = [], status } = snapshot.data
   const currentSubject = status?.subject
   const questionIndex = questionLinks.findIndex(({ subject }) =>
     subject?.subjectType === currentSubject?.subjectType && subject?.subjectId === currentSubject?.subjectId,
@@ -270,7 +270,7 @@ export function AppPage({ app, page }: { app: string; page: string }) {
       total: questionLinks.length,
       previous: previous && hrefForLink(previous, app, pages),
       next: next && hrefForLink(next, app, pages),
-      async onAnswer(control: string) {
+      async onAnswer(message: string) {
         // Another person can have answered a row of the list since the read of this page.
         let waitingPath
         for (const otherPath of otherPaths) {
@@ -282,9 +282,7 @@ export function AppPage({ app, page }: { app: string; page: string }) {
         }
         // The person can be on another page by now, and that page stays open.
         if (window.location.pathname !== rawPath) return
-        let text = `Answer sent for **${title}**.`
-        if (control === 'request_changes') text = `Changes requested for **${title}**.`
-        const sent: ActionMessage = { role: 'status', text }
+        const sent: ActionMessage = { role: 'status', text: message }
         // Another page would discard what the person typed in the form of this row.
         if (new URLSearchParams(window.location.search).get('edit') === '1') {
           // The person opened Edit after the answer, so the address is a new one.

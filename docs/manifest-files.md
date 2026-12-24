@@ -1781,10 +1781,13 @@ controls without the counter.
 When Druks accepts an answer on the card, it opens the next row that waits.
 After the last row, it opens the first other row that still waits. When no
 other row waits, it opens the app home. The message names the row the
-person answered, for example "Answer sent for **Launch video**." If
-someone else answered first or the
-question changed, the person stays on the page. Druks says that the
-question changed and removes it or shows the new question.
+person answered. After an answer to an approval it says "**Launch video**
+approved." or "**Launch video** rejected." After Request changes it says
+"Changes requested for **Launch video**." After each other answer it says
+"Answer sent for **Launch video**." For a question with no row, the message
+names the workflow. If someone else answered first or the question changed,
+the person stays on the page. Druks says that the question changed and
+removes it or shows the new question.
 
 If work failed, Overview starts with the failure. On the left, Overview shows a
 card for each nonempty `markdown` or `file` field. **Details** shows the facts

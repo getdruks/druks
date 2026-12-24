@@ -117,7 +117,7 @@ it('does not report an answered decision as unavailable when its region rereads'
   vi.mocked(api.getGate).mockResolvedValue(gate)
   vi.mocked(api.answerGate).mockImplementation(async () => {
     vi.mocked(api.getGate).mockRejectedValue(new ApiError('Closed', 409, null))
-    return { run, parkedAt, result: 'answered' }
+    return { run, parkedAt, result: 'answered', message: 'Answer sent for **Delivery confirmation**.' }
   })
   mount([decision([gateControls(run)])])
   fireEvent.click(await screen.findByRole('button', { name: 'Approve' }))
@@ -141,7 +141,7 @@ it('shows the next question of the row without the message of the answered one',
   vi.mocked(api.getGate).mockResolvedValue(gate)
   vi.mocked(api.answerGate).mockImplementation(async () => {
     vi.mocked(api.getGate).mockRejectedValue(new ApiError('Closed', 409, null))
-    return { run, parkedAt, result: 'answered' }
+    return { run, parkedAt, result: 'answered', message: 'Answer sent for **Delivery confirmation**.' }
   })
   mount([decision(run)], false)
   fireEvent.click(await screen.findByRole('button', { name: 'Approve' }))
@@ -204,7 +204,10 @@ const useShellSearch = () => useLocationProperty(() => window.location.search.sl
 
 const askControls = [{ id: 'continue', note_required: false }, { id: 'stop', note_required: false }]
 
-function openRow(subjectType = 'post', search = '', rows?: Link[], controls = askControls) {
+function openRow(
+  subjectType = 'post', search = '', rows?: Link[], message = 'Answer sent for **Launch video**.',
+  ask: Pick<Gate['ask'], 'controls' | 'approves'> = {},
+) {
   window.history.replaceState(null, '', `/posts/${subjectType}/1${search}`)
   vi.mocked(api.listApps).mockResolvedValue([])
   const listed = rows ?? (subjectType === 'post' ? questionLinks : questionLinks.slice(1))
@@ -218,7 +221,7 @@ function openRow(subjectType = 'post', search = '', rows?: Link[], controls = as
   const answered = new Set<string>()
   vi.mocked(api.answerGate).mockImplementation(async (id, answer) => {
     answered.add(id)
-    return { run: id, parkedAt: answer.parkedAt, result: 'answered' }
+    return { run: id, parkedAt: answer.parkedAt, result: 'answered', message }
   })
   vi.mocked(api.getGate).mockImplementation(async (id) => {
     if (answered.has(id)) throw new ApiError('Closed', 409, null)
@@ -227,7 +230,8 @@ function openRow(subjectType = 'post', search = '', rows?: Link[], controls = as
       ask: {
         presentation: 'in_app', label: id === 'post' ? 'Approve this post?' : 'Send the reply?',
         context: [{ block: 'text', text: 'The draft' }],
-        controls,
+        controls: askControls,
+        ...ask,
       },
     }
   })
@@ -285,15 +289,19 @@ it('links the questions in both directions and stops at each end', async () => {
 it.each([
   {
     subjectType: 'post', title: 'Launch video', path: '/reply/1', heading: 'Send the reply?',
+    choice: 'Approve', sentence: '**Launch video** approved.', expected: 'Launch video approved.',
     page: rowPage('reply', questionLinks.slice(1)),
   },
   {
     subjectType: 'reply', title: 'Dana', path: '', heading: 'Overview',
+    choice: 'Reject', sentence: '**Dana** rejected.', expected: 'Dana rejected.',
     page: { title: 'Overview', controls: [], description: '', follows: null, blocks: [] },
   },
-])('reads the destination again after an answer for $subjectType', async ({ subjectType, title, path, heading, page }) => {
-  const client = openRow(subjectType)
-  const button = await screen.findByRole('button', { name: 'Continue' })
+])('reads the destination again and shows the answer after $choice', async ({
+  subjectType, title, path, heading, page, choice, sentence, expected,
+}) => {
+  const client = openRow(subjectType, '', undefined, sentence, { approves: 'approval' })
+  const button = await screen.findByRole('button', { name: choice })
   const destinationKey = pageQueryKey('posts', path, '')
   client.setQueryData(destinationKey, { ...rowPage('post'), title: 'Cached question' })
   let finishRead!: (page: PageSnapshot) => void
@@ -314,24 +322,24 @@ it.each([
   await screen.findByRole('heading', { name: heading })
   if (path) expect(screen.getByText('1 of 1')).toBeTruthy()
   const message = screen.getByRole('status')
-  expect(message.textContent).toBe(`Answer sent for ${title}.`)
+  expect(message.textContent).toBe(expected)
   expect(message.querySelector('strong')?.textContent).toBe(title)
 })
 
 it('opens the earlier row that still waits after the last question', async () => {
-  openRow('reply', '', questionLinks)
+  openRow('reply', '', questionLinks, 'Answer sent for **Dana Whitfield**.')
   await screen.findByText('2 of 2')
   fireEvent.click(screen.getByRole('button', { name: 'Continue' }))
 
   await screen.findByRole('heading', { name: 'Approve this post?' })
   expect(window.location.pathname).toBe('/posts/post/1')
-  expect(screen.getByRole('status').textContent).toBe('Answer sent for Dana.')
+  expect(screen.getByRole('status').textContent).toBe('Answer sent for Dana Whitfield.')
 })
 
 it('says that changes are requested after Request changes, and opens the next row', async () => {
-  openRow('reply', '', questionLinks, [
-    askControls[0]!, { id: 'request_changes', note_required: true }, askControls[1]!,
-  ])
+  openRow('reply', '', questionLinks, 'Changes requested for **Dana Whitfield**.', {
+    controls: [askControls[0]!, { id: 'request_changes', note_required: true }, askControls[1]!],
+  })
   fireEvent.click(await screen.findByRole('button', { name: 'Request changes' }))
   fireEvent.change(screen.getByRole('textbox', { name: 'What must change?' }), { target: { value: 'Name the film.' } })
   fireEvent.click(screen.getByRole('button', { name: 'Send request' }))
@@ -340,7 +348,7 @@ it('says that changes are requested after Request changes, and opens the next ro
   expect(api.answerGate).toHaveBeenCalledWith('reply', {
     parkedAt, control: 'request_changes', answers: {}, note: 'Name the film.',
   })
-  expect(screen.getByRole('status').textContent).toBe('Changes requested for Dana.')
+  expect(screen.getByRole('status').textContent).toBe('Changes requested for Dana Whitfield.')
 })
 
 it('opens no row whose question another person answered after the read of the list', async () => {
@@ -403,7 +411,7 @@ it('stays on the page that the person opened before Druks accepted the answer', 
   vi.mocked(api.answerGate).mockImplementation(async (id, answer) => {
     await accepted
     vi.mocked(api.getGate).mockRejectedValue(new ApiError('Closed', 409, null))
-    return { run: id, parkedAt: answer.parkedAt, result: 'answered' }
+    return { run: id, parkedAt: answer.parkedAt, result: 'answered', message: 'Answer sent for **Dana**.' }
   })
   fireEvent.click(button)
   await waitFor(() => expect(api.answerGate).toHaveBeenCalled())
@@ -441,7 +449,9 @@ it.each(['already_answered', 404] as const)('stays and removes the closed questi
   if (result === 404) {
     vi.mocked(api.answerGate).mockRejectedValue(new ApiError('Gone', result, null))
   } else {
-    vi.mocked(api.answerGate).mockResolvedValue({ run: 'post', parkedAt, result })
+    vi.mocked(api.answerGate).mockResolvedValue({
+      run: 'post', parkedAt, result, message: 'This question has an answer already.',
+    })
   }
   fireEvent.click(button)
 

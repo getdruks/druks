@@ -857,6 +857,25 @@ class Run(Base):
         names an approver, only that account can."""
         return self.input_request.get("approver") in (None, account.username)
 
+    async def get_answer_message(self, control: str) -> str:
+        """The sentence that a person reads after the answer ``control`` to the question
+        that this run waits on. It names the subject of the run in bold, or the workflow
+        of a run with no subject. Only the question of an approval says approved and
+        rejected."""
+        # A person can rename the row while the question is open.
+        subject = await self.get_subject()
+        row = subject and await self.workflow.subject.get_or_none(id=subject["id"])
+        name = row.key if row else self.label
+
+        if self.input_request.get("approves"):
+            if control == "continue":
+                return f"**{name}** approved."
+            if control == "stop":
+                return f"**{name}** rejected."
+        if control == "request_changes":
+            return f"Changes requested for **{name}**."
+        return f"Answer sent for **{name}**."
+
     async def close_park_notifications(self) -> None:
         """Queue the close of the messages that ask the question this run is parked on, in
         the session's transaction. The fixed id makes a repeat a no-op. A step that runs
