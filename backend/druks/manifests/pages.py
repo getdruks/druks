@@ -17,6 +17,7 @@ from druks.db import db_session
 from druks.exceptions import ObjectNotFound
 from druks.files.constants import INLINE_CONTENT_TYPES
 from druks.files.models import FileRecord
+from druks.ui.blocks import get_markdown_link
 
 from . import actions, python_types, spec
 from .datastructures import BodyEntry
@@ -65,9 +66,7 @@ async def get_home_page(app: type[App], manifest: spec.App) -> ui.Page:
             rows = await model.list_for_account(account_id)
         blocks = []
         if rows or not owners:
-            blocks.append(
-                await get_table(module, record, records, records_with_pages, columns, rows)
-            )
+            blocks.append(await get_table(module, record, records, manifest, columns, rows))
         has_workflow = record.name in subjects
 
         if has_workflow and not any(
@@ -341,16 +340,40 @@ async def get_table(
     module,
     record: spec.Record,
     records: dict,
-    records_with_pages: set[str],
+    manifest: spec.App,
     columns: list[str],
     rows: list,
-    title: str = "",
+    list_field: spec.Field | None = None,
 ) -> ui.Table:
-    """The table ``title`` of ``rows`` of ``record`` in ``columns``, with a cell of each
-    row as ``get_cells`` says. Its column titles are the labels of the fields."""
+    """A table of ``record``. On the page of an owner, ``list_field`` names the table
+    and each row shows the fields outside the columns in its detail."""
     model = getattr(module, record.name)
+    records_with_pages = manifest.records_with_pages
     fields = {field.name: field for field in record.fields}
-    lookups = await get_lookups(module, record, records, records_with_pages, columns, rows)
+    title = ""
+    detail_names = []
+    if list_field:
+        title = list_field.get_label()
+        detail_names = [name for name in fields if name not in columns]
+        key_name = next((field.name for field in record.fields if field.key), "key")
+        pages = registry.get_app(manifest.name).page_routes.all()
+    names = [*columns, *detail_names]
+    lookups = await get_lookups(module, record, records, records_with_pages, names, rows)
+    table_rows = []
+    for row in rows:
+        values = get_cells(model, record, records, records_with_pages, names, lookups, row)
+        key = ""
+        parts = []
+        if list_field:
+            key = str(row.id)
+            cells = dict(zip(names, values, strict=True))
+            parts.append(f"## {get_detail_text(cells[key_name].text)}")
+            for name in detail_names:
+                field = fields[name]
+                if value := get_detail_value(field, cells[name], manifest.name, pages):
+                    parts.extend([f"### {get_detail_text(field.get_label())}", value])
+            values = [cells[name] for name in columns]
+        table_rows.append(ui.TableRow(values, key=key, detail="\n\n".join(parts)))
     label = spec.make_label(record.name)
     titles = {"status": "Status", "key": label}
     return ui.Table(
@@ -359,14 +382,27 @@ async def get_table(
             ui.TableColumn(titles[name] if name in titles else fields[name].get_label())
             for name in columns
         ],
-        rows=[
-            ui.TableRow(
-                get_cells(model, record, records, records_with_pages, columns, lookups, row)
-            )
-            for row in rows
-        ],
+        rows=table_rows,
         empty=ui.EmptyState(f"No {title or label} yet."),
     )
+
+
+def get_detail_value(field: spec.Field, cell: ui.Value, app: str, pages: Sequence) -> str:
+    if field.type == "markdown":
+        return cell.text
+    if cell.value == "text" and cell.link:
+        return get_detail_text(cell.text, cell.link.get_address(app, pages))
+    return get_detail_text(cell.to_markdown())
+
+
+def get_detail_text(text: str, address: str = "") -> str:
+    """Keep plain words literal in a Markdown panel. A dashboard link works
+    even when the installation has no public address."""
+    marks = r"\`*_<>#|~"
+    if not address:
+        marks += "[]"
+    words = text.translate(str.maketrans({mark: f"\\{mark}" for mark in marks}))
+    return get_markdown_link(words, address)
 
 
 async def get_lookups(
@@ -664,15 +700,7 @@ async def get_listed_table(
     )
     rows = list(await db_session().scalars(statement))
     columns = list_columns(listed_record, manifest.subjects)
-    return await get_table(
-        module,
-        listed_record,
-        records,
-        manifest.records_with_pages,
-        columns,
-        rows,
-        field.get_label(),
-    )
+    return await get_table(module, listed_record, records, manifest, columns, rows, field)
 
 
 async def get_edit_blocks(module, record: spec.Record, records: dict, lookups: dict, row) -> list:

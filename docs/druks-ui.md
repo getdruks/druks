@@ -476,7 +476,7 @@ channel that draws no blocks sends the text. See how [Slack](#approvals-in-slack
 | `Section`, `Card`, `Cards`, `Stack`, `Columns` | The blocks inside, in order. A title becomes a heading. |
 | `Facts`, `Metrics` | A list: each label in bold, then its value. |
 | `List` | A list. |
-| `Table` | A markdown table. The row detail stays on the dashboard. |
+| `Table` | A Markdown table. The details follow in row order. Each detail names its row. |
 | `Chart` | A markdown table of its numbers: a row for each category and a column for each series. |
 | `Progress` | A list of its steps with the status of each. Without steps: the share as text, or that it still runs. |
 | `Timeline` | A list of its items, oldest first, with the time of each. |
@@ -1986,10 +1986,14 @@ Every row must have one cell for each column. With no rows the shell shows
 container, on a narrow screen as well. A stacked row loses the header that each
 cell belongs to.
 
+A cell keeps a description below its value. The shell cuts each long line
+with an ellipsis.
+
 A row's `detail` is the sentence that it has no room for, such as the cause
-of a status or the reason for a verdict. The shell keeps it folded until the
-reader opens it. Twenty rows that stopped for one reason then do not cost twenty
-page loads. It is text, not blocks.
+of a status or the reason for a verdict. The shell shows the detail as Markdown
+in a panel to the right of the table. Below 900 px, the panel goes under the
+table. The shell selects the first row with a detail. Click a row or press
+Enter on it to read its detail.
 
 `select` names the argument that takes the selected row keys, as a list of
 strings. `actions` run on that list. They cannot collect fields. Set both or
@@ -2657,7 +2661,7 @@ app needs it:
 ## Not in V1
 
 V1 has no `Tabs` block, no accordion, no inline reveal form, and no general
-client-state API. A table row folds its `detail`. An action can collect
+client-state API. The shell shows the chosen row's `detail`. An action can collect
 fields before it runs. In both cases, the shell owns the interface.
 
 Static child pages already give tabs. The URL holds the current one. An app

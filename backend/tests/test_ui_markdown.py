@@ -78,15 +78,21 @@ def test_a_list_reads_as_a_list_whose_items_keep_their_lines():
     )
 
 
-def test_a_table_reads_as_a_markdown_table_without_its_row_detail():
+def test_a_table_keeps_each_row_detail_below_the_markdown_table():
     table = ui.Table(
         title="Notes",
         columns=[ui.TableColumn("Note"), ui.TableColumn("Answers", align="end")],
-        rows=[ui.TableRow(["fan | rack\r\n3", 1234.5], detail="Read twice.", key="7")],
+        rows=[
+            ui.TableRow(["fan | rack\r\n3", 1234.5], detail="Read **twice**."),
+            ui.TableRow(["light", 2]),
+            ui.TableRow(["door", 1], detail="## Door\n\nClose it.\n\nCheck the lock."),
+        ],
     )
 
     assert text(table) == (
-        "### Notes\n\n| Note | Answers |\n| --- | ---: |\n| fan \\| rack 3 | 1,234.5 |"
+        "### Notes\n\n| Note | Answers |\n| --- | ---: |\n| fan \\| rack 3 | 1,234.5 |\n"
+        "| light | 2 |\n| door | 1 |\n\n"
+        "### fan | rack 3\n\nRead **twice**.\n\n## Door\n\nClose it.\n\nCheck the lock."
     )
 
 

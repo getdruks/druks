@@ -4059,6 +4059,66 @@ workflows:
 """
 
 
+async def test_a_listed_row_shows_its_key_and_the_values_outside_the_columns(
+    manifests, declared_services, druks_db
+):
+    records = await load_records(
+        manifests,
+        druks_db,
+        "listed_details",
+        """
+records:
+  - name: Product
+    fields:
+      - {name: name, type: text, key: true}
+      - {name: title, type: text, editable: true}
+      - {name: peers, type: Peer, many: true}
+  - name: Peer
+    columns: [rank, repo]
+    fields:
+      - {name: repo, type: text, key: true}
+      - {name: rank, type: number}
+      - {name: summary, type: text, label: Notes}
+      - {name: comparison, type: markdown}
+      - {name: reason, type: text}
+      - {name: score, type: number}
+      - {name: published, type: boolean}
+      - {name: product, type: Product}
+""",
+    )
+    product = await add_row(druks_db, records.Product, {"name": "desk [blue]"})
+    peer = await add_row(
+        druks_db,
+        records.Peer,
+        {
+            "_product_id": product,
+            "repo": "acme/site",
+            "rank": 3,
+            "summary": "Use * for all.",
+            "comparison": "**Faster** on a phone.",
+            "score": 0,
+            "published": False,
+            "product": product,
+        },
+    )
+
+    async with asgi_client(mount_app_files()) as client:
+        page = (await client.get(f"/api/listed_details/pages/product/{product}")).json()
+
+    _, blocks, _ = read_row_page(page)
+    [table] = blocks["table"]
+    [row] = table["rows"]
+    assert row["key"] == str(peer)
+    assert row["detail"] == (
+        "## acme/site\n\n"
+        "### Notes\n\nUse \\* for all.\n\n"
+        "### Comparison\n\n**Faster** on a phone.\n\n"
+        "### Score\n\n0\n\n"
+        "### Published\n\nNo\n\n"
+        f"### Product\n\n[desk \\[blue\\]](/listed_details/product/{product})"
+    )
+
+
 async def test_a_listed_row_and_its_add_form_are_on_the_page_of_its_owner_and_not_on_the_home_page(
     manifests, declared_services, druks_db
 ):

@@ -12,6 +12,7 @@ import type {
   TableRow,
   Value,
 } from '../api/types'
+import { Markdown } from '../components/Markdown'
 import { RelTime } from '../components/RelTime'
 import { phaseLine } from '../lib/phase'
 import { useFormatters } from '../lib/preferences'
@@ -392,6 +393,10 @@ export function Table({
   const keys = rows.map((row) => row.key)
   const [picked, setPicked] = useState<string[]>([])
   const chosen = picked.filter((key) => keys.includes(key))
+  const [detailKey, setDetailKey] = useState<string>()
+  const currentRow =
+    rows.find((row, index) => row.detail && rowKey(row, index) === detailKey) ??
+    rows.find((row) => row.detail)
   const allBox = useRef<HTMLInputElement>(null)
   const heading = title ? (
     <h3 id={titleId} className="dui-block-title">
@@ -442,7 +447,7 @@ export function Table({
     })
   }
 
-  return (
+  const table = (
     <div className="dui-table-block">
       {head}
       <div className="dui-table-scroll">
@@ -471,12 +476,14 @@ export function Table({
           <tbody>
             {rows.map((row, index) => (
               <Row
-                key={row.key || index}
+                key={rowKey(row, index)}
                 row={row}
                 columns={columns}
                 selectable={selectable}
                 selected={chosen.includes(row.key)}
                 onSelect={toggle}
+                isCurrent={row === currentRow}
+                onShowDetail={() => setDetailKey(rowKey(row, index))}
               />
             ))}
           </tbody>
@@ -484,6 +491,20 @@ export function Table({
       </div>
     </div>
   )
+
+  if (!currentRow) return table
+  return (
+    <div className="dui-table-with-detail">
+      {table}
+      <aside className="dui-row-detail druks-panel" aria-label={rowName(currentRow)} aria-live="polite">
+        <Markdown source={currentRow.detail} />
+      </aside>
+    </div>
+  )
+}
+
+function rowKey(row: TableRow, index: number): string {
+  return row.key ? `key:${row.key}` : `index:${index}`
 }
 
 function rowName(row: TableRow): string {
@@ -499,58 +520,54 @@ function Row({
   selectable,
   selected,
   onSelect,
+  isCurrent,
+  onShowDetail,
 }: {
   row: TableRow
   columns: TableColumn[]
   selectable: boolean
   selected: boolean
   onSelect: (key: string, on: boolean) => void
+  isCurrent: boolean
+  onShowDetail: () => void
 }) {
-  const [open, setOpen] = useState(false)
-  const span = columns.length + (selectable ? 1 : 0)
   return (
-    <>
-      <tr data-selected={selected ? 'true' : undefined}>
-        {selectable && (
-          <td className="dui-table-select">
-            <input
-              className="dui-checkbox"
-              type="checkbox"
-              checked={selected}
-              onChange={(event) => onSelect(row.key, event.target.checked)}
-              aria-label={`Select ${rowName(row)}`}
-            />
-          </td>
-        )}
-        {row.cells.map((cell, place) =>
-          // The first cell names its row, the way a column header names its column.
-          place === 0 ? (
-            <th key={place} scope="row" data-align={columns[place]?.align}>
-              <Datum value={cell} />
-              {row.detail && (
-                <button
-                  type="button"
-                  className="dui-row-more druks-button druks-button--quiet druks-button--compact"
-                  aria-expanded={open}
-                  onClick={() => setOpen(!open)}
-                >
-                  {open ? 'Less' : 'More'}
-                </button>
-              )}
-            </th>
-          ) : (
-            <td key={place} data-align={columns[place]?.align}>
-              <Datum value={cell} />
-            </td>
-          ),
-        )}
-      </tr>
-      {row.detail && open && (
-        <tr className="dui-row-detail">
-          <td colSpan={span}>{row.detail}</td>
-        </tr>
+    <tr
+      data-selected={selected ? 'true' : undefined}
+      tabIndex={row.detail ? 0 : undefined}
+      aria-current={isCurrent ? 'true' : undefined}
+      onClick={(event) => {
+        if (event.target instanceof Element && event.target.closest('a, button, input, .dui-links')) return
+        if (row.detail) onShowDetail()
+      }}
+      onKeyDown={(event) => {
+        if (row.detail && event.target === event.currentTarget && event.key === 'Enter') onShowDetail()
+      }}
+    >
+      {selectable && (
+        <td className="dui-table-select">
+          <input
+            className="dui-checkbox"
+            type="checkbox"
+            checked={selected}
+            onChange={(event) => onSelect(row.key, event.target.checked)}
+            aria-label={`Select ${rowName(row)}`}
+          />
+        </td>
       )}
-    </>
+      {row.cells.map((cell, place) =>
+        // The first cell names its row, the way a column header names its column.
+        place === 0 ? (
+          <th key={place} scope="row" data-align={columns[place]?.align}>
+            <Datum value={cell} />
+          </th>
+        ) : (
+          <td key={place} data-align={columns[place]?.align}>
+            <Datum value={cell} />
+          </td>
+        ),
+      )}
+    </tr>
   )
 }
 
