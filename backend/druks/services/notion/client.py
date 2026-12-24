@@ -223,9 +223,9 @@ class NotionClient(ServiceClient):
                         f"'{page_property['type']}', and list_pages does not read that "
                         "kind. Name another property in 'properties'."
                     )
-                if taken := page.keys() & values.keys():
+                if taken_names := page.keys() & values.keys():
                     raise NotionError(
-                        f"The answer of list_pages has '{min(taken)}' two times. "
+                        f"The answer of list_pages has '{min(taken_names)}' two times. "
                         f"Give '{property_name}' another name in 'properties'."
                     )
                 page |= values

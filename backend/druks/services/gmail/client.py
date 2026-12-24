@@ -12,7 +12,7 @@ from druks.services.google import GoogleClient, GoogleError
 
 MAILBOX = "/gmail/v1/users/me"
 # The size of the files that Gmail sends with one mail.
-ATTACHMENT_MAX_BYTES = 25 * 1024 * 1024
+MAX_ATTACHMENT_BYTES = 25 * 1024 * 1024
 RECORD_KEYS = {
     "messageAdded": "messagesAdded",
     "messageDeleted": "messagesDeleted",
@@ -242,18 +242,18 @@ class GmailClient(GoogleClient):
         With ``thread_id``, the mail is a reply to the last mail of that thread. With
         ``has_signature``, the mail ends with the signature that Gmail adds to a new mail
         from the address."""
-        if attachment and attachment.size > ATTACHMENT_MAX_BYTES:
+        if attachment and attachment.size > MAX_ATTACHMENT_BYTES:
             raise FileTooLargeError(
-                f"{attachment.name} exceeds the {ATTACHMENT_MAX_BYTES} bytes that Gmail "
+                f"{attachment.name} exceeds the {MAX_ATTACHMENT_BYTES} bytes that Gmail "
                 "sends with a mail. Pass a smaller file."
             )
         mail = EmailMessage()
         # A header is one line, and a template can end its value with a line end.
         mail["To"] = " ".join(to.split())
         mail["Subject"] = " ".join(subject.split())
-        copied = [address.strip() for address in cc or [] if address.strip()]
-        if copied:
-            mail["Cc"] = ", ".join(copied)
+        cc_addresses = [address.strip() for address in cc or [] if address.strip()]
+        if cc_addresses:
+            mail["Cc"] = ", ".join(cc_addresses)
         message = {}
         if thread_id:
             thread = await self.request(
@@ -263,7 +263,7 @@ class GmailClient(GoogleClient):
             )
             # A draft of a reply is in the thread, and it is no mail yet.
             sent_mails = [
-                mail for mail in thread["messages"] if "DRAFT" not in mail.get("labelIds", [])
+                each for each in thread["messages"] if "DRAFT" not in each.get("labelIds", [])
             ]
             last_headers = {
                 header["name"].lower(): header["value"]
@@ -281,11 +281,11 @@ class GmailClient(GoogleClient):
         markup = "".join(f"<p>{paragraph}</p>" for paragraph in paragraphs)
         if has_signature:
             settings = await self.request("GET", f"{MAILBOX}/settings/sendAs")
-            [primary] = [sender for sender in settings["sendAs"] if sender.get("isPrimary")]
+            [primary_sender] = [sender for sender in settings["sendAs"] if sender.get("isPrimary")]
             # Gmail keeps a signature as HTML.
-            if primary.get("signature"):
-                body = f"{body}\n\n{read_html(primary['signature'])}"
-                markup += primary["signature"]
+            if primary_sender.get("signature"):
+                body = f"{body}\n\n{read_html(primary_sender['signature'])}"
+                markup += primary_sender["signature"]
         mail.set_content(body)
         mail.add_alternative(markup, subtype="html")
         if attachment:
@@ -298,8 +298,8 @@ class GmailClient(GoogleClient):
         # message ID into encoded words, and then no mail program reads it as an ID.
         mail_policy = policy.SMTP.clone(max_line_length=998)
         message["raw"] = base64.urlsafe_b64encode(mail.as_bytes(policy=mail_policy)).decode()
-        sent = await self.request("POST", f"{MAILBOX}/messages/send", json=message)
-        return {"message_id": sent["id"], "thread_id": sent["threadId"]}
+        sent_message = await self.request("POST", f"{MAILBOX}/messages/send", json=message)
+        return {"message_id": sent_message["id"], "thread_id": sent_message["threadId"]}
 
     async def get_label_id(self, label: str) -> str | None:
         answer = await self.request("GET", f"{MAILBOX}/labels")

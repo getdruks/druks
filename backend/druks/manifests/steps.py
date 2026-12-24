@@ -2152,21 +2152,6 @@ async def fill_event_values(
     return values
 
 
-async def get_owner_lookup(
-    lookup: dict[str, str], owner: spec.Record, given: dict
-) -> tuple[str, spec.Field, object]:
-    """The name that finds the owner row of an event, the field of ``owner`` that the
-    name gives a value for, and that value. ``lookup`` names the field as
-    ``<Record>.<field>``. Without ``lookup``, the event gives the key of ``owner`` under
-    the name of the key field."""
-    if lookup:
-        [(name, text)] = lookup.items()
-        [field] = [field for field in owner.fields if field.name == name.partition(".")[2]]
-        return name, field, await fill_template(text, field, given)
-    field = owner.key_field
-    return field.name, field, given["event"].get(field.name)
-
-
 async def take_event(session: AsyncSession, name: str, published: dict) -> list[dict]:
     """Save the rows of the event ``name`` with the values ``published``, and list what
     the event starts, each start as ``start_listed`` takes it. A workflow takes the
@@ -2377,7 +2362,17 @@ async def save_row(
         if not await event_matches(save, given):
             return []
         values = await fill_event_values(fields, save.fields, given)
-        owner_lookup = await get_owner_lookup(save.lookup, owner, given) if owner else None
+        # ``lookup`` names the field of the owner as ``<Record>.<field>``.
+        if save.lookup:
+            [(lookup_name, text)] = save.lookup.items()
+            [owner_field] = [
+                field for field in owner.fields if field.name == lookup_name.partition(".")[2]
+            ]
+            owner_value = await fill_template(text, owner_field, given)
+        elif owner:
+            owner_field = owner.key_field
+            lookup_name = owner_field.name
+            owner_value = given["event"].get(lookup_name)
     except constants.TEMPLATE_ERRORS as error:
         reason = " ".join(str(error).splitlines())
         logger.info("The event %s saved no %s: %s", name, record.name, reason)
@@ -2386,16 +2381,14 @@ async def save_row(
     if is_empty(values.get(key.name)):
         logger.info("The event %s saved no %s: its key '%s' is empty.", name, record.name, key.name)
         return []
-    if owner_lookup:
-        lookup_name, owner_field, owner_value = owner_lookup
-        if is_empty(owner_value):
-            logger.info(
-                "The event %s saved no %s: the value of '%s' for the owner row is empty.",
-                name,
-                record.name,
-                lookup_name,
-            )
-            return []
+    if owner and is_empty(owner_value):
+        logger.info(
+            "The event %s saved no %s: the value of '%s' for the owner row is empty.",
+            name,
+            record.name,
+            lookup_name,
+        )
+        return []
     types = {
         field.name: (python_types.value_type(field, records) | None, None)
         for field in fields
@@ -2410,7 +2403,7 @@ async def save_row(
         values = body_model.model_validate(values).model_dump()
         identity = {key.name: values[key.name]}
 
-        if owner_lookup:
+        if owner:
             value_type = pydantic.TypeAdapter(python_types.value_type(owner_field, records))
             owner_value = value_type.validate_python(owner_value)
             owner_id = await actions.get_linked_row_id(
