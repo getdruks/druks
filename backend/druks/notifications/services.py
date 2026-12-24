@@ -19,6 +19,7 @@ from druks.exceptions import ObjectNotFound
 from druks.notifications.constants import (
     ACCOUNT_ONLY_MESSAGE,
     APPROVER_ONLY_MESSAGE,
+    EDIT_FIELD_PREFIX,
     NOTE_FIELD,
     NOTE_REQUIRED_MESSAGE,
     OWNER_ONLY_MESSAGE,
@@ -43,7 +44,8 @@ async def get_rendered_ask(session: AsyncSession, run: Run) -> dict:
     """The ask that ``run`` waits on, as the content of its notification. The blocks are the
     ask in order. The body is their text form. Each action is a control that a click can
     send. Delivery makes its button. Each field is an input for a reply field that the gate
-    takes: one for each question, and one for the note."""
+    takes: one for each question, one for each text that the person can edit, and one for
+    the note. The blocks hold each such text too, for a channel with no inputs."""
     # The workflows import this module. Thus this import cannot be at the top.
     from druks.workflows import AskReply  # noqa: PLC0415
 
@@ -64,6 +66,12 @@ async def get_rendered_ask(session: AsyncSession, run: Run) -> dict:
             blocks += stack.blocks
         elif context:
             blocks.append(ui.Markdown(context))
+        # A channel with no inputs shows a text that the person can edit only here.
+        for text in ask.get("editable_texts", []):
+            if text["type"] == "markdown":
+                blocks.append(ui.Markdown(text["value"]))
+            else:
+                blocks.append(ui.Text(text["value"]))
         # The inputs of an ``ask`` step show its questions, one at a time. The text above
         # them thus lists none.
         listed = [] if run.input_gate == AskReply.name else ask["questions"]
@@ -100,6 +108,11 @@ async def get_rendered_ask(session: AsyncSession, run: Run) -> dict:
                 else:
                     field = ui.TextAreaField(name=name, label=question["prompt"])
                 fields.append(field.model_dump())
+        for text in ask.get("editable_texts", []):
+            field = ui.TextAreaField(
+                name=EDIT_FIELD_PREFIX + text["name"], label=text["label"], value=text["value"]
+            )
+            fields.append(field.model_dump())
         if "note" in ask["reply_fields"]:
             fields.append(ui.TextAreaField(name=NOTE_FIELD, label="Note").model_dump())
         return {
@@ -317,6 +330,7 @@ async def validate_in_app_answer(
     control: str,
     answers: dict[str, str],
     note: str,
+    edits: dict[str, str] | None = None,
     has_note_input: bool = False,
 ) -> dict:
     # The control must be one that the ask offered. The workflow owns the vocabulary.
@@ -358,12 +372,39 @@ async def validate_in_app_answer(
                 f"The answer to {question_id!r} is blank. Write an answer, or remove the "
                 "question from the answers."
             )
-    return {
+    reply = {
         "action": control,
         "answers": answers,
         "note": note,
         "answered_by": account.username if account else "",
     }
+    # Only Approve saves a text. Each other control leaves the texts as the question showed them.
+    if control == "continue" and edits:
+        shown = {text["name"]: text for text in ask.get("editable_texts", [])}
+        changes = {}
+        for name, value in edits.items():
+            if name not in shown:
+                raise InvalidChoiceError(
+                    f"The question has no text '{name}' to edit. Edit only a text that it shows."
+                )
+            label, limit = shown[name]["label"], shown[name]["max_length"]
+            # The request of the page strips each text, so the check compares stripped texts.
+            text = value.strip()
+            if not text:
+                raise InvalidChoiceError(
+                    f"'{label}' is empty. Write its text, then choose Approve again. If the "
+                    "message shows no box for it, approve on the page of the question."
+                )
+            if len(text) > limit:
+                raise InvalidChoiceError(
+                    f"'{label}' has {len(text)} characters, and it takes {limit} at most. "
+                    "Make the text shorter, then choose Approve again."
+                )
+            if text != shown[name]["value"].strip():
+                changes[name] = text
+        if changes:
+            reply["edits"] = changes
+    return reply
 
 
 async def get_open_notification(
@@ -464,9 +505,17 @@ async def respond_to_notification(
         # The person of the chat answers its run as the chat's account.
         account_id = conversation.account_id
     answers, note = choice.get("answers", {}), choice.get("note", "")
+    edits = {}
     has_note_input = False
     if has_inputs:
         names = [field["name"] for field in notification.fields or []]
+        # A channel can leave an empty input out of a click, so a text that the click
+        # lacks is empty. The answer that the message kept is the text of the question.
+        edits = {
+            name.removeprefix(EDIT_FIELD_PREFIX): values.get(name, "")
+            for name in names
+            if name.startswith(EDIT_FIELD_PREFIX)
+        }
         values = notification.get_values(values)
         answers = {
             name.removeprefix(QUESTION_FIELD_PREFIX): value
@@ -482,6 +531,7 @@ async def respond_to_notification(
         account_id=account_id,
         control=control,
         answers=answers,
+        edits=edits,
         note=note,
         has_note_input=has_note_input,
     )

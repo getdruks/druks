@@ -18,6 +18,7 @@ class ResumeRequest(BaseModel):
     model_config = ConfigDict(str_strip_whitespace=True)
     control: str
     answers: dict[str, str] = Field(default_factory=dict)
+    edits: dict[str, str] = Field(default_factory=dict)
     note: str = ""
 
 

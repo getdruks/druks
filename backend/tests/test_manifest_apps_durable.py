@@ -65,6 +65,7 @@ from druks.manifests import actions, constants, pages, steps
 from druks.manifests.check import check_manifests
 from druks.manifests.exceptions import StepCheckError
 from druks.manifests.models import WatcherPosition
+from druks.mcp.gateway import routes as gate_routes
 from druks.models import Base
 from druks.notifications.buttons import decode_button
 from druks.notifications.exceptions import AnswerNotAllowedError, InvalidChoiceError
@@ -133,8 +134,8 @@ records:
   - name: Memo
     fields:
       - {name: title, type: text, key: true}
-      - {name: message, type: text}
-      - {name: approval, type: approval, of: [message]}
+      - {name: message, type: text, label: Reply, editable: true}
+      - {name: approval, type: approval, of: [title, message]}
   - name: Peer
     fields:
       - name: repo
@@ -166,13 +167,15 @@ records:
 workflows:
   - name: review_memo
     record: Memo
+    inputs:
+      - {name: questions, type: text, many: true, optional: true}
     steps:
       - {name: research, run: research}
       - {name: draft, instruction: write_mail}
       - {name: proofread, run: proofread}
       - {name: compare, run: compare, needs: [note]}
       - {name: revise, run: revise, when: "{{ workflow.note != '' }}"}
-      - {name: review, ask: [message], approves: approval, requestChanges: draft}
+      - {name: review, ask: [title, message, questions], approves: approval, requestChanges: draft}
       - {name: send, run: send, needs: [approval]}
   - name: clarify_memo
     record: Memo
@@ -180,7 +183,7 @@ workflows:
       - {name: questions, type: text, many: true}
     steps:
       - {name: prepare, run: prepare}
-      - {name: clarify, ask: [questions], requestChanges: prepare}
+      - {name: clarify, ask: [message, questions], requestChanges: prepare}
   - name: update_desk
     record: Desk
     steps:
@@ -3093,12 +3096,18 @@ async def wait_for_the_ask(engine, run_id, after=None):
     raise AssertionError(f"The run {run_id} did not park.")
 
 
-async def answer_the_ask(engine, run_id, control, answers, *, note=""):
+async def answer_the_ask(engine, run_id, control, answers, *, note="", edits=None):
     """Answer the ask of the parked run as its account, as the resume route does."""
     async with get_session(engine) as session:
         run = await session.get(Run, run_id)
         reply = await validate_in_app_answer(
-            session, run, account_id=run.account_id, control=control, answers=answers, note=note
+            session,
+            run,
+            account_id=run.account_id,
+            control=control,
+            answers=answers,
+            edits=edits,
+            note=note,
         )
         await run.resume(**reply)
 
@@ -3139,7 +3148,7 @@ async def test_an_ask_step_parks_the_run_with_its_questions_under_its_markdown(r
     await wait_for_the_end(runtime.engine, run_id)
 
 
-async def review_memo(runtime, box, title):
+async def review_memo(runtime, box, title, **inputs):
     workflow = get_workflow("run_peers.review_memo")
     memo = await add_row(runtime.engine, workflow.subject, title=title)
     answering_scripts(box)
@@ -3149,9 +3158,47 @@ async def review_memo(runtime, box, title):
         {"message": "Third"},
         agent="run_peers.write_mail",
     )
-    run_id = await workflow.start(subject=memo)
+    run_id = await workflow.start(inputs, subject=memo)
     run, ask = await wait_for_the_ask(runtime.engine, run_id)
     return memo, run, ask
+
+
+async def test_approve_gives_the_next_step_the_edited_draft_and_its_approval(runtime, box):
+    memo, run, _ = await review_memo(runtime, box, "edited", questions=["When?"])
+    api = admin_api()
+    api.include_router(gate_routes.router)
+    token = current_account_id.set(run.account_id)
+    try:
+        async with asgi_client(api) as client:
+            response = await client.post(
+                f"/api/gates/{run.id}/answer",
+                json={
+                    "parkedAt": run.input_requested_at.isoformat(),
+                    "control": "continue",
+                    "answers": {"0": "Friday"},
+                    "edits": {"message": "Second line.\n"},
+                },
+            )
+    finally:
+        current_account_id.reset(token)
+
+    assert response.status_code == 200
+    assert (await wait_for_the_end(runtime.engine, run.id)).state == RunState.FINISHED
+    [sent] = list_stdins(box, "send")
+    assert sent["record"]["approval"]["by"] == "op@example.com"
+    assert sent["record"]["message"] == sent["workflow"]["message"] == "Second line."
+    assert sent["workflow"]["answers"] == ["Friday"]
+    [(approval,)] = await list_rows(runtime.engine, type(memo), "approval", id=memo.id)
+    assert approval["values"] == {"title": "edited", "message": "Second line."}
+
+
+async def test_a_covered_text_without_editable_stays_read_only(runtime, box):
+    _, run, ask = await review_memo(runtime, box, "read only")
+    assert ask["context"] == [{"block": "text", "text": "read only"}]
+    with pytest.raises(InvalidChoiceError, match="title"):
+        await answer_the_ask(runtime.engine, run.id, "continue", {}, edits={"title": "New"})
+    await answer_the_ask(runtime.engine, run.id, "stop", {})
+    await wait_for_the_end(runtime.engine, run.id)
 
 
 async def test_request_changes_repeats_only_the_steps_from_the_draft_to_the_review(runtime, box):
@@ -3162,11 +3209,38 @@ async def test_request_changes_repeats_only_the_steps_from_the_draft_to_the_revi
         {"id": "stop", "note_required": False},
     ]
     assert ask["approves"] == "approval"
-    assert ask["context"] == [{"block": "text", "text": "First"}]
-    await answer_the_ask(runtime.engine, first.id, "request_changes", {}, note="Add the date.")
+    assert ask["editable_texts"] == [
+        {
+            "name": "message",
+            "label": "Reply",
+            "type": "text",
+            "max_length": 2000,
+            "value": "First",
+        }
+    ]
+    await answer_the_ask(
+        runtime.engine,
+        first.id,
+        "request_changes",
+        {},
+        note="Add the date.",
+        edits={"message": "No"},
+    )
     _, revised = await wait_for_the_ask(runtime.engine, first.id, after=first.input_requested_at)
 
-    assert revised["context"] == [{"block": "text", "text": "Second"}]
+    assert revised["editable_texts"] == [
+        {
+            "name": "message",
+            "label": "Reply",
+            "type": "text",
+            "max_length": 2000,
+            "value": "Second",
+        }
+    ]
+    assert await list_feed_lines(runtime, "fields.written", memo) == [
+        "draft: message",
+        "draft: message",
+    ]
     assert [call.kwargs["prompt"] for call in box.run_agent.await_args_list] == [
         "Write the message. Note: []",
         "Write the message. Note: [Add the date.]",
@@ -3197,7 +3271,7 @@ async def test_only_approve_saves_the_values_of_the_revised_draft(runtime, box):
     await wait_for_the_end(runtime.engine, first.id)
 
     [(approval,)] = await list_rows(runtime.engine, type(memo), "approval", id=memo.id)
-    assert approval["values"] == {"message": "Second"}
+    assert approval["values"] == {"title": "approval", "message": "Second"}
 
 
 async def test_each_request_replaces_the_note(runtime, box):
@@ -3233,7 +3307,7 @@ async def test_replay_reuses_the_request_and_the_second_draft(runtime, box):
 
 async def test_an_answer_cannot_replace_the_note_on_a_question_without_approval(runtime, box):
     workflow = get_workflow("run_peers.clarify_memo")
-    memo = await add_row(runtime.engine, workflow.subject, title="clarify")
+    memo = await add_row(runtime.engine, workflow.subject, title="clarify", message="Read this")
     answering_scripts(box)
     run_id = await workflow.start({"questions": ["Which day?", "What time?"]}, subject=memo)
     _, ask = await wait_for_the_ask(runtime.engine, run_id)
@@ -3243,10 +3317,77 @@ async def test_an_answer_cannot_replace_the_note_on_a_question_without_approval(
         "stop",
     ]
     assert not ask["approves"]
+    assert ask["context"] == [{"block": "text", "text": "Read this"}]
+    assert "editable_texts" not in ask
     with pytest.raises(InvalidChoiceError, match="needs a note"):
         await answer_the_ask(runtime.engine, run_id, "request_changes", {"0": "Friday"}, note=" ")
     await answer_the_ask(runtime.engine, run_id, "stop", {})
     await wait_for_the_end(runtime.engine, run_id)
+
+
+@pytest.mark.parametrize("channel", ["slack", "msteams"])
+async def test_approve_in_a_message_saves_the_text_on_the_last_question(runtime, box, channel):
+    _, run, _ = await review_memo(runtime, box, f"edit {channel}", questions=["Day?", "Time?"])
+    await list_asked(runtime.engine, run.id, 1)
+    async with session_scope(runtime.engine) as session:
+        notice = await session.scalar(
+            select(Notification).where(
+                Notification.run_id == run.id, Notification.reason == "gate.parked"
+            )
+        )
+        # A channel with no inputs shows the text in the content of the message.
+        assert "First" in notice.body
+        [first], actions = await notice.get_inputs(session)
+        assert first["name"] == "question:0"
+        await notice.keep_answers({"question:0": "Friday"})
+        fields, actions = await notice.get_inputs(session, question=actions[0]["id"])
+        token = notice.correlation_token
+        if channel == "slack":
+            message = get_blocks(notice.body, fields=fields, actions=actions, token=token)
+            question, text, note, buttons = message[-4:]
+            assert [item["block_id"] for item in (question, text, note)] == [
+                "question:1",
+                "edit:message",
+                "note",
+            ]
+            assert text["label"]["text"] == "Reply"
+            assert text["element"]["multiline"]
+            assert text["element"]["initial_value"] == "First"
+            button_id = buttons["elements"][1]["action_id"]
+            values = {"edit:message": ""}
+        else:
+            question, text, note, buttons = get_question("", fields, actions, token)[-4:]
+            assert [question.id, text.id, note.id] == ["question:1", "edit:message", "note"]
+            assert text.label.startswith("Reply")
+            assert text.is_multiline
+            assert text.value == "First"
+            button_id = buttons.actions[1].verb
+            values = {}
+        token, control = decode_button(button_id)
+        with pytest.raises(InvalidChoiceError, match="Reply"):
+            await respond_to_notification(
+                session,
+                token,
+                {"control": control},
+                user_id=None,
+                account_id=run.account_id,
+                values=values,
+                has_inputs=True,
+            )
+        await respond_to_notification(
+            session,
+            token,
+            {"control": control},
+            user_id=None,
+            account_id=run.account_id,
+            values={"question:1": "Noon", "edit:message": "See you there."},
+            has_inputs=True,
+        )
+
+    await wait_for_the_end(runtime.engine, run.id)
+    [sent] = list_stdins(box, "send")
+    assert sent["record"]["message"] == "See you there."
+    assert sent["workflow"]["answers"] == ["Friday", "Noon"]
 
 
 @pytest.mark.parametrize("channel", ["slack", "msteams"])
@@ -3296,7 +3437,15 @@ async def test_a_request_in_a_message_needs_a_note_and_starts_the_next_draft(run
         )
 
     _, ask = await wait_for_the_ask(runtime.engine, first.id, after=first.input_requested_at)
-    assert ask["context"] == [{"block": "text", "text": "Second"}]
+    assert ask["editable_texts"] == [
+        {
+            "name": "message",
+            "label": "Reply",
+            "type": "text",
+            "max_length": 2000,
+            "value": "Second",
+        }
+    ]
     assert box.run_agent.await_args.kwargs["prompt"] == "Write the message. Note: [Shorten it.]"
     await answer_the_ask(runtime.engine, first.id, "stop", {})
     await wait_for_the_end(runtime.engine, first.id)
@@ -5805,14 +5954,18 @@ async def review_post(runtime, box, title):
 
 async def test_continue_approves_the_values_of_the_ask_and_lets_the_workflow_start(runtime, box):
     post, run_id, ask = await review_post(runtime, box, "approved")
+    assert ask["editable_texts"] == [
+        {"name": "body", "label": "Body", "type": "markdown", "max_length": 64000, "value": "First"}
+    ]
     assert [control["id"] for control in ask["controls"]] == ["continue", "stop"]
     assert ask["approves"] == "approval"
     assert "note" not in ask["reply_fields"]
     before = datetime.now(UTC)
 
-    await answer_the_ask(runtime.engine, run_id, "continue", {})
+    await answer_the_ask(runtime.engine, run_id, "continue", {}, edits={"body": "First"})
     await wait_for_the_end(runtime.engine, run_id)
 
+    assert await list_feed_lines(runtime, "fields.written", post) == ["review: approval"]
     assert ask["context"][-1] == {"block": "text", "text": "Public: No"}
     async with asgi_client(admin_api()) as client:
         published = await client.post(
@@ -5827,6 +5980,45 @@ async def test_continue_approves_the_values_of_the_ask_and_lets_the_workflow_sta
     assert before <= datetime.fromisoformat(approval["at"]) <= datetime.now(UTC)
     [read] = list_stdins(box, "read_post")
     assert read["workflow"]["signed"] == f"op@example.com {approval['at']}"
+
+
+async def test_approve_refuses_an_empty_text_and_a_text_over_the_limit(runtime, box):
+    _, run_id, _ = await review_post(runtime, box, "empty")
+    api = admin_api()
+    api.include_router(runs_api.router)
+    [account_id] = await list_asked(runtime.engine, run_id, 1)
+    token = current_account_id.set(account_id)
+    try:
+        async with asgi_client(api) as client:
+            path = f"/api/runs/{run_id}/resume"
+            refused = await client.post(path, json={"control": "continue", "edits": {"body": " "}})
+            assert refused.status_code == 422
+            assert "'Body' is empty" in refused.json()["detail"]
+            too_long = {"control": "continue", "edits": {"body": "x" * 64001}}
+            refused = await client.post(path, json=too_long)
+            assert refused.status_code == 422
+            assert "it takes 64000 at most" in refused.json()["detail"]
+            answer = await client.post(
+                path, json={"control": "continue", "edits": {"body": "**New**"}}
+            )
+    finally:
+        current_account_id.reset(token)
+
+    assert answer.status_code == 204
+    await wait_for_the_end(runtime.engine, run_id)
+    [read] = list_stdins(box, "read_post")
+    assert read["record"]["body"] == "**New**"
+    assert read["workflow"]["signed"].startswith("op@example.com ")
+
+
+async def test_approve_names_the_editor_and_the_changed_fields_on_the_feed(runtime, box):
+    post, run_id, _ = await review_post(runtime, box, "feed")
+    await answer_the_ask(runtime.engine, run_id, "continue", {}, edits={"body": "New"})
+    await wait_for_the_end(runtime.engine, run_id)
+
+    assert await list_feed_lines(runtime, "fields.written", post) == [
+        "review: approval, body by op@example.com"
+    ]
 
 
 async def test_a_start_cannot_use_an_approval_for_another_cover(runtime, box):
@@ -5874,7 +6066,7 @@ async def test_an_edit_while_the_run_waits_leaves_the_approval_empty(runtime, bo
             f"/api/post_creatives/actions/records/placement/{post.id}/edit", json={"body": "Second"}
         )
 
-    await answer_the_ask(runtime.engine, run_id, "continue", {})
+    await answer_the_ask(runtime.engine, run_id, "continue", {}, edits={"body": "First"})
     await wait_for_the_end(runtime.engine, run_id)
 
     [read] = list_stdins(box, "read_post")
@@ -5913,13 +6105,15 @@ async def test_the_cell_and_the_list_show_only_the_person_and_time_while_the_val
         assert await cell() == ui.TextValue("")
 
 
-async def test_stop_writes_no_approval(runtime, box):
+async def test_stop_writes_no_text_or_approval(runtime, box):
     post, run_id, _ = await review_post(runtime, box, "stopped")
 
-    await answer_the_ask(runtime.engine, run_id, "stop", {})
+    await answer_the_ask(runtime.engine, run_id, "stop", {}, edits={"body": "Discard"})
     await wait_for_the_end(runtime.engine, run_id)
 
-    assert await list_rows(runtime.engine, type(post), "approval", id=post.id) == [(None,)]
+    assert await list_rows(runtime.engine, type(post), "body", "approval", id=post.id) == [
+        ("First", None)
+    ]
 
 
 async def test_a_script_can_only_clear_an_approval(runtime, box):

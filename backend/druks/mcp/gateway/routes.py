@@ -76,6 +76,7 @@ async def answer_gate(
         parked_at=body.parked_at,
         control=body.control,
         answers=body.answers,
+        edits=body.edits,
         note=body.note,
     )
 

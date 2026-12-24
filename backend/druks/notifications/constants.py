@@ -13,8 +13,10 @@ RUN_QUOTA_WAIT_MESSAGE = (
     "sign in to another account of the provider."
 )
 
-# The names of a run's inputs: a question's id after the prefix, and the note's own name.
+# The names of a run's inputs: a question's id after its prefix, the name of the field of
+# a text that the person can edit after its prefix, and the note's own name.
 QUESTION_FIELD_PREFIX = "question:"
+EDIT_FIELD_PREFIX = "edit:"
 NOTE_FIELD = "note"
 
 # The labels of the buttons that show the question before and the question after, in the

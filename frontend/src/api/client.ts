@@ -345,7 +345,7 @@ export const api = {
   artifact: (id: string) => getJSON<ArtifactContent>(`/api/artifacts/${id}`),
   resumeRun: (
     runId: string,
-    body: { control: string; answers: Record<string, string>; note: string },
+    body: Omit<GateAnswer, 'parkedAt'>,
   ) => postNoContent(`/api/runs/${runId}/resume`, body),
   getRun: (runId: string) => getJSON<RunDetail>(`/api/runs/${runId}`),
   // Cancel is a run-level action, not a review verdict — it ends any active run.

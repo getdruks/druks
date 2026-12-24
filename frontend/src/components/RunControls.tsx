@@ -1,7 +1,7 @@
 import { useEffect, useId, useState } from 'react'
 
 import { api } from '../api/client'
-import type { ArtifactContent, Block, InputRequest } from '../api/types'
+import type { ArtifactContent, Block, GateAnswer, InputRequest } from '../api/types'
 import { Blocks } from '../druksui/Blocks'
 import { Markdown } from './Markdown'
 
@@ -115,14 +115,11 @@ export function InAppReview({
   disabled?: boolean
   // How the answer reaches the platform. A page's GateControls answers through
   // the gate route with the run's parkedAt; without one, this resumes the run.
-  send?: (answer: {
-    control: string
-    answers: Record<string, string>
-    note: string
-  }) => Promise<unknown>
+  send?: (answer: Omit<GateAnswer, 'parkedAt'>) => Promise<unknown>
 }) {
   const formId = useId()
   const [answers, setAnswers] = useState<Record<string, string>>({})
+  const [drafts, setDrafts] = useState(() => new Map<string, string>())
   const [note, setNote] = useState('')
   const [shown, setShown] = useState(0)
   const [isRequestingChanges, setIsRequestingChanges] = useState(false)
@@ -162,6 +159,8 @@ export function InAppReview({
   )
 
   const questions = ask.questions ?? []
+  const editableTexts = ask.editable_texts ?? []
+  const hasEmptyDraft = [...drafts.values()].some((text) => !text.trim())
   const isAskStep = gate === 'ask'
   const isLastShown = !isAskStep || shown >= questions.length - 1
   const labels = ask.approves ? { ...CONTROL_LABEL, ...APPROVAL_LABEL } : CONTROL_LABEL
@@ -173,7 +172,16 @@ export function InAppReview({
   async function choose(control: string) {
     setPending(control)
     setError(null)
-    const answer = { control, answers: written, note: note.trim() }
+    const answer: Omit<GateAnswer, 'parkedAt'> = { control, answers: written, note: note.trim() }
+    if (control === 'continue') {
+      for (const { name, value } of editableTexts) {
+        const draft = drafts.get(name)
+        if (draft !== undefined && draft !== value) {
+          answer.edits ??= {}
+          answer.edits[name] = draft
+        }
+      }
+    }
     try {
       if (send) {
         await send(answer)
@@ -211,6 +219,48 @@ export function InAppReview({
           <Blocks blocks={blocks} />
         </div>
       )}
+      {editableTexts.map(({ name, label, type, max_length: maxLength, value }) => {
+        const isEditing = !isRequestingChanges && drafts.has(name)
+        const labelId = `${formId}-text-${name}`
+        let text = <p>{value}</p>
+        if (type === 'markdown') text = <Markdown source={value} />
+        return (
+          <div className="review-text" key={name}>
+            <div className="review-text-label">
+              <span id={labelId}>{label}</span>
+              {!isRequestingChanges && (
+                <button
+                  type="button"
+                  className="druks-action-link"
+                  aria-describedby={labelId}
+                  disabled={disabled || pending !== null}
+                  onClick={() => {
+                    const nextDrafts = new Map(drafts)
+                    if (isEditing) nextDrafts.delete(name)
+                    else nextDrafts.set(name, value)
+                    setDrafts(nextDrafts)
+                  }}
+                >
+                  {isEditing ? 'Cancel' : 'Edit'}
+                </button>
+              )}
+            </div>
+            {isEditing ? (
+              <textarea
+                className="review-note"
+                rows={4}
+                maxLength={maxLength}
+                aria-labelledby={labelId}
+                value={drafts.get(name)}
+                disabled={disabled || pending !== null}
+                onChange={(event) => setDrafts(new Map(drafts).set(name, event.target.value))}
+              />
+            ) : (
+              text
+            )}
+          </div>
+        )
+      })}
       {artifact && (
         <div className="review-artifact">
           <div className="review-artifact-title">{artifact.title}</div>
@@ -328,7 +378,7 @@ export function InAppReview({
             <button
               key={control.id}
               className={`review-btn review-btn-${control.id} druks-button ${variant}`}
-              disabled={disabled || pending !== null || needsGuidance}
+              disabled={disabled || pending !== null || needsGuidance || (control.id === 'continue' && hasEmptyDraft)}
               title={needsGuidance ? 'add an answer or a note first' : undefined}
               onClick={() => {
                 if (opensNoteBox) setIsRequestingChanges(true)

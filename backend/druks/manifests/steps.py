@@ -12,9 +12,10 @@ gave, and a step that the run skipped stays skipped. An ``instruction`` step, an
 the call ``<kind>.step.<name>``, and ``<kind>.step.<name>.write``. An ``ask`` step is
 the checkpoint ``<kind>.step.<name>.read``, and then the run waits on the gate
 ``ask``. With ``approves``, the run saves the approval in ``<kind>.step.<name>.write``
-after Continue. A ``uses`` step on a Workflow file is two: ``<kind>.step.<name>.read``, which
-lists the start of the workflow of that file, and ``<kind>.step.<name>.write``, which
-saves its outputs. Between them the body starts that workflow and waits for it. A step
+after Continue, with each text that the person changed in the question. A ``uses`` step
+on a Workflow file is two: ``<kind>.step.<name>.read``, which lists the start of the
+workflow of that file, and ``<kind>.step.<name>.write``, which saves its outputs.
+Between them the body starts that workflow and waits for it. A step
 with an ``actor`` starts with one more checkpoint, ``<kind>.step.<name>.actor``, which
 finds the sign-ins of that user, as ``find_user_sign_ins`` says. While the user has none
 that allows the app, the run waits on the gate ``ask`` and then reads them again. A
@@ -210,6 +211,11 @@ def declare_steps(
 
     At an ``ask`` step, the run waits for a person, with the controls ``continue`` and
     ``stop``. The ask holds what ``get_asked`` gives for the values that the step names.
+    It holds each text that the person can edit apart, with the name, the label, the
+    type and the longest length of its field. Such a text is a ``text`` or a
+    ``markdown`` field with ``editable`` and no ``choices``, that the approval of the
+    step covers. After ``continue``, one write saves the texts that the person changed
+    and the approval.
     With ``requestChanges``, the ask also has the control ``request_changes``, with a
     note. After it, the body records a feed line with the name of the person and the
     note, saves no approval, and does each step again from the step that
@@ -245,13 +251,6 @@ def declare_steps(
     file_names = {field.name for field in columns if field.type == "file"}
     file_inputs = {
         entry.name for entry in workflow.inputs if entry.type == "file" or entry.name in file_names
-    }
-    asked = {
-        workflow_step.name: [
-            (name, spec.find_asked(name, workflow, records, givers)) for name in workflow_step.ask
-        ]
-        for workflow_step in workflow.steps
-        if workflow_step.ask
     }
 
     def read_field_inputs(row: dict, given: dict) -> tuple[dict, dict]:
@@ -412,7 +411,25 @@ def declare_steps(
         attributes["run.repository"] = step(pin_repository, retries=4)
     if workflow.runs.skip_unchanged:
         attributes["run.version"] = step(save_version)
+    # A box takes any text, so a field with ``choices`` shows as context.
+    text_fields = {
+        field.name: field
+        for field in columns
+        if field.editable
+        and field.type in ("text", "markdown")
+        and not (field.many or field.choices)
+    }
+    asked = {}
     for workflow_step in workflow.steps:
+        approval = approvals.get(workflow_step.approves)
+        editable_fields = {}
+        other_values = []
+        for name in workflow_step.ask:
+            if approval and name in approval.covers and name in text_fields:
+                editable_fields[name] = text_fields[name]
+            else:
+                other_values.append((name, spec.find_asked(name, workflow, records, givers)))
+        asked[workflow_step.name] = other_values, editable_fields
         instruction = instructions.get(workflow_step.instruction)
         # The one read of ``uses``: each other place takes the Step file or the Workflow
         # file from here.
@@ -429,6 +446,7 @@ def declare_steps(
             workflow_step,
             record=record,
             columns=columns,
+            editable_fields=editable_fields,
             link_keys=link_keys,
             records=records,
             workflows=workflows,
@@ -486,8 +504,20 @@ def declare_steps(
                     shown = {
                         name: read_value(name, given, set(link_keys)) for name in workflow_step.ask
                     }
-                    questions, blocks = get_asked(asked[workflow_step.name], shown, records)
-                    if not (questions or blocks):
+                    other_values, editable_fields = asked[workflow_step.name]
+                    questions, blocks = get_asked(other_values, shown, records)
+                    editable_texts = [
+                        {
+                            "name": name,
+                            "label": field.get_label(),
+                            "type": field.type,
+                            "max_length": field.max_length or constants.MAX_LENGTHS[field.type],
+                            "value": shown[name],
+                        }
+                        for name, field in editable_fields.items()
+                        if not is_empty(shown[name])
+                    ]
+                    if not (questions or blocks or editable_texts):
                         break
                     request = {
                         "presentation": "in_app",
@@ -503,6 +533,8 @@ def declare_steps(
                     }
                     if blocks:
                         request["context"] = blocks
+                    if editable_texts:
+                        request["editable_texts"] = editable_texts
                     gate = AskReply
                     if workflow_step.request_changes:
                         gate = druks.workflows.AskReplyWithNote
@@ -529,9 +561,14 @@ def declare_steps(
                             self,
                             {
                                 "by": reply.answered_by,
-                                "values": record.get_covered_values(field, shown),
+                                "values": record.get_covered_values(field, shown | reply.edits),
                             },
+                            reply.edits,
                         )
+                        # Only an input or an earlier output also has a value in the workflow.
+                        result["answer"] = {
+                            name: text for name, text in result["answer"].items() if name in values
+                        }
                     result["answer"]["answers"] = answers
             else:
                 try:
@@ -651,6 +688,7 @@ def declare_step(
     *,
     record: spec.Record | None,
     columns: list[spec.Field],
+    editable_fields: dict[str, spec.Field],
     link_keys: dict[str, str],
     records: dict[str, spec.Record],
     workflows: list[spec.AppWorkflow],
@@ -729,7 +767,7 @@ def declare_step(
 
     A step with ``ask`` has the method ``step.<name>.read``. The body asks the person
     with what the method returns. With ``approves``, ``step.<name>.write`` saves the
-    approval of those values after Continue.
+    approval of those values after Continue, with each text that the person changed.
 
     A step with ``uses`` runs ``step_file``, its Step file, as a step with the ``run`` or
     the ``prompt``, the ``secrets`` and the outputs of that file. The Step file reads
@@ -774,13 +812,18 @@ def declare_step(
     gives an empty text for a step that runs. ``shape(given)`` is what ``read`` gives of
     the row and the values for a step that runs. ``try_answer(given)`` is what
     ``try_step`` gives for it. An ``ask`` step has no ``try_answer``, and the body asks
-    the person itself. Its ``run(approval)`` saves the approval of a step with
-    ``approves``, and a step with no ``approves`` has no ``run``."""
+    the person itself. Its ``run(approval, edits)`` saves the approval of a step with
+    ``approves`` and ``edits``, each text that the person changed in the question. A step
+    with no ``approves`` has no ``run``."""
     attribute = f"step.{workflow_step.name}"
     call_started = f"{attribute}.started"
     templates = {}
     filled_types = {}
-    printed_types = {}
+    # An ``ask`` step prints nothing. Its answer is each text that the person changed.
+    printed_types = {
+        name: (python_types.value_type(field, records), None)
+        for name, field in editable_fields.items()
+    }
     file_outputs = set()
     # The file that ``uses`` names. The step gives it its inputs.
     used = step_file or workflow_file
@@ -1359,8 +1402,12 @@ def declare_step(
             result["is_ready"] = await is_true("until", repeat.until, given)
         return result
 
-    async def write_approval(self: Workflow, approval: dict) -> dict:
-        return await write(self, [], approval=approval)
+    async def write_approval(self: Workflow, approval: dict, edits: dict[str, str]) -> dict:
+        checked = printed_model.model_validate(edits)
+        result = await write(self, [checked], approval=approval)
+        if edits:
+            result["by"] = approval["by"]
+        return result
 
     async def write_agent_answer(self: Workflow, given: dict, agent_answer: dict) -> dict:
         # The contract of an agent has no default, so the agent answers an optional
@@ -1387,10 +1434,10 @@ def declare_step(
         result = await getattr(self, f"{attribute}.write")(*args)
 
         if result["written"]:
-            await self.announce(
-                "fields.written",
-                summary=f"{workflow_step.name}: {', '.join(result['written'])}",
-            )
+            summary = f"{workflow_step.name}: {', '.join(result['written'])}"
+            if person := result.get("by"):
+                summary += f" by {person}"
+            await self.announce("fields.written", summary=summary)
         await start_from_run(self, result["starts"])
         return result
 
