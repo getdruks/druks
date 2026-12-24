@@ -518,6 +518,34 @@ describe('in-place editing', () => {
     expect(input.getAttribute('aria-describedby')?.split(' ')).toContain(refusal.id)
   })
 
+  it('offers Start again after Remove asked and the person pressed Cancel', async () => {
+    const start = action({ label: 'Start review', operation: 'summarize', arguments: { note_id: 7 } })
+    const remove = action({
+      label: 'Remove note',
+      operation: 'clear_gist',
+      arguments: { note_id: 7 },
+      tone: 'danger',
+      confirm: 'Remove the note?',
+    })
+    const pages = {
+      '': { ...overview, controls: [start, overview.controls[0]!] },
+      'edit=1': { ...editor, controls: [remove, cancel] },
+    }
+    readPage.mockImplementation(async (_app, _path, search = '') => pages[search as keyof typeof pages])
+    renderPage()
+    fireEvent.click(await screen.findByRole('link', { name: 'Edit' }))
+    fireEvent.click(await screen.findByRole('button', { name: 'Remove note' }))
+    await screen.findByText('Remove the note?')
+    fireEvent.click(screen.getByRole('link', { name: 'Cancel' }))
+
+    const startButton = await screen.findByRole('button', { name: 'Start review' })
+    expect(screen.queryByText('Remove the note?')).toBeNull()
+    expect(screen.queryByRole('button', { name: 'Back' })).toBeNull()
+    fireEvent.click(startButton)
+    await waitFor(() => expect(callOperation).toHaveBeenCalledTimes(1))
+    expect(callOperation).toHaveBeenCalledWith('POST', '/api/field_notes/notes/7/summary', {})
+  })
+
   it('closes the refusal of Save on Cancel', async () => {
     readPage.mockImplementation(readNote)
     callOperation.mockRejectedValueOnce(new ApiError('Invalid', 422, 'Choose another name.'))

@@ -168,7 +168,14 @@ export function Controls({ controls, header = false }: { controls: (Action | Lin
           case 'menu':
             return <ActionMenu key={index} menu={control} />
           case 'action':
-            return <ActionButton key={index} action={control} header={header} />
+            // A question of one action must not stay under the action that takes its place.
+            return (
+              <ActionButton
+                key={`${control.operation}:${JSON.stringify(control.arguments)}`}
+                action={control}
+                header={header}
+              />
+            )
           case 'link': {
             const className = control.tone === 'primary' ? `${linkClass} druks-button--primary` : linkClass
             return <LinkControl key={index} link={control} className={className} />

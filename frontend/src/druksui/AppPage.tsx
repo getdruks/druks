@@ -276,6 +276,7 @@ export function AppPage({ app, page }: { app: string; page: string }) {
 
   return (
     <AppSurface
+      key={path}
       fallback={(clear) =>
         appError(app, 'the page snapshot was not renderable', () => {
           clear()
