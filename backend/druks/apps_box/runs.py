@@ -7,22 +7,26 @@ from druks.accounts.context import current_account_id
 from druks.durable.exceptions import FatalError
 from druks.workflows import Workflow, _bind_instance, current_workflow
 
-from .replay import Replay, current_replay
+from .replay import Replay, current_replay, to_json_value
 from .schemas import StepCall
 
 logger = logging.getLogger(__name__)
 
 
 async def take_step(workflow: type[Workflow], run_id: str, call: StepCall) -> dict:
-    """The next operation of the run. A cancel stops the step that runs."""
+    """The next operation of the run. A cancel stops the step that runs, and waits for its
+    end."""
     replay = Replay(run_id, call)
     body = asyncio.create_task(_run_body(workflow, replay))
     try:
         return await replay.answer
     finally:
-        body.cancel()
-        if replay.operation_task:
-            replay.operation_task.cancel()
+        tasks = {body, replay.operation_task or body}
+        for task in tasks:
+            task.cancel()
+        # The next call of the run must find no step of this one.
+        if replay.answer.cancelled():
+            await asyncio.wait(tasks)
 
 
 async def _run_body(workflow: type[Workflow], replay: Replay) -> None:
@@ -38,10 +42,17 @@ async def _run_body(workflow: type[Workflow], replay: Replay) -> None:
         current_workflow.set(instance)
         replay.finish(await getattr(instance, workflow._body_method)(**run_kwargs))
     except FatalError as error:
-        replay.end("failed", error=str(error), code=error.code)
+        reason, topic, facts = str(error), error.broadcast_topic, {}
+        try:
+            facts = to_json_value(error.broadcast_facts)
+        except Exception as unsaved:
+            logger.exception("The facts of the signal %s are not JSON.", topic)
+            reason = f"{reason} No subscriber hears {topic}: its facts are not JSON. {unsaved}"
+            topic = ""
+        replay.fail(reason, code=error.code, broadcast_topic=topic, broadcast_facts=facts)
     except Exception as error:
-        logger.exception("Run %s failed.", replay.run_id)
-        replay.end("failed", error=str(error), code="")
+        logger.exception("The run failed.")
+        replay.fail(str(error))
     except asyncio.CancelledError:
         # With an answer, this changes nothing. Without one, the body cancelled itself.
-        replay.end("failed", error="The workflow cancelled itself.", code="")
+        replay.fail("The workflow cancelled itself.")
