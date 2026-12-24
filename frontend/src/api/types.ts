@@ -48,6 +48,11 @@ export interface DashboardQuestion {
   askedAt: string
 }
 
+export interface DashboardWaiting {
+  total: number
+  byApp: Record<string, number>
+}
+
 export interface DashboardOverview {
   needsYou: DashboardSection
   questions: DashboardQuestion[]

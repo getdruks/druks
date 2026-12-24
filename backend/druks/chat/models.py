@@ -121,13 +121,11 @@ class Message(Base, Uuid7Pk):
     turn_finished_at: Mapped[datetime | None]
 
     @classmethod
-    async def list_open_questions(
-        cls, session: AsyncSession, account_id: str
-    ) -> list[tuple["Message", "Conversation"]]:
+    def get_open_questions(cls, account_id: str) -> sqlalchemy.Select:
         """The questions that the agents of the account's web chats asked, each with its
         chat, newest first. A later message that the person wrote answers a question."""
         answer = aliased(cls)
-        rows = await session.execute(
+        return (
             select(cls, Conversation)
             .join(Conversation, Conversation.id == cls.conversation_id)
             .where(
@@ -150,7 +148,6 @@ class Message(Base, Uuid7Pk):
             )
             .order_by(cls.created_at.desc(), cls.id.desc())
         )
-        return list(rows.tuples())
 
     async def get_unconfirmed_starts(self, session: AsyncSession) -> list[dict]:
         """What this message can confirm: the starts of the reply right before it. A note

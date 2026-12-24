@@ -9,11 +9,16 @@ import { api, identityApi } from './api/client'
 import type { Identity, App as InstalledApp, PersonalSettings } from './api/types'
 import { registerAppUI } from './apps/registry'
 import { Page } from './components/Page'
+import { GateControls } from './druksui/GateControls'
 import { ActionMessageContext } from './druksui/pages'
 
 vi.mock('./apps', () => ({}))
 vi.mock('./api/client', () => ({
+  ApiError: class extends Error {},
   api: {
+    dashboardWaiting: vi.fn(),
+    getGate: vi.fn(),
+    answerGate: vi.fn(),
     listApps: vi.fn(),
     listNotifications: vi.fn().mockResolvedValue([]),
     getAppSettings: vi.fn(),
@@ -129,6 +134,7 @@ registerAppUI({
       ),
     },
     { path: '/notes/one', render: () => <h1>Note detail</h1> },
+    { path: '/notes/review', render: () => <GateControls run="review" /> },
     { path: '/notes/history', render: () => <h1>Note history</h1> },
   ],
 })
@@ -169,6 +175,7 @@ function renderApp(path = '/notes', opened = identity) {
 
 afterEach(() => {
   cleanup()
+  vi.useRealTimers()
   vi.unstubAllGlobals()
 })
 
@@ -181,6 +188,7 @@ beforeEach(() => {
     preferences = { ...preferences, ...changes }
     return preferences
   })
+  vi.mocked(api.dashboardWaiting).mockReset().mockResolvedValue({ total: 0, byApp: {} })
   vi.mocked(identityApi.me).mockResolvedValue(identity)
   vi.mocked(api.listApps).mockResolvedValue(roster)
   vi.mocked(api.getAppSettings).mockResolvedValue({ allowedEfforts: [], apps: [], channels: [] })
@@ -382,6 +390,24 @@ describe('personal dock', () => {
 })
 
 describe('command center navigation', () => {
+  it('labels the pinned and temporary tiles with their own waiting counts', async () => {
+    preferences.dockApps = ['external']
+    vi.mocked(api.dashboardWaiting).mockResolvedValue({ total: 7, byApp: { notes: 5, external: 2 } })
+    renderApp('/notes')
+    const dock = within(screen.getByRole('navigation', { name: 'Apps' }))
+
+    expect(await dock.findByRole('link', { name: 'Notes, 5 waiting on you' })).toBeTruthy()
+    expect(dock.getByRole('link', { name: 'External, 2 waiting on you' })).toBeTruthy()
+  })
+
+  it('shows the total on the Dashboard row of the Druks column', async () => {
+    vi.mocked(api.dashboardWaiting).mockResolvedValue({ total: 7, byApp: { notes: 5 } })
+    renderApp('/events')
+    const pages = within(screen.getByRole('navigation', { name: 'Druks pages' }))
+
+    expect(await pages.findByRole('link', { name: 'Dashboard, 7 waiting on you' })).toBeTruthy()
+  })
+
   it('shows an icon before each page of the Druks column and none in the column of an app', async () => {
     renderApp('/events')
     const druksPages = within(screen.getByRole('navigation', { name: 'Druks pages' }))
@@ -391,6 +417,42 @@ describe('command center navigation', () => {
     fireEvent.click(await dock.findByRole('link', { name: 'Notes' }))
     const notesPages = within(await screen.findByRole('navigation', { name: 'Notes pages' }))
     expect(notesPages.getAllByRole('link').some((link) => link.querySelector('svg'))).toBe(false)
+  })
+
+  it('increases the Home and app counts on the next 30-second poll', async () => {
+    vi.useFakeTimers()
+    preferences.dockApps = ['notes']
+    vi.mocked(api.dashboardWaiting).mockResolvedValueOnce({ total: 2, byApp: { notes: 1, external: 1 } })
+      .mockResolvedValue({ total: 3, byApp: { notes: 2, external: 1 } })
+    await act(async () => { renderApp() })
+    await act(async () => { await vi.advanceTimersByTimeAsync(1) })
+    const dock = within(screen.getByRole('navigation', { name: 'Apps' }))
+    expect(dock.getByRole('link', { name: 'Home, 2 waiting on you' })).toBeTruthy()
+    expect(dock.getByRole('link', { name: 'Notes, 1 waiting on you' })).toBeTruthy()
+
+    await act(async () => { await vi.advanceTimersByTimeAsync(30_000) })
+
+    expect(dock.getByRole('link', { name: 'Home, 3 waiting on you' })).toBeTruthy()
+    expect(dock.getByRole('link', { name: 'Notes, 2 waiting on you' })).toBeTruthy()
+  })
+
+  it('removes both counts after the person answers the last request in an app', async () => {
+    const parkedAt = '2026-09-01T00:00:00Z'
+    vi.mocked(api.dashboardWaiting).mockResolvedValueOnce({ total: 1, byApp: { notes: 1 } })
+    vi.mocked(api.getGate).mockResolvedValue({
+      run: 'review', gate: 'review', parkedAt, artifact: null,
+      ask: { presentation: 'in_app', controls: [{ id: 'approve', note_required: false }] },
+    })
+    vi.mocked(api.answerGate).mockResolvedValue({ run: 'review', parkedAt, result: 'answered' })
+    renderApp('/notes/review')
+    const dock = within(screen.getByRole('navigation', { name: 'Apps' }))
+    await dock.findByRole('link', { name: 'Home, 1 waiting on you' })
+    await dock.findByRole('link', { name: 'Notes, 1 waiting on you' })
+
+    fireEvent.click(await screen.findByRole('button', { name: 'Approve' }))
+
+    await dock.findByRole('link', { name: 'Home' })
+    expect(dock.getByRole('link', { name: 'Notes' })).toBeTruthy()
   })
 
   it('lists the installed apps in registration order between Chat and All apps', async () => {

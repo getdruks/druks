@@ -5,6 +5,7 @@ import { useLocation } from 'wouter'
 import { api, ApiError } from '../api/client'
 import { EmptyState } from '../components/EmptyState'
 import { InAppReview } from '../components/RunControls'
+import { refreshWaiting } from '../lib/dashboard'
 import { useRawLocation } from '../lib/useRawLocation'
 
 /** The operator's answer to a parked run. The answer echoes the gate's ``parkedAt``,
@@ -73,6 +74,7 @@ export function GateControls({ run, expected, onAnswer }: { run: string; expecte
           }
           onAnswer?.()
           await queryClient.invalidateQueries({ queryKey: ['gate', run] })
+          refreshWaiting(queryClient)
         }}
       />
     </>

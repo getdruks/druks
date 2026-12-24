@@ -9,34 +9,35 @@ import { Select } from '../components/Control'
 import { Page } from '../components/Page'
 import { PageHeading } from '../components/PageHeading'
 import { StartWorkflows } from '../components/WorkflowTable'
+import { dashboardPoll, waitingQuery } from '../lib/dashboard'
 import { workflowLabel } from '../lib/workflows'
 import { httpUrl, initials, relTimeFromIso } from '../lib/format'
 import { useFormatters } from '../lib/preferences'
 import '../dashboard.css'
-
-const POLL = { refetchInterval: 30_000, refetchOnWindowFocus: true, retry: false } as const
 
 export function DashboardPage({ apps, isAdmin }: { apps: string[], isAdmin: boolean }) {
   const [, navigate] = useLocation()
   const app = new URLSearchParams(useSearch()).get('app') ?? ''
   const showWorkflows = !isAdmin && !app
   const workflows = useQuery({
-    queryKey: ['page', '', 'workflows'], queryFn: api.listWorkflows, enabled: showWorkflows, ...POLL,
+    queryKey: ['page', '', 'workflows'], queryFn: api.listWorkflows, enabled: showWorkflows, ...dashboardPoll,
   })
+  const counts = useQuery(waitingQuery)
   const overview = useQuery({
     queryKey: ['dashboard', 'overview', app],
     queryFn: () => api.dashboardOverview(app || undefined),
     placeholderData: keepPreviousData,
-    ...POLL,
+    ...dashboardPoll,
   })
   const { timezone } = useFormatters()
   const hour = Number(new Intl.DateTimeFormat('en', {
     timeZone: timezone, hour: 'numeric', hourCycle: 'h23',
   }).format(new Date()))
   const greeting = hour < 12 ? 'Good morning.' : hour < 18 ? 'Good afternoon.' : 'Good evening.'
-  const data = overview.data
+  const data = counts.data && overview.data
+  const error = overview.error ?? counts.error
   const questions = data?.questions ?? []
-  const waiting = questions.length + (data?.needsYou.total ?? 0)
+  const waiting = app ? data?.needsYou.total ?? 0 : counts.data?.total ?? 0
   const primary = data && (waiting ? 'needsYou' : data.failed.total ? 'failed' : data.running.total ? 'running' : null)
   const section = data && primary ? data[primary] : null
   const heading = primary === 'needsYou' ? 'Needs you' : primary === 'failed' ? 'Failed work' : 'Running work'
@@ -68,16 +69,19 @@ export function DashboardPage({ apps, isAdmin }: { apps: string[], isAdmin: bool
           </Select>
         }
       />
-      {overview.isError && (
+      {error && (
         <p className="dashboard-alert" role="alert">
-          Could not refresh Dashboard. {overview.error.message}{' '}
+          Could not refresh Dashboard. {error.message}{' '}
           {data ? 'This data is stale.' : 'No data is available.'}
-          <button disabled={overview.isFetching} onClick={() => { void overview.refetch() }} className="druks-button">
+          <button disabled={overview.isFetching || counts.isFetching} onClick={() => {
+            void overview.refetch()
+            void counts.refetch()
+          }} className="druks-button">
             <RefreshCw size={14} aria-hidden="true" /> Retry
           </button>
         </p>
       )}
-      {overview.isPending && <p role="status">Loading Dashboard…</p>}
+      {!error && !data && <p role="status">Loading Dashboard…</p>}
       {data && <>
         {section ? (
           <section className="dashboard-primary" aria-label={heading}>

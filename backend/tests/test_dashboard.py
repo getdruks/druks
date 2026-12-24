@@ -7,6 +7,7 @@ import pytest
 from dbos import DBOS
 from druks.accounts.models import Account
 from druks.api import dashboard
+from druks.apps import loader
 from druks.chat.enums import ConversationKind, MessageRole
 from druks.chat.models import Conversation, Reminder
 from druks.contrib.software_factory.workflows import Build
@@ -18,7 +19,7 @@ from druks.teams.models import Team
 from druks.testing import configure_app_for_test, make_settings, seed_call, seed_run
 from druks.user_settings.models import SettingsOverride
 from druks_field_notes.models import Note
-from druks_field_notes.workflows import Summarize
+from druks_field_notes.workflows import Summarize, Survey
 from fastapi.testclient import TestClient
 from uuid_utils import uuid7
 
@@ -35,6 +36,84 @@ def overview(client, app=None):
     assert response.status_code == 200
     assert response.headers["cache-control"] == "no-store"
     return response.json()
+
+
+def waiting(client):
+    response = client.get("/api/dashboard/waiting")
+    assert response.status_code == 200
+    assert response.headers["cache-control"] == "no-store"
+    return response.json()
+
+
+async def test_waiting_counts_all_workflows_of_each_app_beyond_the_preview(client, druks_db):
+    for kind in [Summarize.kind] * 4 + [Survey.kind, Build.kind, "uninstalled.sweep"]:
+        await seed_run(
+            druks_db,
+            kind=kind,
+            state="parked",
+            input_gate="review",
+            input_request={"presentation": "in_app"},
+        )
+
+    assert waiting(client) == {"total": 6, "byApp": {"field_notes": 5, "software_factory": 1}}
+
+
+async def test_waiting_total_matches_the_dashboard_with_the_callers_chat_questions(
+    client, druks_db
+):
+    await seed_run(
+        druks_db,
+        kind=Summarize.kind,
+        state="parked",
+        input_gate="review",
+        input_request={"presentation": "in_app"},
+    )
+    for username in ("op@example.com", "other@example.com"):
+        owner = await Account.get_or_create(druks_db, username)
+        chat = await Conversation.create(druks_db, account_id=owner.id, body="Plan the call")
+        await chat.create_message(
+            druks_db, "", role=MessageRole.ASSISTANT, question={"question": "When?"}
+        )
+
+    body = overview(client)
+
+    assert waiting(client)["total"] == body["needsYou"]["total"] + len(body["questions"]) == 2
+
+
+async def test_only_the_current_request_for_a_row_counts(client, druks_db):
+    note = await Note.create(body="Review the plan")
+    await seed_run(
+        druks_db,
+        kind=Summarize.kind,
+        subject=note,
+        state="parked",
+        input_gate="review",
+        input_request={"presentation": "in_app"},
+    )
+    assert waiting(client) == {"total": 1, "byApp": {"field_notes": 1}}
+
+    finished_run = await seed_run(druks_db, kind=Summarize.kind, subject=note, state="finished")
+    finished_run.created_at = datetime.now(UTC) + timedelta(minutes=1)
+    await druks_db.flush()
+
+    assert waiting(client) == {"total": 0, "byApp": {}}
+
+
+async def test_a_workflow_file_counts_only_in_the_total(manifests, client, druks_db):
+    (manifests / "check-stock-levels.yaml").write_text(
+        "apiVersion: druks/v1\nkind: Workflow\nname: check-stock-levels\n"
+        'runs: {onDemand: true}\nsteps: [{name: check, run: "true"}]\n'
+    )
+    loader.load_installed_apps()
+    await seed_run(
+        druks_db,
+        kind="check-stock-levels",
+        state="parked",
+        input_gate="review",
+        input_request={"presentation": "external"},
+    )
+
+    assert waiting(client) == {"total": 1, "byApp": {}}
 
 
 async def test_schedules_resolve_paused_override_and_operator_timezone(
@@ -67,6 +146,7 @@ def test_dashboard_requires_the_existing_identity_gate(tmp_path, druks_db):
         authenticated=False,
     )
     with TestClient(app) as anonymous:
+        assert anonymous.get("/api/dashboard/waiting").status_code == 401
         assert anonymous.get("/api/dashboard/overview").status_code == 401
         assert anonymous.get("/api/dashboard/schedules").status_code == 401
         assert (
@@ -269,6 +349,13 @@ async def test_a_member_outside_the_apps_team_sees_none_of_its_work(client, druk
     await Team.create(druks_db, name="Notes", member_ids=[], apps=["field_notes"])
     monkeypatch.setattr(Summarize, "every", "0 9 * * *")
     await seed_run(druks_db, kind=Summarize.kind)
+    await seed_run(
+        druks_db,
+        kind=Survey.kind,
+        state="parked",
+        input_gate="review",
+        input_request={"presentation": "in_app"},
+    )
     build = await seed_run(druks_db, kind=Build.kind)
 
     running = overview(client)["running"]
@@ -279,6 +366,7 @@ async def test_a_member_outside_the_apps_team_sees_none_of_its_work(client, druk
     assert [row["run"] for row in running["rows"]] == [build.id]
     assert Summarize.kind not in {schedule["kind"] for schedule in schedules}
     assert hidden.status_code == 404
+    assert waiting(client) == {"total": 0, "byApp": {}}
 
 
 @pytest.mark.parametrize("has_artifact", [True, False])
@@ -476,6 +564,7 @@ async def test_a_waiting_review_that_names_an_approver_needs_the_approver_alone(
     body = overview(client)
 
     assert [row["run"] for row in body["needsYou"]["rows"]] == [for_me.id]
+    assert waiting(client) == {"total": 1, "byApp": {"field_notes": 1}}
     assert [row["run"] for row in body["failed"]["rows"]] == [failed.id]
 
 
@@ -589,6 +678,13 @@ async def test_an_open_question_of_a_web_chat_waits_until_the_person_writes(clie
     [question] = overview(client)["questions"]
 
     assert (question["conversation"], question["question"]) == (chats[0].id, "Price the renewal?")
+    assert waiting(client) == {"total": 1, "byApp": {}}
+
+    reply = await chats[0].create_message(druks_db, "Use the annual price.")
+    reply.created_at = datetime.now(UTC) + timedelta(minutes=2)
+    await druks_db.flush()
+
+    assert waiting(client) == {"total": 0, "byApp": {}}
 
 
 async def test_a_newer_finish_of_its_workflow_ends_the_failure_of_a_run_with_no_subject(

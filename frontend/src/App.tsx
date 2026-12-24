@@ -17,13 +17,14 @@ import { api, identityApi } from './api/client'
 import type { Account, Identity, App as InstalledApp } from './api/types'
 import { onboardingSteps } from './chat/state'
 import type { UnsavedForm } from './components/settings'
-import { Dock, DockPin } from './components/Dock'
+import { Dock, DockPin, WaitingCount } from './components/Dock'
 import { EmptyState } from './components/EmptyState'
 import { Page } from './components/Page'
 import { ActionMessages } from './druksui/ActionBar'
 import { type ActionMessage, ActionMessageContext, AppPathContext } from './druksui/pages'
 import { SettingsPages } from './components/SettingsPages'
 import { Sidebar } from './components/Sidebar'
+import { dashboardPoll, waitingQuery } from './lib/dashboard'
 import { EventsPage } from './pages/EventsPage'
 import { RunPage } from './pages/RunPage'
 import { DashboardPage } from './pages/DashboardPage'
@@ -46,7 +47,7 @@ import { appHome, appLabel, appOwning, getAppUI, registeredApps } from './apps/r
 
 const ROUTER_BASE = import.meta.env.BASE_URL.replace(/\/$/, '')
 const DRUKS_PAGES = [
-  ['/', 'Dashboard', LayoutGrid],
+  ['/', 'Dashboard', LayoutGrid, 'total'],
   ['/events', 'Activity', Activity],
   ['/workflows', 'Workflows', Workflow],
   ['/agents', 'Agents', Bot],
@@ -250,6 +251,7 @@ function AppShell({
   const chatPath = onboardingPath ?? '/chat'
   // The Dashboard has nothing for a person with no model, so it opens Set up Druks.
   const setupPath = identity.data?.onboardedAt ? undefined : onboardingPath
+  const waiting = useQuery({ ...waitingQuery, ...dashboardPoll })
   const rosterQuery = useQuery({
     queryKey: ['apps'],
     queryFn: api.listApps,
@@ -396,6 +398,7 @@ function AppShell({
           refusal={refusal}
           onCloseMessage={() => setRefusal(null)}
           personal={personal}
+          waiting={waiting.data}
           roster={rosterQuery}
           openApp={openApp}
           isChat={isChat || isChatSettings}
@@ -411,7 +414,7 @@ function AppShell({
                 {settingsLink}
               </div>
             )}
-            {pages.map(([url, name, Icon]) => (
+            {pages.map(([url, name, Icon, countKey]) => (
               <Link
                 key={url}
                 href={url}
@@ -420,6 +423,7 @@ function AppShell({
               >
                 {Icon && <Icon size={17} aria-hidden="true" />}
                 {name}
+                {countKey && <WaitingCount count={waiting.data?.[countKey]} />}
               </Link>
             ))}
           </nav>
