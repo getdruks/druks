@@ -102,6 +102,7 @@ def describe_workflow(workflow: type[Workflow]) -> dict:
         "input_schema": input_model.model_json_schema() if input_model else None,
         "every": workflow.every,
         "fingerprint": workflow._fingerprint,
+        "runs_wait_in_line": workflow._runs_wait_in_line,
     }
 
 

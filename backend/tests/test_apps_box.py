@@ -8,6 +8,7 @@ import sys
 import threading
 import time
 from collections.abc import Iterator
+from concurrent.futures import ThreadPoolExecutor
 from contextlib import contextmanager
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
@@ -15,9 +16,12 @@ from types import SimpleNamespace
 
 import httpx
 import pytest
+from druks.apps_box import client
+from druks.apps_box.answers import get_retry_position
 from druks.apps_box.models import AppsBase, Receipt
 from druks.apps_box.signature import is_signed, sign
 from druks.database import create_engine_from_url
+from druks.durable.exceptions import FatalError
 from druks.testing import TEST_DATABASE_URL, worker_name
 from sqlalchemy import Engine, make_url, select, text
 
@@ -59,7 +63,10 @@ def get_command(port: int) -> list[str]:
 
 
 class Box:
-    def __init__(self, url: str) -> None:
+    def __init__(self, url: str, log: Path, process: subprocess.Popen) -> None:
+        self.url = url
+        self.log = log
+        self.process = process
         self.client = httpx.Client(base_url=url, timeout=60)
 
     def call(self, method: str, path: str, body: bytes = b"", **headers: str) -> httpx.Response:
@@ -112,20 +119,25 @@ def get_environment(folder: Path, database_url: str) -> dict[str, str]:
     }
 
 
-@contextmanager
-def serve(folder: Path, database_url: str = NO_DATABASE) -> Iterator[Box]:
-    """Run a box with the apps of ``folder / "site"``. Nothing answers at its Redis, and by
-    default at its database, so a box that needs one of them to serve fails here."""
+def get_free_port() -> int:
     with socket.socket() as free:
         free.bind(("127.0.0.1", 0))
-        port = free.getsockname()[1]
+        return free.getsockname()[1]
+
+
+@contextmanager
+def serve(folder: Path, database_url: str = NO_DATABASE, port: int = 0) -> Iterator[Box]:
+    """Run a box with the apps of ``folder / "site"``, on a free port unless the caller gives
+    one. Nothing answers at its Redis, and by default at its database, so a box that needs one
+    of them to serve fails here."""
+    port = port or get_free_port()
     environment = get_environment(folder, database_url)
     log = folder / "box.log"
     with log.open("w") as output:
         process = subprocess.Popen(
             get_command(port), env=environment, stdout=output, stderr=subprocess.STDOUT
         )
-    box = Box(f"http://127.0.0.1:{port}")
+    box = Box(f"http://127.0.0.1:{port}", log, process)
     try:
         deadline = time.monotonic() + 60
         while True:
@@ -376,14 +388,24 @@ class Counter(StoredSubject):
 PROBE_WORKFLOWS = """\
 import asyncio
 from datetime import datetime
+from itertools import chain, repeat
 
 from druks.workflows import FatalError, Workflow, step
+from pydantic import BaseModel
 
 from probe_code.models import Counter
 
 
 class Stop(FatalError):
     code = "stopped"
+    broadcast_topic = "probe.stopped"
+    broadcast_facts = {"reason": "enough"}
+
+
+class StopWithObject(FatalError):
+    code = "stopped"
+    broadcast_topic = "probe.stopped"
+    broadcast_facts = {"reason": object()}
 
 
 class Probe(Workflow):
@@ -417,6 +439,64 @@ class Recover(Probe):
 class Raise(Probe):
     async def run_multistep(self) -> None:
         await self.refuse()
+
+
+class RaiseObject(Probe):
+    async def run_multistep(self) -> None:
+        raise StopWithObject("No more.")
+
+
+class Drift(Probe):
+    # The third call of the box goes another way, and a retry goes the first way again.
+    turns = chain([True, False], repeat(True))
+
+    async def run_multistep(self) -> None:
+        await self.add()
+        if next(self.turns):
+            await self.add()
+        else:
+            await self.refuse()
+
+
+class Tuned(Probe):
+    class Settings(BaseModel):
+        size: int = 1
+        times: int = 2
+
+    async def run_multistep(self) -> None:
+        for _ in range((await self.settings()).times):
+            await self.add_size()
+
+    @step
+    async def add_size(self) -> None:
+        counter = await self.subject
+        counter.count += (await self.settings()).size
+        await counter.save()
+        await asyncio.sleep(0.5)
+
+
+class ReadOtherSettings(Probe):
+    async def run_multistep(self) -> None:
+        await Tuned.settings()
+
+
+class Tidy(Probe):
+    async def run_multistep(self) -> None:
+        await self.add_and_tidy()
+
+    @step
+    async def add_and_tidy(self) -> int:
+        counter = await self.subject
+        if found := counter.count:
+            return found
+        counter.count = 1
+        await counter.save()
+        try:
+            await asyncio.sleep(30)
+        finally:
+            await asyncio.sleep(0.5)
+            counter.count += 10
+            await counter.save()
 
 
 class Finally(Probe):
@@ -609,13 +689,16 @@ def list_receipts(engine: Engine, run_id: str) -> list[tuple]:
 
 @pytest.fixture
 def receiver() -> Iterator[SimpleNamespace]:
-    """An address that takes posts. It answers the next ``failures`` requests with 500."""
-    fake = SimpleNamespace(requests=[], failures=0)
+    """An address that takes posts. It answers the next ``failures`` requests with 500, and
+    each request after the next of ``delays``, in seconds."""
+    fake = SimpleNamespace(requests=[], failures=0, delays=[])
 
     class Handler(BaseHTTPRequestHandler):
         def do_POST(self) -> None:
             body = json.loads(self.rfile.read(int(self.headers["Content-Length"])))
             fake.requests.append((self.headers["Idempotency-Key"], body["text"]))
+            if fake.delays:
+                time.sleep(fake.delays.pop(0))
             self.send_response(500 if fake.failures else 200)
             fake.failures = max(0, fake.failures - 1)
             self.end_headers()
@@ -709,7 +792,29 @@ def test_a_fatal_error_ends_the_run_with_its_code(box, counter):
         "op": "failed",
         "error": "No more.",
         "code": "stopped",
+        "broadcast_topic": "probe.stopped",
+        "broadcast_facts": {"reason": "enough"},
     }
+
+
+def test_facts_that_json_cannot_hold_do_not_hide_the_reason_of_a_failure(box, counter):
+    failed = box.take_step("raise-object", "probe.raise_object", subject=counter.subject)
+
+    assert (failed["op"], failed["code"], failed["broadcast_topic"]) == ("failed", "stopped", "")
+    assert failed["error"].startswith("No more. No subscriber hears probe.stopped")
+
+
+def test_a_log_line_of_a_call_names_the_run_and_the_position(box, counter):
+    refused = box.take_step("logged", "probe.recover", subject=counter.subject, input={"limit": 1})
+    box.take_step(
+        "logged",
+        "probe.recover",
+        [refused],
+        subject={"type": "counter", "id": "0"},
+        input={"limit": 1},
+    )
+
+    assert "[run logged, position 1] The step add failed." in box.log.read_text()
 
 
 def test_a_body_does_not_go_on_past_its_answer(box, counter, apps_engine):
@@ -762,6 +867,31 @@ def test_a_step_stops_when_core_closes_the_connection(box, counter, apps_engine)
     assert list_receipts(apps_engine, "slow") == []
 
 
+def test_a_second_call_of_a_run_stops_the_first_one(box, counter):
+    with ThreadPoolExecutor() as pool:
+        first = pool.submit(box.post_step, "again", "probe.slow", subject=counter.subject)
+        while not counter.read():
+            time.sleep(0.05)
+        second = box.take_step("again", "probe.slow", subject=counter.subject)
+
+    assert (first.result().status_code, first.result().json()["code"]) == (499, "replaced")
+    assert second["op"] == "step"
+    # Each copy adds when it starts, and again two seconds later.
+    assert counter.read() == 3
+
+
+def test_a_second_call_waits_for_the_end_of_the_first_one(box, counter):
+    with ThreadPoolExecutor() as pool:
+        first = pool.submit(box.post_step, "tidy", "probe.tidy", subject=counter.subject)
+        while not counter.read():
+            time.sleep(0.05)
+        second = box.take_step("tidy", "probe.tidy", subject=counter.subject)
+        first.result()
+
+    # The first copy adds 1, and 10 while it stops. The second one reads both.
+    assert second["result"] == 11
+
+
 def test_a_result_that_json_cannot_hold_gets_no_other_try(box, counter):
     answer = box.take_step("unsaved", "probe.unsaved", subject=counter.subject)
 
@@ -783,6 +913,7 @@ def test_the_return_type_reads_a_saved_result(box, counter):
     [
         ("probe.read_subject", "No database session is bound"),
         ("probe.read_account", "Use self.account_id"),
+        ("probe.read_other_settings", "only those of probe.read_other_settings"),
         ("probe.together", "one operation at a time"),
     ],
 )
@@ -794,20 +925,81 @@ def test_the_box_refuses_what_a_body_cannot_do(box, counter, apps_engine, kind, 
 
 
 def test_the_box_runs_only_the_workflows_of_its_release(box, empty_box):
-    assert box.post_step("r", "probe.raise", release="r0").status_code == 409
-    assert box.post_step("r", "probe.missing").status_code == 404
+    def get_refusal(answer: httpx.Response) -> tuple[int, str]:
+        return answer.status_code, answer.json()["code"]
+
+    other = box.post_step("r", "probe.raise", release="r0")
+    assert get_refusal(other) == (409, "other_release")
+    assert "release r0, and the box serves the release r1" in other.json()["detail"]
+    assert get_refusal(box.post_step("r", "probe.missing")) == (404, "no_workflow")
     # The workflows of an app that ships with Druks run in web.
-    assert box.post_step("r", "software_factory.review").status_code == 404
+    assert get_refusal(box.post_step("r", "software_factory.review")) == (404, "no_workflow")
     failed = box.post_step("r", "broken_import.early")
-    assert (failed.status_code, "no such library" in failed.text) == (503, True)
-    assert empty_box.post_step("r", "probe.raise").status_code == 409
+    assert get_refusal(failed) == (503, "app_failed")
+    assert "no such library" in failed.text
+    assert get_refusal(empty_box.post_step("r", "probe.raise")) == (409, "no_files")
 
 
-def test_a_box_that_cannot_reach_its_receipts_runs_no_step(tmp_path, receiver):
+async def test_web_calls_again_after_an_error_of_a_proxy_and_takes_no_unsigned_answer(receiver):
+    receiver.failures = 1
+    box_client = client.BoxClient(receiver.url, release="r1", secret=SECRET)
+
+    with pytest.raises(FatalError, match="no right signature: HTTP 200"):
+        await box_client.take_step("r", {"text": "any"})
+
+    assert len(receiver.requests) == 2
+
+
+async def test_a_long_call_starts_the_time_to_give_up_again(receiver, monkeypatch):
+    monkeypatch.setattr(client, "GIVE_UP_SECONDS", 1)
+    receiver.failures = 2
+    receiver.delays = [0, 1.2]
+    box_client = client.BoxClient(receiver.url, release="r1", secret=SECRET)
+
+    # The third answer has no signature, so the call got past the second failure.
+    with pytest.raises(FatalError, match="HTTP 200"):
+        await box_client.take_step("r", {"text": "any"})
+
+
+async def test_a_box_with_another_secret_fails_the_run_at_once(box):
+    box_client = client.BoxClient(box.url, release="r1", secret=b"another")
+
+    with pytest.raises(FatalError, match="HTTP 401 .* DRUKS_APPS_BOX_SECRET"):
+        await box_client.take_step("r", {})
+
+
+ERROR = {"op": "error", "name": "send"}
+SENT = {"op": "step", "name": "send"}
+READ = {"op": "step", "name": "read"}
+ANNOUNCED = {"op": "announce", "topic": "sent"}
+FAILED = {"op": "failed"}
+
+
+@pytest.mark.parametrize(
+    ("answers", "position"),
+    [
+        # The body caught the error, and went on.
+        ([READ, ERROR, READ, FAILED], 1),
+        # The body tried the step again itself.
+        ([ERROR, SENT, READ, ANNOUNCED, FAILED], 2),
+        ([ANNOUNCED, FAILED], 0),
+    ],
+)
+def test_a_retry_starts_from_the_operation_that_failed(answers, position):
+    assert get_retry_position(answers) == position
+
+
+async def test_a_box_that_cannot_reach_its_receipts_runs_no_step(tmp_path, receiver, monkeypatch):
+    monkeypatch.setattr(client, "GIVE_UP_SECONDS", 0)
     with serve(tmp_path) as box:
         box.put_files(BULLETIN)
         subject = {"type": "bulletin_post", "id": 1}
         answer = box.post_step("r", "bulletin.deliver", subject=subject)
+
+        with pytest.raises(FatalError, match="does not answer: the box had an error"):
+            await client.BoxClient(box.url, release="r1", secret=SECRET).take_step(
+                "r", json.loads(answer.request.content)
+            )
 
     assert answer.status_code == 500
     assert receiver.requests == []
@@ -901,7 +1093,7 @@ def test_a_step_with_fail_ends_the_run_with_its_reason(box, place, request):
     *_, refused, failed = box.run("refuse", "diary.refuse", subject=place.subject)
 
     assert (refused["op"], refused["retryable"]) == ("error", False)
-    assert failed == {"op": "failed", "error": f"{request.node.name} is closed.", "code": ""}
+    assert (failed["op"], failed["error"]) == ("failed", f"{request.node.name} is closed.")
 
 
 def test_a_workflow_file_gives_its_outputs(box):

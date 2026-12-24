@@ -1,3 +1,4 @@
+from druks.durable.exceptions import FatalError
 from druks.exceptions import DruksError
 
 
@@ -8,6 +9,21 @@ class FilesRefusedError(DruksError):
     def __init__(self, refusals: list[str]) -> None:
         super().__init__("\n".join(refusals))
         self.refusals = refusals
+
+
+class CallRefusedError(DruksError):
+    """The box refuses a request of core. ``code`` says why to core, and ``detail`` to a
+    person."""
+
+    def __init__(self, status: int, code: str, detail: str | list[str]) -> None:
+        super().__init__(str(detail))
+        self.status = status
+        self.code = code
+        self.detail = detail
+
+
+class BoxDownError(DruksError):
+    """The apps box did not answer a call. Another call can get the answer."""
 
 
 class AppRefusedError(DruksError):
@@ -22,3 +38,24 @@ class StepResultError(DruksError):
 class StepFailedError(DruksError):
     """A step raised an error that Python cannot save and load again. The message holds the
     class and the message of that error."""
+
+
+class RunFailedError(FatalError):
+    """A workflow of the apps box failed. It has the code and the signal that the error
+    has in the box."""
+
+    broadcast_facts: dict = {}
+
+    # DBOS saves the error and loads it again with the message alone. Its other values then
+    # come from ``__dict__``.
+    def __init__(
+        self,
+        message: str,
+        code: str = "",
+        broadcast_topic: str = "",
+        broadcast_facts: dict | None = None,
+    ) -> None:
+        super().__init__(message)
+        self.code = code
+        self.broadcast_topic = broadcast_topic
+        self.broadcast_facts = broadcast_facts or {}

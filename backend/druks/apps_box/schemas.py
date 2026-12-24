@@ -3,6 +3,10 @@ from zoneinfo import ZoneInfo
 from pydantic import AwareDatetime, BaseModel
 
 
+class AnyInput(BaseModel, extra="allow"):
+    """The input of a workflow whose own input class is in the apps box."""
+
+
 class RunReference(BaseModel):
     kind: str
     release: str
@@ -22,5 +26,7 @@ class StepCall(BaseModel):
     started_at: AwareDatetime
     since: AwareDatetime | None = None
     timezone: ZoneInfo
+    # The settings of the workflow that an operator changed, by name.
+    settings: dict = {}
     # The answers of the box so far, in order. A failed step has its last ``error``.
     history: list[dict] = []

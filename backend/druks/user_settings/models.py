@@ -214,6 +214,13 @@ class SettingsOverride(Base):
         return default if value is None else value
 
     @classmethod
+    async def get_workflow_overrides(cls, session: AsyncSession, kind: str) -> dict:
+        """The value of each setting of the workflow that an operator changed, by name."""
+        prefix = f"workflow:{kind}:"
+        rows = await session.scalars(select(cls).where(cls.key.startswith(prefix, autoescape=True)))
+        return {row.key.removeprefix(prefix): row.value for row in rows}
+
+    @classmethod
     async def set_workflow_setting(
         cls, session: AsyncSession, kind: str, field: str, value: Any
     ) -> None:

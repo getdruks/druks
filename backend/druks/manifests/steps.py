@@ -287,7 +287,7 @@ def declare_steps(
         starts = []
         async with step_session() as session:
             row = await self.subject if record else None
-            values |= await read_run_times(session, self, row)
+            values |= await read_run_times(session, self)
             if field_inputs:
                 module = sys.modules[type(self).__module__]
                 stored = await read_record(session, module, record, records, row.id)
@@ -1516,29 +1516,21 @@ def declare_step(
     return methods, run, get_skip_reason, shape, try_answer
 
 
-async def read_run_times(
-    session: AsyncSession, run: Workflow, row: models.StoredSubject | None
-) -> dict[str, str | None]:
-    """``started_at`` and ``since`` of ``run``, a run on ``row``, as ``declare_steps``
-    says. In the apps box, which has no table of the runs, core sends them with the call."""
+async def read_run_times(session: AsyncSession, run: Workflow) -> dict[str, str | None]:
+    """``started_at`` and ``since`` of ``run``, as ``declare_steps`` says. In the apps box,
+    which has no table of the runs, core sends them with the call."""
     since = None
     if replay := current_replay.get():
         zone = replay.call.timezone
         started_at = replay.call.started_at
-        since = replay.call.since
+        if run.manifest.record:
+            since = replay.call.since
     else:
         zone = ZoneInfo(run.account.local_timezone)
-        started_at = await (await session.get(Run, run.workflow_id)).get_first_started_at()
+        stored_run = await session.get(Run, run.workflow_id)
+        started_at = await stored_run.get_first_started_at()
         if run.manifest.record:
-            finished_run = await Run.get_latest_for_subject(
-                session,
-                subject_type=row.subject_type,
-                subject_id=str(row.id),
-                kind=run.kind,
-                state=RunState.FINISHED,
-            )
-            if finished_run:
-                since = await finished_run.get_first_started_at()
+            since = await stored_run.get_since()
     return {
         "started_at": started_at.astimezone(zone).isoformat(),
         "since": since.astimezone(zone).isoformat() if since else None,

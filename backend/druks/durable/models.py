@@ -24,6 +24,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from sqlalchemy.orm import Mapped, column_property, mapped_column, relationship, selectinload
 
 from druks.accounts.models import Account
+from druks.apps_box.answers import get_retry_position
 from druks.chat.constants import POST_CANCEL_WORKFLOW
 from druks.core.models import Uuid7Pk
 from druks.database import get_session
@@ -782,6 +783,21 @@ class Run(Base):
             )
         return self.created_at
 
+    async def get_since(self) -> datetime | None:
+        """When the last run of the workflow on the same subject that finished first started.
+        None when no run finished, or when this run has no subject."""
+        if subject := await self.get_subject():
+            finished_run = await Run.get_latest_for_subject(
+                self.session,
+                subject_type=subject["type"],
+                subject_id=subject["id"],
+                kind=self.kind,
+                state=RunState.FINISHED,
+            )
+            if finished_run:
+                return await finished_run.get_first_started_at()
+        return
+
     async def get_ask(self) -> dict:
         # The parked ask with its label and its artifact. An in-app review's ask names
         # neither. A parked run cannot produce new artifacts. The latest resolves here
@@ -897,6 +913,15 @@ class Run(Base):
         if attributes and "subject_type" in attributes:
             return {"type": attributes["subject_type"], "id": attributes["subject_id"]}
         return
+
+    async def get_release(self) -> str | None:
+        """The release of the apps box that ``Workflow.start`` stamped on the run. None for
+        a run in web and for a run of a workflow of a file."""
+        return await self.session.scalar(
+            select(workflow_status.c.attributes["release"].as_string()).where(
+                workflow_status.c.workflow_uuid == self.id
+            )
+        )
 
     async def get_step_change(self) -> dbos_error.DBOSUnexpectedStepError | None:
         """The error that ended this run's replay on a step that the code of its workflow
@@ -1015,6 +1040,14 @@ class Run(Base):
         # steps before it keep their results.
         if step_change := await self.get_step_change():
             start_step = step_change.inputs[1]
+        # The steps of a run of the apps box are its calls, ``<kind>.<position>``.
+        if calls := [
+            step
+            for step in own_steps
+            if step["function_name"].removeprefix(f"{self.kind}.").isdigit()
+        ]:
+            position = get_retry_position([call["output"] for call in calls])
+            start_step = calls[position]["function_id"]
         # A run in a line retries in its line, so that a start during the retry waits.
         partition_key = await self.session.scalar(
             select(workflow_status.c.queue_partition_key).where(

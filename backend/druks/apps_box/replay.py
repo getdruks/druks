@@ -65,7 +65,7 @@ class Replay:
         except FatalError as error:
             self._refuse_step(position, name, error, retryable=False, retries=retries)
         except Exception as error:
-            logger.exception("Run %s, position %s: %s failed.", self.run_id, position, name)
+            logger.exception("The step %s failed.", name)
             self._refuse_step(position, name, error, retryable=True, retries=retries)
         try:
             text = return_type.dump_json(result, warnings=False)
@@ -100,6 +100,23 @@ class Replay:
             )
         self.end("done", result=to_json_value(result))
 
+    def fail(
+        self,
+        error: str,
+        *,
+        code: str = "",
+        broadcast_topic: str = "",
+        broadcast_facts: object = None,
+    ) -> NoReturn:
+        """The run failed with ``error``. Core then sends the signal ``broadcast_topic``."""
+        self.end(
+            "failed",
+            error=error,
+            code=code,
+            broadcast_topic=broadcast_topic,
+            broadcast_facts=broadcast_facts or {},
+        )
+
     def end(self, op: str, **fields: object) -> NoReturn:
         """Answer the call, unless it has an answer, and stop the body."""
         if not self.answer.done():
@@ -123,14 +140,10 @@ class Replay:
         self.end("mismatch", position=position, expected=expected, found=found)
 
     def _refuse_overlap(self) -> NoReturn:
-        self.end(
-            "failed",
-            error=(
-                "The workflow went on before its last operation ended. The apps box runs one "
-                "operation at a time. Await each step before the next one, with no "
-                "asyncio.gather()."
-            ),
-            code="",
+        self.fail(
+            "The workflow went on before its last operation ended. The apps box runs one "
+            "operation at a time. Await each step before the next one, with no "
+            "asyncio.gather()."
         )
 
     def _refuse_step(
@@ -160,6 +173,16 @@ class Replay:
 
 # The call that the running body answers. It is None in web, where DBOS keeps the history.
 current_replay: ContextVar[Replay | None] = ContextVar("current_replay", default=None)
+
+
+def name_call(record: logging.LogRecord) -> bool:
+    """A log filter that drops nothing: a line that the box writes during a call starts with
+    the run and the position that core asked for."""
+    if replay := current_replay.get():
+        call = f"run {replay.run_id}, position {len(replay.history)}"
+        record.msg = f"[{call}] {record.getMessage()}"
+        record.args = ()
+    return True
 
 
 def to_json_value(value: object) -> object:
