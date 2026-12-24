@@ -46,6 +46,7 @@ import { registerInstalledApps } from './apps/installed'
 import { appHome, appLabel, appOwning, getAppUI, registeredApps } from './apps/registry'
 
 const ROUTER_BASE = import.meta.env.BASE_URL.replace(/\/$/, '')
+const DOCK_SAVE_ERROR = 'Could not save your dock. Try again.'
 const DRUKS_PAGES = [
   ['/', 'Dashboard', LayoutGrid, 'total'],
   ['/events', 'Activity', Activity],
@@ -272,27 +273,28 @@ function AppShell({
   }, [rosterQuery.data])
   const queryClient = useQueryClient()
   const personal = useQuery({ queryKey: ['personalSettings'], queryFn: api.getPersonalSettings })
-  const { showMessage } = useContext(ActionMessageContext)
+  const { message, showMessage } = useContext(ActionMessageContext)
   const allAppsDialog = useRef<HTMLDialogElement>(null)
   const [saveError, setSaveError] = useState<ActionMessage | null>(null)
+  const dockApps = personal.data?.dockApps
   const saveDock = useMutation({
-    mutationFn: (apps: InstalledApp[]) => api.updatePersonalSettings({ dockApps: apps.map(({ name }) => name) }),
+    mutationFn(apps: InstalledApp[]) {
+      // An app that is not available now stays in the saved dock.
+      const unavailable = (dockApps ?? []).filter((name) => !registered.some((app) => app.name === name))
+      return api.updatePersonalSettings({ dockApps: [...apps.map(({ name }) => name), ...unavailable] })
+    },
     onSuccess(saved) {
       queryClient.setQueryData(['personalSettings'], saved)
-      showMessage(null)
       setSaveError(null)
+      // The message of another action stays.
+      if (message?.text === DOCK_SAVE_ERROR) showMessage(null)
     },
     onError() {
-      const message: ActionMessage = { role: 'alert', text: 'Could not save your dock. Try again.' }
-      if (allAppsDialog.current?.open) {
-        showMessage(null)
-        setSaveError(message)
-      } else {
-        showMessage(message)
-      }
+      const error: ActionMessage = { role: 'alert', text: DOCK_SAVE_ERROR }
+      if (allAppsDialog.current?.open) setSaveError(error)
+      else showMessage(error)
     },
   })
-  const dockApps = personal.data?.dockApps
   let pinnedApps: InstalledApp[]
   if (dockApps === undefined) {
     pinnedApps = []

@@ -4,8 +4,8 @@ import { afterEach, describe, expect, it, vi } from 'vitest'
 
 import { api, ApiError } from '../api/client'
 import type { Gate } from '../api/types'
-import { GateControls } from './GateControls'
 import { ActionMessageContext } from '../lib/shell'
+import { GateControls } from './GateControls'
 
 vi.mock('../api/client', async (importOriginal) => ({
   ...(await importOriginal<typeof import('../api/client')>()),
@@ -43,6 +43,8 @@ const GATE: Gate = {
   artifact: null,
 }
 
+const CLOSED = new ApiError('Run run-6f0a is not parked on a gate.', 409, null)
+
 function renderControls(expected?: string) {
   const queryClient = new QueryClient({ defaultOptions: { queries: { retry: false } } })
   return render(
@@ -50,6 +52,24 @@ function renderControls(expected?: string) {
       <GateControls run="run-6f0a" expected={expected} />
     </QueryClientProvider>,
   )
+}
+
+function renderWithMessages(showMessage: () => void) {
+  render(
+    <QueryClientProvider client={new QueryClient({ defaultOptions: { queries: { retry: false } } })}>
+      <ActionMessageContext.Provider value={{ message: null, showMessage }}>
+        <GateControls run={GATE.run} />
+      </ActionMessageContext.Provider>
+    </QueryClientProvider>,
+  )
+}
+
+/** Druks accepts the answer, and the workflow takes it before the next read of the gate. */
+function acceptAnswer() {
+  answerGate.mockImplementation(async (run, { parkedAt }) => {
+    getGate.mockRejectedValue(CLOSED)
+    return { run, parkedAt, result: 'answered' }
+  })
 }
 
 describe('GateControls', () => {
@@ -67,7 +87,7 @@ describe('GateControls', () => {
 
   it('answers through the gate route and echoes parkedAt', async () => {
     getGate.mockResolvedValue(GATE)
-    answerGate.mockResolvedValue({ run: 'run-6f0a', parkedAt: GATE.parkedAt, result: 'answered' })
+    acceptAnswer()
     renderControls()
 
     await waitFor(() => expect(screen.getByText('Approve')).toBeTruthy())
@@ -117,7 +137,7 @@ describe('GateControls', () => {
 
   it('drops an answered round from the address', async () => {
     getGate.mockResolvedValue(GATE)
-    answerGate.mockResolvedValue({ run: GATE.run, parkedAt: GATE.parkedAt, result: 'answered' })
+    acceptAnswer()
     window.history.replaceState(null, '', `/?run=${GATE.run}&parkedAt=${GATE.parkedAt}`)
     renderControls(GATE.parkedAt)
     fireEvent.click(await screen.findByText('Approve'))
@@ -166,41 +186,80 @@ describe('GateControls', () => {
     expect((screen.getAllByRole('radio')[0] as HTMLInputElement).checked).toBe(true)
   })
 
-  it('removes answer controls after a successful answer even before the next snapshot', async () => {
+  it('reads the gate until the workflow has taken the answer, and only then goes on', async () => {
     getGate.mockResolvedValue(GATE)
-    answerGate.mockResolvedValue({ run: GATE.run, parkedAt: GATE.parkedAt, result: 'answered' })
-    renderControls()
+    let closeGate!: (error: ApiError) => void
+    answerGate.mockImplementation(async (run, { parkedAt }) => {
+      // The first read after the answer still finds the question.
+      getGate.mockResolvedValueOnce(GATE).mockReturnValue(new Promise((_, reject) => {
+        closeGate = reject
+      }))
+      return { run, parkedAt, result: 'answered' }
+    })
+    const onAnswer = vi.fn()
+    render(
+      <QueryClientProvider client={new QueryClient({ defaultOptions: { queries: { retry: false } } })}>
+        <GateControls run={GATE.run} onAnswer={onAnswer} />
+      </QueryClientProvider>,
+    )
     fireEvent.click(await screen.findByText('Approve'))
     expect(await screen.findByText('Answer sent.')).toBeTruthy()
     expect(screen.queryByText('Approve')).toBeNull()
-    await waitFor(() => expect(getGate).toHaveBeenCalledTimes(2))
+    await waitFor(() => expect(getGate).toHaveBeenCalledTimes(3))
+    expect(onAnswer).not.toHaveBeenCalled()
+
+    await act(async () => closeGate(CLOSED))
+    await waitFor(() => expect(onAnswer).toHaveBeenCalled())
+    expect(screen.getByText('Answer sent.')).toBeTruthy()
   })
 
-  it('warns and keeps the request when someone answered the round first', async () => {
+  it('warns and reads the request again when someone answered the round first', async () => {
     getGate.mockResolvedValue(GATE)
     answerGate.mockResolvedValue({ run: GATE.run, parkedAt: GATE.parkedAt, result: 'already_answered' })
     const showMessage = vi.fn()
-    render(
-      <QueryClientProvider client={new QueryClient({ defaultOptions: { queries: { retry: false } } })}>
-        <ActionMessageContext.Provider value={{ message: null, showMessage }}>
-          <GateControls run={GATE.run} />
-        </ActionMessageContext.Provider>
-      </QueryClientProvider>,
-    )
+    renderWithMessages(showMessage)
     fireEvent.click(await screen.findByText('Approve'))
 
     await waitFor(() => expect(showMessage).toHaveBeenCalledWith({
       role: 'alert', text: 'This input request has changed.',
     }))
     expect(screen.queryByText('Answer sent.')).toBeNull()
+    await waitFor(() => expect(getGate).toHaveBeenCalledTimes(2))
+    expect(screen.getByText('Approve')).toBeTruthy()
+  })
+
+  it.each([404, 409])('warns and reads the request again when the answer gets a %s', async (status) => {
+    getGate.mockResolvedValue(GATE)
+    answerGate.mockRejectedValue(new ApiError('Run run-6f0a is not parked on a gate.', status, null))
+    const showMessage = vi.fn()
+    renderWithMessages(showMessage)
+    fireEvent.click(await screen.findByText('Approve'))
+
+    await waitFor(() => expect(showMessage).toHaveBeenCalledWith({
+      role: 'alert', text: 'This input request has changed.',
+    }))
+    await waitFor(() => expect(getGate).toHaveBeenCalledTimes(2))
+    expect(screen.queryByText(/is not parked/)).toBeNull()
+  })
+
+  it('shows the refusal of a request that is answered at its source', async () => {
+    getGate.mockResolvedValue({ ...GATE, ask: { ...GATE.ask, presentation: 'external' } })
+    answerGate.mockRejectedValue(
+      new ApiError('The gate on run run-6f0a is answered on its source, not through here.', 409, null),
+    )
+    const showMessage = vi.fn()
+    renderWithMessages(showMessage)
+    fireEvent.click(await screen.findByText('Approve'))
+
+    expect(await screen.findByText(/answered on its source/)).toBeTruthy()
+    expect(showMessage).not.toHaveBeenCalled()
   })
 
   it('keeps a sent answer when the next read reports the gate closed', async () => {
     getGate.mockResolvedValue(GATE)
-    answerGate.mockResolvedValue({ run: GATE.run, parkedAt: GATE.parkedAt, result: 'answered' })
+    acceptAnswer()
     renderControls()
     fireEvent.click(await screen.findByText('Approve'))
-    getGate.mockRejectedValue(new ApiError('The gate is no longer open.', 409, null))
     expect(await screen.findByText('Answer sent.')).toBeTruthy()
     await waitFor(() => expect(getGate).toHaveBeenCalledTimes(2))
     expect(screen.queryByText('The input request is unavailable.')).toBeNull()

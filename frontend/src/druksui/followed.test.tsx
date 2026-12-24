@@ -17,7 +17,7 @@ import { followedSubjects, mergeRegions } from './pages'
 vi.mock('../api/client', async () => {
   const real = await vi.importActual<typeof import('../api/client')>('../api/client')
   const stubs = { listApps: vi.fn(), readPage: vi.fn(), getGate: vi.fn(), retryRun: vi.fn() }
-  return { subjectApi: real.subjectApi, api: stubs }
+  return { ApiError: real.ApiError, subjectApi: real.subjectApi, api: stubs }
 })
 vi.mock('../api/sse', () => ({ useSSE: vi.fn() }))
 
@@ -361,6 +361,22 @@ it('rereads only while the page follows the dock, even when the count stays the 
 
   queryClient.setQueryData(dashboardWaitingQuery.queryKey, { ...counts, total: 1 })
   expect(readPage).toHaveBeenCalledTimes(2)
+})
+
+it('rereads a row that lists questions each time the dock is read', async () => {
+  const question = {
+    block: 'link' as const, label: '', page: '', arguments: {}, url: '',
+    subject: { subjectType: 'note', subjectId: '7' },
+  }
+  const queryClient = renderPage({ ...snapshot([{ block: 'text', text: 'Asked' }]), questionRows: [question] })
+  await screen.findByText('Asked')
+  const counts = { total: 1, byPage: {}, byApp: {} }
+  queryClient.setQueryData(dashboardWaitingQuery.queryKey, counts)
+
+  readPage.mockResolvedValue(snapshot([{ block: 'text', text: 'Answered by Bo' }]))
+  queryClient.setQueryData(dashboardWaitingQuery.queryKey, counts)
+
+  await screen.findByText('Answered by Bo')
 })
 
 describe('a followed region', () => {

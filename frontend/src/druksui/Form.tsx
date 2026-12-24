@@ -597,7 +597,7 @@ export function useAction(fields: Field[] = [], {
         await queryClient.resetQueries({ queryKey })
       }
       navigate(href)
-      showMessage(success, target.pathname)
+      showMessage(success, target.pathname + target.search)
       return
     }
     if (next.refresh === 'page') {

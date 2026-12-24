@@ -468,6 +468,19 @@ describe('in-place editing', () => {
     expect(screen.getByDisplayValue('Draft')).toBeTruthy()
   })
 
+  it('closes the refusal of Save on Cancel', async () => {
+    readPage.mockImplementation(readNote)
+    callOperation.mockRejectedValueOnce(new ApiError('Invalid', 422, 'Choose another name.'))
+    renderPage('/field_notes/notes/new?edit=1')
+    fireEvent.change(await screen.findByLabelText('Note'), { target: { value: 'Draft' } })
+    fireEvent.click(screen.getByRole('button', { name: 'Save' }))
+    await screen.findByText('Choose another name.')
+    fireEvent.click(screen.getByRole('link', { name: 'Cancel' }))
+
+    await screen.findByText('Fan noise')
+    expect(screen.queryByText('Choose another name.')).toBeNull()
+  })
+
   it('discards the draft on Cancel and shows the original value', async () => {
     readPage.mockImplementation(readNote)
     const { memory } = renderPage()

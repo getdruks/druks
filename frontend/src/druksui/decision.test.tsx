@@ -114,7 +114,10 @@ it('does not report an answered decision as unavailable when its region rereads'
     follows: { subjectType: 'note', subjectId: 'a' }, blocks,
   })
   vi.mocked(api.getGate).mockResolvedValue(gate)
-  vi.mocked(api.answerGate).mockResolvedValue({ run, parkedAt, result: 'answered' })
+  vi.mocked(api.answerGate).mockImplementation(async () => {
+    vi.mocked(api.getGate).mockRejectedValue(new ApiError('Closed', 409, null))
+    return { run, parkedAt, result: 'answered' }
+  })
   mount([decision([gateControls(run)])])
   fireEvent.click(await screen.findByRole('button', { name: 'Approve' }))
   await screen.findByText('Answer sent.')
@@ -158,22 +161,31 @@ function rowPage(subjectType: string, rows = questionRows): PageSnapshot {
   }
 }
 
-function openRow(subjectType = 'post', search = '') {
+function openRow(subjectType = 'post', search = '', rows?: Link[]) {
   window.history.replaceState(null, '', `/posts/${subjectType}/1${search}`)
   vi.mocked(api.listApps).mockResolvedValue([])
-  const rows = subjectType === 'post' ? questionRows : questionRows.slice(1)
+  const listed = rows ?? (subjectType === 'post' ? questionRows : questionRows.slice(1))
   vi.mocked(api.readPage).mockImplementation(async (_app, path) => {
     const rowType = path === '/post/1' ? 'post' : 'reply'
-    return rowPage(rowType, rows)
+    return rowPage(rowType, listed)
   })
-  vi.mocked(api.getGate).mockImplementation(async (id) => ({
-    ...gate, run: id, gate: 'ask',
-    ask: {
-      presentation: 'in_app', label: id === 'post' ? 'Approve this post?' : 'Send the reply?',
-      context: [{ block: 'text', text: 'The draft' }],
-      controls: [{ id: 'continue', note_required: false }, { id: 'stop', note_required: false }],
-    },
-  }))
+  // The workflow takes an accepted answer, so the next read finds its gate closed.
+  const answered = new Set<string>()
+  vi.mocked(api.answerGate).mockImplementation(async (id, answer) => {
+    answered.add(id)
+    return { run: id, parkedAt: answer.parkedAt, result: 'answered' }
+  })
+  vi.mocked(api.getGate).mockImplementation(async (id) => {
+    if (answered.has(id)) throw new ApiError('Closed', 409, null)
+    return {
+      ...gate, run: id, gate: 'ask',
+      ask: {
+        presentation: 'in_app', label: id === 'post' ? 'Approve this post?' : 'Send the reply?',
+        context: [{ block: 'text', text: 'The draft' }],
+        controls: [{ id: 'continue', note_required: false }, { id: 'stop', note_required: false }],
+      },
+    }
+  })
   const client = new QueryClient({ defaultOptions: { queries: { retry: false } } })
   render(
     <QueryClientProvider client={client}>
@@ -243,7 +255,6 @@ it.each([
   vi.mocked(api.readPage).mockReturnValueOnce(new Promise((resolve) => {
     finishRead = resolve
   }))
-  vi.mocked(api.answerGate).mockResolvedValue({ run: subjectType, parkedAt, result: 'answered' })
   fireEvent.click(button)
 
   await waitFor(() => expect(api.readPage).toHaveBeenCalledWith('posts', path))
@@ -258,9 +269,43 @@ it.each([
   expect(message.querySelector('strong')?.textContent).toBe(title)
 })
 
+it('opens the earlier row that still waits after the last question', async () => {
+  openRow('reply', '', questionRows)
+  await screen.findByText('2 of 2')
+  fireEvent.click(screen.getByRole('button', { name: 'Continue' }))
+
+  await screen.findByRole('heading', { name: 'Approve this post?' })
+  expect(window.location.pathname).toBe('/posts/post/1')
+  expect(screen.getByRole('status').textContent).toBe('Answer sent for Dana.')
+})
+
+it('stays on the page that the person opened before Druks accepted the answer', async () => {
+  openRow('reply')
+  const button = await screen.findByRole('button', { name: 'Continue' })
+  let accept!: () => void
+  const accepted = new Promise<void>((resolve) => {
+    accept = resolve
+  })
+  vi.mocked(api.answerGate).mockImplementation(async (id, answer) => {
+    await accepted
+    vi.mocked(api.getGate).mockRejectedValue(new ApiError('Closed', 409, null))
+    return { run: id, parkedAt: answer.parkedAt, result: 'answered' }
+  })
+  fireEvent.click(button)
+  await waitFor(() => expect(api.answerGate).toHaveBeenCalled())
+  await act(async () => { window.history.pushState(null, '', '/posts/post/1') })
+  await screen.findByText('Approve this post?')
+
+  await act(async () => accept())
+  const readsOfTheAnsweredGate = () => vi.mocked(api.getGate).mock.calls.filter(([id]) => id === 'reply')
+  await waitFor(() => expect(readsOfTheAnsweredGate()).toHaveLength(2))
+  await act(async () => {})
+  expect(window.location.pathname).toBe('/posts/post/1')
+  expect(api.readPage).not.toHaveBeenCalledWith('posts', '')
+})
+
 it('reads the answered row without its card on Back', async () => {
   openRow('post', `?${new URLSearchParams({ run: 'post', parkedAt })}`)
-  vi.mocked(api.answerGate).mockResolvedValue({ run: 'post', parkedAt, result: 'answered' })
   fireEvent.click(await screen.findByRole('button', { name: 'Continue' }))
   await screen.findByRole('heading', { name: 'Send the reply?' })
 

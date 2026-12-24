@@ -12,7 +12,7 @@ import {
 import { Link as RouteLink, useLocation } from 'wouter'
 
 import { appHome, appLabel } from '../apps/registry'
-import { api } from '../api/client'
+import { api, ApiError } from '../api/client'
 import type { Block, Field, Follows, PageEntry, PageSnapshot } from '../api/types'
 import { EmptyState } from '../components/EmptyState'
 import { Page } from '../components/Page'
@@ -137,7 +137,9 @@ function usePageSnapshot(app: string, path: string, filters: string) {
     return () => pending.clear()
   }, [refresh])
 
-  const isRefreshedWithDock = snapshot.data?.isRefreshedWithDock
+  // Another person can answer a question that the row lists, and no stream of the
+  // row reports it.
+  const isRefreshedWithDock = snapshot.data?.isRefreshedWithDock || !!snapshot.data?.questionRows?.length
   useEffect(() => {
     if (!isRefreshedWithDock) return
     const cache = queryClient.getQueryCache()
@@ -158,12 +160,15 @@ function usePageSnapshot(app: string, path: string, filters: string) {
   // A cached redirect could open a row that is gone or no longer the only row.
   const hasCachedPage = snapshot.data && !snapshot.isPlaceholderData && !snapshot.isFetchedAfterMount
   const needsFreshRead = hasCachedPage && (!!snapshot.data.redirect || formsNeedFreshValues(snapshot.data.blocks))
-  const refreshFailed = needsFreshRead && failure?.key === key
+  const refreshError = failure?.key === key ? failure.error : undefined
+  // The row of a cached page can be gone, and then the page has nothing true to show.
+  const isGone = refreshError instanceof ApiError && refreshError.status === 404
+  const refreshFailed = !!refreshError && (needsFreshRead || isGone)
   return {
-    data: needsFreshRead ? undefined : snapshot.data,
+    data: needsFreshRead || isGone ? undefined : snapshot.data,
     isLoading: snapshot.isLoading || (needsFreshRead && !refreshFailed),
     isError: refreshFailed || (!hasCachedPage && snapshot.isError),
-    error: refreshFailed ? failure.error : snapshot.error,
+    error: refreshFailed ? refreshError : snapshot.error,
     reread,
     refetch() {
       if (refreshFailed) {
@@ -253,14 +258,16 @@ export function AppPage({ app, page }: { app: string; page: string }) {
   if (questionIndex >= 0) {
     const previous = questionRows[questionIndex - 1]
     const next = questionRows[questionIndex + 1]
-    const nextPath = next && hrefForLink(next, app, pages)
+    // After the last question, an earlier row that the person passed still waits.
+    const waiting = next ?? questionRows.find((_, index) => index !== questionIndex)
+    const waitingPath = waiting && hrefForLink(waiting, app, pages)
     question = {
       position: questionIndex + 1,
       total: questionRows.length,
       previous: previous && hrefForLink(previous, app, pages),
-      next: nextPath,
+      next: next && hrefForLink(next, app, pages),
       onAnswer() {
-        const destination = nextPath ?? appHome(app)
+        const destination = waitingPath ?? appHome(app)
         navigate(destination)
         showMessage({ role: 'status', text: `Answer sent for **${title}**.` }, destination)
       },

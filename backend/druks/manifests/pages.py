@@ -89,14 +89,18 @@ async def get_home_page(app: type[App], manifest: spec.App) -> ui.Page:
     return ui.Page(app.title, description=app.description, blocks=sections)
 
 
+async def get_caller() -> Account | None:
+    """The account that reads the page, or None when no account reads it."""
+    if account_id := current_account_id.get():
+        return await db_session().get(Account, account_id)
+
+
 async def get_runs_needing_attention(
     app: type[App], subject_types: Sequence[str], *, row_id: int | None = None
 ) -> Subquery:
     """The rows that need the caller or have stopped. A question for someone else
     still takes precedence over a failure on the same row."""
-    account = None
-    if account_id := current_account_id.get():
-        account = await db_session().get(Account, account_id)
+    account = await get_caller()
     identities = None
     if row_id:
         identities = [(subject_type, str(row_id)) for subject_type in subject_types]
@@ -223,8 +227,7 @@ async def get_overview_rows(
     module = sys.modules[f"{app.package}.manifest"]
     records = get_records_by_model(module, manifest)
     subject_types = [model.subject_type for model in records]
-    account_id = current_account_id.get()
-    account = await session.get(Account, account_id) if account_id else None
+    account = await get_caller()
     open_work = (
         Run.get_open_subjects(
             workflows=[workflow.kind for workflow in app.workflows.all()],

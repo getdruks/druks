@@ -18,6 +18,9 @@ import { PagesContext } from './pages'
 import './GateControls.css'
 
 const QUESTION_CHANGED = 'This input request has changed.'
+// The wait before each read of a gate whose answer Druks accepted. Six reads
+// in three seconds, then the page goes on with what it has.
+const ANSWER_WAITS = [0, 100, 200, 400, 800, 1500]
 
 function isClosedGate(error: unknown) {
   return error instanceof ApiError && [404, 409].includes(error.status)
@@ -72,12 +75,8 @@ export function GateControls({ run, expected, onAnswer }: { run: string; expecte
   const { path, base } = useRawLocation()
   const [, navigate] = useLocation()
   const [answeredAt, setAnsweredAt] = useState<string | null>(null)
-  const gate = useQuery({
-    queryKey: ['gate', run],
-    queryFn: () => api.getGate(run),
-    retry: false,
-    refetchOnMount: 'always',
-  })
+  const gateQuery = { queryKey: ['gate', run], queryFn: () => api.getGate(run) }
+  const gate = useQuery({ ...gateQuery, retry: false, refetchOnMount: 'always' })
 
   // The read after an answer finds the run resumed and reports a closed gate.
   if (answeredAt && (!gate.data || gate.data.parkedAt === answeredAt))
@@ -125,7 +124,9 @@ export function GateControls({ run, expected, onAnswer }: { run: string; expecte
             const { result } = await api.answerGate(run, { parkedAt, ...answer })
             isAccepted = result === 'answered'
           } catch (error) {
-            if (!question || !isClosedGate(error)) throw error
+            // A request that is answered at its source also refuses with a 409, and
+            // that refusal has its own text.
+            if (!isClosedGate(error) || ask.presentation !== 'in_app') throw error
           }
           if (isAccepted) {
             setAnsweredAt(parkedAt)
@@ -136,18 +137,26 @@ export function GateControls({ run, expected, onAnswer }: { run: string; expecte
               query.delete('parkedAt')
               navigate(`${path.slice(base.length)}?${query}`, { replace: true })
             }
+            // The workflow takes the answer a moment after Druks accepts it. Until
+            // then the dock and the pages still count the question.
+            for (const wait of ANSWER_WAITS) {
+              if (wait) await new Promise((resume) => setTimeout(resume, wait))
+              const current = await queryClient.fetchQuery(gateQuery).catch(() => undefined)
+              if (current?.parkedAt !== parkedAt) break
+            }
             if (question) {
               // A cached row or Overview can still list the question we just answered.
               queryClient.removeQueries({ queryKey: ['page', app], type: 'inactive' })
-              question.onAnswer()
+              // The person can be on another page by now, and that page stays open.
+              if (window.location.pathname === path) question.onAnswer()
             }
             onAnswer?.()
           } else {
             // Someone answered this round first, or the question closed.
             showMessage({ role: 'alert', text: QUESTION_CHANGED })
             void queryClient.invalidateQueries({ queryKey: ['page', app], type: 'active' })
+            await queryClient.invalidateQueries({ queryKey: ['gate', run] })
           }
-          await queryClient.invalidateQueries({ queryKey: ['gate', run] })
           refreshDashboard(queryClient)
         }}
       />
