@@ -164,7 +164,7 @@ async def wire(tmp_path, druks_db):
 
 
 async def records() -> list[bytes]:
-    """The records of the open browsers, without the site of a chat's last page."""
+    """The records of the open browsers, without the key that names a chat's last one."""
     keys = await get_client().keys("agent_browser:*")
     return [key for key in keys if not key.endswith(b":last")]
 
