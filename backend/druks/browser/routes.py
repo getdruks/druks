@@ -91,10 +91,9 @@ async def list_browser_profiles(session: SessionDep, account: Account = Depends(
         for profile in await BrowserProfile.list_for_account(session, account)
     }
     sites = {}
-    for declaration in iter_browser_sessions():
-        # The pane lists sites, and an anonymous session can have none.
-        if not declaration.site:
-            continue
+    # The pane lists sites, and an anonymous session can have none.
+    declarations = [declaration for declaration in iter_browser_sessions() if declaration.site]
+    for declaration in declarations:
         profile = None
         if not declaration.anonymous:
             profile = await BrowserProfile.lookup(session, account=account, host=declaration.site)

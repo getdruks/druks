@@ -1222,8 +1222,7 @@ class Installation:
                             f"'{owner.name}'. Name a field as '{owner.name}.<field>', such as "
                             f"'{owner_lookup}'.",
                         )
-                    # A field with no type is a text field.
-                    elif not field.key and (field.type not in (None, "text") or field.many):
+                    elif not field.key and ((field.type or "text") != "text" or field.many):
                         yield (
                             f"{event_key}.lookup",
                             f"'lookup' names '{lookup}', and '{field_name}' is no key and no "
