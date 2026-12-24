@@ -8,7 +8,7 @@ import {
   type RefObject,
 } from 'react'
 import { useQuery } from '@tanstack/react-query'
-import { Activity, AppWindow, ArrowLeft, Bot, CalendarDays, ChartNoAxesCombined, LayoutGrid, MessageSquare, Monitor, MonitorCheck, MonitorOff, Search, Settings, Workflow } from 'lucide-react'
+import { Activity, AppWindow, ArrowLeft, Bot, CalendarDays, ChartNoAxesCombined, LayoutGrid, Settings, Workflow } from 'lucide-react'
 import { Link, Redirect, Route, Router, Switch, useLocation, type RouterProps } from 'wouter'
 import { navigate as browserNavigate, useLocationProperty } from 'wouter/use-browser-location'
 
@@ -16,15 +16,10 @@ import { api, identityApi } from './api/client'
 import type { Account, Identity } from './api/types'
 import { onboardingSteps } from './chat/state'
 import type { UnsavedForm } from './components/settings'
-import { useScreenWakeLock } from './lib/useScreenWakeLock'
-import { useTimezone } from './lib/preferences'
+import { Dock } from './components/Dock'
 import { EmptyState } from './components/EmptyState'
-import { NotificationBell } from './components/NotificationBell'
-import { Button } from './components/Control'
-import { AppGlyph } from './components/AppGlyph'
 import { Page } from './components/Page'
 import { SettingsPages } from './components/SettingsPages'
-import { Tooltip } from './components/Tooltip'
 import { Sidebar } from './components/Sidebar'
 import { EventsPage } from './pages/EventsPage'
 import { RunPage } from './pages/RunPage'
@@ -47,10 +42,15 @@ import { registerInstalledApps } from './apps/installed'
 import { appHome, appLabel, appOwning, getAppUI, registeredApps } from './apps/registry'
 
 const ROUTER_BASE = import.meta.env.BASE_URL.replace(/\/$/, '')
-const SHELL_PAGES: Record<string, string> = {
-  '/': 'Dashboard', '/events': 'Activity', '/usage': 'Usage', '/schedules': 'Schedules',
-  '/workflows': 'Workflows',
-}
+const DRUKS_PAGES = [
+  ['/', 'Dashboard', LayoutGrid],
+  ['/events', 'Activity', Activity],
+  ['/workflows', 'Workflows', Workflow],
+  ['/agents', 'Agents', Bot],
+  ['/schedules', 'Schedules', CalendarDays],
+  ['/browsers', 'Browsers', AppWindow],
+  ['/usage', 'Usage', ChartNoAxesCombined],
+] as const
 
 // Chat leads to Set up Druks until its steps are done.
 function unfinishedOnboardingPath(identity: Identity | undefined): string | undefined {
@@ -235,7 +235,6 @@ function AppShell({
 }) {
   const [location, navigate] = useLocation()
   const [chatReturnPath, setChatReturnPath] = useState('/chat')
-  const timezone = useTimezone()
   const identity = useQuery({
     queryKey: ['identity'],
     queryFn: identityApi.me,
@@ -259,23 +258,17 @@ function AppShell({
   const registered = useMemo(() => {
     registerInstalledApps(rosterQuery.data)
     // A bundled UI registers at import; the roster says whether its app is installed.
-    const installed = new Set(
-      rosterQuery.data?.filter((entry) => !entry.builtin).map((entry) => entry.name),
+    const installed = new Map(
+      rosterQuery.data?.filter((entry) => !entry.builtin).map((entry) => [entry.name, entry]),
     )
-    return registeredApps()
-      .map((entry) => entry.name)
-      .filter((name) => installed.has(name))
+    return registeredApps().flatMap(({ name }) => installed.get(name) ?? [])
   }, [rosterQuery.data])
-  const defaultApp = registered[0] ?? null
+  const defaultApp = registered[0]?.name
   const [lastApp, setLastApp] = useState<string | null>(null)
   const urlApp = appOwning(location, rosterQuery.data)
   if (urlApp && urlApp !== lastApp) setLastApp(urlApp)
   const app = urlApp ?? lastApp ?? defaultApp
   const ui = app ? getAppUI(app) : undefined
-  const [search, setSearch] = useState('')
-  const [appSearchOpen, setAppSearchOpen] = useState(false)
-  const desktopAppSearch = useRef<HTMLInputElement>(null)
-  const drawerAppSearch = useRef<HTMLInputElement>(null)
   const navCount = useRef(-1)
   useEffect(() => {
     navCount.current += 1
@@ -310,220 +303,80 @@ function AppShell({
     return () => window.removeEventListener('keydown', onKey)
   }, [location, app, ui, navigate, defaultApp, hidden])
 
-  const declaredNavigation =
-    ui?.navigationFor?.(settingsQuery.data) ??
-    ui?.navigation ??
-    rosterQuery.data?.find((entry) => entry.name === app)?.navigation
-  const appSettingsPath =
-    account.role === 'admin' && urlApp && settingsQuery.data?.apps.some((entry) => entry.name === urlApp)
-      ? `/apps/${urlApp}/settings`
-      : undefined
-  const isAppSettings = Boolean(appSettingsPath && (location === appSettingsPath || location.startsWith(`${appSettingsPath}/`)))
-  const navigation = urlApp ? (declaredNavigation ?? []) : []
-  const appEntry = urlApp ? rosterQuery.data?.find((entry) => entry.name === urlApp) : undefined
-  const activeTab = navigation
-    .map(([url]) => url)
-    .filter((url) => location === url || location.startsWith(`${url}/`))
-    .sort((left, right) => right.length - left.length)[0]
-  const visibleApps = registered.filter((name) =>
-    appLabel(name).toLowerCase().includes(search.toLowerCase().trim()),
-  )
   const isChat = location === '/chat' || location.startsWith('/chat/')
   // Back to Chat returns to the conversation that the person left for Chat Settings.
   if (isChat && chatReturnPath !== location) setChatReturnPath(location)
-  const isBrowsers = location === '/browsers' || location.startsWith('/browsers/')
-  const isAgents = location === '/agents' || location.startsWith('/agents/')
   const isChatSettings = location === '/apps/chat/settings' || location.startsWith('/apps/chat/settings/')
-  const isWorkflows = location === '/workflows' || location.startsWith('/workflows/')
-  const isMainPage = isChat || isAgents || isBrowsers || isWorkflows || isChatSettings || Object.hasOwn(SHELL_PAGES, location)
+  const openApp = registered.find((entry) => entry.name === urlApp)
+  const pages = openApp
+    ? ui?.navigationFor?.(settingsQuery.data) ?? ui?.navigation ?? openApp.navigation
+    : DRUKS_PAGES
+  const hasColumn = !isChat && !isChatSettings && pages.length > 1
+  const currentPage = pages
+    .map(([url]) => url)
+    .filter((url) => location === url || location.startsWith(`${url}/`))
+    .sort((left, right) => right.length - left.length)[0]
+  const title = openApp ? appLabel(openApp.name) : 'Druks'
+  let settingsLink
+  if (openApp && account.role === 'admin' && settingsQuery.data?.apps.some((entry) => entry.name === openApp.name)) {
+    const appSettingsPath = `/apps/${openApp.name}/settings`
+    const isAppSettings = location === appSettingsPath || location.startsWith(`${appSettingsPath}/`)
+    const label = isAppSettings ? `Back to ${title}` : `${title} app settings`
+    settingsLink = (
+      <Link
+        href={isAppSettings ? appHome(openApp.name) : appSettingsPath}
+        className="druks-button druks-button--quiet druks-button--compact druks-button--icon-only"
+        aria-label={label}
+        title={label}
+      >
+        {isAppSettings ? <ArrowLeft aria-hidden="true" /> : <Settings aria-hidden="true" />}
+      </Link>
+    )
+  }
 
   return (
     <div className="command-center" hidden={hidden}>
       <a className="skip-navigation" href="#main-content">
         Skip to content
       </a>
-      <header className={`command-header${isMainPage ? (isChat ? ' command-header--chat' : ' command-header--main') : urlApp ? ' command-header--app' : ''}`}>
-        <Sidebar account={account} home="/">{(surface) => <>
-          <nav className="sidebar-work" aria-label="Work">
-            <Link
-              href="/"
-              className="sidebar-link"
-              aria-current={location === '/' ? 'page' : undefined}
-            >
-              <LayoutGrid size={17} aria-hidden="true" />
-              Dashboard
-            </Link>
-            <Link href={chatPath} className="sidebar-link" aria-current={isChat ? 'page' : undefined}>
-              <MessageSquare size={17} aria-hidden="true" />
-              Chat
-            </Link>
-            <Link
-              href="/events"
-              className="sidebar-link"
-              aria-current={location === '/events' ? 'page' : undefined}
-            >
-              <Activity size={17} aria-hidden="true" />
-              Activity
-            </Link>
-            <Link
-              href="/usage"
-              className="sidebar-link"
-              aria-current={location === '/usage' ? 'page' : undefined}
-            >
-              <ChartNoAxesCombined size={17} aria-hidden="true" />
-              Usage
-            </Link>
-            <Link
-              href="/schedules"
-              className="sidebar-link"
-              aria-current={location === '/schedules' ? 'page' : undefined}
-            >
-              <CalendarDays size={17} aria-hidden="true" />
-              Schedules
-            </Link>
-            <Link
-              href="/agents"
-              className="sidebar-link"
-              aria-current={isAgents ? 'page' : undefined}
-            >
-              <Bot size={17} aria-hidden="true" />
-              Agents
-            </Link>
-            <Link href="/browsers" className="sidebar-link" aria-current={isBrowsers ? 'page' : undefined}>
-              <AppWindow size={17} aria-hidden="true" />
-              Browsers
-            </Link>
-            <Link
-              href="/workflows"
-              className="sidebar-link"
-              aria-current={isWorkflows ? 'page' : undefined}
-            >
-              <Workflow size={17} aria-hidden="true" />
-              Workflows
-            </Link>
-          </nav>
-          <div className="sidebar-apps">
-            <div className="sidebar-group-title">
-              <span>Apps ({registered.length})</span>
-              <Button
-                variant="quiet"
-                size="compact"
-                iconOnly
-                aria-label={appSearchOpen ? 'Hide app search' : 'Show app search'}
-                title={appSearchOpen ? 'Hide app search' : 'Show app search'}
-                aria-expanded={appSearchOpen}
-                aria-controls={`sidebar-app-search-${surface}`}
-                onClick={() => {
-                  if (appSearchOpen) setSearch('')
-                  else requestAnimationFrame(() => (surface === 'desktop' ? desktopAppSearch : drawerAppSearch).current?.focus())
-                  setAppSearchOpen(!appSearchOpen)
-                }}
+      <Sidebar home="/" showWord={hasColumn}>
+        <Dock
+          apps={registered}
+          roster={rosterQuery}
+          openApp={openApp}
+          isChat={isChat || isChatSettings}
+          chatPath={chatPath}
+          username={account.username}
+        />
+        {hasColumn && (
+          <nav className="nv-panel" aria-label={`${title} pages`}>
+            {openApp && (
+              <div className="nv-panel-title">
+                <span title={title}>{title}</span>
+                {settingsLink}
+              </div>
+            )}
+            {pages.map(([url, name, Icon]) => (
+              <Link
+                key={url}
+                href={url}
+                className="sidebar-link"
+                aria-current={url === currentPage ? 'page' : undefined}
               >
-                <Search size={16} aria-hidden="true" />
-              </Button>
-            </div>
-            <div
-              className={`sidebar-search-reveal${appSearchOpen ? ' is-open' : ''}`}
-              aria-hidden={!appSearchOpen}
-            >
-              <label id={`sidebar-app-search-${surface}`} className="sidebar-search druks-field druks-field--compact">
-                <Search size={16} aria-hidden="true" />
-                <input
-                  ref={surface === 'desktop' ? desktopAppSearch : drawerAppSearch}
-                  type="search"
-                  tabIndex={appSearchOpen ? 0 : -1}
-                  aria-label="Find an app"
-                  placeholder="Find an app"
-                  value={search}
-                  onChange={(event) => setSearch(event.target.value)}
-                />
-              </label>
-            </div>
-            <nav className="sidebar-app-list" aria-label="Apps">
-              {visibleApps.map((name) => (
-                <Link
-                  key={name}
-                  href={appHome(name)}
-                  className="sidebar-link app-name"
-                  aria-current={urlApp === name ? 'page' : undefined}
-                  title={rosterQuery.data?.find((entry) => entry.name === name)?.description}
-                >
-                  <AppGlyph
-                    name={rosterQuery.data?.find((entry) => entry.name === name)?.icon ?? 'box'}
-                    size={17}
-                  />
-                  <span>{appLabel(name)}</span>
-                </Link>
-              ))}
-              {visibleApps.length === 0 && !rosterQuery.isPending && !rosterQuery.isError && (
-                <p className="sidebar-message">
-                  {search ? 'No matching apps.' : 'No apps installed.'}
-                </p>
-              )}
-              {rosterQuery.isPending && (
-                <p className="sidebar-message" role="status">
-                  Loading apps…
-                </p>
-              )}
-              {rosterQuery.isError && (
-                <div className="sidebar-message" role="alert">
-                  <p>Could not load installed apps.</p>
-                  <button
-                    type="button"
-                    className="sidebar-retry druks-button"
-                    onClick={() => void rosterQuery.refetch()}
-                  >
-                    Try again
-                  </button>
-                </div>
-              )}
-            </nav>
-          </div>
-          <div className="sidebar-footer">
-            <Link href="/settings/providers" className="sidebar-link">
-              <Settings size={17} aria-hidden="true" />
-              Settings
-            </Link>
-            <div className="sidebar-footer-tools">
-              <WakeLockIndicator />
-              <NotificationBell />
-              <Tooltip label={`Times are shown in ${timezone}.`} placement="top">
-                <span className="mono command-timezone" tabIndex={0}>{timezone}</span>
-              </Tooltip>
-            </div>
-          </div>
-        </>}</Sidebar>
-        {urlApp && !isMainPage && <>
-          <div className="command-app-title">
-            <span aria-hidden="true"><AppGlyph name={appEntry?.icon ?? 'box'} size={20} /></span>
-            <span>{appLabel(urlApp)}</span>
-          </div>
-          {appSettingsPath && <Link
-            href={isAppSettings ? appHome(urlApp) : appSettingsPath}
-            className="command-app-settings druks-button druks-button--quiet druks-button--compact"
-            aria-label={isAppSettings ? `Back to ${appLabel(urlApp)}` : `${appLabel(urlApp)} app settings`}
-            title={isAppSettings ? `Back to ${appLabel(urlApp)}` : `${appLabel(urlApp)} app settings`}
-          >
-            {isAppSettings ? <ArrowLeft size={16} aria-hidden="true" /> : <Settings size={16} aria-hidden="true" />}
-            {isAppSettings ? `Back to ${appLabel(urlApp)}` : 'App Settings'}
-          </Link>}
-        </>}
-      </header>
-      {urlApp && !isMainPage && !isAppSettings && navigation.length > 1 && (
-        <nav className="command-app-navigation" aria-label={`${appLabel(urlApp)} pages`}>
-          {navigation.map(([url, name]) => (
-            <Link
-              key={url}
-              href={url}
-              className="command-tab"
-              aria-current={url === activeTab ? 'page' : undefined}
-            >
-              {name}
-            </Link>
-          ))}
-        </nav>
-      )}
+                {Icon && <Icon size={17} aria-hidden="true" />}
+                {name}
+              </Link>
+            ))}
+          </nav>
+        )}
+      </Sidebar>
       <main id="main-content" tabIndex={-1} className="app-main" data-app={app ?? undefined}>
+        {openApp && !hasColumn && (
+          <nav className="nv-path" aria-label="App path">
+            <Link href={appHome(openApp.name)}>{title}</Link>
+            {settingsLink}
+          </nav>
+        )}
         <Switch>
           <Route path="/">
             {setupPath ? <Redirect to={setupPath} replace /> : (
@@ -616,7 +469,7 @@ function AppShell({
           <Route path="/browsers/profiles/:id/login">
             {(params) => <LoginWindowPage id={params.id} />}
           </Route>
-          {registered.flatMap((name) =>
+          {registered.flatMap(({ name }) =>
             (getAppUI(name)?.routes ?? []).map((route) => (
               <Route key={`${name}:${route.path}`} path={route.path}>
                 {(params) => route.render(params as Record<string, string>)}
@@ -632,7 +485,7 @@ function AppShell({
                   glyph="∅"
                   msg={
                     rosterQuery.isError
-                      ? 'Could not load this app. Use Try again in the sidebar.'
+                      ? 'Could not load this app. Open All apps and select Try again.'
                       : "No page matches this address, or you can't use its app. Ask an admin if you need it."
                   }
                 />
@@ -642,27 +495,5 @@ function AppShell({
         </Switch>
       </main>
     </div>
-  )
-}
-
-function WakeLockIndicator() {
-  const { active, supported, error } = useScreenWakeLock(true)
-  if (!supported) return null
-  const title = error
-    ? `Screen wake lock failed: ${error}`
-    : active
-      ? 'Keeps the screen awake.'
-      : 'Screen wake lock is inactive while this tab is hidden.'
-  return (
-    <Tooltip label={title} placement="inline-end">
-      <span
-        className={`wake-lock${active ? ' wake-lock-active' : ''}`}
-        aria-label="Screen wake lock status"
-        role="img"
-        tabIndex={0}
-      >
-        {error ? <MonitorOff size={18} aria-hidden="true" /> : active ? <MonitorCheck size={18} aria-hidden="true" /> : <Monitor size={18} aria-hidden="true" />}
-      </span>
-    </Tooltip>
   )
 }
