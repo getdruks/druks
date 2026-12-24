@@ -133,6 +133,13 @@ class DashboardQuestion(Schema):
     asked_at: datetime
 
 
+class DashboardWaiting(Schema):
+    model_config = ConfigDict(from_attributes=True)
+
+    total: int
+    by_app: dict[str, int]
+
+
 class DashboardOverview(Schema):
     needs_you: DashboardSection
     questions: list[DashboardQuestion]

@@ -7,6 +7,7 @@ import { memoryLocation } from 'wouter/memory-location'
 import { api } from '../api/client'
 import { useSSE } from '../api/sse'
 import type { App, Block, PageSnapshot } from '../api/types'
+import { waitingQuery } from '../lib/dashboard'
 import { AppPage } from './AppPage'
 import { followedSubjects, mergeRegions } from './pages'
 
@@ -129,13 +130,14 @@ function renderPage(first: PageSnapshot) {
   readPage.mockResolvedValue(first)
   const { hook } = memoryLocation({ path: '/field_notes/notes/7' })
   const queryClient = new QueryClient({ defaultOptions: { queries: { retry: false } } })
-  return render(
+  render(
     <QueryClientProvider client={queryClient}>
       <Router hook={hook}>
         <AppPage app="field_notes" page="note" />
       </Router>
     </QueryClientProvider>,
   )
+  return queryClient
 }
 
 function fireSnapshot() {
@@ -177,6 +179,17 @@ describe('a followed region', () => {
     await waitFor(() => expect(screen.getByText('answered')).toBeTruthy())
     expect(screen.queryByText('waiting')).toBeNull()
     expect(screen.getByText('outside')).toBeTruthy()
+  })
+
+  it('refreshes the dock count when the followed region shows the answer', async () => {
+    const queryClient = renderPage(snapshot([region('decision', 'waiting')]))
+    await screen.findByText('waiting')
+    queryClient.setQueryData(waitingQuery.queryKey, { total: 1, byApp: { field_notes: 1 } })
+    readPage.mockResolvedValue(snapshot([region('decision', 'answered')]))
+
+    await fireSnapshot()
+
+    expect(queryClient.getQueryState(waitingQuery.queryKey)?.isInvalidated).toBe(true)
   })
 
   it('retries a failed read and shows the recovered page', async () => {

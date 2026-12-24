@@ -9,6 +9,7 @@ import { api, identityApi } from '../api/client'
 import type { Account, Action, AgentListEntry, App, Block, Field, Identity } from '../api/types'
 import type { Conversation, ConversationAction, Message, Question, RunStatus } from '../chat/state'
 import { ActionMessages } from '../druksui/ActionBar'
+import { waitingQuery } from '../lib/dashboard'
 import { UserPreferencesProvider } from '../lib/preferences'
 import { ChatPage } from './ChatPage'
 
@@ -720,7 +721,8 @@ describe('Chat questions', () => {
   it('ends the reply with the question, a numbered row for each choice, Other, and the keys, and sends a clicked choice as a message', async () => {
     vi.mocked(chatApi.get).mockResolvedValue(asked({}))
     vi.mocked(chatApi.send).mockResolvedValue(answer('Postgres'))
-    mount()
+    const client = mount()
+    client.setQueryData(waitingQuery.queryKey, { total: 1, byApp: {} })
     await connected()
     const turn = within(screen.getAllByRole('article')[0]!)
     const card = turn.getByText('Which database?').closest<HTMLElement>('.chat-question')!
@@ -731,6 +733,7 @@ describe('Chat questions', () => {
     fireEvent.click(within(card).getByRole('button', { name: 'Postgres', description: 'The database the team runs.' }))
     await waitFor(() => expect(turn.queryByRole('button', { name: 'Postgres' })).toBeNull())
     expect(chatApi.send).toHaveBeenCalledExactlyOnceWith(conversation.id, 'Postgres')
+    expect(client.getQueryState(waitingQuery.queryKey)?.isInvalidated).toBe(true)
     expect(turn.getByText('Your answer').nextElementSibling!.textContent).toBe('Postgres')
   })
 

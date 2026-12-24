@@ -6,7 +6,7 @@ import {
 } from 'lucide-react'
 import { Link, useLocation } from 'wouter'
 
-import type { App, PersonalSettings } from '../api/types'
+import type { App, DashboardWaiting, PersonalSettings } from '../api/types'
 import { appHome, appLabel } from '../apps/registry'
 import { ActionBar } from '../druksui/ActionBar'
 import type { ActionMessage } from '../druksui/pages'
@@ -45,6 +45,16 @@ export function DockPin({ app, pinnedApps, onChange, showLabel }: DockPreference
   )
 }
 
+export function WaitingCount({ count }: { count: number | undefined }) {
+  if (!count) return null
+  return (
+    <b className="nv-count">
+      <span aria-hidden="true">{count}</span>
+      <span className="mcp-sr-only">{`, ${count} waiting on you`}</span>
+    </b>
+  )
+}
+
 export function Dock({
   apps,
   pinnedApps,
@@ -53,6 +63,7 @@ export function Dock({
   refusal,
   onCloseMessage,
   personal,
+  waiting,
   roster,
   openApp,
   isChat,
@@ -64,6 +75,7 @@ export function Dock({
   refusal: ActionMessage | null
   onCloseMessage: () => void
   personal: UseQueryResult<PersonalSettings>
+  waiting: DashboardWaiting | undefined
   roster: UseQueryResult<App[]>
   openApp?: App
   isChat: boolean
@@ -159,6 +171,7 @@ export function Dock({
         <Link href="/" className="nv-tile" aria-current={!isChat && !openApp ? 'page' : undefined}>
           <i aria-hidden="true"><House size={18} /></i>
           Home
+          <WaitingCount count={waiting?.total} />
         </Link>
         <Link href={chatPath} className="nv-tile" aria-current={isChat ? 'page' : undefined}>
           <i aria-hidden="true"><MessageSquare size={17} /></i>
@@ -176,6 +189,7 @@ export function Dock({
             >
               <i aria-hidden="true"><AppGlyph name={app.icon} size={17} /></i>
               <span>{appLabel(app.name)}</span>
+              <WaitingCount count={waiting?.byApp[app.name]} />
             </Link>
           ))}
         </div>

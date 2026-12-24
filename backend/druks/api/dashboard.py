@@ -1,4 +1,5 @@
 import contextlib
+from collections import Counter
 from datetime import datetime
 from itertools import groupby
 from operator import attrgetter
@@ -6,7 +7,7 @@ from zoneinfo import ZoneInfo
 
 from croniter import CroniterBadDateError, croniter
 from fastapi import APIRouter, Depends, HTTPException, Request, Response
-from sqlalchemy import and_, case, func, select, tuple_
+from sqlalchemy import Select, Subquery, and_, case, func, select, tuple_
 
 from druks.accounts.dependencies import current_account
 from druks.accounts.models import Account
@@ -19,6 +20,7 @@ from druks.api.schemas import (
     DashboardSchedule,
     DashboardSchedules,
     DashboardSection,
+    DashboardWaiting,
     ScheduledRun,
 )
 from druks.chat.channels.base import Channel
@@ -40,6 +42,61 @@ PREVIEW_SIZE = 4
 router = APIRouter(prefix="/api/dashboard", tags=["dashboard"])
 
 
+def _own_and_default_runs(account: Account) -> Select:
+    # A run that starts with no operator takes the default account, which can be a
+    # service account that nobody signs in as. Every operator sees those runs.
+    return select(Run.id).join(Run.account).where((Account.id == account.id) | Account.is_default)
+
+
+def _current_runs(account: Account, workflows: list[str]) -> Subquery:
+    current = Run.get_open_subjects(
+        workflows=workflows,
+        states=(RunState.PARKED, RunState.RUNNING, RunState.FAILED, RunState.ORPHANED),
+        include_subjectless=True,
+        account=account,
+    ).order_by(None)
+    run = current.selected_columns
+    return current.where(
+        case(
+            (
+                run.state == RunState.PARKED,
+                run.run_id.in_(select(Run.id).where(Run.needs_answer_from(account))),
+            ),
+            else_=run.run_id.in_(_own_and_default_runs(account)),
+        )
+    ).subquery()
+
+
+@router.get("/waiting", response_model=DashboardWaiting)
+async def get_waiting(
+    session: SessionDep,
+    response: Response,
+    account: Account = Depends(current_account),
+) -> DashboardWaiting:
+    response.headers["Cache-Control"] = "no-store"
+    owners = {workflow.kind: workflow.app for workflow in await account.list_usable_workflows()}
+    current = _current_runs(account, list(owners))
+    counts = (
+        select(current.c.kind, func.count())
+        .where(current.c.state == RunState.PARKED)
+        .group_by(current.c.kind)
+    )
+    question_count = (
+        Message.get_open_questions(account.id)
+        .order_by(None)
+        .with_only_columns(func.count(Message.id))
+    )
+    total = (await session.execute(question_count)).scalar_one()
+    by_app: Counter[str] = Counter()
+
+    for kind, count in await session.execute(counts):
+        total += count
+        if app := owners[kind]:
+            by_app[app] += count
+
+    return DashboardWaiting(total=total, by_app=by_app)
+
+
 @router.get("/overview", response_model=DashboardOverview)
 async def get_overview(
     session: SessionDep,
@@ -48,19 +105,18 @@ async def get_overview(
     account: Account = Depends(current_account),
 ) -> DashboardOverview:
     response.headers["Cache-Control"] = "no-store"
-    apps = {owner.name: owner for owner in await account.list_usable_apps()}
-    # A Workflow file belongs to no app, so only the Dashboard of every app shows its runs.
-    owners = {workflow.kind: None for workflow in workflow_registry.all()}
     questions = []
     # ast-grep-ignore: rule-2 -- An empty app name must fail, not select every app.
     if app is not None:
+        apps = {owner.name: owner for owner in await account.list_usable_apps()}
         if app not in apps:
             raise HTTPException(
                 status_code=404, detail=f"Druks has no app '{app}'. Select an installed app."
             )
-        apps = {app: apps[app]}
-        owners = {}
+        workflows = apps[app].workflows.all()
     else:
+        workflows = await account.list_usable_workflows()
+        messages = await session.execute(Message.get_open_questions(account.id))
         questions = [
             DashboardQuestion(
                 id=message.id,
@@ -70,21 +126,10 @@ async def get_overview(
                 question=message.question["question"],
                 asked_at=message.created_at,
             )
-            for message, conversation in await Message.list_open_questions(session, account.id)
+            for message, conversation in messages
         ]
-    owners |= {
-        workflow.kind: owner.name for owner in apps.values() for workflow in owner.workflows.all()
-    }
-    current_runs = (
-        Run.get_open_subjects(
-            workflows=list(owners),
-            states=(RunState.PARKED, RunState.RUNNING, RunState.FAILED, RunState.ORPHANED),
-            include_subjectless=True,
-            account=account,
-        )
-        .order_by(None)
-        .subquery()
-    )
+    owners = {workflow.kind: workflow.app for workflow in workflows}
+    current_runs = _current_runs(account, list(owners))
     section = case(
         (current_runs.c.state == RunState.PARKED, "needs_you"),
         (current_runs.c.state == RunState.RUNNING, "running"),
@@ -96,11 +141,6 @@ async def get_overview(
         (current_runs.c.state == RunState.PARKED, current_runs.c.input_requested_at)
     )
     request_id = case((current_runs.c.state == RunState.PARKED, current_runs.c.run_id))
-    # A run that starts with no operator takes the default account, which can be a
-    # service account that nobody signs in as. Every operator sees those runs.
-    my_runs = (
-        select(Run.id).join(Run.account).where((Account.id == account.id) | Account.is_default)
-    )
     ranked_runs = (
         select(
             current_runs,
@@ -119,13 +159,6 @@ async def get_overview(
             .label("position"),
         )
         .where(
-            case(
-                (
-                    current_runs.c.state == RunState.PARKED,
-                    current_runs.c.run_id.in_(select(Run.id).where(Run.needs_answer_from(account))),
-                ),
-                else_=current_runs.c.run_id.in_(my_runs),
-            ),
             # A run with no subject is the current run of its own, so a newer run of its
             # workflow that finished for the same account ends its failure here.
             ~and_(
@@ -174,7 +207,7 @@ async def get_overview(
     ).where(
         Event.payload["kind"].as_string().in_(list(owners)),
         Event.type.in_(("workflow.finished", "workflow.failed")),
-        Event.payload["run"].as_string().in_(my_runs),
+        Event.payload["run"].as_string().in_(_own_and_default_runs(account)),
     )
     sections = {
         name: DashboardSection(total=0, rows=[]) for name in ("needs_you", "running", "failed")

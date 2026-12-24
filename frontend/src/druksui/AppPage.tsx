@@ -7,6 +7,7 @@ import { api } from '../api/client'
 import type { Action, Block, Field, Follows, Link, PageEntry, PageSnapshot } from '../api/types'
 import { EmptyState } from '../components/EmptyState'
 import { Page } from '../components/Page'
+import { refreshWaiting } from '../lib/dashboard'
 import { useRawLocation } from '../lib/useRawLocation'
 import { AppSurface } from './AppSurface'
 import { Blocks } from './Blocks'
@@ -81,6 +82,7 @@ export function AppPage({ app, page }: { app: string; page: string }) {
         // A snapshot can open, change, or close a gate on a run this page
         // already shows, so the gates read themselves again.
         void queryClient.invalidateQueries({ queryKey: ['gate'] })
+        refreshWaiting(queryClient)
         return
       }
     }

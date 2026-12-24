@@ -26,9 +26,10 @@
 .nv-apps { width: 100%; min-height: 67px; }
 .nv-apps:empty, .nv-apps:empty + .nv-rule { display: none; }
 .nv-rule { flex: none; width: 36px; height: 1px; margin: 10px 0; border: 0; background: var(--druks-color-border-default); }
-.nv-temporary { margin-top: 16px; position: relative; }
+.nv-temporary { margin-top: 16px; }
 .nv-temporary::before { content: ''; position: absolute; top: -10px; width: 36px; border-top: 1px solid var(--druks-color-border-default); }
 .nv-tile {
+  position: relative;
   display: flex;
   flex-direction: column;
   align-items: center;
@@ -46,6 +47,21 @@
 }
 .nv-tile > i { flex: none; display: grid; place-items: center; width: 36px; height: 36px; border-radius: 10px; }
 .nv-tile > span { display: -webkit-box; -webkit-box-orient: vertical; -webkit-line-clamp: 2; overflow: hidden; overflow-wrap: anywhere; max-width: 100%; }
+.nv-tile > .nv-count {
+  position: absolute;
+  top: -2px;
+  right: -2px;
+  box-sizing: content-box;
+  min-width: 16px;
+  height: 16px;
+  padding: 0 3px;
+  border: 2px solid var(--druks-color-surface);
+  border-radius: 9px;
+  background: var(--druks-color-surface-raised);
+  color: var(--druks-color-text-secondary);
+  font-weight: 500;
+  line-height: 16px;
+}
 .nv-tile:hover > i { background: var(--druks-color-surface-subtle); }
 .nv-dock:not(:has(> [aria-expanded="true"])) .nv-tile[aria-current],
 .nv-tile[aria-expanded="true"] { color: var(--druks-color-text-primary); font-weight: 600; }
@@ -64,6 +80,7 @@
 .nv-panel-title > span, .nv-path > a:first-child { margin-right: auto; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .nv-panel-title .druks-button { color: var(--druks-color-text-tertiary); }
 .nv-panel .sidebar-link { flex: none; min-height: 40px; padding: 8px 12px; font-size: 14px; overflow-wrap: anywhere; }
+.nv-panel .nv-count { margin-left: auto; color: var(--druks-color-text-tertiary); font-size: 12.5px; font-weight: 400; }
 /* The settings button needs a larger target without making the path taller. */
 .nv-path { display: flex; align-items: center; justify-content: space-between; flex: none; height: 15px; margin: 0 0 12px; font-size: 13px; }
 .nv-path .druks-button[aria-pressed="false"] { gap: 5px; padding-inline: 6px; color: var(--druks-color-text-secondary); font-size: 12px; text-decoration: underline; }
