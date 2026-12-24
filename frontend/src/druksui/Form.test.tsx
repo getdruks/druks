@@ -42,6 +42,7 @@ const PAGES: PageEntry[] = [
 ]
 const OPERATIONS: Operation[] = [
   { id: 'write_note', method: 'POST', path: '/api/field_notes/notes' },
+  { id: 'edit_note', method: 'POST', path: '/api/field_notes/actions/records/note/{row_id}/edit' },
   { id: 'clear_gist', method: 'POST', path: '/api/field_notes/notes/{note_id}/gist' },
   { id: 'summarize', method: 'POST', path: '/api/field_notes/notes/{note_id}/summary' },
 ]
@@ -170,6 +171,7 @@ const BODY = {
 } satisfies Field
 
 const REQUIRED_BODY: Field = { ...BODY, isRequired: true }
+const AUTHOR = { ...BODY, name: 'author', label: 'Author', value: 'Ana' }
 
 const PHOTO: Field = {
   field: 'upload',
@@ -438,6 +440,7 @@ describe('a form on a cached page', () => {
 
 describe('in-place editing', () => {
   const cancel = { block: 'link', label: 'Cancel', page: 'new_note', arguments: {}, url: '', subject: null } as const
+  const editNote = action({ operation: 'edit_note', arguments: { row_id: '7' } })
   const overview: PageSnapshot = {
     ...notePage([]),
     controls: [{ ...cancel, label: 'Edit', arguments: { edit: '1' } }],
@@ -450,7 +453,7 @@ describe('in-place editing', () => {
       blocks: [
         form(
           [{ ...BODY, field: 'text_area', value, isMarkdown: true, rows: 4 }],
-          action({ link: cancel }),
+          { ...editNote, link: cancel },
           { layout: 'inplace' },
         ),
       ],
@@ -508,11 +511,56 @@ describe('in-place editing', () => {
     expect(save.closest('.dui-page-head')).toBeTruthy()
     fireEvent.click(save)
     await screen.findByText('Fan fixed')
-    expect(callOperation).toHaveBeenCalledWith('POST', '/api/field_notes/notes', { body: 'Fan fixed' })
+    expect(callOperation).toHaveBeenCalledWith('POST', '/api/field_notes/actions/records/note/7/edit', {
+      body: 'Fan fixed',
+    })
     expect(memory.history.at(-1)).toBe('/field_notes/notes/new')
     const bar = screen.getByRole('status')
     expect(bar.textContent).toBe('Rack 3 saved.')
     expect(bar.querySelector('strong')?.textContent).toBe('Rack 3')
+  })
+
+  it('sends only the cleared field after a refresh changes another field', async () => {
+    const note = { ...BODY, value: 'Fan noise' }
+    const { rerender } = renderBlocks([form([note, AUTHOR], editNote, { layout: 'inplace' })])
+    fireEvent.change(screen.getByLabelText('Note'), { target: { value: '' } })
+    rerender(
+      <Blocks blocks={[form([note, { ...AUTHOR, value: 'Sam' }], editNote, { layout: 'inplace' })]} />,
+    )
+
+    fireEvent.click(screen.getByRole('button', { name: 'Save' }))
+
+    await waitFor(() => expect(callOperation).toHaveBeenCalledWith(
+      'POST', '/api/field_notes/actions/records/note/7/edit', { body: '' },
+    ))
+  })
+
+  it('saves an unchanged row with an empty body and shows the message on Overview', async () => {
+    readPage.mockImplementation(readNote)
+    callOperation.mockResolvedValueOnce({ message: '**Rack 3** saved.' })
+    const { memory } = renderPage('/field_notes/notes/new?edit=1')
+
+    fireEvent.click(await screen.findByRole('button', { name: 'Save' }))
+
+    await screen.findByRole('link', { name: 'Edit' })
+    expect(callOperation).toHaveBeenCalledWith('POST', '/api/field_notes/actions/records/note/7/edit', {})
+    expect(memory.history.at(-1)).toBe('/field_notes/notes/new')
+    expect(screen.getByRole('status').textContent).toBe('Rack 3 saved.')
+  })
+
+  it('leaves out a list that the person restores to its starting value, and files that they did not choose', async () => {
+    renderBlocks([form([
+      { ...BODY, field: 'text_area', isList: true, rows: 3, value: 'Fan\nPump' },
+      PHOTOS,
+    ], editNote, { layout: 'inplace' })])
+    const list = screen.getByLabelText('Note')
+    fireEvent.change(list, { target: { value: 'Fan' } })
+    fireEvent.change(list, { target: { value: 'Fan\nPump' } })
+    fireEvent.click(screen.getByRole('button', { name: 'Save' }))
+
+    await waitFor(() => expect(callOperation).toHaveBeenCalledWith(
+      'POST', '/api/field_notes/actions/records/note/7/edit', {},
+    ))
   })
 
   it('keeps the typed value after the server refuses Save', async () => {
@@ -914,8 +962,8 @@ describe('submitting a form', () => {
     await waitFor(() => expect(callOperation).toHaveBeenCalledTimes(1))
   })
 
-  it('calls the resolved operation with the arguments and the values as one object', async () => {
-    renderBlocks([form([BODY], action({ arguments: { source: 'dashboard' }, refresh: 'none' }))])
+  it('sends the action arguments and all field values when adding a note', async () => {
+    renderBlocks([form([BODY, AUTHOR], action({ arguments: { source: 'dashboard' }, refresh: 'none' }))])
 
     fireEvent.change(screen.getByLabelText(/Note/), { target: { value: 'Fan noise.' } })
     fireEvent.click(screen.getByText('Save'))
@@ -924,6 +972,7 @@ describe('submitting a form', () => {
     expect(callOperation).toHaveBeenCalledWith('POST', '/api/field_notes/notes', {
       source: 'dashboard',
       body: 'Fan noise.',
+      author: 'Ana',
     })
   })
 
@@ -1671,7 +1720,7 @@ describe('what an action does next', () => {
       controls: [{ block: 'link', label: 'Add note', page: 'new_note', arguments: {}, url: '', subject: null }],
     }
     const link = { block: 'link', label: 'Notes', page: 'notes', arguments: {}, url: '', subject: null } as const
-    const add = { ...notePage([]), blocks: [form([BODY], action({ link }))] }
+    const add = { ...notePage([]), blocks: [form([BODY, AUTHOR], action({ link }), { layout: 'inplace' })] }
     readPage
       .mockResolvedValueOnce(list)
       .mockResolvedValueOnce(add)
@@ -1683,6 +1732,10 @@ describe('what an action does next', () => {
     fireEvent.click(screen.getByText('Save'))
 
     await screen.findByRole('heading', { name: 'Notes' })
+    expect(callOperation).toHaveBeenCalledWith('POST', '/api/field_notes/notes', {
+      body: 'New entry',
+      author: 'Ana',
+    })
     expect((await screen.findByRole('status')).textContent).toBe('New entry added.')
     expect(screen.getAllByText('New entry')).toHaveLength(2)
     expect(memory.history.at(-1)).toBe('/field_notes')

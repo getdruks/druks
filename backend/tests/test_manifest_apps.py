@@ -4213,6 +4213,30 @@ async def test_an_edit_names_the_row_by_its_new_title(manifests, declared_servic
     assert overview["title"] == "Launch day"
 
 
+async def test_an_edit_from_an_older_page_keeps_the_new_title(
+    manifests, declared_services, druks_db
+):
+    posts = POSTS.replace(
+        "      - {name: replies",
+        "      - {name: direction, type: text, editable: true}\n      - {name: replies",
+    )
+    records = await load_records(manifests, druks_db, "post_partial_edit", posts)
+    post = await add_row(
+        druks_db, records.Article, {"code": "launch", "name": "Launch video", "direction": "Draft"}
+    )
+    path = f"/api/post_partial_edit/actions/records/article/{post}/edit"
+
+    async with asgi_client(mount_app_files()) as client:
+        await client.post(path, json={"name": "Launch day"})
+        await client.post(path, json={"direction": "Show the product"})
+
+    table = records.Article.__table__
+    assert (await druks_db.execute(select(table.c.name, table.c.direction))).one() == (
+        "Launch day",
+        "Show the product",
+    )
+
+
 async def test_a_missing_row_page_uses_the_record_label(manifests, declared_services, druks_db):
     await load_records(manifests, druks_db, "missing_post", POSTS)
 
