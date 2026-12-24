@@ -47,8 +47,11 @@ vi.mock('./pages/ChatPage', () => ({
 vi.mock('./pages/DashboardPage', () => ({ DashboardPage: () => <h1>Dashboard page</h1> }))
 vi.mock('./pages/EventsPage', () => ({ EventsPage: () => <h1>Activity feed</h1> }))
 vi.mock('./pages/AgentsPage', () => ({ AgentsPage: () => <h1>Agent list</h1> }))
+vi.mock('./pages/AgentPage', () => ({ AgentPage: ({ id }: { id: string }) => <h1>Agent {id}</h1> }))
 vi.mock('./pages/BrowsersPage', () => ({ BrowsersPage: () => <h1>Browser list</h1> }))
+vi.mock('./pages/RecordingPage', () => ({ RecordingPage: ({ id }: { id: string }) => <h1>Recording {id}</h1> }))
 vi.mock('./pages/RunPage', () => ({ RunPage: ({ id }: { id: string }) => <h1>Run {id}</h1> }))
+vi.mock('./pages/StepPage', () => ({ StepPage: ({ name }: { name: string }) => <h1>Step {name}</h1> }))
 vi.mock('./pages/UsagePage', () => ({ UsagePage: () => <h1>Usage report</h1> }))
 vi.mock('./pages/SchedulesPage', () => ({ SchedulesPage: () => <h1>Schedule list</h1> }))
 vi.mock('./pages/WorkflowsPage', () => ({ WorkflowsPage: () => <h1>Workflow list</h1> }))
@@ -220,9 +223,9 @@ describe('personal dock', () => {
     vi.mocked(api.getPersonalSettings).mockReturnValueOnce(new Promise((resolve) => { finish = resolve }))
     renderApp()
     await screen.findByRole('heading', { name: 'Notes home' })
-    expect(dockLinks()).toEqual(['Home', 'Chat', 'Settings'])
+    expect(dockLinks()).toEqual(['Home', 'Chat', 'Studio', 'Settings'])
     await act(async () => finish({ ...preferences, dockApps: ['external', 'notes'] }))
-    await waitFor(() => expect(dockLinks()).toEqual(['Home', 'Chat', 'External', 'Notes', 'Settings']))
+    await waitFor(() => expect(dockLinks()).toEqual(['Home', 'Chat', 'Studio', 'External', 'Notes', 'Settings']))
   })
 
   it('marks every app as pinned in All apps before the first change', async () => {
@@ -243,7 +246,7 @@ describe('personal dock', () => {
     preferences.dockApps = ['external', 'headless']
     renderApp('/notes')
     const next = await screen.findByRole('link', { name: 'Headless' })
-    expect(dockLinks()).toEqual(['Home', 'Chat', 'External', 'Headless', 'Notes', 'Settings'])
+    expect(dockLinks()).toEqual(['Home', 'Chat', 'Studio', 'External', 'Headless', 'Notes', 'Settings'])
     fireEvent.click(next)
     expect(dockLinks()).not.toContain('Notes')
   })
@@ -255,7 +258,7 @@ describe('personal dock', () => {
     await list.findByRole('button', { name: 'Keep Notes in the dock', pressed: false })
 
     const reloaded = await reloadDock()
-    expect(dockLinks()).toEqual(['Home', 'Chat', 'External', 'Headless', 'Settings'])
+    expect(dockLinks()).toEqual(['Home', 'Chat', 'Studio', 'External', 'Headless', 'Settings'])
     const others = within(reloaded.getByRole('region', { name: 'Other apps' }))
     expect(others.getByRole('link').getAttribute('href')).toBe('/notes')
   })
@@ -275,7 +278,7 @@ describe('personal dock', () => {
     await path.findByRole('button', { pressed: true })
 
     await reloadDock()
-    expect(dockLinks()).toEqual(['Home', 'Chat', 'Headless', 'Notes', 'External', 'Settings'])
+    expect(dockLinks()).toEqual(['Home', 'Chat', 'Studio', 'Headless', 'Notes', 'External', 'Settings'])
   })
 
   it('saves the full order when the first change is a drag', async () => {
@@ -292,7 +295,7 @@ describe('personal dock', () => {
     await waitFor(() => expect(group.getAllByRole('link')[0]?.getAttribute('href')).toBe('/headless'))
 
     await reloadDock()
-    expect(dockLinks()).toEqual(['Home', 'Chat', 'Headless', 'Notes', 'External', 'Settings'])
+    expect(dockLinks()).toEqual(['Home', 'Chat', 'Studio', 'Headless', 'Notes', 'External', 'Settings'])
   })
 
   it.each([
@@ -302,10 +305,10 @@ describe('personal dock', () => {
     renderApp('/')
     const list = openAllApps()
     fireEvent.click(await list.findByRole('button', { name }))
-    await waitFor(() => expect(dockLinks()).toEqual(['Home', 'Chat', ...order, 'Settings']))
+    await waitFor(() => expect(dockLinks()).toEqual(['Home', 'Chat', 'Studio', ...order, 'Settings']))
 
     await reloadDock()
-    expect(dockLinks()).toEqual(['Home', 'Chat', ...order, 'Settings'])
+    expect(dockLinks()).toEqual(['Home', 'Chat', 'Studio', ...order, 'Settings'])
   })
 
   it('keeps the dock empty after removal of the last pin in All apps', async () => {
@@ -316,7 +319,7 @@ describe('personal dock', () => {
     await list.findByRole('button', { name: 'Keep External in the dock', pressed: false })
 
     const reloaded = await reloadDock()
-    expect(dockLinks()).toEqual(['Home', 'Chat', 'Settings'])
+    expect(dockLinks()).toEqual(['Home', 'Chat', 'Studio', 'Settings'])
     const others = within(reloaded.getByRole('region', { name: 'Other apps' }))
     expect(others.getAllByRole('link').map((link) => link.getAttribute('href'))).toEqual([
       '/external', '/headless', '/notes',
@@ -328,7 +331,7 @@ describe('personal dock', () => {
     renderApp('/')
     const list = openAllApps()
     await list.findByRole('region', { name: 'Other apps' })
-    expect(dockLinks()).toEqual(['Home', 'Chat', 'Headless', 'Settings'])
+    expect(dockLinks()).toEqual(['Home', 'Chat', 'Studio', 'Headless', 'Settings'])
   })
 
   it('keeps the other pins, and the app that is not available in its place, when adding a search result', async () => {
@@ -345,7 +348,7 @@ describe('personal dock', () => {
   it('shows every app in the dock when the read of the personal settings fails', async () => {
     vi.mocked(api.getPersonalSettings).mockRejectedValueOnce(new Error('Offline'))
     renderApp('/')
-    await waitFor(() => expect(dockLinks()).toEqual(['Home', 'Chat', 'Notes', 'External', 'Headless', 'Settings']))
+    await waitFor(() => expect(dockLinks()).toEqual(['Home', 'Chat', 'Studio', 'Notes', 'External', 'Headless', 'Settings']))
   })
 
   it('keeps the focus on a move button at an end of the dock and moves nothing', async () => {
@@ -394,11 +397,11 @@ describe('personal dock', () => {
     expect(bar.textContent).toBe('Could not save your dock. Try again.')
     expect(screen.getAllByRole('alert', { hidden: true })).toEqual([bar])
     expect(within(bar).getByRole('button', { name: 'Close the message' })).toBeTruthy()
-    expect(dockLinks()).toEqual(['Home', 'Chat', 'Notes', 'External', 'Headless', 'Settings'])
+    expect(dockLinks()).toEqual(['Home', 'Chat', 'Studio', 'Notes', 'External', 'Headless', 'Settings'])
 
     await waitFor(() => expect(move.hasAttribute('aria-disabled')).toBe(false))
     fireEvent.click(move)
-    await waitFor(() => expect(dockLinks()).toEqual(['Home', 'Chat', 'External', 'Notes', 'Headless', 'Settings']))
+    await waitFor(() => expect(dockLinks()).toEqual(['Home', 'Chat', 'Studio', 'External', 'Notes', 'Headless', 'Settings']))
     expect(list.queryByRole('alert')).toBeNull()
   })
 
@@ -409,7 +412,7 @@ describe('personal dock', () => {
     const list = openAllApps()
     fireEvent.click(await list.findByRole('button', { name: 'Move Notes down' }))
 
-    await waitFor(() => expect(dockLinks()).toEqual(['Home', 'Chat', 'External', 'Notes', 'Headless', 'Settings']))
+    await waitFor(() => expect(dockLinks()).toEqual(['Home', 'Chat', 'Studio', 'External', 'Notes', 'Headless', 'Settings']))
     expect(screen.getByText('Saved.')).toBeTruthy()
   })
 
@@ -443,25 +446,6 @@ describe('command center navigation', () => {
 
     expect(await dock.findByRole('link', { name: 'Notes, 5 waiting on you' })).toBeTruthy()
     expect(dock.getByRole('link', { name: 'External, 2 waiting on you' })).toBeTruthy()
-  })
-
-  it('shows the total on the Dashboard row of the Druks column', async () => {
-    vi.mocked(api.dashboardWaiting).mockResolvedValue({ total: 7, byApp: { notes: 5 }, byPage: { '/notes/history': 5 } })
-    renderApp('/events')
-    const pages = within(screen.getByRole('navigation', { name: 'Druks pages' }))
-
-    expect(await pages.findByRole('link', { name: 'Dashboard, 7 waiting on you' })).toBeTruthy()
-  })
-
-  it('shows an icon before each page of the Druks column and none in the column of an app', async () => {
-    renderApp('/events')
-    const druksPages = within(screen.getByRole('navigation', { name: 'Druks pages' }))
-    expect(druksPages.getAllByRole('link').every((link) => link.firstElementChild?.tagName === 'svg')).toBe(true)
-
-    const dock = within(screen.getByRole('navigation', { name: 'Dock' }))
-    fireEvent.click(await dock.findByRole('link', { name: 'Notes' }))
-    const notesPages = within(await screen.findByRole('navigation', { name: 'Notes pages' }))
-    expect(notesPages.getAllByRole('link').some((link) => link.querySelector('svg'))).toBe(false)
   })
 
   it('shows each nonzero page count from the dock request in the app column', async () => {
@@ -527,7 +511,7 @@ describe('command center navigation', () => {
     expect(dock.getByRole('link', { name: 'Notes' })).toBeTruthy()
   })
 
-  it('lists the installed apps in registration order between Chat and All apps', async () => {
+  it('lists apps in registration order between the two lines in the dock', async () => {
     registerAppUI({ name: 'bundled', routes: [] })
     vi.mocked(api.listApps).mockResolvedValueOnce([
       { ...roster[2]!, name: 'core', builtin: true },
@@ -536,20 +520,51 @@ describe('command center navigation', () => {
     renderApp()
     const dock = screen.getByRole('navigation', { name: 'Dock' })
     await within(dock).findByRole('link', { name: 'External' })
-    const destinations = dock.querySelectorAll('a, button[aria-haspopup="dialog"]')
-    expect(Array.from(destinations, (tile) => tile.textContent)).toEqual([
-      'Home', 'Chat', 'Notes', 'External', 'Headless', 'All apps', 'Settings',
+    const destinations = dock.querySelectorAll('a, hr, button[aria-haspopup="dialog"]')
+    expect(Array.from(destinations, (tile) => tile.tagName === 'HR' ? '|' : tile.textContent)).toEqual([
+      'Home', 'Chat', 'Studio', '|', 'Notes', 'External', 'Headless', '|', 'All apps', 'Settings',
     ])
   })
 
-  it('opens the Dashboard and the Druks column from Home', async () => {
-    renderApp()
-    await screen.findByRole('heading', { name: 'Notes home' })
-    fireEvent.click(screen.getByRole('link', { name: 'Home' }))
+  it('opens the Dashboard from Home with the count, the mark alone and no column', async () => {
+    vi.mocked(api.dashboardWaiting).mockResolvedValue({ total: 7, byApp: { notes: 5 }, byPage: { '/notes/history': 5 } })
+    renderApp('/events')
+    const sidebar = within(screen.getByRole('complementary', { name: 'Druks navigation' }))
+    const dock = sidebar.getByRole('navigation', { name: 'Dock' })
+    const home = await within(dock).findByRole('link', { name: 'Home, 7 waiting on you' })
+    fireEvent.click(home)
+
+    expect(window.location.pathname).toBe('/')
     expect(screen.getByRole('heading', { name: 'Dashboard page' })).toBeTruthy()
-    const column = within(screen.getByRole('navigation', { name: 'Druks pages' }))
-    expect(column.queryByText('Druks')).toBeNull()
-    expect(column.getAllByRole('link')).toHaveLength(7)
+    expect(within(dock).getByRole('link', { current: 'page' })).toBe(home)
+    expect(sidebar.getByRole('navigation')).toBe(dock)
+    expect(sidebar.getByRole('link', { name: 'Druks home' }).querySelector('.brand-mark')).toBeTruthy()
+  })
+
+  it('opens Workflows from Studio and lists the six pages with their icons and no title', async () => {
+    renderApp('/')
+    const dock = within(screen.getByRole('navigation', { name: 'Dock' }))
+    const studio = dock.getByRole('link', { name: 'Studio' })
+    expect(studio.querySelector('svg.lucide-pencil-ruler')?.getAttribute('width')).toBe('17')
+    fireEvent.click(studio)
+
+    expect(window.location.pathname).toBe('/workflows')
+    expect(screen.getByRole('heading', { name: 'Workflow list' })).toBeTruthy()
+    expect(screen.getByRole('link', { name: 'Druks home' }).querySelector('.brand-mark')).toBeNull()
+    const column = screen.getByRole('navigation', { name: 'Studio pages' })
+    const links = within(column).getAllByRole('link')
+    expect(Array.from(column.children)).toEqual(links)
+    expect(links.map((link) => link.textContent)).toEqual([
+      'Workflows', 'Agents', 'Schedules', 'Browsers', 'Activity', 'Usage',
+    ])
+    const icons = ['workflow', 'bot', 'calendar-days', 'app-window', 'activity', 'chart-no-axes-combined']
+    for (const [index, link] of links.entries()) {
+      expect(link.firstElementChild?.matches(`svg.lucide-${icons[index]}[width="17"]`)).toBe(true)
+    }
+
+    fireEvent.click(await dock.findByRole('link', { name: 'Notes' }))
+    const notesPages = within(await screen.findByRole('navigation', { name: 'Notes pages' }))
+    expect(notesPages.getAllByRole('link').some((link) => link.querySelector('svg'))).toBe(false)
   })
 
   it('keeps the dock and replaces the app column when Settings opens', async () => {
@@ -568,30 +583,39 @@ describe('command center navigation', () => {
     expect(within(sidebar).queryByRole('navigation', { name: 'Notes pages' })).toBeNull()
   })
 
-  it('keeps the current link selected as you move between Druks pages', () => {
-    renderApp('/')
-    const column = within(screen.getByRole('navigation', { name: 'Druks pages' }))
+  it('marks only Studio and the current row as you move between its pages', () => {
+    renderApp('/usage')
+    const dock = within(screen.getByRole('navigation', { name: 'Dock' }))
+    const column = within(screen.getByRole('navigation', { name: 'Studio pages' }))
     for (const [name, heading] of [
-      ['Activity', 'Activity feed'],
       ['Workflows', 'Workflow list'],
       ['Agents', 'Agent list'],
       ['Schedules', 'Schedule list'],
       ['Browsers', 'Browser list'],
+      ['Activity', 'Activity feed'],
       ['Usage', 'Usage report'],
-      ['Dashboard', 'Dashboard page'],
     ]) {
       const link = column.getByRole('link', { name })
       fireEvent.click(link)
       expect(screen.getByRole('heading', { name: heading })).toBeTruthy()
+      expect(dock.getByRole('link', { current: 'page' }).textContent).toBe('Studio')
       expect(column.getByRole('link', { current: 'page' })).toBe(link)
     }
   })
 
-  it('keeps the Druks column beside a run', () => {
-    renderApp('/runs/123')
-    expect(screen.getByRole('heading', { name: 'Run 123' })).toBeTruthy()
-    expect(screen.getByRole('navigation', { name: 'Druks pages' })).toBeTruthy()
-    expect(screen.getByRole('link', { name: 'Home', current: 'page' })).toBeTruthy()
+  it.each([
+    ['/workflows/notify', 'Workflow notify', 'Workflows'],
+    ['/agents/42', 'Agent 42', 'Agents'],
+    ['/workflows/steps/send', 'Step send', 'Workflows'],
+    ['/browsers/recordings/17', 'Recording 17', 'Browsers'],
+    ['/runs/123', 'Run 123', 'Activity'],
+  ])('marks only Studio and the parent row at %s', (path, heading, row) => {
+    renderApp(path)
+    expect(screen.getByRole('heading', { name: heading })).toBeTruthy()
+    const dock = within(screen.getByRole('navigation', { name: 'Dock' }))
+    const column = within(screen.getByRole('navigation', { name: 'Studio pages' }))
+    expect(dock.getByRole('link', { current: 'page' }).textContent).toBe('Studio')
+    expect(column.getByRole('link', { current: 'page' }).textContent).toBe(row)
     expect(screen.queryByRole('banner')).toBeNull()
   })
 
@@ -606,12 +630,13 @@ describe('command center navigation', () => {
       read: () => Promise.reject(new Error('Offline')),
       text: 'Could not load this app. Open All apps and select Try again.',
     },
-  ])('shows no Druks column and no marked Home at the address of an app $state', async ({ read, text }) => {
+  ])('shows no Studio column or current tile at the address of an app $state', async ({ read, text }) => {
     vi.mocked(api.listApps).mockImplementationOnce(read)
     renderApp('/notes')
     await screen.findByText(text)
-    expect(screen.queryByRole('navigation', { name: 'Druks pages' })).toBeNull()
-    expect(screen.getByRole('link', { name: 'Home' }).getAttribute('aria-current')).toBeNull()
+    expect(screen.queryByRole('navigation', { name: 'Studio pages' })).toBeNull()
+    const dock = within(screen.getByRole('navigation', { name: 'Dock' }))
+    expect(dock.queryByRole('link', { current: 'page' })).toBeNull()
   })
 
   it('marks the list that the open page names first when no link of the column holds its address', async () => {
@@ -714,6 +739,23 @@ describe('command center navigation', () => {
     fireEvent.click(within(pages).getByRole('link', { name: 'History' }))
     expect(drawer.hasAttribute('open')).toBe(false)
     expect(screen.getByRole('heading', { name: 'Note history' })).toBeTruthy()
+  })
+
+  it('opens Studio and then a page in its column from the drawer at 375px', async () => {
+    setViewport(375)
+    renderApp('/')
+    const opener = screen.getByRole('button', { name: 'Open navigation' })
+    fireEvent.click(opener)
+    const drawer = screen.getByRole('dialog', { name: 'Druks navigation' })
+    fireEvent.click(within(drawer).getByRole('link', { name: 'Studio' }))
+    await waitFor(() => expect(drawer.hasAttribute('open')).toBe(false))
+    expect(window.location.pathname).toBe('/workflows')
+
+    fireEvent.click(opener)
+    const column = within(drawer).getByRole('navigation', { name: 'Studio pages' })
+    fireEvent.click(within(column).getByRole('link', { name: 'Agents' }))
+    await waitFor(() => expect(drawer.hasAttribute('open')).toBe(false))
+    expect(window.location.pathname).toBe('/agents')
   })
 
   it('gives the editor of a workflow to an admin and to no other account', async () => {
@@ -837,7 +879,8 @@ describe('command center navigation', () => {
   it('opens the Dashboard at the root', async () => {
     renderApp('/')
     expect(await screen.findByRole('heading', { name: 'Dashboard page' })).toBeTruthy()
-    expect(screen.getByRole('link', { name: 'Dashboard' }).getAttribute('aria-current')).toBe('page')
+    expect(screen.getAllByRole('navigation')).toHaveLength(1)
+    expect(screen.getByRole('link', { current: 'page' }).textContent).toBe('Home')
   })
 
   it('opens Set up Druks at the root until the person is onboarded', async () => {
@@ -906,32 +949,14 @@ describe('command center navigation', () => {
     expect(window.location.pathname).toBe('/onboarding')
   })
 
-  it('leaves a shared page with Escape to where the operator came from', async () => {
-    renderApp('/')
-    await screen.findByRole('link', { name: 'External' })
-    fireEvent.click(screen.getByRole('link', { name: 'Activity' }))
-    await screen.findByRole('heading', { name: 'Activity feed' })
-    const field = document.body.appendChild(document.createElement('input'))
-    await act(async () => {
-      fireEvent.keyDown(field, { key: 'Escape' })
-    })
-    expect(screen.getByRole('heading', { name: 'Activity feed' })).toBeTruthy()
-    field.remove()
-    await act(async () => {
+  it.each(['/workflows', '/agents', '/schedules', '/browsers', '/events', '/usage'])(
+    'stays on %s when you press Escape',
+    (path) => {
+      renderApp(path)
       fireEvent.keyDown(window, { key: 'Escape' })
-    })
-    await screen.findByRole('heading', { name: 'Dashboard page' })
-  })
-
-  it('leaves a page of Druks with Escape to the Dashboard and to no app', async () => {
-    renderApp('/events')
-    await screen.findByRole('link', { name: 'External' })
-    await act(async () => {
-      fireEvent.keyDown(window, { key: 'Escape' })
-    })
-    await screen.findByRole('heading', { name: 'Dashboard page' })
-    expect(window.location.pathname).toBe('/')
-  })
+      expect(window.location.pathname).toBe(path)
+    },
+  )
 
   it('returns focus to the opener when the phone drawer closes', async () => {
     setViewport(375)

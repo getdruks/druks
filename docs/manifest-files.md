@@ -554,7 +554,7 @@ account, with no record. The body, the `default` of an input, the `needs` and
 the answer are those of the start of a workflow of an App file with no
 record, which this section describes below.
 
-The page Workflows, a link in the column of Home at `/workflows`, lists
+The page Workflows, a link in the column of Studio at `/workflows`, lists
 each Workflow file that runs `onDemand`, by name, for every account. Each row
 shows its `description`, its inputs and its latest run that you may see. The
 name of the file is its title, with each hyphen as a space: "Osv scan
