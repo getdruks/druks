@@ -255,6 +255,8 @@ def declare_watcher(manifest: spec.Watcher) -> None:
     # type.
     event = pydantic.create_model(name, **dict.fromkeys(manifest.emits.field_names, (object, None)))
     event.event_label = manifest.emits.label or ""
+    # ``steps.take_event`` reads the key and the title of the item of the event here.
+    event.emits = manifest.emits
     registry.event_registry[name] = event
     if not watchers.is_taken(name):
         logger.info(

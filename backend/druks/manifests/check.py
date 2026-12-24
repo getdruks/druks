@@ -737,9 +737,8 @@ class Installation:
                 "key links a row of the list to its page. Add the key to 'columns'.",
             )
 
-    def check_events(self, on_event, key, record, record_key):
-        """Check each event and its templates. A lookup names the key field of the
-        owner record in ``saves`` and of the record of the workflow in ``runs``."""
+    def check_events(self, on_event, key):
+        """Check each event and its templates."""
         for name, event in on_event.items():
             if name not in self.events:
                 yield (
@@ -752,15 +751,6 @@ class Installation:
 
             for path, text in list_templates(event.model_dump(exclude_unset=True), event_key):
                 yield from check_event_template(text, path, name, self.events[name])
-            if event.lookup and record_key:
-                lookup_key = f"{record.name}.{record_key.name}"
-
-                if lookup_key not in event.lookup:
-                    yield (
-                        f"{event_key}.lookup",
-                        f"The key of '{record.name}' is '{record_key.name}'. "
-                        f"Use '{lookup_key}' in 'lookup'.",
-                    )
 
     def check_script(self, script, shell, key, fix="Correct it.", used_imports=()):
         """Yield a refusal when the script does not parse, with ``fix`` after the reason.
@@ -1128,7 +1118,7 @@ class Installation:
         elif saves.list_name:
             yield f"{place}.in", f"No 'many' field lists '{record.name}'. Remove 'in'."
 
-        yield from self.check_events(saves.on_event, f"{place}.onEvent", owner, owner_key)
+        yield from self.check_events(saves.on_event, f"{place}.onEvent")
         key = find_key(record)
         if not key:
             yield (
@@ -1193,8 +1183,15 @@ class Installation:
                             f"An event cannot write the field '{field_name}' of type "
                             f"'{fields[field_name].type}'. Remove the line from 'fields'.",
                         )
+                owner_lookup = owner_key and f"{owner.name}.{owner_key.name}"
                 if save.lookup and not saves.list_name:
                     yield f"{event_key}.lookup", "'lookup' needs 'saves.in'. Remove 'lookup'."
+                elif owner_lookup and save.lookup and owner_lookup not in save.lookup:
+                    yield (
+                        f"{event_key}.lookup",
+                        f"The key of '{owner.name}' is '{owner_key.name}'. "
+                        f"Use '{owner_lookup}' in 'lookup'.",
+                    )
                 elif owner_key and not save.lookup and owner_key.name not in event_fields:
                     yield (
                         event_key,
@@ -1838,18 +1835,17 @@ class Installation:
                 )
         record_key = record and find_key(record)
         inputs = {entry.name for entry in workflow.inputs}
-        yield from self.check_events(
-            workflow.runs.on_event, f"{place}runs.onEvent", record, record_key
-        )
+        yield from self.check_events(workflow.runs.on_event, f"{place}runs.onEvent")
         for name, run in workflow.runs.on_event.items():
             if name not in self.events:
                 continue
             event_key = f"{place}runs.onEvent.{name}"
 
-            if run.lookup and not record:
+            if run.subject and not record and name not in self.sign_in_events:
                 yield (
-                    f"{event_key}.lookup",
-                    "'lookup' needs a workflow with a record. Remove 'lookup'.",
+                    f"{event_key}.subject",
+                    "'subject' needs a workflow with a record, or the event of a watcher "
+                    "on a sign-in. Remove 'subject'.",
                 )
             elif record and name not in self.sign_in_events:
                 if not record_key:
@@ -1858,12 +1854,12 @@ class Installation:
                         f"The record '{record.name}' has no key. Give it a field with "
                         "'key: true' so the event can name a row.",
                     )
-                elif not run.lookup and record_key.name not in self.events[name]:
+                elif not run.subject and record_key.name not in self.events[name]:
                     yield (
                         event_key,
                         f"The event '{name}' has no field with the name of the key of "
                         f"the record '{record.name}', so it finds no record to work "
-                        f"on. Use 'lookup' to give the key '{record.name}.{record_key.name}'.",
+                        f"on. Use 'subject' to give the key '{record_key.name}' of the row.",
                     )
             for entry in run.inputs:
                 if entry not in inputs:

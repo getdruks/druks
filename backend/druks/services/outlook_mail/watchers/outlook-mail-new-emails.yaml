@@ -8,5 +8,7 @@ runs:
 emits:
   name: outlook_mail.email_received
   label: A new email arrives in Outlook
+  key: message_id
+  title: subject
   fields: [message_id, conversation_id, sender, subject, snippet]
 call: outlook_mail.list_new_messages

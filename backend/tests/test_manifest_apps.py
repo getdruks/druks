@@ -3597,10 +3597,10 @@ workflows:
     [
         ("bad_when", 'when: "{{ event.host }}"', "when"),
         ("failed_when", 'when: "{{ 1 / 0 }}"', "division by zero"),
-        ("failed_lookup", 'lookup: {Host.host: "{{ 1 / 0 }}"}', "division by zero"),
+        ("failed_subject", 'subject: "{{ 1 / 0 }}"', "division by zero"),
     ],
 )
-async def test_a_failed_when_or_lookup_skips_one_workflow_and_logs_once(
+async def test_a_failed_when_or_subject_skips_one_workflow_and_logs_once(
     manifests, druks_db, pinger, caplog, name, run, reason
 ):
     workflows = f"""

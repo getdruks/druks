@@ -78,6 +78,7 @@ from druks.services.exceptions import (
 )
 from druks.services.github import Github
 from druks.services.github.exceptions import GitHubUnavailableError, RepositoryNotFoundError
+from druks.webhooks import WebhookEvent
 from druks.workflows import AskReply, Workflow, step
 from druks.workspaces import RepoWorkspace
 
@@ -2154,26 +2155,31 @@ async def take_event(session: AsyncSession, name: str, published: dict) -> list[
     """Save the rows of the event ``name`` with the values ``published``, and list what
     the event starts, each start as ``start_listed`` takes it. A workflow takes the
     event when it has no ``when`` or its ``when`` gives true, and the event of a bot only
-    with ``includeBots``. A ``when`` or a ``lookup`` that fails skips the workflow and
+    with ``includeBots``. A ``when`` or a ``subject`` that fails skips the workflow and
     gives one log line.
 
     Each record with ``saves``, in the order of the records of its file, saves one row
     as ``save_row`` says. The event of a watcher names its sign-in in ``sign_in``. Such an
     event saves a row only for an app that the live sign-in lists and that the person who
     signed in can use, and the row takes that person. A workflow with a record starts on
-    each row whose key ``lookup`` gives or, without ``lookup``, whose key equals the value
+    each row whose key ``subject`` gives or, without ``subject``, whose key equals the value
     of the event with the name of the key. Druks reads the rows in the order of the ids,
     so a workflow finds the row that the same event saved. A value that does not fit the
     key names no row. Each run of ``onEvent`` waits on its row, as the person of the
     delivery.
 
     A workflow on a sign-in takes the event of a watcher, which names its sign-in in
-    ``sign_in``. It starts on that sign-in, as the person who signed in, when the
-    sign-in lists the app of the workflow, or the Workflow file. Its input typed with the
-    service takes the sign-in, and each run waits on its sign-in."""
-    event_fields = registry.event_registry[name].model_fields
-    event = {field: value for field, value in published.items() if field in event_fields}
+    ``sign_in``. It starts as the person who signed in, when the sign-in lists the app of
+    the workflow, or the Workflow file. Its input typed with the service takes the
+    sign-in. The run is about one item of the sign-in: its key is what ``subject`` gives,
+    or else the field that the Watcher file names in ``key``, and it shows itself by the
+    field that the file names in ``title``. Each run waits on its item. An event that
+    names no key starts the run on the sign-in itself, and each such run waits on it."""
+    model = registry.event_registry[name]
+    event = {field: value for field, value in published.items() if field in model.model_fields}
     given = {"event": event, "now": TemplateTime.now(UTC)}
+    # Only a Watcher file names the key and the title of the item of its event.
+    emits = None if issubclass(model, WebhookEvent) else model.emits
     sign_in = published.get("sign_in")
     connection = await Connection.get_or_none(sign_in) if sign_in else None
     listed = []
@@ -2211,16 +2217,38 @@ async def take_event(session: AsyncSession, name: str, published: dict) -> list[
             }
         record = listener.records[manifest.record] if manifest.record else None
         key = record and next(field for field in record.fields if field.key)
+        item_name = emits.key if emits and listener.subject is Connection else None
+        is_item = listener.subject is Connection and bool(run.subject or item_name)
+        value = None
         try:
             if not await event_matches(run, given):
                 continue
-            lookup = await get_event_key(run.lookup, key, given) if key else None
+            if run.subject and key:
+                value = await fill_template(run.subject, key, given)
+            elif run.subject:
+                # The key of an item is a text, and the key of a row has the type of its field.
+                template = get_template_from_text(run.subject, is_typed=False)
+                value = await template.render_async(**given)
+            elif key or item_name:
+                value = event.get(key.name if key else item_name)
         except constants.TEMPLATE_ERRORS as error:
             reason = " ".join(str(error).splitlines())
             logger.info("The event %s did not start %s: %s", name, manifest.name, reason)
             continue
-        if lookup:
-            _, value = lookup
+        shown = {}
+        if is_item:
+            if is_empty(value):
+                logger.info(
+                    "The event %s did not start %s: it gives no key of an item.",
+                    name,
+                    manifest.name,
+                )
+                continue
+            rows = [Connection(connection.service, connection.row, str(value))]
+            title = emits.title and event.get(emits.title)
+            if not is_empty(title):
+                shown = {"key": str(title)}
+        if key:
             if is_empty(value):
                 continue
             try:
@@ -2228,7 +2256,7 @@ async def take_event(session: AsyncSession, name: str, published: dict) -> list[
                     python_types.value_type(key, listener.records)
                 ).validate_python(value)
             except pydantic.ValidationError as error:
-                if run.lookup:
+                if run.subject:
                     logger.info(
                         "The event %s did not start %s: %s", name, manifest.name, get_reasons(error)
                     )
@@ -2251,8 +2279,8 @@ async def take_event(session: AsyncSession, name: str, published: dict) -> list[
                 listed.append(start | {"reason": reason})
             continue
         if listener.subject is Connection:
-            start = await get_event_start(session, listener, values | held, connection)
-            listed.append(start | {"account": connection.owner_id})
+            start = await get_event_start(session, listener, values | held, rows[0])
+            listed.append(start | {"account": connection.owner_id} | shown)
         else:
             for row in rows:
                 listed.append(await get_event_start(session, listener, values, row))

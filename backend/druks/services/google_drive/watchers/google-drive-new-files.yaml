@@ -8,5 +8,7 @@ runs:
 emits:
   name: google_drive.file_created
   label: A new file is added to Google Drive
+  key: file_id
+  title: name
   fields: [file_id, name, mime_type, folder_id, owner, url]
 call: google_drive.list_new_files

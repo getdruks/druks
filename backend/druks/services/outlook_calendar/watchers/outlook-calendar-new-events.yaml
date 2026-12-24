@@ -8,6 +8,8 @@ runs:
 emits:
   name: outlook_calendar.event_created
   label: A new event is added to Outlook Calendar
+  key: event_id
+  title: title
   fields:
     - event_id
     - title
