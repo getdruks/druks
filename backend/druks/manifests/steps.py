@@ -236,9 +236,7 @@ def declare_steps(
     approvals = {field.name: field for field in columns if field.type == "approval"}
     field_inputs = [entry for entry in workflow.inputs if entry.name in column_names]
     link_keys = {
-        field.name: next(key.name for key in records[field.type].fields if key.key)
-        for field in columns
-        if field.type in records
+        field.name: records[field.type].key_field.name for field in columns if field.type in records
     }
     file_names = {field.name for field in columns if field.type == "file"}
     file_inputs = {
@@ -2747,7 +2745,9 @@ async def save_rows(
     table = getattr(module, listed.name).__table__
     app = registry.get_app_by_module(module.__name__)
     owner_link = table.c[owner.link_column]
-    key = next((each.name for each in listed.fields if each.key), None)
+    key = ""
+    if listed.key_field:
+        key = listed.key_field.name
     links = [each for each in listed.fields if each.type in records and not each.many]
     lists = [each for each in listed.fields if each.type in records and each.many]
     approvals = [each.name for each in listed.fields if each.type == "approval"]

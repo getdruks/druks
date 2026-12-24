@@ -1490,9 +1490,12 @@ a.dui-status:hover { text-decoration: underline; }
 .dui-table .dui-table-select { width: 44px; padding-right: 0; }
 .dui-table tbody tr:last-child > * { border-bottom: none; }
 .dui-table tbody tr:hover > * { background: var(--druks-color-surface-subtle); }
-.dui-table tbody tr[tabindex] { cursor: pointer; }
-.dui-table tbody tr[tabindex]:focus-visible { outline: 2px solid var(--druks-color-accent); outline-offset: -2px; }
-.dui-table tbody tr:is([aria-current='true'], [data-selected='true']:not([tabindex])) > * { background: var(--druks-color-selection-surface); }
+.dui-table tbody tr:has(.dui-show-detail) { cursor: pointer; }
+.dui-table th:has(> .dui-show-detail) { position: relative; }
+.dui-show-detail { position: absolute; inset-inline-end: 6px; top: 50%; transform: translateY(-50%); }
+/* The keyboard opens the panel with this button. With the mouse, a press on the row opens it. */
+.dui-show-detail:not(:focus-visible) { clip-path: inset(50%); }
+.dui-table tbody tr:is([aria-current='true'], [data-selected='true']:not(:has(.dui-show-detail))) > * { background: var(--druks-color-selection-surface); }
 .dui-table .dui-value { display: flex; }
 .dui-table .dui-value > * { overflow: hidden; text-overflow: ellipsis; }
 .dui-table :is(.dui-link, .dui-status) { display: inline-block; max-width: 100%; vertical-align: middle; overflow: hidden; text-overflow: ellipsis; }

@@ -26,6 +26,9 @@ function isGateClosedError(error: unknown) {
   return error instanceof ApiError && [404, 409].includes(error.status)
 }
 
+// With one of these, Druks refuses a start because someone started the workflow again first.
+const STARTED_AGAIN_CODES = ['RUN_NOT_FAILED', 'RUN_NOT_LATEST', 'SUBJECT_BUSY']
+
 export function WorkflowFailure({ status }: { status: SubjectStatus }) {
   const { app } = useContext(PagesContext)
   const { showMessage } = useContext(ActionMessageContext)
@@ -38,8 +41,7 @@ export function WorkflowFailure({ status }: { status: SubjectStatus }) {
       showMessage({ role: 'status', text: message })
     },
     async onError(error) {
-      // Someone started the workflow again first, and the refusal names a run.
-      if (error instanceof ApiError && error.status === 409) {
+      if (error instanceof ApiError && STARTED_AGAIN_CODES.includes(error.code)) {
         await queryClient.invalidateQueries({ queryKey: ['page', app], type: 'active' })
         showMessage({ role: 'alert', text: 'This workflow already started again.' })
       } else {

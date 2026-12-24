@@ -356,6 +356,26 @@ it('keeps the form and the typed text when the answer comes during Edit', async 
   expect((screen.getByRole('textbox', { name: 'Title' }) as HTMLInputElement).value).toBe('Launch video, second cut')
 })
 
+it('shows the message of the answer when the person opens Edit during the wait', async () => {
+  openRow()
+  const button = await screen.findByRole('button', { name: 'Continue' })
+  let finishRead!: (page: PageSnapshot) => void
+  vi.mocked(api.readPage).mockReturnValueOnce(new Promise((resolve) => {
+    finishRead = resolve
+  }))
+  fireEvent.click(button)
+  await waitFor(() => expect(api.readPage).toHaveBeenCalledWith('posts', '/reply/1'))
+
+  await act(async () => { window.history.pushState(null, '', '?edit=1') })
+  await screen.findByRole('heading', { name: /Launch video/ })
+  await act(async () => finishRead(rowPage('reply', questionLinks.slice(1))))
+
+  const message = (await screen.findByText('Launch video', { selector: 'strong' })).closest('[role="status"]')
+  expect(message?.textContent).toBe('Answer sent for Launch video.')
+  expect(window.location.pathname).toBe('/posts/post/1')
+  expect(window.location.search).toBe('?edit=1')
+})
+
 it('stays on the page that the person opened before Druks accepted the answer', async () => {
   openRow('reply')
   const button = await screen.findByRole('button', { name: 'Continue' })

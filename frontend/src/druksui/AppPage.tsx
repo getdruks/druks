@@ -23,10 +23,10 @@ import { AppSurface } from './AppSurface'
 import { Blocks } from './Blocks'
 import { Controls, SubjectStatus, WorkflowLine } from './DataBlocks'
 import { Fields } from './Fields'
+import { formsNeedFreshValues } from './fieldValues'
 import { LinkControl } from './LinkControl'
 import {
   followedSubjects,
-  formsNeedFreshValues,
   gateRuns,
   hrefForLink,
   hrefUnder,
@@ -285,7 +285,8 @@ export function AppPage({ app, page }: { app: string; page: string }) {
         const sent: ActionMessage = { role: 'status', text: `Answer sent for **${title}**.` }
         // Another page would discard what the person typed in the form of this row.
         if (new URLSearchParams(window.location.search).get('edit') === '1') {
-          showMessage(sent)
+          // The person opened Edit after the answer, so the address is a new one.
+          showMessage(sent, location + window.location.search)
           return
         }
         const destination = waitingPath ?? appHome(app)

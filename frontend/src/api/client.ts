@@ -88,11 +88,13 @@ export class UnauthorizedError extends Error {}
 export class ApiError extends Error {
   readonly status: number
   readonly detail: unknown
+  readonly code: string
 
-  constructor(message: string, status: number, detail: unknown) {
+  constructor(message: string, status: number, detail: unknown, code = '') {
     super(message)
     this.status = status
     this.detail = detail
+    this.code = code
   }
 }
 
@@ -105,10 +107,12 @@ export const SESSION_EXPIRED_EVENT = 'druks:session-expired'
 async function throwApiError(response: Response, path: string): Promise<never> {
   const body = await response.text().catch(() => '')
   let detail: unknown
+  let code = ''
   let isFromDruks = false
   try {
     const error = JSON.parse(body)
     detail = error.detail ?? error.message
+    if (typeof error.code === 'string') code = error.code
     isFromDruks = typeof error.error === 'string' || typeof error.code === 'string'
   } catch {
     // not JSON — fall through to the status line
@@ -127,7 +131,7 @@ async function throwApiError(response: Response, path: string): Promise<never> {
     window.dispatchEvent(new Event(IDENTITY_INVALIDATED_EVENT))
     throw new UnauthorizedError(message)
   }
-  throw new ApiError(message, response.status, detail)
+  throw new ApiError(message, response.status, detail, code)
 }
 
 const SAME_ORIGIN: RequestCredentials = 'same-origin'

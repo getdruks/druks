@@ -13,6 +13,7 @@ import { Menu } from '../components/Menu'
 import { MessageBar } from '../components/MessageBar'
 import { LinkControl } from './LinkControl'
 import { Fields } from './Fields'
+import { startingValue } from './fieldValues'
 import {
   hrefForLink,
   isOutbound,
@@ -22,7 +23,6 @@ import {
   pageQueryKey,
   PagesContext,
   RegionContext,
-  startingValue,
 } from './pages'
 import './Form.css'
 
