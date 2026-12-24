@@ -1442,6 +1442,7 @@ async def runtime(tmp_path_factory):
             REPLY_WORKFLOW_FILE.replace("NAME", name).replace("CALL", call)
         )
     shutil.copy(Path(__file__).parent / "vendor-review.yaml", data_dir / "manifests")
+    shutil.copy(Path(__file__).parent / "bulletin.yaml", data_dir / "manifests")
     shutil.copy(Path(__file__).parent / "mailgun.yaml", data_dir / "manifests")
     restore_webhooks = snapshot_webhooks()
 
@@ -1570,6 +1571,8 @@ async def runtime(tmp_path_factory):
     service_registry.register(import_module("druks.services.facebook_pages").FacebookPages)
     configure_settings(Settings(database_url=URL, data_dir=data_dir))  # pyright: ignore[reportCallIssue]
     loader.load_installed_apps()
+    # DBOS takes the workflow of the package of Bulletin only before it starts.
+    app_registry.get("bulletin").discover()
     workflow = get_workflow("run_peers.score_peer")
 
     class Relay(Workflow):
@@ -1631,7 +1634,9 @@ async def runtime(tmp_path_factory):
         restore_apps()
         for name in set(Base.metadata.tables) - tables:
             Base.metadata.remove(Base.metadata.tables[name])
-        for name in [name for name in sys.modules if name.startswith("druks_manifest_")]:
+        for name in [
+            name for name in sys.modules if name.startswith(("druks_manifest_", "bulletin_code"))
+        ]:
             del sys.modules[name]
 
 
@@ -5826,3 +5831,89 @@ async def test_a_reply_that_meta_refuses_fails_the_run_with_the_reason_of_meta(
         "https://graph.facebook.com/v27.0/ig-1/messages with HTTP 400: (#10) This message is "
         "sent outside of allowed window.",
     )
+
+
+@pytest.fixture
+def receiver(monkeypatch):
+    """The receiver of the posts of Bulletin, at ``posts.bulletin.example``. It keeps each
+    request, and ``deliveries`` holds one text for each key: a key that it saw before
+    adds no delivery. A test sets ``failures`` to make it keep a
+    delivery and then answer that many requests with HTTP 500."""
+    fake = SimpleNamespace(requests=[], deliveries={}, failures=0)
+    send = httpx.AsyncHTTPTransport.handle_async_request
+
+    def handle(request: httpx.Request) -> httpx.Response:
+        fake.requests.append(request)
+        key = request.headers["Idempotency-Key"]
+        known = key in fake.deliveries
+        fake.deliveries.setdefault(key, json.loads(request.content)["text"])
+        if not known and fake.failures:
+            fake.failures -= 1
+            return httpx.Response(500)
+        return httpx.Response(200)
+
+    async def handle_async_request(self, request):
+        if request.url.host != "posts.bulletin.example":
+            return await send(self, request)
+        return await httpx.MockTransport(handle).handle_async_request(request)
+
+    monkeypatch.setattr(httpx.AsyncHTTPTransport, "handle_async_request", handle_async_request)
+    return fake
+
+
+async def add_post(runtime, title, **fields):
+    return await add_row(
+        runtime.engine,
+        get_workflow("bulletin.write").subject,
+        title=title,
+        address="https://posts.bulletin.example/in",
+        **fields,
+    )
+
+
+async def get_post(runtime, post):
+    table = get_workflow("bulletin.write").subject.__table__
+    async with get_session(runtime.engine) as session:
+        return (
+            await session.execute(
+                select(table.c.text, table.c.delivered_at).where(table.c.id == post.id)
+            )
+        ).one()
+
+
+@pytest.mark.parametrize(
+    ("control", "stopped"),
+    [("continue", []), ("stop", ["review: stopped by op@example.com"])],
+)
+async def test_bulletin_writes_the_text_of_a_post_and_a_person_continues_or_stops(
+    runtime, box, control, stopped
+):
+    post = await add_post(runtime, f"Launch, {control}", brief="We ship on Friday.")
+    box.run_agent = answering({"text": "# We ship on Friday"}, agent="bulletin.draft")
+
+    run_id = await get_workflow("bulletin.write").start({}, subject=post)
+    await wait_for_the_ask(runtime.engine, run_id)
+
+    prompt = box.run_agent.await_args.kwargs["prompt"]
+    assert prompt == f"Write the post Launch, {control} from this brief: We ship on Friday."
+    assert (await get_post(runtime, post)).text == "# We ship on Friday"
+    await answer_the_ask(runtime.engine, run_id, control, {})
+    run = await wait_for_the_end(runtime.engine, run_id)
+    assert (run.state, run.failure) == (RunState.FINISHED, None)
+    assert await list_feed_lines(runtime, "run.stopped", post) == stopped
+
+
+@pytest.mark.parametrize("failures", [0, 1])
+async def test_bulletin_delivers_a_post_one_time_also_when_the_receiver_fails_after_it_got_it(
+    runtime, receiver, failures
+):
+    post = await add_post(runtime, f"Notes, {failures}", text="# Notes")
+    receiver.failures = failures
+
+    run_id = await get_workflow("bulletin.deliver").start(subject=post)
+
+    run = await wait_for_the_end(runtime.engine, run_id)
+    assert (run.state, run.failure) == (RunState.FINISHED, None)
+    assert len(receiver.requests) == failures + 1
+    assert receiver.deliveries == {f"{run_id}:deliver": "# Notes"}
+    assert (await get_post(runtime, post)).delivered_at
