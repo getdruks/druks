@@ -93,6 +93,7 @@ from druks.durable.engine import (
     bound_session,
     enqueue_in_transaction,
     get_dbos_client,
+    is_dbos_initialized,
     register_schedule,
     register_task_schedule,
     step_session,
@@ -150,6 +151,8 @@ from druks.registry import (
     get_app_by_module,
     get_app_name,
     get_instruction,
+    get_workflow,
+    iter_workflows,
     service_registry,
     workflow_registry,
 )
@@ -855,8 +858,9 @@ class _Task:
         self._scheduled_entry: Callable | None = None
 
         # DBOS only warns on a duplicate durable name. It keeps the last registration. An
-        # enqueue then runs the other body, with no error.
-        if self.name in _get_or_create_dbos_registry().workflow_info_map:
+        # enqueue then runs the other body, with no error. DBOS knows no workflow class
+        # before launch(), so the registry of Druks answers for those.
+        if get_workflow(self.name) or self.name in _get_or_create_dbos_registry().workflow_info_map:
             raise WorkflowError(
                 f"task {self.name} shares its durable name with a registered workflow "
                 "or task. Two capabilities cannot share a durable identity. Rename one."
@@ -1437,7 +1441,6 @@ class Workflow:
         if "dispatch" in vars(cls):
             cls.dispatch = _bind_dispatch(vars(cls)["dispatch"])
         _wrap_steps(cls)
-        _register_entry(cls)
         registry.register(cls)
 
     def __init__(self) -> None:
@@ -2043,6 +2046,14 @@ class Workflow:
                 "start() cannot run inside a @step, because DBOS starts a run only from a "
                 "workflow body. Call it there."
             )
+        # DBOS never runs a queued start of a workflow that it does not know. A start in a
+        # workflow body reads _entry, which a subclass inherits, and runs the parent.
+        if is_dbos_initialized() and "_entry" not in vars(cls):
+            raise WorkflowError(
+                f"The workflow '{cls.kind}' did not start, because Python defined it after "
+                "Druks registered the workflows with DBOS. Declare it in a workflows.py of "
+                "the app."
+            )
         async with bound_session() as session:
             account = await cls._get_run_account(session, account_id or current_account_id.get())
             account_id = account.id
@@ -2368,6 +2379,14 @@ def _register_entry(cls: type[Workflow]) -> None:
     if cls.every:
         fire = _dispatch_instance if cls.dispatch else _run_scheduled_instance
         register_schedule(cls, partial(fire, cls))
+
+
+def register_workflows() -> None:
+    """Register each declared workflow with DBOS, which runs it in this process. A second
+    call registers only the workflows that Python defined after the first."""
+    for workflow in iter_workflows():
+        if "_entry" not in vars(workflow):
+            _register_entry(workflow)
 
 
 @dataclass(frozen=True)
