@@ -2152,14 +2152,19 @@ async def fill_event_values(
     return values
 
 
-async def get_event_key(
-    lookup: dict[str, str], field: spec.Field, given: dict
-) -> tuple[str, object]:
-    """The name that gives the key of the row and its value."""
+async def get_owner_lookup(
+    lookup: dict[str, str], owner: spec.Record, given: dict
+) -> tuple[str, spec.Field, object]:
+    """The name that finds the owner row of an event, the field of ``owner`` that the
+    name gives a value for, and that value. ``lookup`` names the field as
+    ``<Record>.<field>``. Without ``lookup``, the event gives the key of ``owner`` under
+    the name of the key field."""
     if lookup:
         [(name, text)] = lookup.items()
-        return name, await fill_template(text, field, given)
-    return field.name, given["event"].get(field.name)
+        [field] = [field for field in owner.fields if field.name == name.partition(".")[2]]
+        return name, field, await fill_template(text, field, given)
+    field = owner.key_field
+    return field.name, field, given["event"].get(field.name)
 
 
 async def take_event(session: AsyncSession, name: str, published: dict) -> list[dict]:
@@ -2353,11 +2358,11 @@ async def save_row(
     Under the event, ``fields`` maps a field of the record to a template. Druks leaves
     out a line that reads a field that the delivery lacks. The map can include the key.
     With ``saves.in``, the key names a row in the list of one owner row. The event gives
-    the key of the owner under the name of its key field or through the template in
-    ``lookup``. If the key names no owner row or more than one, Druks saves nothing and
-    writes one line to the log. A new or changed row in the list changes the owner row
-    and starts no ``onRecordAdd`` run. Druks checks ``onRecordChange`` for both rows
-    together."""
+    the key of the owner under the name of its key field, or ``lookup`` names a field of
+    the owner and gives its value in a template. If the value is empty, or names no
+    owner row or more than one, Druks saves nothing and writes one line to the log. A
+    new or changed row in the list changes the owner row and starts no ``onRecordAdd``
+    run. Druks checks ``onRecordChange`` for both rows together."""
     manifest = app.manifest
     records = {each.name: each for each in manifest.records}
     module = sys.modules[f"{app.package}.manifest"]
@@ -2366,14 +2371,13 @@ async def save_row(
     key = record.key_field
     list_name = record.saves.list_name
     owner = records[list_name.partition(".")[0]] if list_name else None
-    owner_key_field = owner and owner.key_field
     save = record.saves.on_event[name]
     fields = [field for field in record.fields if field.takes_event_value(records)]
     try:
         if not await event_matches(save, given):
             return []
         values = await fill_event_values(fields, save.fields, given)
-        lookup = await get_event_key(save.lookup, owner_key_field, given) if owner else None
+        owner_lookup = await get_owner_lookup(save.lookup, owner, given) if owner else None
     except constants.TEMPLATE_ERRORS as error:
         reason = " ".join(str(error).splitlines())
         logger.info("The event %s saved no %s: %s", name, record.name, reason)
@@ -2382,6 +2386,16 @@ async def save_row(
     if is_empty(values.get(key.name)):
         logger.info("The event %s saved no %s: its key '%s' is empty.", name, record.name, key.name)
         return []
+    if owner_lookup:
+        lookup_name, owner_field, owner_value = owner_lookup
+        if is_empty(owner_value):
+            logger.info(
+                "The event %s saved no %s: the value of '%s' for the owner row is empty.",
+                name,
+                record.name,
+                lookup_name,
+            )
+            return []
     types = {
         field.name: (python_types.value_type(field, records) | None, None)
         for field in fields
@@ -2396,11 +2410,12 @@ async def save_row(
         values = body_model.model_validate(values).model_dump()
         identity = {key.name: values[key.name]}
 
-        if lookup:
-            key_name, owner_key = lookup
-            key_type = pydantic.TypeAdapter(python_types.value_type(owner_key_field, records))
-            owner_key = key_type.validate_python(owner_key)
-            owner_id = await actions.get_linked_row_id(session, module, owner, key_name, owner_key)
+        if owner_lookup:
+            value_type = pydantic.TypeAdapter(python_types.value_type(owner_field, records))
+            owner_value = value_type.validate_python(owner_value)
+            owner_id = await actions.get_linked_row_id(
+                session, module, owner, lookup_name, owner_value, field=owner_field
+            )
             identity[owner.link_column] = owner_id
             changed[owner.name, owner_id] = {owner.name, list_name}
 

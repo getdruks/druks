@@ -1110,7 +1110,8 @@ class Installation:
         """Check the ``saves`` of ``record``: each event finds one row by the key, and
         the row belongs to no person. The event of a watcher on a
         sign-in needs one ``user`` field, which takes the person who signed in.
-        With ``saves.in``, the event also names one owner row by its key."""
+        With ``saves.in``, the event also names one owner row, by its key or by a
+        ``text`` field that ``lookup`` names."""
         saves = record.saves
         owners_by_list = {
             f"{owner}.{field}": records[owner]
@@ -1209,12 +1210,26 @@ class Installation:
                 owner_lookup = owner_key and f"{owner.name}.{owner_key.name}"
                 if save.lookup and not saves.list_name:
                     yield f"{event_key}.lookup", "'lookup' needs 'saves.in'. Remove 'lookup'."
-                elif owner_lookup and save.lookup and owner_lookup not in save.lookup:
-                    yield (
-                        f"{event_key}.lookup",
-                        f"The key of '{owner.name}' is '{owner_key.name}'. "
-                        f"Use '{owner_lookup}' in 'lookup'.",
-                    )
+                elif owner_lookup and save.lookup:
+                    [lookup] = save.lookup
+                    owner_name, _, field_name = lookup.partition(".")
+                    owner_fields = {field.name: field for field in owner.fields}
+                    field = owner_fields.get(field_name) if owner_name == owner.name else None
+                    if not field:
+                        yield (
+                            f"{event_key}.lookup",
+                            f"'lookup' names '{lookup}', and that is no field of "
+                            f"'{owner.name}'. Name a field as '{owner.name}.<field>', such as "
+                            f"'{owner_lookup}'.",
+                        )
+                    # A field with no type is a text field.
+                    elif not field.key and (field.type not in (None, "text") or field.many):
+                        yield (
+                            f"{event_key}.lookup",
+                            f"'lookup' names '{lookup}', and '{field_name}' is no key and no "
+                            "'text' field without 'many'. Druks finds the owner row by one "
+                            f"of them. Use '{owner_lookup}' or such a field in 'lookup'.",
+                        )
                 elif owner_key and not save.lookup and owner_key.name not in event_fields:
                     yield (
                         event_key,
