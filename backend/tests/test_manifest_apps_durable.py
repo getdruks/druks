@@ -2070,6 +2070,37 @@ async def test_a_listed_row_that_leaves_out_its_key_fails_the_run(runtime, box):
     )
 
 
+async def test_an_agent_changes_only_the_fields_that_writes_names(runtime, box):
+    tier = get_workflow("vendor_review.tier_buyer")
+    plan_class = sys.modules[tier.__module__].Plan
+    buyer = await add_row(runtime.engine, tier.subject, name="tiered")
+    for code, stored_tier in [("team", "free"), ("pro", "team")]:
+        await add_row(
+            runtime.engine,
+            plan_class,
+            code=code,
+            summary="Kept",
+            tier=stored_tier,
+            _buyer_id=buyer.id,
+        )
+    plans = [
+        {"code": "team", "tier": "team"},
+        {"code": "pro", "tier": None},
+        {"code": "solo", "tier": "free"},
+    ]
+    box.run_agent = answering({"plans": plans}, agent="vendor_review.tier_plans")
+
+    run = await wait_for_the_end(runtime.engine, await tier.start(subject=buyer))
+
+    assert (run.state, run.failure) == (RunState.FINISHED, None)
+    columns = ("code", "summary", "tier")
+    assert await list_rows(runtime.engine, plan_class, *columns, _buyer_id=buyer.id) == [
+        ("team", "Kept", "team"),
+        ("pro", "Kept", None),
+        ("solo", None, "free"),
+    ]
+
+
 async def test_an_answer_replaces_the_rows_of_a_listed_record_with_no_key(runtime, box):
     read = get_workflow("run_peers.read_product")
     sighting_class = sys.modules[read.__module__].Sighting
