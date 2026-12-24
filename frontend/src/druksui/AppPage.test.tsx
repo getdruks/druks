@@ -296,6 +296,35 @@ describe('a declared page', () => {
 })
 
 describe('tabs', () => {
+  it('keeps the count of all rows in the tab and in the title of the table on each page, from one read', async () => {
+    readPage.mockClear()
+    renderAt('/field_notes/recent', 'recent_notes', {
+      ...NOTES,
+      tabCounts: { recent_notes: 62 },
+      blocks: [{
+        block: 'table',
+        title: 'Recent notes',
+        columns: [{ label: 'Note', align: 'start' }],
+        rows: Array.from({ length: 62 }, (_, index) => ({
+          cells: [{ value: 'text', text: `Note ${index + 1}`, description: '', link: null }],
+          detail: '',
+          key: '',
+        })),
+        empty: null,
+        select: '',
+        actions: [],
+      }],
+    })
+
+    fireEvent.click(await screen.findByRole('button', { name: 'Next' }))
+    expect(screen.getByText('11 to 20 of 62')).toBeTruthy()
+    expect(screen.getByRole('heading', { name: 'Recent notes 62' })).toBeTruthy()
+    expect(screen.getByRole('link', { current: 'page' }).textContent).toBe('recent notes 62')
+    fireEvent.click(screen.getByRole('button', { name: 'Previous' }))
+    expect(screen.getByText('Note 1')).toBeTruthy()
+    expect(readPage).toHaveBeenCalledTimes(1)
+  })
+
   it('shows the parent first, then its static children in declaration order', async () => {
     renderAt('/field_notes', 'notes', NOTES)
 

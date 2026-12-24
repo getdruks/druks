@@ -5,7 +5,7 @@ import { Router } from 'wouter'
 import { memoryLocation } from 'wouter/memory-location'
 
 import { api } from '../api/client'
-import type { Action, Block, Operation, PageEntry, SubjectStatus, SubjectStatusValue, Value } from '../api/types'
+import type { Action, Block, Operation, PageEntry, SubjectStatus, SubjectStatusValue, TableRow, Value } from '../api/types'
 import { ActionMessageProvider } from '../components/MessageBar'
 import { Blocks } from './Blocks'
 import { PagesContext } from './pages'
@@ -633,6 +633,103 @@ describe('Table', () => {
     ])
 
     expect(screen.getByRole('complementary').getAttribute('aria-label')).toBe('peer-7')
+  })
+
+  describe('with more than ten rows', () => {
+    function peerRows(count: number, select = false): TableRow[] {
+      return Array.from({ length: count }, (_, index) => ({
+        cells: [{ value: 'text', text: `Peer ${index + 1}`, description: '', link: null }],
+        detail: `Detail ${index + 1}`,
+        key: select ? String(index + 1) : '',
+      }))
+    }
+
+    function listShownPeers() {
+      return within(screen.getByRole('table')).getAllByRole('row').slice(1).map((row) => row.textContent)
+    }
+
+    it('shows ten rows at a time, in order, and says which of all the rows', () => {
+      renderBlocks([{ ...peers, rows: peerRows(25) }])
+
+      const pager = within(screen.getByRole('navigation', { name: 'Pages of Peers' }))
+      expect(pager.getByText('1 to 10 of 25').getAttribute('aria-live')).toBe('polite')
+      expect(pager.queryByRole('button', { name: 'Previous' })).toBeNull()
+      expect(listShownPeers()).toEqual(Array.from({ length: 10 }, (_, index) => `Peer ${index + 1}`))
+      expect(screen.getByRole('heading', { name: 'Peers 25' })).toBeTruthy()
+
+      fireEvent.click(pager.getByRole('button', { name: 'Next' }))
+      expect(pager.getByText('11 to 20 of 25')).toBeTruthy()
+      expect(pager.getAllByRole('button').map((button) => button.textContent)).toEqual(['Previous', 'Next'])
+      expect(listShownPeers()[0]).toBe('Peer 11')
+
+      fireEvent.click(pager.getByRole('button', { name: 'Next' }))
+      expect(pager.getByText('21 to 25 of 25')).toBeTruthy()
+      expect(pager.queryByRole('button', { name: 'Next' })).toBeNull()
+      expect(listShownPeers()).toEqual(['Peer 21', 'Peer 22', 'Peer 23', 'Peer 24', 'Peer 25'])
+      expect(screen.getByRole('heading', { name: 'Peers 25' })).toBeTruthy()
+
+      fireEvent.click(pager.getByRole('button', { name: 'Previous' }))
+      expect(listShownPeers()[0]).toBe('Peer 11')
+    })
+
+    it('has no pager for ten rows, and one above a table with no title for eleven', () => {
+      const table = { ...peers, title: '', rows: peerRows(10) }
+      const { rerender } = render(<Blocks blocks={[table]} />)
+      expect(screen.queryByRole('navigation')).toBeNull()
+
+      rerender(<Blocks blocks={[{ ...table, rows: peerRows(11) }]} />)
+      const pager = screen.getByRole('navigation', { name: 'Pages of the table' })
+      expect(pager.compareDocumentPosition(screen.getByRole('table'))).toBe(Node.DOCUMENT_POSITION_FOLLOWING)
+      fireEvent.click(within(pager).getByRole('button', { name: 'Next' }))
+      expect(listShownPeers()).toEqual(['Peer 11'])
+    })
+
+    it('shows the detail of a row of the page that is open', () => {
+      renderBlocks([{ ...peers, rows: peerRows(25) }])
+
+      expect(screen.getByRole('complementary').textContent).toBe('Detail 1')
+      fireEvent.click(screen.getByRole('button', { name: 'Next' }))
+      expect(screen.getByRole('complementary').textContent).toBe('Detail 11')
+      fireEvent.keyDown(screen.getByRole('row', { name: 'Peer 12' }), { key: 'Enter' })
+      expect(screen.getByRole('complementary').textContent).toBe('Detail 12')
+      fireEvent.click(screen.getByRole('button', { name: 'Previous' }))
+      expect(screen.getByRole('complementary').textContent).toBe('Detail 1')
+    })
+
+    it('keeps the checked rows of another page, and checks only the rows of the open page at once', () => {
+      renderBlocks([{ ...peers, rows: peerRows(11, true), select: 'peer_ids' }])
+
+      fireEvent.click(screen.getByRole('checkbox', { name: 'Select Peer 7' }))
+      const all = () => screen.getByRole('checkbox', { name: 'Select all rows' }) as HTMLInputElement
+      expect(all().indeterminate).toBe(true)
+      fireEvent.click(screen.getByRole('button', { name: 'Next' }))
+      expect(all().indeterminate).toBe(false)
+      expect(all().checked).toBe(false)
+
+      fireEvent.click(all())
+      expect(screen.getByRole('checkbox', { name: 'Select Peer 11', checked: true })).toBeTruthy()
+      fireEvent.click(screen.getByRole('button', { name: 'Previous' }))
+      expect(screen.getAllByRole('checkbox', { checked: true }).map((box) => box.getAttribute('aria-label'))).toEqual([
+        'Select Peer 7',
+      ])
+
+      fireEvent.click(all())
+      fireEvent.click(all())
+      expect(screen.queryAllByRole('checkbox', { checked: true })).toHaveLength(0)
+      fireEvent.click(screen.getByRole('button', { name: 'Next' }))
+      expect(screen.getByRole('checkbox', { name: 'Select Peer 11', checked: true })).toBeTruthy()
+    })
+
+    it('shows the last page when a fresh read has fewer rows than the open page needs', () => {
+      const table = { ...peers, rows: peerRows(25) }
+      const { rerender } = render(<Blocks blocks={[table]} />)
+      fireEvent.click(screen.getByRole('button', { name: 'Next' }))
+      fireEvent.click(screen.getByRole('button', { name: 'Next' }))
+
+      rerender(<Blocks blocks={[{ ...table, rows: peerRows(20) }]} />)
+      expect(screen.getByText('11 to 20 of 20')).toBeTruthy()
+      expect(screen.queryByRole('button', { name: 'Next' })).toBeNull()
+    })
   })
 })
 

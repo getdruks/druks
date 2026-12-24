@@ -2120,6 +2120,8 @@ class Table:
 ```
 
 The shell shows the number of rows beside each table title.
+The shell shows 10 rows of a table at a time, with **Next** and **Previous**
+to reach the other rows.
 Every row must have one cell for each column. With no rows the shell shows
 `empty`. If the table has a title, the shell shows the title and 0 above
 `empty`. With no rows and no `empty`, the shell shows nothing.
