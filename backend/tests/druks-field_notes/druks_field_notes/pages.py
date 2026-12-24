@@ -71,7 +71,7 @@ async def recent_notes():
                         operation="write_note",
                         fields=[ui.TextField(name="body", label="Note", is_required=True)],
                     ),
-                    ui.Link("Open full page", page="new_note", arguments={"edit": 1}),
+                    ui.Link("Open full page", page="new_note"),
                 ],
             )
         ],
@@ -135,14 +135,13 @@ async def recent_notes():
 
 
 @ui.page("/notes/new")
-async def new_note(edit: str = ""):
+async def new_note():
     return ui.Page(
         "Write a note",
         blocks=[
             ui.Callout("An agent writes its gist.", tone="info", title="One line is enough"),
             ui.Divider(),
             ui.Form(
-                layout="inplace" if edit == "1" else "stack",
                 title="New note",
                 description="What did you see?",
                 fields=[
@@ -166,15 +165,38 @@ async def new_note(edit: str = ""):
 
 
 @ui.page("/notes/{note_id}", subject=Note)
-async def note(note_id: int):
+async def note(note_id: int, edit: bool = False):
     found = await Note.get(id=note_id)
+    arguments = {"note_id": found.id}
+    if edit:
+        cancel = ui.Link("Cancel", page="note", arguments=arguments)
+        controls = [cancel]
+        body = ui.Form(
+            layout="inplace",
+            fields=[
+                ui.TextAreaField(
+                    name="body", label="Note", value=found.body, is_required=True, rows=3
+                )
+            ],
+            action=ui.Action(
+                label="Save",
+                operation="edit_note",
+                arguments=arguments,
+                tone="primary",
+                link=cancel,
+            ),
+        )
+    else:
+        controls = [ui.Link("Edit", page="note", arguments={**arguments, "edit": 1})]
+        body = ui.Markdown(found.body)
     return ui.Page(
         f"Note {note_id}",
         status=ui.SubjectStatus(found),
         parents=[ui.Link("Notes", page="notes")],
         description=found.gist or "Waiting for its gist.",
+        controls=controls,
         blocks=[
-            ui.Markdown(found.body),
+            body,
             ui.Card(
                 title="Gist",
                 description=found.gist or "Waiting for its gist.",

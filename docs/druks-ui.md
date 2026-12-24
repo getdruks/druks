@@ -1178,7 +1178,7 @@ A `page` names a declared page of the same app. `arguments` fills that page's
 route parameters. Each other argument goes in the query string. For example,
 `ui.Link("Edit", page="peer", arguments={"peer_id": 7, "edit": 1})` opens
 `/night_watch/peers/7?edit=1`. The page function reads the query value with
-`async def peer(peer_id: int, edit: str = "")`.
+`async def peer(peer_id: int, edit: bool = False)`.
 
 The shell resolves the page and its path against the page table. It shows a
 `Link` that it cannot resolve as broken, and names the page that it wanted. The
@@ -1723,7 +1723,7 @@ The shell stacks them with each label above its input. The cards follow
 the order of `fields`. The shared card appears at its first field and
 keeps its fields in order.
 
-For example, when `edit == "1"`, return the form in place of the block that
+For example, when `edit` is true, return the form in place of the block that
 shows the values. Put a Cancel link in `Page.controls`. Set the action's
 `link` to open the page without the query after Save. A page can have only
 one such form, including forms inside other blocks. It must use
@@ -1731,30 +1731,30 @@ one such form, including forms inside other blocks. It must use
 
 ```python
 @ui.page("/notes/{note_id}")
-async def note(note_id: int, edit: str = ""):
+async def note(note_id: int, edit: bool = False):
     found = await Note.get(id=note_id)
     arguments = {"note_id": note_id}
-    cancel = ui.Link("Cancel", page="note", arguments=arguments)
-    if edit != "1":
-        edit_link = ui.Link("Edit", page="note", arguments={**arguments, "edit": "1"})
-        return ui.Page(found.title, controls=[edit_link], blocks=[ui.Markdown(found.body)])
-    return ui.Page(
-        found.title,
-        controls=[cancel],
-        blocks=[
-            ui.Form(
-                layout="inplace",
-                fields=[ui.TextAreaField(name="body", label="Body", value=found.body)],
-                action=ui.Action(
-                    label="Save",
-                    operation="edit_note",
-                    arguments=arguments,
-                    tone="primary",
-                    link=cancel,
-                ),
-            )
-        ],
-    )
+    if edit:
+        cancel = ui.Link("Cancel", page="note", arguments=arguments)
+        return ui.Page(
+            found.title,
+            controls=[cancel],
+            blocks=[
+                ui.Form(
+                    layout="inplace",
+                    fields=[ui.TextAreaField(name="body", label="Body", value=found.body)],
+                    action=ui.Action(
+                        label="Save",
+                        operation="edit_note",
+                        arguments=arguments,
+                        tone="primary",
+                        link=cancel,
+                    ),
+                )
+            ],
+        )
+    edit_link = ui.Link("Edit", page="note", arguments={**arguments, "edit": 1})
+    return ui.Page(found.title, controls=[edit_link], blocks=[ui.Markdown(found.body)])
 ```
 
 ### Timeline

@@ -22,6 +22,10 @@ class Note(StoredSubject, ordering=("-created_at", "-id")):
         statement = select(cls).order_by(cls.created_at.desc(), cls.id.desc()).limit(limit)
         return list(await db_session().scalars(statement))
 
+    async def save_body(self, body: str) -> None:
+        self.body = body
+        await self.save()
+
     async def save_gist(self, gist: str) -> None:
         self.gist = gist
         await self.save()

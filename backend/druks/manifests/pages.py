@@ -940,8 +940,8 @@ def discover(app: type[App], manifest: spec.App) -> list[ModuleType]:
         return listing
 
     def make_row_page(record: spec.Record, name: str, field: spec.Field | None = None):
-        async def read_row(row_id: int, edit: str = "") -> ui.Page:
-            return await get_record_page(app, manifest, record, row_id, field, is_edit=edit == "1")
+        async def read_row(row_id: int, edit: bool = False) -> ui.Page:
+            return await get_record_page(app, manifest, record, row_id, field, is_edit=edit)
 
         # A page is named for its function, and Druks finds its app by its module.
         read_row.__name__ = name
