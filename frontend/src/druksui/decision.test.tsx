@@ -1,12 +1,14 @@
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query'
-import { act, cleanup, fireEvent, render, screen, waitFor } from '@testing-library/react'
+import { act, cleanup, fireEvent, render, screen, waitFor, within } from '@testing-library/react'
 import { afterEach, expect, it, vi } from 'vitest'
 import { Router } from 'wouter'
 
-import { api } from '../api/client'
+import { api, ApiError } from '../api/client'
 import { useSSE } from '../api/sse'
-import type { Block, Gate } from '../api/types'
+import type { Block, Gate, Link, PageSnapshot } from '../api/types'
+import { ActionMessages } from './ActionBar'
 import { AppPage } from './AppPage'
+import { pageQueryKey } from './pages'
 
 vi.mock('../api/client', async (original) => ({
   ...(await original<typeof import('../api/client')>()),
@@ -16,7 +18,7 @@ vi.mock('../api/sse', () => ({ useSSE: vi.fn() }))
 
 const parkedAt = '2026-09-06T00:00:00.123456Z'
 const run = 'run%?#é'
-const gateControls = (id: string): Block => ({
+const gateControls = (id: string): Extract<Block, { block: 'gate_controls' }> => ({
   block: 'gate_controls',
   subject: { subjectType: 'note', subjectId: 'a' },
   status: {
@@ -131,4 +133,165 @@ it('keeps direct app visits actionable', async () => {
   vi.mocked(api.getGate).mockResolvedValue(gate)
   mount([gateControls(run)], false)
   await waitFor(() => expect(screen.getByRole('button', { name: 'Approve' })).toBeTruthy())
+})
+
+const questionRows: Link[] = ['post', 'reply'].map((subjectType) => ({
+  block: 'link', label: '', page: '', arguments: {}, url: '', subject: { subjectType, subjectId: '1' },
+}))
+
+const answeredPage: PageSnapshot = {
+  title: 'Launch video', description: '', controls: [], follows: null, questionRows: [],
+  blocks: [{ block: 'text', text: 'Saved facts' }],
+}
+
+function rowPage(type: string, rows = questionRows): PageSnapshot {
+  const subject = { subjectType: type, subjectId: '1' }
+  const controls = { ...gateControls(type), subject }
+  return {
+    title: type === 'post' ? 'Launch video' : 'Dana',
+    description: '', controls: [], follows: null, questionRows: rows,
+    status: { value: 'subject_status', subject, working: 'Working', status: controls.status },
+    blocks: [{
+      block: 'section', name: 'row', title: '', controls: [], follows: null,
+      blocks: [controls, { block: 'card', title: 'Details', description: '', controls: [], blocks: [] }],
+    }],
+  }
+}
+
+function openRow(type = 'post', search = '') {
+  window.history.replaceState(null, '', `/posts/${type}/1${search}`)
+  vi.mocked(api.listApps).mockResolvedValue([])
+  const rows = type === 'post' ? questionRows : questionRows.slice(1)
+  vi.mocked(api.readPage).mockImplementation(async (_, path) => rowPage(path === '/post/1' ? 'post' : 'reply', rows))
+  vi.mocked(api.getGate).mockImplementation(async (id) => ({
+    ...gate, run: id, gate: 'ask',
+    ask: {
+      presentation: 'in_app', label: id === 'post' ? 'Approve this post?' : 'Send the reply?',
+      context: [{ block: 'text', text: 'The draft' }],
+      controls: [{ id: 'continue', note_required: false }, { id: 'stop', note_required: false }],
+    },
+  }))
+  const client = new QueryClient({ defaultOptions: { queries: { retry: false } } })
+  render(
+    <QueryClientProvider client={client}>
+      <Router><ActionMessages><AppPage app="posts" page={type} /></ActionMessages></Router>
+    </QueryClientProvider>,
+  )
+  return client
+}
+
+it('puts the step, its context, controls and time in a card above the facts', async () => {
+  openRow()
+  const heading = await screen.findByRole('heading', { name: 'Approve this post?' })
+  const card = heading.closest('section')!
+  expect(within(card).getAllByText('Approve this post?')).toHaveLength(1)
+  expect(within(card).getByText('The draft')).toBeTruthy()
+  expect(within(card).getAllByRole('button').map(button => button.textContent)).toEqual(['Continue', 'Stop'])
+  expect(card.querySelector('time')?.getAttribute('datetime')).toBe(parkedAt)
+  expect(card.querySelector('time')?.textContent).toContain(' at 00:00')
+  expect(card.nextElementSibling?.textContent).toBe('Details')
+})
+
+it('keeps the usual controls when a question passes to another person', async () => {
+  openRow()
+  await screen.findByText('1 of 2')
+  vi.mocked(api.readPage).mockResolvedValue(rowPage('post', []))
+  vi.mocked(api.getGate).mockResolvedValue({
+    ...gate, run: 'post', parkedAt: '2026-09-07T00:00:00Z',
+    ask: { ...gate.ask, label: 'Review for Bo', approver: 'bo' },
+  })
+  await act(async () => vi.mocked(useSSE).mock.calls.at(-1)?.[1].handlers.snapshot?.({}))
+
+  await screen.findByRole('button', { name: 'Approve' })
+  expect(screen.getByText('Review for Bo')).toBeTruthy()
+  expect(screen.queryByRole('navigation', { name: 'Questions' })).toBeNull()
+})
+
+it('links the questions in both directions and stops at each end', async () => {
+  openRow()
+  await screen.findByText('1 of 2')
+  expect(screen.getByRole('link', { name: 'Previous' }).getAttribute('aria-disabled')).toBe('true')
+  const next = screen.getByRole('link', { name: 'Next' })
+  expect(next.getAttribute('href')).toBe('/posts/reply/1')
+  fireEvent.click(next)
+  await screen.findByText('2 of 2')
+  expect(screen.getByRole('link', { name: 'Next' }).getAttribute('aria-disabled')).toBe('true')
+  fireEvent.click(screen.getByRole('link', { name: 'Previous' }))
+  expect(await screen.findByRole('heading', { name: 'Approve this post?' })).toBeTruthy()
+})
+
+it.each([
+  ['post', 'Launch video', '/reply/1', 'Send the reply?'],
+  ['reply', 'Dana', '', 'Overview'],
+])('opens the fresh destination after the answer for %s and names the row', async (type, title, path, heading) => {
+  const client = openRow(type)
+  const button = await screen.findByRole('button', { name: 'Continue' })
+  client.setQueryData(pageQueryKey('posts', path, ''), { ...rowPage('post'), title: 'Cached question' })
+  let finish!: (page: PageSnapshot) => void
+  vi.mocked(api.readPage).mockReturnValueOnce(new Promise(resolve => { finish = resolve }))
+  vi.mocked(api.answerGate).mockResolvedValue({ run: type, parkedAt, result: 'answered' })
+  fireEvent.click(button)
+
+  await waitFor(() => expect(api.readPage).toHaveBeenCalledWith('posts', path))
+  expect(window.location.pathname).toBe(`/posts${path}`)
+  expect(client.getQueryData(pageQueryKey('posts', path, ''))).toBeUndefined()
+  expect(screen.queryByRole('heading', { name: /Cached question/ })).toBeNull()
+  await act(async () => finish(path
+    ? rowPage('reply', questionRows.slice(1))
+    : { title: 'Overview', controls: [], description: '', follows: null, blocks: [] },
+  ))
+  await screen.findByRole('heading', { name: heading })
+  if (path) expect(screen.getByText('1 of 1')).toBeTruthy()
+  const message = screen.getByRole('status')
+  expect(message.textContent).toBe(`Answer sent for ${title}.`)
+  expect(message.querySelector('strong')?.textContent).toBe(title)
+})
+
+it('reads the answered row without its card on Back', async () => {
+  openRow('post', `?${new URLSearchParams({ run: 'post', parkedAt })}`)
+  vi.mocked(api.answerGate).mockResolvedValue({ run: 'post', parkedAt, result: 'answered' })
+  fireEvent.click(await screen.findByRole('button', { name: 'Continue' }))
+  await screen.findByRole('heading', { name: 'Send the reply?' })
+
+  vi.mocked(api.readPage).mockResolvedValue(answeredPage)
+  vi.mocked(api.getGate).mockRejectedValue(new ApiError('Closed', 409, null))
+  await act(async () => { window.history.back() })
+  await screen.findByText('Saved facts')
+  expect(window.location.pathname).toBe('/posts/post/1')
+  expect(new URLSearchParams(window.location.search).has('parkedAt')).toBe(false)
+  expect(screen.queryByRole('navigation', { name: 'Questions' })).toBeNull()
+  expect(screen.queryByRole('alert')).toBeNull()
+})
+
+it.each(['already_answered', 404])('stays and removes the closed question after %s', async (result) => {
+  openRow()
+  const button = await screen.findByRole('button', { name: 'Continue' })
+  vi.mocked(api.readPage).mockResolvedValue(answeredPage)
+  vi.mocked(api.getGate).mockRejectedValue(new ApiError('Closed', 409, null))
+  if (typeof result === 'number') vi.mocked(api.answerGate).mockRejectedValue(new ApiError('Gone', result, null))
+  else vi.mocked(api.answerGate).mockResolvedValue({ run: 'post', parkedAt, result })
+  fireEvent.click(button)
+
+  await screen.findByText('Saved facts')
+  expect(screen.getByRole('alert').textContent).toBe('This input request has changed.')
+  expect(screen.queryByRole('navigation', { name: 'Questions' })).toBeNull()
+  expect(window.location.pathname).toBe('/posts/post/1')
+  expect(api.getGate).toHaveBeenCalledTimes(2)
+})
+
+it('stays and shows the new question when Druks refuses the old round with 409', async () => {
+  openRow()
+  const button = await screen.findByRole('button', { name: 'Continue' })
+  vi.mocked(api.answerGate).mockRejectedValue(new ApiError('Stale question', 409, null))
+  vi.mocked(api.getGate).mockResolvedValue({
+    ...gate, run: 'post', parkedAt: '2026-09-07T00:00:00Z',
+    ask: { ...gate.ask, label: 'Approve the new draft?' },
+  })
+  fireEvent.click(button)
+
+  await screen.findByRole('heading', { name: 'Approve the new draft?' })
+  expect(screen.getByRole('button', { name: 'Approve' })).toBeTruthy()
+  expect(screen.getByRole('alert').textContent).toBe('This input request has changed.')
+  expect(window.location.pathname).toBe('/posts/post/1')
+  expect(api.readPage).toHaveBeenCalledTimes(2)
 })

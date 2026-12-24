@@ -3,6 +3,7 @@
 import dataclasses
 import sys
 from collections.abc import Iterator, Sequence
+from datetime import datetime
 from types import ModuleType
 
 import pydantic
@@ -89,13 +90,20 @@ async def get_home_page(app: type[App], manifest: spec.App) -> ui.Page:
     return ui.Page(app.title, description=app.description, blocks=sections)
 
 
-async def get_row_work(app: type[App], subject_types: Sequence[str]) -> Subquery:
+async def get_row_work(
+    app: type[App], subject_types: Sequence[str], *, row_id: int | None = None
+) -> Subquery:
     """The rows that need the caller or have stopped. A question for someone else
     still takes precedence over a failure on the same row."""
     account = None
     if account_id := current_account_id.get():
         account = await db_session().get(Account, account_id)
-    driving = Run.get_driving_runs([workflow.kind for workflow in app.workflows.all()], account)
+    identities = None
+    if row_id:
+        identities = [(subject_type, str(row_id)) for subject_type in subject_types]
+    driving = Run.get_driving_runs(
+        [workflow.kind for workflow in app.workflows.all()], account, identities=identities
+    )
     return (
         select(driving)
         .where(
@@ -128,20 +136,29 @@ def has_no_row_page(work: CTE | Subquery, subject_types: Sequence[str]) -> Colum
     return work.c.subject_id.is_(None) | work.c.subject_type.not_in(subject_types)
 
 
-async def get_overview_rows(
+@dataclasses.dataclass(frozen=True)
+class RowNeedingAttention:
+    """A visible row with a question for the caller or work that failed."""
+
+    row: models.StoredSubject
+    title: str
+    needs_answer: bool
+    since: datetime
+    run: Run
+
+
+async def list_rows_needing_attention(
     app: type[App], manifest: spec.App
-) -> tuple[list[ui.TableRow], list[ui.TableRow]]:
-    """Questions for the caller, longest wait first, and the rows that failed.
-    Each question without a row page has its own entry.
+) -> list[RowNeedingAttention]:
+    """The rows that need the caller, longest wait first, and the rows that failed.
     Each title starts with the title of the row that lists it, if one does.
-    Only the work that gives a row its status counts. A question for someone
-    else puts the row in neither list. Work can outlive a row, so include only
-    rows that the caller can still open."""
+    Only the work that gives a row its status counts. Skip a row whose
+    question waits for someone else. Work can outlive a row, so include
+    only rows that the caller can still open."""
     session = db_session()
     module = sys.modules[f"{app.package}.manifest"]
     records = get_page_records(module, manifest)
-    subject_types = [model.subject_type for model in records]
-    work = await get_row_work(app, subject_types)
+    work = await get_row_work(app, [model.subject_type for model in records])
     since = case((work.c.needs_answer, work.c.input_requested_at), else_=work.c.updated_at)
     statement = (
         select(work.c.subject_type, work.c.subject_id, work.c.needs_answer, since, Run)
@@ -179,26 +196,43 @@ async def get_overview_rows(
             ]
             visible_rows[model.subject_type, str(row.id)] = row, " / ".join([*labels, row.key])
 
+    rows = []
+    for subject_type, subject_id, needs_answer, moment, run in results:
+        if (subject_type, subject_id) in visible_rows:
+            row, title = visible_rows[subject_type, subject_id]
+            rows.append(RowNeedingAttention(row, title, needs_answer, moment, run))
+    return rows
+
+
+async def get_overview_rows(
+    app: type[App], manifest: spec.App
+) -> tuple[list[ui.TableRow], list[ui.TableRow]]:
+    """The "Needs you" table lists questions for the caller, longest wait first.
+    Review opens the row. Each question without a row page links to its run.
+    The "Failed" table shows when work stopped on each row and the reason, if known."""
     questions = []
     failures = []
-    for subject_type, subject_id, needs_answer, moment, run in results:
-        if (subject_type, subject_id) not in visible_rows:
-            continue
-        row, title = visible_rows[subject_type, subject_id]
-        if needs_answer:
-            questions.append((moment, run.id, title, run.workflow, ui.Link(subject=row)))
+
+    for item in await list_rows_needing_attention(app, manifest):
+        link = ui.Link(subject=item.row)
+        if item.needs_answer:
+            questions.append((item.since, item.run.id, item.title, item.run.workflow, link))
         else:
             failures.append(
                 ui.TableRow(
                     [
-                        ui.TextValue(title),
-                        ui.TextValue(run.failure_message or ""),
-                        ui.TimeValue(moment),
-                        ui.TextValue("Open", link=ui.Link(subject=row)),
+                        ui.TextValue(item.title),
+                        ui.TextValue(item.run.failure_message or ""),
+                        ui.TimeValue(item.since),
+                        ui.TextValue("Open", link=link),
                     ]
                 )
             )
 
+    session = db_session()
+    module = sys.modules[f"{app.package}.manifest"]
+    records = get_page_records(module, manifest)
+    subject_types = [model.subject_type for model in records]
     account_id = current_account_id.get()
     account = await session.get(Account, account_id) if account_id else None
     open_work = (
@@ -1123,13 +1157,22 @@ async def get_record_page(
             blocks = [ui.Columns([ui.Stack(main), details], layout="sidebar")]
         else:
             blocks = [details]
+    question_rows = []
     if status:
         blocks.insert(0, ui.GateControls(row))
+        work = await get_row_work(app, [model.subject_type], row_id=row.id)
+        if await db_session().scalar(select(work.c.needs_answer)):
+            attention = await list_rows_needing_attention(app, manifest)
+            questions = [item.row for item in attention if item.needs_answer]
+            # Another person can answer between the two reads.
+            if row in questions:
+                question_rows = [ui.Link(subject=each) for each in questions]
     return RecordPage(
         str(row),
         parents=parents,
         status=status,
         tab_counts=tab_counts,
+        question_rows=question_rows,
         blocks=[ui.Section(name="row", blocks=blocks), *links],
         controls=controls,
     )

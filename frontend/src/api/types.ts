@@ -699,6 +699,7 @@ export interface PageSnapshot {
   status?: SubjectStatusValue | null
   parents?: Link[]
   tabCounts?: Record<string, number>
+  questionRows?: Link[]
   description: string
   controls: (Action | Link | Menu)[]
   filters?: Field[]

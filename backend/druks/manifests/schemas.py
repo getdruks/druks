@@ -23,9 +23,10 @@ class RefreshedPage(Page):
 
 
 class RecordPage(Page):
-    """Druks counts the lists on each read of a row."""
+    """The counts on the tabs and the rows in the order of Needs you."""
 
     tab_counts: dict[str, int]
+    question_rows: list[Link] = []
 
 
 class ManifestInput(pydantic.BaseModel):

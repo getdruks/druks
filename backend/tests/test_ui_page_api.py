@@ -1,5 +1,5 @@
 from datetime import UTC, datetime
-from unittest.mock import AsyncMock
+from unittest.mock import AsyncMock, patch
 
 import httpx
 import pytest
@@ -13,7 +13,14 @@ from druks.testing import seed_run
 from druks_field_notes.models import Note
 from druks_field_notes.workflows import Summarize
 from sqlalchemy import update
-from test_manifest_apps import PAGE_RECORDS, add_mailbox, add_row, call_as, load_records
+from test_manifest_apps import (
+    PAGE_RECORDS,
+    add_mailbox,
+    add_row,
+    ask_about_row,
+    call_as,
+    load_records,
+)
 
 
 @pytest.fixture
@@ -201,6 +208,69 @@ async def test_a_parked_run_puts_gate_controls_in_the_followed_region(
     [controls] = page["blocks"][2]["blocks"]
     assert controls["status"]["run"] == run.id
     assert controls["status"]["gate"] == "review"
+
+
+async def test_the_row_links_to_the_callers_questions_in_overview_order(
+    manifests, declared_services, druks_db
+):
+    records = await load_records(manifests, druks_db, "peer_questions", PAGE_RECORDS)
+    ana = await Account.get_or_create(druks_db, "ana@example.com")
+    bo = await Account.get_or_create(druks_db, "bo@example.com")
+    peer_id = await add_row(druks_db, records.Peer, {"repo": "acme/site"})
+    other_id = await add_row(druks_db, records.Peer, {"repo": "acme/shop"})
+    product_id = await add_row(druks_db, records.Product, {"name": "site"})
+    peer = await druks_db.get(records.Peer, peer_id)
+    other = await druks_db.get(records.Peer, other_id)
+    product = await druks_db.get(records.Product, product_id)
+    await ask_about_row(druks_db, "peer_questions.watch_peer", peer, ana)
+    await ask_about_row(druks_db, "peer_questions.compare_peer", peer, ana)
+    await ask_about_row(druks_db, "peer_questions.watch_peer", other, bo)
+    first = await ask_about_row(druks_db, "peer_questions.watch_product", product, ana)
+    first.input_requested_at = datetime(2026, 1, 1, tzinfo=UTC)
+    await druks_db.flush()
+
+    async with call_as(ana) as client:
+        overview = (await client.get("/api/peer_questions/pages")).json()
+        page = (await client.get(f"/api/peer_questions/pages/product/{product_id}")).json()
+
+    [table] = overview["blocks"][0]["blocks"]
+    assert page["questionRows"] == [row["cells"][-1]["link"] for row in table["rows"]]
+    assert [link["subject"] for link in page["questionRows"]] == [
+        {"subjectType": "product", "subjectId": str(product_id)},
+        {"subjectType": "peer", "subjectId": str(peer_id)},
+    ]
+
+
+async def test_only_the_person_with_a_question_reads_the_other_rows(
+    manifests, declared_services, druks_db
+):
+    records = await load_records(manifests, druks_db, "product_questions", PAGE_RECORDS)
+    ana = await Account.get_or_create(druks_db, "ana@example.com")
+    bo = await Account.get_or_create(druks_db, "bo@example.com")
+    product_id = await add_row(druks_db, records.Product, {"name": "site"})
+    product = await druks_db.get(records.Product, product_id)
+    question = await ask_about_row(druks_db, "product_questions.watch_product", product, bo)
+    path = f"/api/product_questions/pages/product/{product_id}"
+
+    with patch.object(Run, "get_driving_runs", wraps=Run.get_driving_runs) as driving:
+        async with call_as(ana) as client:
+            page = (await client.get(path)).json()
+        for call in driving.call_args_list:
+            assert set(call.kwargs["identities"]) == {("product", str(product_id))}
+        assert page["questionRows"] == []
+        controls = page["blocks"][0]["blocks"][0]
+        assert controls["block"] == "gate_controls"
+        assert controls["status"]["run"] == question.id
+        assert controls["status"]["gate"] == "ask"
+
+        driving.reset_mock()
+        async with call_as(bo) as client:
+            page = (await client.get(path)).json()
+        scopes = [call.kwargs["identities"] for call in driving.call_args_list]
+        assert scopes[0] == [("product", str(product_id))]
+        assert scopes.count(None) == 1
+        [link] = page["questionRows"]
+        assert link["subject"] == {"subjectType": "product", "subjectId": str(product_id)}
 
 
 async def test_overview_starts_with_the_failure_of_a_shared_row(
