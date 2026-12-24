@@ -387,6 +387,75 @@ def test_the_check_accepts_an_app_file_with_each_shape_of_the_format():
     check_manifests([VENDOR_REVIEW, VENDOR_REVIEW.with_name("mailgun.yaml")])
 
 
+def name_in_writes(*names):
+    return lambda manifest: manifest["instructions"][2]["outputs"][0].update(writes=list(names))
+
+
+def approve_a_plan(manifest):
+    manifest["records"][0]["fields"].append(
+        {"name": "approval", "type": "approval", "of": ["summary"]}
+    )
+    name_in_writes("approval")(manifest)
+
+
+@pytest.mark.parametrize(
+    ("change", "key", "reason"),
+    [
+        (
+            name_in_writes("price"),
+            "instructions.2.outputs.0.writes",
+            "'writes' names 'price', and the record 'Plan' has no field with that name. Name "
+            "a field of 'Plan'.",
+        ),
+        (
+            name_in_writes("code"),
+            "instructions.2.outputs.0.writes",
+            "'writes' names 'code', the key of 'Plan'. The agent gives the key of each row. "
+            "Remove 'code' from 'writes'.",
+        ),
+        (
+            approve_a_plan,
+            "instructions.2.outputs.0.writes",
+            "'writes' names 'approval', an approval. A step cannot write an approval. Remove "
+            "'approval' from 'writes'.",
+        ),
+        (
+            lambda manifest: manifest["instructions"][0]["outputs"][0].update(writes=["tier"]),
+            "instructions.0.outputs.0.writes",
+            "The output 'questions' has 'writes', and it is no 'many' output of a record "
+            "with a key. Druks finds each row that the agent writes by its key. Remove "
+            "'writes'.",
+        ),
+        (
+            lambda manifest: manifest["instructions"][2]["outputs"][0].update(
+                writes=["tier"], value=[{"code": "team"}]
+            ),
+            "instructions.2.outputs.0.writes",
+            "The output 'plans' has 'writes' and 'value'. 'writes' names the fields that the "
+            "agent gives, and Druks fills a 'value' with no agent. Remove 'writes'.",
+        ),
+        (
+            lambda manifest: manifest["workflows"][2]["steps"][0]["outputs"][0].update(
+                writes=["tier"]
+            ),
+            "workflows.2.steps.0.outputs",
+            "The output 'plans' has 'writes'. Only an output of an instruction of an App file "
+            "takes 'writes'. Remove 'writes'.",
+        ),
+    ],
+)
+def test_the_check_refuses_writes_that_an_agent_cannot_write(tmp_path, change, key, reason):
+    manifest = yaml.safe_load(VENDOR_REVIEW.read_text())
+    change(manifest)
+    path = tmp_path / "vendor-review.yaml"
+    path.write_text(yaml.safe_dump(manifest))
+
+    with pytest.raises(ManifestError) as refused:
+        check_manifests([path, VENDOR_REVIEW.with_name("mailgun.yaml")])
+
+    assert str(refused.value) == f"{path}: {key}: {reason}"
+
+
 @pytest.mark.skipif(
     not os.environ.get("DRUKS_TEST_APP_FILE"),
     reason="DRUKS_TEST_APP_FILE names no App file to check",

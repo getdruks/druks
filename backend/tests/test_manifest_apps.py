@@ -1232,6 +1232,9 @@ def test_druks_loads_an_app_file_with_each_shape_of_the_format(manifests, declar
     contract = get_instruction("vendor_review.settings").contract
     answer = {"verdicts": [{"plan_code": "team", "fit": "good", "note": None}], "copy": "# Fit"}
     assert contract.model_validate(answer).model_dump(mode="json") == answer
+    # A row of an output with ``writes`` holds its key and the fields that it names.
+    tiered = get_instruction("vendor_review.tier_plans").contract.model_json_schema()
+    assert list(tiered["$defs"]["plans"]["properties"]) == ["code", "tier"]
     assert callable(get_app("vendor_review").settings)
 
 

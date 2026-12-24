@@ -41,6 +41,7 @@ def value_type(
     *,
     is_answer: bool = False,
     is_partial: bool = False,
+    writes: list[str] | None = None,
 ):
     """The type of a value of a field, an input or an output, with its choices and
     its limits. A ``many`` entry typed with a record holds rows of it, and each other
@@ -51,11 +52,15 @@ def value_type(
     step prints it. The row holds its key and can hold any other field. A script can
     give back an approval as the step read it or empty it with null. Only the write
     can compare it with the approval that the step read. The contract of an agent
-    has no default, so an agent answers each field except an approval."""
+    has no default, so an agent answers each field except an approval. With ``writes``,
+    a row of a ``many`` entry typed with a record holds only its key and the fields that
+    ``writes`` names."""
     fields = entry.fields
     is_listed = entry.many and entry.type in records
     if is_listed:
         fields = records[entry.type].fields
+        if writes:
+            fields = [field for field in fields if field.key or field.name in writes]
     if fields:
         values = {}
         for field in fields:
