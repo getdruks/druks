@@ -369,7 +369,7 @@ instructions:
       - {name: peer, type: text}
 steps:
   - {name: pick, instruction: suggest}
-  - {name: describe, uses: describe-a-peer, mcp: [notes]}
+  - {name: describe, uses: describe-a-peer, services: [notes]}
 """
 AGENT_STEP_FILE = """
 apiVersion: druks/v1
@@ -2571,7 +2571,7 @@ async def test_each_agent_step_of_a_workflow_with_an_agent_runs_as_that_agent(ru
     ]
 
 
-async def test_each_agent_step_gets_the_mcp_servers_of_the_agent_that_its_mcp_keeps(
+async def test_each_agent_step_gets_the_mcp_servers_of_the_services_that_it_keeps(
     runtime, box, scout, monkeypatch
 ):
     servers = {
@@ -2593,7 +2593,7 @@ async def test_each_agent_step_gets_the_mcp_servers_of_the_agent_that_its_mcp_ke
 
     run = await wait_for_the_end(runtime.engine, run_id)
     assert (run.state, run.failure) == (RunState.FINISHED, None)
-    # The step with no 'mcp', then the step with 'mcp: [notes]'.
+    # The step with no 'services', then the step with 'services: [notes]'.
     assert [
         [server.name for server in call.kwargs["mcp_servers"]]
         for call in box.run_agent.await_args_list

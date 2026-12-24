@@ -2148,20 +2148,20 @@ class Installation:
                     f"the skills of the agent, and no other. Remove 'skills' from {holder}, "
                     "or remove 'agent' from the workflow.",
                 )
-            if "mcp" in step.model_fields_set:
+            if "services" in step.model_fields_set:
                 if not (step.instruction or (step_file and step_file.prompt)):
                     yield (
-                        f"{key}.mcp",
-                        "The step has 'mcp', and no agent answers it. Only an 'instruction' "
-                        "step, or a 'uses' step on a Step file with a 'prompt', takes 'mcp'. "
-                        "Remove 'mcp'.",
+                        f"{key}.services",
+                        "The step has 'services', and no agent answers it. Only an "
+                        "'instruction' step, or a 'uses' step on a Step file with a 'prompt', "
+                        "takes 'services'. Remove 'services'.",
                     )
                 elif not workflow.agent:
                     yield (
-                        f"{key}.mcp",
-                        "The step has 'mcp', and the workflow has no 'agent'. A step gets MCP "
-                        "servers only from the agent of its workflow. Add 'agent' to the "
-                        "workflow, or remove 'mcp'.",
+                        f"{key}.services",
+                        "The step has 'services', and the workflow has no 'agent'. A step "
+                        "keeps services only of the agent of its workflow. Add 'agent' to the "
+                        "workflow, or remove 'services'.",
                     )
             yield from self.check_uses(step, key, record, records, values, sign_ins)
 

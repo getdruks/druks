@@ -162,7 +162,7 @@ app, a service of Druks that `druks.toml` does not turn off or a Service file.
   with `skills`, because the agent brings the skills. The check does not look
   for the agent. It has no database, so it also does not look for a skill. See
   [A workflow that a saved agent does](#a-workflow-that-a-saved-agent-does).
-- `mcp` is `false` or a list of slugs. Only a step that an agent answers takes
+- `services` is a list of slugs. Only a step that an agent answers takes
   it, in a workflow with `agent`: an `instruction` step, or a `uses` step on a
   Step file with a `prompt`.
 - No input and no output of a Step file has only a name. Each workflow that
@@ -2283,21 +2283,23 @@ step of a workflow with no `agent` gets no MCP server.
 `druks check manifest --step` prints the prompt of the step without the name,
 the description and the instructions of the agent.
 
-A step that the agent answers takes `mcp`, which keeps fewer of these MCP
-servers. Use it on a step that reads untrusted content, such as a web page or
-an email, because that content can try to control the agent. `mcp: false`
-keeps no server. A list keeps only the servers of the services that it names,
-each by the slug of the service or the name of the MCP server:
+A step that the agent answers takes `services`, which keeps fewer of the
+services of the agent. Use it on a step that reads untrusted content, such as
+a web page or an email, because that content can try to control the agent. The
+step keeps only the services that the list names, each by the slug of the
+service or the name of the MCP server. Its box holds the sign-in and gets the
+MCP server of only these services. An empty list keeps none:
 
 ```yaml
     steps:
-      - {name: read, instruction: read_feedback, mcp: false}
-      - {name: draft, instruction: draft_notes, mcp: [github]}
+      - {name: read, instruction: read_feedback, services: []}
+      - {name: draft, instruction: draft_notes, services: [github]}
 ```
 
 List only services that the agent lists. When the list names another one, the
 step fails before its box starts, and the failure names that service. A step
-that drives a browser keeps its `browser` server.
+that drives a browser keeps its `browser` server. A step keeps each sign-in
+and each secret that its own `access` and `secrets` name.
 
 A Workflow file takes `agent` too. A `uses` step on a Workflow file starts a
 workflow of its own, and the steps of that workflow work as the agent of that
@@ -2359,7 +2361,7 @@ steps:
 The keys are those of `BrowserSession`. Druks starts PinchTab beside Chrome, and
 the agent drives the browser with the `browser` tools. The call also gets the
 MCP servers of the agent of the workflow. A page can try to control the agent,
-so give a step that reads pages `mcp: false`, or only the servers that it
+so give a step that reads pages `services: []`, or only the services that it
 needs: see [A workflow that a saved agent does](#a-workflow-that-a-saved-agent-does).
 
 Each instruction with `browser` has a browser session of its own, with the id

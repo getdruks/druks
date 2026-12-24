@@ -837,12 +837,6 @@ def fields(manifest):
             "",
             "The step has 'browser' and 'run'",
         ),
-        (
-            "peer-tracker.yaml",
-            lambda manifest: step(manifest, "compare").update(mcp=True),
-            "workflows.0.steps.0.mcp",
-            "The 'mcp' of the step is not false or a list of slugs",
-        ),
     ],
 )
 def test_the_check_refuses_a_broken_copy_with_its_file_and_key(tmp_path, name, change, key, reason):
@@ -1525,25 +1519,25 @@ def call(manifest, name, **arguments):
             "peer-tracker.yaml",
             lambda manifest: (
                 manifest["workflows"][0].update(agent="release-manager"),
-                step(manifest, "tabulate").update(mcp=False),
+                step(manifest, "tabulate").update(services=[]),
             ),
-            "workflows.0.steps.1.mcp",
-            "The step has 'mcp', and no agent answers it.",
+            "workflows.0.steps.1.services",
+            "The step has 'services', and no agent answers it.",
         ),
         (
             "peer-tracker.yaml",
             lambda manifest: (
                 manifest["workflows"][0].update(agent="release-manager"),
-                step(manifest, "publish").update(mcp=["github"]),
+                step(manifest, "publish").update(services=["github"]),
             ),
-            "workflows.0.steps.3.mcp",
-            "The step has 'mcp', and no agent answers it.",
+            "workflows.0.steps.3.services",
+            "The step has 'services', and no agent answers it.",
         ),
         (
             "peer-tracker.yaml",
-            lambda manifest: step(manifest, "compare").update(mcp=["github"]),
-            "workflows.0.steps.0.mcp",
-            "The step has 'mcp', and the workflow has no 'agent'.",
+            lambda manifest: step(manifest, "compare").update(services=["github"]),
+            "workflows.0.steps.0.services",
+            "The step has 'services', and the workflow has no 'agent'.",
         ),
         (
             "acme-list-new-items.yaml",
@@ -2271,13 +2265,15 @@ run: "true"
 """
 
 
-@pytest.mark.parametrize("mcp", [False, ["github"]])
-def test_the_check_takes_mcp_on_a_step_that_the_agent_of_its_workflow_answers(tmp_path, mcp):
-    def keep_servers(manifest):
+@pytest.mark.parametrize("services", [[], ["github"]])
+def test_the_check_takes_services_on_a_step_that_the_agent_of_its_workflow_answers(
+    tmp_path, services
+):
+    def keep_services(manifest):
         manifest["workflows"][0].update(agent="release-manager")
-        step(manifest, "compare").update(mcp=mcp)
+        step(manifest, "compare").update(services=services)
 
-    check_manifests(write_installation(tmp_path, "peer-tracker.yaml", keep_servers))
+    check_manifests(write_installation(tmp_path, "peer-tracker.yaml", keep_services))
 
 
 def test_the_check_refuses_skills_on_a_step_file_that_a_workflow_with_an_agent_uses(tmp_path):

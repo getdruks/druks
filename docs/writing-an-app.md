@@ -1171,10 +1171,11 @@ sandbox: the workspace's servers and the enabled registry servers. With
 passes the list of a saved agent. An instruction that declares
 `include_mcp=False` gets none of them. With `include_mcp=None`, a call as a saved
 agent gets them as with `include_mcp=True`, and a call with no saved agent gets
-none. `mcp=False` on a call gives it none of them. `mcp=` with a list keeps only
-the registry servers of the services that it names. Each name is a service that
-the saved agent lists, or the call fails before its sandbox starts. The `browser`
-and the `rig` servers stay.
+none. `agent_services=` on a call as a saved agent keeps only the services of
+the agent that the list names: the registry server and the sign-in of each one.
+An empty list keeps none. Each name is a service that the saved agent lists, or
+the call fails before its sandbox starts. The `browser` and the `rig` servers
+stay.
 
 A workflow runs one command in a VM of its workspace with `exec`. The VM comes
 from the workflow's sandbox template and holds the workspace's secrets. The

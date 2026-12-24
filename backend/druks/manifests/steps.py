@@ -1402,7 +1402,7 @@ def declare_step(
                 agent_id=self.agent_id,
                 step=workflow_step.name,
                 secrets=await get_box_secrets(holder, get_held(given, acting)),
-                mcp=workflow_step.mcp,
+                agent_services=workflow_step.services,
                 **given,
             )
             return await save_answer(self, given, agent_answer)
