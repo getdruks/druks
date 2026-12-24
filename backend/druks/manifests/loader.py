@@ -429,10 +429,13 @@ def declare_records(app: type[App], manifest: spec.App) -> None:
             attributes[owner_link] = mapped_column(
                 ForeignKey(f"{app.table_prefix}{models.snake_name(owner)}.id", ondelete="CASCADE")
             )
+        title_attribute = ""
         for position, field in enumerate(record.fields):
             if field.many and field.type in records:
                 continue
             attribute = f"value_{position}"
+            if field.title:
+                title_attribute = attribute
             if field.type == "file":
                 # The check refuses a file as a key, so a file column is never unique.
                 annotations[attribute] = Mapped[File | None]
@@ -487,12 +490,11 @@ def declare_records(app: type[App], manifest: spec.App) -> None:
                             *owner_links, field.name, postgresql_nulls_not_distinct=True
                         )
                     )
-        if title := record.title_field:
-            title_attribute = f"value_{record.fields.index(title)}"
+        if title_attribute:
             # A workflow can give a row its title after the row already has a key.
             fallback = attributes.get("__str__", base.__str__)
-            attributes["__str__"] = lambda self, title=title_attribute, key=fallback: (
-                getattr(self, title) or key(self)
+            attributes["__str__"] = lambda self, title=title_attribute, fallback=fallback: (
+                getattr(self, title) or fallback(self)
             )
         if record.name in skipping:
             annotations["versions"] = Mapped[dict | None]

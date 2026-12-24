@@ -1087,7 +1087,7 @@ class App(Manifest):
         }
 
     @property
-    def list_names(self) -> list[str]:
+    def navigation_record_names(self) -> list[str]:
         """The records with a list page, in column order."""
         if self.navigation:
             return self.navigation
@@ -1110,7 +1110,7 @@ class App(Manifest):
 
     @property
     def has_overview(self) -> bool:
-        return len(self.list_names) > 1 or bool(self.overview_workflows)
+        return len(self.navigation_record_names) > 1 or bool(self.overview_workflows)
 
 
 class Workflow(WorkflowPart, Manifest):

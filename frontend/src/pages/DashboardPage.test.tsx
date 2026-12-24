@@ -32,6 +32,11 @@ const empty: DashboardOverview = {
 }
 const overview = vi.mocked(api.dashboardOverview)
 const counts = vi.mocked(api.dashboardWaiting)
+
+function waitingOnNotes(total: number) {
+  counts.mockResolvedValue({ total, byApp: { notes: total }, byPage: {} })
+}
+
 const href = (link: HTMLElement) => new URL(link.getAttribute('href')!, window.location.origin)
 
 function section(total: number, state: DashboardRun['state']): DashboardSection {
@@ -132,7 +137,7 @@ describe('Dashboard', () => {
   })
 
   it('puts the requested action first and preserves the exact run and request round', async () => {
-    counts.mockResolvedValue({ total: 1, byPage: {}, byApp: { notes: 1 } })
+    waitingOnNotes(1)
     overview.mockResolvedValue({ ...empty, needsYou: { total: 1, rows: [pending] } })
     mount()
     const card = await screen.findByRole('article')
@@ -147,7 +152,7 @@ describe('Dashboard', () => {
   })
 
   it('uses artifact and input fallbacks and keeps external HTTP(S) destinations exact', async () => {
-    counts.mockResolvedValue({ total: 4, byPage: {}, byApp: { notes: 4 } })
+    waitingOnNotes(4)
     const requestUrl = 'https://example.com/review?request=one&round=two'
     overview.mockResolvedValue({ ...empty, needsYou: { total: 4, rows: [
       { ...pending, requestLabel: null, artifactTitle: 'Confirm the date' },
@@ -226,7 +231,7 @@ describe('Dashboard', () => {
   })
 
   it('keeps the preview total for overflow when the dock count changes first', async () => {
-    counts.mockResolvedValue({ total: 6, byPage: {}, byApp: { notes: 6 } })
+    waitingOnNotes(6)
     overview.mockResolvedValue({ ...empty, needsYou: section(5, 'parked') })
     mount()
 
@@ -236,7 +241,7 @@ describe('Dashboard', () => {
 
   it('shows the filtered request when the app tile count is zero', async () => {
     window.history.replaceState(null, '', '/?app=notes')
-    counts.mockResolvedValue({ total: 0, byPage: {}, byApp: { notes: 0 } })
+    waitingOnNotes(0)
     overview.mockResolvedValue({ ...empty, needsYou: { total: 1, rows: [pending] } })
     mount()
 
@@ -283,7 +288,7 @@ describe('Dashboard', () => {
     const client = mount()
     expect((await screen.findByRole('alert')).textContent).toContain('No data is available.')
     expect(screen.queryByText('Nothing needs you right now.')).toBeNull()
-    counts.mockResolvedValue({ total: 1, byPage: {}, byApp: { notes: 1 } })
+    waitingOnNotes(1)
     overview.mockResolvedValue({ ...empty, needsYou: { total: 1, rows: [pending] } })
     fireEvent.click(screen.getByRole('button', { name: 'Retry' }))
     await screen.findByRole('link', { name: 'Review' })
@@ -316,7 +321,7 @@ describe('Dashboard', () => {
   })
 
   it('refills a preview from the API and preserves focus on a remaining request', async () => {
-    counts.mockResolvedValue({ total: 5, byPage: {}, byApp: { notes: 5 } })
+    waitingOnNotes(5)
     const before = section(5, 'parked')
     overview.mockResolvedValue({ ...empty, needsYou: before })
     const client = mount()
@@ -324,7 +329,7 @@ describe('Dashboard', () => {
     links[1]!.focus()
     const after = [...before.rows.slice(1), { ...pending, run: 'next', subjectKey: 'Next request' }]
     overview.mockResolvedValue({ ...empty, needsYou: { total: 4, rows: after } })
-    counts.mockResolvedValue({ total: 4, byPage: {}, byApp: { notes: 4 } })
+    waitingOnNotes(4)
     await act(() => client.invalidateQueries({ queryKey: ['dashboard'] }))
     await screen.findByText('Next request')
     expect(screen.queryByText('parked subject 0')).toBeNull()

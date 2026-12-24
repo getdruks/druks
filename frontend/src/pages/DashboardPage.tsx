@@ -20,7 +20,10 @@ export function DashboardPage({ apps, isAdmin }: { apps: string[], isAdmin: bool
   const app = new URLSearchParams(useSearch()).get('app') ?? ''
   const showWorkflows = !isAdmin && !app
   const workflows = useQuery({
-    queryKey: ['page', '', 'workflows'], queryFn: api.listWorkflows, enabled: showWorkflows, ...dashboardPoll,
+    queryKey: ['page', '', 'workflows'],
+    queryFn: api.listWorkflows,
+    enabled: showWorkflows,
+    ...dashboardPoll,
   })
   const counts = useQuery(waitingQuery)
   const overview = useQuery({
@@ -37,7 +40,7 @@ export function DashboardPage({ apps, isAdmin }: { apps: string[], isAdmin: bool
   const data = counts.data && overview.data
   const error = overview.error ?? counts.error
   const questions = data?.questions ?? []
-  const waiting = app ? data?.needsYou.total ?? 0 : counts.data?.total ?? 0
+  const waiting = (app ? data?.needsYou.total : counts.data?.total) ?? 0
   const primary = data && (waiting ? 'needsYou' : data.failed.total ? 'failed' : data.running.total ? 'running' : null)
   const section = data && primary ? data[primary] : null
   const heading = primary === 'needsYou' ? 'Needs you' : primary === 'failed' ? 'Failed work' : 'Running work'
@@ -73,10 +76,14 @@ export function DashboardPage({ apps, isAdmin }: { apps: string[], isAdmin: bool
         <p className="dashboard-alert" role="alert">
           Could not refresh Dashboard. {error.message}{' '}
           {data ? 'This data is stale.' : 'No data is available.'}
-          <button disabled={overview.isFetching || counts.isFetching} onClick={() => {
-            void overview.refetch()
-            void counts.refetch()
-          }} className="druks-button">
+          <button
+            className="druks-button"
+            disabled={overview.isFetching || counts.isFetching}
+            onClick={() => {
+              void overview.refetch()
+              void counts.refetch()
+            }}
+          >
             <RefreshCw size={14} aria-hidden="true" /> Retry
           </button>
         </p>

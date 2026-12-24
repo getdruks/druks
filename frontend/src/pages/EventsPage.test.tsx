@@ -35,6 +35,13 @@ const app: App = {
   name: 'field_notes', builtin: false, description: '', icon: 'box', hasFrontend: false,
   subjectTypes: ['note'], navigation: [], pages: [], operations: [],
 }
+const defaultPreferences = {
+  timezone: 'UTC',
+  theme: 'system',
+  notificationChannelId: null,
+  chatSubscription: null,
+  dockApps: null,
+} as const
 const history = vi.spyOn(api, 'listEvents')
 const topics = vi.spyOn(api, 'listEventTopics')
 const destinations = vi.spyOn(api, 'getEventDestinations')
@@ -43,7 +50,9 @@ const settings = vi.spyOn(api, 'getPersonalSettings')
 function mount() {
   const client = new QueryClient({ defaultOptions: { queries: { retry: false } } })
   render(<QueryClientProvider client={client}><UserPreferencesProvider accountId="operator"><Router><Switch>
-    <Route path="/events"><ActionMessages><EventsPage /></ActionMessages></Route>
+    <Route path="/events">
+      <ActionMessages><EventsPage /></ActionMessages>
+    </Route>
     <Route><h1>Owner page</h1><Link href="/events">Activity</Link></Route>
   </Switch></Router></UserPreferencesProvider></QueryClientProvider>)
   return client
@@ -59,7 +68,7 @@ beforeEach(() => {
   topics.mockResolvedValue([{ app: 'field_notes', topic: 'gist.prepared' }, { app: 'field_notes', topic: 'older.kind' }])
   destinations.mockResolvedValue({ isSubjectAvailable: true, isRunAvailable: true, isArtifactAvailable: true })
   artifact.mockResolvedValue({ kind: 'markdown', title: 'Gist', content: '# Saved finding\nExact old result.' })
-  settings.mockResolvedValue({ timezone: 'UTC', theme: 'system', notificationChannelId: null, chatSubscription: null, dockApps: null })
+  settings.mockResolvedValue(defaultPreferences)
   vi.spyOn(api, 'listApps').mockResolvedValue([app, { ...app, name: 'core', builtin: true }, { ...app, name: 'usage', builtin: true }])
   vi.spyOn(identityApi, 'me').mockResolvedValue({
     authMode: 'none',
@@ -308,7 +317,8 @@ it('shows a recorded block context through the app pages, with no status it neve
 
   const request = await screen.findByRole('region', { name: 'Recorded request' })
   expect((await within(request).findByRole('link', { name: 'Pump A' })).getAttribute('href')).toBe('/field_notes/notes/7')
-  expect(within(request).getByText('Work').nextElementSibling?.textContent).toBe('')
+  const status = within(request).getByText('Work').nextElementSibling
+  expect(status?.textContent).toBe('')
   expect(within(within(request).getByRole('table', { name: 'Readings' })).getByText('bar')).toBeTruthy()
   expect(within(request).getByRole('button', { name: 'Archive' }).closest('fieldset')?.disabled).toBe(true)
 })
@@ -339,7 +349,7 @@ it('shows Factory review findings through the shared saved-result renderer', asy
 })
 
 it('sends the operator timezone day boundaries to history and the live stream', async () => {
-  settings.mockResolvedValue({ timezone: 'Europe/Madrid', theme: 'system', notificationChannelId: null, chatSubscription: null, dockApps: null })
+  settings.mockResolvedValue({ ...defaultPreferences, timezone: 'Europe/Madrid' })
   mount()
   await screen.findByRole('button', { name: /Pump A.*Gist prepared/ })
   await waitFor(() => expect(screen.getByText('17:00')).toBeTruthy())
@@ -444,7 +454,7 @@ it('shows active values and clears only the controls in the open panel', async (
 })
 
 it('groups consecutive rows by the account day across daylight saving and pagination', async () => {
-  settings.mockResolvedValue({ timezone: 'Europe/Madrid', theme: 'system', notificationChannelId: null, chatSubscription: null, dockApps: null })
+  settings.mockResolvedValue({ ...defaultPreferences, timezone: 'Europe/Madrid' })
   history.mockImplementation(async (params) => params?.before
     ? { items: [
       { ...result, id: 'event:8', seq: 8, at: '2025-10-26T00:30:00Z' },

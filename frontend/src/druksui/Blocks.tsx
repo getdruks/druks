@@ -48,8 +48,9 @@ function onWindowDragOver(event: DragEvent) {
 function finishCardsDrop(raw: string) {
   const current = cardsDrag
   setCardsDrag(null)
-  if (!current || !raw || current.over === current.source) return
-  current.accept(JSON.parse(raw) as Record<string, unknown>)
+  if (current && raw && current.over !== current.source) {
+    current.accept(JSON.parse(raw) as Record<string, unknown>)
+  }
 }
 
 function setCardsDrag(next: CardsDrag | null) {
@@ -372,10 +373,11 @@ function CardItem({ card }: { card: CardBlock }) {
       onClickCapture={
         movable
           ? (event) => {
-              if (!skipClick.current) return
-              event.preventDefault()
-              event.stopPropagation()
-              skipClick.current = false
+              if (skipClick.current) {
+                event.preventDefault()
+                event.stopPropagation()
+                skipClick.current = false
+              }
             }
           : undefined
       }
@@ -438,14 +440,15 @@ function CardsDrop({
         onDragEnter={(event) => event.preventDefault()}
         onDragOver={(event) => {
           event.preventDefault()
-          if (!cardsDrag || cardsDrag.over === zone) return
-          setCardsDrag({
-            ...cardsDrag,
-            over: zone,
-            accept: (payload) => {
-              void run.call(drop, payload)
-            },
-          })
+          if (cardsDrag && cardsDrag.over !== zone) {
+            setCardsDrag({
+              ...cardsDrag,
+              over: zone,
+              accept: (payload) => {
+                void run.call(drop, payload)
+              },
+            })
+          }
         }}
         onDrop={(event) => {
           event.preventDefault()

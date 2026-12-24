@@ -81,7 +81,7 @@ const ROSTER = [
       },
     ],
   },
-] as [App]
+] satisfies [App]
 
 function renderAt(
   location: string,
@@ -113,13 +113,15 @@ const NOTES: PageSnapshot = {
 }
 
 describe('a declared page', () => {
-  it('replaces the generated home with the only row and keeps its list reachable', async () => {
+  async function openHomeWithOneNote() {
     const memory = memoryLocation({ path: '/', record: true })
     memory.navigate('/field_notes')
     const client = new QueryClient()
     const message = { role: 'status', text: 'First note removed.' } as const
     const showMessage = vi.fn()
-    const list = { block: 'link', label: 'Notes', page: 'list:note', arguments: {}, url: '', subject: null } as const
+    const list = {
+      block: 'link', label: 'Notes', page: 'list:note', arguments: {}, url: '', subject: null,
+    } as const
     listApps.mockResolvedValue([{
       ...ROSTER[0],
       navigation: [['/field_notes/note', 'Notes']],
@@ -153,8 +155,17 @@ describe('a declared page', () => {
     )
 
     await screen.findByRole('heading', { name: 'Draft' })
+    return { memory, message, showMessage }
+  }
+
+  it('replaces the generated home with the only note and keeps the action message', async () => {
+    const { memory, message, showMessage } = await openHomeWithOneNote()
     expect(memory.history).toEqual(['/', '/field_notes/note/7'])
     expect(showMessage).toHaveBeenCalledWith(message, '/field_notes/note/7')
+  })
+
+  it('keeps the history and list links on the only note', async () => {
+    const { memory } = await openHomeWithOneNote()
     expect(screen.getByRole('link', { name: 'History' }).getAttribute('href')).toBe('/field_notes/note/7/history')
     fireEvent.click(screen.getByRole('link', { name: 'Notes' }))
     await screen.findByRole('heading', { name: 'Notes' })
@@ -288,7 +299,7 @@ describe('tabs', () => {
     renderAt('/field_notes', 'notes', NOTES)
 
     const strip = await screen.findByRole('navigation', { name: /page tabs/ })
-    const tabs = within(strip).getAllByRole('link').map(tab => tab.textContent)
+    const tabs = within(strip).getAllByRole('link').map((tab) => tab.textContent)
     expect(tabs).toEqual(['notes', 'recent notes'])
   })
 
@@ -315,7 +326,7 @@ describe('tabs', () => {
     })
 
     const strip = await screen.findByRole('navigation', { name: /page tabs/ })
-    const hrefs = within(strip).getAllByRole('link').map(tab => tab.getAttribute('href'))
+    const hrefs = within(strip).getAllByRole('link').map((tab) => tab.getAttribute('href'))
     expect(hrefs).toEqual(['/field_notes/notes/7', '/field_notes/notes/7/history'])
   })
 
@@ -334,7 +345,7 @@ describe('tabs', () => {
 })
 
 describe('the parent link', () => {
-  it('uses the path of the row in place of the back link', async () => {
+  it('shows the row parents instead of the default back link', async () => {
     renderAt('/field_notes/notes/7', 'note', {
       ...NOTES,
       parents: [
@@ -346,12 +357,12 @@ describe('the parent link', () => {
     const path = await screen.findByRole('navigation', { name: 'App path' })
     expect(path.textContent).toBe('Posts / Launch video')
     expect(screen.queryByRole('link', { name: 'notes' })).toBeNull()
-    expect(Array.from(path.querySelectorAll('a'), link => link.getAttribute('href'))).toEqual([
+    expect(Array.from(path.querySelectorAll('a'), (link) => link.getAttribute('href'))).toEqual([
       '/field_notes', '/field_notes/notes/3',
     ])
   })
 
-  it('puts the parents between the app and its settings on one path without a column', async () => {
+  it('puts the parents between the app and its settings when there is no column', async () => {
     renderAt('/field_notes/notes/7', 'note', {
       ...NOTES,
       parents: [{ block: 'link', label: 'Notes', page: 'notes', arguments: {}, url: '', subject: null }],

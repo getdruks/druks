@@ -15,7 +15,7 @@ from druks.durable.reads import get_statuses_for_subjects, get_subject_statuses
 from druks.durable.schemas import SubjectSummary
 from druks.models import StoredSubject
 from druks.registry import iter_apps
-from druks.testing import asgi_client, seed_dbos_status
+from druks.testing import asgi_client, configure_app_for_test, make_settings, seed_dbos_status
 from druks.workflows import Workflow
 from druks_field_notes.workflows import Survey
 from fastapi.testclient import TestClient
@@ -129,7 +129,6 @@ async def client(tmp_path: Path, druks_db, monkeypatch):
     # The real app mounts every app's routers before its catch-all 404, so the
     # fake app's router has to slot in there too — appending lands after the
     # catch-all and gets shadowed. Pulled back out on teardown; the app is a singleton.
-    from druks.testing import configure_app_for_test, make_settings
 
     # A subject's timeline lists the runs of installed apps only.
     installed = iter_apps()
@@ -201,7 +200,7 @@ async def test_status_aggregates_across_runs_and_timeline_spans_them(client: Tes
     assert [c["agent"] for c in detail["timeline"][1]["agentCalls"]] == ["implement"]
 
 
-async def test_work_in_progress_takes_precedence_over_a_newer_failure(client: TestClient, druks_db):
+async def test_work_in_progress_takes_precedence_over_a_newer_failure(client, druks_db):
     active_run = await _seed_run(druks_db, subject_id="1", kind=Flow.kind, state="running")
     await _seed_run(druks_db, subject_id="1", kind=Survey.kind, state="failed")
 

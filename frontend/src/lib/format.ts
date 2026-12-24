@@ -17,7 +17,7 @@ export function timeAway(iso: string): string {
   return `${span(-ahead)} ago`
 }
 
-export function relTimeInWords(secondsAgo: number): string {
+export function relativeTimeInWords(secondsAgo: number): string {
   const minutes = Math.floor(secondsAgo / 60)
   if (minutes === 0) return 'just now'
   if (minutes < 60) return `${minutes} min ago`

@@ -22,12 +22,12 @@ export function LinkControl({
   onSelect?: () => void
 }) {
   const { app, pages, path } = useContext(PagesContext)
-  const item = onSelect ? { role: 'menuitem', tabIndex: -1, onClick: onSelect } : {}
+  const menuItem = onSelect ? { role: 'menuitem', tabIndex: -1, onClick: onSelect } : {}
   const href = hrefForLink(link, app, pages)
   if (opensInNewTab(link, href, path)) {
     return (
       <a
-        {...item}
+        {...menuItem}
         className={className}
         href={href}
         target="_blank"
@@ -42,14 +42,14 @@ export function LinkControl({
   }
   if (isServerHref(href)) {
     return (
-      <a {...item} className={className} href={href}>
+      <a {...menuItem} className={className} href={href}>
         {label}
       </a>
     )
   }
   if (href) {
     return (
-      <RouteLink {...item} href={href} className={className}>
+      <RouteLink {...menuItem} href={href} className={className}>
         {label}
       </RouteLink>
     )

@@ -38,11 +38,7 @@ export function WorkflowFailure({ status }: { status: SubjectStatus }) {
     },
   })
   const { label, state, failure, finishedAt, canRetry } = status
-  let reason = failure
-  if (!reason) {
-    if (state === 'cancelled') reason = 'Someone cancelled this workflow.'
-    else reason = 'Druks did not record a reason.'
-  }
+  const fallback = state === 'cancelled' ? 'Someone cancelled this workflow.' : 'Druks did not record a reason.'
   return (
     <section className="dui-workflow-failure">
       <header>
@@ -53,7 +49,7 @@ export function WorkflowFailure({ status }: { status: SubjectStatus }) {
           </time>
         )}
       </header>
-      <p>{reason}</p>
+      <p>{failure || fallback}</p>
       {canRetry && (
         <Button variant="primary" size="compact" disabled={retry.isPending} onClick={() => retry.mutate()}>
           {label} again

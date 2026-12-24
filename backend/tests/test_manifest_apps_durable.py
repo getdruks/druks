@@ -2793,12 +2793,13 @@ async def test_a_start_with_no_body_runs_as_the_caller_with_the_defaults_and_a_s
             headers={"Authorization": f"Bearer {token}"},
         )
 
+    first_start = first.json()
     async with get_session(runtime.engine) as session:
-        run = await session.get(Run, first.json()["id"])
+        run = await session.get(Run, first_start["id"])
         waiting = await session.get(Run, second.json()["id"])
         await research.cancel(await session.get(research.subject, peer_id))
     assert (first.status_code, second.status_code) == (202, 202)
-    assert first.json()["message"] == "**Research peer** started for getdruks/start."
+    assert first_start["message"] == "**Research peer** started for getdruks/start."
     assert waiting.state == RunState.SCHEDULED
     assert joined.json() == second.json()
     assert run.account_id == caller.id
@@ -2855,7 +2856,8 @@ async def test_a_start_of_a_workflow_file_runs_once_as_the_caller_with_no_record
         started = await client.post(path, headers=headers)
         refused = await client.post(path, json={"floor": ""}, headers=headers)
 
-    await wait_for_the_end(runtime.engine, started.json()["id"])
+    result = started.json()
+    await wait_for_the_end(runtime.engine, result["id"])
     async with get_session(runtime.engine) as session:
         runs = (
             await session.scalars(
@@ -2863,10 +2865,10 @@ async def test_a_start_of_a_workflow_file_runs_once_as_the_caller_with_no_record
             )
         ).all()
     assert started.status_code == 202
-    assert started.json()["message"] == "**Count open peers** started."
+    assert result["message"] == "**Count open peers** started."
     assert refused.status_code == 422
     assert [(run.id, run.account_id, run.subject_key) for run in runs] == [
-        (started.json()["id"], caller.id, None)
+        (result["id"], caller.id, None)
     ]
 
 

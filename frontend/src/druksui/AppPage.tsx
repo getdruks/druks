@@ -26,6 +26,7 @@ import { LinkControl } from './LinkControl'
 import {
   ActionMessageContext,
   followedSubjects,
+  formsNeedFreshValues,
   gateRuns,
   hrefForLink,
   hrefUnder,
@@ -34,7 +35,6 @@ import {
   pageFilterSearch,
   pageQueryKey,
   PagesContext,
-  pageWaitsForFreshRead,
   pageWatches,
   parentOf,
   tabsFor,
@@ -75,22 +75,23 @@ function usePageSnapshot(app: string, path: string, filters: string) {
     refetchOnMount: false,
   })
 
-  const sequence = useRef(0)
-  const pending = useRef(new Map<string, number>())
+  const lastReadId = useRef(0)
+  const pendingReads = useRef(new Map<string, number>())
   const reread = useCallback(async (subject?: Follows) => {
     // A filter can show the previous page during the first read for its own key.
     const current = queryClient.getQueryData<PageSnapshot>(key)
     if (!current) return
-    const reads = pending.current
-    const watched = subject && !pageWatches(current, subject)
-      ? `${subject.subjectType}/${subject.subjectId}`
-      : WHOLE_PAGE
-    const mine = ++sequence.current
-    reads.set(watched, mine)
+    const pending = pendingReads.current
+    let target = WHOLE_PAGE
+    if (subject && !pageWatches(current, subject)) {
+      target = `${subject.subjectType}/${subject.subjectId}`
+    }
+    const readId = ++lastReadId.current
+    pending.set(target, readId)
     let lastError: unknown
     for (const wait of REFRESH_WAITS) {
       if (wait) await new Promise((resume) => setTimeout(resume, wait))
-      if (reads.get(watched) !== mine) return
+      if (pending.get(target) !== readId) return
       let fresh: PageSnapshot
       try {
         fresh = await readPage()
@@ -98,17 +99,18 @@ function usePageSnapshot(app: string, path: string, filters: string) {
         lastError = error
         continue
       }
-      if (reads.get(watched) !== mine) return
+      if (pending.get(target) !== readId) return
       // Every read returns the whole page. While the page needs a full
       // refresh, a newer subject read can supply it first.
       const previous = queryClient.getQueryData<PageSnapshot>(key)
-      const next = subject && previous && !reads.has(WHOLE_PAGE)
-        ? mergeRegions(previous, fresh, subject)
-        : fresh
-      reads.delete(watched)
+      let next = fresh
+      if (subject && previous && !pending.has(WHOLE_PAGE)) {
+        next = mergeRegions(previous, fresh, subject)
+      }
+      pending.delete(target)
       if (next === fresh) {
-        for (const [name, number] of reads) {
-          if (number < mine) reads.delete(name)
+        for (const [name, pendingId] of pending) {
+          if (pendingId < readId) pending.delete(name)
         }
       }
       queryClient.setQueryData(key, next)
@@ -118,9 +120,10 @@ function usePageSnapshot(app: string, path: string, filters: string) {
       if (subject) refreshWaiting(queryClient)
       return
     }
-    if (reads.get(watched) !== mine) return
-    reads.delete(watched)
-    if (!subject) throw lastError
+    if (pending.get(target) === readId) {
+      pending.delete(target)
+      if (!subject) throw lastError
+    }
   }, [key, queryClient, readPage])
 
   const [failure, setFailure] = useState<{ key: typeof key; error: unknown }>()
@@ -129,9 +132,9 @@ function usePageSnapshot(app: string, path: string, filters: string) {
   }, [key, reread])
 
   useEffect(() => {
-    const reads = pending.current
+    const pending = pendingReads.current
     refresh()
-    return () => reads.clear()
+    return () => pending.clear()
   }, [refresh])
 
   const isRefreshedWithDock = snapshot.data?.isRefreshedWithDock
@@ -139,25 +142,31 @@ function usePageSnapshot(app: string, path: string, filters: string) {
     if (!isRefreshedWithDock) return
     const cache = queryClient.getQueryCache()
     return cache.subscribe((event) => {
-      if (event.type !== 'updated' || event.action.type !== 'success') return
       // The first dock read can finish just after the page opens.
-      if (event.query === cache.find(waitingQuery) && event.query.state.dataUpdateCount > 1) refresh()
+      if (
+        event.type === 'updated' &&
+        event.action.type === 'success' &&
+        event.query === cache.find(waitingQuery) &&
+        event.query.state.dataUpdateCount > 1
+      ) {
+        refresh()
+      }
     })
   }, [isRefreshedWithDock, queryClient, refresh])
 
   // A form with cached values could overwrite a later change.
   // A cached redirect could open a row that is gone or no longer the only row.
-  const cached = snapshot.data && !snapshot.isPlaceholderData && !snapshot.isFetchedAfterMount
-  const needsFreshRead = cached && (!!snapshot.data.redirect || pageWaitsForFreshRead(snapshot.data.blocks))
-  const failed = needsFreshRead && failure?.key === key
+  const hasCachedPage = snapshot.data && !snapshot.isPlaceholderData && !snapshot.isFetchedAfterMount
+  const needsFreshRead = hasCachedPage && (!!snapshot.data.redirect || formsNeedFreshValues(snapshot.data.blocks))
+  const refreshFailed = needsFreshRead && failure?.key === key
   return {
     data: needsFreshRead ? undefined : snapshot.data,
-    isLoading: snapshot.isLoading || (needsFreshRead && !failed),
-    isError: failed || (!cached && snapshot.isError),
-    error: failed ? failure.error : snapshot.error,
+    isLoading: snapshot.isLoading || (needsFreshRead && !refreshFailed),
+    isError: refreshFailed || (!hasCachedPage && snapshot.isError),
+    error: refreshFailed ? failure.error : snapshot.error,
     reread,
     refetch() {
-      if (failed) {
+      if (refreshFailed) {
         setFailure(undefined)
         refresh()
       } else {
@@ -236,16 +245,17 @@ export function AppPage({ app, page }: { app: string; page: string }) {
   const split = hasSplit(snapshot.data.blocks)
   const heading = <PageChrome {...chrome} snapshot={snapshot.data} setFormActions={setFormActions} />
   const { questionRows = [], status, title } = snapshot.data
-  const index = questionRows.findIndex(({ subject }) =>
-    subject?.subjectType === status?.subject.subjectType && subject?.subjectId === status?.subject.subjectId,
+  const currentSubject = status?.subject
+  const questionIndex = questionRows.findIndex(({ subject }) =>
+    subject?.subjectType === currentSubject?.subjectType && subject?.subjectId === currentSubject?.subjectId,
   )
   let question
-  if (index >= 0) {
-    const previous = questionRows[index - 1]
-    const next = questionRows[index + 1]
+  if (questionIndex >= 0) {
+    const previous = questionRows[questionIndex - 1]
+    const next = questionRows[questionIndex + 1]
     const nextPath = next && hrefForLink(next, app, pages)
     question = {
-      position: index + 1,
+      position: questionIndex + 1,
       total: questionRows.length,
       previous: previous && hrefForLink(previous, app, pages),
       next: nextPath,

@@ -307,10 +307,15 @@ describe('values', () => {
     expect(screen.getByText('1,234,567.25')).toBeTruthy()
   })
 
-  it('leaves the status empty in a fact and a table when no work remains', () => {
+  it('leaves the status empty in a fact when work has not started', () => {
+    renderBlocks([{ block: 'facts', title: '', facts: [{ label: 'Work', value: subjectStatus({}) }] }])
+
+    expect(screen.getByRole('definition').textContent).toBe('')
+  })
+
+  it('leaves the status empty in a table when work has finished', () => {
     const finished = subjectStatus({ state: 'finished', triggeredAt: '2026-08-29T09:14:02Z' })
     renderBlocks([
-      { block: 'facts', title: '', facts: [{ label: 'Work', value: subjectStatus({}) }] },
       {
         block: 'table',
         title: '',
@@ -322,7 +327,6 @@ describe('values', () => {
       },
     ])
 
-    expect(screen.getByRole('definition').textContent).toBe('')
     expect(screen.getByRole('cell').textContent).toBe('')
   })
 
@@ -335,26 +339,30 @@ describe('values', () => {
   })
 
   it.each(['failed', 'cancelled', 'orphaned'] as const)('shows Failed and the reason for %s work', (state) => {
-    const stopped = subjectStatus({ state, failure: 'The crawl timed out.', triggeredAt: '2026-08-29T09:14:02Z' })
-    renderBlocks([{ block: 'list', title: '', items: [stopped] }])
+    const work = subjectStatus({
+      state, failure: 'The crawl timed out.', triggeredAt: '2026-08-29T09:14:02Z',
+    })
+    renderBlocks([{ block: 'list', title: '', items: [work] }])
 
-    const word = screen.getByText('Failed')
-    expect(word.classList.contains('dui-status-danger')).toBe(true)
-    expect(word.classList.contains('dui-status')).toBe(false)
-    expect(word.nextElementSibling?.textContent).toBe('The crawl timed out.')
-    expect(word.parentElement?.querySelector('time')).toBeNull()
+    const label = screen.getByText('Failed')
+    expect(label.classList.contains('dui-status-danger')).toBe(true)
+    expect(label.classList.contains('dui-status')).toBe(false)
+    expect(label.nextElementSibling?.textContent).toBe('The crawl timed out.')
+    expect(label.parentElement?.querySelector('time')).toBeNull()
   })
 
-  it('names the working workflow and shows its exact start time on hover', () => {
-    const work = subjectStatus({ state: 'running', kind: 'tracker.scan', label: 'Scout peer', triggeredAt: '2026-08-29T09:14:02Z' })
+  it('names the running workflow and shows its exact start time on hover', () => {
+    const work = subjectStatus({
+      state: 'running', kind: 'tracker.scan', label: 'Scout peer', triggeredAt: '2026-08-29T09:14:02Z',
+    })
     vi.useFakeTimers({ toFake: ['Date'] })
     vi.setSystemTime(new Date('2026-08-29T09:16:02Z'))
     try {
       renderBlocks([{ block: 'facts', title: '', facts: [{ label: 'Status', value: { ...work, working: 'Working' } }] }])
 
-      const word = screen.getByText('Working')
-      expect(word.className).toBe('dui-subject-status')
-      expect(word.nextElementSibling?.textContent).toBe('Scout peer · started 2 min ago')
+      const label = screen.getByText('Working')
+      expect(label.className).toBe('dui-subject-status')
+      expect(label.nextElementSibling?.textContent).toBe('Scout peer · started 2 min ago')
       const started = screen.getByText('2 min ago')
       expect(started.getAttribute('dateTime')).toBe('2026-08-29T09:14:02Z')
       expect(started.getAttribute('title')).toBe('2026-08-29 09:14:02')
@@ -363,8 +371,10 @@ describe('values', () => {
     }
   })
 
-  it('keeps the app word above the name of a workflow that just started', () => {
-    const work = subjectStatus({ state: 'scheduled', kind: 'tracker.make_roadmap', label: 'Make roadmap', triggeredAt: new Date().toISOString() })
+  it('keeps the app label above the name of a workflow that just started', () => {
+    const work = subjectStatus({
+      state: 'scheduled', kind: 'tracker.make_roadmap', label: 'Make roadmap', triggeredAt: new Date().toISOString(),
+    })
     renderBlocks([{ block: 'list', title: '', items: [work] }])
 
     expect(screen.getByText('auditing').nextElementSibling?.textContent).toBe('Make roadmap · started just now')
@@ -591,7 +601,7 @@ describe('Table', () => {
     )
   })
 
-  it.each(['click', 'Enter'])('moves the detail and the row mark on %s', (gesture) => {
+  it.each(['click', 'Enter'])('updates the detail and marks the current row on %s', (gesture) => {
     renderBlocks([peers])
     const row = screen.getByRole('row', { name: 'peer-9', current: false })
     expect(row.tabIndex).toBe(0)

@@ -322,12 +322,19 @@ describe('personal dock', () => {
     ])
   })
 
-  it('hides unavailable apps and keeps the full dock when pinning a search result', async () => {
+  it('hides unavailable apps in the dock', async () => {
     preferences.dockApps = ['absent', 'headless']
     renderApp('/')
     const list = openAllApps()
     await list.findByRole('region', { name: 'Other apps' })
     expect(dockLinks()).toEqual(['Home', 'Chat', 'Headless', 'Settings'])
+  })
+
+  it('keeps the other pins when adding a search result', async () => {
+    preferences.dockApps = ['absent', 'headless']
+    renderApp('/')
+    const list = openAllApps()
+    await list.findByRole('region', { name: 'Other apps' })
     fireEvent.change(list.getByRole('searchbox'), { target: { value: 'Notes' } })
     fireEvent.click(list.getByRole('button', { name: 'Keep Notes in the dock', pressed: false }))
     await list.findByRole('button', { name: 'Keep Notes in the dock', pressed: true })
@@ -495,7 +502,7 @@ describe('command center navigation', () => {
     ])
   })
 
-  it('opens the Dashboard from Home and each Druks page from its column', async () => {
+  it('opens the Dashboard and the Druks column from Home', async () => {
     renderApp()
     await screen.findByRole('heading', { name: 'Notes home' })
     fireEvent.click(screen.getByRole('link', { name: 'Home' }))
@@ -503,6 +510,11 @@ describe('command center navigation', () => {
     const column = within(screen.getByRole('navigation', { name: 'Druks pages' }))
     expect(column.queryByText('Druks')).toBeNull()
     expect(column.getAllByRole('link')).toHaveLength(7)
+  })
+
+  it('keeps the current link selected as you move between Druks pages', () => {
+    renderApp('/')
+    const column = within(screen.getByRole('navigation', { name: 'Druks pages' }))
     for (const [name, heading] of [
       ['Activity', 'Activity feed'],
       ['Workflows', 'Workflow list'],
@@ -682,8 +694,7 @@ describe('command center navigation', () => {
     renderApp()
     await screen.findByRole('heading', { name: 'Notes home' })
     fireEvent.click(screen.getByRole('button', { name: 'Open navigation' }))
-    fireEvent.click(screen.getByRole('button', { name: 'All apps' }))
-    const list = within(screen.getByRole('dialog', { name: 'All apps' }))
+    const list = openAllApps()
     for (const app of roster) expect(list.getByText(app.description).closest('a')).toBeTruthy()
     fireEvent.click(list.getByText('Standalone app'))
     expect(screen.queryByRole('dialog')).toBeNull()
@@ -693,8 +704,7 @@ describe('command center navigation', () => {
   it('filters All apps without changing the dock', async () => {
     renderApp()
     await screen.findByRole('link', { name: 'External' })
-    fireEvent.click(screen.getByRole('button', { name: 'All apps' }))
-    const list = within(screen.getByRole('dialog', { name: 'All apps' }))
+    const list = openAllApps()
     const search = list.getByRole('searchbox', { name: 'Find an app' })
     fireEvent.change(search, { target: { value: ' EXTERNAL ' } })
     expect(list.getByRole('link').getAttribute('href')).toBe('/external')
@@ -846,7 +856,7 @@ describe('command center navigation', () => {
   it('shows roster errors with a retry action', async () => {
     vi.mocked(api.listApps).mockRejectedValueOnce(new Error('Offline'))
     renderApp()
-    fireEvent.click(screen.getByRole('button', { name: 'All apps' }))
+    openAllApps()
     expect(await screen.findByRole('alert')).toBeTruthy()
     fireEvent.click(screen.getByRole('button', { name: 'Try again' }))
     await waitFor(() => expect(screen.queryByRole('alert')).toBeNull())
@@ -881,7 +891,7 @@ describe('command center navigation', () => {
     vi.mocked(api.listApps).mockResolvedValueOnce([...roster, ...apps])
     renderApp()
     await screen.findByRole('link', { name: 'Department 39 With A Long App Name' })
-    fireEvent.click(screen.getByRole('button', { name: 'All apps' }))
+    openAllApps()
     fireEvent.change(screen.getByRole('searchbox', { name: 'Find an app' }), {
       target: { value: 'department 39' },
     })

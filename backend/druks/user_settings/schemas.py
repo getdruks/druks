@@ -1,7 +1,15 @@
 from datetime import datetime
 from typing import Annotated, Any, Literal
 
-from pydantic import AfterValidator, BaseModel, BeforeValidator, ConfigDict, Field, PositiveInt
+from pydantic import (
+    AfterValidator,
+    BaseModel,
+    BeforeValidator,
+    ConfigDict,
+    Field,
+    PositiveInt,
+    field_validator,
+)
 from pydantic.fields import FieldInfo
 
 from druks.accounts.enums import Theme
@@ -56,12 +64,6 @@ class SettingsResponse(Schema):
     default_timeout: int
 
 
-def validate_dock_apps(names: list[str]) -> list[str]:
-    if len(set(names)) != len(names):
-        raise ValueError("The dock has a repeated app name. List each app only once.")
-    return names
-
-
 class UpdatePersonalSettingsRequest(BaseModel):
     model_config = ConfigDict(extra="forbid")
 
@@ -76,9 +78,14 @@ class UpdatePersonalSettingsRequest(BaseModel):
         default=None, validation_alias="chatSubscription"
     )
     # Absent or null leaves the dock unchanged.
-    dock_apps: Annotated[list[str], AfterValidator(validate_dock_apps)] | None = Field(
-        default=None, validation_alias="dockApps"
-    )
+    dock_apps: list[str] | None = Field(default=None, validation_alias="dockApps")
+
+    @field_validator("dock_apps")
+    @classmethod
+    def validate_dock_apps(cls, names: list[str] | None) -> list[str] | None:
+        if names and len(set(names)) != len(names):
+            raise ValueError("The dock has a repeated app name. List each app only once.")
+        return names
 
 
 class UpdateSettingsRequest(BaseModel):

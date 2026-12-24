@@ -240,11 +240,17 @@ def test_a_link_refuses_the_danger_tone():
 
 
 @pytest.mark.parametrize("tone", ["default", "primary"])
-def test_a_link_sends_its_tone_to_the_page_and_keeps_its_text_form(tone):
+def test_a_link_sends_its_tone_to_the_page(tone):
     link = Link("Open", url="https://example.com", tone=tone)
 
     [control] = wire(link)
     assert control["tone"] == tone
+
+
+@pytest.mark.parametrize("tone", ["default", "primary"])
+def test_the_tone_of_a_link_does_not_change_its_markdown(tone):
+    link = Link("Open", url="https://example.com", tone=tone)
+
     assert link.to_markdown() == "[Open](https://example.com)"
 
 

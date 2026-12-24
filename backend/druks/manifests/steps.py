@@ -83,7 +83,7 @@ from druks.workflows import AskReply, Workflow, step
 from druks.workspaces import RepoWorkspace
 
 from . import actions, constants, pages, python_types, schemas, spec
-from .check import get_field_reads, is_cron
+from .check import find_key, get_field_reads, is_cron
 from .contracts import ManifestOutput, StoredFile
 from .datastructures import NoBox
 from .exceptions import StartRefusedError, StepCheckError, StepStoppedError
@@ -1822,10 +1822,9 @@ def get_asked(
                 for field in (listed.fields if listed else declaration.fields)
                 if not field.many and field.type not in records
             ]
-            if listed and listed.title_field:
-                title = listed.title_field
+            if listed and (title := listed.title_field):
                 fields = [title, *(field for field in fields if not field.key and not field.title)]
-                if key := next((field for field in listed.fields if field.key), None):
+                if key := find_key(listed):
                     value = [
                         {**row, title.name: row.get(title.name) or str(row[key.name])}
                         for row in value

@@ -177,8 +177,7 @@ async def retry_run(
         if not conversation.is_active:
             raise ConversationDeleted()
     label = get_workflow_label(run.workflow)
-    message = f"**{label}** started again."
-    return RetryRunResponse(run=await run.retry(), message=message)
+    return RetryRunResponse(run=await run.retry(), message=f"**{label}** started again.")
 
 
 @router.get(

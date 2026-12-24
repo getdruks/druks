@@ -8,11 +8,11 @@ const DESKTOP = '(min-width: 650px)'
 
 export function Sidebar({
   home,
-  showWord = true,
+  showBrandName = true,
   children,
 }: {
   home: string
-  showWord?: boolean
+  showBrandName?: boolean
   children: ReactNode
 }) {
   const [location] = useLocation()
@@ -35,7 +35,7 @@ export function Sidebar({
     <>
       <Link href={home} className="sidebar-brand brand-lockup" aria-label="Druks home">
         <span
-          className={showWord ? undefined : 'brand-mark'}
+          className={showBrandName ? undefined : 'brand-mark'}
           aria-hidden="true"
           dangerouslySetInnerHTML={{ __html: brandLockup }}
         />

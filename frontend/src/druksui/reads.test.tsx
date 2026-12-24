@@ -106,8 +106,10 @@ function fireSnapshot(which = 0) {
 }
 
 function holdNextRead() {
-  let finish!: (value: PageSnapshot) => void
-  readPage.mockReturnValueOnce(new Promise((resolve) => { finish = resolve }))
+  let finish!: (page: PageSnapshot) => void
+  readPage.mockReturnValueOnce(new Promise((resolve) => {
+    finish = resolve
+  }))
   return finish
 }
 
@@ -178,25 +180,25 @@ describe('a cached home with a redirect', () => {
 
 describe('a read that is still in flight', () => {
   const cached = snapshot([{ block: 'text', text: 'Cached' }, region('decision', 'Waiting')])
-  const whole = snapshot([{ block: 'text', text: 'Current' }, region('decision', 'Open')])
-  const changed = snapshot([{ block: 'text', text: 'Current' }, region('decision', 'Answered')])
+  const openPage = snapshot([{ block: 'text', text: 'Current' }, region('decision', 'Open')])
+  const answeredPage = snapshot([{ block: 'text', text: 'Current' }, region('decision', 'Answered')])
 
   it('keeps the newer subject when the whole page arrives last', async () => {
-    const finish = holdNextRead()
-    const { queryClient } = renderPage(changed, cached)
+    const finishPageRead = holdNextRead()
+    const { queryClient } = renderPage(answeredPage, cached)
     expect(readPage).toHaveBeenCalledTimes(1)
     await fireSnapshot()
     await screen.findByText('Answered')
-    await act(async () => { finish(whole) })
-    expect(queryClient.getQueryData(NOTE_KEY)).toEqual(changed)
+    await act(async () => { finishPageRead(openPage) })
+    expect(queryClient.getQueryData(NOTE_KEY)).toEqual(answeredPage)
   })
 
   it('applies the newer subject when the whole page arrives first', async () => {
-    renderPage(whole, cached)
-    const finish = holdNextRead()
+    renderPage(openPage, cached)
+    const finishSubjectRead = holdNextRead()
     start()
     await screen.findByText('Open')
-    await act(async () => { finish(changed) })
+    await act(async () => { finishSubjectRead(answeredPage) })
     await screen.findByText('Answered')
     expect(screen.getByText('Current')).toBeTruthy()
   })
@@ -205,13 +207,13 @@ describe('a read that is still in flight', () => {
     const follows = { subjectType: 'notebook', subjectId: '1' }
     const { queryClient } = renderPage({ ...cached, follows })
     await screen.findByText('Waiting')
-    const finish = holdNextRead()
+    const finishRegionRead = holdNextRead()
     start(1)
-    readPage.mockResolvedValueOnce({ ...changed, follows })
+    readPage.mockResolvedValueOnce({ ...answeredPage, follows })
     await fireSnapshot(0)
     await screen.findByText('Answered')
-    await act(async () => { finish({ ...whole, follows }) })
-    expect(queryClient.getQueryData(NOTE_KEY)).toEqual({ ...changed, follows })
+    await act(async () => { finishRegionRead({ ...openPage, follows }) })
+    expect(queryClient.getQueryData(NOTE_KEY)).toEqual({ ...answeredPage, follows })
   })
 
   it('drops a read that lands after a newer one', async () => {

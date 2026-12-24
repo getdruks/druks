@@ -244,7 +244,7 @@ describe('the page menu', () => {
     fireEvent.keyDown(start, { key: 'Enter' })
     const menu = screen.getByRole('menu', { name: 'Start' })
     const items = within(menu).getAllByRole('menuitem')
-    expect(items.map(item => item.textContent)).toEqual(['Clear gist', 'Summarize'])
+    expect(items.map((item) => item.textContent)).toEqual(['Clear gist', 'Summarize'])
     expect(document.activeElement).toBe(items[0])
     fireEvent.keyDown(document.activeElement!, { key: 'ArrowDown' })
     expect(document.activeElement).toBe(items[1])
@@ -266,7 +266,7 @@ describe('the page menu', () => {
     expect(screen.queryByRole('menu')).toBeNull()
   })
 
-  it('opens the input dialog and sends the row and inputs on the named action', async () => {
+  it('sends the row and its inputs when the person submits the dialog', async () => {
     readPage.mockResolvedValue(page)
     renderPage()
     const start = await screen.findByRole('button', { name: 'Start' })
@@ -287,9 +287,13 @@ describe('the page menu', () => {
   it('opens a link in the menu without calling an operation', async () => {
     readPage.mockResolvedValue({
       ...notePage([]),
-      controls: [{ block: 'menu', label: 'Notes', controls: [
-        { block: 'link', label: 'Recent', page: 'notes', arguments: { limit: '3' }, url: '', subject: null },
-      ] }],
+      controls: [{
+        block: 'menu',
+        label: 'Notes',
+        controls: [
+          { block: 'link', label: 'Recent', page: 'notes', arguments: { limit: '3' }, url: '', subject: null },
+        ],
+      }],
     })
     const { memory } = renderPage()
     fireEvent.click(await screen.findByRole('button', { name: 'Notes' }))
@@ -337,7 +341,7 @@ describe('a form on a cached page', () => {
     { ...BODY, field: 'checkbox', value: false },
     { ...BODY, field: 'number', value: 0, minimum: null, maximum: null, step: null },
     { ...REQUIRED_BODY, field: 'select', value: '', options: [{ label: 'Fan', value: 'fan' }] },
-  ] satisfies Field[])('waits for the value a $field sends without a change', async (field) => {
+  ] satisfies Field[])('waits for the initial value of a $field field', async (field) => {
     readPage.mockResolvedValue(draft('Latest draft'))
     await openCachedDraft(notePage([field]))
     await screen.findByDisplayValue('Latest draft')
@@ -397,8 +401,12 @@ describe('in-place editing', () => {
   }
   const editor = editorPage('Fan noise')
 
+  async function readNote(_app: string, _path: string, search?: string) {
+    return search === 'edit=1' ? editor : overview
+  }
+
   it('opens a filled Markdown input under its card title', async () => {
-    readPage.mockImplementation(async (_app, _path, search) => search === 'edit=1' ? editor : overview)
+    readPage.mockImplementation(readNote)
     renderPage()
     fireEvent.click(await screen.findByRole('link', { name: 'Edit' }))
     const input = await screen.findByDisplayValue('Fan noise')
@@ -416,13 +424,13 @@ describe('in-place editing', () => {
       PHOTOS,
     ], action(), { layout: 'inplace' })])
     const cards = Array.from(container.querySelectorAll('.dui-card'))
-    expect(cards.map(card => Array.from(card.querySelectorAll('label'), label => label.textContent)))
-      .toEqual([['Description'], ['Note', 'Author'], ['Photo'], ['Photos']])
+    const labels = cards.map((card) => Array.from(card.querySelectorAll('label'), (label) => label.textContent))
+    expect(labels).toEqual([['Description'], ['Note', 'Author'], ['Photo'], ['Photos']])
     expect(screen.getByLabelText('Note').closest('.dui-form-row')).toBeNull()
   })
 
   it('opens the filled editor again on reload', async () => {
-    readPage.mockImplementation(async (_app, _path, search) => search === 'edit=1' ? editor : overview)
+    readPage.mockImplementation(readNote)
     const { memory, unmount } = renderPage()
     fireEvent.click(await screen.findByRole('link', { name: 'Edit' }))
     await screen.findByDisplayValue('Fan noise')
@@ -461,7 +469,7 @@ describe('in-place editing', () => {
   })
 
   it('discards the draft on Cancel and shows the original value', async () => {
-    readPage.mockImplementation(async (_app, _path, search) => search === 'edit=1' ? editor : overview)
+    readPage.mockImplementation(readNote)
     const { memory } = renderPage()
     fireEvent.click(await screen.findByRole('link', { name: 'Edit' }))
     fireEvent.change(await screen.findByLabelText('Note'), { target: { value: 'Draft' } })
@@ -471,7 +479,7 @@ describe('in-place editing', () => {
     expect(callOperation).not.toHaveBeenCalled()
   })
 
-  it('keeps the form during a filter change but drops Save immediately on Cancel', async () => {
+  it('keeps the form while filtering and removes Save immediately on Cancel', async () => {
     const filtered = { ...editor, filters: [{ ...BODY, name: 'author', label: 'Author' }] }
     readPage.mockImplementation(async (_app, _path, search) => search ? filtered : overview)
     renderPage('/field_notes/notes/new?mode=draft')
@@ -540,7 +548,7 @@ describe('in-place editing', () => {
     expect(callOperation).not.toHaveBeenCalled()
   })
 
-  it('leaves a package form in its section and puts both actions in the header', async () => {
+  it('puts both actions of a section form in the page header', async () => {
     readPage.mockResolvedValue({
       ...notePage([]),
       blocks: [{
@@ -663,7 +671,7 @@ describe('submitting a form', () => {
     expect(screen.getByText('One note.')).toBeTruthy()
   })
 
-  it('returns focus on Cancel and opens the dialog again with an empty field', () => {
+  it('returns focus to the button when the person cancels the dialog', () => {
     const showModal = vi.spyOn(HTMLDialogElement.prototype, 'showModal')
     const close = vi.spyOn(HTMLDialogElement.prototype, 'close')
     renderBlocks([action({ label: 'Write a note', fields: [BODY] })])
@@ -679,9 +687,6 @@ describe('submitting a form', () => {
     expect(close).toHaveBeenCalledOnce()
     expect(screen.queryByRole('dialog', { name: 'Write a note' })).toBeNull()
     expect(document.activeElement).toBe(trigger)
-
-    fireEvent.click(trigger)
-    expect(screen.getByLabelText('Note')).toHaveProperty('value', '')
   })
 
   it('keeps a padding press inside the collector and closes from the backdrop', () => {
@@ -707,7 +712,7 @@ describe('submitting a form', () => {
     expect(screen.queryByRole('dialog', { name: 'Write a note' })).toBeNull()
   })
 
-  it('closes the dialog after success and opens it again with an empty field', async () => {
+  it('sends the dialog values and closes the dialog after success', async () => {
     renderBlocks([
       action({
         label: 'Write a note',
@@ -727,8 +732,18 @@ describe('submitting a form', () => {
       body: 'Fan noise.',
     })
     await waitFor(() => expect(screen.queryByRole('dialog', { name: 'Write a note' })).toBeNull())
+  })
 
-    fireEvent.click(screen.getByRole('button', { name: 'Write a note' }))
+  it.each(['Cancel', 'Write a note'])('opens the dialog with an empty field after %s', async (button) => {
+    renderBlocks([action({ label: 'Write a note', fields: [BODY], refresh: 'none' })])
+    const trigger = screen.getByRole('button', { name: 'Write a note' })
+    fireEvent.click(trigger)
+    const dialog = within(screen.getByRole('dialog', { name: 'Write a note' }))
+    fireEvent.change(dialog.getByLabelText('Note'), { target: { value: 'Draft' } })
+    fireEvent.click(dialog.getByRole('button', { name: button }))
+    await waitFor(() => expect(screen.queryByRole('dialog')).toBeNull())
+
+    fireEvent.click(trigger)
     expect(screen.getByLabelText('Note')).toHaveProperty('value', '')
   })
 
@@ -745,7 +760,7 @@ describe('submitting a form', () => {
     expect(screen.getByRole('dialog', { name: 'Write a note' })).toBeTruthy()
   })
 
-  it('moves the message from the dialog to the page after a successful retry', async () => {
+  it('shows success on the page after a retry in the dialog', async () => {
     callOperation.mockRejectedValueOnce(new ApiError('Conflict', 409, 'This note exists.'))
     renderBlocks([action({ fields: [BODY], refresh: 'none' })])
     fireEvent.click(screen.getByRole('button', { name: 'Save' }))
@@ -817,7 +832,7 @@ describe('submitting a form', () => {
     expect(callOperation).toHaveBeenCalledWith('POST', '/api/field_notes/notes/7/gist', {
       body: 'Fan noise.',
     })
-    await waitFor(() => expect(screen.getByText('Clear the gist done.')).toBeTruthy())
+    expect(await screen.findByText('Clear the gist done.')).toBeTruthy()
   })
 
   it('clears a field error from an extra action when Save then succeeds', async () => {
@@ -1363,12 +1378,16 @@ describe('submitting a form', () => {
 
     fireEvent.click(screen.getByText('Save'))
 
-    await waitFor(() => expect(screen.getByText('down')).toBeTruthy())
+    expect(await screen.findByText('down')).toBeTruthy()
   })
 
   it('keeps the row on the page when an action fails', async () => {
     callOperation.mockRejectedValueOnce(new ApiError('Conflict', 409, 'This note exists.'))
-    readPage.mockResolvedValue({ ...notePage([]), controls: [action()], blocks: [{ block: 'text', text: 'First note' }] })
+    readPage.mockResolvedValue({
+      ...notePage([]),
+      controls: [action()],
+      blocks: [{ block: 'text', text: 'First note' }],
+    })
     renderPage()
     await screen.findByText('First note')
     fireEvent.click(screen.getByText('Save'))
@@ -1385,7 +1404,7 @@ describe('submitting a form', () => {
 
     fireEvent.click(screen.getByText('Save'))
 
-    await waitFor(() => expect(screen.getByText('down')).toBeTruthy())
+    expect(await screen.findByText('down')).toBeTruthy()
     expect((screen.getByLabelText(/Note/) as HTMLInputElement).value).toBe('fix me and retry')
   })
 })
@@ -1485,7 +1504,7 @@ describe('what an action does next', () => {
     expect(screen.queryByRole('status')).toBeNull()
   })
 
-  it('replaces a package operation message when a different control succeeds', async () => {
+  it('replaces the message when a different control succeeds', async () => {
     callOperation.mockResolvedValueOnce({ message: 'A copy is ready.' })
     readPage.mockResolvedValue({
       ...notePage([BODY]),
@@ -1679,7 +1698,7 @@ describe('what an action does next', () => {
 
     fireEvent.click(screen.getByText('Save'))
 
-    await waitFor(() => expect(screen.getByText('Save done.')).toBeTruthy())
+    expect(await screen.findByText('Save done.')).toBeTruthy()
     expect(assign).not.toHaveBeenCalled()
   })
 
