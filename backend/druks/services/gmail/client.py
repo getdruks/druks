@@ -1,12 +1,18 @@
 import base64
 import html
-from email.message import Message
+from datetime import UTC, datetime
+from email import policy
+from email.message import EmailMessage, Message
 from email.utils import getaddresses, parseaddr
 from html.parser import HTMLParser
 
+from druks.files import File
+from druks.files.exceptions import FileTooLargeError
 from druks.services.google import GoogleClient, GoogleError
 
 MAILBOX = "/gmail/v1/users/me"
+# The size of the files that Gmail sends with one mail.
+ATTACHMENT_MAX_BYTES = 25 * 1024 * 1024
 RECORD_KEYS = {
     "messageAdded": "messagesAdded",
     "messageDeleted": "messagesDeleted",
@@ -49,6 +55,14 @@ class MailText(HTMLParser):
         return "\n".join(line for line in lines if line)
 
 
+def read_html(markup: str) -> str:
+    """The text that the HTML ``markup`` shows."""
+    parser = MailText()
+    parser.feed(markup)
+    parser.close()
+    return parser.get_text()
+
+
 def find_part(part: dict, mime_type: str) -> dict | None:
     """The first part of the type ``mime_type`` with content: ``part``, or a part inside
     it. An attachment does not count."""
@@ -87,16 +101,30 @@ def read_body(payload: dict) -> str | None:
         return read_part(plain_part)
     html_part = find_part(payload, "text/html")
     if html_part:
-        parser = MailText()
-        parser.feed(read_part(html_part))
-        parser.close()
-        return parser.get_text()
+        return read_html(read_part(html_part))
+
+
+def read_mail(message: dict) -> dict:
+    """The IDs, the addresses, the subject and the snippet of ``message``, a mail as Gmail
+    gives it."""
+    payload = message.get("payload", {})
+    headers = {header["name"].lower(): header["value"] for header in payload.get("headers", [])}
+    recipients = getaddresses([headers.get("to", ""), headers.get("cc", "")], strict=False)
+    return {
+        "message_id": message["id"],
+        "thread_id": message["threadId"],
+        "sender": parseaddr(headers.get("from", ""))[1].lower() or None,
+        "recipients": [address.lower() for _, address in recipients if address],
+        "subject": headers.get("subject"),
+        "snippet": html.unescape(message.get("snippet", "")) or None,
+    }
 
 
 class GmailClient(GoogleClient):
-    """The Gmail calls that follow one mailbox. A position is the ID of a history record."""
+    """The Gmail calls that follow one mailbox, read its mail and send mail from it. A
+    position is the ID of a history record."""
 
-    calls = ("list_changes", "list_new_messages", "get_message")
+    calls = ("list_changes", "list_new_messages", "get_message", "get_thread", "send_message")
 
     async def list_changes(
         self, position: str | None, *, kind: str, label: str | None = None, limit: int = 50
@@ -161,20 +189,117 @@ class GmailClient(GoogleClient):
             if error.status_code == 404:
                 return None
             raise
-        payload = message.get("payload", {})
-        headers = {header["name"].lower(): header["value"] for header in payload.get("headers", [])}
-        recipients = getaddresses([headers.get("to", ""), headers.get("cc", "")], strict=False)
-        mail = {
-            "message_id": message["id"],
-            "thread_id": message["threadId"],
-            "sender": parseaddr(headers.get("from", ""))[1].lower() or None,
-            "recipients": [address.lower() for _, address in recipients if address],
-            "subject": headers.get("subject"),
-            "snippet": html.unescape(message.get("snippet", "")) or None,
-        }
+        mail = read_mail(message)
         if has_body:
-            mail["body"] = read_body(payload)
+            mail["body"] = read_body(message.get("payload", {}))
         return mail
+
+    async def get_thread(self, thread_id: str) -> dict | None:
+        """The ``subject`` of a thread, the sender of its last mail in ``last_sender``, and
+        its mails in ``body``, oldest first: the sender, the recipients, the time and the
+        text of each. None when a person deleted the thread."""
+        try:
+            thread = await self.request(
+                "GET", f"{MAILBOX}/threads/{thread_id}", params={"format": "full"}
+            )
+        except GoogleError as error:
+            if error.status_code == 404:
+                return None
+            raise
+        mails = []
+        texts = []
+        for message in thread["messages"]:
+            # A draft of a reply is in the thread, and it is no mail yet.
+            if "DRAFT" in message.get("labelIds", []):
+                continue
+            mail = read_mail(message)
+            people = mail["sender"]
+            if mail["recipients"]:
+                people = f"{people} to {', '.join(mail['recipients'])}"
+            sent_at = datetime.fromtimestamp(int(message["internalDate"]) / 1000, UTC)
+            text = read_body(message.get("payload", {})) or ""
+            texts.append(f"### {people}, {sent_at:%Y-%m-%d %H:%M} UTC\n\n{text}")
+            mails.append(mail)
+        return {
+            "subject": mails[0]["subject"],
+            "last_sender": mails[-1]["sender"],
+            "body": "\n\n".join(texts),
+        }
+
+    async def send_message(
+        self,
+        to: str,
+        subject: str,
+        body: str,
+        *,
+        cc: list[str] | None = None,
+        attachment: File | None = None,
+        thread_id: str | None = None,
+        has_signature: bool = False,
+    ) -> dict:
+        """Send a mail from the address of the sign-in, and give its ``message_id`` and
+        its ``thread_id``. ``body`` is plain text, and an empty line starts a paragraph.
+        With ``thread_id``, the mail is a reply to the last mail of that thread. With
+        ``has_signature``, the mail ends with the signature that Gmail adds to a new mail
+        from the address."""
+        if attachment and attachment.size > ATTACHMENT_MAX_BYTES:
+            raise FileTooLargeError(
+                f"{attachment.name} exceeds the {ATTACHMENT_MAX_BYTES} bytes that Gmail "
+                "sends with a mail. Pass a smaller file."
+            )
+        mail = EmailMessage()
+        # A header is one line, and a template can end its value with a line end.
+        mail["To"] = " ".join(to.split())
+        mail["Subject"] = " ".join(subject.split())
+        copied = [address.strip() for address in cc or [] if address.strip()]
+        if copied:
+            mail["Cc"] = ", ".join(copied)
+        message = {}
+        if thread_id:
+            thread = await self.request(
+                "GET",
+                f"{MAILBOX}/threads/{thread_id}",
+                params={"format": "metadata", "metadataHeaders": ["Message-ID", "References"]},
+            )
+            # A draft of a reply is in the thread, and it is no mail yet.
+            sent_mails = [
+                mail for mail in thread["messages"] if "DRAFT" not in mail.get("labelIds", [])
+            ]
+            last_headers = {
+                header["name"].lower(): header["value"]
+                for header in sent_mails[-1]["payload"]["headers"]
+            }
+            # Gmail and each other mail program keep a reply in its thread by these headers.
+            mail["In-Reply-To"] = last_headers["message-id"]
+            mail["References"] = " ".join(
+                filter(None, [last_headers.get("references"), last_headers["message-id"]])
+            )
+            message["threadId"] = thread_id
+        paragraphs = [
+            html.escape(paragraph).replace("\n", "<br>") for paragraph in body.split("\n\n")
+        ]
+        markup = "".join(f"<p>{paragraph}</p>" for paragraph in paragraphs)
+        if has_signature:
+            settings = await self.request("GET", f"{MAILBOX}/settings/sendAs")
+            [primary] = [sender for sender in settings["sendAs"] if sender.get("isPrimary")]
+            # Gmail keeps a signature as HTML.
+            if primary.get("signature"):
+                body = f"{body}\n\n{read_html(primary['signature'])}"
+                markup += primary["signature"]
+        mail.set_content(body)
+        mail.add_alternative(markup, subtype="html")
+        if attachment:
+            content = b"".join([chunk async for chunk in attachment.stream()])
+            maintype, _, subtype = attachment.content_type.partition("/")
+            mail.add_attachment(
+                content, maintype=maintype, subtype=subtype, filename=attachment.name
+            )
+        # A long header folds at a space only: the default line length breaks a long
+        # message ID into encoded words, and then no mail program reads it as an ID.
+        mail_policy = policy.SMTP.clone(max_line_length=998)
+        message["raw"] = base64.urlsafe_b64encode(mail.as_bytes(policy=mail_policy)).decode()
+        sent = await self.request("POST", f"{MAILBOX}/messages/send", json=message)
+        return {"message_id": sent["id"], "thread_id": sent["threadId"]}
 
     async def get_label_id(self, label: str) -> str | None:
         answer = await self.request("GET", f"{MAILBOX}/labels")
