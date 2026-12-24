@@ -82,12 +82,13 @@ class PostizClient(ServiceClient):
         return await self.request("GET", "/integrations")
 
     async def get_channel(self, channel_id: str) -> dict:
-        """Give the network of the channel ``channel_id``, whether Postiz disabled it
+        """Give the name and the network of the channel ``channel_id``, whether Postiz disabled it
         and whether a post on its network needs media."""
         for channel in await self.list_integrations():
             if channel["id"] == channel_id:
                 network = channel["identifier"]
                 return {
+                    "name": channel["name"],
                     "network": network,
                     "is_disabled": channel["disabled"],
                     "needs_media": network in MEDIA_NETWORKS,
