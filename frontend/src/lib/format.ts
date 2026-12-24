@@ -17,6 +17,16 @@ export function timeAway(iso: string): string {
   return `${span(-ahead)} ago`
 }
 
+export function relTimeInWords(secondsAgo: number): string {
+  const minutes = Math.floor(secondsAgo / 60)
+  if (minutes === 0) return 'just now'
+  if (minutes < 60) return `${minutes} min ago`
+  const hours = Math.floor(minutes / 60)
+  if (hours < 24) return hours === 1 ? '1 hour ago' : `${hours} hours ago`
+  const days = Math.floor(hours / 24)
+  return days === 1 ? '1 day ago' : `${days} days ago`
+}
+
 const _formatters = new Map<string, Intl.DateTimeFormat>()
 function _formatter(locale: string, options: Intl.DateTimeFormatOptions): Intl.DateTimeFormat {
   const key = `${locale} ${JSON.stringify(options)}`

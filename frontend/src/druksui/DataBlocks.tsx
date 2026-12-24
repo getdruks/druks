@@ -7,7 +7,6 @@ import type {
   ImageBlock,
   Link,
   Metric,
-  StatusValue,
   SubjectStatusValue,
   TableColumn,
   TableRow,
@@ -16,6 +15,7 @@ import type {
 import { RelTime } from '../components/RelTime'
 import { phaseLine } from '../lib/phase'
 import { useFormatters } from '../lib/preferences'
+import { workflowLabel } from '../lib/workflows'
 import { ActionButton } from './Form'
 import { LinkControl } from './LinkControl'
 import { HasTextFormContext } from './pages'
@@ -67,43 +67,35 @@ export function Datum({ value }: { value: Value }) {
   }
 }
 
-const STOPPED = ['failed', 'cancelled', 'orphaned']
-const WORKING = ['scheduled', 'running']
-
-function subjectStatusWord(
-  { state, gate, phase, phaseEndsAt }: NonNullable<SubjectStatusValue['status']>,
-  working: string,
-  timezone: string,
-): [string, StatusValue['tone']] {
-  if (gate) return ['needs you', 'warning']
-  if (state && STOPPED.includes(state)) return [state, 'danger']
-  if (state && WORKING.includes(state)) {
-    return [phaseLine(phase, phaseEndsAt, timezone) ?? working, 'active']
-  }
-  return ['idle', 'neutral']
-}
-
-/** The state of the work on one subject. It shows the shell's word for the run,
- * the phase of a run that starts or waits, the app's verb while the agent works,
- * when that run started, and the message of a run that stopped. */
+/** The state of the work on one subject. It shows "Needs you" for an open question.
+ * The phase or the app's working word appears above the workflow name and start time.
+ * It shows "Failed" with the reason when work stops. Otherwise it shows no word. */
 function SubjectStatus({ value: { status, working } }: { value: SubjectStatusValue }) {
   const { timezone, absTime } = useFormatters()
-  if (!status) return null
-  const [label, tone] = subjectStatusWord(status, working, timezone)
-  const word = <span className={`dui-status dui-status-${tone}`}>{label}</span>
-  if (!status.triggeredAt && !status.failure) return word
+  if (!status?.state || status.state === 'finished') return null
+  if (status.gate) return <span className="dui-subject-status dui-status-warning">Needs you</span>
+  if (status.state === 'failed' || status.state === 'cancelled' || status.state === 'orphaned') {
+    return (
+      <span className="dui-value">
+        <span className="dui-subject-status dui-status-danger">Failed</span>
+        {status.failure && <span className="dui-value-desc">{status.failure}</span>}
+      </span>
+    )
+  }
+
+  const { kind, triggeredAt, phase, phaseEndsAt } = status
+  const name = kind?.split('.').at(-1)
   return (
     <span className="dui-value">
-      {word}
-      {status.triggeredAt && (
-        <span className="dui-value-desc dim">
-          Started{' '}
-          <time dateTime={status.triggeredAt} title={absTime(status.triggeredAt)}>
-            <RelTime iso={status.triggeredAt} />
+      <span className="dui-subject-status">{phaseLine(phase, phaseEndsAt, timezone) ?? working}</span>
+      {name && triggeredAt && (
+        <span className="dui-value-desc">
+          {workflowLabel(name.toLowerCase())} · started{' '}
+          <time dateTime={triggeredAt} title={absTime(triggeredAt)}>
+            <RelTime iso={triggeredAt} inWords />
           </time>
         </span>
       )}
-      {status.failure && <span className="dui-value-desc dim">{status.failure}</span>}
     </span>
   )
 }

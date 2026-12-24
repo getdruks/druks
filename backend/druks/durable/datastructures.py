@@ -93,8 +93,8 @@ class Subject:
         return get_app_by_module(cls.__module__).workflows.all()
 
     async def get_status(self, *, workflow: "type[Workflow] | None" = None) -> "SubjectStatus":
-        """Where this subject stands: the state of the newest run of its app's workflows,
-        or of ``workflow`` alone."""
+        """Where this subject stands across its app's workflows or for ``workflow`` alone.
+        An open question comes first, then work in progress, then a failure."""
         from druks.durable.reads import get_subject_status
 
         if workflow:

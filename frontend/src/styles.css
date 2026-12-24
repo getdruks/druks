@@ -1352,6 +1352,10 @@ a.dui-status:hover { text-decoration: underline; }
 .dui-status-success { color: var(--druks-color-status-success); }
 .dui-status-warning { color: var(--druks-color-status-warning); }
 .dui-status-danger { color: var(--druks-color-status-danger); }
+.dui-subject-status { font-size: 14px; line-height: 20px; white-space: nowrap; }
+.dui-subject-status:is(.dui-status-warning, .dui-status-danger) { font-weight: 500; }
+.dui-subject-status + .dui-value-desc { color: var(--druks-color-text-secondary); }
+.dui-subject-status + .dui-value-desc:has(time) { white-space: nowrap; }
 
 .dui-timeline-items { list-style: none; margin: 0; padding: 0; border-left: 1px solid var(--druks-color-border-default); }
 .dui-timeline-item { display: flex; align-items: baseline; gap: 10px; flex-wrap: wrap; padding: 8px 0 8px 16px; position: relative; font-size: 14px; line-height: 20px; }

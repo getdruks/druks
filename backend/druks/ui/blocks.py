@@ -605,15 +605,15 @@ class StatusValue(PageValue):
 
 
 class SubjectStatus(PageValue):
-    """Where the work on one subject stands. The shell shows "needs you" when
+    """Where the work on one subject stands. The shell shows "Needs you" when
     the subject waits on the operator. It shows the phase of a run that starts or
-    waits, and ``working`` while a run is scheduled or its agent works. Otherwise
-    it shows what stopped the run, or "idle". Druks reads ``status`` each time it
-    serves the value. A stored value keeps no status."""
+    waits, and ``working`` while a run is scheduled or its agent works. It shows
+    "Failed" with what stopped the work. Otherwise it shows no word. Druks reads
+    ``status`` each time it serves the value. A stored value keeps no status."""
 
     value: Literal["subject_status"] = "subject_status"
     subject: Subject
-    working: str = "working"
+    working: str = "Working"
     status: dict | None = Field(default=None, exclude_if=lambda status: not status)
 
     def __init__(self, subject, **data):
@@ -632,12 +632,12 @@ class SubjectStatus(PageValue):
         if not self.status:
             return ""
         if self.status["gate"]:
-            return "needs you"
+            return "Needs you"
         if self.status["state"] in ("failed", "cancelled", "orphaned"):
-            return self.status["state"]
+            return "Failed"
         if self.status["state"] in ("scheduled", "running"):
             return self.working
-        return "idle"
+        return ""
 
 
 class GateControls(PageBlock):

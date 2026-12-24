@@ -406,8 +406,8 @@ app, a service of Druks that `druks.toml` does not turn off or a Service file.
   field of that type holds one sign-in.
 - A field does not take the name `id`, `key`, `status`, `created_at` or
   `updated_at`. Druks keeps these names for its own values of a record. `key`
-  is the name that Druks shows for a row on each screen, run and event, and
-  `status` is the state of the latest run of a row. A field takes each other
+  is the name that Druks shows for a row on each screen, run and event.
+  `status` shows where the work on the row stands. A field takes each other
   name, such as `session` or `peer_id`.
 - No two records of the installation have one name, in one App file or in
   two. The check compares the names in snake case, so `PeerRepo` and
@@ -1435,7 +1435,8 @@ inputs, such as a change, a tick or a time, gives the run that already waits on
 the row and starts no new run. A start with inputs makes a run of its own, and the
 runs wait in the order of their starts
 ([A start by an event](#a-start-by-an-event)). A retry has read its row, so no
-start joins it. When the going run ends, the next waiting run goes. While a run goes, it is the status of the row,
+start joins it. When the going run ends, the next waiting run goes. While a run
+goes, it gives the status of its workflow on the row,
 and an answer to its question goes to it. A start on another row, or of another
 workflow on this row, does not wait. The start answers 202 with the id of the
 new run, also when it waits:
@@ -1574,17 +1575,11 @@ out a value would make an add that fails. A record with `saves` has no add, so
 its list has no form either.
 
 Under the lists, a part "Workflows" holds each workflow of the file with no
-`record` that runs `onDemand`, in the order of the file. Each shows:
-
-- its latest run that you may see, with its state and when it started, which
-  opens the run page, or "No runs yet.";
-- a form that starts it, with one field for each input, as the add form has.
-  Each field starts with the `default` of its input. Its button is the `label`
-  of the workflow, or "Start" and its name. A link connects a sign-in for each
-  service that the form asks for.
-
-The part does not update while the workflow moves. A start reads the page again,
-so the new run shows. When the inputs hold rows inside a row, the part says
+`record` that runs `onDemand`, in the order of the file. Each shows a form
+that starts it, with one field for each input, as the add form has. Each field
+starts with the `default` of its input. Its button is the `label` of the
+workflow, or "Start" and its name. A link connects a sign-in for each service
+that the form asks for. When the inputs hold rows inside a row, the part says
 "Start it from Chat: a form cannot hold its inputs." in place of the form.
 
 When the `python` package of the file declares a page at `/`, that page is the
@@ -1601,13 +1596,15 @@ of a row that holds a sign-in opens only for the person who signed in. For
 anyone else it says that no such row exists.
 
 When no workflow works on the record, the page shows the fields, the rows
-that the row lists and the edit form. It has no status, question or runs.
+that the row lists and the edit form. It has no status or question.
 
 When a workflow works on the record, the page shows the work of the row in
 one part that updates while runs move:
 
-- Where the work on the row stands, as the status cell of the home page shows
-  it, and then each field of the row with its cell, in the order of the file. A
+- [Where the work on the row stands](druks-ui.md#where-the-work-stands), as
+  the status cell of the home page shows it, and then each field of the row
+  with its cell, in the order of the file. The status value is empty when
+  nothing needs an answer, nothing works and no failure is left. A
   link opens the page of the linked row. A `markdown` field shows as formatted
   text under its label. A `file` field shows under its label: an image, an MP4
   video that plays in the page, or else a link that opens the file. A file that
@@ -1616,13 +1613,10 @@ one part that updates while runs move:
 - For each `many` field that lists a record, a table of the rows that it lists,
   in the `columns` of the listed record. The key opens the page of the listed
   row if it has one. Only a record that a workflow works on has `status`. A list
-  of a record that a workflow works on is a part of its own after the runs. It
+  of a record that a workflow works on is a part of its own. It
   updates while runs move on its rows. Under it is the form that adds a row to
   the list, such as "Add Peer". The form has no field for the link to this row,
   because it always sends this row.
-- The latest ten runs of the workflows of the file on the row, and each run
-  that one of them started, newest first. Each opens the run page, which shows
-  the whole run.
 
 Under these parts, a form edits the row when the record has an `editable` field. It has
 one field for each value of the edit, as the add form has, and each field
@@ -2981,8 +2975,8 @@ starts a run of its own, which waits its turn on its row. An event that gives no
 such input joins the run that waits on the row, as a change does. So a row can
 have more than one waiting run of a workflow, one for each event with inputs, in
 the order of the events. In the short time between two of them, the newest
-waiting run is the status of the row. A workflow with no record has no line: each event starts
-a run that goes at once.
+waiting run gives the status of that workflow on the row. A workflow with no
+record has no line: each event starts a run that goes at once.
 
 The starts happen in the delivery of the webhook, in its transaction, and the
 runs enter the queue when the delivery commits. When a subscriber fails, the
