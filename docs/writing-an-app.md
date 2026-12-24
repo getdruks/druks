@@ -3205,8 +3205,8 @@ underscores as spaces. `label=` overrides it.
 `App.pages()` enumerates the pages in route-match order: literal segments
 before parameters, at every depth. Declaration order never decides a match.
 
-`navigation` names the pages that the appbar shows as subnav tabs, in order.
-Each one must be a static top-level page. The tab shows the page's label. An
+`navigation` names the pages that the column of the app shows, in order.
+Each one must be a static top-level page. The link shows the page's label. An
 app then never writes a label twice:
 
 ```python
@@ -3375,7 +3375,8 @@ that needs a query parameter answers 422 when the action runs.
 
 V1 has no `Tabs` block, no accordion, no general modal block, no inline reveal
 form, and no general client-state API. Static child pages give tabs. The URL
-holds the current one. Use `TableRow.detail` for expandable row text.
+holds the current one. Use `TableRow.detail` for the long text of a row. It
+opens at the side of the table.
 
 `MoneyValue`, `PercentValue`, `DurationValue`, and date and time input fields
 have agreed names. Druks adds each one when an app needs it. Ask for one. Do not
@@ -3387,12 +3388,12 @@ actions, and liveness.
 ## Frontends
 
 An installed app is visible in the dashboard without a custom UI. The shell
-reads the installed roster from `/api/apps`. It gives each app an entry in the
-Apps sidebar and generic pages. Each subject type gets a board. Each subject
+reads the installed roster from `/api/apps`. It gives each app a tile in the
+dock and generic pages. Each subject type gets a board. Each subject
 gets a page with its timeline, transcripts, and gate controls. The subject
 summary fields form the board row.
 
-No additional declaration is necessary. The shell derives the sidebar label
+No additional declaration is necessary. The shell derives the label of the tile
 from `name` (underscores become spaces).
 
 An app that needs full control of its interface ships a frontend instead. A
@@ -3403,7 +3404,7 @@ The scaffold writes no JavaScript and no `dist/`. If the block catalog cannot sh
 what your app must show, add one. Otherwise add none.
 
 The frontend is an ES module that the shell mounts inside its own document,
-below the chrome. The scaffold writes none. An app that chooses this approach creates
+beside the dock. The scaffold writes none. An app that chooses this approach creates
 `druks_night_watch/dist/` itself. It sends the output of its frontend build there.
 The contract uses `shellApi: 1`:
 

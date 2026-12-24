@@ -551,7 +551,7 @@ account, with no record. The body, the `default` of an input, the `needs` and
 the answer are those of the start of a workflow of an App file with no
 record, which this section describes below.
 
-The page Workflows, a link in the sidebar of Druks at `/workflows`, lists
+The page Workflows, a link in the column of Home at `/workflows`, lists
 each Workflow file that runs `onDemand`, by name, for every account. Each row
 shows its `description`, its inputs and its latest run that you may see. The
 name of the file is its title, with each hyphen as a space: "Osv scan
@@ -1142,7 +1142,8 @@ steps:
 Each item of a `many` text that `ask` names is one question with a text box.
 Each other value is context above the questions: Druks shows a `markdown` as
 `ui.Markdown`, a `text` as `ui.Text`, a `file` as the page of a row shows it,
-and rows as a `ui.Table` with one column for each plain field. An empty value
+and rows as a `ui.Table` with one column for each plain field. The title
+replaces the key. An empty value
 shows nothing. Druks reads each name as a
 `needs` name: a value of the workflow, or else a field of the record. The workflow waits
 on the page of the record, and Druks tells the account of the workflow, as for each
@@ -1548,7 +1549,8 @@ row counts on the home page of the app.
 Each question without a row page also counts on the home page of the app.
 The column shows the number beside each page, including Overview. Druks
 hides zero counts. Home in the dock counts every question for the person,
-even on a row the person cannot see. The Dashboard lists these questions.
+even on a row the person cannot see. The Dashboard shows how many questions
+wait and lists the first four.
 
 Each list shows the rows of its record, at most 100. Rows that need an
 answer from the person who reads the list come first, then rows that failed,
@@ -1653,9 +1655,7 @@ that the form asks for. When the inputs hold rows inside a row, the part says
 
 When the `python` package of the file declares a page at `/`, that page is the
 home page instead. A page of the package at the path of a list, such as
-`/post` for `Post`, replaces that list page. A page of the package at
-`/<record>/add` replaces the add form, and the button shows the label of
-that page and opens it. When the home page shows the
+`/post` for `Post`, replaces that list page. When the home page shows the
 list, Druks still builds it from the App file. Druks keeps the navigation
 that the package gives the app.
 
@@ -1688,7 +1688,7 @@ When a record has a title field, its add form asks for the title. Druks
 keeps that text. Give the key a separate text or slug field without choices.
 Druks makes its value from the title. It keeps letters and digits, uses
 lower case and puts one hyphen between groups. "Pricing page" gives `pricing-page`. Druks marks the
-title if the key exists or the title has no letter or digit.
+title if the key exists, if the key is too long, or if the title has no letter or digit.
 
 The path above the title links to the list page of the record, even when
 another row lists this row. If the record has no list page, the path follows

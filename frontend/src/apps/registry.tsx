@@ -27,7 +27,7 @@ export interface AppUI {
   /** The app's default destination. Defaults to /<name>. */
   home?: string
   routes: AppRoute[]
-  // Subnav tabs as (url, label) pairs, for an app whose pages are its own
+  // The links of the column as (url, label) pairs, for an app whose pages are its own
   // JavaScript. A Python-page app leaves this off and declares
   // ``App.navigation`` on its backend class instead.
   navigation?: [string, string][]

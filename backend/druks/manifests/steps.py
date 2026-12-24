@@ -143,7 +143,7 @@ class PinnedWorkspace(RepoWorkspace):
                 )
         except CommitNotFoundError as error:
             raise FatalError(
-                f"The commit {self.commit} that the run pinned is no longer in the "
+                f"The commit {self.commit} that the workflow uses is no longer in the "
                 f"repository '{self.repo}', for example after a force push. Start the "
                 "workflow again."
             ) from error
@@ -1017,7 +1017,9 @@ def declare_step(
         listed_rows = {}
         if approval:
             if not approval["by"]:
-                raise FatalError(f"{failure} has no approver. Answer the ask as a signed-in user.")
+                raise FatalError(
+                    f"{failure} has no approver. Answer the question as a signed-in user."
+                )
             fields[workflow_step.approves] = approval | {"at": datetime.now(UTC).isoformat()}
         for checked in checked_answers:
             # An optional output that the step leaves out changes no field.
@@ -1112,8 +1114,8 @@ def declare_step(
         return FatalError(
             f"The step '{workflow_step.name}' of the workflow '{self.kind}' called "
             f"{workflow_step.call}, and Druks got no answer of {title} that it could read{cause}. "
-            f"{title} may have done what the step asked. Look in {title} before you retry the "
-            "run, because a retry calls it again."
+            f"{title} may have done what the step asked. Look in {title} before you start the "
+            "workflow again, because it repeats the call."
         )
 
     async def answer(
@@ -1445,7 +1447,7 @@ def declare_step(
                     f"{failure} did not start the workflow '{workflow_file.name}': "
                     f"{started['reason']}"
                 )
-            called_run = f"the run {started['run']} of the workflow '{workflow_file.name}'"
+            called_run = f"the workflow '{workflow_file.name}'"
             # A wait through a handle records the called run, so that a retry goes back
             # to the start of that run and starts it again.
             called = await DBOS.retrieve_workflow_async(started["run"], existing_workflow=False)
@@ -1649,7 +1651,7 @@ async def find_user_sign_ins(
                 "service": slug,
                 "notice": (
                     f"The step '{workflow_step.name}' of the workflow '{run.kind}' acts as "
-                    f"you, and {fix} The run goes on when you allow the app."
+                    f"you, and {fix} The workflow goes on when you allow the app."
                 ),
             }
         sign_ins[slug] = live[0].id

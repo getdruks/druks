@@ -297,7 +297,8 @@ def declare_add(
             raise HTTPException(
                 status.HTTP_409_CONFLICT,
                 # A refusal names a sign-in as the person gave it, not by its id.
-                f"A {record.name} with the key '{checked[key.name]}' exists. Give another key.",
+                f"A {record.get_label()} with the key '{checked[key.name]}' exists. "
+                "Give another key.",
             ) from error
         await set_timers(session, module, manifest.workflows, record, row_id=row_id, values=row)
         added = await session.get(getattr(module, record.name), row_id)
@@ -394,19 +395,26 @@ def declare_edit(
                     values=given,
                 )
         except IntegrityError as error:
+            # Only a row with the key of another row is for the person to correct.
+            if error.orig.sqlstate != UniqueViolation.sqlstate:
+                raise
+            label = record.get_label()
             key = next(field.name for field in record.fields if field.key)
             if key in given:
+                conflict = f"A {label} with the key '{checked[key]}' exists. Give another key."
+            elif record.title_field:
+                # The form shows the title and never the key that Druks made from it.
                 conflict = (
-                    f"A {record.name} with the key '{checked[key]}' exists. Give another key."
+                    f"The list that the edit moves the {label.lower()} to has a "
+                    f"{label.lower()} with this name. Link another row."
                 )
             else:
                 # The key of a listed record is unique only among the rows of one owner
                 # row, so a move to the list of another row can find the key there.
                 old_key = read_value(model, key, existing)
                 conflict = (
-                    f"The list that the edit moves the {record.name} to has a "
-                    f"{record.name} with the key '{old_key}'. Link another row, or give "
-                    "another key."
+                    f"The list that the edit moves the {label} to has a {label} with the "
+                    f"key '{old_key}'. Link another row, or give another key."
                 )
             raise HTTPException(status.HTTP_409_CONFLICT, conflict) from error
         # update_row uses an UPDATE statement, so the loaded row can still have the old key.

@@ -114,8 +114,8 @@ async def get_statuses_for_subjects(
 ) -> dict[tuple[str, str], SubjectStatus]:
     """The status of each ``(subject_type, subject_id)`` from the runs of
     ``workflows``, keyed by it — one driving-run read for subjects of any type.
-    ``account_id`` is the caller. Their question comes first, and only they get to
-    retry their failed run."""
+    ``account_id`` is the caller. Their question comes first. A person who can see a
+    failed run and use its workflow can retry it."""
     account = None
     if account_id:
         account = await session.get(Account, account_id)

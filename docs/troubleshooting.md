@@ -355,7 +355,7 @@ cause:
   with the status …" or "…: GitHub did not answer": Druks read five times.
   Start the workflow again later.
 - "The repository … is empty": push a first commit.
-- "The commit … that the run pinned is no longer in the repository", for
+- "The commit … that the workflow uses is no longer in the repository", for
   example after a force push: start the workflow again.
 - "git clone … failed": the step fails with the reason of git. A clone has 600
   seconds.

@@ -255,6 +255,38 @@ describe('the page menu', () => {
     expect(document.activeElement).toBe(start)
   })
 
+  it('says that Start opens a menu and whether the menu is open, and closes it on Tab', async () => {
+    readPage.mockResolvedValue(page)
+    renderPage()
+    const start = await screen.findByRole('button', { name: 'Start' })
+    expect(start.getAttribute('aria-haspopup')).toBe('menu')
+    expect(start.getAttribute('aria-expanded')).toBe('false')
+    fireEvent.click(start)
+    expect(start.getAttribute('aria-expanded')).toBe('true')
+    fireEvent.keyDown(screen.getByRole('menuitem', { name: 'Summarize' }), { key: 'Tab' })
+    expect(screen.queryByRole('menu')).toBeNull()
+    expect(start.getAttribute('aria-expanded')).toBe('false')
+    expect(document.activeElement).toBe(start)
+  })
+
+  it('moves from an action to a link of the menu with the arrows', async () => {
+    readPage.mockResolvedValue({
+      ...notePage([]),
+      controls: [{
+        block: 'menu',
+        label: 'Notes',
+        controls: [
+          action({ label: 'Clear gist', operation: 'clear_gist', arguments: { note_id: 7 } }),
+          { block: 'link', label: 'Recent', page: 'notes', arguments: {}, url: '', subject: null },
+        ],
+      }],
+    })
+    renderPage()
+    fireEvent.keyDown(await screen.findByRole('button', { name: 'Notes' }), { key: 'Enter' })
+    fireEvent.keyDown(document.activeElement!, { key: 'ArrowDown' })
+    expect(document.activeElement).toBe(screen.getByRole('menuitem', { name: 'Recent' }))
+  })
+
   it('starts an item without inputs as soon as the person selects it', async () => {
     readPage.mockResolvedValue(page)
     renderPage()
@@ -466,6 +498,24 @@ describe('in-place editing', () => {
     fireEvent.click(screen.getByRole('button', { name: 'Save' }))
     await screen.findByText('Choose another name.')
     expect(screen.getByDisplayValue('Draft')).toBeTruthy()
+  })
+
+  it('ties Save in the header to the form of the inputs, and the refusal of a field to its input', async () => {
+    readPage.mockResolvedValue(editor)
+    callOperation.mockRejectedValueOnce(
+      new ApiError('validation', 422, [{ loc: ['body', 'body'], msg: 'Give a note.' }]),
+    )
+    renderPage('/field_notes/notes/new?edit=1')
+    const input = await screen.findByLabelText<HTMLTextAreaElement>('Note')
+    const save = screen.getByRole<HTMLButtonElement>('button', { name: 'Save' })
+    expect(save.closest('form')).toBeNull()
+    expect(save.form).toBe(input.form)
+    fireEvent.click(save)
+
+    const refusal = await screen.findByText('Give a note.')
+    expect(refusal.getAttribute('role')).toBe('alert')
+    expect(input.getAttribute('aria-invalid')).toBe('true')
+    expect(input.getAttribute('aria-describedby')?.split(' ')).toContain(refusal.id)
   })
 
   it('closes the refusal of Save on Cancel', async () => {

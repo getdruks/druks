@@ -355,7 +355,7 @@ export interface TranscriptChunk {
 // One installed app, from the backend registry. The shell builds its navigation and
 // generic pages from it. ``hasFrontend`` tells that the package ships its own built
 // UI, an ESM module that the shell mounts from /app/<name>. ``navigation`` holds the
-// subnav tabs that the app declares, as (url, name) pairs.
+// links of the column that the app declares, as (url, name) pairs.
 export interface App {
   name: string
   icon: string

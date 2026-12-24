@@ -24,7 +24,7 @@ async def notes():
                     )
                 ],
             ),
-            # A header holds whatever a card holds: an action, a link, or both.
+            # A header holds an action, a link, or a menu of them.
             ui.Link("Everything at once", page="new_note"),
         ],
         blocks=[

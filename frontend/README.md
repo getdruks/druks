@@ -241,7 +241,7 @@ pages require a dashboard build that contains the UI module.
 
 A separate app package can ship a built ES module in `<package>/dist/`. This
 module exposes `mount(el, ctx)`. Druks serves the module under `/app/<name>`.
-The shell imports and mounts it below the chrome. An import map (`src/runtime/`)
+The shell imports and mounts it beside the dock. An import map (`src/runtime/`)
 supplies one shared React instance. See the app-author guide.
 
 ## Dashboard and owner links

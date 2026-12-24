@@ -177,7 +177,7 @@ class SubjectStatus(Schema):
     # a row of its own keeps these in its own columns. One that is identity alone
     # has only the driving run, which is what everything above already comes from.
     triggered_at: datetime | None = None
-    # The last update of a finished, failed or cancelled run.
+    # The last update of a finished, failed, cancelled or orphaned run.
     finished_at: datetime | None = None
     account_username: str | None = None
     # The driving run's live phase while it runs: a start-up step, a wait, or the
