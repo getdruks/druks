@@ -156,8 +156,9 @@ def list_table_changes(
         column = scoped.tables[change.table_name].c[change.column_name]
         # False asks for NOT NULL, and None leaves the column as it is.
         if change.modify_nullable is False and column.default:
-            # created_at and updated_at come back with the first workflow of a record. A
-            # row added while the record had none takes the time of the change.
+            # created_at and updated_at come back with the first workflow of a record,
+            # and created_at with the first counted field that reads it by ``days``. A
+            # row added before that takes the time of the change.
             # A bare table, so the onupdate of updated_at does not run with the update.
             time = sql.column(column.name)
             rows = sql.table(change.table_name, time)

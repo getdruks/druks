@@ -1283,7 +1283,7 @@ table of the class, such as `insert(Peer.__table__).values(repo=...)`:
 | Field | Column |
 | --- | --- |
 | `text`, `markdown`, `slug`, `repository` | Text. `choices` add no constraint. |
-| `number` | A number. 12 stays 12, and 1.5 stays 1.5. |
+| `number` | A number. 12 stays 12, and 1.5 stays 1.5. A [counted field](#a-number-that-druks-counts) has no column. |
 | `boolean` | True or false. |
 | `time` | A time in UTC. |
 | `user` | The id of one account, which links the account. An action and a step read and write the username. |
@@ -1548,6 +1548,7 @@ run are one transaction, so a refusal changes no table:
 | `choices`, or a change between `text`, `markdown`, `slug` and `repository` | Changes nothing, because each is a text column. |
 | Another `key` field | Moves the unique rule to the new key. |
 | The rows of a record get [a page](#the-page-of-a-row) | Adds `created_at` and `updated_at`, or makes the kept ones required again. Each row with no time takes the time of the change. |
+| A [counted field](#a-number-that-druks-counts) with `days` ends at a record with no page | Adds `created_at`, or makes the kept one required again. Each row with no time takes the time of the change. |
 
 When the rows do not fit a change, such as a new `key` field on a table with
 rows, `druks init-db` changes nothing. The error names the app, the record and
@@ -1568,6 +1569,80 @@ Druks reads the folder only when it starts. After you change a file, run
 `druks init-db` and restart Druks. When the tables do not match a file, Druks
 does not start. See
 [The tables of an App file do not match the file](troubleshooting.md#the-tables-of-an-app-file-do-not-match-the-file).
+
+### A number that Druks counts
+
+A field with `count`, `sum`, `max` or `median` is a counted field. Druks
+counts its number each time it shows a page, over the rows that the person
+sees. No table holds it. Give the field `type: number` and one of the four
+keys:
+
+| Key | The number |
+| --- | --- |
+| `count` | How many rows the path gives. When the path ends at a field, how many different values that field has. |
+| `sum` | The total of a `number` field. |
+| `max` | The largest value of a `number` field. |
+| `median` | The middle value of a `number` field, or the mean of the two middle values. |
+
+```yaml
+records:
+  - name: Lead
+    columns: [company, calls, minutes]
+    fields:
+      - {name: company, type: text, key: true, editable: true}
+      - {name: stage, choices: [new, answered]}
+      - {name: contacts, type: Contact, many: true}
+      - {name: calls, type: number, count: contacts, where: {kind: call}}
+      - {name: minutes, type: number, sum: contacts.minutes, days: 7}
+  - name: Contact
+    fields:
+      - {name: code, type: text, key: true}
+      - {name: kind, choices: [call, mail]}
+      - {name: minutes, type: number}
+```
+
+The key holds a path. In a record, a path that starts at a `many` field of the
+record that lists a record counts, for each row, over the rows that the row
+lists. A path that starts at the name of a record counts over each row of that
+record. A dot follows a `many` field of the last record, and the last name
+can be a field of the last record. `sum`, `max` and `median` end at a `number`
+field. That field can be a counted field too, but two counted fields cannot
+count each other. With no rows, a `count` is 0 and each other number is empty.
+
+`where` keeps the rows of the last record of the path whose fields match. It
+maps a field of that record to a text, a number, true or false. For a link, it
+gives the key of the linked row. A value can also be one read of a field of
+the row that holds the counted field, written as `"{{ record.<field> }}"`. To
+match a link, read a link to the same record, or a `many` field that lists
+it: the link then matches each row of the list. `days` keeps the rows that
+Druks added in the last days of that number.
+
+A list shows a counted field as a column, and the page of a row shows it in
+Details, as each other number. A counted field takes no `editable`, `key`,
+`title`, `many` and `choices`. A workflow and an event read and write only
+what a table holds, so the check refuses a counted field in an input, an
+output, `needs`, `ask`, `onRecordChange`, `saves` and each template of a
+step. The add, the edit and the list action leave it out.
+
+The app has `fields` too. Each is a counted field, and its path starts at the
+name of a record, because the app has no row. `metrics` names the fields of
+the app that Druks shows as a strip of numbers on top of Overview and of each
+list page:
+
+```yaml
+fields:
+  - {name: leads, type: number, count: Lead}
+  - {name: new_leads, type: number, count: Lead, where: {stage: new}, days: 7}
+metrics:
+  - {field: leads, description: "{{ app.new_leads }} new in the last 7 days"}
+  - {field: new_leads, label: New this week}
+```
+
+An entry of `metrics` is the name of a field of the app, or a map with
+`field`, `label` and `description`. With no `label`, the number takes the
+label of the field. `description` is the line under the number: a template
+that reads each field of the app as `app.<name>`. When the template cannot
+give a text, such as a division by a number that is empty, the line is empty.
 
 ### The home page of an App file
 

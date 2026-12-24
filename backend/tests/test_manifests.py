@@ -398,6 +398,11 @@ def approve_a_plan(manifest):
     name_in_writes("approval")(manifest)
 
 
+def count_the_plans(manifest):
+    manifest["records"][0]["fields"].append({"name": "plans", "type": "number", "count": "Plan"})
+    name_in_writes("plans")(manifest)
+
+
 @pytest.mark.parametrize(
     ("change", "key", "reason"),
     [
@@ -418,6 +423,11 @@ def approve_a_plan(manifest):
             "instructions.2.outputs.0.writes",
             "'writes' names 'approval', an approval. A step cannot write an approval. Remove "
             "'approval' from 'writes'.",
+        ),
+        (
+            count_the_plans,
+            "instructions.2.outputs.0.writes",
+            "Druks counts 'plans' only on a page. Name a field that a table holds.",
         ),
         (
             lambda manifest: manifest["instructions"][0]["outputs"][0].update(writes=["tier"]),
@@ -3224,6 +3234,22 @@ def test_the_check_refuses_a_line_for_a_field_that_takes_nothing_from_an_event(t
         check_manifests(paths)
 
     assert f"An event cannot write the field '{field['name']}'" in str(refused.value)
+
+
+def test_the_check_refuses_a_line_for_a_counted_field(tmp_path):
+    def change(manifest):
+        save_mails(manifest)
+        mail = manifest["records"][2]
+        mail["fields"].append({"name": "mails", "type": "number", "count": "Mail"})
+        mail["saves"]["onEvent"]["cloudflare.deployed"]["fields"] = {"mails": "{{ event.subject }}"}
+
+    paths = write_installation(tmp_path, "peer-tracker.yaml", change)
+
+    with pytest.raises(ManifestError) as refused:
+        check_manifests(paths)
+
+    assert "Druks counts 'mails' only on a page." in str(refused.value)
+    assert "An event cannot write the field 'mails'" not in str(refused.value)
 
 
 @pytest.mark.parametrize(

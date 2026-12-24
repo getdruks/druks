@@ -104,8 +104,22 @@ def is_given(name, record, records, values) -> bool:
     return path[0] in values or bool(record and has_field(record, path, records))
 
 
+def check_step_field(record, records, name, key):
+    """Yield a refusal when ``name``, a field of ``record`` or a path through its links
+    and its lists, names a counted field. A workflow and an event read and write only
+    what a table holds."""
+    for part in name.split("."):
+        field = spec.find_field(record, records, [part])
+        if not field:
+            break
+        if field.is_counted:
+            yield key, f"Druks counts '{name}' only on a page. Name a field that a table holds."
+        record = records.get(field.type)
+
+
 def check_read(name, key, record, records, values):
     """Yield a refusal when a step cannot read ``name`` in its ``needs`` or its ``ask``."""
+    yield from check_step_field(record, records, name, key)
     if not is_given(name, record, records, values):
         yield (
             key,
@@ -122,30 +136,11 @@ def check_read(name, key, record, records, values):
         )
 
 
-def split_read(read) -> tuple[str, list[str]]:
-    """The root and field names of a direct read. A template must have only that read."""
-    match read:
-        case nodes.Template(body=[nodes.Output(nodes=[expression])]):
-            read = expression
-    path = []
-    while True:
-        match read:
-            case (
-                nodes.Getattr(node=read, attr=name)
-                | nodes.Getitem(node=read, arg=nodes.Const(value=str() as name))
-            ):
-                path.insert(0, name)
-            case nodes.Name(name=root):
-                return root, path
-            case _:
-                return "", []
-
-
 def get_field_reads(template: nodes.Template, root: str) -> set[str]:
     """The fields that the template reads from ``root`` by name."""
     fields = set()
     for read in template.find_all((nodes.Getattr, nodes.Getitem)):
-        name, path = split_read(read)
+        name, path = spec.split_read(read)
 
         if name == root and len(path) == 1:
             fields.add(path[0])
@@ -224,12 +219,14 @@ def check_template(text, key, records, uses, *, listed: spec.Record | None = Non
             undeclared.discard("row")
             fields = {field.name for field in listed.fields}
 
-            for name in sorted(get_field_reads(template, "row") - fields):
-                yield (
-                    key,
-                    f"The record '{listed.name}' has no field '{name}'. "
-                    f"Name a field of '{listed.name}' as row.<name>.",
-                )
+            for name in sorted(get_field_reads(template, "row")):
+                yield from check_step_field(listed, records, name, key)
+                if name not in fields:
+                    yield (
+                        key,
+                        f"The record '{listed.name}' has no field '{name}'. "
+                        f"Name a field of '{listed.name}' as row.<name>.",
+                    )
         # A name that the template sets itself, such as the name of a loop, is declared.
         for name in sorted(undeclared - constants.ROOTS):
             yield (
@@ -244,12 +241,14 @@ def check_template(text, key, records, uses, *, listed: spec.Record | None = Non
         for read in reads:
             if id(read) in held:
                 continue
-            root, path = split_read(read)
+            root, path = spec.split_read(read)
             if root not in ("workflow", "record"):
                 continue
             if root == "workflow":
                 given = any(path[0] in values for _, values in uses)
             else:
+                for record, _ in uses:
+                    yield from check_step_field(record, records, ".".join(path), key)
                 given = any(record and has_field(record, path, records) for record, _ in uses)
             if not given:
                 yield (
@@ -293,6 +292,8 @@ def check_output_value(output, key, declaration, records, uses):
             fields = {field.name for field in record.fields}
 
             for index, row in enumerate(output.value):
+                for name in row:
+                    yield from check_step_field(record, records, name, f"{key}.{index}.{name}")
                 for name in sorted(row.keys() - fields):
                     yield (
                         f"{key}.{index}.{name}",
@@ -825,6 +826,7 @@ class Installation:
                     owners.setdefault(field.type, {})[record.name] = field.name
         yield from self.check_app_name(app)
         yield from self.check_package(path, app)
+        yield from self.check_counts(app, records)
         navigable_records = records.keys() & records_with_pages
         seen = set()
         for index, name in enumerate(app.navigation):
@@ -890,6 +892,119 @@ class Installation:
         yield from self.check_add_forms(app, records)
         yield from self.check_instructions(app.instructions, app.workflows, records)
         yield from self.check_keyless_lists(app, records)
+
+    def check_counts(self, app, records):
+        """Check each counted field of a record and of the app, and the ``metrics`` of
+        the app. Refuse counted fields that count each other in a circle."""
+        counts = {}
+        keys = {}
+        for number, record in enumerate(app.records):
+            for index, field in enumerate(record.fields):
+                if field.is_counted:
+                    name = f"{record.name}.{field.name}"
+                    key = f"records.{number}.fields.{index}"
+                    keys[name] = f"{key}.{field.operation}"
+                    counts[name] = yield from self.check_counted_field(field, key, record, records)
+        if circle := find_circle(counts):
+            yield (
+                keys[circle[0]],
+                f"These fields count each other: {' -> '.join(circle)}. "
+                "Make one of them count a field that a table holds.",
+            )
+        for index, field in enumerate(app.fields):
+            key = f"fields.{index}"
+            if field.is_counted:
+                yield from self.check_counted_field(field, key, None, records)
+            else:
+                yield (
+                    key,
+                    "The app has no row. Give a number with 'count', 'sum', 'max' or 'median'.",
+                )
+        names = {field.name for field in app.fields}
+        for index, metric in enumerate(app.metrics):
+            if metric.field not in names:
+                yield (
+                    f"metrics.{index}.field",
+                    f"The app has no field '{metric.field}'. Name a field of the app.",
+                )
+            key = f"metrics.{index}.description"
+            parsed = yield from parse_template(metric.description, key)
+            if parsed:
+                template, roots = parsed
+                for other in template.find_all(
+                    (nodes.Include, nodes.Import, nodes.FromImport, nodes.Extends)
+                ):
+                    yield key, f"Line {other.lineno} reads another template. Remove the line."
+                for root in sorted(roots - {"app"}):
+                    yield key, f"'{root}' names nothing here. Read a field as app.<name>."
+                for name in sorted(get_field_reads(template, "app") - names):
+                    yield key, f"The app has no field '{name}'. Read a field as app.<name>."
+
+    def check_counted_field(self, field, key, owner, records):
+        """Check the path and the filters of the counted ``field`` of ``owner``, which is
+        None for a field of the app. Give the counted fields that it reads, as
+        ``<record>.<field>``."""
+        dependencies = set()
+        try:
+            path, value = field.get_count_path(owner, records)
+        except ManifestError as error:
+            yield f"{key}.{field.operation}", str(error)
+            return dependencies
+
+        target = path[-1]
+        if value and value.is_counted:
+            dependencies.add(f"{target.name}.{value.name}")
+        fields = {each.name: each for each in target.fields}
+        # A filter compares a text, a number, true or false, or a link to a row.
+        kinds = dict.fromkeys(("text", "markdown", "slug", "repository"), "text")
+        kinds |= {"number": "number", "boolean": "boolean"} | {name: name for name in records}
+        for name in field.where:
+            place = f"{key}.where.{name}"
+            column = fields.get(name)
+
+            if not column or column.many or (column.type or "text") not in kinds:
+                yield (
+                    place,
+                    f"'{name}' names no value of '{target.name}' that a filter compares. Name "
+                    f"a field of '{target.name}' that holds a text, a number, true or false, "
+                    "or a link to a row.",
+                )
+                continue
+            if column.is_counted:
+                dependencies.add(f"{target.name}.{name}")
+            kind = kinds[column.type or "text"]
+            try:
+                expected = field.get_where_value(name, owner)
+            except ManifestError as error:
+                yield place, str(error)
+                continue
+            if type(expected) is spec.Field:
+                if expected.is_counted:
+                    dependencies.add(f"{owner.name}.{expected.name}")
+                # A list of rows matches a link to one of them.
+                is_list = expected.many and expected.type in records
+                if kinds.get(expected.type or "text") != kind or (expected.many and not is_list):
+                    yield (
+                        place,
+                        f"'{name}' of '{target.name}' and '{expected.name}' of '{owner.name}' "
+                        "do not compare. Compare a text with a text, a number with a number, "
+                        "and a link with a link to the same record or with a list of it.",
+                    )
+                continue
+            # The same circle of imports as in ``check_default``.
+            from .python_types import value_type  # noqa: PLC0415
+
+            try:
+                pydantic.TypeAdapter(value_type(column, records)).validate_json(
+                    json.dumps(expected), strict=True
+                )
+            except pydantic.ValidationError:
+                yield (
+                    place,
+                    f"The value {json.dumps(expected)} does not fit the field '{name}' of "
+                    f"'{target.name}'. Give a value of its type and its choices.",
+                )
+        return dependencies
 
     def check_app_name(self, app):
         if app.name in RESERVED_NAMES:
@@ -1041,7 +1156,7 @@ class Installation:
                 "A title names one row. Give it a single text, slug or repository.",
             )
         if field.covers:
-            types = {each.name: each.type or "text" for each in record.fields}
+            types = {each.name: each.type or "text" for each in record.stored_fields}
 
             for name in field.covers:
                 covered_type = types.get(name)
@@ -1057,7 +1172,7 @@ class Installation:
                         f"'{name}' is no plain field of '{record.name}'. "
                         "Name a plain field or a file of that record.",
                     )
-        if len(field.name) > constants.LONGEST_NAME:
+        if not field.is_counted and len(field.name) > constants.LONGEST_NAME:
             yield (
                 f"{key}.name",
                 f"The field '{field.name}' makes a column of that name, and Postgres keeps "
@@ -1200,6 +1315,10 @@ class Installation:
                             f"{event_key}.fields.{field_name}",
                             f"An event cannot write the approval '{field_name}'. "
                             "Remove the mapping.",
+                        )
+                    elif fields[field_name].is_counted:
+                        yield from check_step_field(
+                            record, records, field_name, f"{event_key}.fields.{field_name}"
                         )
                     elif not fields[field_name].takes_event_value(records):
                         yield (
@@ -1557,6 +1676,8 @@ class Installation:
                         f"'writes' names '{name}', an approval. A step cannot write an "
                         f"approval. Remove '{name}' from 'writes'.",
                     )
+                elif field.is_counted:
+                    yield from check_step_field(listed, records, name, key)
         else:
             yield (
                 key,
@@ -1671,6 +1792,9 @@ class Installation:
         """Check each input by itself. ``fields`` holds the fields of the record by name,
         and an input named like a field is that field."""
         for index, entry in enumerate(workflow.inputs):
+            yield from check_step_field(
+                records.get(workflow.record), records, entry.name, f"{place}inputs.{index}"
+            )
             yield from self.check_value(entry, f"{place}inputs.{index}", records)
             yield from self.check_sign_in_input(entry, f"{place}inputs.{index}")
             if entry.name in fields and fields[entry.name].type == "approval":
@@ -1873,6 +1997,10 @@ class Installation:
         the installation takes the refusal of the circle."""
         for change in workflow.runs.on_record_change:
             name, _, field_name = change.partition(".")
+            if field_name and name in records:
+                yield from check_step_field(
+                    records[name], records, field_name, f"{place}runs.onRecordChange"
+                )
 
             if name != record.name and spec.holds_a_sign_in(record, records):
                 yield (
@@ -2026,6 +2154,7 @@ class Installation:
         # No person wrote a note before the start, so a start reads none.
         values = reads[0] - {"note"}
         for name in workflow.needs:
+            yield from check_step_field(record, records, name, f"{place}needs")
             # A start reads a name with a dot through the fields of the record.
             if name not in values and not (record and has_field(record, name.split("."), records)):
                 yield (
@@ -2167,7 +2296,7 @@ class Installation:
 
                     if not template:
                         continue
-                    root, path = split_read(template)
+                    root, path = spec.split_read(template)
 
                     if root == "record" and len(path) <= 2:
                         declaration = spec.find_field(record, records, path)
@@ -2182,6 +2311,7 @@ class Installation:
             if step.run:
                 yield from self.check_script(step.run, step.shell, f"{key}.run")
             for answer in self.list_answers(step, instructions):
+                yield from check_step_field(record, records, answer.name, key)
                 yield from self.check_sign_in_answer(answer, key, sign_ins)
                 field = fields.get(answer.name)
                 if field and field.type == "approval" and (not step.run or answer.is_typed):
@@ -2444,6 +2574,7 @@ class Installation:
                     )
         if used:
             for entry in used.inputs:
+                yield from check_step_field(record, records, entry.name, f"{key}.uses")
                 if (
                     entry.is_required
                     and "default" not in entry.model_fields_set
@@ -2504,6 +2635,9 @@ class Installation:
                 )
         inputs = {entry.name for entry in workflow.inputs}
         for index, output in enumerate(workflow.outputs):
+            yield from check_step_field(
+                records.get(workflow.record), records, output.name, f"{place}outputs.{index}"
+            )
             yield from self.check_sign_in_answer(output, f"{place}outputs.{index}", sign_ins)
             if output.name in inputs:
                 yield (
@@ -2751,9 +2885,10 @@ def list_named_services(value, key):
             if key == "on_event":
                 yield from (name.partition(".")[0] for name in value)
             for name, inner_value in value.items():
-                # The arguments of a call and the maps of a ``value`` hold the data of
-                # the author. A key such as ``type`` names no service there.
-                if name not in ("arguments", "value"):
+                # The arguments of a call, the maps of a ``value`` and the filter of a
+                # counted field hold the data of the author. A key such as ``type`` names
+                # no service there.
+                if name not in ("arguments", "value", "where"):
                     yield from list_named_services(inner_value, name)
         case list():
             for inner_value in value:

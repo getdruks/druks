@@ -58,7 +58,7 @@ def value_type(
     fields = entry.fields
     is_listed = entry.many and entry.type in records
     if is_listed:
-        fields = records[entry.type].fields
+        fields = records[entry.type].stored_fields
         if writes:
             fields = [field for field in fields if field.key or field.name in writes]
     if fields:
