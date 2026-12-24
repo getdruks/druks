@@ -29,6 +29,7 @@
 .settings-pane :is(.hr-conn-error, .hr-conn-step) { font-size: 13px; }
 .settings-pane .mcp-custom-summary { font-family: var(--font-sans); font-size: 15px; }
 .settings-tabs { margin-bottom: 28px; }
+.wf-detail-head + .settings-tabs { margin-bottom: 20px; }
 .settings-error { color: var(--druks-color-status-danger); padding: 12px 0; }
 .settings-error button:not(.druks-button) { text-decoration: underline; }
 .settings-save-bar { display: flex; align-items: center; justify-content: space-between; flex-shrink: 0; gap: 16px; min-height: 72px; padding: 12px var(--page-gutter); border-top: 1px solid var(--druks-color-border-default); background: var(--druks-color-surface); }

@@ -175,7 +175,11 @@ a.druks-choice-card, a.druks-choice-card:hover { color: var(--druks-color-text-p
 
 .wf-detail-head .druks-badge { margin-left: 12px; vertical-align: middle; letter-spacing: normal; }
 .wf-card h2 small { margin-left: 4px; color: var(--druks-color-text-tertiary); font-size: 13px; font-weight: 400; }
-.settings-tabs + .wf-columns { margin-top: 24px; }
+.app-settings .wf-detail-head + .wf-columns { margin-top: 20px; }
+.app-settings .wf-card h2 { line-height: 28px; }
+.app-settings .wf-runs li { grid-template-columns: minmax(0, 1fr) auto; }
+.app-settings .wf-runs .wf-at { grid-column: 2; grid-row: 1; }
+.app-settings .wf-setup dd > span + span { margin-top: 10px; }
 .wf-runs.wf-users li { grid-template-columns: 16px minmax(0, 1fr) auto; align-items: center; }
 .wf-users svg { color: var(--druks-color-text-tertiary); }
 .wf-users strong { font-size: 14px; font-weight: 500; }

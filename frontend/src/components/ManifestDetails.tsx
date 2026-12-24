@@ -5,8 +5,8 @@ import { Link } from 'wouter'
 
 import { api } from '../api/client'
 import type { WorkflowMap, WorkflowMapPart } from '../api/types'
-import { initials, relTimeFromIso } from '../lib/format'
-import { changeReaches, liveWords, partPath, whenItRuns, workflowEventsQuery, workflowLabel } from '../lib/workflows'
+import { initials, relativeTimeInWords, relTimeFromIso, secondsSince } from '../lib/format'
+import { changeReaches, liveWords, partPath, whenItStarts, workflowEventsQuery, workflowLabel } from '../lib/workflows'
 import '../workflows.css'
 
 export function FileText({ text }: { text: string }) {
@@ -34,10 +34,12 @@ export function ManifestDetails({ part, parts }: { part: WorkflowMapPart, parts:
   const uses = part.uses.map((id) => parts[id]!)
   const agents = uses.filter((one) => one.kind === 'Agent')
   const sources = uses.filter((one) => ['Service', 'Step', 'Workflow'].includes(one.kind))
+  // The page of an app says it one time, under the list.
+  const hasOnlySignIns = isApp && sources.length > 0 && sources.every((one) => one.hasSignIn)
   const live = users.flatMap((user) => user.workflows).filter((workflow) => workflow.uses.includes(key))
     .reduce((count, workflow) => count + workflow.live, 0)
   const records = Object.entries(part.records)
-  const changed = file.data && relTimeFromIso(file.data.changedAt)
+  const changed = file.data && (isApp ? relativeTimeInWords(secondsSince(file.data.changedAt)) : relTimeFromIso(file.data.changedAt))
   const lines = file.data?.text.trimEnd().split('\n').length
   return <div className="wf-columns">
     <aside>
@@ -56,10 +58,10 @@ export function ManifestDetails({ part, parts }: { part: WorkflowMapPart, parts:
           <div><dt>Uses</dt><dd>{sources.length ? sources.map((one) => {
             const Icon = one.kind === 'Service' ? Plug : one.kind === 'Step' ? Puzzle : Workflow
             return <span key={`${one.kind}:${one.name}`}>
-              <Link className="wf-with-icon" href={partPath(one)}><Icon size={16} aria-hidden="true" />{one.title}</Link>
-              {one.hasSignIn ? <small>With the sign-in of each person</small> : one.isConnected && <small>The key is saved</small>}
+              <Link className="wf-with-icon" href={partPath(one)}>{!isApp && <Icon size={16} aria-hidden="true" />}{one.title}</Link>
+              {!hasOnlySignIns && (one.hasSignIn ? <small>With the sign-in of each person</small> : one.isConnected && <small>The key is saved</small>)}
             </span>
-          }) : 'None'}</dd></div>
+          }) : 'None'}{hasOnlySignIns && <small>With the sign-in of each person</small>}</dd></div>
           <div><dt>File</dt><dd><code>{part.file}</code>{changed && <small>{isApp ? `${lines} lines · changed` : 'Changed'} {changed}</small>}</dd></div>
         </dl>
       </section>
@@ -80,12 +82,10 @@ export function ManifestDetails({ part, parts }: { part: WorkflowMapPart, parts:
     <div>
       <section className="druks-panel wf-card">
         <h2>{isApp ? 'Workflows inside' : 'Used by'} <small>{isApp ? part.workflows.length : users.length}</small></h2>
-        <ul className="wf-runs wf-users">
+        <ul className={isApp ? 'wf-runs' : 'wf-runs wf-users'}>
           {isApp ? part.workflows.map((workflow) => (
             <li key={workflow.name}>
-              <Workflow size={16} aria-hidden="true" />
-              <div><strong>{workflowLabel(workflow.name)}</strong><span className="wf-sub">{whenItRuns(workflow, events.data)}</span></div>
-              <span className="wf-at">{sources.filter((one) => workflow.uses.includes(`${one.kind}:${one.name}`)).map((one) => one.title).join(', ')}</span>
+              <div><span className="wf-line">{workflowLabel(workflow.name)}</span><span className="wf-sub">{whenItStarts(workflow, events.data)}</span></div>
             </li>
           )) : users.map((user) => {
             const Icon = user.kind === 'App' ? Package : Workflow
@@ -106,10 +106,9 @@ export function ManifestDetails({ part, parts }: { part: WorkflowMapPart, parts:
       </section>
       {isApp && <section className="druks-panel wf-card">
         <h2>Records <small>{records.length}</small></h2>
-        <ul className="wf-runs wf-users">
+        <ul className="wf-runs">
           {records.map(([name, fields]) => <li key={name}>
-            <Table2 size={16} aria-hidden="true" />
-            <div><strong>{workflowLabel(name)}</strong><span className="wf-sub">{fields.join(', ')}</span></div>
+            <div><span className="wf-line">{workflowLabel(name)}</span><span className="wf-sub">{fields.join(', ')}</span></div>
             <span className="wf-at">{fields.length} {fields.length === 1 ? 'field' : 'fields'}</span>
           </li>)}
         </ul>

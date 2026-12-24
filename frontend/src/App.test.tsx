@@ -6,7 +6,7 @@ import { Link } from 'wouter'
 
 import { App } from './App'
 import { api, identityApi } from './api/client'
-import type { Identity, App as InstalledApp, PersonalSettings } from './api/types'
+import type { Identity, App as InstalledApp, PersonalSettings, WorkflowMap } from './api/types'
 import { registerAppUI } from './apps/registry'
 import { Page } from './components/Page'
 import { GateControls } from './druksui/GateControls'
@@ -23,6 +23,7 @@ vi.mock('./api/client', () => ({
     listApps: vi.fn(),
     listNotifications: vi.fn().mockResolvedValue([]),
     getAppSettings: vi.fn(),
+    readWorkflowMap: vi.fn(),
     getPersonalSettings: vi.fn(),
     updatePersonalSettings: vi.fn(),
   },
@@ -196,6 +197,7 @@ beforeEach(() => {
   vi.mocked(identityApi.me).mockResolvedValue(identity)
   vi.mocked(api.listApps).mockResolvedValue(roster)
   vi.mocked(api.getAppSettings).mockResolvedValue({ allowedEfforts: [], apps: [], channels: [] })
+  vi.mocked(api.readWorkflowMap).mockResolvedValue({})
   setViewport(1280)
 })
 
@@ -273,7 +275,8 @@ describe('personal dock', () => {
     const path = within(await screen.findByRole('navigation', { name: 'App path' }))
     const pin = await path.findByRole('button', { pressed: false })
     expect(pin.textContent).toBe('Keep in dock')
-    expect(pin.nextElementSibling).toBe(path.getByRole('link', { name: 'External app settings' }))
+    const gear = await path.findByRole('link', { name: 'External app settings' })
+    expect(pin.nextElementSibling).toBe(gear)
     fireEvent.click(pin)
     await path.findByRole('button', { pressed: true })
 
@@ -670,6 +673,40 @@ describe('command center navigation', () => {
     const column = await within(sidebar).findByRole('navigation', { name: 'Inbox pages' })
     expect(within(column).getByRole('link', { name: 'Channels' }).getAttribute('href')).toBe('/inbox/channels')
     expect(screen.queryByRole('navigation', { name: 'App path' })).toBeNull()
+  })
+
+  it('keeps the column on Details and opens ordinary settings after a switch to a package', async () => {
+    vi.mocked(api.getAppSettings).mockResolvedValueOnce({
+      allowedEfforts: [], channels: [],
+      apps: roster.map((app) => ({ ...app, bot: null, botAccess: null, instructions: [], workflows: [], settings: [] })),
+    })
+    let finish!: (map: WorkflowMap) => void
+    vi.mocked(api.readWorkflowMap).mockReturnValueOnce(new Promise((resolve) => { finish = resolve }))
+    renderApp()
+    const sidebar = within(screen.getByRole('complementary', { name: 'Druks navigation' }))
+    const column = await sidebar.findByRole('navigation', { name: 'Notes pages' })
+    expect(within(column).queryByRole('link', { name: 'Notes app settings' })).toBeNull()
+    const notes = {
+      kind: 'App' as const, name: 'notes', title: 'Notes', file: 'notes.yaml', description: null,
+      uses: [], workflows: [], records: {}, problems: 0, agentId: null, inputs: [], outputs: [],
+      event: null, live: 0, isIdle: false, hasSignIn: false, isConnected: false,
+    }
+    await act(async () => finish({
+      'App:notes': notes,
+      'App:external': { ...notes, name: 'external', title: 'External', file: null },
+    }))
+    fireEvent.click(await within(column).findByRole('link', { name: 'Notes app settings' }))
+    expect(window.location.pathname).toBe('/apps/notes/settings/details')
+    expect(sidebar.getByRole('navigation', { name: 'Notes pages' })).toBe(column)
+    expect(within(column).queryByRole('link', { current: 'page' })).toBeNull()
+    expect(within(column).getByRole('link', { name: 'Notes app settings' })).toBeTruthy()
+    const dock = within(sidebar.getByRole('navigation', { name: 'Dock' }))
+    expect(dock.getByRole('link', { current: 'page' }).textContent).toBe('Notes')
+
+    fireEvent.click(dock.getByRole('link', { name: 'External' }))
+    fireEvent.click(await screen.findByRole('link', { name: 'External app settings' }))
+    expect(window.location.pathname).toBe('/apps/external/settings')
+    expect(screen.getByRole('heading', { name: 'Settings form' })).toBeTruthy()
   })
 
   it('opens settings from the column and returns to the app', async () => {

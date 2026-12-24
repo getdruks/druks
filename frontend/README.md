@@ -139,8 +139,9 @@ app name opens this route for an admin. Settings search also links to app settin
 Options, Instructions, and Bots appear only when the app declares those controls. These
 sections share one app draft. Leaving the app form offers Save, Discard, and
 Stay. An App file also has a read-only Details tab for an admin at
-`/apps/<name>/settings/details`. This tab opens first if there are no other
-controls. A Python app without controls has no Settings destination. Backend app schemas
+`/apps/<name>/settings/details`. The gear of an App file opens this tab, and it
+is the first tab. The row of tabs shows only if the app has other controls.
+A Python app without controls has no Settings destination. Backend app schemas
 supply these forms without a frontend module. Schedule controls use the
 existing workflow overrides. Channels at `/apps/<name>/settings/channels` appears
 only when the app declares a Bot. It links the Bot's WhatsApp numbers and opens

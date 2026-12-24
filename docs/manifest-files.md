@@ -597,9 +597,12 @@ its file for reading only.
 A shared step at `/workflows/steps/<name>` shows its inputs, outputs, services,
 file and the workflows that use it. After you edit a Step file, the next start
 of Druks cancels the live runs of each workflow whose fingerprint changed.
-For an App file, **Details** in the app settings shows its workflows, records
-and file. Change the file on the server. Run `druks init-db` to apply the
-table changes before you restart Druks.
+
+For an App file, an admin can select the gear beside the app name to open
+**Details**. It shows the workflows, records, setup and file. If the app has
+other settings, their tabs come after **Details**. **Edit the file** opens
+the file for reading only. Change the file on the server. Run `druks init-db`
+to apply the table changes before you restart Druks.
 
 **New workflow** opens an empty workflow. Select an example to replace it.
 **Duplicate** copies a workflow and adds `-copy` to its name. **Edit** opens

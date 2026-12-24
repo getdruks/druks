@@ -61,6 +61,27 @@ export function whenItRuns({ runs, record }: MappedWorkflow, events?: WorkflowEv
   return starts.join(' · ') || 'Does not run'
 }
 
+/** When a workflow of an App file starts, in the words of the page of its app. */
+export function whenItStarts({ runs, record }: MappedWorkflow, events?: WorkflowEvents) {
+  const changed = new Set(runs.onRecordChange?.map((change) => change.split('.')[0]!))
+  const starts = []
+  if (runs.onRecordAdd && record) {
+    const isChanged = changed.delete(record)
+    starts.push(`When a ${workflowLabel(record)} is ${isChanged ? 'added or changed' : 'added'}`)
+  }
+  for (const name of changed) starts.push(`When a ${workflowLabel(name)} changes`)
+  // A schedule is a cron of five fields, or the name of the field that holds the time.
+  if (runs.onSchedule?.includes(' ')) starts.push(cronWords(runs.onSchedule))
+  else if (runs.onSchedule) starts.push(`At the time in ${runs.onSchedule}`)
+  if (runs.onEvent) starts.push(eventWords(Object.keys(runs.onEvent), events))
+  if (runs.onWorkflowFinished) starts.push(`After ${runs.onWorkflowFinished.map(workflowLabel).join(', ')}`)
+  const words = starts.join(' · ')
+  if (!runs.onDemand) return words || 'Has no start'
+  if (words) return `${words}, or from Start`
+  if (record) return `From Start, on a ${uncapitalize(workflowLabel(record))}`
+  return 'From Start'
+}
+
 export function liveWords(live: number) {
   return live === 1 ? '1 run goes on now' : `${live} runs go on now`
 }
