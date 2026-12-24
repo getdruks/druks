@@ -90,6 +90,7 @@ from druks.workflows import (
     OperatorReply,
     Subject,
     Workflow,
+    register_workflows,
     step,
     task,
 )
@@ -667,6 +668,8 @@ async def test_wait_takes_only_the_facts_of_its_topic(runtime, declared_workflow
             facts = await self.wait("checks.finished", label="Waiting for checks", ttl_seconds=9)
             SINK.append(f"waited:{facts['conclusion']}")
 
+    register_workflows()
+
     subject = Widget(id=770770)
     workflow_id = await WaitFlow.start(subject=subject)
     await _wait_for_phase(workflow_id, "Waiting for checks")
@@ -708,6 +711,8 @@ async def test_sleep_releases_the_sandbox_and_ends_on_an_answer(
                 await self.sleep(600, label="Waiting for checks", until="checks.finished")
             )
 
+    register_workflows()
+
     subject = Widget(id=770772)
     workflow_id = await SleepFlow.start(subject=subject)
     await _wait_for_phase(workflow_id, "Waiting for checks")
@@ -737,6 +742,8 @@ async def test_sleep_takes_an_answer_sent_while_it_releases_the_sandbox(
         async def run_multistep(self) -> None:
             await self.sleep(600, label="Waiting for checks", until="checks.finished")
 
+    register_workflows()
+
     subject = Widget(id=770773)
     workflow_id = await RaceFlow.start(subject=subject)
     await _wait_for_run(runtime.engine, workflow_id, lambda run: releasing)
@@ -761,6 +768,8 @@ async def test_sleep_without_a_topic_ends_after_its_seconds(
         async def run_multistep(self) -> None:
             answered.append(await self.sleep(0.5, label="Pausing"))
 
+    register_workflows()
+
     workflow_id = await PauseFlow.start(subject=Widget(id=770774))
     await _wait_for_run(runtime.engine, workflow_id, lambda run: run.state == RunState.FINISHED)
     assert answered == [False]
@@ -772,6 +781,8 @@ async def test_wait_fails_with_the_failure_it_is_answered(runtime, declared_work
 
         async def run_multistep(self) -> None:
             await self.wait("checks.finished", label="Waiting for checks", ttl_seconds=9)
+
+    register_workflows()
 
     subject = Widget(id=770771)
     workflow_id = await FailingWaitFlow.start(subject=subject)
@@ -798,6 +809,8 @@ async def test_a_quota_wake_reaches_only_the_runs_waiting_out_a_quota(runtime, d
 
         async def run_multistep(self) -> None:
             await self.wait("checks.finished", label="Waiting for checks", ttl_seconds=60)
+
+    register_workflows()
 
     quota_id = await QuotaWaitFlow.start(subject=Widget(id=770772))
     checks_id = await ChecksWaitFlow.start(subject=Widget(id=770773))
@@ -931,6 +944,8 @@ async def test_a_run_whose_steps_changed_while_it_waited_fails_with_the_reason(
             await self.implement()
             await Review.wait()
 
+    register_workflows()
+
     async def implement_first(self) -> None:
         await self.prepare()
         await self.implement()
@@ -980,6 +995,8 @@ async def test_the_retry_of_a_run_whose_own_error_met_a_changed_step_fails_with_
             await self.plan()
             await Review.wait()
 
+    register_workflows()
+
     async def refuse(self) -> None:
         await self.plan()
         raise FatalError("the plan is out of date")
@@ -1016,6 +1033,8 @@ async def test_a_retried_or_day_old_run_on_a_changed_step_is_not_recorded(
         async def run_multistep(self) -> None:
             await self.plan()
             await Review.wait()
+
+    register_workflows()
 
     async def implement_first(self) -> None:
         await self.implement()
@@ -1060,6 +1079,8 @@ async def test_a_run_fails_with_the_changed_step_of_a_run_that_it_waited_for(
                 "other-run", 99, "other.implement", "other.plan"
             )
 
+    register_workflows()
+
     workflow_id = await WaitingFlow.start(subject=None)
 
     failed = await _wait_for_run(
@@ -1085,6 +1106,8 @@ async def test_signed_out_run_fails_and_marks_the_profile_stale(runtime, declare
             error = BrowserSessionSignedOutError("the site bounced the login")
             error.profile_id = profile.id
             raise error
+
+    register_workflows()
 
     workflow_id = await BounceFlow.start(subject=None)
     failed = await _wait_for_run(
@@ -1450,11 +1473,23 @@ async def test_a_start_inside_a_step_fails_the_run_also_in_one_transaction(
         async def run_multistep(self) -> None:
             await self.misuse()
 
+    register_workflows()
+
     workflow_id = await StartInStepFlow.start(subject=None)
     failed = await _wait_for_run(
         runtime.engine, workflow_id, lambda run: run.state == RunState.FAILED
     )
     assert "start() cannot run inside a @step" in failed.failure
+
+
+async def test_a_start_of_a_workflow_that_dbos_does_not_know_is_refused(
+    runtime, declared_workflows
+):
+    class LateFlow(runtime.AgentFlow):
+        async def run(self) -> None: ...
+
+    with pytest.raises(WorkflowError, match="'durable_sdk.late_flow' did not start"):
+        await LateFlow.start(subject=None)
 
 
 async def test_a_body_enqueues_its_task_as_the_runs_child(runtime):
@@ -2045,6 +2080,8 @@ async def test_admission_waits_for_the_commit_and_deduplicates(runtime, declared
         async def run_multistep(self) -> None:
             await DBOS.recv_async("finish")
 
+    register_workflows()
+
     subject = Widget(id=750750)
     scheduled = select(Event).filter_by(type="workflow.scheduled", subject_id="750750")
     workflow_id = ""
@@ -2080,6 +2117,8 @@ async def test_a_concurrent_start_of_a_held_subject_returns_the_live_run(
 
         async def run_multistep(self) -> None:
             await DBOS.recv_async("finish")
+
+    register_workflows()
 
     subject = Widget(id=760760)
 
@@ -2149,6 +2188,8 @@ async def test_retry_reruns_the_step_whose_result_the_body_refused(runtime, decl
             if await self.deliver() == "refused":
                 raise FatalError("delivery refused")
 
+    register_workflows()
+
     first_id = await RefusedDelivery.start(subject=Widget(id=8))
     await _wait_for_run(runtime.engine, first_id, lambda run: run.state == RunState.FAILED)
     async with session_scope(runtime.engine) as session:
@@ -2188,6 +2229,8 @@ async def test_retry_replays_a_failed_attempt_that_a_later_step_moved_past(
             await self.nudge()
             raise FatalError("review wait failed")
 
+    register_workflows()
+
     first_id = await RetriedWork.start(subject=Widget(id=9))
     await _wait_for_run(runtime.engine, first_id, lambda run: run.state == RunState.FAILED)
     async with session_scope(runtime.engine) as session:
@@ -2220,6 +2263,8 @@ async def test_retry_reruns_a_failed_step_that_a_later_step_followed(runtime, de
                 await self.wait()
                 raise
 
+    register_workflows()
+
     first_id = await LimitedWork.start(subject=Widget(id=10))
     await _wait_for_run(runtime.engine, first_id, lambda run: run.state == RunState.FAILED)
     async with session_scope(runtime.engine) as session:
@@ -2236,6 +2281,8 @@ async def test_failed_retry_attempts_keep_separate_terminal_records(runtime, dec
 
         async def run(self) -> None:
             raise FatalError("Source unavailable")
+
+    register_workflows()
 
     first_id = await FailingAttempt.start(subject=Widget(id=7))
     await _wait_for_run(runtime.engine, first_id, lambda run: run.state == RunState.FAILED)
@@ -2283,6 +2330,8 @@ async def test_a_read_on_the_box_holds_no_connection(
         {"subject": Widget, "workspace_class": ReadingWorkspace, body: call_the_agent},
     )
 
+    register_workflows()
+
     workflow_id = await ReadingFlow.start(subject=Widget(id=7))
     await _wait_for_run(runtime.engine, workflow_id, lambda run: run.state == RunState.FINISHED)
     assert seen == [(True, False)]
@@ -2301,6 +2350,8 @@ async def test_a_step_holds_no_connection_between_operations(runtime, declared_w
 
         async def run_multistep(self) -> None:
             await self.read_the_widget()
+
+    register_workflows()
 
     workflow_id = await ProbeFlow.start(subject=Widget(id=7))
     await _wait_for_run(runtime.engine, workflow_id, lambda run: run.state == RunState.FINISHED)
@@ -2321,6 +2372,8 @@ async def test_writes_in_an_atomic_block_commit_together_or_not_at_all(runtime, 
 
         async def run_multistep(self) -> None:
             await self.write_and_fail()
+
+    register_workflows()
 
     workflow_id = await AtomicFlow.start(subject=Widget(id=7))
     await _wait_for_run(runtime.engine, workflow_id, lambda run: run.state == RunState.FINISHED)
@@ -2373,6 +2426,8 @@ async def test_output_event_survives_completed_step_replay(
             completed.append(self.workflow_id)
             if len(completed) == 1:
                 raise asyncio.CancelledError
+
+    register_workflows()
 
     workflow_id = await OutputFlow.start(subject=Widget(id=7))
     await _wait_for_run(runtime.engine, workflow_id, lambda run: len(completed) == 1)
@@ -2534,6 +2589,8 @@ async def test_each_execution_of_a_run_spans_its_run_and_its_steps(
             "run_multistep": run_multistep,
         },
     )
+
+    register_workflows()
     workflow_id = await TwoStepFlow.start(subject=subject)
     if is_recovered:
         await _wait_for_run(runtime.engine, workflow_id, lambda run: executions)
@@ -2601,6 +2658,8 @@ async def test_a_gate_wait_spans_from_the_recorded_park_to_its_end(
 
         async def run_multistep(self) -> None:
             await Hold.wait(ttl_seconds=ttl_seconds)
+
+    register_workflows()
 
     subject = Widget(id=919191)
     receive = DBOS.recv_async
@@ -2979,6 +3038,8 @@ async def test_a_run_stops_after_its_chat_is_deleted_with_its_agent(runtime, dec
         async def run_multistep(self) -> None:
             await DBOS.recv_async("finish")
 
+    register_workflows()
+
     owner_id = await _get_or_create_account_id(runtime.engine, "op@example.com")
     async with session_scope(runtime.engine) as session:
         agent = await Agent.create(
@@ -3049,6 +3110,8 @@ async def test_a_run_start_waits_for_chat_deletion_then_refuses(runtime, declare
     class DeletedChatRun(Workflow):
         async def run_multistep(self) -> None:
             raise AssertionError("A deleted chat must start no run")
+
+    register_workflows()
 
     owner_id = await _get_or_create_account_id(runtime.engine, "op@example.com")
     async with session_scope(runtime.engine) as session:

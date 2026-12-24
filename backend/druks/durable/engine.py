@@ -52,8 +52,7 @@ def _dbos_database_url(database_url: str) -> str:
 
 
 def init_dbos() -> None:
-    """Construct the process DBOS singleton. Idempotent; call before app
-    autodiscovery registers workflows, and before launch()."""
+    """Construct the process DBOS singleton. Idempotent; call before launch()."""
     global _initialized
     if _initialized:
         return
@@ -194,6 +193,11 @@ async def trigger_schedule(kind: str) -> str:
 
 
 async def launch() -> None:
+    # The workflows module imports this one, so this import cannot be at the top.
+    from druks.workflows import register_workflows  # noqa: PLC0415
+
+    # DBOS.launch() recovers runs at once, and finds the workflow of each one by name.
+    register_workflows()
     # Called with the serving loop running, so DBOS captures it as the main
     # loop and async steps share it. Queues persist in the system database and
     # must be registered after launch.
@@ -204,6 +208,10 @@ async def launch() -> None:
         # Commit the singleton before concurrent settings requests can create it.
         await InstallationSettings.get_or_create(session)
         await apply_schedules(session)
+
+
+def is_dbos_initialized() -> bool:
+    return _initialized
 
 
 def shutdown() -> None:
