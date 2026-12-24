@@ -33,6 +33,13 @@ async def jot_note(body: Annotated[str, Body(embed=True)], user: BotUser) -> dic
     return {"id": note.id}
 
 
+@router.post("/{note_id}/body", operation_id="edit_note")
+async def edit_note(note_id: int, body: Annotated[str, Body(embed=True)]) -> dict[str, str]:
+    note = await Note.get(id=note_id)
+    await note.save_body(body)
+    return {"message": f"Note {note.id} saved."}
+
+
 @router.post("/{note_id}/gist", operation_id="clear_gist")
 async def clear_gist(note_id: int) -> dict[str, str]:
     note = await Note.get(id=note_id)

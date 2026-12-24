@@ -116,18 +116,30 @@ async def test_a_static_child_of_the_landing_page_answers(druks_client: httpx.As
     assert response.json()["title"] == "Recent notes"
 
 
-async def test_the_new_note_menu_offers_an_action_and_a_link_to_the_inplace_form(
-    druks_client: httpx.AsyncClient,
-):
+async def test_the_new_note_menu_offers_an_action_and_a_link(druks_client: httpx.AsyncClient):
     page = (await druks_client.get("/api/field_notes/pages/recent")).json()
 
     [menu] = page["controls"]
     assert (menu["block"], menu["label"]) == ("menu", "New note")
     action, link = menu["controls"]
     assert action["operation"] == "write_note"
-    assert link["page"] == "new_note"
-    editor = await druks_client.get("/api/field_notes/pages/notes/new", params=link["arguments"])
-    assert editor.json()["blocks"][-1]["layout"] == "inplace"
+    assert (link["page"], link["arguments"]) == ("new_note", {})
+
+
+async def test_the_edit_link_of_a_note_opens_the_inplace_form_on_its_page(
+    druks_client: httpx.AsyncClient, note: Note
+):
+    path = f"/api/field_notes/pages/notes/{note.id}"
+    page = (await druks_client.get(path)).json()
+
+    [link] = page["controls"]
+    assert (link["label"], link["page"]) == ("Edit", "note")
+    assert link["arguments"] == {"note_id": note.id, "edit": 1}
+    editor = (await druks_client.get(path, params={"edit": link["arguments"]["edit"]})).json()
+    form = editor["blocks"][0]
+    assert (form["layout"], form["action"]["operation"]) == ("inplace", "edit_note")
+    assert [field["value"] for field in form["fields"]] == [note.body]
+    assert [control["label"] for control in editor["controls"]] == ["Cancel"]
 
 
 async def test_a_page_of_plain_values_serves_typed_values(
