@@ -1,5 +1,4 @@
 :root {
-  --sidebar-width: 220px;
   --page-gutter: 32px;
   --page-top-padding: 32px;
   --page-padding: var(--page-top-padding) var(--page-gutter) var(--druks-spacing-step-6);
@@ -140,6 +139,7 @@
 .notification-menu time { color: var(--druks-color-text-tertiary); font-size: 12px; }
 .notification-empty { margin: 0; padding: 10px 12px; color: var(--druks-color-text-tertiary); }
 .app-main { display: flex; flex: 1; flex-direction: column; min-width: 0; min-height: 0; overflow: hidden; }
+.app-main[hidden] { display: none; }
 
 .sidebar {
   display: grid;
@@ -152,10 +152,8 @@
   box-shadow: inset -1px 0 var(--druks-color-border-default);
 }
 .sidebar:has(.nv-panel) { grid-template-columns: 76px 204px; }
-.settings-context .sidebar { display: flex; flex-direction: column; width: var(--sidebar-width); padding: 16px 12px; border-right: 1px solid var(--druks-color-border-default); box-shadow: none; }
 
 .sidebar-brand { grid-column: 1 / -1; padding-left: 17px; overflow: hidden; }
-.settings-context .sidebar-brand { min-height: 48px; margin: 0 4px 24px; padding: 0; }
 .sidebar-brand, .sidebar-brand:visited { color: var(--druks-color-text-primary); text-decoration: none; }
 .brand-mark { overflow: hidden; }
 .brand-mark svg > g { display: none; }
@@ -178,14 +176,11 @@
 .app-page-heading-main--with-icon h1 { grid-row: 1; }
 .app-page-heading-main--with-icon p { grid-row: 2; }
 .app-page-heading-actions { display: flex; flex: none; align-items: center; gap: var(--druks-spacing-content-gap); }
-.sidebar-account { flex: 0 0 auto; padding: 16px 10px 0; font-size: 13px; color: var(--druks-color-text-secondary); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
 .navigation-toggle.druks-button { flex: none; align-self: flex-start; margin: 4px 12px; }
 .sidebar-drawer { inset: 0 auto 0 0; width: fit-content; height: 100dvh; max-width: 100vw; max-height: none; margin: 0; padding: 0; border: 0; background: var(--druks-color-surface); }
 .sidebar-drawer .sidebar { width: 100%; }
 .sidebar-drawer:has(.brand-mark) .navigation-close { position: fixed; left: 84px; right: auto; }
 .sidebar-drawer::backdrop { background: var(--druks-color-scrim); }
-.settings-context .sidebar-drawer .sidebar { width: min(300px, calc(100vw - 44px)); }
-.settings-context .sidebar-drawer .sidebar-brand { margin-right: 48px; }
 
 .skip-navigation { position: fixed; top: 8px; left: 8px; z-index: 100; transform: translateY(-200%); padding: 12px; background: var(--druks-color-surface-raised); color: var(--druks-color-text-primary); }
 .skip-navigation:focus { transform: none; }
@@ -206,7 +201,7 @@
   .nv-pop { inset: 12px auto auto 12px; max-width: calc(100vw - 24px); }
   .nv-pop > div { max-height: calc(100dvh - 26px); }
   .nv-two { grid-template-columns: minmax(0, 1fr); }
-  .nv-panel .sidebar-link, .nv-row, .settings-context .sidebar button { min-height: 44px; }
+  .nv-panel .sidebar-link, .nv-row { min-height: 44px; }
   .nv-account { flex-wrap: wrap; }
   .notification-bell { width: 44px; height: 44px; }
   .navigation-close { position: absolute; top: 16px; right: 12px; }

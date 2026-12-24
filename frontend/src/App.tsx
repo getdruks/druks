@@ -13,8 +13,8 @@ import {
   Activity, AppWindow, ArrowLeft, Bot, CalendarDays, ChartNoAxesCombined, LayoutGrid, Settings, Workflow,
   type LucideIcon,
 } from 'lucide-react'
-import { Link, Redirect, Route, Router, Switch, useLocation, type RouterProps } from 'wouter'
-import { navigate as browserNavigate, useLocationProperty } from 'wouter/use-browser-location'
+import { Link, Redirect, Route, Router, Switch, useLocation, useRouter, type RouterProps } from 'wouter'
+import { navigate as browserNavigate } from 'wouter/use-browser-location'
 
 import { api, identityApi } from './api/client'
 import type { Account, Identity, App as InstalledApp, PageSnapshot } from './api/types'
@@ -76,10 +76,8 @@ export function App({ account }: { account: Account }) {
   const unsavedFormRef = useRef<UnsavedForm | null>(null)
   const position = useRef(window.history.state?.druksPosition ?? 0)
   const currentUrl = useRef(window.location.href)
-  const workEntry = useRef(window.history.state?.druksWork)
   const restoring = useRef(false)
   const acceptedPop = useRef(false)
-  const settingsPath = `${ROUTER_BASE}/settings`
 
   useLayoutEffect(() => {
     window.history.replaceState({ ...window.history.state, druksPosition: position.current }, '')
@@ -114,7 +112,6 @@ export function App({ account }: { account: Account }) {
       } else {
         acceptedPop.current = false
         position.current = destination
-        workEntry.current = event.state?.druksWork
         currentUrl.current = window.location.href
       }
     }
@@ -128,7 +125,6 @@ export function App({ account }: { account: Account }) {
           {
             ...window.history.state,
             druksPosition: position.current,
-            druksWork: workEntry.current,
           },
           '',
         )
@@ -140,23 +136,14 @@ export function App({ account }: { account: Account }) {
       window.removeEventListener('popstate', onPop, true)
       window.removeEventListener('hashchange', onHashChange, true)
     }
-  }, [settingsPath])
+  }, [])
 
   const aroundNav: NonNullable<RouterProps['aroundNav']> = (navigate, to, options) => {
     const proceed = () => {
       position.current += options?.replace ? 0 : 1
-      const work =
-        !window.location.pathname.startsWith(settingsPath) && to.startsWith(settingsPath)
-          ? {
-              path: window.location.pathname,
-              search: window.location.search.slice(1),
-              hash: window.location.hash,
-            }
-          : window.history.state?.druksWork
-      workEntry.current = work
       navigate(to, {
         ...options,
-        state: { ...options?.state, druksPosition: position.current, druksWork: work },
+        state: { ...options?.state, druksPosition: position.current },
       })
       currentUrl.current = window.location.href
     }
@@ -171,84 +158,40 @@ export function App({ account }: { account: Account }) {
   return (
     <Router base={ROUTER_BASE} aroundNav={aroundNav}>
       <ActionMessageProvider>
-        <AppContexts account={account} unsavedFormRef={unsavedFormRef} aroundNav={aroundNav} />
+        <AppShell account={account} unsavedFormRef={unsavedFormRef} />
       </ActionMessageProvider>
     </Router>
   )
 }
 
-function AppContexts({
+function AppShell({
   account,
   unsavedFormRef,
-  aroundNav,
 }: {
   account: Account
   unsavedFormRef: RefObject<UnsavedForm | null>
-  aroundNav: NonNullable<RouterProps['aroundNav']>
 }) {
-  const [location] = useLocation()
-  const search = useLocationProperty(() => window.location.search.slice(1))
-  const rawPath = useLocationProperty(() => window.location.pathname)
-  const hash = useLocationProperty(() => window.location.hash)
+  const [location, navigate] = useLocation()
+  const { aroundNav } = useRouter()
+  const { path: rawPath, search, base } = useRawLocation()
   const isSettings = location === '/settings' || location.startsWith('/settings/')
+  const [settingsColumn, setSettingsColumn] = useState<HTMLElement | null>(null)
   const wasSettings = useRef(isSettings)
   useLayoutEffect(() => {
     if (wasSettings.current && !isSettings)
       document.querySelector<HTMLElement>('#main-content')?.focus({ preventScroll: true })
     wasSettings.current = isSettings
   }, [isSettings])
-  const storedWork = useLocationProperty(() => window.history.state?.druksWork)
-  const [work, setWork] = useState<{ path: string; search: string; hash: string }>(
-    () => window.history.state?.druksWork ?? { path: `${ROUTER_BASE}/`, search: '', hash: '' },
-  )
-  if (!isSettings && (work.path !== rawPath || work.search !== search || work.hash !== hash))
-    setWork({ path: rawPath, search, hash })
-  if (
-    isSettings &&
-    storedWork &&
-    (work.path !== storedWork.path ||
-      work.search !== storedWork.search ||
-      work.hash !== storedWork.hash)
-  )
-    setWork(storedWork)
-  const workPath = work.path
-  const workSearch = work.search
+  // The page that the person left for Settings stays mounted, so the Back button of the
+  // browser returns to it with its draft.
+  const [work, setWork] = useState({ path: '', search: '' })
+  if (!isSettings && (work.path !== rawPath || work.search !== search))
+    setWork({ path: rawPath, search })
   const workLocation = useCallback(
-    () => [workPath, browserNavigate] as [string, typeof browserNavigate],
-    [workPath],
+    () => [work.path, browserNavigate] as [string, typeof browserNavigate],
+    [work.path],
   )
-  const workQuery = useCallback(() => workSearch, [workSearch])
-
-  if (location === '/settings/connections' && new URLSearchParams(search).get('tab') === 'browser') {
-    return <Redirect to="/browsers" replace />
-  }
-
-  return (
-    <>
-      <Router base={ROUTER_BASE} hook={workLocation} searchHook={workQuery} aroundNav={aroundNav}>
-        <AppShell account={account} hidden={isSettings} unsavedFormRef={unsavedFormRef} />
-      </Router>
-      {isSettings && (
-        <SettingsPages
-          account={account}
-          returnTo={`${workPath.slice(ROUTER_BASE.length)}${workSearch ? `?${workSearch}` : ''}${work.hash}`}
-          unsavedFormRef={unsavedFormRef}
-        />
-      )}
-    </>
-  )
-}
-
-function AppShell({
-  account,
-  hidden,
-  unsavedFormRef,
-}: {
-  account: Account
-  hidden: boolean
-  unsavedFormRef: RefObject<UnsavedForm | null>
-}) {
-  const [location, navigate] = useLocation()
+  const workQuery = useCallback(() => work.search, [work.search])
   const [chatReturnPath, setChatReturnPath] = useState('/chat')
   const identity = useQuery({
     queryKey: ['identity'],
@@ -322,7 +265,7 @@ function AppShell({
   const changeDock = personalQuery.data && !saveDock.isPending ? saveDock.mutate : undefined
   const defaultApp = registered[0]?.name
   const [lastApp, setLastApp] = useState<string | null>(null)
-  const urlApp = appOwning(location, rosterQuery.data)
+  const urlApp = isSettings ? null : appOwning(location, rosterQuery.data)
   if (urlApp && urlApp !== lastApp) setLastApp(urlApp)
   const app = urlApp ?? lastApp ?? defaultApp
   const ui = app ? getAppUI(app) : undefined
@@ -337,7 +280,7 @@ function AppShell({
 
   useEffect(() => {
     function onKey(event: KeyboardEvent) {
-      if (hidden || document.querySelector('dialog[open]')) return
+      if (isSettings || document.querySelector('dialog[open]')) return
       const meta = event.metaKey || event.ctrlKey
       if (meta && event.key.toLowerCase() === 'k' && defaultApp) {
         event.preventDefault()
@@ -358,7 +301,7 @@ function AppShell({
     }
     window.addEventListener('keydown', onKey)
     return () => window.removeEventListener('keydown', onKey)
-  }, [location, app, ui, navigate, defaultApp, hidden])
+  }, [location, app, ui, navigate, defaultApp, isSettings])
 
   const isChat = location === '/chat' || location.startsWith('/chat/')
   // Back to Chat returns to the conversation that the person left for Chat Settings.
@@ -380,7 +323,6 @@ function AppShell({
     .filter((url) => location === url || location.startsWith(`${url}/`))
     .sort((left, right) => right.length - left.length)
   let currentPage = matchingUrls[0]
-  const { path: rawPath, search, base } = useRawLocation()
   const openAppName = openApp?.name ?? ''
   // AppPage reads the open page and keeps it in the cache. The shell watches that entry
   // and reads nothing.
@@ -429,53 +371,13 @@ function AppShell({
     }
   }
 
-  return (
-    <div className="command-center" hidden={hidden}>
-      <a className="skip-navigation" href="#main-content">
-        Skip to content
-      </a>
-      <Sidebar home="/" hasBrandName={hasColumn}>
-        <Dock
-          apps={registered}
-          pinnedApps={pinnedApps}
-          onChange={changeDock}
-          dialog={allAppsDialog}
-          saveError={saveError}
-          onCloseMessage={() => setSaveError(null)}
-          personal={personalQuery}
-          waiting={waitingQuery.data}
-          roster={rosterQuery}
-          openApp={openApp}
-          isHome={isDruksPage}
-          isChat={isChat || isChatSettings}
-          chatPath={chatPath}
-          username={account.username}
-        />
-        {hasColumn && (
-          <nav className="nv-panel" aria-label={`${title} pages`}>
-            {openApp && (
-              <div className="nv-panel-title">
-                <span title={title}>{title}</span>
-                {pin}
-                {settingsLink}
-              </div>
-            )}
-            {pages.map(([url, name, Icon, countKey]) => (
-              <Link
-                key={url}
-                href={url}
-                className="sidebar-link"
-                aria-current={url === currentPage ? 'page' : undefined}
-              >
-                {Icon && <Icon size={17} aria-hidden="true" />}
-                {name}
-                <WaitingCount count={countKey ? waitingQuery.data?.[countKey] : waitingQuery.data?.byPage[url]} />
-              </Link>
-            ))}
-          </nav>
-        )}
-      </Sidebar>
-      <main id="main-content" tabIndex={-1} className="app-main" data-app={app ?? undefined}>
+  if (location === '/settings/connections' && new URLSearchParams(search).get('tab') === 'browser') {
+    return <Redirect to="/browsers" replace />
+  }
+
+  const workPage = work.path && (
+    <Router base={base} hook={workLocation} searchHook={workQuery} aroundNav={aroundNav}>
+      <main id="main-content" hidden={isSettings} tabIndex={-1} className="app-main" data-app={app ?? undefined}>
         <AppPathContext.Provider value={appPath}>
           <Switch>
             <Route path="/">
@@ -492,7 +394,6 @@ function AppShell({
               {(params) => (
                 <SettingsPages
                   account={account}
-                  returnTo={appHome(params.name)}
                   unsavedFormRef={unsavedFormRef}
                   appName={params.name}
                   headingActions={isChatSettings ? (
@@ -504,7 +405,7 @@ function AppShell({
                       Back to Chat
                     </Link>
                   ) : undefined}
-                  active={!hidden}
+                  active={!isSettings}
                 />
               )}
             </Route>
@@ -595,6 +496,61 @@ function AppShell({
           </Switch>
         </AppPathContext.Provider>
       </main>
+    </Router>
+  )
+
+  return (
+    <div className="command-center">
+      <a className="skip-navigation" href={isSettings ? '#settings-content' : '#main-content'}>
+        Skip to content
+      </a>
+      <Sidebar home="/" hasBrandName={isSettings || hasColumn}>
+        <Dock
+          apps={registered}
+          pinnedApps={pinnedApps}
+          onChange={changeDock}
+          dialog={allAppsDialog}
+          saveError={saveError}
+          onCloseMessage={() => setSaveError(null)}
+          personal={personalQuery}
+          waiting={waitingQuery.data}
+          roster={rosterQuery}
+          openApp={openApp}
+          isHome={isDruksPage}
+          isChat={isChat || isChatSettings}
+          isSettings={isSettings}
+          chatPath={chatPath}
+          username={account.username}
+        />
+        {isSettings && <nav ref={setSettingsColumn} className="nv-panel" aria-label="Settings" />}
+        {hasColumn && (
+          <nav className="nv-panel" aria-label={`${title} pages`}>
+            {openApp && (
+              <div className="nv-panel-title">
+                <span title={title}>{title}</span>
+                {pin}
+                {settingsLink}
+              </div>
+            )}
+            {pages.map(([url, name, Icon, countKey]) => (
+              <Link
+                key={url}
+                href={url}
+                className="sidebar-link"
+                aria-current={url === currentPage ? 'page' : undefined}
+              >
+                {Icon && <Icon size={17} aria-hidden="true" />}
+                {name}
+                <WaitingCount count={countKey ? waitingQuery.data?.[countKey] : waitingQuery.data?.byPage[url]} />
+              </Link>
+            ))}
+          </nav>
+        )}
+      </Sidebar>
+      {isSettings && (
+        <SettingsPages account={account} column={settingsColumn} unsavedFormRef={unsavedFormRef} />
+      )}
+      {workPage}
     </div>
   )
 }
