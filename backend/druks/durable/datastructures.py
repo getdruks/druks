@@ -50,6 +50,14 @@ class Subject:
     def key(self) -> str:
         return str(self)
 
+    def is_visible_to(self, account: Account) -> bool:
+        """Whether ``account`` sees this subject. A class with no ``owner_id`` shows each
+        subject to every account. A class with one shows a subject only to its owner, so
+        nobody sees a subject with an empty owner, such as the sign-in of a service itself."""
+        # The class decides, and a class gives its ``owner_id`` as a property.
+        # ast-grep-ignore: rule-2
+        return type(self).owner_id is None or self.owner_id == account.id
+
     async def announce(self, topic: str, **facts: Any) -> None:
         """Record and deliver a domain fact. The event and every subscriber's writes
         commit together, or none does."""

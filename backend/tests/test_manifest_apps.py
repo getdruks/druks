@@ -1878,6 +1878,30 @@ async def add_mailbox(manifests, session, name):
     return ana, bo, await session.get(model, added.json()["id"])
 
 
+@pytest.mark.parametrize(
+    ("caller", "can_see_anas_row", "can_see_service_row"),
+    [("ana", True, False), ("bo", False, False), ("system", False, True)],
+)
+async def test_a_mailbox_and_its_query_agree_on_who_sees_it(
+    manifests, declared_services, druks_db, caller, can_see_anas_row, can_see_service_row
+):
+    ana, bo, mailbox = await add_mailbox(manifests, druks_db, f"mail_visibility_{caller}")
+    account = {"ana": ana, "bo": bo, "system": None}[caller]
+    model = type(mailbox)
+    grant = await VaultSecret.connect(
+        druks_db, mailbox.sign_in.audience, account_id=None, refresh_token="", scopes=[]
+    )
+    service_row_id = await add_row(druks_db, model, {"account": grant.id})
+    service_row = await druks_db.get(model, service_row_id)
+
+    visible_ids = set(await druks_db.scalars(select(model.id).where(model.is_visible_to(account))))
+
+    assert mailbox.is_visible_to(account) is can_see_anas_row
+    assert (mailbox.id in visible_ids) is can_see_anas_row
+    assert service_row.is_visible_to(account) is can_see_service_row
+    assert (service_row_id in visible_ids) is can_see_service_row
+
+
 async def test_only_the_owner_reads_the_page_of_a_row_with_a_sign_in(
     manifests, declared_services, druks_db
 ):
@@ -3049,6 +3073,23 @@ async def test_a_list_of_rows_with_a_sign_in_gives_only_the_rows_of_the_caller_b
     }
     assert sign_in not in listed.text
     assert refused.status_code == 422
+
+
+async def test_a_record_without_a_page_lists_only_the_callers_sign_ins(
+    manifests, declared_services, druks_db
+):
+    records = await load_records(manifests, druks_db, "mail_list_only")
+    ana = await Account.get_or_create(druks_db, "ana@example.com")
+    bo = await Account.get_or_create(druks_db, "bo@example.com")
+    ana_sign_in = await sign_in_to_gmail(druks_db, ana, ana.username)
+    bo_sign_in = await sign_in_to_gmail(druks_db, bo, bo.username, sub="2")
+    await add_row(druks_db, records.Inbox, {"account": ana_sign_in})
+    await add_row(druks_db, records.Inbox, {"account": bo_sign_in})
+
+    async with call_as(ana) as client:
+        response = await client.get("/api/mail_list_only/actions/records/inbox")
+
+    assert [row["key"] for row in response.json()["rows"]] == [ana.username]
 
 
 async def test_an_edit_writes_only_the_fields_that_it_gives_and_moves_updated_at(
