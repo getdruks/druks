@@ -338,7 +338,7 @@ notifications use the
 run account's preferences. Unattended runs record the default account.
 Druks refuses to start a run before account setup.
 
-**Schedules**, below **Usage**, lists each thing that runs at a set time, by the
+**Schedules**, in the column of Home, lists each thing that runs at a set time, by the
 day of its next run: the workflows that declare a schedule, your schedules with
 agents, and your reminders. Open one to change its time and its days, pause or
 resume it, run it now, or delete it. An admin changes the schedule of a workflow,

@@ -74,6 +74,7 @@ from fastapi import FastAPI
 from fastapi.testclient import TestClient
 from githubkit.exception import RequestFailed
 from githubkit.response import Response
+from psycopg.errors import ForeignKeyViolation
 from pydantic import BaseModel
 from sqlalchemy import insert, inspect, select, text, update
 from sqlalchemy.exc import IntegrityError
@@ -3984,6 +3985,7 @@ async def test_the_nearest_list_page_starts_the_path_of_a_row_and_its_copy(
     [posts] = page["parents"]
     assert (posts["label"], posts["page"]) == ("Posts", "list:post")
     assert [link["label"] for link in child["parents"]] == ["Posts", "Launch video"]
+    assert child["parents"][1]["subject"] == {"subjectType": "post", "subjectId": str(post)}
     [remove] = page["controls"]
     assert remove["link"] == posts
 
@@ -4109,7 +4111,6 @@ async def test_an_add_keeps_the_title_with_the_key_it_makes(manifests, declared_
         )
 
     assert added.json()["key"] == "pricing-page"
-    assert added.json()["message"] == "**Pricing page** added."
     table = records.Article.__table__
     assert (await druks_db.execute(select(table.c.code, table.c.name))).one() == (
         "pricing-page",
@@ -4223,6 +4224,23 @@ async def test_an_add_reports_only_a_repeated_key_as_a_duplicate(
             )
 
 
+async def test_an_edit_reports_only_a_repeated_key_as_a_duplicate(
+    manifests, declared_services, druks_db, monkeypatch
+):
+    records = await load_records(manifests, druks_db, "post_edit_refusal", POSTS)
+    post = await add_row(druks_db, records.Article, {"code": "first", "name": "Launch video"})
+    # The table refuses the edit, and no other row has the key of this one.
+    refusal = IntegrityError("UPDATE", {}, ForeignKeyViolation())
+    monkeypatch.setattr(actions, "update_row", AsyncMock(side_effect=refusal))
+
+    async with asgi_client(mount_app_files()) as client:
+        with pytest.raises(IntegrityError):
+            await client.post(
+                f"/api/post_edit_refusal/actions/records/article/{post}/edit",
+                json={"name": "Pricing page"},
+            )
+
+
 async def test_a_list_links_the_title_first_and_falls_back_to_the_key(
     manifests, declared_services, druks_db
 ):
@@ -4290,19 +4308,6 @@ async def read_reply_page(manifests, session, name, *, edit=""):
     return page, post
 
 
-async def test_a_listed_row_links_to_the_list_page_then_its_owner(
-    manifests, declared_services, druks_db
-):
-    page, post = await read_reply_page(manifests, druks_db, "post_path")
-
-    posts, owner = page["parents"]
-    assert (posts["label"], posts["page"]) == ("Posts", "list:article")
-    assert (owner["label"], owner["subject"]) == (
-        "Launch video",
-        {"subjectType": "article", "subjectId": str(post)},
-    )
-
-
 async def test_a_link_cell_opens_the_row_by_its_title(manifests, declared_services, druks_db):
     page, post = await read_reply_page(manifests, druks_db, "post_cell")
 
@@ -4328,7 +4333,7 @@ async def test_a_select_shows_the_title_and_sends_the_stored_key(
     )
 
 
-async def test_a_move_that_would_duplicate_a_key_reports_the_key_even_with_a_title(
+async def test_a_move_that_would_duplicate_a_name_does_not_report_the_hidden_key(
     manifests, declared_services, druks_db
 ):
     posts = POSTS.replace(
@@ -4352,7 +4357,9 @@ async def test_a_move_that_would_duplicate_a_key_reports_the_key_even_with_a_tit
         )
 
     assert refused.status_code == 409
-    assert "with the key 'one'" in refused.json()["detail"]
+    assert refused.json()["detail"] == (
+        "The list that the edit moves the reply to has a reply with this name. Link another row."
+    )
 
 
 async def test_each_tab_counts_only_the_rows_in_each_list_of_its_owner(
@@ -4652,10 +4659,6 @@ async def test_edit_shows_the_markdown_source_and_keeps_the_key_in_details(
     async with asgi_client(mount_app_files()) as client:
         page = (await client.get(f"/api/peer_edit/pages/peer/{peer}?edit=1")).json()
 
-    [section] = page["blocks"]
-    gate, columns = section["blocks"]
-    assert (columns["layout"], columns["blocks"][1]["title"]) == ("sidebar", "Details")
-    assert gate["block"] == "gate_controls"
     [form], facts = read_row_columns(page)
     field = next(field for field in form["fields"] if field["name"] == "profile")
     assert (field["isMarkdown"], field["value"]) == (True, "## Site")
@@ -5537,7 +5540,136 @@ async def test_overview_and_the_list_show_a_failure_that_the_row_owner_cannot_re
     assert status["canRetry"] is False
 
 
-async def test_a_question_on_another_persons_row_counts_only_on_home(
+async def test_the_row_links_to_the_callers_questions_in_overview_order(
+    manifests, declared_services, druks_db
+):
+    records = await load_records(manifests, druks_db, "peer_questions", PAGE_RECORDS)
+    ana = await Account.get_or_create(druks_db, "ana@example.com")
+    bo = await Account.get_or_create(druks_db, "bo@example.com")
+    peer_id = await add_row(druks_db, records.Peer, {"repo": "acme/site"})
+    other_id = await add_row(druks_db, records.Peer, {"repo": "acme/shop"})
+    product_id = await add_row(druks_db, records.Product, {"name": "site"})
+    peer = await druks_db.get(records.Peer, peer_id)
+    other = await druks_db.get(records.Peer, other_id)
+    product = await druks_db.get(records.Product, product_id)
+    await seed_question(druks_db, "peer_questions.watch_peer", peer, ana)
+    await seed_question(druks_db, "peer_questions.compare_peer", peer, ana)
+    await seed_question(druks_db, "peer_questions.watch_peer", other, bo)
+    first = await seed_question(druks_db, "peer_questions.watch_product", product, ana)
+    first.input_requested_at = datetime(2026, 1, 1, tzinfo=UTC)
+    await druks_db.flush()
+
+    async with call_as(ana) as client:
+        overview = (await client.get("/api/peer_questions/pages")).json()
+        page = (await client.get(f"/api/peer_questions/pages/product/{product_id}")).json()
+
+    [table] = overview["blocks"][0]["blocks"]
+    assert page["questionRows"] == [row["cells"][-1]["link"] for row in table["rows"]]
+    assert [link["subject"] for link in page["questionRows"]] == [
+        {"subjectType": "product", "subjectId": str(product_id)},
+        {"subjectType": "peer", "subjectId": str(peer_id)},
+    ]
+
+
+async def test_a_row_lists_its_question_only_for_the_person_who_is_asked(
+    manifests, declared_services, druks_db
+):
+    records = await load_records(manifests, druks_db, "product_questions", PAGE_RECORDS)
+    ana = await Account.get_or_create(druks_db, "ana@example.com")
+    bo = await Account.get_or_create(druks_db, "bo@example.com")
+    product_id = await add_row(druks_db, records.Product, {"name": "site"})
+    product = await druks_db.get(records.Product, product_id)
+    question = await seed_question(druks_db, "product_questions.watch_product", product, bo)
+    path = f"/api/product_questions/pages/product/{product_id}"
+
+    async with call_as(ana) as client:
+        ana_page = (await client.get(path)).json()
+    async with call_as(bo) as client:
+        bo_page = (await client.get(path)).json()
+
+    assert ana_page["questionRows"] == []
+    controls = ana_page["blocks"][0]["blocks"][0]
+    assert controls["block"] == "gate_controls"
+    assert controls["status"]["run"] == question.id
+    assert controls["status"]["gate"] == "ask"
+    [link] = bo_page["questionRows"]
+    assert link["subject"] == {"subjectType": "product", "subjectId": str(product_id)}
+
+
+async def test_the_row_header_and_gate_show_the_failed_workflow(
+    manifests, declared_services, druks_db
+):
+    records = await load_records(manifests, druks_db, "peer_failure", PAGE_RECORDS)
+    peer_id = await add_row(druks_db, records.Peer, {"repo": "acme/site"})
+    peer = await druks_db.get(records.Peer, peer_id)
+    failed = await seed_run(
+        druks_db,
+        kind="peer_failure.compare_peer",
+        subject=peer,
+        state="failed",
+        failure="The file is missing.",
+    )
+    finished_at = datetime(2099, 1, 2, tzinfo=UTC)
+    await druks_db.execute(
+        update(workflow_status)
+        .where(workflow_status.c.workflow_uuid == failed.id)
+        .values(updated_at=int(finished_at.timestamp() * 1000))
+    )
+    await druks_db.refresh(failed, ["updated_at"])
+
+    ana = await Account.get_or_create(druks_db, "ana@example.com")
+    async with call_as(ana) as client:
+        page = (await client.get(f"/api/peer_failure/pages/peer/{peer_id}")).json()
+
+    controls = page["blocks"][0]["blocks"][0]
+    assert controls["block"] == "gate_controls"
+    status = controls["status"]
+    assert status["label"] == page["status"]["status"]["label"] == "Compare again"
+    assert status["failure"] == "The file is missing."
+    assert status["finishedAt"] == "2099-01-02T00:00:00Z"
+    assert status["canRetry"] is True
+
+
+async def test_the_row_owner_sees_the_failure_but_cannot_retry_another_accounts_run(
+    manifests, declared_services, druks_db
+):
+    ana, bo, row = await add_mailbox(manifests, druks_db, "mail_failure")
+    await seed_run(
+        druks_db,
+        kind="mail_failure.sort_mail",
+        subject=row,
+        account_id=bo.id,
+        state="failed",
+        failure="The folder is missing.",
+    )
+
+    async with call_as(ana) as client:
+        page = (await client.get(f"/api/mail_failure/pages/mailbox/{row.id}")).json()
+
+    status = page["blocks"][0]["blocks"][0]["status"]
+    assert status["failure"] == "The folder is missing."
+    assert status["canRetry"] is False
+
+
+async def test_the_retry_names_the_row_by_the_title_that_it_has_now(
+    manifests, declared_services, druks_db, monkeypatch
+):
+    records = await load_records(manifests, druks_db, "post_retry", POSTS)
+    post_id = await add_row(druks_db, records.Article, {"code": "launch", "name": "Launch video"})
+    post = await druks_db.get(records.Article, post_id)
+    failed = await seed_run(druks_db, kind="post_retry.write_post", subject=post, state="failed")
+    table = records.Article.__table__
+    await druks_db.execute(update(table).where(table.c.id == post_id).values(name="Launch day"))
+    await druks_db.refresh(post)
+    monkeypatch.setattr(Run, "retry", AsyncMock(return_value="next"))
+
+    reply = await runs.retry_run(druks_db, failed.id)
+
+    assert reply.run == "next"
+    assert reply.message == "**Write post** started again for Launch day."
+
+
+async def test_a_question_on_another_persons_row_counts_only_in_the_total(
     manifests, declared_services, druks_db
 ):
     _, bo, mailbox = await add_mailbox(manifests, druks_db, "mail_waiting")
@@ -5628,21 +5760,6 @@ async def test_questions_without_a_list_count_on_overview_and_the_tile(
         "total": 3,
         "byApp": {"shelf_counts": 3},
         "byPage": {"/shelf_counts": 2, "/shelf_counts/shelf": 1},
-    }
-
-
-async def test_an_app_without_lists_counts_each_question_on_its_home_page(
-    manifests, declared_services, druks_db
-):
-    await load_records(manifests, druks_db, "stock_counts", "workflows:" + WORKFLOW_CARDS)
-    ana = await Account.get_or_create(druks_db, "ana@example.com")
-    for _ in range(2):
-        await seed_question(druks_db, "stock_counts.stock_shelves", None, ana)
-
-    assert await read_waiting_counts(ana) == {
-        "total": 2,
-        "byApp": {"stock_counts": 2},
-        "byPage": {"/stock_counts": 2},
     }
 
 

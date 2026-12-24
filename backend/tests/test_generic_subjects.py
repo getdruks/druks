@@ -184,7 +184,7 @@ def test_a_summary_carries_the_subjects_own_key(druks_db):
 
 async def test_status_aggregates_across_runs_and_timeline_spans_them(client: TestClient, druks_db):
     # Subject "1" lived across two runs: an earlier finished one and a current
-    # running one. Status is the newest run's, and the timeline is every run,
+    # running one. Status is that of the running one, and the timeline is every run,
     # oldest first, each carrying its own agent calls.
     done = await _seed_run(druks_db, subject_id="1", kind=Survey.kind, state="finished")
     await _seed_call(druks_db, done, agent="prepare")
@@ -221,8 +221,8 @@ async def test_the_newest_run_of_a_workflow_gives_the_status(druks_db):
 
 
 async def test_a_success_clears_only_its_own_workflows_failure(druks_db):
-    await _seed_run(druks_db, subject_id="1", kind=Survey.kind, state="failed")
-    cancellation = await _seed_run(druks_db, subject_id="1", kind=Flow.kind, state="cancelled")
+    failure = await _seed_run(druks_db, subject_id="1", kind=Survey.kind, state="failed")
+    await _seed_run(druks_db, subject_id="1", kind=Flow.kind, state="cancelled")
 
     for subject_id in ("1", "2"):
         await _seed_run(
@@ -236,7 +236,7 @@ async def test_a_success_clears_only_its_own_workflows_failure(druks_db):
         druks_db, "thing", ["1", "2"], workflows=[Flow, Survey, PullRequestReview]
     )
 
-    assert statuses["1"].run == cancellation.id
+    assert statuses["1"].run == failure.id
     assert statuses["2"].state == "finished"
 
 
@@ -462,6 +462,21 @@ async def test_a_subject_is_open_while_its_status_is_a_failure(druks_db):
     )
     await _seed_run(druks_db, subject_type="ticket", subject_id="o/r#2", state="failed")
     await _seed_run(druks_db, subject_type="ticket", subject_id="o/r#2", state="finished")
+
+    statuses = await get_subject_statuses(druks_db, "ticket", ["o/r#1"], workflows=[Flow, Survey])
+    open_tickets = await Ticket.list_open(workflows=[Flow, Survey])
+
+    assert statuses["o/r#1"].run == failed.id
+    assert [ticket.id for ticket in open_tickets] == ["o/r#1"]
+
+
+async def test_a_later_cancellation_of_other_work_leaves_a_failed_subject_open(druks_db):
+    # Workflow Survey failed on the first ticket, and then someone cancelled Flow on it.
+    failed = await _seed_run(
+        druks_db, subject_type="ticket", subject_id="o/r#1", kind=Survey.kind, state="failed"
+    )
+    await _seed_run(druks_db, subject_type="ticket", subject_id="o/r#1", state="cancelled")
+    await _seed_run(druks_db, subject_type="ticket", subject_id="o/r#2", state="cancelled")
 
     statuses = await get_subject_statuses(druks_db, "ticket", ["o/r#1"], workflows=[Flow, Survey])
     open_tickets = await Ticket.list_open(workflows=[Flow, Survey])

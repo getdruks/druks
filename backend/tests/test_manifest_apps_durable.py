@@ -3420,7 +3420,7 @@ async def test_a_called_workflow_that_fails_fails_its_caller_and_a_retry_calls_i
     assert (failed.state, called.state) == (RunState.FAILED, RunState.FAILED)
     assert failed.failure.startswith(
         "The step 'rate' of the workflow 'follow_teams.rate_team' did not finish, because "
-        f"the run {called.id} of the workflow 'rate-a-team' failed: "
+        "the workflow 'rate-a-team' failed: "
     )
     async with session_scope(runtime.engine) as session:
         retry_id = await (await session.get(Run, run_id)).retry()
@@ -4086,7 +4086,7 @@ async def test_a_run_waits_for_a_user_who_does_not_allow_the_app_and_goes_on_whe
     assert ask["context"][0]["text"] == (
         "The step 'send' of the workflow 'lead_desk.answer_lead' acts as you, and none of "
         "your sign-ins to Mailhost allows the app 'lead_desk'. Allow the app on one of them "
-        "in Settings. The run goes on when you allow the app."
+        "in Settings. The workflow goes on when you allow the app."
     )
     assert (ask["context"][1]["label"], ask["context"][1]["url"]) == (
         "Open your sign-ins in Settings",
@@ -5054,7 +5054,8 @@ async def test_once_fails_the_run_after_a_stop_in_the_call(runtime, postiz_api, 
     assert run.failure == (
         "The step 'publish' of the workflow 'publish-a-post-once' called postiz.create_post, and "
         "Druks got no answer of Postiz that it could read. Postiz may have done what the "
-        "step asked. Look in Postiz before you retry the run, because a retry calls it again."
+        "step asked. Look in Postiz before you start the workflow again, because it repeats "
+        "the call."
     )
 
 
@@ -5083,8 +5084,8 @@ async def test_retry_calls_again_after_a_stop_in_a_call_with_once(runtime, posti
         (
             httpx.Response(201, text="<html>Created</html>"),
             "Druks got no answer of Postiz that it could read: JSONDecodeError. Postiz may "
-            "have done what the step asked. Look in Postiz before you retry the run, because "
-            "a retry calls it again.",
+            "have done what the step asked. Look in Postiz before you start the workflow again, "
+            "because it repeats the call.",
         ),
     ],
 )

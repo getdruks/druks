@@ -177,7 +177,13 @@ async def retry_run(
         if not conversation.is_active:
             raise ConversationDeleted()
     label = run.workflow.get_label()
-    return RetryRunResponse(run=await run.retry(), message=f"**{label}** started again.")
+    # A person can rename the row after the failure, and can remove it.
+    row = subject and await run.workflow.subject.get_or_none(id=subject["id"])
+    if row:
+        message = f"**{label}** started again for {row.key}."
+    else:
+        message = f"**{label}** started again."
+    return RetryRunResponse(run=await run.retry(), message=message)
 
 
 @router.get(

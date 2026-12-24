@@ -184,7 +184,7 @@ with its `postId` as `post_id` and the `id` of its channel as `integration`.
 
 When Postiz refuses the post, the run fails with the reason of Postiz. When
 Druks gets no answer of Postiz that it can read, Postiz may have created the
-post, so look in Postiz before you retry the run. See
+post, so look in Postiz before you start the workflow again. See
 [A step that calls a client](/manifest-files#a-step-that-calls-a-client).
 
 ### Make and schedule one post

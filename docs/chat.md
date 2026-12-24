@@ -52,7 +52,7 @@ Druks requires only the first step. Until it is done, the Dashboard opens Set up
 because the Dashboard has nothing for a person with no model. Druks keeps the time when
 you finish that step. That time is your first message in Set up Druks, or the message
 that Druks writes there when your model connects. After that, the Dashboard opens as
-usual. Until the last step is done, **Chat** in the sidebar leads to Set up Druks. Every
+usual. Until the last step is done, **Chat** in the dock leads to Set up Druks. Every
 other page stays as it is. Set up Druks runs on the Chat Bot, with a setup instruction
 that Druks ships. After the last step, it stays in Chat as any other conversation.
 
@@ -259,7 +259,7 @@ settings. The personal API carries the choice as `chatSubscription`: see
 
 ## Start a conversation
 
-1. Open **Chat** in the dashboard sidebar.
+1. Open **Chat** in the dock.
 2. Select **New conversation**.
 3. Write your message.
 4. Select **Send**, or press Enter.

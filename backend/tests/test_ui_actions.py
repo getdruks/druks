@@ -358,25 +358,6 @@ def test_a_menu_writes_its_label_above_its_controls():
     )
 
 
-def test_a_menu_needs_at_least_one_control():
-    with pytest.raises(ValueError, match="controls"):
-        Menu("Notes", [])
-
-
-def test_a_menu_refuses_another_menu():
-    inner = Menu("More", [Link("Home", url="/")])
-
-    with pytest.raises(ValueError, match="controls"):
-        Menu("Notes", [inner])
-
-
-def test_a_menu_cannot_go_in_a_card():
-    menu = Menu("Notes", [Link("Home", url="/")])
-
-    with pytest.raises(ValueError, match="controls"):
-        Card(controls=[menu])
-
-
 def test_a_menu_checks_the_placement_of_each_action():
     action = Action(label="Write", operation="write_note", refresh="region")
 

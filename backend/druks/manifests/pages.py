@@ -397,12 +397,11 @@ def find_owner_link(
 async def get_workflow_cards(
     module, workflows: Sequence[spec.AppWorkflow | spec.Workflow], records: dict
 ) -> list[ui.Card]:
-    """A card for each of ``workflows``, a workflow with no record.
-    A workflow that does not run ``onDemand`` has no form, and its card says so. A
-    card has the ``description`` of a Workflow file and a form that starts it, with
-    a field for each input, as ``get_form_field`` says. Its button is the ``label``
-    of the workflow. A form cannot give rows inside a row, so the card of a
-    workflow whose start takes them says so.
+    """A card for each of ``workflows``, a workflow with no record that runs
+    ``onDemand``. A card has the ``description`` of a Workflow file and a form that
+    starts it, with a field for each input, as ``get_form_field`` says. Its button is
+    the ``label`` of the workflow. A form cannot give rows inside a row, so the card
+    of a workflow whose start takes them says so.
     ``module`` holds the tables of the records of an App file."""
     services = {service.slug: service for service in registry.service_registry.declared()}
     cards = []
@@ -410,9 +409,7 @@ async def get_workflow_cards(
         name = spec.make_label(workflow.name)
         blocks = []
         entries = actions.list_start_entries(workflow, records)
-        if not workflow.runs.on_demand:
-            blocks.append(ui.Text("Druks starts it. It does not run on demand."))
-        elif holds_rows_in_a_row(entries):
+        if holds_rows_in_a_row(entries):
             blocks.append(ui.Text("Start it from Chat: a form cannot hold its inputs."))
         else:
             fields = [await get_form_field(module, entry, records, services) for entry in entries]

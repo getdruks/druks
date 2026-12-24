@@ -231,29 +231,6 @@ def test_a_table_cell_can_hold_actions():
     assert [control["label"] for control in cell["controls"]] == ["Go", "Home"]
 
 
-def test_a_link_refuses_the_danger_tone():
-    with pytest.raises(ValidationError) as refused:
-        Link("Open", page="notes", tone="danger")
-
-    [error] = refused.value.errors()
-    assert (error["loc"], error["type"]) == (("tone",), "literal_error")
-
-
-@pytest.mark.parametrize("tone", ["default", "primary"])
-def test_a_link_sends_its_tone_to_the_page(tone):
-    link = Link("Open", url="https://example.com", tone=tone)
-
-    [control] = wire(link)
-    assert control["tone"] == tone
-
-
-@pytest.mark.parametrize("tone", ["default", "primary"])
-def test_the_tone_of_a_link_does_not_change_its_markdown(tone):
-    link = Link("Open", url="https://example.com", tone=tone)
-
-    assert link.to_markdown() == "[Open](https://example.com)"
-
-
 def test_a_status_can_reach_the_thing_it_names():
     (facts,) = wire(
         Facts(

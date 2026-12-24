@@ -358,7 +358,7 @@ A built-in app is always open, also when a team lists it by mistake. A person
 can use a listed app when a team that lists it has that person. Druks refuses
 all other people and starts a run only under an account that can use the app.
 
-The app list in the sidebar, the Dashboard, the Schedules page, Activity and
+The dock, the Dashboard, the Schedules page, Activity and
 its live stream, notifications, open subjects, app settings, Chat's list of
 apps, and a phone number's calls show a person only the apps that person can
 use. A subject that two apps work on shows the runs of the app that the person

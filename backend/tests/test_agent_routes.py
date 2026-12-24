@@ -152,7 +152,7 @@ def test_openapi_pins_platform_and_app_agent_routes(client: TestClient):
     }
 
 
-async def test_review_request_returns_the_run_id_start_hands_back(
+async def test_review_request_returns_the_run_id_start_hands_back_and_a_message(
     client: TestClient, account: Account, monkeypatch
 ):
     # A start route checks the GitHub service identity before it starts a run.

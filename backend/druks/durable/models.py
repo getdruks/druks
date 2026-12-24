@@ -442,8 +442,9 @@ class Run(Base):
         For each workflow, use its newest start or the run that DBOS dequeued
         if others wait in line. Across workflows, the oldest open question for
         the caller comes first, then other open questions, work in progress,
-        a failure and the last success. A cancellation counts as a failure.
-        For successes, use the last finish.
+        a failure, a cancelled or orphaned run, and the last success. A person
+        still has to look at a failure, so the cancellation of another workflow
+        does not hide it. For successes, use the last finish.
         The newest start breaks ties, then the highest run id."""
         ranked = cls._get_ranked_runs(workflows, account)
         # ast-grep-ignore: rule-2 -- An empty list selects no subjects. None selects all.
@@ -458,8 +459,9 @@ class Run(Base):
             (run.needs_answer, 0),
             (run.state == RunState.PARKED, 1),
             (run.state.in_(ACTIVE_STATES), 2),
-            (run.state.in_(STOPPED_STATES), 3),
-            else_=4,
+            (run.state == RunState.FAILED, 3),
+            (run.state.in_(STOPPED_STATES), 4),
+            else_=5,
         )
         asked_at = sqlalchemy.case((run.needs_answer, run.input_requested_at))
         finished_at = sqlalchemy.case((run.state == RunState.FINISHED, run.updated_at))
@@ -603,7 +605,9 @@ class Run(Base):
     def open_subject_ids(cls, subject_type: str, *, workflows: Sequence[str]) -> Select:
         """The subjects of ``subject_type`` whose driving run among ``workflows`` has not
         handed off, that run's most recent first — a subquery their own read composes.
-        ``get_driving_runs`` picks the run, so a subject is open when its status is."""
+        ``get_driving_runs`` picks the run, so a subject is open when its status is.
+        Cancelled work is not open: the person who cancelled it does not want it back in
+        the list."""
         driving = cls.get_driving_runs(workflows, None)
         return (
             select(driving.c.subject_id)
