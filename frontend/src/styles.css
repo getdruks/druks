@@ -1305,6 +1305,7 @@ textarea.set-textarea { background-image: none; height: auto; min-height: 96px; 
 .dui-card-title .dui-link:hover { color: inherit; text-decoration: none; }
 a.dui-card { color: inherit; text-decoration: none; cursor: pointer; }
 a.dui-card:hover { border-color: var(--druks-color-text-secondary); }
+.dui-show-more { align-self: flex-start; padding-top: var(--druks-spacing-step-1); }
 
 .dui-callout { border: 1px solid var(--druks-color-border-default); border-radius: var(--dui-radius-surface); padding: 14px 16px; font-size: 14px; line-height: 20px; max-width: 76ch; }
 .dui-callout-title { font-weight: 600; color: var(--druks-color-text-primary); margin-bottom: 3px; }
@@ -1544,6 +1545,7 @@ a.dui-status:hover { text-decoration: underline; }
   justify-content: flex-end;
   overflow: hidden;
 }
+.dui-cards-tiles .dui-card:has(> .dui-card-markdown) { min-height: min-content; }
 .dui-cards-tiles .dui-image { position: absolute; inset: 0; z-index: 0; margin: 0; }
 .dui-cards-tiles .dui-image img {
   width: 100%;
