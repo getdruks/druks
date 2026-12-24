@@ -7,7 +7,7 @@ from types import ModuleType
 
 import pydantic
 import pydantic_core
-from sqlalchemy import func, inspect, select
+from sqlalchemy import func, null, select
 
 from druks import models, registry, ui
 from druks.accounts.context import current_account_id
@@ -21,6 +21,8 @@ from druks.ui.blocks import get_markdown_link
 
 from . import actions, python_types, spec
 from .datastructures import BodyEntry
+from .models import read_value
+from .schemas import RecordPage
 
 # What a cell and the page of a row show for a file that someone deleted.
 FILE_GONE = "The file is gone."
@@ -46,7 +48,6 @@ async def get_home_page(app: type[App], manifest: spec.App) -> ui.Page:
         if record.name not in records_with_pages:
             continue
         model = getattr(module, record.name)
-        label = spec.make_label(record.name)
         columns = list_columns(record, subjects)
         owners = [
             owner
@@ -77,7 +78,7 @@ async def get_home_page(app: type[App], manifest: spec.App) -> ui.Page:
             sections.append(
                 ui.Section(
                     name=model.subject_type,
-                    title=label,
+                    title=record.get_list_label(),
                     follows=model if has_workflow else None,
                     blocks=blocks,
                 )
@@ -186,7 +187,7 @@ async def get_add_blocks(
         for entry in entries
         if entry.declaration.type in services
     }
-    label = spec.make_label(record.name)
+    label = record.get_label()
     form = ui.Form(
         title=f"Add {label}",
         fields=[await get_form_field(module, entry, records, services) for entry in entries],
@@ -205,8 +206,9 @@ async def get_add_blocks(
 
 async def get_form_field(module, entry: BodyEntry, records: dict, services: dict) -> ui.Field:
     """The field of a form for ``entry``, a value of the body of an add, an edit or a
-    start, which starts with the ``default`` of the entry. A link to a row is a select of
-    the keys of the rows of its record, a user is a select of the usernames of
+    start, which starts with the ``default`` of the entry. A link to a row is a select.
+    It shows the title of each row, or its key if the title is absent or empty.
+    A user is a select of the usernames of
     ``actions.list_users``, a sign-in is a select of the sign-ins of the
     caller, as ``get_sign_in_field`` says, a file is an upload, which starts empty, a list
     holds one value on each line, and a value with ``fields`` is a table of rows, as
@@ -241,8 +243,13 @@ async def get_form_field(module, entry: BodyEntry, records: dict, services: dict
         # The check refuses a link to a row that holds a sign-in, so each row is for all.
         linked = getattr(module, declaration.type).__table__
         key = next(field.name for field in records[declaration.type].fields if field.key)
-        keys = await db_session().scalars(select(linked.c[key]).order_by(linked.c[key]))
-        options = [ui.Option(str(each), value=str(each)) for each in keys]
+        title_column = null()
+        if title := records[declaration.type].title_field:
+            title_column = linked.c[title.name]
+        rows = await db_session().execute(
+            select(linked.c[key], title_column).order_by(linked.c[key])
+        )
+        options = [ui.Option(title or str(key), value=str(key)) for key, title in rows]
         return ui.SelectField(**shared, options=options, value=default or "")
     match declaration.type:
         case "markdown":
@@ -318,11 +325,11 @@ async def get_sign_in_field(service, shared: dict, value: str) -> ui.SelectField
 def list_columns(record: spec.Record, subjects: set) -> list[str]:
     """The columns of the list of ``record``, by name: its ``columns``, or else its key,
     each other field that a list cell can show, in the order of the file, and
-    ``status``. A markdown field has no cell, because a list cell holds one line. A
-    record with no key field starts with ``key``, a name that no field takes: the row
-    shows itself by its record and its id, and that cell links the row to its page. A
-    record that no workflow works on, of the names in ``subjects``, has no runs, so it
-    has no ``status``."""
+    ``status``. A title field comes first and replaces the key in either case.
+    A markdown field has no cell, because a list cell holds one line. A record with
+    no key or title field starts with ``key``, a name that no field takes. The row
+    shows itself by its record and its id, and that cell links the row to its page.
+    A record outside ``subjects`` has no runs, so it has no ``status``."""
     key = next((field.name for field in record.fields if field.key), None)
     if record.columns:
         columns = record.columns if key else ["key", *record.columns]
@@ -331,6 +338,9 @@ def list_columns(record: spec.Record, subjects: set) -> list[str]:
             field.name for field in record.fields if not field.key and field.type != "markdown"
         ]
         columns = [key or "key", *shown, "status"]
+    if title := record.title_field:
+        replaced = {title.name, key or "key"}
+        columns = [title.name, *(name for name in columns if name not in replaced)]
     if record.name in subjects:
         return columns
     return [name for name in columns if name != "status"]
@@ -346,7 +356,8 @@ async def get_table(
     list_field: spec.Field | None = None,
 ) -> ui.Table:
     """A table of ``record``. On the page of an owner, ``list_field`` names the table
-    and each row shows the fields outside the columns in its detail."""
+    and each row shows the fields outside the columns in its detail. A row with
+    a title field omits the key field from the detail."""
     model = getattr(module, record.name)
     records_with_pages = manifest.records_with_pages
     fields = {field.name: field for field in record.fields}
@@ -354,8 +365,16 @@ async def get_table(
     detail_names = []
     if list_field:
         title = list_field.get_label()
-        detail_names = [name for name in fields if name not in columns]
-        key_name = next((field.name for field in record.fields if field.key), "key")
+        title_field = record.title_field
+        detail_names = [
+            name
+            for name, field in fields.items()
+            if name not in columns and not (field.key and title_field)
+        ]
+        if title_field:
+            heading = title_field.name
+        else:
+            heading = next((field.name for field in record.fields if field.key), "key")
         pages = registry.get_app(manifest.name).page_routes.all()
     names = [*columns, *detail_names]
     lookups = await get_lookups(module, record, records, records_with_pages, names, rows)
@@ -367,14 +386,14 @@ async def get_table(
         if list_field:
             key = str(row.id)
             cells = dict(zip(names, values, strict=True))
-            parts.append(f"## {get_detail_text(cells[key_name].text)}")
+            parts.append(f"## {get_detail_text(cells[heading].text)}")
             for name in detail_names:
                 field = fields[name]
                 if value := get_detail_value(field, cells[name], manifest.name, pages):
                     parts.extend([f"### {get_detail_text(field.get_label())}", value])
             values = [cells[name] for name in columns]
         table_rows.append(ui.TableRow(values, key=key, detail="\n\n".join(parts)))
-    label = spec.make_label(record.name)
+    label = record.get_label()
     titles = {"status": "Status", "key": label}
     return ui.Table(
         title=title,
@@ -415,8 +434,8 @@ async def get_lookups(
 ) -> dict[str, dict]:
     """For each column of ``rows`` that is typed with a record, with ``user`` or with
     ``file``, what each of its cells shows, by the id of a row, of an account or of a
-    file. A link holds the id of the linked row, so its cells show the key of that row,
-    and the subject type of the row when it has a page. A ``many`` field
+    file. A link holds the id of the linked row. Its cell needs the title or key and
+    the subject type when the row has a page. An edit needs the key. A ``many`` field
     holds no column, so its cells show the number of rows that name the row in the column
     ``_<record>_id``. A ``user`` field holds the id of an account, so its cells show the
     username. A ``file`` field gives the id of each file that is gone."""
@@ -456,11 +475,16 @@ async def get_lookups(
             continue
         ids = [read_value(model, field.name, row) for row in rows]
         linked_key = next(each.name for each in records[field.type].fields if each.key)
+        title_column = null()
+        if title := records[field.type].title_field:
+            title_column = linked.c[title.name]
         keys = await session.execute(
-            select(linked.c.id, linked.c[linked_key]).where(linked.c.id.in_(ids))
+            select(linked.c.id, linked.c[linked_key], title_column).where(linked.c.id.in_(ids))
         )
         subject_type = listed.subject_type if field.type in records_with_pages else None
-        lookups[field.name] = {row_id: (str(key), subject_type) for row_id, key in keys.all()}
+        lookups[field.name] = {
+            row_id: (str(key), subject_type, title) for row_id, key, title in keys
+        }
     return lookups
 
 
@@ -473,20 +497,22 @@ def get_cells(
     lookups: dict,
     row,
 ) -> list:
-    """The cells of ``row`` in ``columns``. A key opens the page of its row when it has
-    one. This also applies to the key of a linked row."""
+    """The cells of ``row`` in ``columns``. A title or key opens the page of its row
+    when it has one. This also applies to the title or key of a linked row."""
     fields = {field.name: field for field in record.fields}
     cells = []
     for name in columns:
         if name == "status":
             cells.append(ui.SubjectStatus(row))
             continue
-        if name == "key" or fields[name].key:
+        if name == "key" or fields[name].key or fields[name].title:
             if record.name in records_with_pages:
                 cells.append(ui.TextValue(row.key, link=ui.Link(subject=row)))
-            elif name == "key":
+            elif not any(field.key for field in record.fields):
                 label = models.snake_name(record.name).replace("_", " ")
-                cells.append(ui.TextValue(f"{label} {row.id}"))
+                title = record.title_field
+                value = title and read_value(model, title.name, row)
+                cells.append(ui.TextValue(value or f"{label} {row.id}"))
             else:
                 cells.append(ui.TextValue(str(row)))
             continue
@@ -514,14 +540,15 @@ def get_cells(
 
 
 def get_link_cell(lookup: dict, row_id: int | None) -> ui.TextValue:
-    """The cell of a link to the row ``row_id``: the key of the row."""
+    """The cell of a link to the row ``row_id``: the title or key of the row."""
     if row_id not in lookup:
         return ui.TextValue("")
-    key, subject_type = lookup[row_id]
+    key, subject_type, title = lookup[row_id]
+    text = title or key
     if not subject_type:
-        return ui.TextValue(key)
+        return ui.TextValue(text)
     linked = ui.Follows(subject_type=subject_type, subject_id=str(row_id))
-    return ui.TextValue(key, link=ui.Link(subject=linked))
+    return ui.TextValue(text, link=ui.Link(subject=linked))
 
 
 def get_file_block(file: ui.FileSummary) -> ui.Image | ui.Video | ui.Link:
@@ -555,12 +582,6 @@ def get_value_cell(field: spec.Field, value):
     return ui.TextValue(value)
 
 
-def read_value(model, name: str, row):
-    """The value of the field ``name`` of ``row``. Python knows a column by another name
-    than the field, as ``loader.declare_records`` says."""
-    return getattr(row, inspect(model).get_property_by_column(model.__table__.c[name]).key)
-
-
 def discover(app: type[App], manifest: spec.App) -> list[ModuleType]:
     """Import the modules of the package of ``app``, as ``App.discover`` does, then
     declare a row page for each record in ``manifest.records_with_pages``.
@@ -571,39 +592,72 @@ def discover(app: type[App], manifest: spec.App) -> list[ModuleType]:
     module = sys.modules[f"{app.package}.manifest"]
     claimed = {page.subject.subject_type for page in app.page_routes.all() if page.subject}
     records_with_pages = manifest.records_with_pages
+    records = {record.name for record in manifest.records}
+
+    def reader(record: spec.Record, name: str, field: spec.Field | None = None):
+        async def read_row(row_id: int) -> ui.Page:
+            return await get_record_page(app, manifest, record, row_id, field)
+
+        # A page is named for its function, and Druks finds its app by its module.
+        read_row.__name__ = name
+        read_row.__module__ = app.package
+        return read_row
 
     for record in manifest.records:
         model = getattr(module, record.name)
         if record.name not in records_with_pages or model.subject_type in claimed:
             continue
-
-        async def read_row(row_id: int, record=record) -> ui.Page:
-            return await get_record_page(app, manifest, record, row_id)
-
-        # A page is named for its function, and Druks finds its app by its module.
-        read_row.__name__ = model.subject_type
-        read_row.__module__ = app.package
-        ui.page(
-            f"/{model.subject_type}/{{row_id}}",
-            label=spec.make_label(record.name),
-            subject=model,
-        )(read_row)
+        name = model.subject_type
+        overview = ui.page(f"/{name}/{{row_id}}", label="Overview", subject=model)(
+            reader(record, name)
+        )
+        for field in record.fields:
+            if field.many and field.type in records:
+                overview.child(f"/{field.name}", label=field.get_label())(
+                    reader(record, f"{name}.{field.name}", field)
+                )
     return modules
 
 
+async def get_parents(
+    app: type[App], manifest: spec.App, record: spec.Record, row
+) -> list[ui.Link]:
+    """Follow the row that lists this row in a ``many`` field, then its owner, while
+    each has a page. The first link opens the app home and names the outermost list.
+    Each next link opens an owner row, outermost first."""
+    module = sys.modules[f"{app.package}.manifest"]
+    for owner in manifest.records:
+        if owner.name not in manifest.records_with_pages or not owner.find_list_of(record):
+            continue
+        owner_id = getattr(row, f"_{models.snake_name(owner.name)}_id")
+        if owner_id:
+            parent = await getattr(module, owner.name).get(id=owner_id)
+            parents = await get_parents(app, manifest, owner, parent)
+            return [*parents, ui.Link(str(parent), subject=parent)]
+    return [ui.Link(record.get_list_label(), url=f"/{app.name}")]
+
+
 async def get_record_page(
-    app: type[App], manifest: spec.App, record: spec.Record, row_id: int
+    app: type[App],
+    manifest: spec.App,
+    record: spec.Record,
+    row_id: int,
+    list_field: spec.Field | None = None,
 ) -> ui.Page:
     """The page of the row ``row_id`` of ``record``, for the caller. A row with a sign-in
-    of another person is a row that does not exist. The first section shows the fields
-    of the row, a card for each markdown and each file, and the rows that it lists.
-    When a workflow works on the record, the section follows the row and shows its
-    status and the question of an ``ask`` step. The page then has Remove.
-    A file shows as ``get_file_block`` says, or as ``FILE_GONE``. A list of a record
-    that a workflow works on has a section of its own, which follows the listed rows, with
-    the form that adds a row to the list. Under the sections are the forms that edit the
-    row and start each ``onDemand`` workflow on it, as ``get_edit_blocks`` and
-    ``get_start_blocks`` say."""
+    of another person is a row that does not exist. Each tab shows the path and the
+    count of each list. When a workflow works on the record, the page follows the
+    row and shows its status.
+
+    Overview shows the fields of the row, a card for each markdown and each file,
+    and the question of an ``ask`` step. A file shows as ``get_file_block`` says, or as
+    ``FILE_GONE``. Below are the forms that edit the row and start each ``onDemand``
+    workflow on it, as ``get_edit_blocks`` and ``get_start_blocks`` say. A record with a
+    workflow also has Remove on Overview.
+
+    A tab for ``list_field`` shows the rows that the field lists. When a workflow
+    works on the listed record, the section follows those rows and shows the add
+    form if the new row can link to its owner."""
     module = sys.modules[f"{app.package}.manifest"]
     model = getattr(module, record.name)
     row = await model.get_or_none(id=row_id)
@@ -614,12 +668,48 @@ async def get_record_page(
     records = {each.name: each for each in manifest.records}
     subjects = manifest.subjects
     records_with_pages = manifest.records_with_pages
-    label = spec.make_label(record.name)
-    subject = row if record.name in subjects else None
+    parents = await get_parents(app, manifest, record, row)
+    counts = {}
+    owner_link = f"_{models.snake_name(record.name)}_id"
+    for field in record.fields:
+        if field.many and field.type in records and field is not list_field:
+            table = getattr(module, field.type).__table__
+            count = select(func.count()).where(table.c[owner_link] == row.id)
+            counts[f"{model.subject_type}.{field.name}"] = count.scalar_subquery()
+    tab_counts = {}
+    if counts:
+        totals = (await db_session().execute(select(*counts.values()))).one()
+        tab_counts = dict(zip(counts, totals, strict=True))
+    status = ui.SubjectStatus(row) if record.name in subjects else None
+    if list_field:
+        listed = records[list_field.type]
+        table = await get_listed_table(module, record, list_field, records, manifest, row)
+        tab_counts[f"{model.subject_type}.{list_field.name}"] = len(table.rows)
+        blocks = [table]
+        follows = None
+        if listed.name in subjects:
+            follows = getattr(module, listed.name)
+            if link := find_owner_link(listed, record, manifest, records):
+                key = next(field.name for field in record.fields if field.key)
+                blocks += await get_add_blocks(
+                    app,
+                    module,
+                    listed,
+                    manifest,
+                    records,
+                    arguments={link: read_value(model, key, row)},
+                )
+        section = ui.Section(name=f"list_{list_field.name}", follows=follows, blocks=blocks)
+        return RecordPage(
+            str(row), parents=parents, status=status, tab_counts=tab_counts, blocks=[section]
+        )
+
     shown = [
         field.name
         for field in record.fields
-        if field.type not in ("markdown", "file") and not (field.many and field.type in records)
+        if field.type not in ("markdown", "file")
+        and not (field.many and field.type in records)
+        and not (field.key and record.title_field)
     ]
     files = [field.name for field in record.fields if field.type == "file"]
     lookups = await get_lookups(
@@ -627,7 +717,7 @@ async def get_record_page(
     )
     cells = get_cells(model, record, records, records_with_pages, shown, lookups, row)
     fields = {field.name: field for field in record.fields}
-    facts = [ui.Fact("Status", ui.SubjectStatus(subject))] if subject else []
+    facts = []
 
     for name, cell in zip(shown, cells, strict=True):
         facts.append(ui.Fact(fields[name].get_label(), cell))
@@ -644,44 +734,31 @@ async def get_record_page(
             if value.id not in lookups[field.name]:
                 shown_file = get_file_block(ui.FileSummary.model_validate(value))
             details.append(ui.Card(title=field.get_label(), blocks=[shown_file]))
-    if subject:
-        details.append(ui.GateControls(subject))
-    lists = []
-    for field in [field for field in record.fields if field.many and field.type in records]:
-        table = await get_listed_table(module, record, field, records, manifest, row)
-        if field.type not in subjects:
-            details.append(table)
-            continue
-        listed = records[field.type]
-        listed_blocks = [table]
-        if owner_link := find_owner_link(listed, record, manifest, records):
-            listed_blocks += await get_add_blocks(
-                app, module, listed, manifest, records, arguments={owner_link: row.key}
-            )
-        lists.append(
-            ui.Section(
-                name=f"list_{field.name}",
-                follows=getattr(module, listed.name),
-                blocks=listed_blocks,
-            )
-        )
-    blocks = [ui.Section(name="row", follows=subject, blocks=details), *lists]
+    if status:
+        details.append(ui.GateControls(row))
+    blocks = [ui.Section(name="row", blocks=details)]
     blocks += await get_edit_blocks(module, record, records, lookups, row)
     controls = []
-
-    if subject:
+    if status:
         blocks += await get_start_blocks(app, module, record, manifest, records, row)
         controls.append(
             ui.Action(
-                label="Remove",
+                label=f"Remove {record.get_label()}",
                 operation=actions.get_record_operation("remove", record),
                 arguments={"row_id": str(row.id)},
                 tone="danger",
-                confirm=f"Remove {row.key}? Druks stops the work on it.",
+                confirm=f"Remove {row}? Druks stops the work on it.",
                 link=ui.Link(url=f"/{app.name}"),
             )
         )
-    return ui.Page(row.key, description=label, controls=controls, blocks=blocks)
+    return RecordPage(
+        str(row),
+        parents=parents,
+        status=status,
+        tab_counts=tab_counts,
+        blocks=blocks,
+        controls=controls,
+    )
 
 
 async def get_listed_table(
@@ -737,12 +814,12 @@ async def get_edit_blocks(module, record: spec.Record, records: dict, lookups: d
             operation=operation,
             arguments={"row_id": str(row.id), entry.name: None},
             tone="danger",
-            confirm=f"Remove {file.name} from {row.key}?",
+            confirm=f"Remove {file.name} from {row}?",
         )
         for entry in entries
         if entry.declaration.type == "file" and (file := read_value(model, entry.name, row))
     ]
-    label = spec.make_label(record.name)
+    label = record.get_label()
     return [
         ui.Form(
             title=f"Edit {label}",

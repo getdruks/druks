@@ -179,6 +179,7 @@ export interface SubjectStatus {
   // When Druks last took up this subject, and whose work it is. A subject that has a row
   // of its own keeps these facts in its columns.
   triggeredAt: string | null
+  finishedAt?: string | null
   accountUsername: string | null
   // The live phase of the driving run while it runs. The shell writes the words.
   // ``phaseEndsAt`` holds the end of a timed phase.
@@ -682,6 +683,9 @@ export interface Follows {
 // What a page function returned at one moment. It is the ``Page`` of the contract.
 export interface PageSnapshot {
   title: string
+  status?: SubjectStatusValue | null
+  parents?: Link[]
+  tabCounts?: Record<string, number>
   description: string
   controls: (Action | Link)[]
   filters?: Field[]

@@ -537,9 +537,7 @@ describe('Table', () => {
       },
     ])
 
-    const heading = screen.getByRole('heading', { name: 'Peers' })
-    expect(heading.tagName).toBe('H3')
-    expect(heading.closest('.dui-table-head')).toBeTruthy()
+    const heading = screen.getByRole('heading', { level: 3, name: 'Peers 1' })
     expect(heading.compareDocumentPosition(screen.getByRole('table', { name: 'Peers' }))).toBe(
       Node.DOCUMENT_POSITION_FOLLOWING,
     )

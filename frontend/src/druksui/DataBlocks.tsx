@@ -68,37 +68,85 @@ export function Datum({ value }: { value: Value }) {
   }
 }
 
+function workState(status: SubjectStatusValue['status']) {
+  if (!status?.state || status.state === 'finished') return status?.state
+  if (status.gate) return 'waiting'
+  if (status.state === 'failed' || status.state === 'cancelled' || status.state === 'orphaned') return 'stopped'
+  return 'working'
+}
+
 /** The state of the work on one subject. It shows "Needs you" for an open question.
  * The phase or the app's working word appears above the workflow name and start time.
  * It shows "Failed" with the reason when work stops. Otherwise it shows no word. */
-function SubjectStatus({ value: { status, working } }: { value: SubjectStatusValue }) {
-  const { timezone, absTime } = useFormatters()
-  if (!status?.state || status.state === 'finished') return null
-  if (status.gate) return <span className="dui-subject-status dui-status-warning">Needs you</span>
-  if (status.state === 'failed' || status.state === 'cancelled' || status.state === 'orphaned') {
+export function SubjectStatus({ value: { status, working }, header = false }: {
+  value: SubjectStatusValue
+  header?: boolean
+}) {
+  const { timezone } = useFormatters()
+  const state = workState(status)
+  if (!status || !state || state === 'finished') return null
+
+  const { failure, phase, phaseEndsAt } = status
+  let word = working
+  let tone = 'info'
+  if (state === 'waiting') {
+    word = 'Needs you'
+    tone = 'warning'
+  } else if (state === 'stopped') {
+    word = 'Failed'
+    tone = 'danger'
+  }
+  if (header) {
+    return <span className={`druks-badge druks-badge--tinted druks-badge--${tone}`}>{word}</span>
+  }
+  if (state === 'waiting') return <span className="dui-subject-status dui-status-warning">{word}</span>
+  if (state === 'stopped') {
     return (
       <span className="dui-value">
-        <span className="dui-subject-status dui-status-danger">Failed</span>
-        {status.failure && <span className="dui-value-desc">{status.failure}</span>}
+        <span className="dui-subject-status dui-status-danger">{word}</span>
+        {failure && <span className="dui-value-desc">{failure}</span>}
       </span>
     )
   }
-
-  const { kind, triggeredAt, phase, phaseEndsAt } = status
-  const name = kind?.split('.').at(-1)
   return (
     <span className="dui-value">
-      <span className="dui-subject-status">{phaseLine(phase, phaseEndsAt, timezone) ?? working}</span>
-      {name && triggeredAt && (
-        <span className="dui-value-desc">
-          {workflowLabel(name.toLowerCase())} · started{' '}
-          <time dateTime={triggeredAt} title={absTime(triggeredAt)}>
-            <RelTime iso={triggeredAt} inWords />
-          </time>
-        </span>
-      )}
+      <span className="dui-subject-status">{phaseLine(phase, phaseEndsAt, timezone) ?? word}</span>
+      <WorkflowLine status={status} cell />
     </span>
   )
+}
+
+export function WorkflowLine({ status, description, cell = false }: {
+  status?: SubjectStatusValue['status']
+  description?: string
+  cell?: boolean
+}) {
+  const { absDay, absTime, clockTime } = useFormatters()
+  const state = workState(status)
+  const { kind, triggeredAt, finishedAt } = status ?? {}
+  const name = kind?.split('.').at(-1)
+  const label = name && workflowLabel(name.toLowerCase())
+  let line: ReactNode = description
+  if (label && state === 'working' && triggeredAt) {
+    line = (
+      <>
+        {label} · started{' '}
+        <time dateTime={triggeredAt} title={absTime(triggeredAt)}>
+          <RelTime iso={triggeredAt} inWords />
+        </time>
+      </>
+    )
+  } else if (label && state === 'finished' && finishedAt) {
+    line = (
+      <>
+        {label} · finished{' '}
+        <time dateTime={finishedAt}>{absDay(finishedAt)}, {clockTime(finishedAt)}</time>
+      </>
+    )
+  }
+  if (!line) return null
+  if (cell) return <span className="dui-value-desc">{line}</span>
+  return <p className="dui-description">{line}</p>
 }
 
 function TextDatum({
@@ -122,15 +170,16 @@ function TextDatum({
   return name
 }
 
-export function Controls({ controls }: { controls: (Action | Link)[] }) {
+export function Controls({ controls, compact = false }: { controls: (Action | Link)[]; compact?: boolean }) {
+  const linkClass = compact ? 'dui-action druks-button druks-button--compact' : 'dui-action druks-button'
   if (controls.length === 0) return null
   return (
     <div className="dui-links">
       {controls.map((control, index) =>
         control.block === 'action' ? (
-          <ActionButton key={index} action={control} />
+          <ActionButton key={index} action={control} compact={compact} />
         ) : (
-          <LinkControl key={index} link={control} className="dui-action druks-button" />
+          <LinkControl key={index} link={control} className={linkClass} />
         ),
       )}
     </div>
@@ -399,8 +448,8 @@ export function Table({
     rows.find((row) => row.detail)
   const allBox = useRef<HTMLInputElement>(null)
   const heading = title ? (
-    <h3 id={titleId} className="dui-block-title">
-      {title}
+    <h3 className="dui-block-title">
+      <span id={titleId}>{title}</span> <span>{rows.length}</span>
     </h3>
   ) : null
 

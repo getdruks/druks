@@ -1,12 +1,14 @@
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query'
-import { act, cleanup, render, screen, waitFor } from '@testing-library/react'
+import { act, cleanup, render, screen, waitFor, within } from '@testing-library/react'
 import { afterEach, describe, expect, it, vi } from 'vitest'
-import { Router } from 'wouter'
+import { Route, Router, Switch } from 'wouter'
 import { memoryLocation } from 'wouter/memory-location'
 
 import { api } from '../api/client'
 import { useSSE } from '../api/sse'
-import type { App, Block, PageSnapshot } from '../api/types'
+import type { App, Block, PageSnapshot, SubjectStatus } from '../api/types'
+import { registerInstalledApps } from '../apps/installed'
+import { getAppUI } from '../apps/registry'
 import { waitingQuery } from '../lib/dashboard'
 import { AppPage } from './AppPage'
 import { followedSubjects, mergeRegions } from './pages'
@@ -147,6 +149,127 @@ function fireSnapshot() {
   })
 }
 
+describe('a row header', () => {
+  function row(facts: Partial<SubjectStatus>, description = ''): PageSnapshot {
+    return {
+      ...snapshot([]),
+      description,
+      status: {
+        value: 'subject_status',
+        working: 'Working',
+        subject: NOTE_7,
+        status: {
+          state: 'running', kind: 'field_notes.make_roadmap', run: '1', agent: null, gate: null,
+          failure: null, reason: null, triggeredAt: new Date().toISOString(), accountUsername: null,
+          phase: null, phaseEndsAt: null, ...facts,
+        },
+      },
+    }
+  }
+
+  it('refreshes a package header when the page also follows another subject', async () => {
+    const other = { subjectType: 'note', subjectId: '9' }
+    const page = { ...row({}, 'Ready to review'), follows: other }
+    renderPage(page)
+    await screen.findByText('Working')
+    expect(sse.mock.calls.map(([url]) => url)).toContain('/api/field_notes/note/9/stream')
+    expect(screen.queryByText('Ready to review')).toBeNull()
+
+    readPage.mockResolvedValue({ ...page, status: row({ state: 'failed' }).status })
+    await fireSnapshot()
+
+    expect(await screen.findByText('Ready to review')).toBeTruthy()
+  })
+
+  it('keeps the start time in the header and table while work is parked without a question', async () => {
+    const page = row({ state: 'parked' })
+    renderPage({
+      ...page,
+      blocks: [{
+        block: 'table',
+        title: '',
+        columns: [{ label: 'Status', align: 'start' }],
+        rows: [{ cells: [page.status!], detail: '', key: '' }],
+        empty: null,
+        select: '',
+        actions: [],
+      }],
+    })
+
+    expect(await screen.findAllByText(/Make roadmap · started/)).toHaveLength(2)
+  })
+
+  it('replaces the working pill and start time when the workflow finishes', async () => {
+    renderPage(row({ phase: 'queued_for_vm' }))
+    const heading = await screen.findByRole('heading', { name: /Note 7/ })
+    expect(within(heading).getByText('Working')).toBeTruthy()
+    expect(screen.getByText(/Make roadmap · started/).textContent).toBe('Make roadmap · started just now')
+
+    readPage.mockResolvedValue(row({ state: 'finished', finishedAt: '2026-12-22T15:56:00Z' }))
+    await fireSnapshot()
+
+    const line = await screen.findByText(/Make roadmap · finished/)
+    expect(line.textContent).toBe('Make roadmap · finished 22 December 2026, 15:56')
+    expect(screen.getByRole('heading', { level: 1 }).textContent).toBe('Note 7')
+  })
+
+  it.each([
+    ['parked', 'review', 'Needs you'],
+    ['failed', null, 'Failed'],
+  ] as const)('shows a %s pill without a workflow line', async (state, gate, word) => {
+    renderPage(row({ state, gate, failure: 'Stopped.' }))
+    const heading = await screen.findByRole('heading', { name: /Note 7/ })
+    expect(within(heading).getByText(word)).toBeTruthy()
+    expect(screen.queryByText(/Make roadmap/)).toBeNull()
+  })
+
+  it('opens the counted list tab from its URL and links to Overview by id', async () => {
+    const pages = [
+      { name: 'product', path: '/catalog/product/{row_id}', parent: '', label: 'Overview', subjectType: 'product', order: 0 },
+      { name: 'product.peers', path: '/catalog/product/{row_id}/peers', parent: 'product', label: 'Peers', subjectType: '', order: 2 },
+      { name: 'product.roadmap', path: '/catalog/product/{row_id}/roadmap', parent: 'product', label: 'Roadmap', subjectType: '', order: 1 },
+    ]
+    const roster = [{ ...ROSTER[0]!, name: 'catalog', pages, subjectTypes: ['product'] }]
+    registerInstalledApps(roster)
+    listApps.mockResolvedValue(roster)
+    readPage.mockResolvedValue({
+      ...snapshot([{
+        block: 'table',
+        title: 'Peers',
+        columns: [{ label: 'Name', align: 'start' }],
+        rows: [],
+        empty: { block: 'empty_state', title: 'No peers yet.', description: '', controls: [] },
+        select: '',
+        actions: [],
+      }]),
+      title: 'getdruks/druks',
+      tabCounts: { 'product.peers': 0, 'product.roadmap': 25 },
+    })
+    const { hook } = memoryLocation({ path: '/catalog/product/7/peers' })
+    render(
+      <QueryClientProvider client={new QueryClient()}>
+        <Router hook={hook}>
+          <Switch>
+            {getAppUI('catalog')!.routes.map(({ path, render }) => (
+              <Route key={path} path={path}>{(params) => render(params as Record<string, string>)}</Route>
+            ))}
+          </Switch>
+        </Router>
+      </QueryClientProvider>,
+    )
+
+    await screen.findByText('getdruks/druks')
+    expect(readPage).toHaveBeenCalledWith('catalog', '/product/7/peers')
+    expect(await screen.findByRole('heading', { level: 3, name: 'Peers 0' })).toBeTruthy()
+    const tabs = within(await screen.findByRole('navigation', { name: /page tabs/ }))
+    expect(tabs.getAllByRole('link').map(tab => tab.textContent)).toEqual([
+      'Overview', 'Roadmap 25', 'Peers 0',
+    ])
+    expect(tabs.getByRole('link', { current: 'page' }).textContent).toBe('Peers 0')
+    expect(screen.getByRole('link', { name: 'Overview' }).getAttribute('href')).toBe('/catalog/product/7')
+  })
+})
+
 describe('a followed region', () => {
   it('watches the subject through the stream the app already serves', async () => {
     renderPage(snapshot([region('decision', 'waiting')]))
@@ -235,6 +358,13 @@ describe('the timeline link', () => {
 
 describe('a snapshot from one subject', () => {
   const NOTE_9 = { subjectType: 'note', subjectId: '9' }
+
+  it('refreshes list counts with a followed table', () => {
+    const previous = { ...snapshot([region('peers', 'one')]), tabCounts: { peers: 1 } }
+    const fresh = { ...snapshot([region('peers', 'two')]), tabCounts: { peers: 2 } }
+
+    expect(mergeRegions(previous, fresh, NOTE_7).tabCounts).toEqual({ peers: 2 })
+  })
 
   it('leaves a region that watches another subject alone', () => {
     const mine = region('decision', 'waiting')

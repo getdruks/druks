@@ -24,13 +24,13 @@ import {
 // the values the operator gave.
 type Payload = Record<string, unknown>
 
-function actionButtonClass(action: Action, extra = '') {
-  const variant = action.tone === 'primary'
-    ? ' druks-button--primary'
-    : action.tone === 'danger'
-      ? ' druks-button--danger'
-      : ''
-  return `druks-button${variant}${extra ? ` ${extra}` : ''}`
+function actionButtonClass(action?: Action, compact = false, extra = '') {
+  const classes = ['druks-button']
+  if (action?.tone === 'primary') classes.push('druks-button--primary')
+  if (action?.tone === 'danger') classes.push('druks-button--danger')
+  if (compact) classes.push('druks-button--compact')
+  if (extra) classes.push(extra)
+  return classes.join(' ')
 }
 
 /** Inputs and the action that sends them. */
@@ -142,7 +142,9 @@ export function ActionButton({
   action,
   values = {},
   disabled = false,
+  compact = false,
 }: {
+  compact?: boolean
   action: Action
   values?: Record<string, unknown>
   disabled?: boolean
@@ -156,26 +158,28 @@ export function ActionButton({
       </span>
     )
   }
-  if (action.fields.length) return <FieldAction action={action} />
-  return <ImmediateAction action={action} values={values} disabled={disabled} />
+  if (action.fields.length) return <FieldAction action={action} compact={compact} />
+  return <ImmediateAction action={action} values={values} disabled={disabled} compact={compact} />
 }
 
 function ImmediateAction({
   action,
   values,
   disabled,
+  compact,
 }: {
+  compact: boolean
   action: Action
   values: Record<string, unknown>
   disabled: boolean
 }) {
   const run = useAction()
 
-  if (run.asked) return <Confirm action={action} run={run} />
+  if (run.asked) return <Confirm action={action} run={run} compact={compact} />
   return (
     <button
       type="button"
-      className={actionButtonClass(action)}
+      className={actionButtonClass(action, compact)}
       disabled={run.blocked || disabled}
       aria-busy={run.pending}
       onClick={() => void run.call(action, values)}
@@ -185,7 +189,7 @@ function ImmediateAction({
   )
 }
 
-function FieldAction({ action }: { action: Action }) {
+function FieldAction({ action, compact }: { action: Action; compact: boolean }) {
   const [open, setOpen] = useState(false)
   const dialog = useRef<HTMLDialogElement>(null)
   const trigger = useRef<HTMLButtonElement>(null)
@@ -238,7 +242,7 @@ function FieldAction({ action }: { action: Action }) {
       <button
         ref={trigger}
         type="button"
-        className={actionButtonClass(action, 'dui-dialog-trigger')}
+        className={actionButtonClass(action, compact, 'dui-dialog-trigger')}
         onClick={() => setOpen(true)}
       >
         {action.label}
@@ -344,20 +348,20 @@ export function useFieldState(fields: Field[]) {
 
 // An action that asks first asks in the page, in the page's own type and
 // colour. The browser's own dialog is the one thing an author cannot restyle.
-function Confirm({ action, run }: { action: Action; run: ReturnType<typeof useAction> }) {
+function Confirm({ action, run, compact = false }: { action: Action; run: ReturnType<typeof useAction>; compact?: boolean }) {
   return (
     <span className="dui-confirm">
       <span className="dui-confirm-ask">{action.confirm}</span>
       <button
         type="button"
-        className={actionButtonClass(action)}
+        className={actionButtonClass(action, compact)}
         disabled={run.blocked}
         aria-busy={run.pending}
         onClick={() => void run.confirm()}
       >
         {action.label}
       </button>
-      <button type="button" className="druks-button" disabled={run.blocked} onClick={run.back}>
+      <button type="button" className={actionButtonClass(undefined, compact)} disabled={run.blocked} onClick={run.back}>
         Back
       </button>
     </span>

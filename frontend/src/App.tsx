@@ -376,13 +376,13 @@ function AppShell({
     )
   }
 
-  const appPath = openApp && !hasColumn && (
-    <nav className="nv-path" aria-label="App path">
-      <Link href={appHome(openApp.name)}>{title}</Link>
-      {pin}
-      {settingsLink}
-    </nav>
-  )
+  let appPath = null
+  if (openApp && !hasColumn) {
+    appPath = {
+      home: <Link href={appHome(openApp.name)}>{title}</Link>,
+      controls: <>{pin}{settingsLink}</>,
+    }
+  }
 
   return (
     <div className="command-center" hidden={hidden}>

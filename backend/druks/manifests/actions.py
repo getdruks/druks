@@ -36,6 +36,7 @@ from . import constants, python_types, schemas, spec, steps
 from .contracts import StoredFile
 from .datastructures import BodyEntry
 from .exceptions import StartRefusedError
+from .models import read_value
 
 
 def get_routes(app: type[App], manifest: spec.App) -> APIRouter:
@@ -88,7 +89,7 @@ def list_add_entries(
     record: spec.Record, manifest: spec.App, records: dict[str, spec.Record]
 ) -> list[BodyEntry]:
     """The values of the body of the add of ``record``, in the order of the body: its
-    key, then the inputs of each workflow that runs ``onRecordAdd`` on it, each name
+    title or key, then the inputs of each workflow that runs ``onRecordAdd`` on it, each name
     once. An input named like a field takes the type of the field. An input is required
     when one of these workflows requires it, and its default is the first that the file
     gives. An add makes one row, so it takes no rows of a record."""
@@ -101,12 +102,12 @@ def list_add_entries(
     ]
     fields = {field.name: field for field in record.fields}
     entries = []
-    if key:
-        entries.append(BodyEntry(key.name, key, key.get_label(), key.help, True, None))
+    if field := record.title_field or key:
+        entries.append(BodyEntry(field.name, field, field.get_label(), field.help, True, None))
     for entry in inputs:
         declaration = fields.get(entry.name, entry)
         seen = any(each.name == entry.name for each in entries)
-        if seen or (declaration.many and declaration.type in records):
+        if seen or declaration is key or (declaration.many and declaration.type in records):
             continue
         same_name = [other for other in inputs if other.name == entry.name]
         default = next(
@@ -199,6 +200,31 @@ def get_start_operation(workflow: spec.AppWorkflow | spec.Workflow) -> str:
     return f"start_{workflow.name.replace('-', '_')}"
 
 
+def get_row_key(title: str, key_field: spec.Field, title_name: str) -> str:
+    """Make a key from the letters and digits of the title. Refuse a title with no
+    letter or digit and a key longer than the key field permits. Mark the title input."""
+    characters = []
+    for character in title.lower():
+        if character.isalpha() or character.isdigit():
+            characters.append(character)
+        else:
+            characters.append(" ")
+    key = "-".join("".join(characters).split())
+    if not key:
+        raise HTTPException(
+            status.HTTP_422_UNPROCESSABLE_CONTENT,
+            [{"loc": ["body", title_name], "msg": "Give a name with a letter or a digit."}],
+        )
+    limit = key_field.max_length or constants.MAX_LENGTHS.get(key_field.type)
+    if limit and len(key) > limit:
+        message = f"The key can have at most {limit} characters. Give a shorter name."
+        raise HTTPException(
+            status.HTTP_422_UNPROCESSABLE_CONTENT,
+            [{"loc": ["body", title_name], "msg": message}],
+        )
+    return key
+
+
 def declare_add(
     router: APIRouter,
     app: type[App],
@@ -206,9 +232,9 @@ def declare_add(
     manifest: spec.App,
     records: dict[str, spec.Record],
 ) -> None:
-    """Declare on ``router`` the route that adds a row of ``record``. Its body is the key
-    of the record and the inputs of each workflow that runs ``onRecordAdd`` on it. An
-    input is required when one of these workflows requires it.
+    """Declare on ``router`` the route that adds a row of ``record``. Its body holds
+    the title or key and the inputs of each workflow that runs ``onRecordAdd``.
+    An input is required when one of these workflows requires it.
 
     The add starts one run of each of these workflows on the new row, in the order of
     the file, with the inputs that the workflow declares. A new row that joins the list
@@ -241,6 +267,9 @@ def declare_add(
     async def add(values: body_model, session: SessionDep) -> dict:
         checked = await check_repositories(values.model_dump(), declarations)
         given = await check_sign_ins(checked, declarations)
+        title = record.title_field
+        if title:
+            given[key.name] = get_row_key(given[title.name], key, title.name)
         # An input that is no field goes to the runs and is not kept.
         row = {name: value for name, value in given.items() if name in fields}
         row |= await get_link_columns(session, module, table, links, records, row)
@@ -250,6 +279,13 @@ def declare_add(
             async with session.begin_nested():
                 row_id = await session.scalar(insert(table).values(row).returning(table.c.id))
         except IntegrityError as error:
+            if title:
+                label = record.get_label().lower()
+                message = f"A {label} with this name exists. Give another name."
+                raise HTTPException(
+                    status.HTTP_409_CONFLICT,
+                    [{"loc": ["body", title.name], "msg": message}],
+                ) from error
             raise HTTPException(
                 status.HTTP_409_CONFLICT,
                 # A refusal names a sign-in as the person gave it, not by its id.
@@ -285,7 +321,7 @@ def declare_add(
         not_started += change_not_started
         return {
             "id": added.id,
-            "key": added.key,
+            "key": given[key.name] if title else added.key,
             "message": f"**{added.key}** added.",
             "started": started,
             "not_started": not_started,
@@ -338,7 +374,6 @@ def declare_edit(
         existing = await get_row(session, model, record, records, row_id)
         checked = await check_repositories(values.model_dump(exclude_unset=True), declarations)
         given = await check_sign_ins(checked, declarations)
-        old_key = str(existing)
         try:
             async with session.begin_nested():
                 changed = await update_row(
@@ -359,6 +394,7 @@ def declare_edit(
             else:
                 # The key of a listed record is unique only among the rows of one owner
                 # row, so a move to the list of another row can find the key there.
+                old_key = read_value(model, key, existing)
                 conflict = (
                     f"The list that the edit moves the {record.name} to has a "
                     f"{record.name} with the key '{old_key}'. Link another row, or give "
@@ -601,8 +637,8 @@ async def read_keys(
     row_ids: list[int | None],
 ) -> dict[int, str | None]:
     """The key of each row of the record ``name`` whose id is in ``row_ids``, by its id,
-    as the row shows itself. A row of a record with no key field shows itself by its
-    record and its id, so its key is None."""
+    as a link input needs it. A row of a record with no key field shows itself by its
+    title or by its record and its id, so its key is None."""
     table = getattr(module, name).__table__
     row_ids = [row_id for row_id in row_ids if row_id]
     key = next((field.name for field in records[name].fields if field.key), None)

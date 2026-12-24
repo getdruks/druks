@@ -487,6 +487,13 @@ def declare_records(app: type[App], manifest: spec.App) -> None:
                             *owner_links, field.name, postgresql_nulls_not_distinct=True
                         )
                     )
+        if title := record.title_field:
+            title_attribute = f"value_{record.fields.index(title)}"
+            # A workflow can give a row its title after the row already has a key.
+            fallback = attributes.get("__str__", base.__str__)
+            attributes["__str__"] = lambda self, title=title_attribute, key=fallback: (
+                getattr(self, title) or key(self)
+            )
         if record.name in skipping:
             annotations["versions"] = Mapped[dict | None]
             attributes["versions"] = mapped_column("_versions", JSONB)

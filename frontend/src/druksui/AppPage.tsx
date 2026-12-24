@@ -4,14 +4,14 @@ import { Link as RouteLink, useLocation } from 'wouter'
 
 import { appLabel } from '../apps/registry'
 import { api } from '../api/client'
-import type { Action, Block, Field, Follows, Link, PageEntry, PageSnapshot } from '../api/types'
+import type { Block, Field, Follows, PageEntry, PageSnapshot } from '../api/types'
 import { EmptyState } from '../components/EmptyState'
 import { Page } from '../components/Page'
 import { refreshWaiting } from '../lib/dashboard'
 import { useRawLocation } from '../lib/useRawLocation'
 import { AppSurface } from './AppSurface'
 import { Blocks } from './Blocks'
-import { Controls } from './DataBlocks'
+import { Controls, SubjectStatus, WorkflowLine } from './DataBlocks'
 import { Fields } from './Fields'
 import { LinkControl } from './LinkControl'
 import {
@@ -116,9 +116,7 @@ export function AppPage({ app, page }: { app: string; page: string }) {
     }
     return (
       <Page inset className="dui-page">
-        {/* The title is the app's to compute, so it is held rather than
-            guessed: a page label would show the wrong words first. */}
-        <PageChrome {...chrome} title="…" />
+        <PageChrome {...chrome} />
         <EmptyState glyph="…" msg={waiting} />
       </Page>
     )
@@ -129,15 +127,7 @@ export function AppPage({ app, page }: { app: string; page: string }) {
   }
 
   const split = hasSplit(snapshot.data.blocks)
-  const heading = (
-    <PageChrome
-      {...chrome}
-      title={snapshot.data.title}
-      description={snapshot.data.description}
-      controls={snapshot.data.controls}
-      filters={snapshot.data.filters ?? []}
-    />
-  )
+  const heading = <PageChrome {...chrome} snapshot={snapshot.data} />
 
   return (
     <AppSurface
@@ -159,6 +149,7 @@ export function AppPage({ app, page }: { app: string; page: string }) {
       <PagesContext.Provider value={{ app, pages, operations, target }}>
         <Page
           inset
+          parents={snapshot.data.parents}
           scroll={split ? 'internal' : 'page'}
           className={split ? 'dui-page dui-page-split' : 'dui-page'}
           header={split ? heading : undefined}
@@ -209,10 +200,7 @@ function PageChrome({
   parent,
   root,
   tabs,
-  title,
-  description,
-  controls,
-  filters,
+  snapshot,
 }: {
   app: string
   page: string
@@ -220,14 +208,14 @@ function PageChrome({
   parent?: PageEntry
   root?: PageEntry
   tabs: PageEntry[]
-  title: ReactNode
-  description?: string
-  controls?: (Action | Link)[]
-  filters?: Field[]
+  snapshot?: PageSnapshot
 }) {
+  // The title is the app's to compute, so it is held rather than
+  // guessed: a page label would show the wrong words first.
+  const { title = '…', description, controls, filters, status, parents, tabCounts } = snapshot ?? {}
   return (
     <>
-      {parent && (
+      {!parents?.length && parent && (
         <RouteLink href={hrefUnder(location, parent)} className="breadcrumb dui-parent">
           {/* The arrow points; it is not part of the link's name. */}
           <span aria-hidden="true">← </span>
@@ -236,25 +224,29 @@ function PageChrome({
       )}
       <div className="dui-page-head">
         <div className="dui-page-head-copy">
-          <h1 className="dui-title">{title}</h1>
-          {description && <p className="dui-description dim">{description}</p>}
+          <h1 className="dui-title">
+            {title}
+            {status && <SubjectStatus value={status} header />}
+          </h1>
+          <WorkflowLine status={status?.status} description={description} />
         </div>
         {controls?.length ? (
           <div className="dui-page-actions">
-            <Controls controls={controls} />
+            <Controls controls={controls} compact />
           </div>
         ) : null}
       </div>
       {tabs.length > 0 && root && (
-        <nav className="dui-tabs" aria-label={`${appLabel(app)} page tabs`}>
+        <nav className="druks-tabs dui-tabs" aria-label={`${appLabel(app)} page tabs`}>
           {tabs.map((tab) => (
             <RouteLink
               key={tab.name}
               href={hrefUnder(location, root) + tab.path.slice(root.path.length)}
-              className={`dui-tab ${tab.name === page ? 'dui-tab-active' : ''}`}
+              className="druks-tab"
               aria-current={tab.name === page ? 'page' : undefined}
             >
               {tab.label}
+              {tabCounts?.[tab.name] !== undefined && <span> {tabCounts[tab.name]}</span>}
             </RouteLink>
           ))}
         </nav>

@@ -409,8 +409,8 @@ class Run(Base):
 
         For each workflow, use its newest start or the run that DBOS dequeued
         if others wait in line. Across workflows, an open question comes first,
-        then work in progress, then a failure, then a success. The newest start
-        breaks ties."""
+        then work in progress, then a failure, then the last success. The newest
+        start breaks ties."""
         subject_type = (
             workflow_status.c.attributes["subject_type"].as_string().label("subject_type")
         )
@@ -438,12 +438,13 @@ class Run(Base):
             },
             value=cls.state,
         )
+        finished_at = sqlalchemy.case((cls.state == RunState.FINISHED.value, cls.updated_at))
         identity = (workflow_runs.c.subject_type, workflow_runs.c.subject_id)
         statement = (
             select(*identity, cls)
             .join_from(cls, workflow_runs, workflow_runs.c.run_id == cls.id)
             .distinct(*identity)
-            .order_by(*identity, priority, cls.created_at.desc(), cls.id.desc())
+            .order_by(*identity, priority, finished_at.desc(), cls.created_at.desc(), cls.id.desc())
             .options(selectinload(cls.agent_calls))
         )
         rows = await session.execute(statement)

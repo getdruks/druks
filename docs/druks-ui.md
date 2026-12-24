@@ -151,7 +151,7 @@ the exact cause.
   matches every route under it. It is a boot error.
 - A static child is a tab. The parent is the first tab.
 - A parameterized child is not a tab. A `Link` opens it.
-- A parameterized detail page shows a link back to its parent.
+- A detail page shows a link back to its parent unless it gives a path in `parents`.
 - Tab order is the parent, then the static children in declaration order.
 - Declaration order does not control route matching.
 - Two pages in one app with the same name are a boot error. `Link` and
@@ -210,7 +210,7 @@ async def peers(status: str = ""):
 The parent of a page is its `parent` entry when it has one. Otherwise it is the
 declared page whose `path` is the longest proper prefix of this page's `path`.
 When no other page is a prefix, it is the landing page. A parameterized detail
-page links to that parent.
+page links to that parent unless the page supplies `parents`.
 
 ### Navigation
 
@@ -432,7 +432,8 @@ For each workflow, Druks uses the newest start on the subject. If starts wait
 in line, the one in progress takes precedence over the ones in line.
 
 Druks shows the first applicable state below. If two workflows have the same
-state, the newer start takes precedence.
+state, the newer start takes precedence. If both succeeded, Druks uses the
+one that finished last.
 
 - **Needs you** means a question needs an answer. No second line appears.
 - **Working** means the workflow is scheduled or in progress. Use `working`
@@ -1796,7 +1797,7 @@ class GateControls:
 ```
 
 ```json
-{"block": "gate_controls", "subject": {"subjectType": "peer", "subjectId": "7"}, "status": {"state": "parked", "run": "run-6f0a", "kind": "reports.audit", "agent": null, "gate": "review", "failure": null, "reason": null, "triggeredAt": "2026-08-29T09:14:02Z", "accountUsername": "operator", "phase": null, "phaseEndsAt": null}}
+{"block": "gate_controls", "subject": {"subjectType": "peer", "subjectId": "7"}, "status": {"state": "parked", "run": "run-6f0a", "kind": "reports.audit", "agent": null, "gate": "review", "failure": null, "reason": null, "triggeredAt": "2026-08-29T09:14:02Z", "finishedAt": null, "accountUsername": "operator", "phase": null, "phaseEndsAt": null}}
 ```
 
 The author writes `ui.GateControls(peer)`. Druks adds `status`, the status that
@@ -1981,8 +1982,11 @@ class Table:
 }
 ```
 
+The shell shows the number of rows beside each table title.
 Every row must have one cell for each column. With no rows the shell shows
-`empty`, and nothing of its own. A wide table scrolls inside its own
+`empty`. If the table has a title, the shell shows the title and 0 above
+`empty`. With no rows and no `empty`, the shell shows nothing.
+A wide table scrolls inside its own
 container, on a narrow screen as well. A stacked row loses the header that each
 cell belongs to.
 
@@ -2588,6 +2592,8 @@ class Follows:
 class Page:
     title: str
     description: str = ""
+    status: SubjectStatus | None = None
+    parents: list[Link] = []
     controls: list[Action | Link] = []
     filters: list[Field] = []
     blocks: list[Block] = []
@@ -2598,12 +2604,34 @@ class Page:
 {
   "title": "peer-7",
   "description": "One peer and its last sweep.",
+  "status": null,
+  "parents": [],
   "controls": [],
   "filters": [],
   "blocks": [{"block": "text", "text": "Healthy."}],
   "follows": {"subjectType": "peers", "subjectId": "7"}
 }
 ```
+
+```python
+return ui.Page(
+    peer.name,
+    status=ui.SubjectStatus(peer),
+    parents=[ui.Link("Peers", page="peers")],
+)
+```
+
+`status` puts the [state of the subject](#where-the-work-stands) beside the
+title. A page with `status` updates when the state of that subject changes.
+The badge keeps the working word during startup and waits. While a workflow
+works on the subject, the line under the title names it and shows how long ago
+it started. After success, the line names the last workflow to finish and shows
+when it finished. Otherwise the page shows its `description`, if it has one.
+
+`parents` gives the links above the title, outermost first. Give each link a
+label. The shell puts " / " between links and omits the back link. In an app
+with no column, the path starts with the app name. A child with no parameter
+of its own stays a tab when the parent has a parameter.
 
 A page's controls belong to that page. The shell chooses where to show them. An
 action in `blocks` stays with the body content.

@@ -77,15 +77,19 @@
 
 .nv-panel { display: flex; flex-direction: column; gap: 2px; padding: 0 12px 16px 8px; overflow-y: auto; }
 .nv-panel-title { display: flex; align-items: center; min-height: 36px; padding-left: 12px; margin: 3px 0 10px; font-weight: 600; }
-.nv-panel-title > span, .nv-path > a:first-child { margin-right: auto; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.nv-panel-title > span { margin-right: auto; }
+.nv-panel-title > span, .nv-path > a:not(.druks-button) { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .nv-panel-title .druks-button { color: var(--druks-color-text-tertiary); }
 .nv-panel .sidebar-link { flex: none; min-height: 40px; padding: 8px 12px; font-size: 14px; overflow-wrap: anywhere; }
 .nv-panel .nv-count { margin-left: auto; color: var(--druks-color-text-tertiary); font-size: 12.5px; font-weight: 400; }
 /* The settings button needs a larger target without making the path taller. */
-.nv-path { display: flex; align-items: center; justify-content: space-between; flex: none; height: 15px; margin: 0 0 12px; font-size: 13px; }
+.nv-path { display: flex; align-items: center; gap: 8px; flex: none; height: 15px; margin: 0 0 12px; font-size: 13px; }
+.nv-path > span { color: var(--druks-color-text-tertiary); }
+.nv-path > .druks-button { flex: none; }
+.nv-path > :not(.druks-button) + .druks-button { margin-left: auto; }
 .nv-path .druks-button[aria-pressed="false"] { gap: 5px; padding-inline: 6px; color: var(--druks-color-text-secondary); font-size: 12px; text-decoration: underline; }
-.nv-path > a:first-child { color: var(--druks-color-text-secondary); text-decoration: none; }
-.nv-path > a:first-child:hover { color: var(--druks-color-accent); text-decoration: underline; }
+.nv-path > a:not(.druks-button) { color: var(--druks-color-text-secondary); text-decoration: none; }
+.nv-path > a:not(.druks-button):hover { color: var(--druks-color-accent); text-decoration: underline; }
 .page-shell[data-inset="false"] > :is(.dui-action-bar, .nv-path) { margin-inline: var(--page-gutter); }
 .page-shell[data-inset="false"] > :is(.dui-action-bar, .nv-path):first-child { margin-top: var(--page-top-padding); }
 

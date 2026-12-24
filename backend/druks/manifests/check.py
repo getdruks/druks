@@ -703,7 +703,8 @@ class Installation:
 
     def check_columns(self, record, key, records_with_pages):
         """Refuse each name of the ``columns`` of ``record`` that a list cannot show, and
-        ``columns`` that leave out the key of a record with a page for each row."""
+        ``columns`` that leave out both the key and the title of a record with a page
+        for each row."""
         fields = {field.name: field for field in record.fields}
         for name in dict.fromkeys(record.columns):
             if name != "status" and name not in fields:
@@ -725,12 +726,21 @@ class Installation:
                     "'text'.",
                 )
         record_key = find_key(record)
+        title = record.title_field
         if (
             record.columns
             and record.name in records_with_pages
             and record_key
             and record_key.name not in record.columns
+            and not (title and title.name in record.columns)
         ):
+            if title:
+                yield (
+                    key,
+                    f"The columns of '{record.name}' need a link to each row. "
+                    f"Add '{title.name}' or '{record_key.name}' to 'columns'.",
+                )
+                return
             yield (
                 key,
                 f"The columns of '{record.name}' leave out its key '{record_key.name}'. The "
@@ -834,6 +844,14 @@ class Installation:
                 yield from self.check_field(
                     record, field, f"records.{number}.fields.{index}", records
                 )
+            if record.title_field and record.name in app.subjects and not record.saves:
+                key = find_key(record)
+                if not key or key.title or key.type not in ("text", "slug") or key.choices:
+                    yield (
+                        f"records.{number}.fields",
+                        "Druks makes the key from the title. Give the record a separate "
+                        "text or slug key without choices.",
+                    )
             yield from self.check_columns(record, f"records.{number}.columns", records_with_pages)
         circle = find_circle(owners)
         if circle:
@@ -1017,6 +1035,11 @@ class Installation:
     def check_field(self, record, field, key, records):
         """Check one field of ``record``: its type, its sign-in, its key and its list."""
         yield from self.check_type(field, key, records)
+        if field.title and (field.many or field.type not in ("text", "slug", "repository")):
+            yield (
+                f"{key}.title",
+                "A title names one row. Give it a single text, slug or repository.",
+            )
         if field.covers:
             types = {each.name: each.type or "text" for each in record.fields}
 
