@@ -9,22 +9,27 @@ import {
   type RefObject,
 } from 'react'
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
-import { Activity, AppWindow, ArrowLeft, Bot, CalendarDays, ChartNoAxesCombined, LayoutGrid, Settings, Workflow } from 'lucide-react'
+import {
+  Activity, AppWindow, ArrowLeft, Bot, CalendarDays, ChartNoAxesCombined, LayoutGrid, Settings, Workflow,
+  type LucideIcon,
+} from 'lucide-react'
 import { Link, Redirect, Route, Router, Switch, useLocation, type RouterProps } from 'wouter'
 import { navigate as browserNavigate, useLocationProperty } from 'wouter/use-browser-location'
 
 import { api, identityApi } from './api/client'
-import type { Account, Identity, App as InstalledApp } from './api/types'
+import type { Account, Identity, App as InstalledApp, PageSnapshot } from './api/types'
 import { onboardingSteps } from './chat/state'
 import type { UnsavedForm } from './components/settings'
 import { Dock, DockPin, WaitingCount } from './components/Dock'
 import { EmptyState } from './components/EmptyState'
+import { ActionMessageProvider } from './components/MessageBar'
 import { Page } from './components/Page'
-import { ActionMessageProvider } from './druksui/ActionBar'
 import { SettingsPages } from './components/SettingsPages'
 import { Sidebar } from './components/Sidebar'
+import { hrefForLink, pageFilterSearch, pageQueryKey } from './druksui/pages'
 import { dashboardPoll, dashboardWaitingQuery } from './lib/dashboard'
 import { type ActionMessage, ActionMessageContext, AppPathContext } from './lib/shell'
+import { useRawLocation } from './lib/useRawLocation'
 import { EventsPage } from './pages/EventsPage'
 import { RunPage } from './pages/RunPage'
 import { DashboardPage } from './pages/DashboardPage'
@@ -47,7 +52,10 @@ import { appHome, appLabel, appOwning, getAppUI, registeredApps } from './apps/r
 
 const ROUTER_BASE = import.meta.env.BASE_URL.replace(/\/$/, '')
 const DOCK_SAVE_ERROR = 'Could not save your dock. Try again.'
-const DRUKS_PAGES = [
+/** One link of the column: its address, its name, and for a page of Druks its icon and
+ * the count that it shows. */
+type ColumnLink = readonly [url: string, name: string, icon?: LucideIcon, countKey?: 'total']
+const DRUKS_PAGES: readonly ColumnLink[] = [
   ['/', 'Dashboard', LayoutGrid, 'total'],
   ['/events', 'Activity', Activity],
   ['/workflows', 'Workflows', Workflow],
@@ -55,7 +63,7 @@ const DRUKS_PAGES = [
   ['/schedules', 'Schedules', CalendarDays],
   ['/browsers', 'Browsers', AppWindow],
   ['/usage', 'Usage', ChartNoAxesCombined],
-] as const
+]
 
 // Chat leads to Set up Druks until its steps are done.
 function unfinishedOnboardingPath(identity: Identity | undefined): string | undefined {
@@ -252,7 +260,7 @@ function AppShell({
   const chatPath = onboardingPath ?? '/chat'
   // The Dashboard has nothing for a person with no model, so it opens Set up Druks.
   const setupPath = identity.data?.onboardedAt ? undefined : onboardingPath
-  const waiting = useQuery({ ...dashboardWaitingQuery, ...dashboardPoll })
+  const waitingQuery = useQuery({ ...dashboardWaitingQuery, ...dashboardPoll })
   const rosterQuery = useQuery({
     queryKey: ['apps'],
     queryFn: api.listApps,
@@ -272,16 +280,25 @@ function AppShell({
     return registeredApps().flatMap(({ name }) => installed.get(name) ?? [])
   }, [rosterQuery.data])
   const queryClient = useQueryClient()
-  const personal = useQuery({ queryKey: ['personalSettings'], queryFn: api.getPersonalSettings })
+  const personalQuery = useQuery({
+    queryKey: ['personalSettings'],
+    queryFn: api.getPersonalSettings,
+    // Another tab can change the dock, and a save from this tab would then write the old dock over it.
+    refetchOnWindowFocus: 'always',
+  })
   const { message, showMessage } = useContext(ActionMessageContext)
   const allAppsDialog = useRef<HTMLDialogElement>(null)
   const [saveError, setSaveError] = useState<ActionMessage | null>(null)
-  const dockApps = personal.data?.dockApps
+  const dockApps = personalQuery.data?.dockApps
   const saveDock = useMutation({
     mutationFn(apps: InstalledApp[]) {
-      // An app that is not available now stays in the saved dock.
-      const unavailable = (dockApps ?? []).filter((name) => !registered.some((app) => app.name === name))
-      return api.updatePersonalSettings({ dockApps: [...apps.map(({ name }) => name), ...unavailable] })
+      const names = apps.map(({ name }) => name)
+      // An app that is not available now keeps its place in the saved dock.
+      for (const [index, name] of (dockApps ?? []).entries()) {
+        const isAvailable = registered.some((app) => app.name === name)
+        if (!isAvailable) names.splice(index, 0, name)
+      }
+      return api.updatePersonalSettings({ dockApps: names })
     },
     onSuccess(saved) {
       queryClient.setQueryData(['personalSettings'], saved)
@@ -295,15 +312,14 @@ function AppShell({
       else showMessage(error)
     },
   })
-  let pinnedApps: InstalledApp[]
-  if (dockApps === undefined) {
-    pinnedApps = []
-  } else if (dockApps === null) {
-    pinnedApps = registered
-  } else {
+  let pinnedApps: InstalledApp[] = []
+  if (dockApps) {
     pinnedApps = dockApps.flatMap((name) => registered.find((app) => app.name === name) ?? [])
+  } else if (dockApps === null || personalQuery.isError) {
+    // A person who made no change has every app, and so does a dock that Druks could not read.
+    pinnedApps = registered
   }
-  const changeDock = personal.data && !saveDock.isPending ? saveDock.mutate : undefined
+  const changeDock = personalQuery.data && !saveDock.isPending ? saveDock.mutate : undefined
   const defaultApp = registered[0]?.name
   const [lastApp, setLastApp] = useState<string | null>(null)
   const urlApp = appOwning(location, rosterQuery.data)
@@ -332,8 +348,8 @@ function AppShell({
       const isInField = event.target instanceof HTMLElement
         && (event.target.isContentEditable || event.target.matches('input, select, textarea'))
       if (event.key === 'Escape' && !isInField) {
-        const sharedDetail = location === '/events' || location === '/usage' || location === '/schedules' || location === '/agents'
-        const parent = ui?.parentPath?.(location) ?? (sharedDetail && app ? appHome(app) : undefined)
+        const isBelowDashboard = DRUKS_PAGES.some(([url]) => url !== '/' && url === location)
+        const parent = ui?.parentPath?.(location) ?? (isBelowDashboard ? '/' : undefined)
         if (parent) {
           if (navCount.current > 0) window.history.back()
           else navigate(parent)
@@ -349,17 +365,44 @@ function AppShell({
   if (isChat && chatReturnPath !== location) setChatReturnPath(location)
   const isChatSettings = location === '/apps/chat/settings' || location.startsWith('/apps/chat/settings/')
   const openApp = registered.find((entry) => entry.name === urlApp)
-  const pages = openApp
-    ? ui?.navigationFor?.(settingsQuery.data) ?? ui?.navigation ?? openApp.navigation
-    : DRUKS_PAGES
+  // The address of an app is no page of Druks, also before the apps load and after that read fails.
+  const isDruksPage = location.startsWith('/runs/')
+    || DRUKS_PAGES.some(([url]) => location === url || location.startsWith(`${url}/`))
+  let pages: readonly ColumnLink[] = []
+  if (openApp) {
+    pages = ui?.navigationFor?.(settingsQuery.data) ?? ui?.navigation ?? openApp.navigation
+  } else if (isDruksPage) {
+    pages = DRUKS_PAGES
+  }
   const hasColumn = !isChat && !isChatSettings && pages.length > 1
-  const currentPage = pages
-    .map(([url]) => url)
+  const pageUrls = pages.map(([url]) => url)
+  const matchingUrls = pageUrls
     .filter((url) => location === url || location.startsWith(`${url}/`))
-    .sort((left, right) => right.length - left.length)[0]
+    .sort((left, right) => right.length - left.length)
+  let currentPage = matchingUrls[0]
+  const { path: rawPath, search, base } = useRawLocation()
+  const openAppName = openApp?.name ?? ''
+  // AppPage reads the open page and keeps it in the cache. The shell watches that entry
+  // and reads nothing.
+  const openPage = useQuery<PageSnapshot>({
+    queryKey: pageQueryKey(
+      openAppName,
+      rawPath.slice(base.length + openAppName.length + 1),
+      pageFilterSearch(search),
+    ),
+    enabled: false,
+  })
+  const listLink = openPage.data?.parents?.[0]
+  const home = openApp && appHome(openApp.name)
+  // The address of a row is outside the address of its list, so only the home of the app
+  // matches it. The page of the row names the list first.
+  if (openApp && listLink && location !== home && matchingUrls.every((url) => url === home)) {
+    const listUrl = hrefForLink(listLink, openApp.name, openApp.pages)
+    if (pageUrls.includes(listUrl)) currentPage = listUrl
+  }
   const title = openApp ? appLabel(openApp.name) : 'Druks'
-  const pin = openApp && personal.data && (
-    <DockPin app={openApp} pinnedApps={pinnedApps} onChange={changeDock} showLabel={!hasColumn} />
+  const pin = openApp && personalQuery.data && (
+    <DockPin app={openApp} pinnedApps={pinnedApps} onChange={changeDock} hasLabel={!hasColumn} />
   )
   let settingsLink
   if (openApp && account.role === 'admin' && settingsQuery.data?.apps.some((entry) => entry.name === openApp.name)) {
@@ -391,7 +434,7 @@ function AppShell({
       <a className="skip-navigation" href="#main-content">
         Skip to content
       </a>
-      <Sidebar home="/" showBrandName={hasColumn}>
+      <Sidebar home="/" hasBrandName={hasColumn}>
         <Dock
           apps={registered}
           pinnedApps={pinnedApps}
@@ -399,10 +442,11 @@ function AppShell({
           dialog={allAppsDialog}
           saveError={saveError}
           onCloseMessage={() => setSaveError(null)}
-          personal={personal}
-          waiting={waiting.data}
+          personal={personalQuery}
+          waiting={waitingQuery.data}
           roster={rosterQuery}
           openApp={openApp}
+          isHome={isDruksPage}
           isChat={isChat || isChatSettings}
           chatPath={chatPath}
           username={account.username}
@@ -425,7 +469,7 @@ function AppShell({
               >
                 {Icon && <Icon size={17} aria-hidden="true" />}
                 {name}
-                <WaitingCount count={countKey ? waiting.data?.[countKey] : waiting.data?.byPage[url]} />
+                <WaitingCount count={countKey ? waitingQuery.data?.[countKey] : waitingQuery.data?.byPage[url]} />
               </Link>
             ))}
           </nav>

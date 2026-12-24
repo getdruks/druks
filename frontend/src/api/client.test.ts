@@ -203,3 +203,13 @@ describe('a repeated read', () => {
     ])
   })
 })
+
+describe('the reply of an operation', () => {
+  it('gives nothing for an empty reply and raises the error of a broken one', async () => {
+    vi.stubGlobal('fetch', vi.fn(async () => new Response('')))
+    expect(await api.callOperation('POST', '/api/notes/save', {})).toBeUndefined()
+
+    vi.stubGlobal('fetch', vi.fn(async () => new Response('{"id": ')))
+    await expect(api.callOperation('POST', '/api/notes/save', {})).rejects.toBeInstanceOf(SyntaxError)
+  })
+})

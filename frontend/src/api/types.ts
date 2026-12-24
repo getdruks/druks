@@ -162,12 +162,12 @@ export interface SubjectSummary {
 }
 
 export interface SubjectStatus {
-  // Null when no run drives the subject. Druks never ran it.
+  // Null when the subject has no status run. Druks never ran it.
   state: RunState | null
-  // The driving run's id.
+  // The status run's id.
   run: string | null
   // The app writes the words of its board lane from these facts. The backend sends
-  // no prose. ``kind`` is the kind of the driving run. While the run runs, ``agent``
+  // no prose. ``kind`` is the kind of the status run. While the run runs, ``agent``
   // is the agent of its latest agent call.
   kind: string | null
   label: string | null
@@ -175,7 +175,7 @@ export interface SubjectStatus {
   agent: string | null
   // The gate of a parked run. The app maps it to its own words.
   gate: string | null
-  // ``failure`` tells why the failed driving run stopped. ``reason`` is the class of
+  // ``failure`` tells why the failed status run stopped. ``reason`` is the class of
   // the stop for code. "gate_timeout" is an unanswered gate, not a crash.
   failure: string | null
   reason: string | null
@@ -185,7 +185,7 @@ export interface SubjectStatus {
   // The last update of a finished, failed or cancelled run.
   finishedAt?: string | null
   accountUsername: string | null
-  // The live phase of the driving run while it runs. The shell writes the words.
+  // The live phase of the status run while it runs. The shell writes the words.
   // ``phaseEndsAt`` holds the end of a timed phase.
   phase: string | null
   phaseEndsAt: string | null
@@ -699,7 +699,7 @@ export interface PageSnapshot {
   status?: SubjectStatusValue | null
   parents?: Link[]
   tabCounts?: Record<string, number>
-  questionRows?: Link[]
+  questionLinks?: Link[]
   description: string
   controls: (Action | Link | Menu)[]
   filters?: Field[]

@@ -19,7 +19,7 @@
   width: 100%;
   padding: 8px 10px;
   border: none;
-  border-radius: 6px;
+  border-radius: var(--dui-radius-control);
   background: transparent;
   text-align: left;
   text-decoration: none;
@@ -28,7 +28,7 @@
   text-overflow: ellipsis;
   color: var(--druks-color-text-primary);
   font: inherit;
-  font-size: 14px;
+  font-size: var(--druks-typography-control-size);
   line-height: 16px;
   cursor: pointer;
 }
@@ -53,7 +53,7 @@
 }
 .dui-form-inplace .dui-card-title > span {
   color: var(--druks-color-text-secondary);
-  font-size: 13px;
+  font-size: var(--druks-typography-meta-size);
   font-weight: 400;
   line-height: 20px;
 }

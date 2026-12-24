@@ -6,7 +6,7 @@ import { memoryLocation } from 'wouter/memory-location'
 
 import { api } from '../api/client'
 import type { Action, Block, Operation, PageEntry, SubjectStatus, SubjectStatusValue, Value } from '../api/types'
-import { ActionMessageProvider } from './ActionBar'
+import { ActionMessageProvider } from '../components/MessageBar'
 import { Blocks } from './Blocks'
 import { PagesContext } from './pages'
 
@@ -601,12 +601,16 @@ describe('Table', () => {
     )
   })
 
-  it.each(['click', 'Enter'])('updates the detail and marks the current row on %s', (gesture) => {
+  it.each([
+    { gesture: 'click', key: '' },
+    { gesture: 'Enter', key: 'Enter' },
+    { gesture: 'Space', key: ' ' },
+  ])('updates the detail and marks the current row on $gesture', ({ key }) => {
     renderBlocks([peers])
     const row = screen.getByRole('row', { name: 'peer-9', current: false })
     expect(row.tabIndex).toBe(0)
-    if (gesture === 'click') fireEvent.click(within(row).getByRole('rowheader'))
-    else fireEvent.keyDown(row, { key: 'Enter' })
+    if (key) fireEvent.keyDown(row, { key })
+    else fireEvent.click(within(row).getByRole('rowheader'))
 
     expect(screen.getByRole('row', { current: true })).toBe(row)
     expect(screen.getByRole('complementary').textContent).toBe('Second peer')

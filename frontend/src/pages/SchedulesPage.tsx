@@ -12,12 +12,11 @@ import { ScheduleWindow } from '../components/ScheduleWindow'
 import { dayWords, scheduleEntry, type Entry } from '../lib/schedules'
 import { workflowLabel } from '../lib/workflows'
 import { readCron, repeatWords } from '../lib/cron'
+import { dashboardPoll } from '../lib/dashboard'
 import { calendarDaysSince, clockTime, zonedInput } from '../lib/format'
 import { RUN_LABELS } from '../lib/states'
 import '../agents.css'
 import '../workflows.css'
-
-const POLL = { refetchInterval: 30_000, refetchOnWindowFocus: true, retry: false } as const
 
 function listEntries(data: DashboardSchedules, isAdmin: boolean, pages: Set<string>): Entry[] {
   return [
@@ -59,7 +58,7 @@ const isFailedRun = (run: ScheduledRun) => RUN_LABELS[run.status] === 'Failed'
 /** Each thing that runs at a set time, by the day of its next run. A schedule that runs
  * every few minutes runs all day, and a paused one has no next run. */
 export function SchedulesPage({ isAdmin }: { isAdmin: boolean }) {
-  const schedules = useQuery({ queryKey: ['dashboard', 'schedules'], queryFn: api.dashboardSchedules, ...POLL })
+  const schedules = useQuery({ queryKey: ['dashboard', 'schedules'], queryFn: api.dashboardSchedules, ...dashboardPoll })
   // Only a workflow of this list has a page for the person.
   const listed = useQuery({ queryKey: ['page', '', 'workflows'], queryFn: api.listWorkflows })
   const [open, setOpen] = useState('')

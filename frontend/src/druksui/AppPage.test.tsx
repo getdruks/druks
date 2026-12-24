@@ -7,7 +7,7 @@ import { memoryLocation } from 'wouter/memory-location'
 
 import { api } from '../api/client'
 import type { App, PageSnapshot } from '../api/types'
-import { ActionMessageProvider } from './ActionBar'
+import { ActionMessageProvider } from '../components/MessageBar'
 import { AppPage } from './AppPage'
 import { ActionMessageContext, AppPathContext } from '../lib/shell'
 

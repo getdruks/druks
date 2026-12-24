@@ -1,5 +1,5 @@
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query'
-import { act, cleanup, render, screen, waitFor } from '@testing-library/react'
+import { act, cleanup, fireEvent, render, screen, waitFor } from '@testing-library/react'
 import { afterEach, describe, expect, it, vi } from 'vitest'
 import { Route, Router, Switch } from 'wouter'
 import { memoryLocation } from 'wouter/memory-location'
@@ -142,6 +142,32 @@ describe('a return to a cached page', () => {
 
     await screen.findByText('No note 7.', {}, { timeout: 3000 })
     expect(screen.queryByText('Old note')).toBeNull()
+  })
+
+  it('shows the error when the stream says that the row is gone', async () => {
+    renderPage(snapshot([region('decision', 'Working')]))
+    await screen.findByText('Working')
+    readPage.mockRejectedValue(new ApiError('No note 7.', 404, 'No note 7.'))
+    await act(async () => {
+      sse.mock.calls[0]?.[1].handlers.gone?.({})
+    })
+
+    await screen.findByText('No note 7.', {}, { timeout: 3000 })
+    expect(screen.queryByText('Working')).toBeNull()
+  })
+
+  it('keeps the removed row off the screen while "try again" reads the page', async () => {
+    const gone = new ApiError('No note 7.', 404, 'No note 7.')
+    readPage.mockRejectedValueOnce(gone).mockRejectedValueOnce(gone).mockRejectedValueOnce(gone)
+    renderPage(fresh, cached)
+    await screen.findByText('No note 7.', {}, { timeout: 3000 })
+    const finish = holdNextRead()
+    fireEvent.click(screen.getByRole('button', { name: 'try again' }))
+
+    await waitFor(() => expect(readPage).toHaveBeenCalledTimes(4))
+    expect(screen.queryByText('Old note')).toBeNull()
+    await act(async () => finish(fresh))
+    expect(await screen.findByText('New note')).toBeTruthy()
   })
 })
 

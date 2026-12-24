@@ -5,10 +5,11 @@ import { Router } from 'wouter'
 import { memoryLocation } from 'wouter/memory-location'
 
 import { api } from '../api/client'
-import type { Block, Operation, PageEntry, PageSnapshot } from '../api/types'
+import type { Block, Menu, Operation, PageEntry, PageSnapshot } from '../api/types'
 import { Page } from '../components/Page'
-import { ActionMessageProvider } from './ActionBar'
+import { ActionMessageProvider } from '../components/MessageBar'
 import { Blocks } from './Blocks'
+import { Controls } from './DataBlocks'
 import { Fields } from './Fields'
 import catalog from './catalog.json'
 import { PagesContext } from './pages'
@@ -35,8 +36,36 @@ const OPERATIONS: Operation[] = [
   { id: 'write_note', method: 'POST', path: '/api/field_notes/notes' },
 ]
 
+const SAVE_NOTE: Extract<Block, { block: 'action' }> = {
+  block: 'action', label: 'Save note', operation: 'write_note', arguments: {}, fields: [], tone: 'primary',
+  confirm: '', refresh: 'page', link: null,
+}
+
+// A menu is a control of the page, so the catalog shows it above the blocks.
+const MENU: Menu = {
+  block: 'menu',
+  label: 'Start work',
+  controls: [
+    { ...SAVE_NOTE, label: 'Summarize the note' },
+    { block: 'link', label: 'All notes', page: 'notes', arguments: {}, url: '', subject: null },
+  ],
+}
+
 const CATALOG: Block[] = [
   ...(catalog as PageSnapshot).blocks,
+  {
+    block: 'form',
+    title: '',
+    description: '',
+    fields: [
+      { field: 'text', name: 'heading', label: 'Heading', value: 'Fan noise', placeholder: '', helpText: '', isRequired: true },
+      { field: 'text_area', name: 'text', label: 'Text', value: 'It hums.', placeholder: '', helpText: '', isRequired: false, rows: 4 },
+    ],
+    action: SAVE_NOTE,
+    extraActions: [],
+    submit: 'button',
+    layout: 'inplace',
+  },
   {
     block: 'gate_controls',
     subject: { subjectType: 'note', subjectId: '7' },
@@ -72,7 +101,7 @@ vi.mocked(api.getGate).mockImplementation(async (run) => ({
   artifact: null,
 }))
 
-function renderBlocks(blocks: Block[]) {
+function renderBlocks(blocks: Block[], controls: Menu[] = []) {
   const { hook } = memoryLocation({ path: '/field_notes' })
   const queryClient = new QueryClient({ defaultOptions: { queries: { retry: false } } })
   return render(
@@ -82,7 +111,10 @@ function renderBlocks(blocks: Block[]) {
           value={{ app: 'field_notes', pages: PAGES, operations: OPERATIONS }}
         >
           <ActionMessageProvider>
-            <Page><Blocks blocks={blocks} /></Page>
+            <Page>
+              <Controls controls={controls} isInHeader />
+              <Blocks blocks={blocks} />
+            </Page>
           </ActionMessageProvider>
         </PagesContext.Provider>
       </Router>
@@ -91,7 +123,7 @@ function renderBlocks(blocks: Block[]) {
 }
 
 function renderCatalog() {
-  return renderBlocks(CATALOG)
+  return renderBlocks(CATALOG, [MENU])
 }
 
 describe('every V1 renderer', () => {
@@ -318,6 +350,20 @@ describe('every V1 renderer', () => {
     const help = screen.getByText('owner/name')
     expect(input.getAttribute('aria-describedby')).toBe(help.getAttribute('id'))
     expect(input.getAttribute('aria-invalid')).toBeNull()
+  })
+
+  it('opens the menu of the catalog with items that the keyboard reaches', () => {
+    renderCatalog()
+    const trigger = screen.getByRole('button', { name: 'Start work' })
+    expect(trigger.getAttribute('aria-haspopup')).toBe('menu')
+    expect(trigger.getAttribute('aria-busy')).toBe('false')
+
+    fireEvent.keyDown(trigger, { key: 'Enter' })
+    const items = screen.getAllByRole('menuitem')
+    expect(items.map((item) => item.textContent)).toEqual(['Summarize the note', 'All notes'])
+    expect(document.activeElement).toBe(items[0])
+    fireEvent.keyDown(items[0]!, { key: 'Escape' })
+    expect(document.activeElement).toBe(trigger)
   })
 
   it('says so when an action has happened', async () => {

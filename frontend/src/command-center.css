@@ -64,7 +64,7 @@
 }
 .nv-tile:hover > i { background: var(--druks-color-surface-subtle); }
 .nv-dock:not(:has(> [aria-expanded="true"])) .nv-tile[aria-current],
-.nv-tile[aria-expanded="true"] { color: var(--druks-color-text-primary); font-weight: 600; }
+.nv-tile[aria-expanded="true"] { color: var(--druks-color-text-primary); font-weight: var(--druks-typography-selected-weight); }
 .nv-dock:not(:has(> [aria-expanded="true"])) .nv-tile[aria-current] > i,
 .nv-tile[aria-expanded="true"] > i { background: var(--druks-color-selection-surface); }
 .nv-dock:not(:has(> [aria-expanded="true"])) .nv-apps .nv-tile[aria-current] > i { background: var(--druks-color-accent); color: var(--druks-color-on-accent); }
@@ -77,21 +77,21 @@
 
 .nv-panel { display: flex; flex-direction: column; gap: 2px; padding: 0 12px 16px 8px; overflow-y: auto; }
 .nv-panel-title { display: flex; align-items: center; min-height: 36px; padding-left: 12px; margin: 3px 0 10px; font-weight: 600; }
-.nv-panel-title > span { margin-right: auto; }
-.nv-panel-title > span, .nv-path > a:not(.druks-button) { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.nv-panel-title > span { display: -webkit-box; -webkit-box-orient: vertical; -webkit-line-clamp: 2; margin-right: auto; overflow: hidden; overflow-wrap: anywhere; }
+.nv-path > a:not(.druks-button) { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .nv-panel-title .druks-button { color: var(--druks-color-text-tertiary); }
 .nv-panel .sidebar-link { flex: none; min-height: 40px; padding: 8px 12px; font-size: 14px; overflow-wrap: anywhere; }
 .nv-panel .nv-count { margin-left: auto; color: var(--druks-color-text-tertiary); font-size: 12.5px; font-weight: 400; }
 /* The settings button needs a larger target without making the path taller. */
-.nv-path { display: flex; align-items: center; gap: 8px; flex: none; height: 15px; margin: 0 0 12px; font-size: 13px; }
+.nv-path { display: flex; align-items: center; gap: 8px; flex: none; height: 15px; margin: 0 0 12px; font-size: var(--druks-typography-meta-size); }
 .nv-path > span { color: var(--druks-color-text-tertiary); }
 .nv-path > .druks-button { flex: none; }
 .nv-path > :not(.druks-button) + .druks-button { margin-left: auto; }
 .nv-path .druks-button[aria-pressed="false"] { gap: 5px; padding-inline: 6px; color: var(--druks-color-text-secondary); font-size: 12px; text-decoration: underline; }
 .nv-path > a:not(.druks-button) { color: var(--druks-color-text-secondary); text-decoration: none; }
 .nv-path > a:not(.druks-button):hover { color: var(--druks-color-accent); text-decoration: underline; }
-.page-shell[data-inset="false"] > :is(.dui-action-bar, .nv-path) { margin-inline: var(--page-gutter); }
-.page-shell[data-inset="false"] > :is(.dui-action-bar, .nv-path):first-child { margin-top: var(--page-top-padding); }
+.page-shell[data-inset="false"] > :is(.message-bar, .nv-path) { margin-inline: var(--page-gutter); }
+.page-shell[data-inset="false"] > :is(.message-bar, .nv-path):first-child { margin-top: var(--page-top-padding); }
 
 .nv-pop {
   position: fixed;
@@ -102,7 +102,7 @@
   margin: 0;
   padding: 0;
   border: 1px solid var(--druks-color-border-default);
-  border-radius: 12px;
+  border-radius: var(--druks-radius-surface);
   box-shadow: var(--druks-shadow-dialog);
   color: var(--druks-color-text-primary);
   background: var(--druks-color-surface);
@@ -115,12 +115,12 @@
 .nv-results h2 { margin: 2px 6px 6px; color: var(--druks-color-text-tertiary); font-size: 12px; font-weight: 500; }
 .nv-results section + section { margin-top: 16px; }
 .nv-two { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 0 10px; }
-.nv-row { display: flex; align-items: center; padding-inline: 8px 0; border-radius: 8px; font-size: 14px; overflow-wrap: anywhere; }
+.nv-row { display: flex; align-items: center; padding-inline: 8px 0; border-radius: var(--druks-radius-control); font-size: var(--druks-typography-control-size); overflow-wrap: anywhere; }
 .nv-row[draggable="true"] { cursor: grab; }
 .nv-row > svg { flex: none; margin-right: 10px; color: var(--druks-color-text-tertiary); }
 .nv-row:hover { background: var(--druks-color-selection-surface); }
 .nv-row > a { display: flex; flex: 1; align-items: center; gap: 10px; padding-block: 6px; color: inherit; text-decoration: none; }
-.nv-row i { flex: none; display: grid; place-items: center; width: 30px; height: 30px; border-radius: 8px; border: 1px solid var(--druks-color-border-default); color: var(--druks-color-text-secondary); }
+.nv-row i { flex: none; display: grid; place-items: center; width: 30px; height: 30px; border-radius: var(--druks-radius-control); border: 1px solid var(--druks-color-border-default); color: var(--druks-color-text-secondary); }
 .nv-row small { display: block; font-size: 12.5px; color: var(--druks-color-text-tertiary); }
 .nv-row .druks-button { color: var(--druks-color-text-tertiary); }
 .nv-row .druks-button[aria-pressed="true"] > svg { color: var(--druks-color-text-primary); }

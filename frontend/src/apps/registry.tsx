@@ -31,7 +31,7 @@ export interface AppUI {
   // JavaScript. A Python-page app leaves this off and declares
   // ``App.navigation`` on its backend class instead.
   navigation?: [string, string][]
-  // When set, the shell asks this for the tabs so an app can hide pages that
+  // When set, the shell asks this for the links of the column so an app can hide pages that
   // only apply under a given setting.
   navigationFor?: (settings?: AppsSettingsResponse) => [string, string][]
   // Where a feed row about one of this app's subjects navigates. The shell knows

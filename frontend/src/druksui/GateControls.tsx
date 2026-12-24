@@ -22,7 +22,7 @@ const QUESTION_CHANGED = 'This input request has changed.'
 // in three seconds, then the page goes on with what it has.
 const ANSWER_WAITS = [0, 100, 200, 400, 800, 1500]
 
-function isClosedGate(error: unknown) {
+function isGateClosedError(error: unknown) {
   return error instanceof ApiError && [404, 409].includes(error.status)
 }
 
@@ -37,8 +37,14 @@ export function WorkflowFailure({ status }: { status: SubjectStatus }) {
       await queryClient.invalidateQueries({ queryKey: ['page', app], type: 'active' })
       showMessage({ role: 'status', text: message })
     },
-    onError(error) {
-      showMessage({ role: 'alert', text: error.message })
+    async onError(error) {
+      // Someone started the workflow again first, and the refusal names a run.
+      if (error instanceof ApiError && error.status === 409) {
+        await queryClient.invalidateQueries({ queryKey: ['page', app], type: 'active' })
+        showMessage({ role: 'alert', text: 'This workflow already started again.' })
+      } else {
+        showMessage({ role: 'alert', text: error.message })
+      }
     },
   })
   const { label, state, failure, finishedAt, canRetry } = status
@@ -49,7 +55,7 @@ export function WorkflowFailure({ status }: { status: SubjectStatus }) {
         <h2>{label} failed</h2>
         {finishedAt && (
           <time dateTime={finishedAt} title={absTime(finishedAt)}>
-            <RelTime iso={finishedAt} inWords />
+            <RelTime iso={finishedAt} isInWords />
           </time>
         )}
       </header>
@@ -83,10 +89,10 @@ export function GateControls({ run, expected, onAnswer }: { run: string; expecte
     return <p role="status">Answer sent.</p>
   if (!gate.isFetchedAfterMount || gate.isPending)
     return <EmptyState glyph="…" msg="Reading the input request…" />
-  if (!gate.data || isClosedGate(gate.error)) {
+  if (!gate.data || isGateClosedError(gate.error)) {
     return (
       <div role="alert">
-        <EmptyState glyph="·" msg="The input request is unavailable." sub={gate.error?.message} />
+        <EmptyState glyph="·" msg="The input request is unavailable." />
         <button className="druks-button" onClick={() => void gate.refetch()}>
           Retry
         </button>
@@ -101,6 +107,7 @@ export function GateControls({ run, expected, onAnswer }: { run: string; expecte
     )
   }
   const { parkedAt, ask } = gate.data
+  const { label, ...askWithoutLabel } = ask
   const review = (
     <>
       {gate.isError && (
@@ -114,8 +121,8 @@ export function GateControls({ run, expected, onAnswer }: { run: string; expecte
         // rather than keeping the last round's answers and pending state.
         key={parkedAt}
         runId={run}
-        ask={ask}
-        showLabel={!question}
+        // The card of a question shows the label as its title.
+        ask={question ? askWithoutLabel : ask}
         gate={gate.data.gate}
         disabled={gate.isError}
         send={async (answer) => {
@@ -126,7 +133,7 @@ export function GateControls({ run, expected, onAnswer }: { run: string; expecte
           } catch (error) {
             // A request that is answered at its source also refuses with a 409, and
             // that refusal has its own text.
-            if (!isClosedGate(error) || ask.presentation !== 'in_app') throw error
+            if (!isGateClosedError(error) || ask.presentation !== 'in_app') throw error
           }
           if (isAccepted) {
             setAnsweredAt(parkedAt)
@@ -147,8 +154,7 @@ export function GateControls({ run, expected, onAnswer }: { run: string; expecte
             if (question) {
               // A cached row or Overview can still list the question we just answered.
               queryClient.removeQueries({ queryKey: ['page', app], type: 'inactive' })
-              // The person can be on another page by now, and that page stays open.
-              if (window.location.pathname === path) question.onAnswer()
+              await question.onAnswer()
             }
             onAnswer?.()
           } else {
@@ -167,7 +173,7 @@ export function GateControls({ run, expected, onAnswer }: { run: string; expecte
   return (
     <section className="dui-decision dui-question">
       <header>
-        <h2>{ask.label}</h2>
+        <h2>{label}</h2>
         <nav aria-label="Questions">
           {question.position} of {question.total}
           <QuestionLink label="Previous" href={question.previous} />

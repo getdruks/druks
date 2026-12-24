@@ -105,7 +105,6 @@ beforeEach(() => {
     },
     artifact: null,
   })
-  Element.prototype.scrollIntoView = vi.fn()
 })
 afterEach(() => {
   cleanup()

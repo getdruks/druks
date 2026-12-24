@@ -17,7 +17,7 @@ import type { Block, Field, Follows, PageEntry, PageSnapshot } from '../api/type
 import { EmptyState } from '../components/EmptyState'
 import { Page } from '../components/Page'
 import { dashboardWaitingQuery, refreshDashboard } from '../lib/dashboard'
-import { ActionMessageContext } from '../lib/shell'
+import { type ActionMessage, ActionMessageContext } from '../lib/shell'
 import { useRawLocation } from '../lib/useRawLocation'
 import { AppSurface } from './AppSurface'
 import { Blocks } from './Blocks'
@@ -40,7 +40,6 @@ import {
   tabsFor,
 } from './pages'
 import { SubjectStream } from './SubjectStream'
-import './PageControls.css'
 
 // The wait before each attempt at one refresh. Three tries, then the page
 // on screen keeps what it had. A page that waits for the read shows the error.
@@ -75,6 +74,7 @@ function usePageSnapshot(app: string, path: string, filters: string) {
     refetchOnMount: false,
   })
 
+  const [failure, setFailure] = useState<{ key: typeof key; error: unknown }>()
   const lastReadId = useRef(0)
   const pendingReads = useRef(new Map<string, number>())
   const reread = useCallback(async (subject?: Follows) => {
@@ -114,6 +114,7 @@ function usePageSnapshot(app: string, path: string, filters: string) {
         }
       }
       queryClient.setQueryData(key, next)
+      setFailure(undefined)
       // A snapshot can open, change, or close a gate on a run this page
       // already shows, so the gates read themselves again.
       void queryClient.invalidateQueries({ queryKey: ['gate'] })
@@ -126,7 +127,6 @@ function usePageSnapshot(app: string, path: string, filters: string) {
     }
   }, [key, queryClient, readPage])
 
-  const [failure, setFailure] = useState<{ key: typeof key; error: unknown }>()
   const refresh = useCallback(() => {
     void reread().catch((error: unknown) => setFailure({ key, error }))
   }, [key, reread])
@@ -139,7 +139,7 @@ function usePageSnapshot(app: string, path: string, filters: string) {
 
   // Another person can answer a question that the row lists, and no stream of the
   // row reports it.
-  const isRefreshedWithDock = snapshot.data?.isRefreshedWithDock || !!snapshot.data?.questionRows?.length
+  const isRefreshedWithDock = snapshot.data?.isRefreshedWithDock || !!snapshot.data?.questionLinks?.length
   useEffect(() => {
     if (!isRefreshedWithDock) return
     const cache = queryClient.getQueryCache()
@@ -170,8 +170,12 @@ function usePageSnapshot(app: string, path: string, filters: string) {
     isError: refreshFailed || (!hasCachedPage && snapshot.isError),
     error: refreshFailed ? refreshError : snapshot.error,
     reread,
-    refetch() {
-      if (refreshFailed) {
+    refresh,
+    retry() {
+      if (isGone) {
+        // The cached page shows a row that is gone, so the error stays until a read gives the page.
+        refresh()
+      } else if (refreshFailed) {
         setFailure(undefined)
         refresh()
       } else {
@@ -244,32 +248,49 @@ export function AppPage({ app, page }: { app: string; page: string }) {
   }
   if (snapshot.isError || !snapshot.data) {
     const detail = snapshot.error instanceof Error ? snapshot.error.message : ''
-    return appError(app, detail, () => snapshot.refetch())
+    return appError(app, detail, () => snapshot.retry())
   }
 
   const split = hasSplit(snapshot.data.blocks)
   const heading = <PageChrome {...chrome} snapshot={snapshot.data} setFormActionsElement={setFormActionsElement} />
-  const { questionRows = [], status, title } = snapshot.data
+  const { questionLinks = [], status, title } = snapshot.data
   const currentSubject = status?.subject
-  const questionIndex = questionRows.findIndex(({ subject }) =>
+  const questionIndex = questionLinks.findIndex(({ subject }) =>
     subject?.subjectType === currentSubject?.subjectType && subject?.subjectId === currentSubject?.subjectId,
   )
   let question
   if (questionIndex >= 0) {
-    const previous = questionRows[questionIndex - 1]
-    const next = questionRows[questionIndex + 1]
+    const previous = questionLinks[questionIndex - 1]
+    const next = questionLinks[questionIndex + 1]
     // After the last question, an earlier row that the person passed still waits.
-    const waiting = next ?? questionRows.find((_, index) => index !== questionIndex)
-    const waitingPath = waiting && hrefForLink(waiting, app, pages)
+    const otherPaths = [...questionLinks.slice(questionIndex + 1), ...questionLinks.slice(0, questionIndex)]
+      .map((link) => hrefForLink(link, app, pages))
     question = {
       position: questionIndex + 1,
-      total: questionRows.length,
+      total: questionLinks.length,
       previous: previous && hrefForLink(previous, app, pages),
       next: next && hrefForLink(next, app, pages),
-      onAnswer() {
+      async onAnswer() {
+        // Another person can have answered a row of the list since the read of this page.
+        let waitingPath
+        for (const otherPath of otherPaths) {
+          const otherPage = await api.readPage(app, otherPath.slice(`/${app}`.length)).catch(() => undefined)
+          if (otherPage?.questionLinks?.length) {
+            waitingPath = otherPath
+            break
+          }
+        }
+        // The person can be on another page by now, and that page stays open.
+        if (window.location.pathname !== rawPath) return
+        const sent: ActionMessage = { role: 'status', text: `Answer sent for **${title}**.` }
+        // Another page would discard what the person typed in the form of this row.
+        if (new URLSearchParams(window.location.search).get('edit') === '1') {
+          showMessage(sent)
+          return
+        }
         const destination = waitingPath ?? appHome(app)
         navigate(destination)
-        showMessage({ role: 'status', text: `Answer sent for **${title}**.` }, destination)
+        showMessage(sent, destination)
       },
     }
   }
@@ -280,7 +301,7 @@ export function AppPage({ app, page }: { app: string; page: string }) {
       fallback={(clear) =>
         appError(app, 'the page snapshot was not renderable', () => {
           clear()
-          snapshot.refetch()
+          snapshot.retry()
         })
       }
     >
@@ -290,6 +311,8 @@ export function AppPage({ app, page }: { app: string; page: string }) {
           app={app}
           subject={subject}
           onSnapshot={snapshot.reread}
+          // A read of one region keeps the page when the row is gone, so the whole page reads.
+          onGone={snapshot.refresh}
         />
       ))}
       <PagesContext.Provider value={{ app, pages, operations, target, formActionsElement, question }}>
@@ -374,12 +397,12 @@ function PageChrome({
         <div className="dui-page-head-copy">
           <h1 className="dui-title">
             {title}
-            {status && <SubjectStatus value={status} header />}
+            {status && <SubjectStatus value={status} isInHeader />}
           </h1>
           <WorkflowLine status={status?.status} description={description} />
         </div>
         <div className="dui-page-actions">
-          {controls && <Controls controls={controls} header />}
+          {controls && <Controls controls={controls} isInHeader />}
           <div className="dui-form-actions" ref={setFormActionsElement} />
         </div>
       </div>
@@ -422,7 +445,6 @@ function PageFilters({ fields }: { fields: Field[] }) {
           const next = value == null || value === '' ? '' : String(value)
           if (next) query.set(name, next)
           else query.delete(name)
-          if (name === 'project') query.delete('repo')
           const qs = query.toString()
           navigate(`${location}${qs ? `?${qs}` : ''}`, { replace: true })
         }}
