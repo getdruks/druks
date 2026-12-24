@@ -76,7 +76,7 @@ import type {
   LinkedNumber,
   DashboardOverview,
   DashboardSchedules,
-  DashboardWaiting,
+  DashboardWaitingCounts,
   UnlinkedNumber,
   WahaSession,
 } from './types'
@@ -300,7 +300,7 @@ export function eventQuery(params: EventFilters & { limit?: number; before?: str
 }
 
 export const api = {
-  dashboardWaiting: () => getJSON<DashboardWaiting>('/api/dashboard/waiting'),
+  dashboardWaiting: () => getJSON<DashboardWaitingCounts>('/api/dashboard/waiting'),
   dashboardOverview: (app?: string) => getJSON<DashboardOverview>(
     `/api/dashboard/overview${app ? `?app=${encodeURIComponent(app)}` : ''}`,
   ),

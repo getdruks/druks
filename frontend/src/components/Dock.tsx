@@ -6,10 +6,10 @@ import {
 } from 'lucide-react'
 import { Link, useLocation } from 'wouter'
 
-import type { App, DashboardWaiting, PersonalSettings } from '../api/types'
+import type { App, DashboardWaitingCounts, PersonalSettings } from '../api/types'
 import { appHome, appLabel } from '../apps/registry'
-import { ActionBar } from '../druksui/ActionBar'
-import type { ActionMessage } from '../druksui/pages'
+import { MessageBar } from '../druksui/ActionBar'
+import type { ActionMessage } from '../lib/shell'
 import { useTimezone } from '../lib/preferences'
 import { useScreenWakeLock } from '../lib/useScreenWakeLock'
 import { AppGlyph } from './AppGlyph'
@@ -79,7 +79,7 @@ export function Dock({
   saveError: ActionMessage | null
   onCloseMessage: () => void
   personal: UseQueryResult<PersonalSettings>
-  waiting: DashboardWaiting | undefined
+  waiting: DashboardWaitingCounts | undefined
   roster: UseQueryResult<App[]>
   openApp?: App
   isChat: boolean
@@ -250,7 +250,7 @@ export function Dock({
         }}
       >
         <div>
-          {isOpen && saveError && <ActionBar message={saveError} onClose={onCloseMessage} />}
+          {isOpen && saveError && <MessageBar message={saveError} onClose={onCloseMessage} />}
           <label className="druks-field">
             <Search size={15} aria-hidden="true" />
             <input

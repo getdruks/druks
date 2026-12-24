@@ -20,11 +20,11 @@ import type { UnsavedForm } from './components/settings'
 import { Dock, DockPin, WaitingCount } from './components/Dock'
 import { EmptyState } from './components/EmptyState'
 import { Page } from './components/Page'
-import { ActionMessages } from './druksui/ActionBar'
-import { type ActionMessage, ActionMessageContext, AppPathContext } from './druksui/pages'
+import { ActionMessageProvider } from './druksui/ActionBar'
 import { SettingsPages } from './components/SettingsPages'
 import { Sidebar } from './components/Sidebar'
-import { dashboardPoll, waitingQuery } from './lib/dashboard'
+import { dashboardPoll, dashboardWaitingQuery } from './lib/dashboard'
+import { type ActionMessage, ActionMessageContext, AppPathContext } from './lib/shell'
 import { EventsPage } from './pages/EventsPage'
 import { RunPage } from './pages/RunPage'
 import { DashboardPage } from './pages/DashboardPage'
@@ -161,9 +161,9 @@ export function App({ account }: { account: Account }) {
 
   return (
     <Router base={ROUTER_BASE} aroundNav={aroundNav}>
-      <ActionMessages>
+      <ActionMessageProvider>
         <AppContexts account={account} unsavedFormRef={unsavedFormRef} aroundNav={aroundNav} />
-      </ActionMessages>
+      </ActionMessageProvider>
     </Router>
   )
 }
@@ -251,7 +251,7 @@ function AppShell({
   const chatPath = onboardingPath ?? '/chat'
   // The Dashboard has nothing for a person with no model, so it opens Set up Druks.
   const setupPath = identity.data?.onboardedAt ? undefined : onboardingPath
-  const waiting = useQuery({ ...waitingQuery, ...dashboardPoll })
+  const waiting = useQuery({ ...dashboardWaitingQuery, ...dashboardPoll })
   const rosterQuery = useQuery({
     queryKey: ['apps'],
     queryFn: api.listApps,
@@ -273,7 +273,7 @@ function AppShell({
   const queryClient = useQueryClient()
   const personal = useQuery({ queryKey: ['personalSettings'], queryFn: api.getPersonalSettings })
   const { showMessage } = useContext(ActionMessageContext)
-  const allApps = useRef<HTMLDialogElement>(null)
+  const allAppsDialog = useRef<HTMLDialogElement>(null)
   const [saveError, setSaveError] = useState<ActionMessage | null>(null)
   const saveDock = useMutation({
     mutationFn: (apps: InstalledApp[]) => api.updatePersonalSettings({ dockApps: apps.map(({ name }) => name) }),
@@ -284,7 +284,7 @@ function AppShell({
     },
     onError() {
       const message: ActionMessage = { role: 'alert', text: 'Could not save your dock. Try again.' }
-      if (allApps.current?.open) {
+      if (allAppsDialog.current?.open) {
         showMessage(null)
         setSaveError(message)
       } else {
@@ -394,7 +394,7 @@ function AppShell({
           apps={registered}
           pinnedApps={pinnedApps}
           onChange={changeDock}
-          dialog={allApps}
+          dialog={allAppsDialog}
           saveError={saveError}
           onCloseMessage={() => setSaveError(null)}
           personal={personal}

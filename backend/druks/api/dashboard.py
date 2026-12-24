@@ -7,7 +7,7 @@ from zoneinfo import ZoneInfo
 
 from croniter import CroniterBadDateError, croniter
 from fastapi import APIRouter, Depends, HTTPException, Request, Response
-from sqlalchemy import Select, Subquery, and_, case, func, null, select, tuple_, union_all
+from sqlalchemy import and_, case, func, null, select, tuple_, union_all
 
 from druks.accounts.dependencies import current_account
 from druks.accounts.models import Account
@@ -20,7 +20,7 @@ from druks.api.schemas import (
     DashboardSchedule,
     DashboardSchedules,
     DashboardSection,
-    DashboardWaiting,
+    DashboardWaitingCounts,
     ScheduledRun,
 )
 from druks.chat.channels.base import Channel
@@ -31,7 +31,7 @@ from druks.durable.enums import RunState
 from druks.durable.exceptions import ScheduleUnavailable
 from druks.durable.models import Artifact, Run
 from druks.events.models import Event
-from druks.manifests.pages import get_page_counts
+from druks.manifests.pages import list_page_count_queries
 from druks.registry import get_workflow, iter_apps, workflow_registry
 from druks.schedules.models import Schedule
 from druks.schedules.schemas import ScheduleResponse
@@ -43,37 +43,15 @@ PREVIEW_SIZE = 4
 router = APIRouter(prefix="/api/dashboard", tags=["dashboard"])
 
 
-def _own_and_default_runs(account: Account) -> Select:
-    # A run that starts with no operator takes the default account, which can be a
-    # service account that nobody signs in as. Every operator sees those runs.
-    return select(Run.id).join(Run.account).where((Account.id == account.id) | Account.is_default)
-
-
-def _current_runs(account: Account, workflows: list[str]) -> Subquery:
-    current = Run.get_open_subjects(
-        workflows=workflows,
-        states=(RunState.PARKED, RunState.RUNNING, RunState.FAILED, RunState.ORPHANED),
-        include_subjectless=True,
-        account=account,
-    ).order_by(None)
-    run = current.selected_columns
-    return current.where(
-        case(
-            (run.state == RunState.PARKED, run.needs_answer),
-            else_=run.run_id.in_(_own_and_default_runs(account)),
-        )
-    ).subquery()
-
-
-@router.get("/waiting", response_model=DashboardWaiting)
-async def get_waiting(
+@router.get("/waiting", response_model=DashboardWaitingCounts)
+async def get_waiting_counts(
     session: SessionDep,
     response: Response,
     account: Account = Depends(current_account),
-) -> DashboardWaiting:
+) -> DashboardWaitingCounts:
     response.headers["Cache-Control"] = "no-store"
     owners = {workflow.kind: workflow.app for workflow in await account.list_usable_workflows()}
-    current = _current_runs(account, list(owners))
+    current = Run.get_dashboard_runs(account, list(owners))
     owner = case(owners, value=current.c.kind) if owners else null()
     waiting = (
         select(owner.label("app"), current.c.subject_type, current.c.subject_id)
@@ -87,7 +65,7 @@ async def get_waiting(
     counts = [select(waiting.c.app, null().label("page"), func.count()).group_by(waiting.c.app)]
     # An App file gets its tile count from its pages. Each visible row counts once.
     for app in app_files.values():
-        counts.extend(get_page_counts(app, waiting, account.id))
+        counts.extend(list_page_count_queries(app, waiting, account.id))
     question_count = (
         Message.get_open_questions(account.id)
         .order_by(None)
@@ -106,7 +84,7 @@ async def get_waiting(
             if app_name and app_name not in app_files:
                 by_app[app_name] += count
 
-    return DashboardWaiting(total=total, by_app=by_app, by_page=by_page)
+    return DashboardWaitingCounts(total=total, by_app=by_app, by_page=by_page)
 
 
 @router.get("/overview", response_model=DashboardOverview)
@@ -141,7 +119,7 @@ async def get_overview(
             for message, conversation in messages
         ]
     owners = {workflow.kind: workflow.app for workflow in workflows}
-    current_runs = _current_runs(account, list(owners))
+    current_runs = Run.get_dashboard_runs(account, list(owners))
     section = case(
         (current_runs.c.state == RunState.PARKED, "needs_you"),
         (current_runs.c.state == RunState.RUNNING, "running"),
@@ -219,7 +197,7 @@ async def get_overview(
     ).where(
         Event.payload["kind"].as_string().in_(list(owners)),
         Event.type.in_(("workflow.finished", "workflow.failed")),
-        Event.payload["run"].as_string().in_(_own_and_default_runs(account)),
+        Event.payload["run"].as_string().in_(select(Run.id).where(Run.is_on_dashboard_of(account))),
     )
     sections = {
         name: DashboardSection(total=0, rows=[]) for name in ("needs_you", "running", "failed")

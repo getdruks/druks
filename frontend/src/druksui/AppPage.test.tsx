@@ -7,9 +7,9 @@ import { memoryLocation } from 'wouter/memory-location'
 
 import { api } from '../api/client'
 import type { App, PageSnapshot } from '../api/types'
-import { ActionMessages } from './ActionBar'
+import { ActionMessageProvider } from './ActionBar'
 import { AppPage } from './AppPage'
-import { ActionMessageContext, AppPathContext } from './pages'
+import { ActionMessageContext, AppPathContext } from '../lib/shell'
 
 vi.mock('../api/client', () => ({
   api: { listApps: vi.fn(), readPage: vi.fn() },
@@ -97,7 +97,7 @@ function renderAt(
     <QueryClientProvider client={queryClient}>
       <Router hook={memory.hook} searchHook={memory.searchHook}>
         <AppPathContext.Provider value={appPath}>
-          <ActionMessages><AppPage app="field_notes" page={page} /></ActionMessages>
+          <ActionMessageProvider><AppPage app="field_notes" page={page} /></ActionMessageProvider>
         </AppPathContext.Provider>
       </Router>
     </QueryClientProvider>,

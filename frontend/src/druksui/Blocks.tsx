@@ -3,6 +3,7 @@ import { Link as RouteLink } from 'wouter'
 
 import type { Action, Block, CardBlock } from '../api/types'
 import { Markdown } from '../components/Markdown'
+import { workState } from '../lib/states'
 import { GateControls, WorkflowFailure } from './GateControls'
 import { Chart, Controls, Facts, ImageGallery, List, Metrics, Table } from './DataBlocks'
 import { ActionButton, Form, useAction } from './Form'
@@ -15,7 +16,6 @@ import {
   opensInNewTab,
   PagesContext,
   RegionContext,
-  workState,
 } from './pages'
 
 const CardsZoneContext = createContext('')

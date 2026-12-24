@@ -15,7 +15,7 @@ from dbos import EnqueueOptions
 from fastapi import APIRouter, Body, HTTPException, Query, status
 from githubkit.exception import RequestError, RequestFailed
 from psycopg.errors import UniqueViolation
-from sqlalchemy import Select, String, Table, cast, delete, insert, select, update
+from sqlalchemy import Select, String, Table, cast, delete, insert, inspect, select, update
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.ext.asyncio import AsyncSession
 
@@ -37,7 +37,6 @@ from . import constants, python_types, schemas, spec, steps
 from .contracts import StoredFile
 from .datastructures import BodyEntry
 from .exceptions import StartRefusedError
-from .models import read_value
 
 
 def get_routes(app: type[App], manifest: spec.App) -> APIRouter:
@@ -201,7 +200,13 @@ def get_start_operation(workflow: spec.AppWorkflow | spec.Workflow) -> str:
     return f"start_{workflow.name.replace('-', '_')}"
 
 
-def get_row_key(title: str, key_field: spec.Field, title_name: str) -> str:
+def read_value(model, name: str, row):
+    """The value of the field ``name`` of ``row``. Python knows a column by another name
+    than the field, as ``loader.declare_records`` says."""
+    return getattr(row, inspect(model).get_property_by_column(model.__table__.c[name]).key)
+
+
+def make_key(title: str, key_field: spec.Field, title_name: str) -> str:
     """Make a key from the letters and digits of the title. Refuse a title with no
     letter or digit and a key longer than the key field permits. Mark the title input."""
     characters = []
@@ -269,7 +274,7 @@ def declare_add(
         checked = await check_repositories(values.model_dump(), declarations)
         given = await check_sign_ins(checked, declarations)
         if title := record.title_field:
-            given[key.name] = get_row_key(given[title.name], key, title.name)
+            given[key.name] = make_key(given[title.name], key, title.name)
         # An input that is no field goes to the runs and is not kept.
         row = {name: value for name, value in given.items() if name in fields}
         row |= await get_link_columns(session, module, table, links, records, row)
@@ -681,7 +686,7 @@ def declare_start(
         body_parameter = Body()
     else:
         body_parameter = Body(default_factory=body_model)
-    label = workflow.label or spec.make_label(workflow.name)
+    label = started.get_label()
 
     async def start_run(
         session: AsyncSession, values: pydantic.BaseModel, row: models.StoredSubject | None

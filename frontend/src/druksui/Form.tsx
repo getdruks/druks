@@ -6,15 +6,14 @@ import { createPortal } from 'react-dom'
 import { useLocation } from 'wouter'
 
 import { ApiError, api } from '../api/client'
+import { type ActionMessage, ActionMessageContext } from '../lib/shell'
 import { useRawLocation } from '../lib/useRawLocation'
 import type { Action, Block, Field, Menu as PageMenu, Operation, PageSnapshot } from '../api/types'
 import { Menu } from '../components/Menu'
 import { LinkControl } from './LinkControl'
-import { ActionBar } from './ActionBar'
+import { MessageBar } from './ActionBar'
 import { Fields } from './Fields'
 import {
-  type ActionMessage,
-  ActionMessageContext,
   hrefForLink,
   isOutbound,
   isServerHref,
@@ -49,7 +48,7 @@ export function Form({
   submit,
   layout,
 }: Omit<Extract<Block, { block: 'form' }>, 'block'>) {
-  const { formActions } = useContext(PagesContext)
+  const { formActionsElement } = useContext(PagesContext)
   const isInPlace = layout === 'inplace'
   const id = useId()
   const formId = isInPlace ? id : undefined
@@ -132,7 +131,7 @@ export function Form({
         }
         layout={layout}
       />
-      {isInPlace && formActions ? createPortal(buttons, formActions) : buttons}
+      {isInPlace && formActionsElement ? createPortal(buttons, formActionsElement) : buttons}
     </form>
   )
 }
@@ -333,7 +332,7 @@ function ActionDialog({ action, onDismiss }: { action: Action; onDismiss: () => 
         }
       }}
     >
-      {refusal && <ActionBar message={refusal} onClose={() => setRefusal(null)} />}
+      {refusal && <MessageBar message={refusal} onClose={() => setRefusal(null)} />}
       <div className="dui-dialog-head">
         <h2 id={titleId} className="dui-dialog-title">
           {action.label}

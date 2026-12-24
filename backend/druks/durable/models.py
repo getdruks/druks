@@ -359,10 +359,18 @@ class Run(Base):
             cls.input_request["presentation"].as_string() != "",
             sqlalchemy.case(
                 (approver.is_not(None), approver == account.username),
-                else_=cls.account_id.in_(
-                    select(Account.id).where((Account.id == account.id) | Account.is_default)
-                ),
+                else_=cls.is_on_dashboard_of(account),
             ),
+        )
+
+    @classmethod
+    def is_on_dashboard_of(cls, account: Account) -> sqlalchemy.ColumnElement:
+        """Whether the Dashboard of ``account`` shows the run: their own run, or a run of
+        the default account. A run that starts with no operator takes the default
+        account, which can be a service account that nobody signs in as. Every operator
+        sees those runs."""
+        return cls.account_id.in_(
+            select(Account.id).where((Account.id == account.id) | Account.is_default)
         )
 
     @classmethod
@@ -397,7 +405,7 @@ class Run(Base):
         return (await session.scalars(statement)).first()
 
     @classmethod
-    async def get_latest_for_subjects(
+    async def get_driving_for_subjects(
         cls,
         session: AsyncSession,
         identities: list[tuple[str, str]],
@@ -437,7 +445,7 @@ class Run(Base):
         a failure and the last success. A cancellation counts as a failure.
         For successes, use the last finish.
         The newest start breaks ties, then the highest run id."""
-        ranked = cls._ranked_runs(workflows, account)
+        ranked = cls._get_ranked_runs(workflows, account)
         # ast-grep-ignore: rule-2 -- An empty list selects no subjects. None selects all.
         if identities is not None:
             columns = ranked.selected_columns
@@ -607,7 +615,7 @@ class Run(Base):
         )
 
     @classmethod
-    def _ranked_runs(
+    def _get_ranked_runs(
         cls,
         workflows: Sequence[str] | None,
         account: Account | None,
@@ -673,7 +681,7 @@ class Run(Base):
     ) -> Select:
         """Current runs per kind and subject that ``account`` sees, as
         ``is_visible_to`` says. The query ranks them before it filters by state."""
-        ranked = cls._ranked_runs(workflows, account, include_subjectless=include_subjectless)
+        ranked = cls._get_ranked_runs(workflows, account, include_subjectless=include_subjectless)
         driving = ranked.where(cls.is_visible_to(account)).subquery()
         latest_call_id = (
             select(AgentCall.id)
@@ -691,6 +699,26 @@ class Run(Base):
             )
             .order_by(driving.c.created_at.desc(), driving.c.run_id.desc())
         )
+
+    @classmethod
+    def get_dashboard_runs(cls, account: Account, workflows: Sequence[str]) -> sqlalchemy.Subquery:
+        """The runs of ``workflows`` that the Dashboard of ``account`` counts and lists:
+        each question for them, and the work and the failures that ``is_on_dashboard_of``
+        gives them."""
+        runs = cls.get_open_subjects(
+            workflows=workflows,
+            states=(RunState.PARKED, RunState.RUNNING, RunState.FAILED, RunState.ORPHANED),
+            include_subjectless=True,
+            account=account,
+        ).order_by(None)
+        run = runs.selected_columns
+        own_runs = select(cls.id).where(cls.is_on_dashboard_of(account))
+        return runs.where(
+            sqlalchemy.case(
+                (run.state == RunState.PARKED, run.needs_answer),
+                else_=run.run_id.in_(own_runs),
+            )
+        ).subquery()
 
     @classmethod
     async def get_duration(cls, run_id: str, kind: str) -> timedelta:

@@ -29,7 +29,6 @@ from .schemas import (
     SubjectSummary,
     TextSlice,
     TranscriptChunk,
-    get_display_label,
 )
 
 if TYPE_CHECKING:
@@ -120,22 +119,16 @@ async def get_statuses_for_subjects(
     account = None
     if account_id:
         account = await session.get(Account, account_id)
-    driving_runs = await Run.get_latest_for_subjects(
+    driving_runs = await Run.get_driving_for_subjects(
         session, identities, workflows=[workflow.kind for workflow in workflows], account=account
     )
-    retryable_runs = await list_retryable_runs(session, driving_runs.values(), account)
+    retryable_runs = await list_retryable_run_ids(session, driving_runs.values(), account)
     return {
         identity: _status(driving_runs.get(identity), retryable_runs) for identity in identities
     }
 
 
-def get_workflow_label(workflow: "type[Workflow]") -> str:
-    if workflow.manifest and workflow.manifest.label:
-        return workflow.manifest.label
-    return get_display_label(workflow.kind)
-
-
-async def list_retryable_runs(
+async def list_retryable_run_ids(
     session: AsyncSession, driving_runs: Iterable[Run], account: "Account | None"
 ) -> set[str]:
     """The caller already has access to the workflows in this read."""
@@ -162,10 +155,10 @@ async def get_subject_response(
     runs = await Run.list_for_subject(
         session, subject_type, subject_id, workflows=workflows, include_calls=True
     )
-    driving_runs = await Run.get_latest_for_subjects(
+    driving_runs = await Run.get_driving_for_subjects(
         session, [(subject_type, subject_id)], workflows=workflows, account=account
     )
-    retryable_runs = await list_retryable_runs(session, driving_runs.values(), account)
+    retryable_runs = await list_retryable_run_ids(session, driving_runs.values(), account)
     return SubjectResponse(
         summary=summary,
         status=_status(driving_runs.get((subject_type, subject_id)), retryable_runs),
@@ -227,7 +220,7 @@ def _status(driving_run: Run | None, retryable_runs: set[str]) -> SubjectStatus:
         state=RunState(driving_run.state),
         run=driving_run.id,
         kind=driving_run.kind,
-        label=get_workflow_label(driving_run.workflow),
+        label=driving_run.workflow.get_label(),
         can_retry=driving_run.id in retryable_runs,
         agent=agent,
         gate=driving_run.input_gate if parked else None,

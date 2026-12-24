@@ -190,7 +190,7 @@ async def get_workflow(
     start = None
     operations = []
     if is_loaded and manifest.runs.on_demand:
-        [card], _ = await pages.get_workflow_cards(None, [manifest], {})
+        [card] = await pages.get_workflow_cards(None, [manifest], {})
         start = ui.Page("Start it", blocks=card.blocks)
         operations = [
             Operation(

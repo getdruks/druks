@@ -6,7 +6,7 @@ import { Router } from 'wouter'
 import { api, ApiError } from '../api/client'
 import { useSSE } from '../api/sse'
 import type { Block, Gate, Link, PageSnapshot } from '../api/types'
-import { ActionMessages } from './ActionBar'
+import { ActionMessageProvider } from './ActionBar'
 import { AppPage } from './AppPage'
 import { pageQueryKey } from './pages'
 
@@ -178,7 +178,7 @@ function openRow(subjectType = 'post', search = '') {
   render(
     <QueryClientProvider client={client}>
       <Router>
-        <ActionMessages><AppPage app="posts" page={subjectType} /></ActionMessages>
+        <ActionMessageProvider><AppPage app="posts" page={subjectType} /></ActionMessageProvider>
       </Router>
     </QueryClientProvider>,
   )

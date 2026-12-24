@@ -1,10 +1,10 @@
 import { CircleAlert, CircleCheck, X } from 'lucide-react'
 import { useEffect, useRef, useState, type ReactNode } from 'react'
 
+import { type ActionMessage, ActionMessageContext } from '../lib/shell'
 import { useRawLocation } from '../lib/useRawLocation'
-import { type ActionMessage, ActionMessageContext } from './pages'
 
-export function ActionMessages({ children }: { children: ReactNode }) {
+export function ActionMessageProvider({ children }: { children: ReactNode }) {
   const { path, base } = useRawLocation()
   const location = path.slice(base.length)
   const [message, setMessage] = useState<(ActionMessage & { path: string }) | null>(null)
@@ -21,7 +21,7 @@ export function ActionMessages({ children }: { children: ReactNode }) {
   )
 }
 
-export function ActionBar({ message, onClose }: {
+export function MessageBar({ message, onClose }: {
   message: ActionMessage
   onClose: () => void
 }) {

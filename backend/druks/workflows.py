@@ -1972,10 +1972,18 @@ class Workflow:
         raise AppAccessDenied(account.username, cls.app)
 
     @classmethod
+    def get_label(cls) -> str:
+        """The name of the workflow for a person: the ``label`` of its file, or else its
+        kind in words."""
+        if cls.manifest and cls.manifest.label:
+            return cls.manifest.label
+        return get_display_label(cls.kind)
+
+    @classmethod
     def _get_start_question(cls) -> str:
         """What a person reads before the tool of their chat's agent starts the workflow."""
         tool, arguments = current_tool_call.get() or (None, {})
-        label = get_display_label(cls.kind)
+        label = cls.get_label()
         description = None
         # Only a file describes its workflow in words for a person.
         if cls.manifest:
