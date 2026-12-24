@@ -1,0 +1,90 @@
+apiVersion: druks/v1
+kind: App
+name: e2e_records
+icon: clipboard-list
+description: Rows, files, questions and approvals for the end-to-end tests.
+records:
+  - name: Topic
+    fields:
+      - {name: name, type: slug, key: true}
+      - {name: brief, type: markdown, editable: true}
+      - {name: questions, type: text, many: true, editable: true}
+      - {name: more_questions, type: text, many: true, editable: true}
+      - {name: result, type: text}
+  - name: Post
+    fields:
+      - {name: title, type: text, key: true}
+      - {name: body, type: markdown, editable: true}
+      - {name: cover, type: file, editable: true}
+      - {name: extra, type: file, editable: true}
+      - {name: remark, type: text, editable: true}
+      - {name: approval, type: approval, of: [body, cover]}
+      - {name: credit, type: text}
+  - name: Parcel
+    fields:
+      - {name: code, type: slug, key: true}
+      - {name: title, type: text, editable: true}
+      - {name: summary, type: text}
+      - {name: items, type: Item, many: true}
+  - name: Item
+    fields:
+      - {name: name, type: slug, key: true}
+      - {name: parcel, type: Parcel}
+workflows:
+  - name: ask_twice
+    record: Topic
+    runs: {onDemand: true}
+    outputs:
+      - name: result
+    steps:
+      - {name: first_round, ask: [brief, questions]}
+      - name: between
+        outputs:
+          - {name: first_answers, type: text, value: "{{ workflow.answers | join(' / ') }}"}
+      - {name: second_round, ask: [brief, more_questions]}
+      - name: finish
+        outputs:
+          - {name: result, value: "first {{ workflow.first_answers }}; second {{ workflow.answers | join(' / ') }}"}
+  - name: ask_once
+    record: Topic
+    runs: {onDemand: true}
+    steps:
+      - {name: confirm, ask: [brief]}
+  - name: review_post
+    record: Post
+    runs: {onDemand: true}
+    steps:
+      - {name: review, ask: [body, cover], approves: approval}
+  - name: publish_post
+    record: Post
+    runs: {onRecordChange: [Post.approval]}
+    needs: [approval]
+    outputs:
+      - name: credit
+    steps:
+      - name: sign
+        needs: [approval]
+        outputs:
+          - {name: credit, value: "Approved by {{ record.approval.by }}"}
+  - name: weigh_parcel
+    record: Parcel
+    label: Weigh
+    runs: {onDemand: true}
+    inputs:
+      - {name: title, optional: true}
+      - {name: factor, type: number, optional: true, default: 3}
+    outputs:
+      - name: summary
+    steps:
+      - name: weigh
+        outputs:
+          - {name: summary, value: "weighed {{ workflow.title }} by {{ workflow.factor }}"}
+  - name: pack_item
+    record: Item
+    runs: {onRecordAdd: true}
+    inputs:
+      - {name: parcel, optional: true}
+    steps:
+      - name: pack
+        outputs:
+          - {name: packed, type: text, value: "packed {{ record.name }}"}
