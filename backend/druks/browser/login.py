@@ -37,7 +37,8 @@ class LoginWindow:
         settings = get_settings()
         # Every proxy scope covers the login window, so it always gets the proxy and TZ.
         host_id = await open_browser(
-            profile,
+            profile.site,
+            [profile],
             env={
                 "TZ": settings.browser.timezone,
                 "DRUKS_BROWSER_URL": f"https://{profile.site}",

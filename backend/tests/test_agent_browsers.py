@@ -169,9 +169,7 @@ async def wire(tmp_path, druks_db):
 
 
 async def records() -> list[bytes]:
-    """The records of the open browsers, without the key that names a chat's last one."""
-    keys = await get_client().keys("agent_browser:*")
-    return [key for key in keys if not key.endswith(b":last")]
+    return await get_client().keys("agent_browser:*")
 
 
 async def key_of(druks_db, secret) -> PersonalAccessToken:
@@ -332,15 +330,20 @@ class FakeBox(FakeBrowser):
     def __init__(self, host_id):
         self.id = host_id
         self.launch = ""
+        self.files = {}
+        self.added = []
 
     async def upload_file(self, *, local, remote, mode=0o600):
-        pass
+        self.files[remote] = local.read_bytes()
 
     async def write_secret(self, *, remote, secret, mode=0o600):
-        pass
+        self.files[remote] = secret.encode()
 
     async def exec(self, command, *, timeout=30.0):
-        self.launch = command[2]
+        if command[0] == "sh":
+            self.launch = command[2]
+        elif command[:2] == ["/work/session/session-state", "add"]:
+            self.added.append(command[2:])
         return subprocess.CompletedProcess(command, 0, "", "")
 
     async def aclose(self):
@@ -474,82 +477,68 @@ async def test_a_chat_turn_opens_the_page_with_the_person_s_profile(
     assert opened.json()["readOnly"] == READ_ONLY_MESSAGE
     [box] = boxes.boxes
     assert boxes.egress == ["public"]
-    assert "DRUKS_BROWSER_READ_ONLY=1" in box.launch
-    assert "DRUKS_BROWSER_SITE=atlas.example" in box.launch
+    assert "DRUKS_BROWSER_SITE='*'" in box.launch
     assert "DRUKS_BROWSER_RECORDED=1" in box.launch
     await druks_db.refresh(profile)
     assert profile.last_used_at
 
 
-async def test_a_profile_that_can_act_says_nothing_of_read_only(
-    druks_db, account, turn, boxes, chat
+async def test_a_chat_uses_the_proxy_for_all_browsers_even_on_a_public_page(
+    turn, boxes, chat, tmp_path, monkeypatch
 ):
-    profile = await make_profile(druks_db, account, is_read_only=False)
-    await allow(druks_db, turn, profile)
+    proxy = "http://172.17.0.1:8888"
+    settings = make_settings(
+        tmp_path, browser={"proxy": proxy, "proxy_scope": "all", "timezone": "Europe/Madrid"}
+    )
+    monkeypatch.setattr(sessions, "get_settings", lambda: settings)
 
-    opened = await chat.post(
-        "/api/browser/navigate", headers=turn.headers, json={"url": "https://atlas.example/"}
+    await chat.post(
+        "/api/browser/navigate", headers=turn.headers, json={"url": "https://forms.example/"}
     )
 
-    assert "readOnly" not in opened.json()
-    assert "DRUKS_BROWSER_READ_ONLY" not in boxes.boxes[0].launch
+    [box] = boxes.boxes
+    assert box.files["/work/session/proxy"] == proxy.encode()
+    assert "TZ=Europe/Madrid" in box.launch
+    assert proxy not in box.launch
 
 
-async def test_a_chat_keeps_one_browser_for_each_site(druks_db, account, turn, boxes, chat):
-    for site in ("atlas.example", "beacon.example"):
-        profile = await make_profile(druks_db, account, site)
-        await allow(druks_db, turn, profile)
-
-    async def navigate(url):
-        return await chat.post("/api/browser/navigate", headers=turn.headers, json={"url": url})
-
-    await navigate("https://atlas.example/")
-    await navigate("https://beacon.example/")
-    await chat.get("/api/browser/text", headers=turn.headers)
-    await navigate("https://www.atlas.example/again")
-    await chat.get("/api/browser/text", headers=turn.headers)
-
-    assert [box.id for box in boxes.boxes] == ["box-1", "box-2"]
-    tokens = [
-        request.headers["authorization"]
-        for request in boxes.requests
-        if request.url.path != "/evaluate"
-    ]
-    atlas, beacon = (token_of(box) for box in boxes.boxes)
-    assert tokens == [atlas, beacon, beacon, atlas, atlas]
-
-
-async def test_a_page_of_a_site_with_no_profile_opens_in_the_one_browser_with_no_profile(
+async def test_one_chat_browser_opens_two_allowed_sites_and_a_public_page(
     druks_db, account, turn, boxes, chat
 ):
-    profile = await make_profile(druks_db, account)
-    await allow(druks_db, turn, profile)
+    first = await make_profile(druks_db, account)
+    second = await make_profile(druks_db, None, "beacon.example", is_read_only=False)
+    await make_profile(druks_db, account, "other.example")
+    await allow(druks_db, turn, first)
+    await allow(druks_db, turn, second)
 
-    async def navigate(url):
-        return await chat.post("/api/browser/navigate", headers=turn.headers, json={"url": url})
+    async def navigate(site):
+        opened = await chat.post(
+            "/api/browser/navigate", headers=turn.headers, json={"url": f"https://{site}/"}
+        )
+        assert opened.status_code == 200
+        return opened.json()
 
-    opened = await navigate("https://forms.example/apply")
-    read = await chat.get("/api/browser/text", headers=turn.headers)
-    await navigate("https://atlas.example/")
-    await navigate("https://beacon.example/pricing")
-    await chat.get("/api/browser/text", headers=turn.headers)
+    atlas = await navigate("www.atlas.example")
+    [box] = boxes.boxes
+    assert {path for path in box.files if path.endswith(".json")} == {
+        f"/work/session/{first.id}.json",
+        f"/work/session/{second.id}.json",
+    }
+    assert first.id in box.launch and second.id in box.launch
+    read_only = json.dumps({first.id: "atlas.example"})
+    assert f"DRUKS_BROWSER_READ_ONLY_LOGINS='{read_only}'" in box.launch
+    assert "DRUKS_BROWSER_READ_ONLY=1" not in box.launch
+    public = await navigate("forms.example")
+    beacon = await navigate("beacon.example")
 
-    assert (opened.status_code, read.json()) == (200, {"text": "Atlas"})
-    assert "readOnly" not in opened.json()
-    no_profile_box, atlas = boxes.boxes
-    assert "DRUKS_BROWSER_SITE='*'" in no_profile_box.launch
-    assert "DRUKS_BROWSER_READ_ONLY" not in no_profile_box.launch
-    tokens = [
-        request.headers["authorization"]
-        for request in boxes.requests
-        if request.url.path != "/evaluate"
-    ]
-    opened_by = (no_profile_box, no_profile_box, atlas, no_profile_box, no_profile_box)
-    assert tokens == [token_of(box) for box in opened_by]
-    recorded = await druks_db.execute(
-        select(BrowserRecording.site, BrowserRecording.profile_id).order_by(BrowserRecording.id)
-    )
-    assert recorded.all() == [(None, None), ("atlas.example", profile.id)]
+    assert atlas["readOnly"] == READ_ONLY_MESSAGE
+    assert "readOnly" not in public and "readOnly" not in beacon
+    assert boxes.boxes == [box]
+    assert {request.headers["authorization"] for request in boxes.requests} == {token_of(box)}
+    listed = await chat.get("/api/browsers/recordings", headers={"X-User": account.username})
+    [recording] = listed.json()
+    assert recording["isOpen"]
+    assert (recording["site"], recording["profileId"]) == (None, None)
 
 
 async def test_a_sign_in_to_a_site_with_no_profile_asks_the_person_and_keeps_the_browser(
@@ -647,9 +636,8 @@ async def test_each_call_renews_the_browser(druks_db, account, turn, boxes, chat
         "/api/browser/navigate", headers=turn.headers, json={"url": "https://atlas.example/"}
     )
     redis = get_client()
-    keys = await redis.keys("agent_browser:*")
-    for key in keys:
-        await redis.expire(key, 60)
+    [key] = await records()
+    await redis.expire(key, 60)
 
     await chat.get("/api/browser/text", headers=turn.headers)
 
@@ -657,9 +645,7 @@ async def test_each_call_renews_the_browser(druks_db, account, turn, boxes, chat
     [(host_id, expires_at)] = boxes.renewed
     assert host_id == "box-1"
     assert expires_at > datetime.now(UTC) + timedelta(seconds=CHAT_BROWSER_IDLE_SECONDS)
-    assert len(keys) == 2
-    for key in keys:
-        assert await redis.ttl(key) > 60
+    assert await redis.ttl(key) > 60
 
 
 async def test_a_chat_gets_a_new_browser_after_its_browser_died(
@@ -832,10 +818,16 @@ async def test_a_signed_out_profile_of_the_person_s_own_turns_stale(
     druks_db, account, turn, boxes, chat
 ):
     profile = await make_profile(druks_db, account)
+    other = await make_profile(druks_db, account, "beacon.example")
     await allow(druks_db, turn, profile)
-    await chat.post(
-        "/api/browser/navigate", headers=turn.headers, json={"url": "https://atlas.example/"}
-    )
+    await allow(druks_db, turn, other)
+
+    async def navigate():
+        return await chat.post(
+            "/api/browser/navigate", headers=turn.headers, json={"url": "https://atlas.example/"}
+        )
+
+    await navigate()
 
     reported = await chat.post(
         "/api/browser/sign-in", headers=turn.headers, json={"url": "https://atlas.example/"}
@@ -848,9 +840,23 @@ async def test_a_signed_out_profile_of_the_person_s_own_turns_stale(
     }
     await druks_db.refresh(profile)
     assert profile.status == BrowserSessionStatus.STALE
-    assert boxes.released == ["box-1"]
-    assert after.status_code == 409
-    assert not await records()
+    await druks_db.refresh(other)
+    assert other.is_ready
+    assert after.status_code == 200
+    assert not boxes.released
+    # The person signs in again, and the open browser gets the new login.
+    [box] = boxes.boxes
+    stale = await navigate()
+    assert "notSignedIn" in stale.json() and not box.added
+    await profile.store_payload(b"new login")
+    # The time of a sign-in keeps no part of a second, and no person signs in twice in
+    # one second.
+    profile.last_refreshed_at += timedelta(seconds=1)
+    await druks_db.commit()
+    await navigate()
+    assert box.added == [[profile.id, profile.site]]
+    assert box.files[f"/work/session/{profile.id}.json"] == b"new login"
+    assert boxes.boxes == [box]
 
 
 async def test_a_sign_in_page_of_another_site_marks_no_profile_signed_out(
@@ -1218,6 +1224,35 @@ async def test_allow_lets_the_agent_go_on(druks_db, account, turn, chat, monkeyp
     }
 
 
+async def test_a_login_that_the_person_allows_later_goes_into_the_open_browser(
+    druks_db, account, turn, boxes, chat, monkeypatch, started
+):
+    for site in ("atlas.example", "beacon.example"):
+        await allow(druks_db, turn, await make_profile(druks_db, account, site))
+    third = await make_profile(druks_db, account, "journal.example")
+    await chat.post(
+        "/api/browser/navigate", headers=turn.headers, json={"url": "https://atlas.example/"}
+    )
+    [box] = boxes.boxes
+    url = "https://journal.example/news"
+    refused = await chat.post("/api/browser/navigate", headers=turn.headers, json={"url": url})
+    assert refused.status_code == 403
+    reply = await finish(druks_db, monkeypatch, turn, [browser_calls(url)["claude"]])
+
+    allowed = await click(chat, account.username, reply)
+    message = await turn.conversation.get_unanswered_message(druks_db)
+    assert await message.mark_delivered(druks_db)
+    await druks_db.commit()
+    opened = await chat.post("/api/browser/navigate", headers=turn.headers, json={"url": url})
+
+    assert (allowed.status_code, opened.status_code) == (200, 200)
+    assert opened.json()["readOnly"] == READ_ONLY_MESSAGE
+    assert box.added == [[third.id, third.site]]
+    assert box.files[f"/work/session/{third.id}.json"] == b"login"
+    assert boxes.boxes == [box]
+    assert boxes.requests[-1].headers["authorization"] == token_of(box)
+
+
 async def test_sign_in_makes_the_person_s_profile_and_opens_its_window(
     druks_db, account, turn, chat, monkeypatch, started
 ):
@@ -1407,10 +1442,9 @@ async def test_a_page_opens_with_the_profile_after_the_sign_in_of_its_card(
     reopened = await chat.post("/api/browser/navigate", headers=turn.headers, json={"url": url})
 
     assert (opened.status_code, reopened.status_code) == (200, 200)
-    recordings = await druks_db.scalars(
-        select(BrowserRecording.profile_id).order_by(BrowserRecording.id)
-    )
-    assert recordings.all() == [None, profile.id]
+    assert reopened.json()["readOnly"] == READ_ONLY_MESSAGE
+    [box] = boxes.boxes
+    assert box.added == [[profile.id, profile.site]]
 
 
 async def test_a_save_lets_no_agent_go_on_with_no_card_or_after_a_later_message(

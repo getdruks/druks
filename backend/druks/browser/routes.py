@@ -319,7 +319,7 @@ async def current_agent_browser(
     request: Request, session: SessionDep, conversation: TurnDep
 ) -> AgentBrowser:
     """The browser that the calling key drives: its call's browser, or in a Chat
-    turn the browser of the chat's last browser_navigate."""
+    turn the browser of the chat."""
     if conversation:
         return await AgentBrowser.get_for_chat(session, conversation)
     return await AgentBrowser.get_for_key(request.state.pat.token_prefix)
@@ -341,18 +341,17 @@ async def browser_navigate(
     url: Annotated[str, Body(embed=True, description="The page to open.")],
 ) -> dict:
     """Open a page in the browser's tab. A browser with a profile is signed in. Returns
-    the tab and its URL. In a chat, give only the address. When the person who asks has a
-    signed-in browser profile for the site of the page, the page opens with that profile,
-    in the chat's browser of that site. When the person has not allowed you on that
-    profile, the answer says what to tell the person, and you end your turn. A page of a
-    site with no profile opens in the chat's one browser with no profile, with nobody
-    signed in. So does a page of a site whose profile nobody is signed in to, and the
-    answer says so in notSignedIn. When such a page asks for a sign-in that the task
-    needs, call browser_sign_in. The chat keeps each browser until 15 minutes after its
-    last use. The other browser tools act on the browser of the last page that this tool
-    opened. In a chat, when the profile is read only, the answer says so in readOnly: tell
-    the person before you try to act. The answer's screenshot is a picture for the
-    person. Do not open it."""
+    the tab and its URL. In a chat, give only the address. The chat has one browser. It
+    holds the login of each signed-in browser profile that the person who asks allowed
+    you on in this chat. When that person has such a profile for the site of the page
+    and has not allowed you on it, the answer says what to tell the person, and you end
+    your turn. A page of a site with no profile opens with nobody signed in. So does a
+    page of a site whose profile nobody is signed in to, and the answer says so in
+    notSignedIn. When such a page asks for a sign-in that the task needs, call
+    browser_sign_in. The chat keeps its browser until 15 minutes after its last use. In
+    a chat, when the profile for the site of the page is read only, the answer says so
+    in readOnly: tell the person before you try to act on that site. The answer's
+    screenshot is a picture for the person. Do not open it."""
     profile = None
     if conversation:
         browser, profile = await AgentBrowser.navigate_in_chat(
@@ -366,7 +365,7 @@ async def browser_navigate(
         page |= await browser.record(
             pinchtab, f"Opened {address.hostname or browser.site or ''}{address.path}"
         )
-    if browser.is_read_only:
+    if profile and profile.is_ready and profile.is_read_only:
         page["readOnly"] = READ_ONLY_MESSAGE
     if profile and not profile.is_ready:
         page["notSignedIn"] = NOT_SIGNED_IN_MESSAGE.format(site=profile.site)
@@ -391,16 +390,15 @@ async def browser_sign_in(
         ),
     ],
 ) -> dict:
-    """Ask the person to sign in to the site of a page. Call it when the browser that
+    """Ask the person to sign in to the site of a page. Call it when the page that
     browser_navigate opened last in this chat needs a sign-in for the task: nobody is
-    signed in to the site, or the site signed the profile out. The browser of a profile
-    that the site signed out closes. The answer says what to tell the person, and you
-    end your turn."""
+    signed in to the site, or the site signed the profile out. The browser stays open.
+    The answer says what to tell the person, and you end your turn."""
     host = get_page_host(url)
     browser = await AgentBrowser.get_for_chat(session, conversation)
     profile = await BrowserProfile.lookup(session, account=conversation.account, host=host)
     ending = get_card_message(conversation, button="Sign in", action="signs in")
-    if not browser.profile_id:
+    if not browser.login_site:
         if not profile:
             site = BrowserProfile.get_site(host)
             return {"result": NO_PROFILE_MESSAGE.format(site=site, ending=ending)}
@@ -410,9 +408,13 @@ async def browser_sign_in(
         return {"result": HAS_PROFILE_MESSAGE.format(site=profile.site)}
     # A site can send its page to the sign-in page of another site. The profile and the
     # card are those of the site that the agent opened.
-    if not profile or profile.id != browser.profile_id:
-        raise exceptions.BrowserPageOutsideSiteError(url, browser.site)
-    await browser.close()
+    if not profile or profile.site != browser.login_site:
+        raise exceptions.BrowserPageOutsideSiteError(url, browser.login_site)
+    if not browser.holds(profile):
+        # The person signed in again after the page opened.
+        return {"result": HAS_PROFILE_MESSAGE.format(site=profile.site)}
+    # The browser stays open. browser_navigate puts the new state in it after the person
+    # signs in again.
     if not profile.is_shared:
         await profile.mark_stale()
         return {"result": SIGNED_OUT_OWN_MESSAGE.format(site=profile.site, ending=ending)}

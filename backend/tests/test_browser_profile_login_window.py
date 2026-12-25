@@ -202,29 +202,33 @@ async def test_window_saves_the_login_across_domains(chrome):
     assert identity["indexedDB"][0]["stores"][0]["records"][0]["value"] == "me"
 
 
+def make_login_cookie(site: str) -> dict:
+    return {
+        "domain": f".{site}",
+        "name": "login",
+        "value": site,
+        "path": "/",
+        "expires": -1,
+        "httpOnly": False,
+        "secure": True,
+        "sameSite": "Lax",
+    }
+
+
 async def test_add_login_keeps_the_open_page_and_exports_each_login(chrome, window_runtime):
     first = await create_session()
     second = await BrowserProfile.create(
         db_session(), account=None, site="journal.example", is_read_only=False
     )
     for profile in (first, second):
-        cookie = {
-            "domain": f".{profile.site}",
-            "name": "login",
-            "value": profile.site,
-            "path": "/",
-            "expires": -1,
-            "httpOnly": False,
-            "secure": True,
-            "sameSite": "Lax",
-        }
+        cookie = make_login_cookie(profile.site)
         origin = {
             "origin": f"https://{profile.site}",
             "localStorage": [{"name": "user", "value": profile.site}],
         }
         await profile.store_payload(json.dumps({"cookies": [cookie], "origins": [origin]}).encode())
 
-    await sessions.open_browser(first, env={}, proxy="")
+    await sessions.open_browser(first.site, [first], env={}, proxy="")
     [browser] = window_runtime.browsers
     login_cookie = chrome("""
         await page.goto("https://acme.example");
@@ -258,6 +262,89 @@ async def test_add_login_keeps_the_open_page_and_exports_each_login(chrome, wind
         assert origin["localStorage"] == [{"name": "user", "value": user}]
 
 
+async def test_export_keeps_a_domain_of_two_logins_as_each_login_had_it(chrome, window_runtime):
+    profiles = [
+        await create_session(),
+        await BrowserProfile.create(
+            db_session(), account=None, site="journal.example", is_read_only=False
+        ),
+    ]
+    for profile in profiles:
+        # Both sign-ins went through one sign-in service, each as its own person.
+        cookies = [
+            make_login_cookie(profile.site),
+            make_login_cookie("identity.example") | {"value": profile.site},
+        ]
+        await profile.store_payload(json.dumps({"cookies": cookies, "origins": []}).encode())
+
+    env = {"DRUKS_BROWSER_SITE": sessions.EACH_HOST}
+    await sessions.open_browser(None, profiles, env=env, proxy="")
+    [browser] = window_runtime.browsers
+
+    for profile in profiles:
+        state = json.loads(await sessions.export_state(browser, profile.site, profile))
+        assert {cookie["domain"]: cookie["value"] for cookie in state["cookies"]} == {
+            f".{profile.site}": profile.site,
+            ".identity.example": profile.site,
+        }
+
+
+async def test_read_only_drops_only_the_form_of_its_login(chrome):
+    profiles = []
+    for site, is_read_only in (("atlas.localhost", True), ("journal.localhost", False)):
+        profile = await BrowserProfile.create(
+            db_session(), account=None, site=site, is_read_only=is_read_only
+        )
+        cookie = make_login_cookie(site)
+        cookie["secure"] = False
+        await profile.store_payload(json.dumps({"cookies": [cookie], "origins": []}).encode())
+        profiles.append(profile)
+
+    atlas, journal = profiles
+    env = {
+        "DRUKS_BROWSER_SITE": sessions.EACH_HOST,
+        "DRUKS_BROWSER_READ_ONLY_LOGINS": json.dumps({atlas.id: atlas.site}),
+    }
+    await sessions.open_browser(None, profiles, env=env, proxy="")
+
+    requests = chrome("""
+        const requests = [];
+        const server = require("node:http").createServer((request, response) => {
+          if (request.url === "/") {
+            requests.push([request.method, request.headers.cookie]);
+          }
+          response.setHeader("Content-Type", "text/html");
+          response.end('<form method="post"><button>Send</button></form>');
+        });
+        await new Promise(resolve => server.listen(0, "127.0.0.1", resolve));
+        try {
+          for (const host of ["www.atlas.localhost", "journal.localhost"]) {
+            // Each host has its own tab, so the page that a form opens does not
+            // interrupt the next goto.
+            const tab = await context.newPage();
+            await tab.goto(`http://${host}:${server.address().port}/`);
+            const submitted = tab.waitForEvent(
+              host === "www.atlas.localhost" ? "requestfailed" : "requestfinished",
+              request => request.method() === "POST",
+            );
+            await tab.evaluate(() => document.forms[0].submit());
+            await submitted;
+          }
+          return requests;
+        } finally {
+          // Node does not exit while Chrome keeps a connection to the server.
+          server.closeAllConnections();
+          server.close();
+        }
+    """)
+
+    assert requests == [
+        ["GET", "login=atlas.localhost"],
+        ["GET", "login=journal.localhost"],
+        ["POST", "login=journal.localhost"],
+    ]
+
+
 async def test_profile_directory_opens_signed_in_and_becomes_storage_state(chrome, tmp_path):
     profile = await create_session()
     directory = tmp_path / "saved"
@@ -271,7 +358,7 @@ async def test_profile_directory_opens_signed_in_and_becomes_storage_state(chrom
     await db_session().flush()
     await db_session().refresh(profile)
 
-    await sessions.open_browser(profile, env={}, proxy="")
+    await sessions.open_browser(profile.site, [profile], env={}, proxy="")
 
     login_cookie = chrome("""
         await page.goto("https://acme.example");
