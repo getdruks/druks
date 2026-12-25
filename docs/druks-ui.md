@@ -597,7 +597,7 @@ draws inside another block:
 | `Columns` | A layout with the columns side by side. |
 | `Stack` | Its blocks, in order. |
 | `Action` | At the top of the context, an input for each of its fields. Under them, a button runs the action as the person who clicks it. See [Actions in Slack](#actions-in-slack). |
-| `Form` | At the top of the context, a form that sends on a button has an input for each of its fields. Under them, it has a button for its action and one for each of its extra actions. See [Actions in Slack](#actions-in-slack). |
+| `Form` | At the top of the context, a form that sends on a button has an input for each of its fields. It shows no `Fact` of the form. Under them, it has a button for its action and one for each of its extra actions. See [Actions in Slack](#actions-in-slack). |
 
 Every other block shows its text form. A value in a fact or a metric shows its
 text form and keeps its link. A `StatusValue` there shows only its words.
@@ -1680,11 +1680,11 @@ Druks refuses the form when the page function builds it.
 
 `extra_actions` are more buttons that send the same fields.
 
-A form sends all its fields. When its action calls a `PATCH` route, the form
-sends only the fields that the person changed. A field that a workflow or
-another person wrote after the form opened then keeps its new value. Give each
-field of such a route a default. The dialog of an `Action` with fields always
-sends all of them.
+A form sends all its fields. When its action calls a `PATCH` route, a form on
+a page sends only the fields that the person changed. A field that a workflow
+or another person wrote after the form opened then keeps its new value. Give
+each field of such a route a default. A form in Slack or Teams and the dialog
+of an `Action` with fields always send all of them.
 
 ```json
 {
@@ -1872,12 +1872,17 @@ day of the month as a full date, for example `?month=2026-12-01`. Take
 the current month in the person's time zone.
 
 ```python
-from datetime import date
+from datetime import date, datetime
+from zoneinfo import ZoneInfo
+
+from druks.accounts import Account, current_account
+from fastapi import Depends
 
 
 @ui.page("/visits")
-async def visits(month: date | None = None):
-    return ui.Page("Visits", blocks=[ui.Calendar(month or date.today(), items=[...])])
+async def visits(month: date | None = None, account: Account = Depends(current_account)):
+    today = datetime.now(ZoneInfo(account.local_timezone)).date()
+    return ui.Page("Visits", blocks=[ui.Calendar(month or today, items=[...])])
 ```
 
 ### Progress
@@ -2150,7 +2155,7 @@ class Facts:
   "block": "facts",
   "title": "Peer",
   "facts": [
-    {"label": "Name", "value": {"value": "text", "text": "peer-7", "description": "", "link": null}},
+    {"label": "Name", "value": {"value": "text", "text": "peer-7", "description": "", "link": null, "image": null}},
     {"label": "State", "value": {"value": "status", "label": "parked", "tone": "warning", "link": null}}
   ]
 }
@@ -2192,9 +2197,10 @@ class Table:
   "rows": [
     {
       "cells": [
-        {"value": "text", "text": "peer-7", "description": "", "link": {"block": "link", "label": "peer-7", "page": "peer", "arguments": {"peer_id": "7"}, "url": "", "subject": null, "tone": "default"}},
+        {"value": "text", "text": "peer-7", "description": "", "link": {"block": "link", "label": "peer-7", "page": "peer", "arguments": {"peer_id": "7"}, "url": "", "subject": null, "tone": "default"}, "image": null},
         {"value": "number", "number": 12.0, "unit": "", "tone": "neutral"}
       ],
+      "group": "",
       "detail": "",
       "key": ""
     }
@@ -2250,7 +2256,7 @@ class List:
 {
   "block": "list",
   "title": "Recent notes",
-  "items": [{"value": "text", "text": "Fan noise on rack 3.", "description": "", "link": null}]
+  "items": [{"value": "text", "text": "Fan noise on rack 3.", "description": "", "link": null, "image": null}]
 }
 ```
 
@@ -2312,7 +2318,7 @@ class TextValue:
 ```
 
 ```json
-{"value": "text", "text": "peer-7", "description": "the fastest peer", "link": null}
+{"value": "text", "text": "peer-7", "description": "the fastest peer", "link": null, "image": null}
 ```
 
 `link` is how a table cell, a fact, or a list item opens another page.
@@ -2371,7 +2377,7 @@ class SubjectStatus:
 ```
 
 ```json
-{"value": "subject_status", "subject": {"subjectType": "target", "subjectId": "7"}, "working": "auditing", "status": {"state": "failed", "run": "run-6f0a", "kind": "reports.audit", "agent": null, "label": "Audit", "canRetry": true, "gate": null, "failure": "The crawl timed out.", "reason": null, "triggeredAt": "2026-08-29T09:14:02Z", "finishedAt": "2026-08-29T09:16:02Z", "accountUsername": "operator", "phase": null, "phaseEndsAt": null}}
+{"value": "subject_status", "subject": {"subjectType": "target", "subjectId": "7"}, "working": "auditing", "default": "", "status": {"state": "failed", "run": "run-6f0a", "kind": "reports.audit", "agent": null, "label": "Audit", "canRetry": true, "gate": null, "failure": "The crawl timed out.", "reason": null, "triggeredAt": "2026-08-29T09:14:02Z", "finishedAt": "2026-08-29T09:16:02Z", "accountUsername": "operator", "phase": null, "phaseEndsAt": null}}
 ```
 
 The author writes `ui.SubjectStatus(target, working="auditing")`. Druks adds
@@ -2405,9 +2411,8 @@ the subject, and when the work fails. A workflow adds a line with a fact
 that has a `summary`:
 `await self.announce("note.printed", summary="Sent to the printer.")`.
 The summary is Markdown, and the label of the workflow shows after the time.
-A fact with no `summary` gives no line. Neither does a fact that the workflow
-announces with `is_feed_only=True`: it shows only on the Activity page. The
-note of an answer shows under its line.
+A fact with no `summary` gives no line. The note of an answer shows under its
+line.
 
 ### TimeValue
 

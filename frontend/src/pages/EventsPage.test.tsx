@@ -303,11 +303,11 @@ it('shows a recorded block context through the app pages, with no status it neve
       input_requested_at: '2026-09-09T15:00:00.123456Z', input_request: {
       presentation: 'in_app', controls: [{ id: 'approve', label: 'Approve', note_required: false }], context: [
         { block: 'facts', title: '', facts: [
-          { label: 'Pump', value: { value: 'text', text: 'Pump A', description: '', link: note } },
-          { label: 'Work', value: { value: 'subject_status', subject: { subjectType: 'note', subjectId: '7' }, working: 'summarizing' } },
+          { label: 'Pump', value: { value: 'text', text: 'Pump A', description: '', link: note, image: null } },
+          { label: 'Work', value: { value: 'subject_status', subject: { subjectType: 'note', subjectId: '7' }, working: 'summarizing', default: '' } },
         ] },
         { block: 'table', title: 'Readings', columns: [{ label: 'Hour', align: 'start' }], empty: null, select: '', actions: [],
-          rows: [{ cells: [{ value: 'number', number: 3, unit: 'bar', tone: 'neutral' }], detail: '', key: '' }] },
+          rows: [{ cells: [{ value: 'number', number: 3, unit: 'bar', tone: 'neutral' }], group: '', detail: '', key: '' }] },
         { block: 'action', label: 'Archive', operation: 'archive_note', arguments: { note_id: 7 }, fields: [],
           tone: 'default', confirm: '', refresh: 'page', link: null },
       ],

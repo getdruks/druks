@@ -23,7 +23,8 @@ export function Fields(props: { fields: (Field | Fact)[]; title?: string } & ({
   isReadOnly?: false
   values: Record<string, unknown>
   errors: Record<string, string>
-  resets: number
+  /** The key of each input that holds its own state, by the name of the field. */
+  resets: Record<string, string>
   onChange: (name: string, value: unknown) => void
   onBlur?: () => void
   layout?: 'stack' | 'prose' | 'row' | 'inplace'
@@ -113,7 +114,7 @@ export function Fields(props: { fields: (Field | Fact)[]; title?: string } & ({
           onBlur={isTyped(field) ? onBlur : undefined}
           describedBy={describedBy}
           isInvalid={Boolean(errors[field.name])}
-          resets={resets}
+          resets={resets[field.name]}
           isTitle={layout === 'prose' && index === 0}
           isInPlace={isInPlace}
         />
@@ -171,7 +172,7 @@ function FieldValue({ field, value: given }: { field: Field; value?: unknown }) 
     case 'radio': {
       const chosen = field.options.find((option) => option.value === value)
       if (!chosen) return null
-      return <Datum value={{ value: 'text', text: chosen.label, description: '', link: chosen.link ?? null }} />
+      return <Datum value={{ value: 'text', text: chosen.label, description: '', link: chosen.link ?? null, image: null }} />
     }
     case 'multi_select':
       return field.options.filter((option) => (value as string[]).includes(option.value))
@@ -237,7 +238,7 @@ function Input({
   onBlur?: () => void
   describedBy?: string
   isInvalid: boolean
-  resets: number
+  resets?: string
   isTitle: boolean
   isInPlace?: boolean
 }) {
@@ -668,7 +669,7 @@ function Rows({
   value: unknown
   onChange: (name: string, value: unknown) => void
   group: Record<string, string | undefined>
-  resets: number
+  resets?: string
 }) {
   const rows = (field.isMany ? value : value ? [value] : []) as Record<string, unknown>[]
   const send = (next: Record<string, unknown>[]) =>

@@ -1,4 +1,5 @@
 import { ChevronLeft, ChevronRight } from 'lucide-react'
+import { useContext } from 'react'
 import { Link } from 'wouter'
 
 import type { TimelineItem } from '../api/types'
@@ -6,6 +7,7 @@ import { zonedInput } from '../lib/format'
 import { useFormatters } from '../lib/preferences'
 import { useRawLocation } from '../lib/useRawLocation'
 import { LinkControl } from './LinkControl'
+import { PagesContext } from './pages'
 import './Calendar.css'
 
 const WEEKDAYS = ['Mon', 'Tue', 'Wed', 'Thu', 'Fri', 'Sat', 'Sun']
@@ -15,6 +17,7 @@ const MONTH_CONTROL = 'druks-button druks-button--quiet druks-button--icon-only 
 export function Calendar({ month, items }: { month: string; items: TimelineItem[] }) {
   const { timezone, clockTime } = useFormatters()
   const { path, base, search } = useRawLocation()
+  const { isOnPage } = useContext(PagesContext)
   const today = zonedInput(new Date().toISOString(), timezone).slice(0, 10)
   const days = new Map<string, TimelineItem[]>()
   for (const item of items) {
@@ -40,7 +43,8 @@ export function Calendar({ month, items }: { month: string; items: TimelineItem[
     weeks.push(week)
   } while (cursor.getUTCMonth() === first.getUTCMonth())
 
-  /** The address of the same page one month before or after this month. */
+  /** The address of the same page one month before or after this month. Only the page
+   * itself reads the month from its address. */
   function getMonthHref(offset: number) {
     const target = new Date(first)
     target.setUTCMonth(first.getUTCMonth() + offset)
@@ -52,13 +56,17 @@ export function Calendar({ month, items }: { month: string; items: TimelineItem[
   return (
     <div className="dui-calendar">
       <div className="dui-month">
-        <Link className={MONTH_CONTROL} href={getMonthHref(-1)} aria-label="Previous month">
-          <ChevronLeft size={16} aria-hidden="true" />
-        </Link>
+        {isOnPage && (
+          <Link className={MONTH_CONTROL} href={getMonthHref(-1)} aria-label="Previous month">
+            <ChevronLeft size={16} aria-hidden="true" />
+          </Link>
+        )}
         <h2>{title}</h2>
-        <Link className={MONTH_CONTROL} href={getMonthHref(1)} aria-label="Next month">
-          <ChevronRight size={16} aria-hidden="true" />
-        </Link>
+        {isOnPage && (
+          <Link className={MONTH_CONTROL} href={getMonthHref(1)} aria-label="Next month">
+            <ChevronRight size={16} aria-hidden="true" />
+          </Link>
+        )}
       </div>
       <div className="dui-weeks">
         <table aria-label={title}>

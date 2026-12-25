@@ -135,9 +135,9 @@ async def get_activity_for_blocks(
     """What happened to the subject of each ``SubjectActivity`` in ``blocks``, by the
     identity of that subject, for ``account``, newest first. A subject that the account
     cannot see has nothing. Each entry holds ``when``, the ``topic`` and the ``facts`` of
-    one event, and the label of its workflow and of what that workflow is about. The
-    block writes the sentence. An entry of a related subject, as
-    ``list_related_subjects`` gives them, links to it in ``row``."""
+    one event, and the label of its workflow and of what that workflow is about. An
+    entry of a related subject, as ``list_related_subjects`` gives them, has its key and
+    its identity in ``row``. The block writes the sentence and the link."""
     # Two blocks can show one subject with two limits. One read serves the longer one.
     limits = {}
     for block in iter_parts(blocks, ui.SubjectActivity):
@@ -174,7 +174,10 @@ async def get_activity_for_blocks(
                 entry["workflow_label"] = workflow.get_label()
                 entry["subject_label"] = workflow.get_subject_label() or entry["subject_label"]
             if row := related.get((event.subject_type, event.subject_id)):
-                entry["row"] = ui.Link(row.key, subject=row).model_dump(mode="json", by_alias=True)
+                entry["row"] = {
+                    "key": row.key,
+                    "subject": {"subject_type": event.subject_type, "subject_id": event.subject_id},
+                }
             entries.append(entry)
     return activity
 

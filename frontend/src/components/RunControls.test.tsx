@@ -119,13 +119,14 @@ describe('InAppReview', () => {
         block: 'facts',
         title: 'The note',
         facts: [
-          { label: 'Body', value: { value: 'text', text: 'Fan noise on rack 3.', description: '', link: null } },
+          { label: 'Body', value: { value: 'text', text: 'Fan noise on rack 3.', description: '', link: null, image: null } },
           {
             label: 'Work',
             value: {
               value: 'subject_status',
               subject: { subjectType: 'note', subjectId: '7' },
               working: 'summarizing',
+              default: '',
               status: {
                 state: 'parked',
                 run: 'run-123',
@@ -157,8 +158,10 @@ describe('InAppReview', () => {
                 text: 'Note 7',
                 description: '',
                 link: { block: 'link', label: '', page: 'note', arguments: { note_id: '7' }, url: '', subject: null },
+                image: null,
               },
             ],
+            group: '',
             detail: '',
             key: '',
           },
@@ -167,10 +170,12 @@ describe('InAppReview', () => {
         select: '',
         actions: [],
       },
+      { block: 'calendar', month: '2026-12-01', items: [] },
     ]
     render(
       <PagesContext.Provider
         value={{
+          isOnPage: true,
           app: 'field_notes',
           pages: [
             { name: 'note', label: 'note', path: '/field_notes/notes/{note_id}', parent: '', order: 0, subjectType: 'note' },
@@ -189,6 +194,8 @@ describe('InAppReview', () => {
     expect(screen.getByText('Needs you')).toBeTruthy()
     expect(screen.getByRole('table', { name: 'Notes' })).toBeTruthy()
     expect(screen.getByRole('link', { name: 'Note 7' }).getAttribute('href')).toBe('/field_notes/notes/7')
+    expect(screen.getByRole('table', { name: 'December 2026' })).toBeTruthy()
+    expect(screen.queryByRole('link', { name: 'Next month' })).toBeNull()
     expect(screen.queryByText('Critique')).toBeNull()
   })
 

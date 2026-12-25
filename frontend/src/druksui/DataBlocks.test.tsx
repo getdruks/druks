@@ -1,7 +1,7 @@
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query'
 import { act, cleanup, fireEvent, render, screen, waitFor, within } from '@testing-library/react'
 import { afterEach, describe, expect, it, vi } from 'vitest'
-import { Route, Router } from 'wouter'
+import { Router } from 'wouter'
 import { memoryLocation } from 'wouter/memory-location'
 
 import { api } from '../api/client'
@@ -42,7 +42,7 @@ function renderBlocks(blocks: Block[], operations: Operation[] = []) {
   )
 }
 
-const TEXT: Value = { value: 'text', text: 'peer-7', description: '', link: null }
+const TEXT: Value = { value: 'text', text: 'peer-7', description: '', link: null, image: null }
 const NUMBER: Value = { value: 'number', number: 1234, unit: 'ms', tone: 'neutral' }
 const STATUS: Value = { value: 'status', label: 'parked', tone: 'warning', link: null }
 const TIME: Value = { value: 'time', when: '2026-08-29T09:14:02Z', empty: '' }
@@ -71,6 +71,7 @@ function subjectStatus(facts: Partial<SubjectStatus>): SubjectStatusValue {
     value: 'subject_status',
     subject: { subjectType: 'note', subjectId: '7' },
     working: 'auditing',
+    default: '',
     status: status(facts),
   }
 }
@@ -90,7 +91,7 @@ describe('values', () => {
         block: 'table',
         title: '',
         columns: cells.map((_value, index) => ({ label: `c${index}`, align: 'start' as const })),
-        rows: [{ cells, detail: '', key: '' }],
+        rows: [{ cells, group: '', detail: '', key: '' }],
         empty: null,
         select: '',
         actions: [],
@@ -123,8 +124,10 @@ describe('values', () => {
                   url: '',
                   subject: null,
                 },
+                image: null,
               },
             ],
+            group: '',
             detail: '',
             key: '',
           },
@@ -192,9 +195,10 @@ describe('values', () => {
             { label: 'Do', align: 'start' },
           ],
           rows: [
-            { cells: [TEXT, STATUS], detail: 'First peer', key: '' },
+            { cells: [TEXT, STATUS], group: '', detail: 'First peer', key: '' },
             {
               cells: [NUMBER, { value: 'controls', controls: [action] }],
+              group: '',
               detail: 'Second peer',
               key: '',
             },
@@ -236,9 +240,10 @@ describe('values', () => {
           title: 'Peers',
           columns: [{ label: 'Peer', align: 'start' }],
           rows: [
-            { cells: [TEXT], detail: 'First peer', key: '7' },
+            { cells: [TEXT], group: '', detail: 'First peer', key: '7' },
             {
-              cells: [{ value: 'text', text: 'peer-9', description: '', link: null }],
+              cells: [{ value: 'text', text: 'peer-9', description: '', link: null, image: null }],
+              group: '',
               detail: 'Second peer',
               key: '9',
             },
@@ -283,6 +288,7 @@ describe('values', () => {
               url: '',
               subject: { subjectType: 'note', subjectId: '7' },
             },
+            image: null,
           },
         ],
       },
@@ -320,7 +326,7 @@ describe('values', () => {
         block: 'table',
         title: '',
         columns: [{ label: 'Peer', align: 'start' }, { label: 'Status', align: 'start' }],
-        rows: [{ cells: [TEXT, finished], detail: '', key: '' }],
+        rows: [{ cells: [TEXT, finished], group: '', detail: '', key: '' }],
         empty: null,
         select: '',
         actions: [],
@@ -440,6 +446,7 @@ describe('values', () => {
               text: 'human-gates',
               description: 'a run waits for a person',
               link: null,
+              image: null,
             },
           },
         ],
@@ -467,24 +474,6 @@ describe('values', () => {
 
     expect(container.querySelector('.dui-number-danger')).toBeTruthy()
   })
-
-  it('marks the numbers on the page of one row, and on no other page', () => {
-    const numbers: Block[] = [
-      { block: 'metrics', title: '', metrics: [{ label: 'Visits', value: NUMBER, description: 'in 6 days' }] },
-    ]
-    const list = renderBlocks(numbers)
-    expect(list.container.querySelector('.dui-metrics')).toBeTruthy()
-    expect(list.container.querySelector('.dui-metrics-row-page')).toBeNull()
-    list.unmount()
-
-    const { hook } = memoryLocation({ path: '/field_notes/notes/7' })
-    const row = render(
-      <Router hook={hook}>
-        <Route path="/field_notes/notes/:note_id"><Blocks blocks={numbers} /></Route>
-      </Router>,
-    )
-    expect(row.container.querySelector('.dui-metrics-row-page')).toBeTruthy()
-  })
 })
 
 describe('Table', () => {
@@ -493,7 +482,7 @@ describe('Table', () => {
     title: 'Peers',
     columns: [{ label: 'Peer', align: 'start' }],
     rows: [
-      { cells: [TEXT], detail: '## First peer\n\n[Open the note](/field_notes/notes/7)', key: '' },
+      { cells: [TEXT], group: '', detail: '## First peer\n\n[Open the note](/field_notes/notes/7)', key: '' },
       {
         cells: [
           {
@@ -508,8 +497,10 @@ describe('Table', () => {
               url: '',
               subject: null,
             },
+            image: null,
           },
         ],
+        group: '',
         detail: 'Second peer',
         key: '',
       },
@@ -542,7 +533,7 @@ describe('Table', () => {
       ...peers,
       title: 'Products',
       columns: [{ label: 'Product', align: 'start' }, { label: 'Status', align: 'start' }],
-      rows: [{ cells: [title, state], detail: '', key: '' }],
+      rows: [{ cells: [title, state], group: '', detail: '', key: '' }],
     }])
 
     expect(screen.getByRole('link', { name: 'Desk' }).nextElementSibling?.textContent).toBe(failure)
@@ -550,7 +541,7 @@ describe('Table', () => {
   })
 
   it('starts each group of adjacent rows with a header across all columns, which keeps its link', () => {
-    const row = { cells: [TEXT, NUMBER], detail: '', key: '' }
+    const row = { cells: [TEXT, NUMBER], group: '', detail: '', key: '' }
     renderBlocks([{
       ...peers,
       columns: [...peers.columns, { label: 'Count', align: 'end' }],
@@ -563,9 +554,20 @@ describe('Table', () => {
     expect(screen.getByRole('link', { name: 'Shop' }).getAttribute('href')).toBe('/field_notes/notes/9')
   })
 
+  it('heads and names a row with its title, also when another column stands first', () => {
+    renderBlocks([{
+      ...peers,
+      columns: [{ label: 'Count', align: 'end' }, ...peers.columns],
+      rows: [{ cells: [NUMBER, { ...shop, isTitle: true }], group: '', detail: 'A shop', key: '' }],
+    }])
+    const head = screen.getByRole('rowheader')
+    expect(head.textContent).toBe('Shop')
+    expect(within(head).getByRole('button', { name: 'Show details for Shop' })).toBeTruthy()
+  })
+
   it('shows the small copy of the picture before the title and the description below it', () => {
     const value = { ...shop, image: logo, description: 'Stage: Ready' }
-    renderBlocks([{ ...peers, rows: [{ cells: [value], detail: '', key: '' }] }])
+    renderBlocks([{ ...peers, rows: [{ cells: [value], group: '', detail: '', key: '' }] }])
 
     const name = screen.getByRole('link', { name: 'Shop' })
     expect(name.parentElement?.previousElementSibling?.getAttribute('src')).toBe('/api/files/logo/thumbnail')
@@ -573,7 +575,7 @@ describe('Table', () => {
   })
 
   it('shows the picture mark when the small copy is missing', () => {
-    const { container } = renderBlocks([{ ...peers, rows: [{ cells: [{ ...shop, image: logo }], detail: '', key: '' }] }])
+    const { container } = renderBlocks([{ ...peers, rows: [{ cells: [{ ...shop, image: logo }], group: '', detail: '', key: '' }] }])
     fireEvent.error(container.querySelector('img')!)
     expect(screen.getByRole('img', { name: logo.name }).querySelector('svg')).toBeTruthy()
     expect(container.querySelector('img')).toBeNull()
@@ -581,24 +583,15 @@ describe('Table', () => {
 
   it('shows a play mark for a video', () => {
     const video = { ...logo, name: 'intro.mp4', contentType: 'video/mp4' }
-    renderBlocks([{ ...peers, rows: [{ cells: [{ ...shop, image: video }], detail: '', key: '' }] }])
+    renderBlocks([{ ...peers, rows: [{ cells: [{ ...shop, image: video }], group: '', detail: '', key: '' }] }])
     expect(screen.getByRole('img', { name: video.name }).querySelector('.lucide-play')).toBeTruthy()
-  })
-
-  it('marks the head of the column with the pictures, also when it is not the first one', () => {
-    renderBlocks([{
-      ...peers,
-      columns: [{ label: 'Hour', align: 'start' }, ...peers.columns],
-      rows: [{ cells: [TEXT, { ...shop, image: logo }], detail: '', key: '' }],
-    }])
-    expect(screen.getAllByRole('columnheader').map((head) => 'illustrated' in head.dataset)).toEqual([false, true])
   })
 
   it('reserves an empty square only in the column with pictures', () => {
     const { container } = renderBlocks([{
       ...peers,
       columns: [...peers.columns, { label: 'City', align: 'start' }],
-      rows: [shop, { ...shop, image: logo }].map((value) => ({ cells: [value, TEXT], detail: '', key: '' })),
+      rows: [shop, { ...shop, image: logo }].map((value) => ({ cells: [value, TEXT], group: '', detail: '', key: '' })),
     }])
     expect(container.querySelectorAll('th .dui-thumbnail[aria-hidden]')).toHaveLength(1)
     expect(container.querySelector('td .dui-thumbnail')).toBeNull()
@@ -620,7 +613,7 @@ describe('Table', () => {
     })
     try {
       const chips = [{ ...shop, image: logo }, { ...shop, text: 'Desk' }, { ...shop, text: 'Store' }]
-      renderBlocks([{ ...peers, rows: [{ cells: [chips], detail: '', key: '' }] }])
+      renderBlocks([{ ...peers, rows: [{ cells: [chips], group: '', detail: '', key: '' }] }])
       cellWidth = 200
       act(() => resize())
       expect(screen.queryByRole('button', { name: /^\+/ })).toBeNull()
@@ -686,7 +679,7 @@ describe('Table', () => {
         block: 'table',
         title: 'Peers',
         columns: [{ label: 'Peer', align: 'start' }],
-        rows: [{ cells: [TEXT], detail: '', key: '' }],
+        rows: [{ cells: [TEXT], group: '', detail: '', key: '' }],
         empty: null,
         select: '',
         actions: [],
@@ -708,7 +701,7 @@ describe('Table', () => {
           { label: 'Peer', align: 'start' },
           { label: 'Answers', align: 'end' },
         ],
-        rows: [{ cells: [TEXT, NUMBER], detail: '', key: '' }],
+        rows: [{ cells: [TEXT, NUMBER], group: '', detail: '', key: '' }],
         empty: null,
         select: '',
         actions: [],
@@ -725,7 +718,7 @@ describe('Table', () => {
   })
 
   it('opens the first row that has a detail and skips a row without one', () => {
-    const plain = { cells: [NUMBER], detail: '', key: '' }
+    const plain = { cells: [NUMBER], group: '', detail: '', key: '' }
     renderBlocks([{ ...peers, rows: [plain, ...peers.rows] }])
 
     const table = screen.getByRole('table')
@@ -783,7 +776,7 @@ describe('Table', () => {
 
   it('shows a panel only for the table with details', () => {
     renderBlocks([
-      { ...peers, title: 'Totals', rows: [{ cells: [NUMBER], detail: '', key: '' }] },
+      { ...peers, title: 'Totals', rows: [{ cells: [NUMBER], group: '', detail: '', key: '' }] },
       peers,
     ])
 
@@ -793,7 +786,8 @@ describe('Table', () => {
   describe('with more than ten rows', () => {
     function peerRows(count: number, isSelectable = false): TableRow[] {
       return Array.from({ length: count }, (_, index) => ({
-        cells: [{ value: 'text', text: `Peer ${index + 1}`, description: '', link: null }],
+        cells: [{ value: 'text', text: `Peer ${index + 1}`, description: '', link: null, image: null }],
+        group: '',
         detail: `Detail ${index + 1}`,
         key: isSelectable ? String(index + 1) : '',
       }))

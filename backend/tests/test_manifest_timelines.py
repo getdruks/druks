@@ -7,7 +7,7 @@ from druks.manifests.check import check_manifests
 from druks.manifests.exceptions import ManifestError
 from druks.testing import asgi_client
 from test_manifest_apps import APP_FILE, add_row, call_as, load_records, mount_app_files
-from test_manifest_counts import TRACKER
+from test_manifest_counts import COUNTED_ITEMS
 
 NOTE_TIMELINE = """
 navigation: [Lead, LeadNote]
@@ -170,7 +170,7 @@ async def test_the_switch_opens_the_timeline_by_address(manifests, declared_serv
 )
 def test_the_check_refuses_an_invalid_timeline(tmp_path, timeline, reason):
     """The refusal identifies the missing or invalid time field on Product."""
-    tracker = TRACKER.replace(
+    tracker = COUNTED_ITEMS.replace(
         "  - name: Product", f"  - name: Product\n    views:\n      - timeline: {timeline}"
     )
     path = tmp_path / "tracker.yaml"

@@ -792,6 +792,8 @@ class Run(Base):
         ask = self.input_request
         if not ask:
             raise ValueError(f"run {self.id} is not parked on an ask")
+        if ask.get("presentation") != "in_app":
+            return ask
         if "controls" in ask:
             # A question that parked before a control kept its label shows the same words.
             controls = [
@@ -799,8 +801,6 @@ class Run(Base):
                 for control in ask["controls"]
             ]
             ask = ask | {"controls": controls}
-        if ask.get("presentation") != "in_app":
-            return ask
         artifact = await Artifact.get_latest_for_run(self.session, self.id)
         return {
             "label": f"Review: {artifact.title}" if artifact else "Review",
@@ -878,27 +878,6 @@ class Run(Base):
         names an approver, only that account can."""
         return self.input_request.get("approver") in (None, account.username)
 
-    async def get_answer_message(self, control: str) -> str:
-        """The sentence that a person reads after the answer ``control`` to the question
-        that this run waits on. It names the subject of the run in bold, or the workflow
-        of a run with no subject. It says what the person chose in the words of the
-        button of the control."""
-        # A person can rename the row while the question is open.
-        subject = await self.get_subject()
-        row = subject and await self.workflow.subject.get_or_none(id=subject["id"])
-        name = row.key if row else self.label
-
-        ask = await self.get_ask()
-        [label] = [offered["label"] for offered in ask["controls"] if offered["id"] == control]
-        match label:
-            case "Approve":
-                return f"**{name}** approved."
-            case "Reject":
-                return f"**{name}** rejected."
-            case "Request changes":
-                return f"Changes requested for **{name}**."
-        return f"Answer sent for **{name}**."
-
     async def close_park_notifications(self) -> None:
         """Queue the close of the messages that ask the question this run is parked on, in
         the session's transaction. The fixed id makes a repeat a no-op. A step that runs
@@ -937,8 +916,9 @@ class Run(Base):
                 topic=self.input_gate,
                 idempotency_key=f"{self.input_gate}:{self.input_requested_at}",
             )
-        except BaseException:
-            # No reply went out, so the round is still open to the next resumer.
+        except Exception:
+            # No reply went out, so the round is still open to the next resumer. A
+            # cancelled request keeps the claim: DBOS sends in a thread, which goes on.
             await get_client().delete(claim)
             raise
         return True

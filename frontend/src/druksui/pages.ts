@@ -26,6 +26,9 @@ export const PagesContext = createContext<{
   }
   /** The path of the page, when the browser's address is not the page's own. */
   path?: string
+  /** Whether the blocks are those of the page at the browser's address, and not those of
+   * a question, a chat or an event. */
+  isOnPage?: boolean
 }>({
   app: '',
   pages: [],

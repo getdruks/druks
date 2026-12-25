@@ -1,6 +1,5 @@
 import { File, ImageIcon, PanelRightOpen, Play } from 'lucide-react'
 import { useContext, useEffect, useId, useLayoutEffect, useRef, useState, type ReactNode } from 'react'
-import { useParams } from 'wouter'
 
 import type {
   Action,
@@ -116,7 +115,9 @@ export function SubjectStatus({
     )
     return (
       <span className="dui-value">
-        <span className="dui-subject-status dui-status-danger">{label}</span>
+        <span className="dui-subject-status dui-status-danger" data-failure-line={hasFailureLine || undefined}>
+          {label}
+        </span>
         {failure && !hasFailureLine && <span className="dui-value-desc">{failure}</span>}
       </span>
     )
@@ -398,6 +399,8 @@ export function Chart({
   const baseline = place(0)
   // The bars of more than one series are too narrow for a number each.
   const barValues = kind === 'bar' && series.length === 1 ? series[0]!.points : []
+  const barTexts = barValues.map((value) => value.toLocaleString(undefined, { maximumFractionDigits: 20 }))
+  const longestText = Math.max(0, ...barTexts.map((text) => text.length))
   return (
     <figure className="dui-chart" data-kind={kind}>
       {caption}
@@ -410,10 +413,12 @@ export function Chart({
                 style={{
                   left: `${(index / wide) * 100}%`,
                   width: `${100 / wide}%`,
+                  // Zero on a chart where the longest number is wider than its bar's share.
+                  maxWidth: `calc((${100 / wide}% - ${longestText + 1}ch) * 9999)`,
                   bottom: `${(1 - Math.min(place(value), baseline) / PLOT_HEIGHT) * 100}%`,
                 }}
               >
-                {value.toLocaleString(undefined, { maximumFractionDigits: 20 })}
+                {barTexts[index]}
               </span>
             ))}
           </div>
@@ -519,11 +524,9 @@ export function ImageGallery({ title, images }: { title: string; images: ImageBl
 }
 
 export function Metrics({ title, metrics }: { title: string; metrics: Metric[] }) {
-  // Only the page of one row has a parameter in its address.
-  const isOnRowPage = Object.keys(useParams()).length > 0
   if (!metrics.length) return null
   return (
-    <div className={isOnRowPage ? 'dui-metrics dui-metrics-row-page' : 'dui-metrics'}>
+    <div className="dui-metrics">
       {title && <h3 className="dui-block-title">{title}</h3>}
       <dl className="dui-metric-row">
         {metrics.map((metric) => (
@@ -593,6 +596,12 @@ export function Table({
     const cell = row.cells[index]
     return !Array.isArray(cell) && cell?.value === 'text' && cell.image
   }))
+  const titleIndex = columns.findIndex((_, index) => rows.some((row) => {
+    const cell = row.cells[index]
+    return !Array.isArray(cell) && cell?.value === 'text' && cell.isTitle
+  }))
+  // The title of a row heads it and names it. With no title, its first cell does.
+  const headIndex = Math.max(0, titleIndex)
   const groups: { group: TableRow['group']; groupRows: TableRow[]; firstIndex: number }[] = []
   pageRows.forEach((row, index) => {
     const last = groups.at(-1)
@@ -705,7 +714,7 @@ export function Table({
                   key={index}
                   scope="col"
                   data-align={column.align}
-                  data-illustrated={imageColumns[index] || undefined}
+                  data-title={index === titleIndex || undefined}
                 >
                   {column.label}
                 </th>
@@ -727,6 +736,7 @@ export function Table({
                   row={row}
                   columns={columns}
                   imageColumns={imageColumns}
+                  headIndex={headIndex}
                   isSelectable={isSelectable}
                   isSelected={chosen.includes(row.key)}
                   onSelect={toggle}
@@ -746,7 +756,7 @@ export function Table({
   return (
     <div className="dui-table-with-detail">
       {table}
-      <aside id={detailId} className="dui-row-detail druks-panel" aria-label={rowName(currentRow)} aria-live="polite">
+      <aside id={detailId} className="dui-row-detail druks-panel" aria-label={rowName(currentRow, headIndex)} aria-live="polite">
         <Markdown source={currentRow.detail} />
       </aside>
     </div>
@@ -757,11 +767,11 @@ function rowKey(row: TableRow, index: number): string {
   return row.key ? `key:${row.key}` : `index:${index}`
 }
 
-function rowName(row: TableRow): string {
-  const first = row.cells[0]
-  if (Array.isArray(first)) return first.map((chip) => chip.text).join(', ')
-  if (first?.value === 'text') return first.text
-  if (first?.value === 'status') return first.label
+function rowName(row: TableRow, headIndex: number): string {
+  const head = row.cells[headIndex]
+  if (Array.isArray(head)) return head.map((chip) => chip.text).join(', ')
+  if (head?.value === 'text') return head.text
+  if (head?.value === 'status') return head.label
   return row.key
 }
 
@@ -769,6 +779,7 @@ function Row({
   row,
   columns,
   imageColumns,
+  headIndex,
   isSelectable,
   isSelected,
   onSelect,
@@ -779,6 +790,7 @@ function Row({
   row: TableRow
   columns: TableColumn[]
   imageColumns: boolean[]
+  headIndex: number
   isSelectable: boolean
   isSelected: boolean
   onSelect: (key: string, isSelected: boolean) => void
@@ -786,7 +798,7 @@ function Row({
   detailId: string
   onShowDetail: () => void
 }) {
-  const name = rowName(row)
+  const name = rowName(row, headIndex)
   return (
     <tr
       data-selected={isSelected ? 'true' : undefined}
@@ -809,7 +821,8 @@ function Row({
         </td>
       )}
       {row.cells.map((cell, place) => {
-        const Tag = place === 0 ? 'th' : 'td'
+        const isHead = place === headIndex
+        const Tag = isHead ? 'th' : 'td'
         let content
         if (Array.isArray(cell)) content = <Chips values={cell} />
         else if (cell.value === 'subject_status') content = <SubjectStatus value={cell} cells={row.cells} />
@@ -823,9 +836,9 @@ function Row({
           )
         }
         return (
-          <Tag key={place} scope={place === 0 ? 'row' : undefined} data-align={columns[place]?.align}>
+          <Tag key={place} scope={isHead ? 'row' : undefined} data-align={columns[place]?.align}>
             {content}
-            {place === 0 && row.detail && (
+            {isHead && row.detail && (
               <button
                 type="button"
                 className="dui-show-detail druks-button druks-button--compact druks-button--icon-only"

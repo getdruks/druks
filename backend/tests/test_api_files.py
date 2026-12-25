@@ -201,6 +201,28 @@ async def test_a_picture_that_pillow_cannot_read_stays_with_no_small_copy(
     assert not storage.thumbnail_path(file.id).exists()
 
 
+async def test_a_picture_whose_small_copy_cannot_be_written_stays_with_no_part_of_one(
+    druks_client, picture, monkeypatch
+):
+    def write_a_part(image, path, format):
+        path.write_bytes(b"part")
+        raise OSError("No space left on device")
+
+    monkeypatch.setattr(Image.Image, "save", write_a_part)
+
+    file = await File.create(
+        name="logo.png",
+        content_type="image/png",
+        content=picture,
+        app="field_notes",
+        uploaded_by=None,
+    )
+
+    storage = get_file_storage()
+    assert storage.open(file.id) == picture
+    assert not storage.thumbnail_path(file.id).exists()
+
+
 async def test_a_text_file_has_no_thumbnail(druks_client):
     file = await File.create(
         name="note.txt",

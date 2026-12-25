@@ -172,7 +172,7 @@ describe('every V1 renderer', () => {
         ]}
         values={{ photos }}
         errors={{ photos: 'The upload failed. Try again.' }}
-        resets={0}
+        resets={{}}
         onChange={change}
       />,
     )

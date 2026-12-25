@@ -24,11 +24,11 @@ const DECEMBER: Block = {
   }],
 }
 
-function renderCalendar() {
+function renderCalendar(isOnPage = true) {
   const memory = memoryLocation({ path: '/desk/lead?view=calendar&team=a%26b&month=2026-12-01', record: true })
   render(
     <Router hook={memory.hook} searchHook={memory.searchHook}>
-      <PagesContext.Provider value={{ app: 'desk', pages: [], operations: [] }}>
+      <PagesContext.Provider value={{ app: 'desk', pages: [], operations: [], isOnPage }}>
         <Blocks blocks={[DECEMBER]} />
       </PagesContext.Provider>
     </Router>,
@@ -77,4 +77,11 @@ describe('Calendar', () => {
       expect(memory.history?.at(-1)).toBe(`/desk/lead?view=calendar&team=a%26b&month=${month}`)
     },
   )
+
+  it('has no arrows outside a page, where nothing reads the month from the address', () => {
+    renderCalendar(false)
+    expect(screen.getByRole('table', { name: 'December 2026' })).toBeTruthy()
+    expect(screen.queryByRole('link', { name: 'Previous month' })).toBeNull()
+    expect(screen.queryByRole('link', { name: 'Next month' })).toBeNull()
+  })
 })

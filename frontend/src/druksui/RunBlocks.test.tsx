@@ -59,6 +59,12 @@ describe('SubjectActivity', () => {
 
     expect(screen.getByText('Nothing happened yet.')).toBeTruthy()
   })
+
+  it('shows nothing for a stored block, which has no lines', () => {
+    renderBlocks([{ block: 'subject_activity', subject: { subjectType: 'note', subjectId: '7' }, limit: 100 }])
+
+    expect(screen.queryByText('Nothing happened yet.')).toBeNull()
+  })
 })
 
 describe('Timeline', () => {

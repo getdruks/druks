@@ -21,7 +21,7 @@ from test_manifest_apps import (
     read_table,
 )
 
-TRACKER = """
+COUNTED_ITEMS = """
 records:
   - name: Product
     columns: [name, items, open_items]
@@ -96,7 +96,7 @@ metrics: [peers]
 async def test_the_list_counts_each_roadmap_and_its_open_items(
     manifests, declared_services, druks_db
 ):
-    records = await load_records(manifests, druks_db, "roadmap_counts", TRACKER)
+    records = await load_records(manifests, druks_db, "roadmap_counts", COUNTED_ITEMS)
     first = await add_row(druks_db, records.Product, {"name": "First"})
     second = await add_row(druks_db, records.Product, {"name": "Second"})
     for code, state in [("a", "open"), ("b", "closed"), ("c", "open")]:
@@ -115,7 +115,7 @@ async def test_the_list_counts_each_roadmap_and_its_open_items(
 
 
 async def test_one_query_counts_both_columns_for_all_rows(manifests, declared_services, druks_db):
-    records = await load_records(manifests, druks_db, "count_queries", TRACKER)
+    records = await load_records(manifests, druks_db, "count_queries", COUNTED_ITEMS)
     for name in ("One", "Two", "Three"):
         owner = await add_row(druks_db, records.Product, {"name": name})
         await add_row(druks_db, records.Item, {"_product_id": owner, "code": "a", "state": "open"})
@@ -131,7 +131,7 @@ async def test_one_query_counts_both_columns_for_all_rows(manifests, declared_se
 async def test_numbers_follow_two_lists_and_count_over_another_count(
     manifests, declared_services, druks_db
 ):
-    tracker = TRACKER.replace(
+    tracker = COUNTED_ITEMS.replace(
         "name, items, open_items", "name, total, highest, middle, typical"
     ).replace(
         "  - name: Item",
@@ -176,7 +176,7 @@ async def test_numbers_follow_two_lists_and_count_over_another_count(
 
 
 async def test_a_filter_reads_a_counted_field_of_the_row(manifests, declared_services, druks_db):
-    tracker = TRACKER.replace("name, items, open_items", "name, matching").replace(
+    tracker = COUNTED_ITEMS.replace("name, items, open_items", "name, matching").replace(
         "  - name: Item",
         """      - name: matching
         type: number
@@ -203,7 +203,9 @@ async def test_a_link_matches_one_row_or_any_row_in_the_list(
     manifests, declared_services, druks_db
 ):
     tracker = (
-        TRACKER.replace("name, items, open_items", "name, votes, first_votes, other_votes").replace(
+        COUNTED_ITEMS.replace(
+            "name, items, open_items", "name, votes, first_votes, other_votes"
+        ).replace(
             "  - name: Item",
             """      - {name: first, type: Item}
       - {name: votes, type: number, count: Vote, where: {item: "{{ record.roadmap }}"}}
@@ -230,6 +232,40 @@ async def test_a_link_matches_one_row_or_any_row_in_the_list(
 
     _, [row] = read_table(page, "product")
     assert row[1:] == [2, 1, 0]
+
+
+async def test_a_page_with_a_count_over_another_record_reads_again_with_the_dock(
+    manifests, declared_services, druks_db
+):
+    """A vote changes the number of an item, and no stream of the items reports it."""
+    app_file = """
+records:
+  - name: Product
+    fields:
+      - {name: name, type: text, key: true, editable: true}
+      - {name: roadmap, type: Item, many: true}
+  - name: Item
+    fields:
+      - {name: code, type: text, key: true, editable: true}
+      - {name: votes, type: number, count: Vote, where: {item: "{{ record.code }}"}}
+  - name: Vote
+    fields:
+      - {name: person, type: text, key: true}
+      - {name: item, type: text}
+navigation: [Product, Item]
+"""
+    records = await load_records(manifests, druks_db, "vote_changes", app_file)
+    product = await add_row(druks_db, records.Product, {"name": "Desk"})
+    item = await add_row(druks_db, records.Item, {"code": "a", "_product_id": product})
+
+    async with asgi_client(mount_app_files()) as client:
+        for path in ("item", f"item/{item}", f"product/{product}/roadmap"):
+            page = (await client.get(f"/api/vote_changes/pages/{path}")).json()
+            assert page["isRefreshedWithDock"] is True
+        # A product shows no number, so its list and its Overview show no vote.
+        for path in ("product", f"product/{product}"):
+            page = (await client.get(f"/api/vote_changes/pages/{path}")).json()
+            assert "isRefreshedWithDock" not in page
 
 
 async def test_days_uses_the_save_time_of_the_last_record_even_without_a_page(
@@ -413,7 +449,7 @@ async def test_the_metrics_of_a_row_are_first_and_details_does_not_repeat_the_nu
 async def test_the_row_description_reads_both_counts_of_each_product(
     manifests, declared_services, druks_db
 ):
-    tracker = TRACKER.replace(
+    tracker = COUNTED_ITEMS.replace(
         "  - name: Product",
         """  - name: Product
     metrics:
@@ -437,7 +473,7 @@ async def test_the_row_description_reads_both_counts_of_each_product(
 async def test_a_roadmap_metric_shows_the_list_size_and_reads_the_product_deadline(
     manifests, declared_services, druks_db
 ):
-    tracker = TRACKER.replace(
+    tracker = COUNTED_ITEMS.replace(
         "    fields:",
         """    metrics:
       - field: roadmap
@@ -557,7 +593,7 @@ metrics: [inboxes]
         ({"default": 0}, ".default", "no key 'default'"),
         ({"type": "text"}, "", "type: number"),
         ({"count": "Lead"}, "", "one of"),
-        ({"days": 0}, ".days", "Give 1 or more"),
+        ({"days": 0}, ".days", "The number 0 is below 1. Give 1 or more"),
         ({"sum": "unknown"}, ".sum", "Follow a 'many' field"),
         ({"sum": "calls.duration"}, ".sum", "duration"),
         ({"sum": "calls.code"}, ".sum", "End at a field of type 'number'"),
@@ -594,7 +630,7 @@ def test_a_filter_needs_a_count(tmp_path, option):
     path = tmp_path / "tracker.yaml"
     path.write_text(
         "apiVersion: druks/v1\nkind: App\nname: tracker\n"
-        + TRACKER.replace("count: roadmap}", f"{option}}}")
+        + COUNTED_ITEMS.replace("count: roadmap}", f"{option}}}")
     )
 
     with pytest.raises(ManifestError) as refused:
@@ -627,7 +663,7 @@ def test_the_check_refuses_days_over_a_list_of_rows_without_a_key(tmp_path):
     path = tmp_path / "tracker.yaml"
     path.write_text(
         "apiVersion: druks/v1\nkind: App\nname: tracker\n"
-        + TRACKER.replace("count: roadmap}", "count: roadmap, days: 7}").replace(
+        + COUNTED_ITEMS.replace("count: roadmap}", "count: roadmap, days: 7}").replace(
             "{name: code, type: text, key: true}", "{name: code, type: text}"
         )
     )
@@ -637,8 +673,28 @@ def test_the_check_refuses_days_over_a_list_of_rows_without_a_key(tmp_path):
 
     assert (
         f"{path}: records.0.fields.3.days: The record 'Item' has no key, so an answer replaces "
-        "all the rows of its list, and 'days' counts each of them as new. Give 'Item' a field "
-        "with 'key: true'."
+        "all the rows of its list, and 'days' counts each row of 'Item' as new. Give 'Item' a "
+        "field with 'key: true'."
+    ) in str(refused.value)
+
+
+def test_the_check_refuses_days_over_the_rows_of_a_list_of_rows_without_a_key(tmp_path):
+    """The estimates have a key, and they go with the item that an answer replaces."""
+    path = tmp_path / "tracker.yaml"
+    path.write_text(
+        "apiVersion: druks/v1\nkind: App\nname: tracker\n"
+        + COUNTED_ITEMS.replace(
+            "count: roadmap}", "sum: roadmap.estimates.points, days: 7}"
+        ).replace("{name: code, type: text, key: true}", "{name: code, type: text}")
+    )
+
+    with pytest.raises(ManifestError) as refused:
+        check_manifests([path])
+
+    assert (
+        f"{path}: records.0.fields.3.days: The record 'Item' has no key, so an answer replaces "
+        "all the rows of its list, and 'days' counts each row of 'Estimate' as new. Give 'Item' "
+        "a field with 'key: true'."
     ) in str(refused.value)
 
 
@@ -657,7 +713,9 @@ def test_the_check_refuses_days_over_a_list_of_rows_without_a_key(tmp_path):
 def test_the_app_counts_only_from_a_record(tmp_path, declaration, key, reason):
     path = tmp_path / "tracker.yaml"
     path.write_text(
-        "apiVersion: druks/v1\nkind: App\nname: tracker\n" + TRACKER + f"fields: [{declaration}]\n"
+        "apiVersion: druks/v1\nkind: App\nname: tracker\n"
+        + COUNTED_ITEMS
+        + f"fields: [{declaration}]\n"
     )
 
     with pytest.raises(ManifestError) as refused:
@@ -681,7 +739,7 @@ def test_the_check_refuses_an_invalid_app_metric(tmp_path, entry, key, reason):
     path = tmp_path / "tracker.yaml"
     path.write_text(
         "apiVersion: druks/v1\nkind: App\nname: tracker\n"
-        + TRACKER
+        + COUNTED_ITEMS
         + "fields: [{name: total, type: number, count: Product}]\n"
         + f"metrics: [{entry}]\n"
     )
@@ -697,7 +755,7 @@ def test_the_check_refuses_a_number_twice_in_metrics(tmp_path):
     path = tmp_path / "tracker.yaml"
     path.write_text(
         "apiVersion: druks/v1\nkind: App\nname: tracker\n"
-        + TRACKER
+        + COUNTED_ITEMS
         + "fields: [{name: total, type: number, count: Product}]\n"
         + "metrics: [total, {field: total, label: Again}]\n"
     )
@@ -731,7 +789,7 @@ def test_the_check_refuses_a_number_twice_in_metrics(tmp_path):
     ],
 )
 def test_the_check_refuses_an_invalid_row_metric(tmp_path, entry, key, reason):
-    tracker = yaml.safe_load(TRACKER)
+    tracker = yaml.safe_load(COUNTED_ITEMS)
     product = tracker["records"][0]
     product["fields"].extend(
         [{"name": "first", "type": "Item"}, {"name": "notes", "type": "markdown"}]

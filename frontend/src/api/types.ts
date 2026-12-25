@@ -430,7 +430,9 @@ export interface ProgressStep {
 
 export interface TextValue {
   value: 'text'
-  image?: FileSummary
+  image: FileSummary | null
+  // Druks sets it on the cell that names a row of an App file.
+  isTitle?: true
   text: string
   description: string
   // Druks sets it when the description names another row.
@@ -458,7 +460,7 @@ export interface SubjectStatusValue {
   value: 'subject_status'
   subject: Follows
   working: string
-  default?: string
+  default: string
   status?: SubjectStatus
 }
 
@@ -499,7 +501,7 @@ export interface TableColumn {
 
 export interface TableRow {
   cells: (Value | TextValue[])[]
-  group?: string | TextValue
+  group: string | TextValue
   detail: string
   key: string
 }

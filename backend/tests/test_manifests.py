@@ -2357,7 +2357,7 @@ def test_a_workflow_with_request_changes_takes_no_record_with_a_field_named_note
     path = write_manifest(tmp_path, "lead-desk.yaml", use_note)
 
     with pytest.raises(
-        ManifestError, match=r"workflows\.0\.record: An input or an output cannot take the name"
+        ManifestError, match=r"workflows\.0\.record: A field of the record cannot take the name"
     ):
         check_manifests([path])
 
@@ -3700,7 +3700,7 @@ def rank_two_records_with_one_instruction(manifest):
         (
             lambda manifest: fields(manifest)[1].update(maxLength=0),
             "records.0.fields.1.maxLength",
-            "The limit 0 is below 1. Give 1 or more, or remove the limit.",
+            "The number 0 is below 1. Give 1 or more, or remove the number.",
         ),
         (
             lambda manifest: fields(manifest)[3].update(minimum=1),

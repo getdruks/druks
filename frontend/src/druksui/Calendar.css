@@ -1,5 +1,5 @@
 @media (min-width: 900px) {
-  .dui-page > .page-shell-body > .dui-switches:has(+ .dui-section > .dui-calendar:only-child) {
+  .dui-page > .page-shell-body > .dui-switches:has(+ .dui-section > .dui-calendar:first-child) {
     align-self: flex-end;
     max-width: calc(100% - 220px);
     min-height: 36px;

@@ -162,6 +162,7 @@ async def test_an_app_cannot_name_who_answered_a_gate(druks_db):
                                 "value": "subject_status",
                                 "subject": {"subjectType": "note", "subjectId": "7"},
                                 "working": "Working",
+                                "default": "",
                             },
                         }
                     ],

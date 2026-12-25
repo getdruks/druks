@@ -330,14 +330,22 @@ async def list_results(manifest: spec.Workflow, runs: list[schemas.WorkflowRun])
 
 async def list_texts(workflow: type[Workflow], run_id: str) -> dict[str, str]:
     """The text answers of the steps of a run of ``workflow``, a workflow of a manifest file,
-    by name, as ``spec.list_text_answers`` names them."""
+    by name, as ``spec.list_text_answers`` names them. After a request for changes, a text
+    that the new answer of its step leaves out is none of them."""
     names = workflow.text_answers
     answers = {}
     if names:
-        writes = {f"{workflow.kind}.step.{step.name}.write" for step in workflow.manifest.steps}
+        writes = {
+            f"{workflow.kind}.step.{step.name}.{part}"
+            for step in workflow.manifest.steps
+            for part in ("write", "left_out")
+        }
+        # DBOS lists the checkpoints in the order of the run.
         for checkpoint in await DBOS.list_workflow_steps_async(run_id):
             if checkpoint["function_name"] in writes and checkpoint["output"]:
-                answers |= checkpoint["output"]["answer"]
+                # A write of a ``remove`` step or of an older run holds no ``left_out``.
+                left_out = checkpoint["output"].get("left_out", [])
+                answers |= dict.fromkeys(left_out) | checkpoint["output"]["answer"]
     return {name: answers[name] for name in names if answers.get(name)}
 
 
@@ -346,20 +354,22 @@ async def list_current_steps(
 ) -> dict[str, str]:
     """The step that each running run is at, by the id of the run, when its checkpoints say
     so. An agent or another workflow answers a step between the checkpoints ``read`` and
-    ``write``, so a ``read`` with no ``write`` is the step of the run. A step with a script
-    has no checkpoint before its end, so a run in such a step has no entry."""
+    ``write``, so a ``read`` with no ``write`` after it is the step of the run. A step with
+    a script has no checkpoint before its end, so a run in such a step has no entry."""
     current_steps = {}
     for run in runs:
         if run.state == RunState.RUNNING:
-            # The read of a step that ``needs`` skip gives nothing.
+            checkpoints = await DBOS.list_workflow_steps_async(run.id)
+            # The last place of each checkpoint, because a step runs again after a request
+            # for changes. The read of a step that ``needs`` skip gives nothing.
             done = {
-                checkpoint["function_name"]
-                for checkpoint in await DBOS.list_workflow_steps_async(run.id)
+                checkpoint["function_name"]: place
+                for place, checkpoint in enumerate(checkpoints, 1)
                 if checkpoint["output"] or checkpoint["function_name"].endswith(".write")
             }
             for step in manifest.steps:
                 checkpoint = f"{manifest.name}.step.{step.name}"
-                is_open = f"{checkpoint}.read" in done and f"{checkpoint}.write" not in done
+                is_open = done.get(f"{checkpoint}.read", 0) > done.get(f"{checkpoint}.write", 0)
                 # An ``ask`` step has no write, and its run is parked, not running.
                 if is_open and not step.ask:
                     current_steps[run.id] = step.name

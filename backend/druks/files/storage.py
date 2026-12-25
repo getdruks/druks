@@ -43,12 +43,12 @@ class LocalFileStorage:
                 with Image.open(destination) as picture:
                     picture.thumbnail(_THUMBNAIL_SIZE)
                     thumbnail = ImageOps.exif_transpose(picture).convert("RGBA")
+                # The small copy keeps no metadata of the picture.
+                thumbnail.info.clear()
+                thumbnail.save(self.thumbnail_path(record.id), format="PNG")
             except Exception:  # noqa: BLE001 — Pillow has many errors for a file it cannot read
-                # The file then has no small copy.
-                return
-            # The small copy keeps no metadata of the picture.
-            thumbnail.info.clear()
-            thumbnail.save(self.thumbnail_path(record.id), format="PNG")
+                # The file then has no small copy, and no part of one.
+                self.thumbnail_path(record.id).unlink(missing_ok=True)
 
     def open(self, file_id: str) -> bytes:
         return self.path(file_id).read_bytes()

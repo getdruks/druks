@@ -1,5 +1,6 @@
 import inspect
-from collections.abc import Awaitable, Callable
+from collections.abc import Awaitable, Callable, Iterator
+from contextlib import contextmanager
 from contextvars import ContextVar
 from typing import Any
 
@@ -16,6 +17,17 @@ Subscriber = Callable[..., Awaitable[None]]
 # changed the row. Workflow.start reads this, so that such a start is not a start by the
 # person of that request.
 is_following_event: ContextVar[bool] = ContextVar("is_following_event", default=False)
+
+
+@contextmanager
+def following_event() -> Iterator[None]:
+    """Each start inside follows an event."""
+    token = is_following_event.set(True)
+    try:
+        yield
+    finally:
+        is_following_event.reset(token)
+
 
 # Published so filters can match them, never handed to a body: the run row and its
 # durable kind are the substrate's, and a subscriber reacts to the subject.
@@ -103,8 +115,5 @@ async def publish(name: str, /, **kwargs: Any) -> None:
     ``announce`` fan-out) enable DBOS retries. Delivery is therefore
     at-least-once — subscribers must be idempotent. The name is the sender, so one
     receiver of many signals knows which one it got."""
-    token = is_following_event.set(True)
-    try:
+    with following_event():
         await signal(name).send_async(name, **kwargs)
-    finally:
-        is_following_event.reset(token)

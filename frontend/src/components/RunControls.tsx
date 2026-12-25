@@ -1,8 +1,9 @@
-import { useEffect, useId, useState } from 'react'
+import { useContext, useEffect, useId, useState } from 'react'
 
 import { api } from '../api/client'
 import type { ArtifactContent, Block, GateAnswer, InputRequest } from '../api/types'
 import { Blocks } from '../druksui/Blocks'
+import { PagesContext } from '../druksui/pages'
 import { Markdown } from './Markdown'
 
 export function CancelRun({ runId }: { runId: string }) {
@@ -106,6 +107,7 @@ export function InAppReview({
   send?: (answer: Omit<GateAnswer, 'parkedAt'>) => Promise<unknown>
 }) {
   const formId = useId()
+  const pages = useContext(PagesContext)
   const [answers, setAnswers] = useState<Record<string, string>>({})
   const [drafts, setDrafts] = useState(() => new Map<string, string>())
   const [note, setNote] = useState('')
@@ -203,7 +205,9 @@ export function InAppReview({
       )}
       {blocks.length > 0 && (
         <div className="review-artifact">
-          <Blocks blocks={blocks} />
+          <PagesContext.Provider value={{ ...pages, isOnPage: false }}>
+            <Blocks blocks={blocks} />
+          </PagesContext.Provider>
         </div>
       )}
       {editableTexts.map(({ name, label, type, max_length: maxLength, value }) => {

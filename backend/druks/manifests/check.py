@@ -26,7 +26,7 @@ from druks.prompts.filters import add_regex_filters, compile_pattern
 from druks.secrets.enums import SecretKind
 from druks.services.github import Github
 from druks.settings import list_disabled_services
-from druks.ui.blocks import ABSOLUTE_URL
+from druks.ui.constants import ABSOLUTE_URL
 from druks.webhooks import WebhookEvent
 
 # The check refuses a record that makes a table of Druks, and the table of this package
@@ -180,7 +180,7 @@ def parse_template(text, key):
 def check_plain_field_template(text: str, key: str, root: str, fields: dict[str, spec.Field]):
     """Yield a refusal for each read of the template ``text`` at ``key`` that is no
     field of ``fields`` with one plain value, read by name as ``root.<name>``. The line
-    under a number of a strip and the ``url`` of a record read only such fields."""
+    under a number of ``metrics`` and the ``url`` of a record read only such fields."""
     parsed = yield from parse_template(text, key)
 
     if parsed:
@@ -721,7 +721,7 @@ class Installation:
         title. An entry names a field or ``status``, or it is a path through a ``many``
         field typed with a record to one plain value of the listed rows. Its
         ``description`` is the small line under the value, and reads the fields that the
-        line under a number of a strip reads. ``status`` and a list of rows have none.
+        line under a number of ``metrics`` reads. ``status`` and a list of rows have none.
         The list shows the title in place of the key, so the entry of that key takes no
         ``label`` and no ``description``."""
         fields = record.fields_by_name
@@ -853,7 +853,11 @@ class Installation:
         once. A pie takes one number field."""
         fields = record.fields_by_name
         category = fields.get(chart.categories)
-        if not category or not category.holds_one_plain_value or category.type == "boolean":
+        if (
+            not category
+            or not category.holds_one_plain_value
+            or category.type in ("boolean", "markdown")
+        ):
             yield (
                 f"{key}.categories",
                 f"'{chart.categories}' gives no single category. Name a field "
@@ -935,7 +939,7 @@ class Installation:
         names = [entry.removeprefix("-") for entry in table.sort]
         for position, name in enumerate(names):
             field = fields.get(name)
-            if not field or not field.holds_one_plain_value:
+            if not field or not field.holds_one_plain_value or field.type == "markdown":
                 yield (
                     f"{key}.sort.{position}",
                     f"'{table.sort[position]}' cannot order rows. Name a counted field or a "
@@ -1073,16 +1077,23 @@ class Installation:
                         f"shows '{option}'. Remove '{option}', or give the record a workflow "
                         "or an editable field.",
                     )
-            if record.status_field and record.name not in subjects:
+            # The page of a row shows the list of each record that the row lists.
+            has_list = records_with_pages & {record.name, *owners.get(record.name, {})}
+            if record.views and not has_list:
                 yield (
-                    f"records.{number}.fields",
-                    f"No workflow works on '{record.name}'. Remove 'status' or give the "
-                    "record a workflow.",
+                    f"records.{number}.views",
+                    f"No page shows a list of '{record.name}'. Remove 'views', or give the "
+                    "record a workflow or an editable field.",
                 )
             for index, field in enumerate(record.fields):
-                yield from self.check_field(
-                    record, field, f"records.{number}.fields.{index}", records
-                )
+                field_key = f"records.{number}.fields.{index}"
+                if field.is_status and record.name not in subjects:
+                    yield (
+                        f"{field_key}.status",
+                        f"No workflow works on '{record.name}'. Remove 'status' or give the "
+                        "record a workflow.",
+                    )
+                yield from self.check_field(record, field, field_key, records)
             if record.title_field and record.name in subjects and not record.saves:
                 key = record.key_field
                 if not key or key.title or key.type not in ("text", "slug") or key.choices:
@@ -1135,7 +1146,7 @@ class Installation:
     def check_counted_fields(self, app, records):
         """Check each counted field of a record and of the app. Refuse counted fields
         that count each other in a circle."""
-        counts = {}
+        reads = {}
         keys = {}
         for number, record in enumerate(app.records):
             for index, field in enumerate(record.fields):
@@ -1143,8 +1154,8 @@ class Installation:
                     name = f"{record.name}.{field.name}"
                     key = f"records.{number}.fields.{index}"
                     keys[name] = f"{key}.{field.count_key}"
-                    counts[name] = yield from self.check_counted_field(field, key, record, records)
-        if circle := find_circle(counts):
+                    reads[name] = yield from self.check_counted_field(field, key, record, records)
+        if circle := find_circle(reads):
             yield (
                 keys[circle[0]],
                 f"These fields count each other: {' -> '.join(circle)}. "
@@ -1196,8 +1207,8 @@ class Installation:
     def check_counted_field(self, field, key, holder, records):
         """Check the path, the filters and the ``days`` of the counted ``field`` of
         ``holder``, which is None for a field of the app. ``days`` reads when Druks added
-        a row, and an answer adds each row of a list with no key again. Give the counted
-        fields that it reads, as ``<record>.<field>``."""
+        a row. An answer adds each row of a list with no key again, and with it the rows
+        that it lists. Give the counted fields that it reads, as ``<record>.<field>``."""
         dependencies = set()
         try:
             visited, last_field = field.find_count_path(holder, records)
@@ -1206,14 +1217,23 @@ class Installation:
             return dependencies
 
         target = visited[-1]
-        is_listed = any(record.find_list_of(target) for record in records.values())
-        if field.days and is_listed and not target.key_field:
-            yield (
-                f"{key}.days",
-                f"The record '{target.name}' has no key, so an answer replaces all the rows "
-                f"of its list, and 'days' counts each of them as new. Give '{target.name}' a "
-                "field with 'key: true'.",
-            )
+        above = [target] if field.days else []
+        # Records that list each other have a refusal of their own.
+        seen = set()
+        while above:
+            listed = above.pop()
+            if listed.name in seen:
+                continue
+            seen.add(listed.name)
+            owners = [record for record in records.values() if record.find_list_of(listed)]
+            if owners and not listed.key_field:
+                yield (
+                    f"{key}.days",
+                    f"The record '{listed.name}' has no key, so an answer replaces all the rows "
+                    f"of its list, and 'days' counts each row of '{target.name}' as new. Give "
+                    f"'{listed.name}' a field with 'key: true'.",
+                )
+            above.extend(owners)
         if last_field and last_field.is_counted:
             dependencies.add(f"{target.name}.{last_field.name}")
         fields = target.fields_by_name
@@ -2892,12 +2912,15 @@ class Installation:
             for number, step in enumerate(workflow.steps):
                 named[f"steps.{number}"] = self.list_answers(step, instructions)
             for key, entries in named.items():
+                holder = "An input or an output"
+                if key == "record":
+                    holder = "A field of the record"
                 if "note" in {entry.name for entry in entries}:
                     yield (
                         f"{place}{key}",
-                        "An input or an output cannot take the name 'note' in a workflow "
-                        "with 'requestChanges'. Druks gives each step the value "
-                        "workflow.note there. Give it another name.",
+                        f"{holder} cannot take the name 'note' in a workflow with "
+                        "'requestChanges'. Druks gives each step the value workflow.note "
+                        "there. Give it another name.",
                     )
         outputs = [
             *((f"{place}outputs.{index}", output) for index, output in enumerate(workflow.outputs)),

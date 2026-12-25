@@ -180,7 +180,7 @@ function rowPage(subjectType: string, rows = questionLinks): PageSnapshot {
   return {
     title: subjectType === 'post' ? 'Launch video' : 'Dana',
     description: '', controls: [], follows: null, questionLinks: rows,
-    status: { value: 'subject_status', subject, working: 'Working', status: controls.status },
+    status: { value: 'subject_status', subject, working: 'Working', default: '', status: controls.status },
     blocks: [{
       block: 'section', name: 'row', title: '', controls: [], follows: null,
       blocks: [controls, { block: 'card', title: 'Details', description: '', controls: [], blocks: [] }],
@@ -461,7 +461,10 @@ it('reads the answered row without its card on Back', async () => {
   expect(screen.queryByRole('alert')).toBeNull()
 })
 
-it.each(['already_answered', 404] as const)('stays and removes the closed question after %s', async (result) => {
+it.each([
+  ['already_answered', 'This question has an answer already.'],
+  [404, 'This input request has changed.'],
+] as const)('stays and removes the closed question after %s', async (result, text) => {
   openRow()
   const button = await screen.findByRole('button', { name: 'Continue' })
   vi.mocked(api.readPage).mockResolvedValue(answeredPage)
@@ -476,7 +479,7 @@ it.each(['already_answered', 404] as const)('stays and removes the closed questi
   fireEvent.click(button)
 
   await screen.findByText('Saved facts')
-  expect(screen.getByRole('alert').textContent).toBe('This input request has changed.')
+  expect(screen.getByRole('alert').textContent).toBe(text)
   expect(screen.queryByRole('navigation', { name: 'Questions' })).toBeNull()
   expect(window.location.pathname).toBe('/posts/post/1')
   expect(api.getGate).toHaveBeenCalledTimes(2)

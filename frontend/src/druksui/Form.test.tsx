@@ -572,6 +572,18 @@ describe('one in-place form for reading and editing', () => {
     expect(callOperation).toHaveBeenCalledWith('POST', '/api/field_notes/notes', { author: 'Bo' })
   })
 
+  it('keeps what the person typed in another form of the page after Save', async () => {
+    const page = noteWithForm([AUTHOR])
+    readPage.mockResolvedValue({ ...page, blocks: [...page.blocks, form([BODY], action({ label: 'Add' }))] })
+    renderPage('/field_notes/notes/new?edit=1')
+    const note = await screen.findByLabelText('Note')
+    fireEvent.change(note, { target: { value: 'Half of a' } })
+    fireEvent.click(screen.getByRole('button', { name: 'Save' }))
+
+    await screen.findByRole('link', { name: 'Edit' })
+    expect(screen.getByDisplayValue('Half of a')).toBe(note)
+  })
+
   it('opens the inputs at once when the action has a link, and opens that link after Save', async () => {
     const link = { block: 'link', label: 'Notes', page: 'notes', arguments: {}, url: '', subject: null } as const
     readPage.mockResolvedValueOnce(noteWithForm([AUTHOR], action({ link })))
@@ -588,7 +600,7 @@ describe('one in-place form for reading and editing', () => {
   })
 
   it('shows a fact in its place before and after Edit and does not send it', async () => {
-    const source = { label: 'Source', value: { value: 'text', text: 'Inbox', description: '', link: null } } as const
+    const source = { label: 'Source', value: { value: 'text', text: 'Inbox', description: '', link: null, image: null } } as const
     readPage.mockResolvedValue({
       ...notePage([]),
       blocks: [{ ...form([], action(), { layout: 'inplace' }), fields: [source, AUTHOR] }],
@@ -804,6 +816,16 @@ describe('in-place editing of a generated row', () => {
 
     await waitFor(() => expect(callOperation).toHaveBeenCalledWith(
       'POST', '/api/field_notes/notes/7/summary', { body: 'Fan noise', author: 'Ana' },
+    ))
+  })
+
+  it('sends every field from another button whose operation is a POST, beside a PATCH', async () => {
+    const summarize = action({ label: 'Summarize', operation: 'summarize', arguments: { note_id: 7 } })
+    renderBlocks([form([BODY, AUTHOR], editNote, { layout: 'inplace', extraActions: [summarize] })])
+    fireEvent.click(screen.getByRole('button', { name: 'Summarize' }))
+
+    await waitFor(() => expect(callOperation).toHaveBeenCalledWith(
+      'POST', '/api/field_notes/notes/7/summary', { body: '', author: 'Ana' },
     ))
   })
 
@@ -2181,6 +2203,22 @@ describe('what an action does next', () => {
     rerender(<Blocks blocks={[form([{ ...BODY, value: 'a background value' }], action())]} />)
 
     expect((screen.getByLabelText(/Note/) as HTMLInputElement).value).toBe('half typed')
+  })
+
+  it('shows and sends the new values of the fields that the person did not change', async () => {
+    const tags = { ...BODY, field: 'text_area', name: 'tags', label: 'Tags', value: 'fast', rows: 4, isList: true } satisfies Field
+    const save = action({ refresh: 'none' })
+    const { rerender } = renderBlocks([form([BODY, AUTHOR, tags], save)])
+    fireEvent.change(screen.getByLabelText(/Note/), { target: { value: 'half typed' } })
+
+    rerender(<Blocks blocks={[form([BODY, { ...AUTHOR, value: 'Sam' }, { ...tags, value: 'fast\nsmall' }], save)]} />)
+
+    expect((screen.getByLabelText(/Tags/) as HTMLTextAreaElement).value).toBe('fast\nsmall')
+    fireEvent.click(screen.getByRole('button', { name: 'Save' }))
+    await waitFor(() => expect(callOperation).toHaveBeenCalled())
+    expect(callOperation.mock.calls[0]?.[2]).toEqual({
+      body: 'half typed', author: 'Sam', tags: ['fast', 'small'],
+    })
   })
 
   it('shows the new declared value when a same-shape refresh arrives after a successful submit with no own refresh', async () => {

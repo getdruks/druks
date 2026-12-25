@@ -160,6 +160,7 @@ describe('a row header', () => {
       status: {
         value: 'subject_status',
         working: 'Working',
+        default: '',
         subject: NOTE_7,
         status: {
           state: 'running',
@@ -204,8 +205,8 @@ describe('a row header', () => {
         block: 'table', title: '',
         columns: [{ label: 'Lead', align: 'start' }, { label: 'Status', align: 'start' }],
         rows: [{
-          cells: [{ value: 'text', text: 'One', description: '', link: null }, status],
-          detail: '', key: '',
+          cells: [{ value: 'text', text: 'One', description: '', link: null, image: null }, status],
+          group: '', detail: '', key: '',
         }],
         empty: null, select: '', actions: [],
       }],
@@ -231,8 +232,8 @@ describe('a row header', () => {
         block: 'table', title: '',
         columns: [{ label: 'Lead', align: 'start' }],
         rows: [{
-          cells: [{ value: 'text', text: 'One', description: 'Quote failed', descriptionLink, link: null }],
-          detail: '', key: '',
+          cells: [{ value: 'text', text: 'One', description: 'Quote failed', descriptionLink, link: null, image: null }],
+          group: '', detail: '', key: '',
         }],
         empty: null, select: '', actions: [],
       }],
@@ -359,7 +360,7 @@ describe('a row header', () => {
         block: 'table',
         title: '',
         columns: [{ label: 'Status', align: 'start' }],
-        rows: [{ cells: [page.status], detail: '', key: '' }],
+        rows: [{ cells: [page.status], group: '', detail: '', key: '' }],
         empty: null,
         select: '',
         actions: [],

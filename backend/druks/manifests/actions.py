@@ -32,7 +32,7 @@ from druks.files import File
 from druks.files.models import FileRecord
 from druks.services.github import Github
 from druks.services.github.exceptions import RepositoryNotFoundError
-from druks.signals import is_following_event
+from druks.signals import following_event
 from druks.workflows import Workflow
 
 from . import constants, python_types, schemas, spec, steps
@@ -104,7 +104,7 @@ def list_add_entries(
     ]
     fields = record.fields_by_name
     entries = []
-    if field := record.title_field or key:
+    if field := record.naming_field:
         entries.append(BodyEntry(field.name, field, field.get_label(), field.help, True, None))
     for entry in inputs:
         declaration = fields.get(entry.name, entry)
@@ -318,11 +318,8 @@ def declare_add(
                     ) from error
                 not_started.append({"workflow": workflow.name, "row": row_id, "needs": error.needs})
                 continue
-            token = is_following_event.set(True)
-            try:
+            with following_event():
                 run_id = await listener.start(given, subject=added)
-            finally:
-                is_following_event.reset(token)
             started.append({"workflow": workflow.name, "run": run_id})
         starts, change_not_started = await list_listeners(
             session,
@@ -1093,15 +1090,12 @@ async def start_listeners(session: AsyncSession, app: type[App], starts: list[di
     """Start a run of each of ``starts``, from ``list_listeners``, with no input, as the
     caller. Give each workflow with the id of its run."""
     started = []
-    token = is_following_event.set(True)
-    try:
+    with following_event():
         for entry in starts:
             listener = app.workflows.get(f"{app.name}.{entry['workflow']}")
             row = await session.get(listener.subject, entry["row"])
             run_id = await listener.start(subject=row)
             started.append({"workflow": entry["workflow"], "run": run_id})
-    finally:
-        is_following_event.reset(token)
     return started
 
 

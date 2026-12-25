@@ -45,7 +45,7 @@ workflows:
       - {name: review, ask: [message], approves: approval}
 """
 
-TRACKER = """
+PRODUCTS_WITH_NO_WORKFLOW = """
 records:
   - name: Product
     fields:
@@ -97,7 +97,7 @@ async def test_the_status_column_replaces_the_stage_column(manifests, declared_s
         page = (await client.get("/api/lead_columns/pages/lead")).json()
 
     columns, _ = read_table(page, "lead")
-    assert columns == ["Company", "Replies", "Status"]
+    assert columns == ["Company", "Replies", "State"]
     assert read_only_row(page)[-1]["default"] == "Won"
 
 
@@ -398,7 +398,7 @@ async def test_a_list_sends_the_same_number_of_queries_for_one_lead_and_many(
 async def test_the_product_header_names_the_host_without_www(
     manifests, declared_services, druks_db
 ):
-    tracker = TRACKER.replace(
+    tracker = PRODUCTS_WITH_NO_WORKFLOW.replace(
         "    fields:", '    url: "https://www.example.org/{{ record.name }}"\n    fields:'
     )
     records = await load_records(manifests, druks_db, "product_site", tracker)
@@ -433,7 +433,9 @@ async def test_the_link_of_the_header_can_read_a_count(manifests, declared_servi
 async def test_the_header_omits_a_link_without_one_web_address(
     manifests, declared_services, druks_db, address
 ):
-    tracker = TRACKER.replace("    fields:", '    url: "{{ record.address }}"\n    fields:')
+    tracker = PRODUCTS_WITH_NO_WORKFLOW.replace(
+        "    fields:", '    url: "{{ record.address }}"\n    fields:'
+    )
     records = await load_records(manifests, druks_db, "product_address", tracker)
     product = await add_row(druks_db, records.Product, {"name": "desk", "address": address})
     async with asgi_client(mount_app_files()) as client:
@@ -445,7 +447,7 @@ async def test_the_header_omits_a_link_without_one_web_address(
 async def test_a_plain_address_links_from_details_and_the_list_without_a_url_key(
     manifests, declared_services, druks_db
 ):
-    records = await load_records(manifests, druks_db, "plain_address", TRACKER)
+    records = await load_records(manifests, druks_db, "plain_address", PRODUCTS_WITH_NO_WORKFLOW)
     address = "http://example.org/desk"
     product = await add_row(druks_db, records.Product, {"name": "desk", "address": address})
     async with asgi_client(mount_app_files()) as client:
@@ -463,7 +465,7 @@ async def test_an_address_that_names_a_row_without_a_page_opens_the_site(
     manifests, declared_services, druks_db
 ):
     tracker = (
-        TRACKER
+        PRODUCTS_WITH_NO_WORKFLOW
         + """
       - {name: sites, type: Site, many: true}
   - name: Site
@@ -520,14 +522,22 @@ def test_the_check_refuses_two_status_fields(tmp_path):
 
 def test_the_check_refuses_a_status_without_a_workflow(tmp_path):
     path = tmp_path / "tracker.yaml"
-    path.write_text(APP_FILE + TRACKER.replace("name: address,", "name: address, status: true,"))
+    path.write_text(
+        APP_FILE
+        + PRODUCTS_WITH_NO_WORKFLOW.replace("name: address,", "name: address, status: true,")
+    )
 
-    with pytest.raises(ManifestError, match="No workflow works on 'Product'"):
+    with pytest.raises(ManifestError) as refused:
         check_manifests([path])
+
+    assert str(refused.value) == (
+        f"{path}: records.0.fields.1.status: No workflow works on 'Product'. Remove 'status' or "
+        "give the record a workflow."
+    )
 
 
 def test_the_check_refuses_a_status_on_the_app(tmp_path):
-    app = yaml.safe_load(APP_FILE + TRACKER)
+    app = yaml.safe_load(APP_FILE + PRODUCTS_WITH_NO_WORKFLOW)
     app["fields"] = [{"name": "total", "type": "number", "count": "Product", "status": True}]
     path = tmp_path / "tracker.yaml"
     path.write_text(yaml.safe_dump(app))
@@ -553,7 +563,7 @@ def test_the_check_refuses_a_url_that_cannot_read_the_field(tmp_path, name, reas
 
 
 def test_the_check_refuses_a_url_that_starts_no_web_address(tmp_path):
-    app = yaml.safe_load(APP_FILE + TRACKER)
+    app = yaml.safe_load(APP_FILE + PRODUCTS_WITH_NO_WORKFLOW)
     app["records"][0]["url"] = "example.org/{{ record.name }}"
     path = tmp_path / "tracker.yaml"
     path.write_text(yaml.safe_dump(app))
@@ -573,7 +583,7 @@ def test_the_check_refuses_a_url_that_starts_no_web_address(tmp_path):
 def test_the_check_refuses_what_only_a_row_page_shows_on_a_record_without_one(
     tmp_path, option, value
 ):
-    app = yaml.safe_load(APP_FILE + TRACKER.replace(", editable: true", ""))
+    app = yaml.safe_load(APP_FILE + PRODUCTS_WITH_NO_WORKFLOW.replace(", editable: true", ""))
     app["records"][0][option] = value
     path = tmp_path / "tracker.yaml"
     path.write_text(yaml.safe_dump(app))
@@ -585,4 +595,19 @@ def test_the_check_refuses_what_only_a_row_page_shows_on_a_record_without_one(
         f"{path}: records.0.{option}: A row of 'Product' has no page, and only the page of "
         f"a row shows '{option}'. Remove '{option}', or give the record a workflow or an "
         "editable field."
+    )
+
+
+def test_the_check_refuses_views_on_a_record_that_no_page_lists(tmp_path):
+    app = yaml.safe_load(APP_FILE + PRODUCTS_WITH_NO_WORKFLOW.replace(", editable: true", ""))
+    app["records"][0]["views"] = [{"table": {}}]
+    path = tmp_path / "tracker.yaml"
+    path.write_text(yaml.safe_dump(app))
+
+    with pytest.raises(ManifestError) as refused:
+        check_manifests([path])
+
+    assert str(refused.value) == (
+        f"{path}: records.0.views: No page shows a list of 'Product'. Remove 'views', or give "
+        "the record a workflow or an editable field."
     )
