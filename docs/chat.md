@@ -1132,11 +1132,12 @@ task with two items.
 
 An agent in a chat can open a page in a browser. It opens pages, reads them,
 runs JavaScript in them, and clicks. The agent gives only the address of the
-page. When the person who asks has a
+page. When the person who asks has a Ready
 [browser profile](configuration.md#browser-profiles) for the site of the page,
 the page opens signed in as that person. The browser uses the person's own
 profile for the site first, then the shared profile that an admin keeps. A page
-of a site with no profile opens with nobody signed in.
+of a site with no profile opens with nobody signed in. So does a page of a site
+whose profile is not Ready.
 
 The first time an agent wants a profile in a chat, the person allows it. The
 agent's reply shows a card: "*Agent* wants to use your browser profile for
@@ -1146,10 +1147,11 @@ profile". The card has two buttons:
 - **Allow** and **Not now**, when the profile for the site is Ready. **Allow**
   allows the agent in this chat, and the agent goes on with the request. The
   person does not write again.
-- **Sign in** and **Not now**, when no profile for the site is Ready. **Sign in**
-  makes the person's own profile if they have none, and opens the sign-in
-  window. When the person clicks **Save** there, Druks allows the agent in this
-  chat, and the agent goes on with the request.
+- **Sign in** and **Not now**, when no profile for the site is Ready and the
+  agent asks for a sign-in. **Sign in** makes the person's own profile if they
+  have none, and opens the sign-in window. When the person clicks **Save**
+  there, Druks allows the agent in this chat, and the agent goes on with the
+  request.
 
 **Not now** sends "Not now" as the person's next message. Druks stores nothing,
 and the agent can ask again the next time. A later message ends the buttons of
@@ -1168,7 +1170,7 @@ and then makes a profile of their own allows the agent again. In **Browsers**,
 each profile lists the chats that you allowed and the day that each permission
 ends. **Remove** takes one back.
 
-A chat has one browser for each site with a profile. The first page of a site
+A chat has one browser for each site with a Ready profile. The first page of a site
 starts its browser. The browser stays open between messages, so the agent finds
 the page as it left it. The browser closes 15 minutes after its last use. When
 a browser crashes, the next page that the agent opens starts a new one. The
@@ -1176,7 +1178,9 @@ tools act on the browser of the last page that the agent opened. The browser
 does not save its state back to the profile.
 
 A page of a site that has no profile for the person, their own or a shared
-one, opens in a browser with an empty profile. Such a page is a public page, or
+one, opens in a browser with an empty profile. So does a page of a site whose
+profile is Needs login or Stale. The answer of `browser_navigate` then tells the
+agent that nobody is signed in to the profile. Such a page is a public page, or
 a form that anyone can fill in. The agent needs no profile and no permission
 for it, so the reply shows no card. A chat has one such browser. It opens each
 public address, never holds a profile of a person, and closes 15 minutes after

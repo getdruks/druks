@@ -1329,16 +1329,13 @@ async def finish_turn(
         profile = await BrowserProfile.lookup(
             session, account=conversation.account, host=reply.browser_host
         )
-        if profile:
-            has_card = not (
-                profile.is_ready
-                and await BrowserPermission.exists(
-                    session, conversation_id=conversation.id, profile_id=profile.id
-                )
+        if profile and profile.is_ready:
+            has_card = not await BrowserPermission.exists(
+                session, conversation_id=conversation.id, profile_id=profile.id
             )
         else:
-            # A page of a site with no profile opens with nobody signed in. The person
-            # signs in only when the agent asks for it.
+            # A page of a site with no Ready profile opens with nobody signed in. The
+            # person signs in only when the agent asks for it.
             has_card = bool(reply.get_tool_arguments(SIGN_IN_TOOL))
         if has_card:
             reply.shown_page = f"{BROWSER_CARD_PAGE}/{reply.id}"
