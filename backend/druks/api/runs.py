@@ -201,9 +201,12 @@ async def retry_run(
     message = f"**{label}** started again."
     subject = await run.get_subject()
     if subject:
-        row = await run.workflow.subject.get_or_none(id=subject["id"])
-        if not row:
-            raise SubjectDeleted()
+        # The class of a row of the apps box is only in the box.
+        if run.workflow.subject:
+            row = await run.workflow.subject.get_or_none(id=subject["id"])
+            if not row:
+                raise SubjectDeleted()
+            message = f"**{label}** started again for {row.key}."
         latest = await Run.get_latest_for_subject(
             session, subject["type"], subject["id"], kind=run.kind
         )
@@ -211,7 +214,6 @@ async def retry_run(
             raise SubjectBusy(latest.id)
         if latest.id != run.id:
             raise RunNotLatest(run_id, latest.id)
-        message = f"**{label}** started again for {row.key}."
 
     if run.conversation_id:
         conversation = await Conversation.get_locked(session, run.conversation_id)
