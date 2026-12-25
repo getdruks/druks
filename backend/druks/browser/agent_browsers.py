@@ -57,6 +57,17 @@ def get_card_message(conversation: "Conversation", *, button: str, action: str) 
     return constants.CHANNEL_PLACE_MESSAGE + message
 
 
+def get_page_host(url: str) -> str:
+    """The host of the page at ``url``. Raises when the address is not an http or https
+    page."""
+    host = urlsplit(url).hostname
+    # A browser reads a backslash as a slash, and urlsplit does not, so the two can
+    # find different hosts in one address.
+    if urlsplit(url).scheme not in ("http", "https") or not host or "\\" in url:
+        raise exceptions.BrowserAddressInvalidError(url)
+    return host
+
+
 def _browser_key(conversation_id: str, site: str | None) -> str:
     """The key of the chat's browser of ``site``, or of its one browser with no profile."""
     name = f"site:{site}" if site else "no-profile"
@@ -208,38 +219,25 @@ class AgentBrowser:
 
     @classmethod
     async def navigate_in_chat(
-        cls,
-        session: AsyncSession,
-        *,
-        conversation: "Conversation",
-        url: str,
-        is_anonymous: bool,
+        cls, session: AsyncSession, *, conversation: "Conversation", url: str
     ) -> "AgentBrowser":
-        """The chat's browser for the page at ``url``, opened with the profile of the
-        person who asks when the chat has none for its site. Makes it the browser
-        of the chat's next tools. Raises when no profile is Ready, or when the person has
-        not allowed the agent on it in this chat. The answer names the card of the reply.
-        With ``is_anonymous``, it is the chat's one browser with no profile, which needs
-        no permission."""
-        host = urlsplit(url).hostname
-        # A browser reads a backslash as a slash, and urlsplit does not, so the two can
-        # find different hosts in one address.
-        if urlsplit(url).scheme not in ("http", "https") or not host or "\\" in url:
-            raise exceptions.BrowserAddressInvalidError(url)
-        profile = None
-        if not is_anonymous:
-            profile = await BrowserProfile.lookup(session, account=conversation.account, host=host)
-            if not (profile and profile.is_ready):
-                site = profile.site if profile else BrowserProfile.get_site(host)
-                ending = get_card_message(conversation, button="Sign in", action="signs in")
-                raise exceptions.BrowserProfileNotReadyError(
-                    site, profile and profile.status, ending
-                )
-            if not await BrowserPermission.exists(
-                session, conversation_id=conversation.id, profile_id=profile.id
-            ):
-                ending = get_card_message(conversation, button="Allow", action="allows it")
-                raise exceptions.BrowserNotAllowedError(profile.site, ending)
+        """The chat's browser for the page at ``url``. Makes it the browser of the chat's
+        next tools. When the person who asks has a profile for the site of the page, it
+        is the browser of that site, opened with the profile when the chat has none.
+        Raises when that profile is not Ready, or when the person has not allowed the
+        agent on it in this chat. The answer names the card of the reply. With no profile
+        for the site, it is the chat's one browser with no profile, which needs no
+        permission."""
+        host = get_page_host(url)
+        profile = await BrowserProfile.lookup(session, account=conversation.account, host=host)
+        if profile and not profile.is_ready:
+            ending = get_card_message(conversation, button="Sign in", action="signs in")
+            raise exceptions.BrowserProfileNotReadyError(profile.site, profile.status, ending)
+        if profile and not await BrowserPermission.exists(
+            session, conversation_id=conversation.id, profile_id=profile.id
+        ):
+            ending = get_card_message(conversation, button="Allow", action="allows it")
+            raise exceptions.BrowserNotAllowedError(profile.site, ending)
         record_key = _browser_key(conversation.id, profile and profile.site)
         browser = await cls._load_in_chat(session, conversation, record_key)
         if not browser:

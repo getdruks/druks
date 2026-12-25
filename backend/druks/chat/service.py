@@ -26,6 +26,7 @@ from druks.accounts.context import current_key_scope, current_start_confirmed
 from druks.accounts.enums import AccountKind
 from druks.accounts.models import Account
 from druks.agents.constants import PRIVATE_AGENT_MESSAGE
+from druks.browser.constants import SIGN_IN_TOOL
 from druks.browser.exceptions import BrowserCardAnsweredError
 from druks.browser.models import BrowserPermission, BrowserProfile
 from druks.durable.constants import NOTIFICATIONS_QUEUE
@@ -1320,14 +1321,18 @@ async def finish_turn(
         profile = await BrowserProfile.lookup(
             session, account=conversation.account, host=reply.browser_host
         )
-        is_allowed = (
-            profile
-            and profile.is_ready
-            and await BrowserPermission.exists(
-                session, conversation_id=conversation.id, profile_id=profile.id
+        if profile:
+            has_card = not (
+                profile.is_ready
+                and await BrowserPermission.exists(
+                    session, conversation_id=conversation.id, profile_id=profile.id
+                )
             )
-        )
-        if not is_allowed:
+        else:
+            # A page of a site with no profile opens with nobody signed in. The person
+            # signs in only when the agent asks for it.
+            has_card = bool(reply.get_tool_arguments(SIGN_IN_TOOL))
+        if has_card:
             reply.shown_page = f"{BROWSER_CARD_PAGE}/{reply.id}"
     if blocks and not is_stored:
         if reply.answer:

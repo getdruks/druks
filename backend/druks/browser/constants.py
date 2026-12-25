@@ -29,9 +29,11 @@ AGENT_BROWSER_KEY_PREFIX = "agent_browser:"
 CHAT_BROWSER_IDLE_SECONDS = 15 * 60
 # The lease of its box is one minute longer, so a record never names a reaped box.
 CHAT_BROWSER_LEASE_SECONDS = CHAT_BROWSER_IDLE_SECONDS + 60
-# The tool that opens a page. In a chat, its last call in a reply decides the reply's
-# browser card.
+# The tool that opens a page, and the tool that asks for a sign-in to the site of a page.
+# In a chat, the last call in a reply decides the reply's browser card: of the second
+# tool, or else of the first.
 NAVIGATE_TOOL = "browser_navigate"
+SIGN_IN_TOOL = "browser_sign_in"
 # The tools an agent call's key allows: the browser routes' operation ids.
 BROWSER_TOOLS = (
     NAVIGATE_TOOL,
@@ -85,6 +87,11 @@ CHANNEL_PLACE_MESSAGE = (
 PERMISSION_DAYS = 30
 # A Chat turn's answers of browser_sign_in, and the notification to the admins about a
 # shared profile that an agent found signed out.
+NO_PROFILE_MESSAGE = "The person has no browser profile for {site}. {ending}"
+HAS_PROFILE_MESSAGE = (
+    "The person has a browser profile for {site}, and the page did not open with it. Open "
+    "the page again with browser_navigate."
+)
 SIGNED_OUT_OWN_MESSAGE = (
     "The browser profile for {site} is now marked signed out, and its browser is closed. {ending}"
 )

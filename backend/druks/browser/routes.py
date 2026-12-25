@@ -4,10 +4,8 @@ from typing import Annotated
 from urllib.parse import urlsplit
 
 from fastapi import APIRouter, Body, Depends, HTTPException, Query, Request, WebSocket
-from pydantic import StrictBool
 from sqlalchemy import Row
 from sqlalchemy.ext.asyncio import AsyncSession
-from sqlalchemy.orm import defer
 
 from druks.accounts.context import current_schedule_id
 from druks.accounts.dependencies import (
@@ -18,9 +16,11 @@ from druks.accounts.dependencies import (
 from druks.accounts.models import Account
 from druks.api.dependencies import SessionDep
 from druks.browser import exceptions
-from druks.browser.agent_browsers import AgentBrowser, get_card_message
+from druks.browser.agent_browsers import AgentBrowser, get_card_message, get_page_host
 from druks.browser.constants import (
+    HAS_PROFILE_MESSAGE,
     MAX_PAYLOAD_BYTES,
+    NO_PROFILE_MESSAGE,
     PAYLOAD_WARNING_BYTES,
     READ_ONLY_MESSAGE,
     SIGNED_OUT_NOTICE_KEY_PREFIX,
@@ -318,32 +318,21 @@ async def browser_navigate(
     session: SessionDep,
     conversation: TurnDep,
     url: Annotated[str, Body(embed=True, description="The page to open.")],
-    anonymous: Annotated[
-        StrictBool,
-        Body(
-            embed=True,
-            description="In a chat, true for a page that needs no sign-in. The page then "
-            "opens in a browser with no profile. In a workflow, leave it out: the instruction "
-            "already says which browser you have.",
-        ),
-    ] = False,
 ) -> dict:
     """Open a page in the browser's tab. A browser with a profile is signed in. Returns
-    the tab and its URL. In a chat, the page opens with the browser profile of the person
-    who asks, and the chat keeps one browser for each site, until 15 minutes after its
+    the tab and its URL. In a chat, give only the address. When the person who asks has a
+    browser profile for the site of the page, the page opens with that profile, in the
+    chat's browser of that site. When the person has not allowed you on that profile, or
+    nobody is signed in to it, the answer says what to tell the person, and you end your
+    turn. A page of a site with no profile opens in the chat's one browser with no
+    profile, with nobody signed in. When such a page asks for a sign-in that the task
+    needs, call browser_sign_in. The chat keeps each browser until 15 minutes after its
     last use. The other browser tools act on the browser of the last page that this tool
-    opened. When the person has not allowed you or has no profile that is ready, the
-    answer says what to tell the person, and you end your turn. In a chat, when the
-    profile is read only, the answer says so in readOnly: tell the person before you try
-    to act. In a chat, give anonymous true for a page that needs no sign-in, such as a
-    public page, or a form that anyone can fill in. It opens in the chat's one browser
-    with no profile, which opens each public address and needs no permission of the
-    person. When the page then asks for a sign-in, call again without anonymous. The
-    answer's screenshot is a picture for the person. Do not open it."""
+    opened. In a chat, when the profile is read only, the answer says so in readOnly: tell
+    the person before you try to act. The answer's screenshot is a picture for the
+    person. Do not open it."""
     if conversation:
-        browser = await AgentBrowser.navigate_in_chat(
-            session, conversation=conversation, url=url, is_anonymous=anonymous
-        )
+        browser = await AgentBrowser.navigate_in_chat(session, conversation=conversation, url=url)
     else:
         browser = await AgentBrowser.get_for_key(request.state.pat.token_prefix)
     async with browser.pinchtab() as pinchtab:
@@ -363,20 +352,42 @@ async def browser_navigate(
     tags=["agent"],
     openapi_extra={"x-destructive": False},
 )
-async def browser_sign_in(session: SessionDep, conversation: TurnDep) -> dict:
-    """Report that the site signed out the profile of the browser that browser_navigate
-    opened last in this chat. The browser closes. The answer says what to tell the
-    person, and you end your turn."""
+async def browser_sign_in(
+    session: SessionDep,
+    conversation: TurnDep,
+    url: Annotated[
+        str,
+        Body(
+            embed=True,
+            description="The page that you need signed in. Give its own address, not the "
+            "address of a sign-in page that the site sent you to.",
+        ),
+    ],
+) -> dict:
+    """Ask the person to sign in to the site of a page. Call it when the browser that
+    browser_navigate opened last in this chat needs a sign-in for the task: nobody is
+    signed in to the site, or the site signed the profile out. The browser of a profile
+    that the site signed out closes. The answer says what to tell the person, and you
+    end your turn."""
+    host = get_page_host(url)
     browser = await AgentBrowser.get_for_chat(session, conversation)
+    profile = await BrowserProfile.lookup(session, account=conversation.account, host=host)
+    ending = get_card_message(conversation, button="Sign in", action="signs in")
     if not browser.profile_id:
-        raise exceptions.BrowserNoProfileError
-    profile = await session.get(
-        BrowserProfile, browser.profile_id, options=[defer(BrowserProfile.payload)]
-    )
+        if not profile:
+            site = BrowserProfile.get_site(host)
+            return {"result": NO_PROFILE_MESSAGE.format(site=site, ending=ending)}
+        if not profile.is_ready:
+            raise exceptions.BrowserProfileNotReadyError(profile.site, profile.status, ending)
+        # A click can lead from a page with no profile to a site that has one.
+        return {"result": HAS_PROFILE_MESSAGE.format(site=profile.site)}
+    # A site can send its page to the sign-in page of another site. The profile and the
+    # card are those of the site that the agent opened.
+    if not profile or profile.id != browser.profile_id:
+        raise exceptions.BrowserPageOutsideSiteError(url, browser.site)
     await AgentBrowser.close_in_chat(conversation.id, profile.site)
     if not profile.is_shared:
         await profile.mark_stale()
-        ending = get_card_message(conversation, button="Sign in", action="signs in")
         return {"result": SIGNED_OUT_OWN_MESSAGE.format(site=profile.site, ending=ending)}
     # The agent of one person does not mark the profile that everyone uses. The admins
     # check it, and they hear of it once in SIGNED_OUT_NOTICE_SECONDS.

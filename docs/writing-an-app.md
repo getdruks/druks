@@ -1363,9 +1363,10 @@ The key of the server allows the five tools and nothing else. Druks mints
 it for the call. It revokes the key when the call ends, fails, or times out, and
 when a person cancels the call. It then releases the browser.
 
-The five tools also work for an agent in a chat, with the profile of the person
-who asks. There a sixth tool, `browser_sign_in`, reports a profile that the site
-signed out. See [Browser](chat.md#browser).
+The five tools also work for an agent in a chat. There a page opens with the
+profile of the person who asks, when the person has one for its site. A sixth
+tool, `browser_sign_in`, asks the person to sign in to the site of a page. See
+[Browser](chat.md#browser).
 
 The `browser` server comes beside the plugins and MCP servers that the
 instruction declares. A site that the operator does not run can try to control the
