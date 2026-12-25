@@ -1,8 +1,9 @@
 import base64
 import json
+import subprocess
 import sys
 from collections.abc import Callable, Iterator
-from contextlib import contextmanager
+from contextlib import asynccontextmanager, contextmanager
 from datetime import UTC, datetime
 from pathlib import Path
 from types import SimpleNamespace
@@ -39,6 +40,8 @@ from druks.registry import (
     workflow_registry,
 )
 from druks.sandbox.datastructures import AgentResult
+from druks.sandbox.exceptions import SandboxDownloadError
+from druks.sandbox.host import Host
 from druks.schemas import InstructionOutput
 from druks.secrets.datastructures import Audience
 from druks.secrets.enums import SecretKind
@@ -628,3 +631,82 @@ def confirmed_start() -> Iterator[None]:
         yield
     finally:
         current_start_confirmed.reset(token)
+
+
+@contextmanager
+def fake_hosts(monkeypatch) -> Iterator[SimpleNamespace]:
+    """The fake boxes of a run. A test gives it what its scripts, as ``script``, and its
+    agent answer. Each box that a run asks for is a new one, ``host-1`` and up. ``log``
+    holds when each box started, ran an agent, gave Druks a file and was released.
+    ``secrets`` holds the entries that each box started with. ``checkouts`` holds each git
+    command of a clone, with its box. ``uploads`` holds each file that Druks put in a box,
+    with its box and its path there, and a test gives in ``outputs`` the bytes of each
+    file that a box holds, by its path. Each other path names no file of the box."""
+    host = SimpleNamespace(log=[], secrets=[], checkouts=[], uploads=[], outputs={})
+
+    @asynccontextmanager
+    async def ephemeral(self, *, idempotency_key=None, secrets=None, **_kwargs):
+        host.secrets.append(secrets)
+        opened = sum(event == "start" for event, _ in host.log)
+        record = SimpleNamespace(id=f"host-{opened + 1}", ssh_username="root")
+        each = Host(record=record)  # type: ignore[arg-type]
+
+        async def exec(command, **kwargs):
+            # The workspace makes its work root before each command.
+            if command[0] == "mkdir":
+                return subprocess.CompletedProcess(command, 0, "", "")
+            # The checkout of a run's repository: each box is new, and holds no clone.
+            if command[0] == "test":
+                return subprocess.CompletedProcess(command, 1, "", "")
+            if command[0] == "git" or "git clone" in command[-1]:
+                host.checkouts.append((each.id, command))
+                return subprocess.CompletedProcess(command, 0, "", "")
+            return await host.script(command, **kwargs)
+
+        async def run_agent(*args, **kwargs):
+            host.log.append(("agent", each.id))
+            return await host.run_agent(*args, **kwargs)
+
+        async def upload_file(*, local, remote, mode=0o600):
+            host.uploads.append((each.id, remote, local.read_bytes()))
+
+        async def download(*, remote, local, workspace_root="", max_bytes=0):
+            host.log.append(("download", each.id))
+            if remote not in host.outputs:
+                raise SandboxDownloadError(f"druks-sandbox: reported file is missing: {remote}")
+            local.parent.mkdir(parents=True, exist_ok=True)
+            local.write_bytes(host.outputs[remote])
+
+        each.exec = exec
+        each.run_agent = run_agent
+        each.upload_file = upload_file
+        each.download = download
+        host.log.append(("start", each.id))
+        try:
+            yield each
+        finally:
+            host.log.append(("release", each.id))
+
+    @asynccontextmanager
+    async def lease(self, *, host_id):
+        yield
+
+    monkeypatch.setattr("druks.sandbox.client.Client.ephemeral", ephemeral)
+    monkeypatch.setattr("druks.sandbox.client.Client.lease", lease)
+    yield host
+
+
+def answering(*answers: dict | BaseException, agent: str = "run_peers.review") -> AsyncMock:
+    """An agent of ``agent`` that gives ``answers`` in turn, and raises an answer that is
+    an error. It keeps a session file for each call, as a harness does."""
+
+    async def run_agent(harness, manifest, *, artifact_dir, call_id, **_kwargs):
+        (artifact_dir / call_id).mkdir(parents=True)
+        (artifact_dir / call_id / harness.session_filename).write_text("")
+        answer = next(remaining)
+        if type(answer) is dict:
+            return make_agent_result(answer, agent=agent)
+        raise answer
+
+    remaining = iter(answers)
+    return AsyncMock(side_effect=run_agent)

@@ -41,20 +41,37 @@ steps:
 """
 
 
-def write_app(site: Path, name: str, **modules: str) -> None:
-    """Install the app ``name`` in the folder ``site``, as pip does, with ``modules``."""
+def write_app(
+    site: Path, name: str, *, app: str = "", prompts: dict[str, str] | None = None, **modules: str
+) -> None:
+    """Install the app ``name`` in the folder ``site``, as pip does, with ``modules``. ``app``
+    replaces its module ``app``, and ``prompts`` holds its templates by name."""
     package = site / f"{name}_code"
     package.mkdir(parents=True)
     (package / "__init__.py").touch()
     (package / "app.py").write_text(
-        f"from druks.apps import App\n\n\nclass Declared(App):\n    name = {name!r}\n"
+        app or f"from druks.apps import App\n\n\nclass Declared(App):\n    name = {name!r}\n"
     )
+    (package / "templates").mkdir()
+    for file_name, prompt in (prompts or {}).items():
+        (package / "templates" / file_name).write_text(prompt)
     for module, source in modules.items():
         (package / f"{module}.py").write_text(source)
     metadata = site / f"{name}-1.2.dist-info"
     metadata.mkdir()
     (metadata / "METADATA").write_text(f"Metadata-Version: 2.1\nName: {name}\nVersion: 1.2\n")
     (metadata / "entry_points.txt").write_text(f"[druks.apps]\n{name} = {name}_code.app:Declared\n")
+
+
+def write_probe(site: Path) -> None:
+    write_app(
+        site,
+        "probe",
+        app=PROBE_APP,
+        prompts=PROBE_PROMPTS,
+        models=PROBE_MODELS,
+        workflows=PROBE_WORKFLOWS,
+    )
 
 
 def get_command(port: int) -> list[str]:
@@ -371,7 +388,7 @@ load_files(json.load(sys.stdin))
 tables = [
     table
     for name, table in Base.metadata.tables.items()
-    if name.startswith(("bulletin_", "probe_", "diary_"))
+    if name.startswith(("bulletin_", "probe_", "diary_", "errands_"))
 ]
 Base.metadata.create_all(
     create_engine_from_url(settings.database_url.get_secret_value()), tables=tables
@@ -384,16 +401,102 @@ from sqlalchemy.orm import Mapped
 
 class Counter(StoredSubject):
     count: Mapped[int]
+    repo = "acme/widget"
+    ref = "next"
+
+
+class Diary(StoredSubject):
+    owner_id: Mapped[str]
 """
+PROBE_APP = """\
+from druks.apps import App
+from druks.browser import BrowserClient, BrowserSession
+from druks.files import File
+from druks.schemas import InstructionOutput
+from druks.services.cloudflare import Cloudflare
+from druks.services.github import Github
+from druks.workflows import Instruction
+from pydantic import field_validator
+
+
+class Drawing(InstructionOutput):
+    charts: list[File]
+
+
+class Report(InstructionOutput):
+    text: str
+
+    @field_validator("text")
+    @classmethod
+    def refuse_empty(cls, text):
+        if text:
+            return text
+        raise ValueError("The report is empty")
+
+    def to_artifact(self):
+        return {"kind": "markdown", "title": "Report", "content": self.text}
+
+    def to_event(self):
+        return {"topic": "probe.reported", "summary": self.text}
+
+    def to_result(self):
+        return self.text.upper()
+
+
+class Declared(App):
+    name = "probe"
+    github = Github.with_scopes("repo")
+    atlas = BrowserSession(site="atlas.example")
+    draw = Instruction(contract=Drawing, name="Draw", prompt_text="Draw {{ topic }}", timeout=900)
+    describe = Instruction(
+        contract=Report,
+        description="Describes a chart.",
+        prompt="probe/describe.md",
+        skills=(),
+        include_mcp=False,
+    )
+    peek = Instruction(contract=Report, prompt_text="{{ workspace.host.id }}")
+    deploy = Instruction(
+        contract=Report, prompt_text="Deploy", secrets=(Cloudflare.fields.api_token,)
+    )
+    hooked = Instruction(contract=Report, prompt_text="Hi")
+    rigged = Instruction(contract=Report, prompt_text="Hi", allow_rig=True)
+    browsing = Instruction(
+        contract=Report, prompt_text="Hi", browser=atlas, browser_client=BrowserClient.PINCHTAB
+    )
+
+
+@Declared.hooked.after_agent
+async def hook(prompt, workspace):
+    return None
+"""
+PROBE_PROMPTS = {
+    "describe.md": "Describe {{ chart }} and {{ charts[0] }} in {{ workspace.repo_path }} "
+    "for {{ workflow.kind }}, {{ (workflow.subject).count }}."
+}
 PROBE_WORKFLOWS = """\
 import asyncio
 from datetime import datetime
 from itertools import chain, repeat
 
-from druks.workflows import FatalError, Workflow, step
+from druks.chat.workflows import ImproveInstructions
+from druks.exceptions import PermissionDenied
+from druks.sandbox import Sandbox, SandboxSecret
+from druks.ui import Markdown
+from druks.workflows import (
+    FatalError,
+    Gate,
+    GateTimeout,
+    OperatorReply,
+    WaitFailed,
+    Workflow,
+    step,
+)
+from druks.workspaces import RepoWorkspace, Workspace
 from pydantic import BaseModel
 
-from probe_code.models import Counter
+from probe_code.app import Declared, Drawing
+from probe_code.models import Counter, Diary
 
 
 class Stop(FatalError):
@@ -434,6 +537,13 @@ class Recover(Probe):
         count = await self.add()
         await self.announce("probe.added", count=count)
         return {"reason": reason, "is_full": count >= limit}
+
+
+class ReadDiary(Workflow):
+    subject = Diary
+
+    async def run_multistep(self) -> None:
+        await self.announce("diary.read")
 
 
 class Raise(Probe):
@@ -550,6 +660,161 @@ class ReadAccount(Probe):
 class Together(Probe):
     async def run_multistep(self) -> None:
         await asyncio.gather(self.add(), self.add())
+
+
+class Password(Gate):
+    name = "password"
+    word: str
+
+    @classmethod
+    async def on_wait(cls, workflow):
+        counter = await workflow.subject
+        counter.count += 100
+        await counter.save()
+
+
+class Greet(Workflow):
+    async def run_multistep(self, name: str = "Ada") -> str:
+        return f"Hello {name}"
+
+
+class Converse(Probe):
+    async def run_multistep(self) -> dict:
+        await self.review(context="Look at this.")
+        run_id = await Greet.start(subject=None, name="Bob")
+        await Password.wait()
+        is_answered = await self.sleep(0.1, label="Pausing", until="never")
+        await self.add()
+        await self.report([Markdown("Almost done.")])
+        return {
+            "action": self.journal.latest(OperatorReply).action,
+            "word": self.journal.latest(Password).word,
+            "is_answered": is_answered,
+            "run_id": run_id,
+            "cost": await self.get_cost(),
+            "has_duration": (await self.get_duration()).total_seconds() > 0,
+        }
+
+
+class Ask(Probe):
+    async def run_multistep(self, seconds: float = 60, is_patient: bool = False) -> str:
+        try:
+            return (await Password.wait(ttl_seconds=seconds)).word
+        except GateTimeout:
+            if is_patient:
+                return "nobody"
+            raise
+
+
+class Listen(Probe):
+    async def run_multistep(self) -> str:
+        try:
+            facts = await self.wait("checks", label="Waiting for checks", ttl_seconds=20)
+        except WaitFailed as error:
+            return error.failure
+        return facts["conclusion"]
+
+
+class Tell(Workflow):
+    async def run_multistep(self, id: int, what: str) -> str | None:
+        counter = Counter(id=id)
+        match what:
+            case "password":
+                await Password.answer(counter, workflow=Ask, word="sesame")
+            case "checks":
+                await Listen.answer(counter, "checks", conclusion="green")
+            case "failure":
+                await Listen.answer(counter, "checks", failure="red")
+            case "cancel":
+                await Ask.cancel(counter, failure="enough")
+            case "replace":
+                return await Ask.replace(subject=counter, seconds=50)
+            case "improve":
+                return await ImproveInstructions.start(subject=None, instructions="Be kind.")
+
+
+class Catch(Workflow):
+    async def run_multistep(self) -> str:
+        try:
+            await Greet.start(subject=None)
+        except PermissionDenied as error:
+            return f"denied: {error}"
+        except FatalError as error:
+            return f"fatal: {error}"
+
+
+class Describe(Probe):
+    workspace_class = RepoWorkspace
+
+    async def run_multistep(self) -> dict:
+        [chart] = (await Declared.draw(topic="tides", step="draw")).charts
+        text = await Declared.describe(chart=chart, charts=[chart], repo="acme/widget")
+        assert self.journal.latest(Drawing).charts[0].id == chart.id
+        return {"id": chart.id, "name": chart.name, "size": chart.size, "text": text}
+
+
+class Peek(Probe):
+    async def run_multistep(self) -> None:
+        await Declared.peek()
+
+
+class NoBrief(Probe):
+    async def get_prompt_context(self, **context) -> dict:
+        raise Stop("No brief.")
+
+    async def run_multistep(self) -> None:
+        await Declared.draw(topic="tides")
+
+
+class Deploy(Probe):
+    async def run_multistep(self) -> None:
+        await Declared.deploy()
+
+
+class OwnWorkspace(Workspace): ...
+
+
+class Refuse(Probe):
+    steps_reuse_sandbox = True
+    sandbox = Sandbox(setup="setup.sh", script="make tools\\n", env={"COLOR": "1"})
+
+    async def run_multistep(self, part: str) -> None:
+        match part:
+            case "a workspace class of its own":
+                self.workspace_class = OwnWorkspace
+                await Declared.draw(topic="tides")
+            case "an after_agent hook":
+                await Declared.hooked()
+            case "allow_rig":
+                await Declared.rigged()
+            case "browser":
+                await Declared.browsing()
+            case "a SandboxSecret":
+                secret = SandboxSecret(name="key", secret_id="1", host="acme.example")
+                await Declared.draw(topic="tides", secrets=(secret,))
+
+
+class DrawInStep(Probe):
+    async def run_multistep(self) -> None:
+        await self.draw()
+
+    @step
+    async def draw(self) -> None:
+        await Declared.draw(topic="tides")
+
+
+class AskInStep(Probe):
+    async def run_multistep(self) -> None:
+        await self.ask()
+
+    @step
+    async def ask(self) -> float:
+        return await self.get_cost()
+
+
+class AskInRun(Probe):
+    async def run(self) -> None:
+        await self.sleep(1, label="Pausing")
 """
 
 
@@ -615,7 +880,167 @@ steps:
 outputs:
   - {name: greeting}
 """
-FILES = BULLETIN | {"diary.yaml": DIARY, "greet.yaml": GREET}
+PRAISE = """\
+apiVersion: druks/v1
+kind: Workflow
+name: praise-a-person
+inputs:
+  - {name: person, type: text}
+runs:
+  onDemand: true
+instructions:
+  - name: praise
+    description: Writes praise.
+    prompt: "Praise {{ workflow.person }}."
+    outputs:
+      - {name: praise, type: text}
+steps:
+  - {name: write, instruction: praise}
+outputs:
+  - {name: praise}
+"""
+LOOK_UP = """\
+apiVersion: druks/v1
+kind: Step
+name: look-up-a-person
+inputs:
+  - {name: person, type: text}
+outputs:
+  - {name: summary, type: text}
+prompt: "Look up {{ workflow.person }}."
+browser: {site: people.example, anonymous: true}
+"""
+ERRANDS = """\
+apiVersion: druks/v1
+kind: App
+name: errands
+description: Does errands with scripts and services.
+records:
+  - name: Errand
+    fields:
+      - {name: title, type: text, key: true}
+      - {name: note, type: text}
+      - {name: size, type: number}
+workflows:
+  - name: measure
+    record: Errand
+    steps:
+      - name: measure
+        run: measure
+        outputs:
+          - {name: note, value: "{{ record.note }}!"}
+          - {name: size}
+  - name: chart
+    steps:
+      - {name: draw, run: draw, outputs: [{name: chart, type: file}]}
+      - {name: tell, run: tell}
+    outputs: [{name: chart}]
+  - name: publish_chart
+    steps:
+      - {name: draw, run: draw, outputs: [{name: chart, type: file}]}
+      - name: upload
+        call: postiz.upload_file
+        with: {file: "{{ workflow.chart }}"}
+        outputs: [{name: media_id, type: text}, {name: media_path, type: text}]
+    outputs: [{name: media_id}]
+  - name: poll
+    steps:
+      - name: poll
+        run: poll
+        outputs: [{name: is_done, type: boolean}]
+        repeat: {until: "{{ workflow.is_done }}", every: 1, times: 3}
+    outputs: [{name: is_done}]
+  - name: follow
+    runs: {onWorkflowFinished: [poll]}
+    steps:
+      - {name: follow, outputs: [{name: note, type: text, value: followed}]}
+  - name: read_mail
+    record: Errand
+    inputs: [{name: host, type: user}]
+    steps:
+      - name: read
+        actor: host
+        call: gmail.get_message
+        access: [gmail.read]
+        with: {message_id: "{{ record.note }}"}
+        outputs: [{name: subject, type: text}]
+      - {name: file, run: file, actor: host, access: [gmail.modify]}
+    outputs: [{name: subject}]
+  - name: advise
+    record: Errand
+    inputs: [{name: host, type: user}]
+    steps:
+      - {name: advise, instruction: advise, actor: host, access: [gmail.modify]}
+    outputs: [{name: advice}]
+instructions:
+  - name: advise
+    prompt: "Advise {{ workflow.host }}."
+    outputs: [{name: advice, type: text}]
+"""
+SURVEY = """\
+apiVersion: druks/v1
+kind: Workflow
+name: survey-a-repo
+agent: surveyor
+inputs:
+  - {name: repo, type: repository}
+runs:
+  onDemand: true
+instructions:
+  - name: survey
+    prompt: "Survey {{ workspace.repo }} in {{ workspace.repo_path }}."
+    outputs: [{name: summary, type: text}]
+steps:
+  - {name: count, run: count}
+  - {name: survey, instruction: survey}
+outputs: [{name: summary}]
+"""
+PUBLISH_ONCE = """\
+apiVersion: druks/v1
+kind: Workflow
+name: publish-a-text-once
+inputs: [{name: text, type: text}]
+runs:
+  onDemand: true
+steps:
+  - name: publish
+    call: postiz.create_post
+    once: true
+    with: {post: {text: "{{ workflow.text }}"}}
+"""
+TEST_A_PERSON = """\
+apiVersion: druks/v1
+kind: Workflow
+name: test-a-person
+inputs: [{name: person, type: user}]
+runs:
+  onDemand: true
+steps:
+  - {name: test, run: test, outputs: [{name: grade, type: text}]}
+outputs: [{name: grade}]
+"""
+ASK_FOR_A_TEST = """\
+apiVersion: druks/v1
+kind: Workflow
+name: ask-for-a-test
+inputs: [{name: person, type: text}]
+runs:
+  onDemand: true
+steps:
+  - {name: take, uses: test-a-person}
+outputs: [{name: grade}]
+"""
+FILES = BULLETIN | {
+    "ask-for-a-test.yaml": ASK_FOR_A_TEST,
+    "errands.yaml": ERRANDS,
+    "publish-once.yaml": PUBLISH_ONCE,
+    "survey.yaml": SURVEY,
+    "test-a-person.yaml": TEST_A_PERSON,
+    "diary.yaml": DIARY,
+    "greet.yaml": GREET,
+    "praise.yaml": PRAISE,
+    "look-up.yaml": LOOK_UP,
+}
 
 
 @pytest.fixture(scope="module")
@@ -643,7 +1068,7 @@ def apps_engine() -> Iterator[Engine]:
 def box(tmp_path_factory, apps_engine) -> Iterator[Box]:
     """A box with Bulletin, the apps ``probe`` and ``diary``, and their tables."""
     folder = tmp_path_factory.mktemp("runs")
-    write_app(folder / "site", "probe", models=PROBE_MODELS, workflows=PROBE_WORKFLOWS)
+    write_probe(folder / "site")
     write_app(folder / "site", "broken_import", workflows=BROKEN_WORKFLOWS)
     database_url = apps_engine.url.render_as_string(hide_password=False)
     subprocess.run(
@@ -968,25 +1393,74 @@ async def test_a_box_with_another_secret_fails_the_run_at_once(box):
         await box_client.take_step("r", {})
 
 
+@pytest.mark.parametrize("kind", ["probe.draw_in_step", "probe.ask_in_step", "probe.ask_in_run"])
+def test_an_operation_of_core_in_a_step_fails_and_says_where_to_call_it(box, counter, kind):
+    answer = box.take_step(kind, kind, subject=counter.subject)
+    ended = box.take_step(kind, kind, [answer], subject=counter.subject)
+
+    assert (answer["op"], ended["op"]) == ("error", "failed")
+    assert "Call it in run_multistep()" in ended["error"]
+
+
+@pytest.mark.parametrize(
+    ("error_class", "end"),
+    [
+        ("PermissionDenied", {"op": "done", "result": "denied: No."}),
+        ("FatalError", {"op": "done", "result": "fatal: No."}),
+        # The body catches no error of this class. The run keeps the code.
+        ("OtherError", {"op": "failed", "error": "No.", "code": "other"}),
+    ],
+)
+def test_the_body_gets_the_error_of_an_operation_of_core(box, error_class, end):
+    asked = box.take_step("catch", "probe.catch")
+    assert (asked["op"], asked["name"], asked["input"]) == ("start", "probe.greet", {})
+    error = {"class": error_class, "message": "No.", "code": "other"}
+    refused = {"op": "start", "position": 0, "name": "probe.greet", "error": error}
+
+    ended = box.take_step("catch", "probe.catch", [refused])
+
+    assert end.items() <= ended.items()
+
+
 ERROR = {"op": "error", "name": "send"}
 SENT = {"op": "step", "name": "send"}
 READ = {"op": "step", "name": "read"}
 ANNOUNCED = {"op": "announce", "topic": "sent"}
 FAILED = {"op": "failed"}
+GATE = {"op": "gate", "name": "review"}
+DRAWN = {"op": "instruction", "name": "step.draw"}
+FETCHED = {"op": "step", "name": "step.fetch"}
+FETCH = {"op": "run", "name": "step.fetch"}
 
 
 @pytest.mark.parametrize(
-    ("answers", "position"),
+    ("answers", "failed_operations", "position"),
     [
         # The body caught the error, and went on.
-        ([READ, ERROR, READ, FAILED], 1),
+        ([READ, ERROR, READ, FAILED], set(), 1),
         # The body tried the step again itself.
-        ([ERROR, SENT, READ, ANNOUNCED, FAILED], 2),
-        ([ANNOUNCED, FAILED], 0),
+        ([ERROR, SENT, READ, ANNOUNCED, FAILED], set(), 2),
+        ([ANNOUNCED, FAILED], set(), 0),
+        # Nobody answered the gate in time.
+        ([READ, GATE, FAILED], {1}, 1),
+        # The body asked again, and got an answer.
+        ([READ, GATE, GATE, READ, FAILED], {1}, 3),
+        # A person stopped the run at the gate.
+        ([READ, GATE], set(), 1),
+        # The body refused the reply. The step before the gate runs again, as in web.
+        ([READ, GATE, FAILED], set(), 0),
+        # A person can correct the row before the script of a step runs again.
+        ([READ, FETCHED, FETCH, FAILED], {2}, 1),
+        # Druks stopped in the call of a step.
+        ([READ, FETCHED, FETCH | {"op": "call"}], set(), 1),
+        # The step that saves the answer failed. The script does not run again.
+        ([FETCHED, FETCH, ERROR, FAILED], set(), 2),
+        # The agent finished, and the body failed after it.
+        ([READ, DRAWN, ANNOUNCED, FAILED], set(), 1),
     ],
 )
-def test_a_retry_starts_from_the_operation_that_failed(answers, position):
-    assert get_retry_position(answers) == position
+def test_a_retry_starts_from_the_operation_that_failed(answers, failed_operations, position):
+    assert get_retry_position(answers, failed_operations) == position
 
 
 async def test_a_box_that_cannot_reach_its_receipts_runs_no_step(tmp_path, receiver, monkeypatch):
@@ -1025,6 +1499,23 @@ def place(apps_engine, request) -> SimpleNamespace:
         "(:id, '2099-02-10T08:00:00Z', '2099-02-10T09:00:00Z')"
     )
     return SimpleNamespace(subject={"type": "place", "id": id}, execute=execute)
+
+
+@pytest.fixture
+def errand(apps_engine, request) -> SimpleNamespace:
+    """A row of ``errands``: its subject, and a call that runs SQL on it."""
+
+    def execute(sql: str) -> list[tuple]:
+        with apps_engine.begin() as connection:
+            result = connection.execute(text(sql), {"id": id, "title": request.node.name})
+            return [tuple(row) for row in result] if result.returns_rows else []
+
+    id = None
+    [(id,)] = execute(
+        "INSERT INTO errands_errand (title, note, created_at, updated_at) "
+        "VALUES (:title, 'mail-1', now(), now()) RETURNING id"
+    )
+    return SimpleNamespace(subject={"type": "errand", "id": id}, execute=execute)
 
 
 def test_a_workflow_of_a_file_reads_what_core_sends_and_writes_its_values(box, place):
@@ -1100,3 +1591,110 @@ def test_a_workflow_file_gives_its_outputs(box):
     *_, done = box.run("greet", "greet-new-person", input={"person": "Ada"})
 
     assert done == {"op": "done", "result": {"greeting": "Hello Ada"}}
+
+
+@pytest.mark.parametrize(
+    "part",
+    [
+        "a workspace class of its own",
+        "an after_agent hook",
+        "allow_rig",
+        "browser",
+        "a SandboxSecret",
+    ],
+)
+def test_an_instruction_with_a_part_that_the_box_does_not_have_says_so(box, counter, part):
+    answer = box.take_step("refuse", "probe.refuse", subject=counter.subject, input={"part": part})
+
+    assert answer["op"] == "failed"
+    assert f"uses {part}, which the apps box does not have" in answer["error"]
+    assert "must run in web" in answer["error"]
+
+
+PROMPT_QUESTION = {
+    "op": "instruction",
+    "name": "agent.probe.peek",
+    "asks": "prompt",
+    "ssh_username": "root",
+}
+
+
+def test_the_box_answers_a_question_only_at_its_own_operation(box, counter):
+    question = PROMPT_QUESTION
+
+    answer = box.take_step(
+        "ask-other", "probe.recover", subject=counter.subject, input={"limit": 1}, question=question
+    )
+
+    assert (answer["op"], answer["expected"], answer["found"]) == (
+        "mismatch",
+        "instruction agent.probe.peek",
+        "step refuse",
+    )
+    # The step did not run.
+    assert counter.read() == 0
+
+
+def test_a_prompt_cannot_ask_the_sandbox_itself(box, counter):
+    question = PROMPT_QUESTION
+
+    answer = box.take_step("peek", "probe.peek", subject=counter.subject, question=question)
+
+    assert answer["error"]["class"] == "WorkflowError"
+    assert "asks the sandbox for 'id'" in answer["error"]["message"]
+
+
+def test_the_manifest_has_what_web_shows_of_an_app(box):
+    manifest = box.call("GET", "/_druks/manifest").json()
+
+    apps = {app["name"]: app for app in manifest["apps"]}
+    instructions = {each["id"]: each for each in apps["probe"]["instructions"]}
+    assert instructions["probe.draw"] == {
+        "id": "probe.draw",
+        "name": "Draw",
+        "description": "",
+        "timeout": 900,
+        "include_plugins": True,
+        "include_mcp": True,
+        "skills": None,
+        "secrets": [],
+        "browser": None,
+    }
+    assert instructions["probe.describe"]["skills"] == []
+    assert [each["id"] for each in apps["bulletin"]["instructions"]] == ["bulletin.draft"]
+    assert instructions["probe.deploy"]["secrets"] == ["cloudflare.api_token"]
+    of_files = {each["id"]: each for each in manifest["instructions"]}
+    assert set(of_files) == {
+        "praise-a-person.praise",
+        "look-up-a-person",
+        "survey-a-repo.survey",
+    }
+    assert of_files["look-up-a-person"]["browser"] == {
+        "site": "people.example",
+        "persist": False,
+        "headless": False,
+        "read_only": False,
+        "anonymous": True,
+    }
+    [service] = apps["probe"]["services"]
+    assert (service["name"], service["service"], service["scopes"]) == (
+        "github",
+        "github",
+        ["repo"],
+    )
+    workflows = {workflow["kind"]: workflow for workflow in apps["probe"]["workflows"]}
+    assert workflows["probe.refuse"]["steps_reuse_sandbox"]
+    # The script has no toolchain, because web adds that of its own version.
+    assert workflows["probe.refuse"]["sandbox"] == {
+        "setup": "setup.sh",
+        "script": "make tools\n",
+        "provider": None,
+        "env": {"COLOR": "1"},
+    }
+    assert workflows["probe.recover"]["sandbox"] is None
+    assert workflows["probe.recover"]["row"] == {"type": "counter", "has_owner": False}
+    assert workflows["probe.read_diary"]["row"] == {"type": "diary", "has_owner": True}
+    workflows = {workflow["kind"]: workflow for workflow in apps["errands"]["workflows"]}
+    assert workflows["errands.read_mail"]["checked_inputs"] == {"host": "user"}
+    assert workflows["errands.read_mail"]["acts_as_user"]
+    assert not workflows["errands.measure"]["acts_as_user"]

@@ -59,19 +59,22 @@ class Sandbox:
     def __set_name__(self, owner: type, attr: str) -> None:
         object.__setattr__(self, "module", owner.__module__)
 
-    def read_setup_script(self) -> bytes:
+    def read_own_script(self) -> bytes:
+        """The setup script, without the agent toolchain."""
         if self.script:
-            script = self.script.encode()
-        elif not self.module:
+            return self.script.encode()
+        if not self.module:
             raise SetupScriptError(f"sandbox setup {self.setup!r} is not declared on a class")
-        else:
-            path = Path(inspect.getfile(sys.modules[self.module])).parent / self.setup
-            try:
-                script = path.read_bytes()
-            except OSError as error:
-                raise SetupScriptError(
-                    f"sandbox setup {self.setup!r} cannot be read: {error}"
-                ) from error
+        path = Path(inspect.getfile(sys.modules[self.module])).parent / self.setup
+        try:
+            return path.read_bytes()
+        except OSError as error:
+            raise SetupScriptError(
+                f"sandbox setup {self.setup!r} cannot be read: {error}"
+            ) from error
+
+    def read_setup_script(self) -> bytes:
+        script = self.read_own_script()
         if self.install_toolchain:
             # The toolchain runs in a shell of its own, so its ``set -eu`` stays out of the
             # setup that follows. The sandbox image builds from the same files.

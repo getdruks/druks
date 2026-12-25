@@ -81,15 +81,19 @@ from druks.settings import Settings, Urls, configure_settings, get_settings
 from druks.signals import subscribe
 from druks.teams.models import Team
 from druks.testing import asgi_client, init_db, worker_name
+from druks.ui import Markdown
 from druks.user_settings.models import InstallationSettings, SettingsOverride
 from druks.user_settings.routes import router as settings_router
 from druks.workflows import (
     GATE_TTL_SECONDS,
     Gate,
+    GateTimeout,
     Instruction,
     OperatorReply,
     Subject,
+    WaitTimeout,
     Workflow,
+    YesNo,
     register_workflows,
     step,
     task,
@@ -1153,6 +1157,86 @@ async def test_subject_gate_parks_unchanged(runtime):
     await parked.resume(action="go")
     await _wait_for_run(runtime.engine, workflow_id, lambda run: run.state == RunState.FINISHED)
     assert "confirmed:go" in SINK
+
+
+async def test_the_operations_of_a_body_keep_the_names_and_the_order_of_their_checkpoints(
+    runtime, declared_workflows
+):
+    """A run that waits during an upgrade replays these names on the new code."""
+
+    class EachOperationFlow(Workflow):
+        subject = Widget
+
+        async def run_multistep(self) -> None:
+            await self.review(approver="op@example.com")
+            ask = {"presentation": "external", "label": "Go on?"}
+            with contextlib.suppress(GateTimeout):
+                await YesNo.wait(input_request=ask, ttl_seconds=0.1)
+            with contextlib.suppress(WaitTimeout):
+                await self.wait("checks.finished", label="Waiting for checks", ttl_seconds=0.1)
+            await self.sleep(0.1, label="Pausing")
+            await self.sleep(0.1, label="Pausing", until="checks.finished")
+            await self.report([Markdown("Almost done.")])
+            await self.get_cost()
+            await self.get_duration()
+            await runtime.RecordFeedback.start(subject=None, repo="owner/app")
+            await runtime.SubjectFlow.replace(subject=Widget(id=7))
+
+    register_workflows()
+    workflow_id = await EachOperationFlow.start(subject=Widget(id=770775))
+    parked = await _wait_for_run(
+        runtime.engine, workflow_id, lambda run: run.state == RunState.PARKED
+    )
+    await parked.resume(action="approve")
+    done = await _wait_for_run(
+        runtime.engine, workflow_id, lambda run: run.state in (RunState.FINISHED, RunState.FAILED)
+    )
+
+    assert not done.failure
+    names = [step["function_name"] for step in await DBOS.list_workflow_steps_async(workflow_id)]
+    assert names == [
+        "run.running",
+        "run.running:propagate",
+        "review.approver",
+        "run.parked",
+        "run.parked:propagate",
+        "notifications.gate_park",
+        "notifications.send",
+        "DBOS.recv",
+        "DBOS.sleep",
+        "run.running",
+        "run.running:propagate",
+        "yes_no._on_wait",
+        "run.parked",
+        "run.parked:propagate",
+        "notifications.gate_park",
+        "notifications.send",
+        "DBOS.recv",
+        "DBOS.sleep",
+        "DBOS.setEvent",
+        "DBOS.setEvent",
+        "DBOS.recv",
+        "DBOS.sleep",
+        "DBOS.setEvent",
+        "DBOS.setEvent",
+        "DBOS.setEvent",
+        "DBOS.sleep",
+        "DBOS.setEvent",
+        "DBOS.setEvent",
+        "DBOS.recv",
+        "DBOS.sleep",
+        "DBOS.setEvent",
+        "report",
+        "get_cost",
+        "get_duration",
+        "durable_sdk.record_feedback.can_use_app",
+        "durable_sdk.record_feedback",
+        "durable_sdk.subject_flow.replace",
+        "durable_sdk.subject_flow.can_use_app",
+        "durable_sdk.subject_flow",
+        "run.finished",
+        "run.finished:propagate",
+    ]
 
 
 async def test_subjectless_review_fails_loudly(runtime):
@@ -2394,7 +2478,7 @@ async def test_the_prompt_override_lookup_reads_in_the_call_session(runtime, mon
         await db_session().scalar(select(Account))
         return "TUNED {{ body }}"
 
-    monkeypatch.setattr("druks.prompts.resolver._resolve_override", resolve_override)
+    monkeypatch.setattr("druks.prompts.resolver.resolve_override", resolve_override)
 
     workflow_id = await runtime.AgentFlow.start(subject=None, repo="owner/app")
     run = await _wait_for_run(

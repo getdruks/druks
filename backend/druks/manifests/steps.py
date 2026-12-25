@@ -23,6 +23,10 @@ the client of the service and holds its answer. With ``repeat``, each try has it
 checkpoints. The write also keeps the answer of ``until``. Each wait has its own
 checkpoint.
 
+In the apps box, core does each part that needs a sandbox, a sign-in, a client, a saved agent
+or the commit of a repository. ``step.<name>`` then gives the script or the call of the step as
+``work``, the body asks core for its answer, and ``step.<name>.write`` saves the answer.
+
 No checkpoint starts a run. A checkpoint lists what its work starts, as
 ``get_listed_start`` says, and the body starts it, as ``start_listed`` says."""
 
@@ -56,7 +60,9 @@ from druks import models, registry, ui
 from druks.accounts.models import Account
 from druks.agents.models import Agent
 from druks.apps import App
+from druks.apps_box.errors import dump_error
 from druks.apps_box.replay import current_replay
+from druks.apps_box.schemas import SavedFile
 from druks.core.models import uuid7_str
 from druks.durable import FatalError, Run, RunState
 from druks.durable.engine import autocommit_session, bound_session, step_session
@@ -72,7 +78,7 @@ from druks.sandbox.datastructures import SandboxSecret
 from druks.sandbox.exceptions import CommitNotFoundError, SandboxDownloadError
 from druks.secrets.datastructures import Audience
 from druks.secrets.models import VaultSecret
-from druks.services.base import Connection, ServiceField
+from druks.services.base import Connection, Service, ServiceField
 from druks.services.exceptions import (
     OauthRefreshError,
     ServiceDisabledError,
@@ -324,39 +330,20 @@ def declare_steps(
         None,
     )
 
-    async def pin_repository(self: Workflow, values: dict) -> dict | None:
-        """The pin of the run, as ``get_pin`` gives it for the repository of the run."""
+    async def read_repository(self: Workflow, values: dict) -> str | None:
         if repository_field:
             # The row, after the first checkpoint wrote to it what the start gave.
             async with step_session() as session:
                 module = sys.modules[type(self).__module__]
                 row = await self.subject
-                repo = (await read_record(session, module, record, records, row.id))[
+                return (await read_record(session, module, record, records, row.id))[
                     repository_field.name
                 ]
-        else:
-            repo = values[repository_input.name]
-        return await get_pin(repo)
+        return values[repository_input.name]
 
-    async def find_agent(self: Workflow) -> str:
-        """The id of the saved agent that the workflow names. A private agent works only
-        for its owner, and a schedule or an event starts a workflow for the default
-        account."""
-        failure = f"The workflow '{self.kind}' names the agent '{workflow.agent}', and"
-        async with step_session() as session:
-            agent = await Agent.get_for_slug(session, workflow.agent)
-        if not agent:
-            raise FatalError(
-                f"{failure} no agent has that slug. Give 'agent' the slug of an agent, "
-                "which its page in Agents shows, then start the workflow again."
-            )
-        if agent.is_private:
-            raise FatalError(
-                f"{failure} that agent is private. A workflow runs only as an agent for "
-                "Everyone. Make the agent public, or name another agent, then start the "
-                "workflow again."
-            )
-        return agent.id
+    async def pin_repository(self: Workflow, values: dict) -> dict | None:
+        """The pin of the run, as ``get_pin`` gives it for the repository of the run."""
+        return await get_pin(await read_repository(self, values))
 
     async def save_version(self: Workflow, value: str, version: str) -> None:
         """Save ``value`` and its ``version`` on the row as what this workflow last
@@ -387,9 +374,11 @@ def declare_steps(
     trials = {}
     known = constants.FACTS | {entry.name for entry in workflow.inputs}
     if workflow.agent:
-        attributes["run.agent"] = step(find_agent)
+        attributes["run.agent"] = step(lambda self: find_agent(self.kind, workflow.agent))
     if repository_field or repository_input:
         attributes["run.repository"] = step(pin_repository, retries=4)
+        # The apps box reads the name, and core reads the commit.
+        attributes["run.repository.read"] = step(read_repository)
     if workflow.runs.skip_unchanged:
         attributes["run.version"] = step(save_version)
     for workflow_step in workflow.steps:
@@ -437,20 +426,26 @@ def declare_steps(
         await start_from_run(self, read["starts"])
         # Each agent step of the run reads the agent, on each replay too.
         self.agent_id = None
-        if workflow.agent:
+        replay = current_replay.get()
+        if workflow.agent and replay:
+            self.agent_id = await replay.ask_core("agent", workflow.agent)
+        elif workflow.agent:
             self.agent_id = await getattr(self, "run.agent")()
         pin = None
-        if repository_field or repository_input:
+        if replay and (repository_field or repository_input):
+            if repo := await getattr(self, "run.repository.read")(values):
+                pin = await replay.ask_core("pin", repo)
+        elif repository_field or repository_input:
             try:
                 pin = await getattr(self, "run.repository")(values)
             except dbos_error.DBOSMaxStepRetriesExceeded as error:
                 # DBOS tries the read again on each failure, and keeps them. The last one
                 # says why the run stops.
                 raise error.errors[-1] from error
-            if pin:
-                # Each box of the run reads the pin, on each replay too.
-                self.pin = pin
-                self.workspace_class = PinnedWorkspace
+        if pin:
+            # Each box of the run reads the pin, on each replay too.
+            self.pin = pin
+            self.workspace_class = PinnedWorkspace
         # A step answer joins ``values``, so the inputs of the run are kept before.
         held = {entry.name: values[entry.name] for entry in workflow.inputs}
         written = {}
@@ -742,7 +737,6 @@ def declare_step(
     the person itself. Its ``run(approval)`` saves the approval of a step with
     ``approves``, and a step with no ``approves`` has no ``run``."""
     attribute = f"step.{workflow_step.name}"
-    call_started = f"{attribute}.started"
     templates = {}
     filled_types = {}
     printed_types = {}
@@ -800,16 +794,26 @@ def declare_step(
         if field and field.type == "file":
             file_needs.append(need.split("."))
 
-    def get_held(given: dict, acting: dict | None) -> dict[str, str]:
-        """The id of the sign-in that the step acts with at each service, by its slug: those
-        of the user of ``actor``, or else those that the row or the inputs of ``given``
-        hold."""
+    def get_grants(given: dict, acting: dict | None) -> dict:
+        """What the step can use: its ``secrets`` and its ``access`` by name, and as
+        ``sign_ins`` the id of the sign-in that it acts with at each service, by the slug of
+        the service. They are those of the user of ``actor``, whose ``username`` it gives, or
+        else those that the row or the inputs of ``given`` hold."""
+        username = ""
         if actor:
-            return acting["sign_ins"]
-        # A Step file and a workflow on a sign-in read no record, and their input holds
-        # the sign-in.
-        values = given["record"] or given["workflow"]
-        return {slug: values[name] for name, slug in sign_ins.items()}
+            username = acting["username"]
+            held = acting["sign_ins"]
+        else:
+            # A Step file and a workflow on a sign-in read no record, and their input holds
+            # the sign-in.
+            values = given["record"] or given["workflow"]
+            held = {slug: values[name] for name, slug in sign_ins.items()}
+        return {
+            "secrets": holder.secrets,
+            "access": holder.access,
+            "sign_ins": held,
+            "username": username,
+        }
 
     async def read_given(self: Workflow, values: dict) -> dict:
         given = {"record": None, "workflow": values, "now": TemplateTime.now(UTC)}
@@ -863,12 +867,17 @@ def declare_step(
     async def read_actor(self: Workflow, values: dict) -> dict | None:
         given = await read_given(self, values)
         if not await get_skip_reason(given):
+            username = read_value(actor, given, link_names)
+            if current_replay.get():
+                return {"username": username}
             async with step_session() as session:
                 return await find_user_sign_ins(
                     session,
                     self,
-                    workflow_step,
-                    username=read_value(actor, given, link_names),
+                    workflow_step.name,
+                    actor=actor,
+                    access=holder.access,
+                    username=username,
                 )
 
     def run_as_user(run: Callable) -> Callable:
@@ -877,6 +886,14 @@ def declare_step(
                 acting = await getattr(self, f"{attribute}.actor")(values)
                 if not acting:
                     return
+                if replay := current_replay.get():
+                    acting = await replay.ask_core(
+                        "sign_ins",
+                        attribute,
+                        actor=actor,
+                        access=holder.access,
+                        username=acting["username"],
+                    )
                 if "sign_ins" in acting:
                     return await run(self, values, acting)
                 reply = await AskReply.wait(
@@ -923,48 +940,11 @@ def declare_step(
                 "workflow": facts | checked.model_dump(mode="json"),
                 "now": given["now"],
             }
-        held = get_held(given, acting)
-        if held:
+        # The apps box has no sign-ins. Core checks them when it does the operation.
+        if not current_replay.get():
             # A sign-in can change while a run waits, so each step reads it again before
             # it uses it.
-            # The app, or the workflow of a Workflow file, declares the service.
-            declarer = registry.get_app(self.app) if self.app else type(self)
-            owner = acting["username"] if actor else "this row"
-            async with step_session():
-                for slug, sign_in in held.items():
-                    handle = getattr(declarer, slug)
-                    connection = await handle.get(sign_in)
-                    failure = (
-                        f"The step '{workflow_step.name}' of the workflow '{self.kind}' did "
-                        f"not run. The sign-in to {slug} of {owner}"
-                    )
-                    if not connection:
-                        raise FatalError(
-                            f"{failure} is revoked. Connect it again in Settings, then start "
-                            "the workflow again."
-                        )
-                    if actor and self.app not in connection.row.apps:
-                        raise FatalError(
-                            f"{failure} allows the app '{self.app}' no more. Allow the app "
-                            "on it in Settings, then start the workflow again."
-                        )
-                    if not actor and connection.account_id != self.account_id:
-                        raise FatalError(
-                            f"{failure} belongs to another person. Only the person who "
-                            "signed in runs a workflow with their sign-in."
-                        )
-                    client = handle.service.Authentication.get_client()
-                    missing = sorted(
-                        entry
-                        for entry in holder.access
-                        if entry.startswith(f"{slug}.")
-                        and not set(client.get_scopes([entry])) <= set(connection.scopes or [])
-                    )
-                    if missing:
-                        raise FatalError(
-                            f"{failure} does not grant {', '.join(missing)}. Connect "
-                            "it again in Settings, then start the workflow again."
-                        )
+            await check_held_sign_ins(self, workflow_step.name, get_grants(given, acting))
         return given
 
     async def fill(self: Workflow, given: dict) -> list[pydantic.BaseModel]:
@@ -1096,19 +1076,42 @@ def declare_step(
                 )
         return {"answer": {}, "written": written, "starts": starts}
 
-    def unanswered_call(self: Workflow, title: str, error: Exception | None = None) -> FatalError:
-        # A transport error can include the credential in a header.
-        cause = f": {type(error).__name__}" if error else ""
-        return FatalError(
-            f"The step '{workflow_step.name}' of the workflow '{self.kind}' called "
-            f"{workflow_step.call}, and Druks got no answer of {title} that it could read{cause}. "
-            f"{title} may have done what the step asked. Look in {title} before you start the "
-            "workflow again, because it repeats the call."
-        )
+    def get_script(given: dict, acting: dict | None) -> dict:
+        """What ``run_script_in_box`` takes to run the script of the step."""
+        return {
+            "command": [constants.COMMANDS[holder.shell or "bash"], "-c", holder.run],
+            "values": {"record": given["record"], "workflow": given["workflow"]},
+            "files": file_needs,
+            "grants": get_grants(given, acting),
+            "prints_answer": bool(printed_types),
+        }
 
-    async def answer(
-        self: Workflow, given: dict, acting: dict | None = None
-    ) -> list[pydantic.BaseModel]:
+    async def get_call(given: dict, acting: dict | None, failure: str) -> dict:
+        """What ``call_service`` takes to do the ``call`` of the step."""
+        _, signature = find_method(workflow_step.call, failure)
+        arguments = {}
+        for name, value in workflow_step.arguments.items():
+            annotation = signature.parameters[name].annotation
+            try:
+                arguments[name] = await fill_argument(value, given, annotation=annotation)
+            except constants.TEMPLATE_ERRORS as error:
+                raise FatalError(
+                    f"{failure} did not fill its 'with': {error}. Correct 'with'."
+                ) from error
+            check_argument(workflow_step.call, signature, name, arguments[name], failure)
+        return {
+            "call": workflow_step.call,
+            "arguments": arguments,
+            "grants": get_grants(given, acting),
+            "once": workflow_step.once,
+            "stores_file": bool(file_outputs),
+        }
+
+    async def prepare(
+        self: Workflow, given: dict, acting: dict | None
+    ) -> tuple[list[pydantic.BaseModel], dict | None]:
+        """The outputs that the step fills itself, and the script or the call that gives the
+        other ones."""
         failure = f"The step '{workflow_step.name}' of the workflow '{self.kind}'"
         if workflow_step.fail:
             template = get_template_from_text(workflow_step.fail)
@@ -1120,167 +1123,107 @@ def declare_step(
                 ) from error
             raise FatalError(reason)
         checked_answers = await fill(self, given)
+        work = None
         if holder.run:
-            command = [constants.COMMANDS[holder.shell or "bash"], "-c", holder.run]
-            async with self._open_box(
-                await get_box_secrets(holder, get_held(given, acting))
-            ) as workspace:
-                staged = copy.deepcopy({"record": given["record"], "workflow": given["workflow"]})
-                # The files of one script are in a folder of their own.
-                folder = uuid7_str()
-                for path in file_needs:
-                    value = staged["record"]
-                    for part in path:
-                        # A Step file reads no record, and a link can name no row.
-                        value = (value or {}).get(part)
-                    if value:
-                        value["path"] = await File(id=value["id"], name=value["name"]).upload(
-                            workspace.host, folder
-                        )
-                completed = await workspace.exec(
-                    command, timeout=EXEC_TIMEOUT_SECONDS, stdin=to_json(staged).decode()
-                )
-                stderr = completed.stderr[-constants.STDERR_END :]
-                stderr_end = f" The end of its stderr:\n{stderr}" if stderr else ""
-                if completed.returncode:
-                    raise FatalError(
-                        f"{failure} exited with the code {completed.returncode}.{stderr_end}"
-                    )
-                if printed_types:
-                    new_files = []
-                    try:
-                        printed = printed_model.model_validate_json(
-                            completed.stdout, context={"workspace_files": new_files}
-                        )
-                    except pydantic.ValidationError as error:
-                        raise FatalError(
-                            f"{failure} printed an answer that does not fit its outputs: "
-                            f"{get_reasons(error)}. Print one JSON object with the outputs of "
-                            f"the step, and write each other line to stderr.{stderr_end}"
-                        ) from error
-                    if new_files:
-                        # A script names a file from the directory that it ran in.
-                        for file in new_files:
-                            file.path = posixpath.join(workspace.working_directory, file.path)
-                        # The files are on the box, so Druks stores them before it goes.
-                        try:
-                            async with step_session() as session:
-                                await workspace.host.save_files(session, new_files, app=self.app)
-                        except SandboxDownloadError as error:
-                            raise FatalError(
-                                f"{failure} printed a file that Druks cannot store: {error}. "
-                                "Print the path of a file that the script wrote in its box."
-                                f"{stderr_end}"
-                            ) from error
-                    checked_answers.append(printed)
-        if workflow_step.call:
-            slug, _, method = workflow_step.call.partition(".")
-            service = registry.service_registry.get(slug)
-            if not service:
-                raise FatalError(f"{failure} did not run: {ServiceDisabledError(slug)}")
-            client_type = inspect.signature(service.get_client, eval_str=True).return_annotation
-            signature = inspect.signature(getattr(client_type, method), eval_str=True)
-            arguments = {}
-            file_ids = {}
+            work = get_script(given, acting)
+        elif workflow_step.call:
+            work = await get_call(given, acting, failure)
+        return checked_answers, work
 
-            for name, value in workflow_step.arguments.items():
-                annotation = signature.parameters[name].annotation
-                try:
-                    filled = await fill_argument(value, given, annotation=annotation)
-                except constants.TEMPLATE_ERRORS as error:
-                    raise FatalError(
-                        f"{failure} did not fill its 'with': {error}. Correct 'with'."
-                    ) from error
-                arguments[name] = filled
-                if annotation is inspect.Parameter.empty:
-                    continue
-                is_file = annotation in (File, File | None)
-                expected = annotation
+    def read_printed(
+        self: Workflow, stdout: str, stderr_end: str
+    ) -> tuple[pydantic.BaseModel, list[File]]:
+        """What the script printed, and each new file that it names."""
+        new_files = []
+        try:
+            printed = printed_model.model_validate_json(
+                stdout, context={"workspace_files": new_files}
+            )
+        except pydantic.ValidationError as error:
+            raise FatalError(
+                f"The step '{workflow_step.name}' of the workflow '{self.kind}' printed an "
+                f"answer that does not fit its outputs: {get_reasons(error)}. Print one JSON "
+                "object with the outputs of the step, and write each other line to "
+                f"stderr.{stderr_end}"
+            ) from error
+        return printed, new_files
 
-                if is_file:
-                    expected = StoredFile if annotation is File else StoredFile | None
-                try:
-                    checked = pydantic.TypeAdapter(expected).validate_python(filled, strict=True)
-                except pydantic.ValidationError as error:
-                    raise FatalError(
-                        f"{failure} gave {filled!r} for '{name}'. {workflow_step.call} takes "
-                        f"{inspect.formatannotation(annotation)} for this argument. Correct 'with'."
-                    ) from error
-                if is_file and checked:
-                    file_ids[name] = checked.id
-            try:
-                async with step_session() as session:
-                    for name, file_id in file_ids.items():
-                        arguments[name] = await actions.get_file(
-                            session, registry.get_app(self.app), name, file_id
-                        )
-                    if service.Authentication.has_sign_in():
-                        # ``shape`` checked the sign-in in this checkpoint.
-                        connection = await Connection.get_or_none(get_held(given, acting)[slug])
-                        client = await service.get_client(connection)
-                    else:
-                        client = await service.get_client()
-            except HTTPException as error:
-                raise FatalError(f"{failure} did not run. {error.detail}") from error
-            except (ServiceNotConnectedError, OauthRefreshError) as error:
-                raise FatalError(f"{failure} did not run: {error}") from error
-            called = f"{failure} called {workflow_step.call}"
+    def read_called(self: Workflow, service_answer: dict) -> pydantic.BaseModel:
+        """The outputs of the step in what the client gave."""
+        if file_outputs:
+            service_answer = dict.fromkeys(file_outputs, service_answer)
+        values = {}
+        for output in workflow_step.outputs:
+            if output.value:
+                continue
+            source = output.source or output.name
+            if source in service_answer:
+                values[output.name] = service_answer[source]
+            elif "." in source:
+                parent, _, key = source.partition(".")
+                nested = service_answer.get(parent)
 
-            if workflow_step.once and DBOS.workflow_id:
-                await DBOS.set_event_async(call_started, service.title)
-            try:
-                service_answer = await getattr(client, method)(**arguments)
-                if file_outputs and service_answer:
-                    file = service_answer
+                # The answer of a service is data of the service.
+                # ast-grep-ignore: rule-3
+                if isinstance(nested, dict) and key in nested:
+                    values[output.name] = nested[key]
+        try:
+            return printed_model.model_validate(values)
+        except pydantic.ValidationError as error:
+            raise FatalError(
+                f"The step '{workflow_step.name}' of the workflow '{self.kind}' called "
+                f"{workflow_step.call}, and its answer does not fit the outputs of the step: "
+                f"{get_reasons(error)}. Check the key and type of each output. "
+                "If the answer can omit a key, set 'optional' to true for that output."
+            ) from error
 
-                    async with step_session() as session:
-                        if file.id:
-                            file = await actions.get_file(
-                                session, registry.get_app(self.app), method, file.id
-                            )
-                        else:
-                            file.name = posixpath.basename(file.name)
-                            await file.save(app=self.app)
-                    service_answer = dict.fromkeys(file_outputs, file)
-            except FileError as error:
-                raise FatalError(f"{called}. {error}") from error
-            except client.error as error:
-                raise FatalError(f"{called}, and {service.title} refused it: {error}") from error
-            except Exception as error:
-                raise unanswered_call(self, service.title, error) from error
-            if signature.return_annotation in (None, NoneType):
-                return checked_answers
-            if not service_answer:
-                given_arguments = to_json(arguments, fallback=str).decode()
-                raise FatalError(
-                    f"{called} with {given_arguments}, and {service.title} "
-                    "has nothing for it, for example because a person deleted it."
-                )
-            if printed_types:
-                values = {}
-                for output in workflow_step.outputs:
-                    if output.value:
-                        continue
-                    source = output.source or output.name
-                    if source in service_answer:
-                        values[output.name] = service_answer[source]
-                    elif "." in source:
-                        parent, _, key = source.partition(".")
-                        nested = service_answer.get(parent)
+    async def answer(
+        self: Workflow, given: dict, acting: dict | None = None
+    ) -> list[pydantic.BaseModel]:
+        checked_answers, work = await prepare(self, given, acting)
+        if holder.run:
 
-                        # The answer of a service is data of the service.
-                        # ast-grep-ignore: rule-3
-                        if isinstance(nested, dict) and key in nested:
-                            values[output.name] = nested[key]
-                try:
-                    checked_answers.append(printed_model.model_validate(values))
-                except pydantic.ValidationError as error:
-                    raise FatalError(
-                        f"{called}, and its answer does not fit the outputs of the step: "
-                        f"{get_reasons(error)}. Check the key and type of each output. "
-                        "If the answer can omit a key, set 'optional' to true for that output."
-                    ) from error
+            async def read_answer(stdout: str, stderr_end: str) -> list[File]:
+                printed, new_files = read_printed(self, stdout, stderr_end)
+                checked_answers.append(printed)
+                return new_files
+
+            await run_script_in_box(self, workflow_step.name, work, read_answer)
+        elif workflow_step.call:
+            service_answer = await call_service(self, workflow_step.name, work)
+            if service_answer and printed_types:
+                checked_answers.append(read_called(self, service_answer))
         return checked_answers
+
+    async def ask_core(self: Workflow, work: dict) -> list[dict]:
+        """In the apps box, let core do ``work``, the script or the call of the step. Give the
+        outputs that come from it, as ``step.<name>`` gives them in web."""
+        replay = current_replay.get()
+        if workflow_step.call:
+            service_answer = await replay.ask_core("call", attribute, **work)
+            if not (service_answer and printed_types):
+                return []
+            checked = read_called(self, service_answer)
+        else:
+
+            async def describe() -> dict:
+                question = replay.call.question
+                if not question:
+                    return work
+                # The box of the script still runs, and core stores each new file from it.
+                try:
+                    _, new_files = read_printed(self, **question.output)
+                except FatalError as error:
+                    return {"error": dump_error(error)}
+                return {"files": [file.path for file in new_files]}
+
+            ran = await replay.ask_core("run", attribute, describe)
+            if not printed_types:
+                return []
+            checked, new_files = read_printed(self, ran["stdout"], stderr_end="")
+            for file in new_files:
+                file._hydrate(SavedFile.model_validate(ran["files"][file.path]))
+        return [checked.model_dump(mode="json", exclude_unset=True)]
 
     def restore_record(ran: dict) -> dict:
         if ran.get("record"):
@@ -1298,24 +1241,27 @@ def declare_step(
     ) -> Annotated[dict, pydantic.AfterValidator(restore_record)] | None:
         # The apps box keeps the answer as JSON. The write compares the times of the record
         # with those of the answers, so the type of the answer makes them times again.
-        if workflow_step.once:
-            title = await DBOS.get_event_async(self.workflow_id, call_started, timeout_seconds=0)
-
-            if title:
-                raise unanswered_call(self, title)
+        if workflow_step.once and not current_replay.get():
+            await check_not_called(self, workflow_step.name, workflow_step.call)
 
         given = await read(self, values, acting, is_first_try=is_first_try)
         if given:
             if workflow_step.remove:
                 rows = await list_rows_to_remove(given)
                 return {"keys": [row[key_name] for row in rows]}
-            answers = await answer(self, given, acting)
-            return {
+            work = None
+            if current_replay.get():
+                answers, work = await prepare(self, given, acting)
+            else:
+                answers = await answer(self, given, acting)
+            ran = {
                 "record": given["record"],
                 "answers": [
                     checked.model_dump(mode="json", exclude_unset=True) for checked in answers
                 ],
             }
+            # The body then asks core for the other answers.
+            return ran | {"work": work} if work else ran
 
     async def write_answers(self: Workflow, ran: dict, values: dict) -> dict:
         if workflow_step.remove:
@@ -1376,6 +1322,8 @@ def declare_step(
 
             if not ran:
                 return
+            if work := ran.get("work"):
+                ran["answers"] += await ask_core(self, work)
             result = await save_answer(self, ran, values)
             answer |= result["answer"]
 
@@ -1396,11 +1344,15 @@ def declare_step(
         if given:
             # The body calls the agent between two steps, because a call inside a
             # ``@step`` does not wait for quota.
+            grants = get_grants(given, acting)
+            in_apps_box = bool(current_replay.get())
             agent_answer = await get_agent(self)(
                 agent_id=self.agent_id,
                 step=workflow_step.name,
-                secrets=await get_box_secrets(holder, get_held(given, acting)),
+                secrets=() if in_apps_box else await get_box_secrets(grants),
                 agent_services=workflow_step.services,
+                # Core makes the secrets for the apps box.
+                _grants=grants if in_apps_box else None,
                 **given,
             )
             return await save_answer(self, given, agent_answer)
@@ -1435,33 +1387,11 @@ def declare_step(
     async def run_called(self: Workflow, values: dict) -> dict | None:
         start = await getattr(self, f"{attribute}.read")(values)
         if start:
-            failure = f"The step '{workflow_step.name}' of the workflow '{self.kind}'"
-            [started] = await start_listed([start])
-            if "reason" in started:
-                raise FatalError(
-                    f"{failure} did not start the workflow '{workflow_file.name}': "
-                    f"{started['reason']}"
-                )
-            called_run = f"the workflow '{workflow_file.name}'"
-            # A wait through a handle records the called run, so that a retry goes back
-            # to the start of that run and starts it again.
-            called = await DBOS.retrieve_workflow_async(started["run"], existing_workflow=False)
-            try:
-                called_outputs = await called.get_result()
-            except dbos_error.DBOSUnexpectedStepError:
-                # The run records a mismatch of the called run. A task records the mismatch of
-                # this run.
-                raise
-            except dbos_error.DBOSAwaitedWorkflowCancelledError as error:
-                raise FatalError(
-                    f"{failure} did not finish, because {called_run} was stopped before it "
-                    "finished. Retry this workflow to start that workflow again."
-                ) from error
-            except Exception as error:
-                # The wait raises the error of the called run, of any class.
-                raise FatalError(
-                    f"{failure} did not finish, because {called_run} failed: {error}"
-                ) from error
+            replay = current_replay.get()
+            if replay and "reason" not in start:
+                called_outputs = await replay.ask_core("uses", attribute, start=start)
+            else:
+                called_outputs = await run_workflow_file(self, workflow_step.name, start)
             return await save_answer(self, called_outputs)
 
     async def try_called(self: Workflow, given: dict) -> dict:
@@ -1567,6 +1497,268 @@ async def get_pin(repo: str | None) -> dict | None:
         return {"repo": repo, "commit": commit, "covered": covered}
 
 
+async def find_agent(kind: str, slug: str) -> str:
+    """The id of the saved agent ``slug``, which the workflow ``kind`` names. A private agent
+    works only for its owner, and a schedule or an event starts a workflow for the default
+    account."""
+    failure = f"The workflow '{kind}' names the agent '{slug}', and"
+    async with step_session() as session:
+        agent = await Agent.get_for_slug(session, slug)
+    if not agent:
+        raise FatalError(
+            f"{failure} no agent has that slug. Give 'agent' the slug of an agent, "
+            "which its page in Agents shows, then start the workflow again."
+        )
+    if agent.is_private:
+        raise FatalError(
+            f"{failure} that agent is private. A workflow runs only as an agent for "
+            "Everyone. Make the agent public, or name another agent, then start the "
+            "workflow again."
+        )
+    return agent.id
+
+
+async def check_held_sign_ins(run: Workflow, step_name: str, grants: dict) -> None:
+    """Fail the step ``step_name`` of ``run`` when it cannot use a sign-in of ``grants``, as
+    ``get_grants`` of the step gives them."""
+    if not grants["sign_ins"]:
+        return
+    # The app, or the workflow of a Workflow file, declares the service.
+    declarer = registry.get_app(run.app) if run.app else type(run)
+    username = grants["username"]
+    async with step_session():
+        for slug, sign_in in grants["sign_ins"].items():
+            handle = getattr(declarer, slug)
+            connection = await handle.get(sign_in)
+            failure = (
+                f"The step '{step_name}' of the workflow '{run.kind}' did not run. The "
+                f"sign-in to {slug} of {username or 'this row'}"
+            )
+            if not connection:
+                raise FatalError(
+                    f"{failure} is revoked. Connect it again in Settings, then start "
+                    "the workflow again."
+                )
+            if username and run.app not in connection.row.apps:
+                raise FatalError(
+                    f"{failure} allows the app '{run.app}' no more. Allow the app "
+                    "on it in Settings, then start the workflow again."
+                )
+            if not username and connection.account_id != run.account_id:
+                raise FatalError(
+                    f"{failure} belongs to another person. Only the person who "
+                    "signed in runs a workflow with their sign-in."
+                )
+            client = handle.service.Authentication.get_client()
+            missing = sorted(
+                entry
+                for entry in grants["access"]
+                if entry.startswith(f"{slug}.")
+                and not set(client.get_scopes([entry])) <= set(connection.scopes or [])
+            )
+            if missing:
+                raise FatalError(
+                    f"{failure} does not grant {', '.join(missing)}. Connect "
+                    "it again in Settings, then start the workflow again."
+                )
+
+
+async def run_script_in_box(
+    run: Workflow,
+    step_name: str,
+    script: dict,
+    read_answer: Callable[[str, str], Awaitable[list[File]]],
+) -> None:
+    """Run ``script``, as ``get_script`` of the step ``step_name`` gives it, in a box of its
+    own. ``read_answer`` takes what the script printed and the end of its stderr, and gives
+    each new file that the answer names. Druks stores these files before the box goes."""
+    failure = f"The step '{step_name}' of the workflow '{run.kind}'"
+    async with run._open_box(await get_box_secrets(script["grants"])) as workspace:
+        staged = copy.deepcopy(script["values"])
+        # The files of one script are in a folder of their own.
+        folder = uuid7_str()
+        for path in script["files"]:
+            value = staged["record"]
+            for part in path:
+                # A Step file reads no record, and a link can name no row.
+                value = (value or {}).get(part)
+            if value:
+                value["path"] = await File(id=value["id"], name=value["name"]).upload(
+                    workspace.host, folder
+                )
+        completed = await workspace.exec(
+            script["command"], timeout=EXEC_TIMEOUT_SECONDS, stdin=to_json(staged).decode()
+        )
+        stderr = completed.stderr[-constants.STDERR_END :]
+        stderr_end = f" The end of its stderr:\n{stderr}" if stderr else ""
+        if completed.returncode:
+            raise FatalError(f"{failure} exited with the code {completed.returncode}.{stderr_end}")
+        if script["prints_answer"]:
+            new_files = await read_answer(completed.stdout, stderr_end)
+            if new_files:
+                # A script names a file from the directory that it ran in.
+                for file in new_files:
+                    file.path = posixpath.join(workspace.working_directory, file.path)
+                # The files are on the box, so Druks stores them before it goes.
+                try:
+                    async with step_session() as session:
+                        await workspace.host.save_files(session, new_files, app=run.app)
+                except SandboxDownloadError as error:
+                    raise FatalError(
+                        f"{failure} printed a file that Druks cannot store: {error}. "
+                        "Print the path of a file that the script wrote in its box."
+                        f"{stderr_end}"
+                    ) from error
+
+
+def find_method(call: str, failure: str) -> tuple[type[Service], inspect.Signature]:
+    """The service of ``call``, such as ``postiz.create_post``, and the signature of the
+    method of its client."""
+    slug, _, method = call.partition(".")
+    service = registry.service_registry.get(slug)
+    if not service:
+        raise FatalError(f"{failure} did not run: {ServiceDisabledError(slug)}")
+    client_type = inspect.signature(service.get_client, eval_str=True).return_annotation
+    return service, inspect.signature(getattr(client_type, method), eval_str=True)
+
+
+def check_argument(call: str, signature: inspect.Signature, name: str, value, failure: str) -> None:
+    """Refuse ``value`` for the argument ``name`` of ``call`` when it has another type than
+    the method takes."""
+    annotation = signature.parameters[name].annotation
+    if annotation is inspect.Parameter.empty:
+        return
+    expected = annotation
+    if is_file_argument(signature, name):
+        expected = StoredFile if annotation is File else StoredFile | None
+    try:
+        pydantic.TypeAdapter(expected).validate_python(value, strict=True)
+    except pydantic.ValidationError as error:
+        raise FatalError(
+            f"{failure} gave {value!r} for '{name}'. {call} takes "
+            f"{inspect.formatannotation(annotation)} for this argument. Correct 'with'."
+        ) from error
+
+
+def is_file_argument(signature: inspect.Signature, name: str) -> bool:
+    return signature.parameters[name].annotation in (File, File | None)
+
+
+def get_unanswered_error(
+    run: Workflow, step_name: str, call: str, title: str, error: Exception | None = None
+) -> FatalError:
+    # A transport error can include the credential in a header.
+    cause = f": {type(error).__name__}" if error else ""
+    return FatalError(
+        f"The step '{step_name}' of the workflow '{run.kind}' called "
+        f"{call}, and Druks got no answer of {title} that it could read{cause}. "
+        f"{title} may have done what the step asked. Look in {title} before you start the "
+        "workflow again, because it repeats the call."
+    )
+
+
+async def check_not_called(run: Workflow, step_name: str, call: str) -> None:
+    """Fail a step with ``once`` whose call started before, and gave no answer that Druks
+    saved."""
+    title = await DBOS.get_event_async(
+        run.workflow_id, f"step.{step_name}.started", timeout_seconds=0
+    )
+    if title:
+        raise get_unanswered_error(run, step_name, call, title)
+
+
+async def call_service(run: Workflow, step_name: str, work: dict) -> dict | None:
+    """Do ``work``, the ``call`` of the step ``step_name``, as ``get_call`` of the step gives
+    it, and return the answer of the client. A file that the client gives is stored, and the
+    answer is its facts. None for a method that gives nothing."""
+    failure = f"The step '{step_name}' of the workflow '{run.kind}'"
+    call = work["call"]
+    service, signature = find_method(call, failure)
+    slug, _, method = call.partition(".")
+    arguments = dict(work["arguments"])
+    try:
+        async with step_session() as session:
+            for name, value in arguments.items():
+                if value and is_file_argument(signature, name):
+                    arguments[name] = await actions.get_file(
+                        session, registry.get_app(run.app), name, value["id"]
+                    )
+            if service.Authentication.has_sign_in():
+                # ``check_held_sign_ins`` checked the sign-in in this checkpoint.
+                connection = await Connection.get_or_none(work["grants"]["sign_ins"][slug])
+                client = await service.get_client(connection)
+            else:
+                client = await service.get_client()
+    except HTTPException as error:
+        raise FatalError(f"{failure} did not run. {error.detail}") from error
+    except (ServiceNotConnectedError, OauthRefreshError) as error:
+        raise FatalError(f"{failure} did not run: {error}") from error
+    called = f"{failure} called {call}"
+
+    if work["once"] and DBOS.workflow_id:
+        await DBOS.set_event_async(f"step.{step_name}.started", service.title)
+    try:
+        service_answer = await getattr(client, method)(**arguments)
+        if work["stores_file"] and service_answer:
+            file = service_answer
+
+            async with step_session() as session:
+                if file.id:
+                    file = await actions.get_file(
+                        session, registry.get_app(run.app), method, file.id
+                    )
+                else:
+                    file.name = posixpath.basename(file.name)
+                    await file.save(app=run.app)
+            service_answer = StoredFile.model_validate(file).model_dump()
+    except FileError as error:
+        raise FatalError(f"{called}. {error}") from error
+    except client.error as error:
+        raise FatalError(f"{called}, and {service.title} refused it: {error}") from error
+    except Exception as error:
+        raise get_unanswered_error(run, step_name, call, service.title, error) from error
+    if signature.return_annotation in (None, NoneType):
+        return
+    if not service_answer:
+        given_arguments = to_json(arguments, fallback=str).decode()
+        raise FatalError(
+            f"{called} with {given_arguments}, and {service.title} "
+            "has nothing for it, for example because a person deleted it."
+        )
+    return service_answer
+
+
+async def run_workflow_file(run: Workflow, step_name: str, start: dict) -> dict:
+    """Start ``start``, the Workflow file that the step ``step_name`` of ``run`` uses, and
+    wait for its outputs. Call it in the body of ``run``."""
+    failure = f"The step '{step_name}' of the workflow '{run.kind}'"
+    [started] = await start_listed([start])
+    if "reason" in started:
+        raise FatalError(
+            f"{failure} did not start the workflow '{start['workflow']}': {started['reason']}"
+        )
+    called_run = f"the workflow '{start['workflow']}'"
+    # A wait through a handle records the called run, so that a retry goes back
+    # to the start of that run and starts it again.
+    called = await DBOS.retrieve_workflow_async(started["run"], existing_workflow=False)
+    try:
+        return await called.get_result()
+    except dbos_error.DBOSUnexpectedStepError:
+        # The run records a mismatch of the called run. A task records the mismatch of
+        # this run.
+        raise
+    except dbos_error.DBOSAwaitedWorkflowCancelledError as error:
+        raise FatalError(
+            f"{failure} did not finish, because {called_run} was stopped before it "
+            "finished. Retry this workflow to start that workflow again."
+        ) from error
+    except Exception as error:
+        # The wait raises the error of the called run, of any class.
+        raise FatalError(
+            f"{failure} did not finish, because {called_run} failed: {error}"
+        ) from error
+
+
 async def check_step(
     manifests: dict[Path, spec.Manifest], name: str, sample: dict, username: str
 ) -> dict:
@@ -1626,11 +1818,18 @@ async def check_step(
 
 
 async def find_user_sign_ins(
-    session: AsyncSession, run: Workflow, workflow_step: spec.WorkflowStep, *, username: str
+    session: AsyncSession,
+    run: Workflow,
+    step_name: str,
+    *,
+    actor: str,
+    access: list[str],
+    username: str,
 ) -> dict:
-    """The sign-ins that the step ``workflow_step`` of ``run`` acts with as the user
-    ``username``: for each service of its ``access``, the one sign-in of that user on
-    which the user allows the app of the run. Druks takes no other sign-in. Give the
+    """The sign-ins that the step ``step_name`` of ``run`` acts with as the user
+    ``username``, whom the value ``actor`` names: for each service of ``access``, the one
+    sign-in of that user on which the user allows the app of the run. Druks takes no other
+    sign-in. Give the
     username as the account spells it, and the id of each sign-in by the slug of its
     service as ``sign_ins``.
 
@@ -1640,16 +1839,16 @@ async def find_user_sign_ins(
     ``FatalError`` when no user has the username, when the user cannot use the app, when
     the user allows the app on more than one sign-in to a service, and when the user
     revoked the sign-in that allows the app after the run started."""
-    failure = f"The step '{workflow_step.name}' of the workflow '{run.kind}' did not run"
+    failure = f"The step '{step_name}' of the workflow '{run.kind}' did not run"
     app = registry.get_app(run.app)
     try:
-        account = await actions.get_user(session, app, workflow_step.actor, username)
+        account = await actions.get_user(session, app, actor, username)
     except HTTPException as error:
         raise FatalError(f"{failure}: {error.detail}") from error
     sign_ins = {}
     owned = await VaultSecret.list_owned_by(session, account.id)
     started_at = (await session.get(Run, run.workflow_id)).created_at
-    for slug in sorted({entry.partition(".")[0] for entry in workflow_step.access}):
+    for slug in sorted({entry.partition(".")[0] for entry in access}):
         service = getattr(app, slug).service
         connections = [
             Connection(service, row) for row in owned if row.audience == Audience.service(slug)
@@ -1686,7 +1885,7 @@ async def find_user_sign_ins(
                 "username": account.username,
                 "service": slug,
                 "notice": (
-                    f"The step '{workflow_step.name}' of the workflow '{run.kind}' acts as "
+                    f"The step '{step_name}' of the workflow '{run.kind}' acts as "
                     f"you, and {fix} The workflow goes on when you allow the app."
                 ),
             }
@@ -1721,19 +1920,17 @@ async def announce_stop(run: Workflow, step_name: str, answered_by: str) -> None
     await run.announce("run.stopped", summary=f"{step_name}: stopped{person}")
 
 
-async def get_box_secrets(
-    holder: spec.WorkflowStep | spec.Step, held: dict[str, str]
-) -> tuple[ServiceField | SandboxSecret, ...]:
-    """What the box of a step gets: each name of the ``secrets`` of ``holder``, and the
-    sign-in to each service of its ``access``. A name such as ``cloudflare.api_token`` is
-    that field of the card of the service. ``slack.access_token`` is the token of the app
-    that the service installed. ``held`` gives the id of the sign-in to each service, by
-    its slug: the box gets that sign-in under the slug of the service, as chat gives a
-    sign-in, with a token for the scopes that ``access`` names. ``ServiceDisabledError``
-    when druks.toml turns the service off, and ``ServiceNotConnectedError`` when the
-    service has no installed app."""
+async def get_box_secrets(grants: dict) -> tuple[ServiceField | SandboxSecret, ...]:
+    """What the box of a step gets from ``grants``, as ``get_grants`` of the step gives them:
+    each name of ``secrets``, and the sign-in to each service of ``access``. A name such as
+    ``cloudflare.api_token`` is that field of the card of the service.
+    ``slack.access_token`` is the token of the app that the service installed. ``sign_ins``
+    gives the id of the sign-in to each service, by its slug: the box gets that sign-in
+    under the slug of the service, as chat gives a sign-in, with a token for the scopes that
+    ``access`` names. ``ServiceDisabledError`` when druks.toml turns the service off, and
+    ``ServiceNotConnectedError`` when the service has no installed app."""
     secrets = []
-    for name in holder.secrets:
+    for name in grants["secrets"]:
         slug, _, field = name.partition(".")
         service = registry.service_registry.get(slug)
         if not service:
@@ -1748,7 +1945,7 @@ async def get_box_secrets(
                     raise ServiceNotConnectedError(slug)
                 host = await service.get_host()
             secrets.append(SandboxSecret(name=f"{slug}_{field}", secret_id=grant.id, host=host))
-    for slug, sign_in in held.items():
+    for slug, sign_in in grants["sign_ins"].items():
         service = registry.service_registry.get(slug)
         if not service:
             raise ServiceDisabledError(slug)
@@ -1759,7 +1956,7 @@ async def get_box_secrets(
                 name=slug,
                 secret_id=sign_in,
                 resources=service.Authentication.get_client().get_scopes(
-                    entry for entry in holder.access if entry.startswith(f"{slug}.")
+                    entry for entry in grants["access"] if entry.startswith(f"{slug}.")
                 ),
                 host=host,
             )

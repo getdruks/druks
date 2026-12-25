@@ -8,7 +8,7 @@ from druks.contrib.software_factory.models import Project, ProjectRepo
 from druks.contrib.software_factory.policy import RepoPolicy
 from druks.contrib.software_factory.workflows import Build
 from druks.durable.engine import configure_engine
-from druks.prompts.resolver import _resolve_override
+from druks.prompts.resolver import resolve_override
 from druks.services.github.exceptions import GitHubAppNotInstalledError
 from druks.testing import make_settings
 from pydantic import ValidationError
@@ -120,7 +120,7 @@ class TestAppPromptOverridePaths:
             return None
 
         monkeypatch.setattr("druks.prompts.resolver.fetch_file", fetch)
-        body = await _resolve_override("software_factory/build/implement.md", repo=REPO)
+        body = await resolve_override("software_factory/build/implement.md", repo=REPO)
         assert body is None
         assert calls == [
             (REPO, ".druks/software_factory/prompts/build/implement.md"),
@@ -134,7 +134,7 @@ class TestAppPromptOverridePaths:
             return None
 
         monkeypatch.setattr("druks.prompts.resolver.fetch_file", fetch)
-        assert await _resolve_override("software_factory/build/implement.md", repo=REPO) == "tuned"
+        assert await resolve_override("software_factory/build/implement.md", repo=REPO) == "tuned"
 
 
 class TestLoadPolicyAndProfile:

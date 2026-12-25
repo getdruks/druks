@@ -5,8 +5,10 @@ import logging
 
 from druks.accounts.context import current_account_id
 from druks.durable.exceptions import FatalError
+from druks.harnesses.exceptions import HarnessError
 from druks.workflows import Workflow, _bind_instance, current_workflow
 
+from .exceptions import OperationFailedError
 from .replay import Replay, current_replay, to_json_value
 from .schemas import StepCall
 
@@ -50,6 +52,8 @@ async def _run_body(workflow: type[Workflow], replay: Replay) -> None:
             reason = f"{reason} No subscriber hears {topic}: its facts are not JSON. {unsaved}"
             topic = ""
         replay.fail(reason, code=error.code, broadcast_topic=topic, broadcast_facts=facts)
+    except (OperationFailedError, HarnessError) as error:
+        replay.fail(str(error), code=error.code)
     except Exception as error:
         logger.exception("The run failed.")
         replay.fail(str(error))

@@ -13,7 +13,10 @@ from sqlalchemy.orm import configure_mappers
 from druks import registry
 from druks.apps import App
 from druks.apps.loader import collect_error, discover_apps, load_installed_apps
+from druks.manifests.actions import get_checked_inputs
 from druks.manifests.exceptions import ManifestError
+from druks.manifests.spec import list_user_sign_ins
+from druks.services.base import ScopedService
 from druks.workflows import Workflow
 
 from .exceptions import AppRefusedError, FilesRefusedError
@@ -66,6 +69,8 @@ def get_manifest(errors: dict[str, Exception]) -> dict:
                 "version": get_version(app),
                 "status": "loaded",
                 "workflows": [describe_workflow(workflow) for workflow in app.workflows.all()],
+                "instructions": describe_instructions(app.instructions),
+                "services": describe_services(app),
             }
     for name, error in errors.items():
         logger.error("The app %s does not load in the apps box.", name, exc_info=error)
@@ -79,11 +84,13 @@ def get_manifest(errors: dict[str, Exception]) -> dict:
     return {
         "apps": [apps[name] for name in sorted(apps)],
         "workflows": [
-            describe_workflow(workflow)
+            describe_workflow(workflow) | {"services": describe_services(workflow)}
             for workflow in registry.workflow_registry.all()
             # The workflow of a Watcher file has no manifest.
             if workflow.manifest
         ],
+        # Those of the Workflow files and of the Step files.
+        "instructions": describe_instructions(registry.instruction_registry),
     }
 
 
@@ -97,13 +104,73 @@ def get_version(app: type[App]) -> str | None:
 
 def describe_workflow(workflow: type[Workflow]) -> dict:
     input_model = workflow._run_input_model
+    sandbox = None
+    if workflow.sandbox is not Workflow.sandbox:
+        sandbox = {
+            "setup": workflow.sandbox.setup,
+            # Core adds the agent toolchain of its own version.
+            "script": workflow.sandbox.read_own_script().decode(),
+            "provider": workflow.sandbox.provider,
+            "env": workflow.sandbox.env,
+        }
     return {
         "kind": workflow.kind,
+        # The class of the row is only in the box, and core decides who sees a run on it.
+        "row": {
+            "type": workflow.subject.subject_type,
+            "has_owner": workflow._has_owned_rows(),
+        }
+        if workflow.subject
+        else None,
         "input_schema": input_model.model_json_schema() if input_model else None,
         "every": workflow.every,
         "fingerprint": workflow._fingerprint,
         "runs_wait_in_line": workflow._runs_wait_in_line,
+        "steps_reuse_sandbox": workflow.steps_reuse_sandbox,
+        "sandbox": sandbox,
+        # For a workflow of a file: the inputs that core checks at a start, and whether a
+        # step acts as a user, for whom the run can wait.
+        "checked_inputs": get_checked_inputs(workflow) if workflow.manifest else {},
+        "acts_as_user": bool(workflow.manifest and list_user_sign_ins(workflow.manifest)),
     }
+
+
+def describe_instructions(instructions: registry.Registry) -> list[dict]:
+    """What Settings shows of each instruction, and what core gives to its agent."""
+    return [
+        {
+            "id": instruction.id,
+            "name": instruction.name,
+            "description": instruction.description,
+            "timeout": instruction.timeout,
+            "include_plugins": instruction.include_plugins,
+            "include_mcp": instruction.include_mcp,
+            "skills": instruction.skills,
+            "secrets": [secret.id for secret in instruction.secrets],
+            "browser": {
+                name: getattr(instruction.browser, name)
+                for name in ("site", "persist", "headless", "read_only", "anonymous")
+            }
+            if instruction.has_own_browser
+            else None,
+        }
+        for instruction in instructions.all()
+    ]
+
+
+def describe_services(owner: type[App] | type[Workflow]) -> list[dict]:
+    """The services that ``owner`` uses, with the scopes that it asks for at each one."""
+    return [
+        {
+            "name": declared.name,
+            "service": declared.service.slug,
+            "scopes": declared.scopes,
+            "is_allowed_by_person": declared.is_allowed_by_person,
+            "is_shared": declared.is_shared,
+        }
+        for declared in vars(owner).values()
+        if type(declared) is ScopedService
+    ]
 
 
 def check_app(app: type[App]) -> None:
