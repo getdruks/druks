@@ -249,7 +249,12 @@ class Authentication:
 
     @classmethod
     async def issue_token(
-        cls, resources: tuple[str, ...] = (), *, name: str = ""
+        cls,
+        resources: tuple[str, ...] = (),
+        *,
+        name: str = "",
+        access: str = "",
+        sign_in: VaultSecret | None = None,
     ) -> tuple[str, datetime | None]:
         """The token a sandbox fetches under ``name``, and its expiry. ``name`` is
         ``<slug>_<field>`` for a pasted field. The API key comes as the rest of its
@@ -257,7 +262,14 @@ class Authentication:
         ``api_key`` names a header of its own. Under any other name it is the installed app's
         access token. With no such token, a field that the row lacks raises
         ``MissingSecretError``, and any other name gives the one secret the row holds.
-        Override for a provider that mints a token per resource."""
+        Override for a provider that mints a token per resource, or a token of the
+        person of ``sign_in`` at the level ``access``. The default has no levels, so it
+        refuses a ``sign_in``."""
+        if sign_in:
+            raise MissingSecretError(
+                f"{cls.service.slug} issues no token of a person at the level '{access}'. "
+                "Remove 'access' from the entry of the sign-in."
+            )
         row = await cls.service.get()
         field_name = name.removeprefix(f"{cls.service.slug}_")
         if field_name in row.secrets:

@@ -73,8 +73,20 @@ class GithubApp(Service):
 
         @classmethod
         async def issue_token(
-            cls, resources: tuple[str, ...] = (), *, name: str = ""
+            cls,
+            resources: tuple[str, ...] = (),
+            *,
+            name: str = "",
+            access: str = "",
+            sign_in: VaultSecret | None = None,
         ) -> tuple[str, datetime | None]:
+            """The token of the App for the repositories of ``resources``, or the token
+            of the person of ``sign_in`` for the first of them. The token only reads,
+            unless ``access`` is ``write``. A ``sign_in`` with ``write`` and no resource
+            gives the token of the sign-in."""
+            if sign_in and access == "write" and not resources:
+                client = await cls.service.get_oauth_client()
+                return await client.get_access_token(sign_in.session, connection=sign_in)
             if not resources:
                 raise MissingSecretError(
                     "GitHub issues a token for repositories. This entry names none."
@@ -86,7 +98,28 @@ class GithubApp(Service):
                 installation = await app.get_installation(first)
             except exceptions.GitHubAppNotInstalledError as error:
                 raise MissingSecretError(str(error)) from error
-            owner, repo_name = first.split("/", 1)
+            owner, _, repo_name = first.partition("/")
+            permissions = installation.permissions.model_dump(exclude_unset=True)
+            if access != "write":
+                # GitHub has these two only as ``write``.
+                permissions = {
+                    key: "read" for key in permissions if key not in ("workflows", "profile")
+                }
+            if sign_in:
+                client = await cls.service.get_oauth_client()
+                url = row.identity.get("url", github.GITHUB_API_URL).rstrip("/")
+                return await VaultSecret.get_or_mint_token(
+                    sign_in.session,
+                    Audience.oauth(sign_in.id, installation.id, access, first),
+                    on_miss=functools.partial(
+                        client.create_scoped_token,
+                        sign_in,
+                        f"{url}/applications/{client.client_id}/token/scoped",
+                        target=owner,
+                        repositories=[repo_name] if repo_name else [],
+                        permissions=permissions,
+                    ),
+                )
             names = [repo_name]
             for repo in others:
                 repo_owner, repo_name = repo.split("/", 1)
@@ -103,13 +136,23 @@ class GithubApp(Service):
             try:
                 return await VaultSecret.get_or_mint_token(
                     row.session,
-                    Audience.resource(cls.service.slug, "installation", installation.id, *names),
+                    Audience.resource(
+                        cls.service.slug, "installation", installation.id, access or "read", *names
+                    ),
                     on_miss=functools.partial(
-                        app.create_installation_token, installation.id, names
+                        app.create_installation_token,
+                        installation.id,
+                        names,
+                        permissions=None if access == "write" else permissions,
                     ),
                 )
             except RequestFailed as error:
                 if error.response.status_code == 422:
+                    if "permission" in error.response.text.lower():
+                        raise MissingSecretError(
+                            "GitHub refused a token permission. Check the permissions of "
+                            f"the App installed on '{owner}'."
+                        ) from error
                     raise MissingSecretError(
                         "GitHub refused a token for "
                         f"{', '.join(f'{owner}/{repo_name}' for repo_name in names)}. GitHub has "
@@ -301,7 +344,11 @@ class Github(GithubApp):
 
     class Authentication(GithubApp.Authentication):
         # A fresh sign-in by the same GitHub user updates their row.
-        sign_in = replace(GithubApp.Authentication.sign_in, identity_key="subject")
+        sign_in = replace(
+            GithubApp.Authentication.sign_in,
+            identity_key="subject",
+            access={"read": (), "write": ()},
+        )
 
         @classmethod
         def get_authority(cls) -> str:

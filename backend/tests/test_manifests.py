@@ -16,6 +16,7 @@ from druks.manifests import constants
 from druks.manifests.check import check_manifests
 from druks.manifests.datastructures import NoBox
 from druks.manifests.exceptions import ManifestError
+from druks.manifests.loader import list_scopes
 from druks.prompts.resolver import TemplateTime, get_template_from_text
 from druks.registry import service_registry
 from druks.services import Service, auth
@@ -1128,7 +1129,7 @@ def call(manifest, name, **arguments):
             "workflows.0.steps.1.secrets",
             "'profile' has no dot. A secret is a secret field of a service, such as "
             "cloudflare.api_token. To give the box a sign-in, name its service in 'access', "
-            "such as gmail.",
+            "such as gmail.read.",
         ),
         (
             "mailbox.yaml",
@@ -1175,8 +1176,7 @@ def call(manifest, name, **arguments):
                 step(manifest, "sort").update(access=["github.repo"]),
             ),
             "workflows.0.steps.0.access",
-            "The service 'github' has no access named 'repo'. It gives no names. Write only "
-            "'github'.",
+            "The service 'github' has no access named 'repo'. Its names are: read, write.",
         ),
         (
             "gmail-watch-inbox.yaml",
@@ -1565,17 +1565,6 @@ def call(manifest, name, **arguments):
             ),
             "steps.0.access",
             "Nothing gives the box a sign-in to 'gmail'.",
-        ),
-        (
-            "mailbox.yaml",
-            lambda manifest: (
-                fields(manifest)[0].update(type="github"),
-                fields(manifest).append({"name": "site", "type": "repository"}),
-                step(manifest, "sort").update(access=["github"]),
-            ),
-            "workflows.0.steps.0.access",
-            "The workflow 'sort_mail' works in the field 'site', and its step 'sort' gives its "
-            "box the sign-in to github.",
         ),
         (
             "acme-new-orders.yaml",
@@ -2496,6 +2485,60 @@ def test_the_check_refuses_skills_on_a_step_file_that_a_workflow_with_an_agent_u
         f"{tmp_path / 'peer-tracker.yaml'}: workflows.0.steps.3.uses: The workflow has the "
         "agent 'release-manager', and the Step file 'wrangler-deploy-repo' has 'skills'."
     )
+
+
+@pytest.mark.parametrize("source", ["repository", "sign_in", "both"])
+def test_github_access_needs_a_name_and_adds_no_consent_scope(tmp_path, source):
+    if source == "repository":
+        name = "osv-scan-dependencies.yaml"
+        manifest = yaml.safe_load(EXAMPLES[name])
+        manifest["inputs"] = [{"name": "repo", "type": "repository"}]
+        workflow = manifest
+    else:
+        name = "mailbox.yaml"
+        manifest = yaml.safe_load(EXAMPLES[name])
+        fields(manifest)[0].update(type="github")
+        if source == "both":
+            fields(manifest).append({"name": "repo", "type": "repository"})
+        workflow = manifest["workflows"][0]
+    workflow["steps"] = [
+        {"name": "read", "run": "true", "access": ["github.read"]},
+        {"name": "write", "run": "true", "access": ["github.write"]},
+    ]
+    path = tmp_path / name
+    path.write_text(yaml.safe_dump(manifest))
+    checked = check_manifests([path])[path]
+    workflows = [checked] if source == "repository" else checked.workflows
+    assert list_scopes(workflows, [], {}, [])["github"] == set()
+
+    workflow["steps"][0]["access"] = ["github"]
+    path.write_text(yaml.safe_dump(manifest))
+    with pytest.raises(ManifestError, match="'github' alone names no access"):
+        check_manifests([path])
+
+
+def test_a_step_file_can_ask_for_the_github_token_of_its_callers_repository(tmp_path):
+    script = tmp_path / "push-a-fix.yaml"
+    script.write_text(
+        """apiVersion: druks/v1
+kind: Step
+name: push-a-fix
+access: [github.write]
+run: git push origin HEAD
+"""
+    )
+    check_manifests([script])
+    caller = write_manifest(
+        tmp_path,
+        "osv-scan-dependencies.yaml",
+        lambda manifest: manifest.update(steps=[{"name": "push", "uses": "push-a-fix"}]),
+    )
+    with pytest.raises(ManifestError, match="needs the GitHub token of a repository"):
+        check_manifests([script, caller])
+    workflow = yaml.safe_load(caller.read_text())
+    workflow["inputs"] = [{"name": "repo", "type": "repository"}]
+    caller.write_text(yaml.safe_dump(workflow))
+    check_manifests([script, caller])
 
 
 def test_the_check_refuses_a_step_file_whose_sign_in_is_no_key_of_the_row(tmp_path):

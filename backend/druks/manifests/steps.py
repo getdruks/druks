@@ -103,14 +103,19 @@ logger = logging.getLogger(__name__)
 
 class PinnedWorkspace(RepoWorkspace):
     """The checkout of the repository of a run of a file, at the commit that the run
-    pinned when it started. Its box holds a token that reaches only that repository when
-    the GitHub App covers it, and no GitHub token when the App does not. Git then reads a
-    public repository with no token, and nobody authors its commits."""
+    pinned when it started. Its box holds one GitHub token, which reaches only that
+    repository: the token of the sign-in that the step acts with, or else the token of
+    the GitHub App when the App covers the repository. The token only reads, unless the
+    step names ``github.write``. With no sign-in and no App that covers the repository,
+    the box holds no GitHub token. Git then reads a public repository with no token, and
+    nobody authors its commits."""
 
     def __init__(self, subject) -> None:
         super().__init__(subject)
-        # The run sets its pin before it asks for a box.
-        self.pin = druks.workflows.current_workflow.get().pin
+        # The run sets its pin, and the step its sign-in, before the step asks for a box.
+        workflow = druks.workflows.current_workflow.get()
+        self.pin = workflow.pin
+        self.github_sign_in = workflow.github_sign_in
 
     @property
     def repo(self) -> str:
@@ -126,24 +131,35 @@ class PinnedWorkspace(RepoWorkspace):
 
     @classmethod
     async def get_secrets(cls, subject) -> list[SandboxSecret]:
-        pin = druks.workflows.current_workflow.get().pin
-        if pin["covered"]:
-            return [
-                SandboxSecret(
-                    name=cls.github.slug,
-                    secret_id=(await cls.github.get()).id,
-                    resources=(pin["repo"],),
-                    host=cls.github.host,
+        workflow = druks.workflows.current_workflow.get()
+        pin = workflow.pin
+        if not workflow.github_sign_in and not pin["covered"]:
+            if workflow.github_access == "write":
+                raise FatalError(
+                    f"The GitHub App does not cover the repository '{pin['repo']}'. "
+                    "Install the App on the repository or remove 'github.write'."
                 )
-            ]
-        return []
+            return []
+        return [
+            SandboxSecret(
+                name=cls.github.slug,
+                secret_id=workflow.github_sign_in or (await cls.github.get()).id,
+                resources=(pin["repo"],),
+                host=cls.github.host,
+                access=workflow.github_access,
+            )
+        ]
 
     async def clone(self) -> None:
+        if self.github_sign_in:
+            # Git copies the co-author hook from the box when it clones the repository.
+            connection = await Connection.get_or_none(self.github_sign_in)
+            await self.github.prepare_sandbox(self.host, connection)
         try:
-            if self.pin["covered"]:
+            if self.pin["covered"] and not self.github_sign_in:
                 await super().clone()
             else:
-                # A new token would come from the App, which does not cover the repository.
+                # Only a clone as the App can retry with a new App token.
                 await checkout.ensure(
                     self.host,
                     repo_url=f"https://github.com/{self.repo}",
@@ -159,7 +175,7 @@ class PinnedWorkspace(RepoWorkspace):
             ) from error
 
     async def prepare(self) -> None:
-        if self.pin["covered"]:
+        if self.pin["covered"] and not self.github_sign_in:
             await super().prepare()
         else:
             await self.clone()
@@ -945,9 +961,14 @@ def declare_step(
     link_names = set(link_keys)
     actor = workflow_step.actor
     # The check lets ``access`` name only a service whose sign-in one value holds, or
-    # each service that people sign in to for a step with an ``actor``.
+    # each service that people sign in to for a step with an ``actor``. GitHub is the
+    # exception: the repository of the workflow gives the box its token.
+    if step_file:
+        # The sign-in of a Step file is in one of its own inputs.
+        holders = {entry.name: entry.type for entry in step_file.inputs}
     asked = {entry.partition(".")[0] for entry in holder.access}
     sign_ins = {name: slug for name, slug in holders.items() if slug in asked}
+    github_access = "write" if "github.write" in holder.access else "read"
     lists = {
         field.name: field
         for field in (record.fields if record else [])
@@ -967,11 +988,47 @@ def declare_step(
         of the user of ``actor``, or else those that the row or the inputs of ``given``
         hold."""
         if actor:
-            return acting["sign_ins"]
+            return acting["sign_ins"].copy()
         # A Step file and a workflow on a sign-in read no record, and their input holds
         # the sign-in.
         values = given["record"] or given["workflow"]
         return {slug: values[name] for name, slug in sign_ins.items()}
+
+    async def get_secrets(
+        self: Workflow, given: dict, acting: dict | None
+    ) -> tuple[ServiceField | SandboxSecret, ...]:
+        """What the box of the step gets, as ``get_box_secrets`` gives it, and the GitHub
+        token of the step. A workflow in a repository tells its workspace the level and
+        the sign-in of the step, and the workspace gives the token. A workflow with no
+        repository gets the token of the sign-in here."""
+        held = get_held(given, acting)
+        sign_in = held.pop(Github.slug, None)
+        secrets = await get_box_secrets(holder, held)
+        if self.workspace_class is PinnedWorkspace:
+            self.github_access = github_access
+            self.github_sign_in = sign_in
+        elif sign_in:
+            accounts = ()
+            if github_access == "read":
+                async with step_session():
+                    app = await Github.get_app_client()
+                    accounts = tuple(await app.list_installation_accounts(cached=False))
+                if len(accounts) != 1:
+                    raise FatalError(
+                        "GitHub makes a read-only token of a person for one owner. The "
+                        f"GitHub App is installed on: {', '.join(accounts) or 'no account'}. "
+                        "Give the workflow a repository, or install the App on one account."
+                    )
+            secrets += (
+                SandboxSecret(
+                    name=Github.slug,
+                    secret_id=sign_in,
+                    resources=accounts,
+                    host=Github.host,
+                    access=github_access,
+                ),
+            )
+        return secrets
 
     async def read_given(self: Workflow, values: dict) -> dict:
         given = {"record": None, "workflow": values, "now": TemplateTime.now(UTC)}
@@ -1312,9 +1369,7 @@ def declare_step(
         checked_answers = await fill(self, given)
         if holder.run:
             command = [constants.COMMANDS[holder.shell or "bash"], "-c", holder.run]
-            async with self._open_box(
-                await get_box_secrets(holder, get_held(given, acting))
-            ) as workspace:
+            async with self._open_box(await get_secrets(self, given, acting)) as workspace:
                 staged = copy.deepcopy({"record": given["record"], "workflow": given["workflow"]})
                 # The files of one script are in a folder of their own.
                 folder = uuid7_str()
@@ -1611,7 +1666,7 @@ def declare_step(
             agent_answer = await get_agent(self)(
                 agent_id=self.agent_id,
                 step=workflow_step.name,
-                secrets=await get_box_secrets(holder, get_held(given, acting)),
+                secrets=await get_secrets(self, given, acting),
                 agent_services=workflow_step.services,
                 **given,
             )

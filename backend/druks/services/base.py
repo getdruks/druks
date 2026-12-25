@@ -674,7 +674,7 @@ class Service:
 
     @classmethod
     async def issue_token(
-        cls, resources: tuple[str, ...] = (), *, name: str = ""
+        cls, resources: tuple[str, ...] = (), *, name: str = "", access: str = ""
     ) -> tuple[str, datetime | None]:
         """The token a sandbox fetches under ``name``, and its expiry: a resource recipe's
         when ``resources`` names one, else what the service's ``Authentication`` gives."""
@@ -683,7 +683,7 @@ class Service:
             [resource] = resources
             slug, _, key = resource.partition("/")
             return await cls.resources[slug](key).get_token()
-        return await cls.Authentication.issue_token(resources, name=name)
+        return await cls.Authentication.issue_token(resources, name=name, access=access)
 
     @classmethod
     async def is_set_up(cls) -> bool:

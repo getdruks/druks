@@ -288,6 +288,36 @@ class OauthClient:
                 min_ttl_seconds=min_ttl_seconds,
             )
 
+    async def create_scoped_token(
+        self,
+        connection: VaultSecret,
+        endpoint: str,
+        *,
+        target: str,
+        repositories: list[str],
+        permissions: dict[str, str],
+    ) -> tuple[str, datetime | None]:
+        """Exchange a sign-in token for a token limited to one owner."""
+        token, _ = await self.get_access_token(connection.session, connection=connection)
+        body = {"access_token": token, "target": target, "permissions": permissions}
+        if repositories:
+            body["repositories"] = repositories
+        async with _http() as http:
+            try:
+                response = await http.post(
+                    endpoint,
+                    json=body,
+                    headers=self.token_headers,
+                    auth=(self.client_id, self.client_secret) if self.client_secret else None,
+                    follow_redirects=False,
+                )
+                response.raise_for_status()
+            except httpx.HTTPError as error:
+                raise OauthRefreshError(self.provider, str(error)) from error
+        scoped = response.json()
+        expires_at = scoped.get("expires_at")
+        return scoped["token"], datetime.fromisoformat(expires_at) if expires_at else None
+
     async def _refresh(
         self, session: AsyncSession, connection: VaultSecret, requested: tuple[str, ...]
     ) -> tuple[str, datetime | None]:
