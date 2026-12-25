@@ -35,7 +35,7 @@ class FileRecord(Base, Uuid7Pk):
     deleted_at: Mapped[datetime | None] = mapped_column(default=None)
 
     @classmethod
-    async def list_gone_ids(cls, session: AsyncSession, ids: Collection[str]) -> set[str]:
+    async def list_deleted_ids(cls, session: AsyncSession, ids: Collection[str]) -> set[str]:
         """The ids among ``ids`` of the files that someone deleted."""
         if not ids:
             return set()

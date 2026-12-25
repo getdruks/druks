@@ -164,7 +164,7 @@ def picture():
     return content.getvalue()
 
 
-async def test_a_picture_has_a_small_copy(druks_client, picture):
+async def test_the_first_request_makes_the_small_copy_of_a_picture(druks_client, picture):
     file = await File.create(
         name="logo.png",
         content_type="image/png",
@@ -172,9 +172,12 @@ async def test_a_picture_has_a_small_copy(druks_client, picture):
         app="field_notes",
         uploaded_by=None,
     )
+    path = get_file_storage().thumbnail_path(file.id)
+    assert not path.exists()
 
     response = await druks_client.get(f"{file.url}/thumbnail")
 
+    assert path.is_file()
     assert response.headers["content-type"] == "image/png"
     with Image.open(BytesIO(response.content)) as thumbnail:
         assert thumbnail.size == (88, 44)
@@ -196,7 +199,10 @@ async def test_a_picture_that_pillow_cannot_read_stays_with_no_small_copy(
         uploaded_by=None,
     )
 
+    response = await druks_client.get(f"{file.url}/thumbnail")
+
     storage = get_file_storage()
+    assert response.status_code == 404
     assert storage.open(file.id) == picture
     assert not storage.thumbnail_path(file.id).exists()
 
@@ -218,7 +224,10 @@ async def test_a_picture_whose_small_copy_cannot_be_written_stays_with_no_part_o
         uploaded_by=None,
     )
 
+    response = await druks_client.get(f"{file.url}/thumbnail")
+
     storage = get_file_storage()
+    assert response.status_code == 404
     assert storage.open(file.id) == picture
     assert not storage.thumbnail_path(file.id).exists()
 
@@ -264,6 +273,7 @@ async def test_deletion_hides_the_thumbnail_until_the_reaper_removes_it(
         app="field_notes",
         uploaded_by=None,
     )
+    await druks_client.get(f"{file.url}/thumbnail")
     path = get_file_storage().thumbnail_path(file.id)
     assert path.is_file()
     await file.delete()

@@ -193,8 +193,10 @@ class RecordRow:
         pictures = {}
         if image := cls.record.image_field:
             pictures = {row.id: file for row in rows if (file := row.read_value(image.name))}
-        gone = await FileRecord.list_gone_ids(session, [file.id for file in pictures.values()])
-        return {row_id: file for row_id, file in pictures.items() if file.id not in gone}
+        deleted = await FileRecord.list_deleted_ids(
+            session, [file.id for file in pictures.values()]
+        )
+        return {row_id: file for row_id, file in pictures.items() if file.id not in deleted}
 
     async def get_small_line(self, values: dict) -> str:
         """The small line of this row: what the ``description`` of its title in ``columns``
