@@ -608,6 +608,6 @@ def test_the_check_refuses_views_on_a_record_that_no_page_lists(tmp_path):
         check_manifests([path])
 
     assert str(refused.value) == (
-        f"{path}: records.0.views: No page shows a list of 'Product'. Remove 'views', or give "
-        "the record a workflow or an editable field."
+        f"{path}: records.0.views: No page reads the 'views' of 'Product'. Remove 'views', or "
+        "give the record a workflow or an editable field."
     )

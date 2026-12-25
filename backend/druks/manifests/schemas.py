@@ -31,9 +31,10 @@ class RedirectPage(ui.Page):
 
 class RefreshedPage(ui.Page):
     """The shell reads this page again each time it reads the dock. No stream reports a
-    change to Overview, to a calendar, a chart or a timeline, or to the numbers of the
-    app. On a long list, the board stream misses changes to rows beyond its limit. It
-    reports no change of a listed row to the list of the rows that list it."""
+    change to Overview, to a calendar, a chart or a timeline, to the numbers of the app,
+    or to a number that Druks counts over the rows of another record. On a long list, the
+    board stream misses changes to rows beyond its limit. It reports no change of a listed
+    row to the list of the rows that list it."""
 
     is_refreshed_with_dock: bool = True
 
@@ -41,8 +42,9 @@ class RefreshedPage(ui.Page):
 class RecordPage(ui.Page):
     """The counts on the tabs, and a link to each row with a question for the caller, in
     the order of Needs you. ``description_link`` opens the listed row that the line under
-    the title names. The shell reads a page that can name one again with the dock, as it
-    reads a ``RefreshedPage``."""
+    the title names. The shell reads a page that can name one, or that shows a number
+    counted over the rows of another record, again with the dock, as it reads a
+    ``RefreshedPage``."""
 
     description_link: ui.Link | None = pydantic.Field(None, exclude_if=lambda link: not link)
     tab_counts: dict[str, int]

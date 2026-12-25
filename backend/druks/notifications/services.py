@@ -211,14 +211,7 @@ async def get_action_request(
             f"The app {app.name} has no route for this action at this time. Ask an admin to "
             "add the route to the app again."
         )
-    match position:
-        case [index, _]:
-            # A form keeps the fields that each of its actions sends.
-            declared = ui.Form.model_validate(notification.blocks[index]).inputs
-        case _:
-            # An action keeps its own, alone or in a cell of a table.
-            declared = ui.Action.model_validate(action).fields
-    fields = [field.model_dump() for field in declared]
+    fields = notification.list_fields_at(position)
     # Each field refuses an answer as it does in a form of the ask, before anything runs.
     get_answer(fields, values)
     # The arguments come first, then the answers, as the dashboard sends them.

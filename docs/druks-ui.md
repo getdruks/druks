@@ -1779,7 +1779,7 @@ the side of those too.
 | Multi-select | The selected labels, with a comma between them |
 | Checkbox | Yes or No |
 | Number | The number with the same digit groups as in `Facts` |
-| Date and time | The relative time as in `TimeValue` |
+| Date and time | The day and the hour in the time zone of the person, such as "Thu 17 Dec, 09:00". When the time is less than 24 hours away, a small line under it says how far, such as "in 14h" or "6h ago" |
 | Upload | The file of `value`: a picture, an MP4 video with its player, or a link |
 | Multi-upload | The files of `value` as in `Files` |
 | Rows | A table with a label for each column |
