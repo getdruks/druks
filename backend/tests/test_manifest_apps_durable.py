@@ -23,9 +23,11 @@ import pytest_asyncio
 from blinker import signal
 from conftest import (
     PINNED,
+    Answer,
     connect_provider,
     connect_service,
     hide_row,
+    install_service,
     make_agent_result,
     snapshot_apps,
     snapshot_webhooks,
@@ -36,12 +38,16 @@ from druks.accounts.context import current_account_id
 from druks.accounts.dependencies import current_account
 from druks.accounts.enums import Role
 from druks.accounts.models import Account, PersonalAccessToken
+from druks.agents import routes as agent_routes
 from druks.agents.models import Agent
 from druks.api import runs as runs_api
 from druks.apps import loader
+from druks.chat import routes as chat_routes
+from druks.chat import service as chat
 from druks.chat.channels.msteams.delivery import get_question
+from druks.chat.channels.slack.channel import SlackChannel
 from druks.chat.channels.slack.delivery import get_blocks
-from druks.chat.enums import ConversationSource
+from druks.chat.enums import ConversationSource, MessageRole, MessageState
 from druks.chat.models import Conversation
 from druks.database import configure_session, get_session, session_scope
 from druks.durable import AgentCall, FatalError, Run, RunState, get_run_phase
@@ -83,6 +89,8 @@ from druks.sandbox.exceptions import SandboxDownloadError
 from druks.sandbox.host import Host
 from druks.sandbox.layout import get_files_root, get_repo_root, get_work_root
 from druks.sandbox.models import SandboxIdentity, SecretRef
+from druks.schedules.constants import TASK_TOOL
+from druks.schedules.models import Schedule
 from druks.secrets.datastructures import Audience
 from druks.secrets.enums import IdentityStatus
 from druks.secrets.models import VaultSecret
@@ -92,6 +100,8 @@ from druks.services.github.webhooks import GitHubEvents
 from druks.services.oauth import OauthClient
 from druks.services.postiz.client import PostizClient
 from druks.services.routes import set_connection_apps
+from druks.services.slack import Slack
+from druks.services.slack.client import SlackClient
 from druks.settings import Settings, configure_settings, get_settings
 from druks.signals import publish
 from druks.skills.datastructures import InstalledSkill
@@ -498,6 +508,29 @@ outputs:
   - {name: summary, type: text}
 prompt: "Describe {{ workflow.peer }}."
 """
+PUSH_REVIEW_FILE = """
+apiVersion: druks/v1
+kind: Workflow
+name: review-a-push
+description: Check the latest push.
+agent: peer-scout
+runs:
+  onSchedule: "0 0 1 1 *"
+  onEvent:
+    site.pushed:
+      when: "{{ event.branch == 'review' }}"
+inputs:
+  - {name: repo, type: text, optional: true, default: sample}
+outputs:
+  - {name: report}
+steps:
+  - name: check
+    when: "{{ workflow.repo == 'broken' }}"
+    fail: "The check failed."
+  - name: summarize
+    outputs:
+      - {name: report, value: "{{ workflow.repo }} passed."}
+"""
 MAIL_APP_FILE = """
 apiVersion: druks/v1
 kind: App
@@ -889,6 +922,22 @@ records:
       - {name: branch, type: text}
       - {name: note, type: text}
 workflows:
+  - name: check_push
+    agent: peer-scout
+    inputs:
+      - {name: repo, type: text}
+    steps:
+      - {name: check, uses: review-a-push}
+  - name: report_check
+    agent: peer-scout
+    runs:
+      onWorkflowFinished: [check_push]
+    outputs:
+      - {name: summary}
+    steps:
+      - name: summarize
+        outputs:
+          - {name: summary, value: "Check complete."}
   - name: publish_site
     record: Site
     runs:
@@ -1588,6 +1637,7 @@ async def runtime(tmp_path_factory):
     (data_dir / "manifests" / "count-open-peers.yaml").write_text(WORKFLOW_FILE)
     (data_dir / "manifests" / "scout-a-peer.yaml").write_text(AGENT_WORKFLOW_FILE)
     (data_dir / "manifests" / "review-a-change.yaml").write_text(REVIEW_CHANGE_FILE)
+    (data_dir / "manifests" / "review-a-push.yaml").write_text(PUSH_REVIEW_FILE)
     (data_dir / "manifests" / "describe-a-peer.yaml").write_text(AGENT_STEP_FILE)
     (data_dir / "manifests" / "check-a-peer.yaml").write_text(STEP_FILE)
     (data_dir / "manifests" / "sum-up-a-peer.yaml").write_text(PROMPT_STEP_FILE)
@@ -4699,6 +4749,215 @@ async def list_new_runs(runtime, kind, before):
         )
         run_ids = run_ids.all()
     return [await wait_for_the_end(runtime.engine, run_id) for run_id in run_ids]
+
+
+@pytest.fixture
+def turns(runtime, monkeypatch):
+    """Answer each chat turn in place of the harness."""
+    messages = []
+    start = DBOS.start_workflow_async
+
+    async def answer(workflow, *args, **kwargs):
+        if workflow is not chat.deliver:
+            return await start(workflow, *args, **kwargs)
+        async with session_scope(runtime.engine) as session:
+            conversation = await session.get(Conversation, args[0])
+            message = await conversation.get_unanswered_message(session)
+            messages.append((conversation.agent_id, message.body))
+            message.state = MessageState.REPLIED
+            reply = await conversation.create_message(
+                session, "The review is ready.", role=MessageRole.ASSISTANT, reply_to=message
+            )
+            await session.commit()
+            await chat.send_assistant_message(session, conversation, reply)
+
+    monkeypatch.setattr(get_settings().urls, "endpoint", "https://druks.example")
+    monkeypatch.setattr(DBOS, "start_workflow_async", answer)
+    return messages
+
+
+@pytest_asyncio.fixture(loop_scope="module")
+async def slack_posts(runtime, monkeypatch):
+    async with session_scope(runtime.engine):
+        await install_service(
+            "slack",
+            access_token="xoxb-1",
+            identity={"client_id": "c1", "team_id": "T1", "bot_user_id": "U9"},
+            secrets={"client_secret": "cs", "signing_secret": "ss"},
+        )
+    posts = []
+
+    async def post(client, *, channel, text, thread_ts, **kwargs):
+        posts.append((channel, text, thread_ts))
+        return Answer(channel="D1" if channel == "U1" else channel, ts=f"{len(posts)}.0")
+
+    monkeypatch.setattr(SlackClient, "chat_postMessage", post)
+    yield posts
+    async with session_scope(runtime.engine) as session:
+        (await Account.get_default(session)).notification_channel_id = None
+        await Slack.disconnect(session)
+
+
+@pytest_asyncio.fixture(loop_scope="module")
+async def linked_slack(runtime, scout, slack_posts):
+    async with session_scope(runtime.engine) as session:
+        teammate = await Account.get_or_create(session, "teammate@example.com")
+        for account_id, user_id in ((scout.owner_id, "U1"), (teammate.id, "U2")):
+            await VaultSecret.connect(
+                session,
+                Audience.service("slack"),
+                account_id=account_id,
+                refresh_token="",
+                scopes=["users:read"],
+                identity={"authority": "https://slack.com/T1", "subject": user_id},
+            )
+    return slack_posts
+
+
+async def review_push(runtime, repo):
+    before = await list_run_ids(runtime, "review-a-push")
+    await deliver("site.pushed", repo=repo, branch="review", to_default_branch=False, paths=[])
+    [run] = await list_new_runs(runtime, "review-a-push", before)
+    return run
+
+
+@pytest.mark.parametrize(("room", "channel"), [("C1", "C1"), (None, "D1")])
+async def test_an_event_reports_in_a_slack_thread_and_its_agent_takes_the_reply(
+    runtime, scout, turns, linked_slack, room, channel, monkeypatch
+):
+    async with session_scope(runtime.engine) as session:
+        (await Account.get_default(session)).notification_channel_id = room
+    run = await review_push(runtime, "docs")
+    assert (run.state, run.failure) == (RunState.FINISHED, None)
+    # A notification of a run of another test can arrive in the same room.
+    first = next(post for post in linked_slack if run.get_link() in post[1])
+    # The fake of Slack numbers the posts of the bot from 1.0.
+    thread_ts = f"{linked_slack.index(first) + 1}.0"
+    assert first[0] == (room or "U1") and not first[2]
+    assert "Review a push" in first[1]
+    assert (channel, "The review is ready.", thread_ts) in linked_slack
+    [(agent_id, report)] = turns
+    assert agent_id == scout.id and '"report":"docs passed."' in report
+
+    async with session_scope(runtime.engine) as session:
+        reply = {
+            "channel": channel,
+            "channel_type": "channel" if room else "im",
+            "thread_ts": thread_ts,
+            # A time that the fake of Slack gives no post of the bot.
+            "ts": "999.0",
+            "text": "Why?",
+            "user": "U1",
+        }
+        card = await Slack.get()
+        if room:
+            assert not await SlackChannel.route_message(session, card, reply | {"user": "U2"})
+        conversation = await SlackChannel.route_message(session, card, reply)
+        assert conversation.id == run.conversation_id
+        assert turns[1:] == [(scout.id, "Why?")]
+        _, prompt, _ = await chat.get_agent(session, conversation)
+        assert ("This is a thread in a room." in prompt) == bool(room)
+        assert "ask them to tag you in the answer" not in prompt
+        read = AsyncMock(return_value=[{"ts": thread_ts, "text": first[1], "user": "U9"}])
+        monkeypatch.setattr(SlackClient, "list_replies", read)
+        monkeypatch.setattr(SlackClient, "get_user_name", AsyncMock(return_value="Druks"))
+        [root] = await SlackChannel.read_thread(session, conversation)
+        assert root["is_from_you"]
+        assert read.await_args.kwargs["channel"] == channel
+
+
+async def test_without_a_slack_sign_in_the_agent_reports_on_the_web_and_the_bell_tells_the_person(
+    runtime, scout, turns, slack_posts
+):
+    async with session_scope(runtime.engine) as session:
+        (await Account.get_default(session)).notification_channel_id = "C1"
+    run = await review_push(runtime, "docs")
+    assert (run.state, run.failure) == (RunState.FINISHED, None)
+    async with session_scope(runtime.engine) as session:
+        conversation = await session.get(Conversation, run.conversation_id)
+        assert conversation.source == ConversationSource.WEB
+        assert conversation.title == "Review a push"
+        await session.refresh(conversation, ["messages"])
+        first, report, answer = conversation.messages
+        assert first.role == MessageRole.ASSISTANT and run.get_link() in first.body
+        # Slack has no thread: the first message has no Slack id.
+        assert not first.source_id
+        assert report.is_internal and '"report":"docs passed."' in report.body
+        assert answer.body == "The review is ready."
+        [notice] = await session.scalars(
+            select(Notification).where(
+                Notification.deep_link == f"https://druks.example/chat/{conversation.id}"
+            )
+        )
+        assert (notice.reason, notice.account_id) == ("run.finished", scout.owner_id)
+        conversation.account.notification_channel_id = None
+        await chat_routes.create_message(conversation.id, session, "Why?", conversation.account)
+        assert turns == [(scout.id, report.body), (scout.id, "Why?")]
+
+    failed = await review_push(runtime, "broken")
+    assert failed.state == RunState.FAILED
+    assert failed.conversation_id and failed.conversation_id != conversation.id
+    assert "The check failed." in turns[-1][1]
+    async with get_session(runtime.engine) as session:
+        [failure] = await session.scalars(
+            select(Notification).where(Notification.run_id == failed.id)
+        )
+        assert (failure.reason, failure.account_id) == ("run.failed", scout.owner_id)
+
+
+async def test_a_new_agent_schedule_skips_the_chat_of_a_cron_run(
+    runtime, scout, turns, monkeypatch
+):
+    async with session_scope(runtime.engine) as session:
+        person = await Account.get_default(session)
+        personal_chat = await Conversation.create(session, account_id=person.id, agent_id=scout.id)
+    run = await wait_for_the_end(runtime.engine, await trigger_schedule("review-a-push"))
+    assert run.conversation_id and run.conversation_id != personal_chat.id
+
+    api = FastAPI()
+    api.state.agent_tools = {"task": TASK_TOOL}
+    api.state.tool_parameters = {TASK_TOOL: {"properties": {"task": {}}, "required": ["task"]}}
+    monkeypatch.setattr("druks.schedules.service.apply_schedule", AsyncMock())
+    async with session_scope(runtime.engine) as session:
+        made = await agent_routes.create_agent_schedule(
+            scout.id,
+            SimpleNamespace(app=api),
+            session,
+            task="Check releases",
+            for_each=[],
+            cron="0 9 * * *",
+            room=None,
+            account=await Account.get_default(session),
+        )
+        schedule = await session.get(Schedule, made["id"])
+        assert schedule.conversation_id == personal_chat.id
+
+
+async def test_only_a_committed_start_with_its_own_outputs_opens_a_chat(
+    runtime, scout, turns, linked_slack
+):
+    before = await list_run_ids(runtime, "review-a-push")
+    with pytest.raises(RuntimeError, match="down"):
+        await deliver(
+            "site.pushed",
+            fail="error",
+            repo="docs",
+            branch="review",
+            to_default_branch=False,
+            paths=[],
+        )
+    assert not linked_slack and not turns
+    follow_up = "hear_pushes.report_check"
+    previous_reports = await list_run_ids(runtime, follow_up)
+    caller = get_workflow("hear_pushes.check_push")
+    parent = await wait_for_the_end(runtime.engine, await caller.start(subject=None, repo="docs"))
+    [called] = await list_new_runs(runtime, "review-a-push", before)
+    assert parent.state == called.state == RunState.FINISHED
+    assert not parent.conversation_id and not called.conversation_id
+    [report] = await list_new_runs(runtime, follow_up, previous_reports)
+    assert report.conversation_id and len(linked_slack) == 2
+    [(agent_id, message)] = turns
+    assert agent_id == scout.id and "Check complete." in message
 
 
 async def link_github_user(runtime, username, user_id):

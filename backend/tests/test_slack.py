@@ -927,6 +927,24 @@ async def test_a_direct_message_reaches_an_agent_only_when_it_tags_the_bot(
     assert sorted(chat.agent_id or "" for chat in conversations) == ["", engineer.id]
 
 
+async def test_a_reply_in_a_thread_of_a_direct_message_reaches_the_direct_conversation(
+    card, druks_db, slack, delivery
+):
+    ana = await Account.get_or_create(druks_db, "ana@example.com")
+    await link_person(druks_db, ana)
+
+    await receive(message_event(text="List my runs"))
+    await receive(message_event(text="Do the second one", ts="3.0", thread_ts="2.0"))
+
+    [conversation] = await Conversation.list_for_connection(druks_db, card.id)
+    await druks_db.refresh(conversation, ["messages"])
+    assert not conversation.thread_id
+    assert [message.body for message in conversation.messages] == [
+        "List my runs",
+        "Do the second one",
+    ]
+
+
 async def list_bodies(session, card):
     """The bodies of each conversation on the connection, by its person and its agent."""
     bodies = {}
@@ -1725,7 +1743,12 @@ async def test_chat_read_file_puts_a_thread_file_in_the_agents_workspace(
     rooms = {"F1": ["C1"], "F2": ["C2"]}
 
     async def api_call(client, api_method, *, params=None, json=None, **request):
-        shared = {**shared_file(params["file"]), "channels": rooms[params["file"]], "groups": []}
+        shared = {
+            **shared_file(params["file"]),
+            "channels": rooms[params["file"]],
+            "groups": [],
+            "ims": [],
+        }
         return Answer(ok=True, file=shared)
 
     uploads = []
@@ -1761,7 +1784,7 @@ async def test_chat_read_file_answers_502_when_the_upload_to_the_sandbox_fails(
     api = conversation_api(tmp_path, "/thread/files/{file_id}", read_file, methods=["GET"])
 
     async def api_call(client, api_method, *, params=None, json=None, **request):
-        shared = {**shared_file(params["file"]), "channels": ["C1"], "groups": []}
+        shared = {**shared_file(params["file"]), "channels": ["C1"], "groups": [], "ims": []}
         return Answer(ok=True, file=shared)
 
     error = SandboxUploadError("failed to upload plan.pdf: SFTPConnectionLost: Connection lost")

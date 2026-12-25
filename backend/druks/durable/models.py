@@ -129,8 +129,9 @@ class Run(Base):
     )
     account_id: Mapped[str] = mapped_column(ForeignKey("accounts.id", ondelete="RESTRICT"))
     account: Mapped[Account] = relationship(lazy="joined", foreign_keys=[account_id])
-    # The chat conversation whose tool call started the run. Druks tells it how the
-    # run ended, whether or not the run waited for an answer. This key closes a cycle
+    # The chat conversation whose tool call started the run, or the conversation that
+    # Druks made for a run that no chat started. Druks tells it how the run ended,
+    # whether or not the run waited for an answer. This key closes a cycle
     # through files and agent calls. create_all adds it after the tables.
     conversation_id: Mapped[str | None] = mapped_column(
         ForeignKey(
@@ -313,8 +314,9 @@ class Run(Base):
     async def list_active_for_conversation(
         cls, session: AsyncSession, conversation_id: str
     ) -> list["Run"]:
-        """The runs that the conversation started and that still work or wait, oldest
-        first, each with its agent calls."""
+        """The runs of the conversation that still work or wait, oldest first, each
+        with its agent calls: the runs that it started, and the run that Druks made
+        it for."""
         return list(
             await session.scalars(
                 select(cls)

@@ -175,10 +175,15 @@ async def get_channel(
     if notification.conversation_id:
         conversation = await session.get(Conversation, notification.conversation_id)
         return conversation.channel, conversation
+    return get_account_channel(), None
+
+
+def get_account_channel() -> "type[Channel]":
+    """The channel where each account gets its notifications."""
     (channel,) = [
         channel for channel in channel_registry.all() if channel.has_account_notifications
     ]
-    return channel, None
+    return channel
 
 
 @DBOS.workflow(name=constants.CLOSE_WORKFLOW)

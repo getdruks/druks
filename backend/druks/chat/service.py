@@ -66,7 +66,12 @@ from druks.mcp.server import (
 )
 from druks.models import Base
 from druks.notifications.models import Notification
-from druks.notifications.outbox import close_questions, queue_send
+from druks.notifications.outbox import (
+    close_questions,
+    get_account_channel,
+    notify_account,
+    queue_send,
+)
 from druks.prompts import render_prompt
 from druks.redis import get_client
 from druks.registry import get_app, iter_apps, service_registry
@@ -273,7 +278,7 @@ async def get_agent(
     if conversation.connection:
         context.update(await conversation.channel.get_prompt_context(session, conversation))
     prompt = await render_prompt(template, **context)
-    if is_shared_thread and account_type in (AccountKind.BOT, AccountKind.BOT_ADMIN):
+    if context["is_shared_thread"] and account_type in (AccountKind.BOT, AccountKind.BOT_ADMIN):
         prompt = f"{prompt}\n\n{THREAD_PROMPT}"
     if conversation.agent:
         prompt = f"{prompt}\n\n{conversation.agent.prompt}"
@@ -1410,9 +1415,40 @@ async def finish_turn(
     await reset_live_stream(conversation.id)
 
 
+async def start_workflow_conversation(workflow_id: str, agent_id: str) -> str:
+    """Make the conversation of a run that no chat started, with the agent of its
+    workflow, and return its id. Its first message gives the title of the workflow, what
+    the run is about, and the page of the run. Where the channel of the account's
+    notifications can reach the person, the conversation is a thread under that message
+    there. Otherwise it is a web conversation.
+
+    Call it in a step of the run. A start by an event is in the transaction of its
+    delivery, and a message that Druks sent there stays when the delivery rolls back."""
+    async with step_session() as session:
+        run = await session.get(Run, workflow_id)
+        # A retry keeps the conversation of the run that it retries.
+        if run.conversation_id:
+            return run.conversation_id
+        conversation = await Conversation.create(
+            session, account_id=run.account_id, agent_id=agent_id
+        )
+        conversation.kind = ConversationKind.WORKFLOW
+        conversation.title = run.label
+        body = ui.Card(title=run.label, description=run.subject_key or "").to_markdown()
+        if link := run.get_link():
+            body += f"\n\n[Open the run]({link})"
+        # The message is the assistant's. ``Conversation.create`` saves a body as the person's.
+        message = await conversation.create_message(session, body, role=MessageRole.ASSISTANT)
+        channel = get_account_channel()
+        if channel.service.is_enabled() and await channel.service.is_connected():
+            await channel.start_workflow_thread(session, conversation, message)
+        run.conversation_id = conversation.id
+        return conversation.id
+
+
 async def report_result(session: AsyncSession, run: Run, *, result) -> str | None:
-    """Report a run's result to the chat that started it, also when the run returned
-    nothing. Returns the conversation to deliver, if any."""
+    """Report a run's result to its chat, also when the run returned nothing. Returns
+    the conversation to deliver, if any."""
     # Lazy import: the workflows of chat import this module.
     from .workflows import RunTask  # noqa: PLC0415
 
@@ -1423,11 +1459,22 @@ async def report_result(session: AsyncSession, run: Run, *, result) -> str | Non
         logger.info("Druks does not report run %s: its task has nothing to report.", run.id)
         return
     body = await get_result_message(run, result=result)
+    conversation = await session.get(Conversation, run.conversation_id)
+    if conversation.is_active and conversation.is_web_workflow:
+        # Chat has no unread mark, so nothing else tells the person of the result. It
+        # goes out also when the agent no longer answers the person.
+        await notify_account(
+            session,
+            run.account_id,
+            reason="run.finished",
+            body=f"{run.label} finished.",
+            path=f"/chat/{conversation.id}",
+        )
     return await report_run(session, run, body, outcome="finished")
 
 
 async def get_result_message(run: Run, *, result) -> str:
-    """The result text that Druks reports to the conversation that started the run."""
+    """The result text that Druks reports to the conversation of the run."""
     # ast-grep-ignore: rule-2 -- Zero and empty text are results; None means no result.
     if result is None and (key := run.subject_key):
         # The query can flush the run, and a flush expires subject_key's SQL expression.
@@ -1441,8 +1488,8 @@ async def get_result_message(run: Run, *, result) -> str:
 
 
 async def report_failure(session: AsyncSession, run: Run, *, failure: str) -> str | None:
-    """Report a run's failure to the chat that started it, whether or not the run waited
-    for an answer. Returns the conversation to deliver."""
+    """Report a run's failure to its chat, whether or not the run waited for an answer.
+    Returns the conversation to deliver."""
     return await report_run(
         session,
         run,
@@ -1453,8 +1500,7 @@ async def report_failure(session: AsyncSession, run: Run, *, failure: str) -> st
 
 @DBOS.workflow(name=POST_CANCEL_WORKFLOW)
 async def post_cancel(run_id: str) -> None:
-    """Post a cancelled run's report to the chat that started it. `Run.cancel` queues it
-    by name."""
+    """Post a cancelled run's report to its chat. `Run.cancel` queues it by name."""
     conversation_id = await DBOS.run_step_async(
         StepOptions(name="chat.post_cancel.report", retries_allowed=True, max_attempts=5),
         report_cancel,
@@ -1465,8 +1511,8 @@ async def post_cancel(run_id: str) -> None:
 
 
 async def report_cancel(run_id: str) -> str | None:
-    """Report a run's cancel and its reason to the chat that started it. Returns the
-    conversation to deliver."""
+    """Report a run's cancel and its reason to its chat. Returns the conversation to
+    deliver."""
     async with step_session() as session:
         run = await session.get(Run, run_id)
         reason = run.failure or "none given"
@@ -1498,8 +1544,8 @@ async def report_quota_wait(session: AsyncSession, run: Run, *, resumes_at: date
 
 
 async def report_quota_resume(session: AsyncSession, run: Run) -> str | None:
-    """Tell the chat that started a run that it continues after its usage-limit wait.
-    Returns the conversation to deliver."""
+    """Tell the chat of a run that it continues after its usage-limit wait. Returns the
+    conversation to deliver."""
     return await report_run(
         session,
         run,
@@ -1509,8 +1555,8 @@ async def report_quota_resume(session: AsyncSession, run: Run) -> str | None:
 
 
 async def report_run(session: AsyncSession, run: Run, body: str, *, outcome: str) -> str | None:
-    """Report what happened to a run to the chat that started it. Returns the conversation
-    to deliver. When the agent no longer answers the person, Druks says ``outcome`` itself
+    """Report what happened to a run to its chat. Returns the conversation to
+    deliver. When the agent no longer answers the person, Druks says ``outcome`` itself
     and no turn runs. The line names the run as a notification does, and links to it when
     the installation has an endpoint."""
     conversation = await session.get(Conversation, run.conversation_id)

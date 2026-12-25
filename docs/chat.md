@@ -596,6 +596,22 @@ or the agent cannot use, goes to the agent as text.
 
 Phone calls and an app's public Bot never ask.
 
+A workflow that no chat started gets a chat too, when it has a saved agent and
+outputs: an event, a schedule, a change of a row or a page started it. Druks makes
+a conversation with that agent for the account of the run. Its first message gives
+the title of the workflow, what the run is about, and a link to the run. The run
+then reports there as a run that a chat started, and the agent tells you the
+result. Answer there to ask the agent about it. A workflow that a `uses` step
+started gets no chat, because the step takes its outputs.
+
+When Slack is connected and you signed in to Slack, the first message goes where
+your [notifications](configuration.md#notifications) go: your notification
+channel, or else your direct message with the bot. The thread under that message
+is the conversation, and each run gets its own thread. In each other case, the
+conversation is a web chat. There, a notification tells you of the result, with a
+link to the chat. A question, a failure and a wait for quota keep their
+notifications.
+
 ## Questions
 
 The agent can ask you a question with two to four short choices, or with a
@@ -1492,8 +1508,9 @@ room.
 
 ### Direct messages
 
-You have one conversation with the Bot in your direct message, and one with
-each agent that you tag by name there. Druks drops a
+Outside a thread, you have one conversation with the Bot and one with each
+agent that you tag by name. In a thread, a reply goes to the agent of that
+thread. You need no tag. Druks drops a
 repeated event by its event ID. The agent writes Markdown. Druks
 posts each reply in the direct message, in pieces of at most 12,000 characters. A reply
 that shows [blocks](#blocks) or asks a [question](#questions) goes as one message.
@@ -1519,8 +1536,10 @@ Invite the bot to a channel or a group. Tag it in a message. The Bot
 answers in that message's thread. A tag inside a thread answers in that thread.
 Each person who tags the bot gets their own conversation for the thread. Tag the
 bot in every message that is for it. A message with no tag reaches nobody, in a
-thread too, unless you turned the tag off for that thread, as this section says
-below. When you tag the bot before you
+thread too, unless the tag is off for you in that thread. The tag is off when you
+turned it off, as this section says below, and in the thread that
+[Druks made for a workflow of yours](#start-a-workflow-from-a-chat). Everyone else
+in that thread still tags the bot. When you tag the bot before you
 connect Slack, it says in the thread that your account is not connected. It sends
 you the link in a direct message.
 
@@ -1542,7 +1561,7 @@ Sometimes you cannot talk to the agent that you named, or to the agent that owns
 thread. Then the bot says why in the thread and drops the message. Name an agent
 that you can talk to. The bot drops an untagged reply of yours for such an agent
 and says nothing. The same tag works in a direct message, where a name without the
-tag reaches the Bot.
+tag reaches the Bot outside a thread.
 
 Tell the agent to answer your replies without a tag. Your untagged replies in
 that thread then reach the thread's agent, as a tag that names no agent does.
@@ -1557,8 +1576,8 @@ when they create or edit the agent. A channel that another agent has shows as
 taken. The bot must be in the channel. In that channel, a tag
 that names no agent reaches that agent. This does not apply in a thread that
 another agent owns. A tag that names another agent still reaches that agent. A
-message without the tag still reaches nobody, unless you turned the tag off for
-its thread. A channel has one agent at most. Choose
+message without the tag still reaches nobody, unless the tag is off for you in
+that thread. A channel has one agent at most. Choose
 **No channel** to return the channel to normal chat.
 
 An agent can also write at the top of a channel, for a [schedule](#schedules)
@@ -1610,7 +1629,8 @@ answers wrote it. A file stays in Slack. The agent reads one with
 `chat_read_file`. Druks checks with Slack that the file is shared in the thread's
 channel. Then it fetches the file into the agent's workspace. Every agent in a
 thread posts as the one bot. Druks tells an agent's own replies by the Slack
-ids it recorded. In a direct message the tool answers that there is no thread.
+ids it recorded. In a direct message outside a thread, the tool answers that
+there is no thread.
 
 ## Microsoft Teams
 

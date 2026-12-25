@@ -333,12 +333,13 @@ class Conversation(Base, Uuid7Pk, SoftDelete):
     user_name: Mapped[str] = mapped_column(default="", server_default=text("''"))
     user_phone: Mapped[str] = mapped_column(default="", server_default=text("''"))
     # The conversation's thread on the connection, as its channel names it: a Slack
-    # thread or a Telegram topic. Empty for a direct chat. Only the channel that wrote
-    # the value reads what is inside it.
+    # thread or a Telegram topic. Empty for a direct chat outside a thread. Only the
+    # channel that wrote the value reads what is inside it.
     thread_id: Mapped[str] = mapped_column(default="", server_default=text("''"))
     title: Mapped[str | None]
     is_pinned: Mapped[bool] = mapped_column(default=False, server_default=text("false"))
-    # Off when the person asked that their untagged replies in the thread reach its agent.
+    # Off when the untagged replies of the person in the thread reach its agent: the
+    # person asked for that, or Druks made the conversation for a workflow.
     is_tag_required: Mapped[bool] = mapped_column(default=True, server_default=text("true"))
     kind: Mapped[str] = mapped_column(
         default=ConversationKind.DEFAULT, server_default=text("'default'")
@@ -356,6 +357,19 @@ class Conversation(Base, Uuid7Pk, SoftDelete):
     def channel(self) -> "type[Channel] | None":
         """The channel that the conversation arrives through. A web conversation has none."""
         return channel_registry.get(self.source)
+
+    @property
+    def is_web_workflow(self) -> bool:
+        """Whether Druks made the conversation for a workflow, in the web chat. Only a
+        notification calls its person there."""
+        return self.kind == ConversationKind.WORKFLOW and self.source == ConversationSource.WEB
+
+    @property
+    def has_reader(self) -> bool:
+        """Whether its person reads what a workflow reports here. Nobody reads a deleted
+        conversation, or a web chat that Druks made for a workflow, so such a report
+        also goes where the notifications of the account go."""
+        return self.is_active and not self.is_web_workflow
 
     @property
     def workflows_need_confirmation(self) -> bool:
@@ -376,7 +390,11 @@ class Conversation(Base, Uuid7Pk, SoftDelete):
         """Whether a reply can show a card with buttons, such as the browser card: a chat
         that the person writes in. The web chat draws the card. A channel draws none, so
         its person answers the card in the web chat, which shows the same chat."""
-        return self.kind in (ConversationKind.DEFAULT, ConversationKind.ONBOARDING)
+        return self.kind in (
+            ConversationKind.DEFAULT,
+            ConversationKind.WORKFLOW,
+            ConversationKind.ONBOARDING,
+        )
 
     @hybrid_property
     def scoped_to(self) -> str:
