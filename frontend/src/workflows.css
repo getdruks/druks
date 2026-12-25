@@ -182,7 +182,6 @@ a.druks-choice-card, a.druks-choice-card:hover { color: var(--druks-color-text-p
 .app-settings .wf-setup dd > span + span { margin-top: 10px; }
 .wf-runs.wf-users li { grid-template-columns: 16px minmax(0, 1fr) auto; align-items: center; }
 .wf-users svg { color: var(--druks-color-text-tertiary); }
-.wf-users strong { font-size: 14px; font-weight: 500; }
 .wf-users .wf-sub { white-space: normal; }
 .wf-users .wf-at { max-width: 24ch; overflow-wrap: anywhere; }
 .wf-setup a { color: inherit; text-decoration: none; }

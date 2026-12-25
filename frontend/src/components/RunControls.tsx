@@ -6,25 +6,25 @@ import { Blocks } from '../druksui/Blocks'
 import { Markdown } from './Markdown'
 
 export function CancelRun({ runId }: { runId: string }) {
-  const [confirming, setConfirming] = useState(false)
+  const [isConfirming, setIsConfirming] = useState(false)
   const [reason, setReason] = useState('')
-  const [pending, setPending] = useState(false)
+  const [isPending, setIsPending] = useState(false)
   const [error, setError] = useState<string | null>(null)
 
   async function cancel() {
-    setPending(true)
+    setIsPending(true)
     setError(null)
     try {
       await api.cancelRun(runId, reason.trim() || 'cancelled by operator')
-    } catch (err) {
-      setError(err instanceof Error ? err.message : 'could not cancel')
-      setPending(false)
+    } catch (caught) {
+      setError(caught instanceof Error ? caught.message : 'could not cancel')
+      setIsPending(false)
     }
   }
 
-  if (!confirming) {
+  if (!isConfirming) {
     return (
-      <button type="button" className="ins-run-link ins-cancel druks-button druks-button--danger druks-button--quiet druks-button--compact" onClick={() => setConfirming(true)}>
+      <button type="button" className="ins-run-link ins-cancel druks-button druks-button--danger druks-button--quiet druks-button--compact" onClick={() => setIsConfirming(true)}>
         cancel run
       </button>
     )
@@ -38,16 +38,16 @@ export function CancelRun({ runId }: { runId: string }) {
         placeholder="reason (optional)"
         maxLength={500}
         value={reason}
-        onChange={(e) => setReason(e.target.value)}
+        onChange={(event) => setReason(event.target.value)}
       />
-      <button type="button" className="ins-run-link ins-cancel druks-button druks-button--danger druks-button--quiet druks-button--compact" disabled={pending} onClick={cancel}>
+      <button type="button" className="ins-run-link ins-cancel druks-button druks-button--danger druks-button--quiet druks-button--compact" disabled={isPending} onClick={cancel}>
         confirm cancel
       </button>
       <button
         type="button"
         className="ins-run-link druks-button druks-button--quiet druks-button--compact"
-        disabled={pending}
-        onClick={() => setConfirming(false)}
+        disabled={isPending}
+        onClick={() => setIsConfirming(false)}
       >
         back
       </button>
@@ -63,25 +63,25 @@ export function RetryRun({
   runId: string
   onRetried?: (runId: string) => void
 }) {
-  const [pending, setPending] = useState(false)
+  const [isPending, setIsPending] = useState(false)
   const [error, setError] = useState<string | null>(null)
 
   async function retry() {
-    setPending(true)
+    setIsPending(true)
     setError(null)
     try {
       const retried = await api.retryRun(runId)
       onRetried?.(retried.run)
-    } catch (err) {
-      setError(err instanceof Error ? err.message : 'could not retry')
-      setPending(false)
+    } catch (caught) {
+      setError(caught instanceof Error ? caught.message : 'could not retry')
+      setIsPending(false)
     }
   }
 
   return (
     <>
-      <button type="button" className="ins-run-link druks-button druks-button--quiet druks-button--compact" disabled={pending} onClick={retry}>
-        {pending ? 'retrying…' : 'retry run'}
+      <button type="button" className="ins-run-link druks-button druks-button--quiet druks-button--compact" disabled={isPending} onClick={retry}>
+        {isPending ? 'retrying…' : 'retry run'}
       </button>
       {error && <span className="review-error">{error}</span>}
     </>
@@ -97,8 +97,7 @@ const CONTROL_LABEL: Record<string, string> = {
   continue: 'Continue',
   stop: 'Stop',
 }
-// What the question of an approval reads over continue and stop.
-const APPROVAL_LABEL: Record<string, string> = { continue: 'Approve', stop: 'Reject' }
+const APPROVAL_LABEL: Record<string, string> = { ...CONTROL_LABEL, continue: 'Approve', stop: 'Reject' }
 
 export function InAppReview({
   runId,
@@ -121,9 +120,9 @@ export function InAppReview({
   const [answers, setAnswers] = useState<Record<string, string>>({})
   const [drafts, setDrafts] = useState(() => new Map<string, string>())
   const [note, setNote] = useState('')
-  const [shown, setShown] = useState(0)
+  const [shownIndex, setShownIndex] = useState(0)
   const [isRequestingChanges, setIsRequestingChanges] = useState(false)
-  const [pending, setPending] = useState<string | null>(null)
+  const [isPending, setIsPending] = useState(false)
   const [error, setError] = useState<string | null>(null)
   let critique = ''
   let blocks: Block[] = []
@@ -135,19 +134,19 @@ export function InAppReview({
   const artifact = fetched && fetched.id === ask.artifact_id ? fetched.content : null
   const [attempt, setAttempt] = useState(0)
   const [failedRead, setFailedRead] = useState<{ id: string; attempt: number } | null>(null)
-  const artifactFailed = failedRead?.id === ask.artifact_id && failedRead?.attempt === attempt
+  const hasArtifactFailed = failedRead?.id === ask.artifact_id && failedRead?.attempt === attempt
   useEffect(() => {
     const artifactId = ask.artifact_id
     if (!artifactId) return
-    let live = true
+    let isCurrent = true
     api
       .artifact(artifactId)
-      .then((content) => live && setFetched({ id: artifactId, content }))
+      .then((content) => isCurrent && setFetched({ id: artifactId, content }))
       .catch(() => {
-        if (live) setFailedRead({ id: artifactId, attempt })
+        if (isCurrent) setFailedRead({ id: artifactId, attempt })
       })
     return () => {
-      live = false
+      isCurrent = false
     }
   }, [ask.artifact_id, attempt])
 
@@ -162,15 +161,15 @@ export function InAppReview({
   const editableTexts = ask.editable_texts ?? []
   const hasEmptyDraft = [...drafts.values()].some((text) => !text.trim())
   const isAskStep = gate === 'ask'
-  const isLastShown = !isAskStep || shown >= questions.length - 1
-  const labels = ask.approves ? { ...CONTROL_LABEL, ...APPROVAL_LABEL } : CONTROL_LABEL
+  const isLastShown = !isAskStep || shownIndex >= questions.length - 1
+  const labels = ask.approves ? APPROVAL_LABEL : CONTROL_LABEL
   // A card never has three buttons, and the answer of an approval is Approve. So the
   // control that stops is quiet text beside Request changes and on an approval.
   const canRequestChanges = isAskStep && ask.controls?.some((control) => control.id === 'request_changes')
   const isStopQuiet = Boolean(ask.approves || canRequestChanges)
 
   async function choose(control: string) {
-    setPending(control)
+    setIsPending(true)
     setError(null)
     const answer: Omit<GateAnswer, 'parkedAt'> = { control, answers: written, note: note.trim() }
     if (control === 'continue') {
@@ -188,17 +187,17 @@ export function InAppReview({
       } else {
         await api.resumeRun(runId, answer)
       }
-    } catch (err) {
-      setError(err instanceof Error ? err.message : 'could not submit')
-      setPending(null)
+    } catch (caught) {
+      setError(caught instanceof Error ? caught.message : 'could not submit')
+      setIsPending(false)
     }
   }
 
-  const context = (
+  const reviewedContent = (
     <>
       {ask.artifact_id &&
         !artifact &&
-        (artifactFailed ? (
+        (hasArtifactFailed ? (
           <div className="review-error" role="alert">
             Could not load the review artifact.{' '}
             <button className="druks-button" onClick={() => setAttempt((current) => current + 1)}>
@@ -233,7 +232,7 @@ export function InAppReview({
                   type="button"
                   className="druks-action-link"
                   aria-describedby={labelId}
-                  disabled={disabled || pending !== null}
+                  disabled={disabled || isPending}
                   onClick={() => {
                     const nextDrafts = new Map(drafts)
                     if (isEditing) nextDrafts.delete(name)
@@ -252,7 +251,7 @@ export function InAppReview({
                 maxLength={maxLength}
                 aria-labelledby={labelId}
                 value={drafts.get(name)}
-                disabled={disabled || pending !== null}
+                disabled={disabled || isPending}
                 onChange={(event) => setDrafts(new Map(drafts).set(name, event.target.value))}
               />
             ) : (
@@ -280,19 +279,19 @@ export function InAppReview({
           id={`${formId}-note`}
           className="review-note"
           value={note}
-          onChange={(e) => setNote(e.target.value)}
+          onChange={(event) => setNote(event.target.value)}
         />
         <div className="review-controls">
           <button
             className="druks-button druks-button--primary"
-            disabled={disabled || pending !== null || note.trim() === ''}
+            disabled={disabled || isPending || !note.trim()}
             onClick={() => choose('request_changes')}
           >
             Send request
           </button>
           <button
             className="druks-button"
-            disabled={pending !== null}
+            disabled={isPending}
             onClick={() => {
               setNote('')
               setError(null)
@@ -303,7 +302,7 @@ export function InAppReview({
           </button>
         </div>
         {error && <div className="review-error">{error}</div>}
-        {context}
+        {reviewedContent}
       </div>
     )
   }
@@ -311,8 +310,8 @@ export function InAppReview({
   return (
     <div className="ins-needs">
       {ask.label && <div className="review-prompt">{ask.label}</div>}
-      {context}
-      {(isAskStep ? questions.slice(shown, shown + 1) : questions).map((question) => {
+      {reviewedContent}
+      {(isAskStep ? questions.slice(shownIndex, shownIndex + 1) : questions).map((question) => {
         const picked = answers[question.id] ?? ''
         return (
           <fieldset key={question.id} className="review-question">
@@ -322,7 +321,7 @@ export function InAppReview({
                 className="review-note"
                 aria-label={question.prompt}
                 value={picked}
-                onChange={(e) => setAnswers((prev) => ({ ...prev, [question.id]: e.target.value }))}
+                onChange={(event) => setAnswers((current) => ({ ...current, [question.id]: event.target.value }))}
               />
             )}
             {question.options.map((option) => (
@@ -331,7 +330,7 @@ export function InAppReview({
                   type="radio"
                   name={`${formId}-${question.id}`}
                   checked={picked === option.id}
-                  onChange={() => setAnswers((prev) => ({ ...prev, [question.id]: option.id }))}
+                  onChange={() => setAnswers((current) => ({ ...current, [question.id]: option.id }))}
                 />
                 {option.label}
                 {option.recommended && <span className="review-recommended">recommended</span>}
@@ -350,26 +349,26 @@ export function InAppReview({
             className="review-note"
             placeholder="optional note — what should change?"
             value={note}
-            onChange={(e) => setNote(e.target.value)}
+            onChange={(event) => setNote(event.target.value)}
           />
           <div className="review-helper">A note is sent to the agent as feedback.</div>
         </>
       )}
       <div className="review-controls">
-        {isAskStep && shown > 0 && (
-          <button className="druks-button" disabled={pending !== null} onClick={() => setShown(shown - 1)}>
+        {isAskStep && shownIndex > 0 && (
+          <button className="druks-button" disabled={isPending} onClick={() => setShownIndex(shownIndex - 1)}>
             Back
           </button>
         )}
         {!isLastShown && (
-          <button className="druks-button druks-button--primary" onClick={() => setShown(shown + 1)}>
+          <button className="druks-button druks-button--primary" onClick={() => setShownIndex(shownIndex + 1)}>
             Next
           </button>
         )}
         {ask.controls?.filter((control) => isLastShown || control.id === 'stop').map((control) => {
           const opensNoteBox = isAskStep && control.id === 'request_changes'
           const needsGuidance =
-            !opensNoteBox && control.note_required && note.trim() === '' && Object.keys(written).length === 0
+            !opensNoteBox && control.note_required && !note.trim() && Object.keys(written).length === 0
           let variant = ''
           if (control.id === 'approve' || (control.id === 'continue' && ask.approves)) variant = 'druks-button--primary'
           else if (control.id === 'cancel') variant = 'druks-button--danger'
@@ -378,7 +377,7 @@ export function InAppReview({
             <button
               key={control.id}
               className={`review-btn review-btn-${control.id} druks-button ${variant}`}
-              disabled={disabled || pending !== null || needsGuidance || (control.id === 'continue' && hasEmptyDraft)}
+              disabled={disabled || isPending || needsGuidance || (control.id === 'continue' && hasEmptyDraft)}
               title={needsGuidance ? 'add an answer or a note first' : undefined}
               onClick={() => {
                 if (opensNoteBox) setIsRequestingChanges(true)

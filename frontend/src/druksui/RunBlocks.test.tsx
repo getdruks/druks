@@ -24,7 +24,7 @@ const ACTIVE = { value: 'status', label: 'active', tone: 'active', link: null } 
 const DONE = { value: 'status', label: 'done', tone: 'success', link: null } as const
 
 describe('SubjectActivity', () => {
-  it('keeps the newest line first with its mark, note, links and local time', () => {
+  it('shows the lines in the order Druks ordered them, with the mark, note, links and local time', () => {
     renderBlocks([{
       block: 'subject_activity',
       subject: { subjectType: 'note', subjectId: '7' },
@@ -44,7 +44,7 @@ describe('SubjectActivity', () => {
     }])
 
     const lines = screen.getAllByRole('listitem')
-    expect(lines.map(line => line.dataset.mark)).toEqual(['failure', 'app', 'person'])
+    expect(lines.map((line) => line.dataset.mark)).toEqual(['failure', 'app', 'person'])
     expect(lines[0]?.textContent).toContain('No paper.')
     expect(lines[1]?.textContent).toContain('Thu 17 Dec, 09:03 · Print · Draft')
     expect(screen.getByRole('link', { name: 'printer' }).getAttribute('href')).toBe('https://example.com/printer')

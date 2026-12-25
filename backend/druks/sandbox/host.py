@@ -269,6 +269,7 @@ class Host:
     ) -> None:
         conn = await self._ensure_conn()
         await self.exec(["mkdir", "-p", remote], timeout=30.0)
+        # ast-grep-ignore: rule-2 -- An empty list uploads no file; None uploads the whole folder.
         if members is not None and not members:
             return
 
@@ -764,12 +765,15 @@ class Host:
         completed = await process.wait(check=False, timeout=timeout)
         # asyncssh's returncode is the exit status, or the negative signal number when
         # the command was killed (an OOM'd clone dies on SIGKILL → -9), or None if the
-        # channel closed with neither. A signal death must read as failure — coercing it
-        # to 0 let callers proceed against a half-cloned workspace.
+        # channel closed with neither. Each one must read as a failure, or a caller works
+        # on a half-cloned workspace.
         returncode = completed.returncode
+        # ast-grep-ignore: rule-2 -- Zero is a success; None means that no status came.
+        if returncode is None:
+            returncode = -1
         return subprocess.CompletedProcess(
             cmd,
-            returncode if returncode is not None else -1,
+            returncode,
             _as_str(completed.stdout),
             _as_str(completed.stderr),
         )
@@ -942,6 +946,7 @@ async def _stream_local_tar_into(
         writer.write_eof()
     except BaseException:
         # Nothing reads stdout now, so a running tar would block on the full pipe and never exit.
+        # ast-grep-ignore: rule-2 -- Zero is an exit; None means that tar still runs.
         if proc.returncode is None:
             proc.kill()
         raise

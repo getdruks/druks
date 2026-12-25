@@ -74,7 +74,6 @@ class BuildWorkspace(RepoWorkspace):
         project_repo = await ProjectRepo.get_for_repo(subject.repo, raise_on_missing=True)
         if rig := project_repo.effective_profile.get("rig"):
             return Sandbox(**rig)
-        return None
 
     @classmethod
     async def get_secrets(cls, subject) -> list[SandboxSecret]:

@@ -336,7 +336,7 @@ it('opens the earlier row that still waits after the last question', async () =>
   expect(screen.getByRole('status').textContent).toBe('Answer sent for Dana Whitfield.')
 })
 
-it('says that changes are requested after Request changes, and opens the next row', async () => {
+it('sends the note of Request changes, says that changes are requested and opens the row that still waits', async () => {
   openRow('reply', '', questionLinks, 'Changes requested for **Dana Whitfield**.', {
     controls: [askControls[0]!, { id: 'request_changes', note_required: true }, askControls[1]!],
   })
@@ -382,7 +382,7 @@ it('keeps the form and the typed text when the answer comes during Edit', async 
   expect((screen.getByRole('textbox', { name: 'Title' }) as HTMLInputElement).value).toBe('Launch video, second cut')
 })
 
-it('shows the message of the answer when the person opens Edit during the wait', async () => {
+it('stays on Edit and shows the message of the answer when the person opens Edit during the wait', async () => {
   openRow()
   const button = await screen.findByRole('button', { name: 'Continue' })
   let finishRead!: (page: PageSnapshot) => void

@@ -544,7 +544,7 @@ describe('command center navigation', () => {
     expect(sidebar.getByRole('link', { name: 'Druks home' }).querySelector('.brand-mark')).toBeTruthy()
   })
 
-  it('opens Workflows from Studio and lists the six pages with their icons and no title', async () => {
+  it('opens Workflows from Studio and lists its six pages with icons, which the pages of an app do not have', async () => {
     renderApp('/')
     const dock = within(screen.getByRole('navigation', { name: 'Dock' }))
     const studio = dock.getByRole('link', { name: 'Studio' })
@@ -675,7 +675,7 @@ describe('command center navigation', () => {
     expect(screen.queryByRole('navigation', { name: 'App path' })).toBeNull()
   })
 
-  it('keeps the column on Details and opens ordinary settings after a switch to a package', async () => {
+  it('shows the gear after the read of the map, opens Details beside the column, and opens the settings form of an app with no file', async () => {
     vi.mocked(api.getAppSettings).mockResolvedValueOnce({
       allowedEfforts: [], channels: [],
       apps: roster.map((app) => ({ ...app, bot: null, botAccess: null, instructions: [], workflows: [], settings: [] })),

@@ -527,8 +527,8 @@ def declare_steps(
                         # Run.get_ask gives the last document of the run to an ask that names none.
                         "artifact_id": None,
                         "questions": [
-                            {"id": str(position), "prompt": question, "options": []}
-                            for position, question in enumerate(questions)
+                            {"id": str(number), "prompt": question, "options": []}
+                            for number, question in enumerate(questions)
                         ],
                     }
                     if blocks:
@@ -552,7 +552,7 @@ def declare_steps(
                         break
                     # The person answers only the questions that they choose.
                     answers = [
-                        reply.answers.get(str(position), "") for position in range(len(questions))
+                        reply.answers.get(str(number), "") for number in range(len(questions))
                     ]
                     result = {"answer": {}}
                     if workflow_step.approves:
@@ -656,11 +656,11 @@ def declare_steps(
             return {"skipped": reason}
         given = await shape(self, given)
         if holder.run and (repository_field or repository_input):
-            pin = await get_pin(
-                row.get(repository_field.name)
-                if repository_field
-                else values[repository_input.name]
-            )
+            if repository_field:
+                repo = row.get(repository_field.name)
+            else:
+                repo = values[repository_input.name]
+            pin = await get_pin(repo)
             if pin:
                 self.pin = pin
                 self.workspace_class = PinnedWorkspace
@@ -833,17 +833,15 @@ def declare_step(
     # The file that ``uses`` names. The step gives it its inputs.
     used = step_file or workflow_file
     if used:
+        input_types = {}
+        for entry in used.inputs:
+            input_type = python_types.value_type(entry, {})
+            if entry.is_required and "default" not in entry.model_fields_set:
+                input_types[entry.name] = (input_type, ...)
+            else:
+                input_types[entry.name] = (input_type | None, entry.default)
         inputs_model = python_types.create_model(
-            f"{workflow_step.name}_inputs",
-            {
-                entry.name: (
-                    (python_types.value_type(entry, {}), ...)
-                    if entry.is_required and "default" not in entry.model_fields_set
-                    else (python_types.value_type(entry, {}) | None, entry.default)
-                )
-                for entry in used.inputs
-            },
-            schemas.ManifestInput,
+            f"{workflow_step.name}_inputs", input_types, schemas.ManifestInput
         )
     for output in outputs:
         declaration = spec.find_declaration(output, givers)
@@ -2282,7 +2280,9 @@ async def take_event(session: AsyncSession, name: str, published: dict) -> list[
     event = {field: value for field, value in published.items() if field in model.model_fields}
     given = {"event": event, "now": TemplateTime.now(UTC)}
     # Only a Watcher file names the key and the title of the item of its event.
-    emits = None if issubclass(model, WebhookEvent) else model.emits
+    emits = None
+    if not issubclass(model, WebhookEvent):
+        emits = model.emits
     sign_in = published.get("sign_in")
     connection = await Connection.get_or_none(sign_in) if sign_in else None
     listed = []

@@ -166,7 +166,8 @@ class Notification(Base, Uuid7Pk):
             statement = statement.where(cls.reason == reason)
         if since:
             statement = statement.where(cls.created_at >= since)
-        if workflows is not None:  # ast-grep-ignore: rule-2
+        # ast-grep-ignore: rule-2 -- An empty list permits no workflow. None permits all.
+        if workflows is not None:
             # druks.durable loads the chat models, which import this module.
             from druks.durable.models import Run  # noqa: PLC0415
 

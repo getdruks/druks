@@ -149,10 +149,9 @@ def list_table_changes(
                 f"gives {change.modify_type.compile(connection.dialect)}. Put the old type "
                 "back, or give the field a new name."
             )
-        differences.append(
-            f"let the column '{change.column_name}' of the table '{change.table_name}' take "
-            f"{'an' if change.modify_nullable else 'no'} empty value"
-        )
+        column_name = f"the column '{change.column_name}' of the table '{change.table_name}'"
+        empty_value = "an empty value" if change.modify_nullable else "no empty value"
+        differences.append(f"let {column_name} take {empty_value}")
         column = scoped.tables[change.table_name].c[change.column_name]
         # False asks for NOT NULL, and None leaves the column as it is.
         if change.modify_nullable is False and column.default:

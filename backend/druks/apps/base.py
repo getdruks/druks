@@ -1,11 +1,12 @@
 import importlib.util
 import itertools
 import json
+import mimetypes
 import re
 from collections.abc import Callable, Coroutine, Sequence
 from datetime import datetime
 from functools import wraps
-from pathlib import Path
+from pathlib import Path, PurePosixPath
 from types import ModuleType
 from typing import TYPE_CHECKING, Annotated, ClassVar
 
@@ -271,6 +272,7 @@ class App:
                 f"Configuration sets {field}. Change the file apps.{cls.name}.{field} in "
                 "DRUKS_SECRETS_DIR."
             )
+        # ast-grep-ignore: rule-2 -- False, 0 and "" are values. None removes the override.
         if value is not None:
             value = coerce_setting_value(model, field, value)
             validate_setting_override(model, (await cls.settings()).model_dump(), field, value)
@@ -737,9 +739,6 @@ class App:
     def _get_upload_routes(cls) -> "APIRouter":
         """The route that an UploadField posts to. The app that owns the file is this
         route's own. A caller thus cannot store bytes under the name of another app."""
-        import mimetypes
-        from pathlib import PurePosixPath
-
         from fastapi import APIRouter, HTTPException, UploadFile, status
 
         from druks.accounts.context import current_account_id

@@ -198,7 +198,7 @@ describe('a row header', () => {
     ['finished', null, 'Won'],
     ['parked', 'review', 'Quote needs you'],
     ['failed', null, 'Quote failed'],
-  ] as const)('shows %s work or the default in the header and cell', async (state, gate, words) => {
+  ] as const)('for the state %s and the gate %s, shows "%s" in the header and the cell', async (state, gate, words) => {
     const page = row({ state, gate, row: gate || state === 'failed' ? reply : undefined })
     const status = { ...page.status, default: 'Won' }
     renderPage({
@@ -318,7 +318,7 @@ describe('a row header', () => {
 
   it('updates the header when the page also follows another subject', async () => {
     const otherSubject = { subjectType: 'note', subjectId: '9' }
-    const page = { ...row({}, 'Ready to review'), follows: otherSubject }
+    const page = { ...row({}), follows: otherSubject }
     renderPage(page)
     await screen.findByText('Working')
     expect(sse.mock.calls.map(([url]) => url)).toContain('/api/field_notes/note/9/stream')

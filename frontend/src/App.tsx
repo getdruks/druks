@@ -66,23 +66,23 @@ const STUDIO_PAGES: readonly ColumnLink[] = [
 
 // Chat leads to Set up Druks until its steps are done.
 function unfinishedOnboardingPath(identity: Identity | undefined): string | undefined {
-  return identity?.onboardingConversationId && identity.onboardingStepsDone !== onboardingSteps(identity.account).length
-    ? `/chat/${identity.onboardingConversationId}`
-    : undefined
+  if (identity?.onboardingConversationId && identity.onboardingStepsDone !== onboardingSteps(identity.account).length)
+    return `/chat/${identity.onboardingConversationId}`
+  return undefined
 }
 
 export function App({ account }: { account: Account }) {
   const unsavedFormRef = useRef<UnsavedForm | null>(null)
   const position = useRef(window.history.state?.druksPosition ?? 0)
   const currentUrl = useRef(window.location.href)
-  const restoring = useRef(false)
-  const acceptedPop = useRef(false)
+  const isRestoring = useRef(false)
+  const hasAcceptedPop = useRef(false)
 
   useLayoutEffect(() => {
     window.history.replaceState({ ...window.history.state, druksPosition: position.current }, '')
     function onPop(event: PopStateEvent) {
-      if (restoring.current) {
-        restoring.current = false
+      if (isRestoring.current) {
+        isRestoring.current = false
         event.stopImmediatePropagation()
         return
       }
@@ -99,23 +99,23 @@ export function App({ account }: { account: Account }) {
         form &&
         window.location.pathname !== form.path &&
         !window.location.pathname.startsWith(`${form.path}/`)
-      if (form && leavesForm && !acceptedPop.current) {
+      if (form && leavesForm && !hasAcceptedPop.current) {
         event.stopImmediatePropagation()
         const distance = position.current - destination
-        restoring.current = true
+        isRestoring.current = true
         window.history.go(distance)
         form.confirm(() => {
-          acceptedPop.current = true
+          hasAcceptedPop.current = true
           window.history.go(-distance)
         })
       } else {
-        acceptedPop.current = false
+        hasAcceptedPop.current = false
         position.current = destination
         currentUrl.current = window.location.href
       }
     }
     function onHashChange(event: HashChangeEvent) {
-      if (restoring.current) {
+      if (isRestoring.current) {
         event.stopImmediatePropagation()
       } else if (currentUrl.current !== window.location.href) {
         position.current += 1
@@ -388,7 +388,7 @@ function AppShell({
 
   const workPage = work.path && (
     <Router base={base} hook={workLocation} searchHook={workQuery} aroundNav={aroundNav}>
-      <main id="main-content" hidden={isSettings} tabIndex={-1} className="app-main" data-app={app ?? undefined}>
+      <main id="main-content" hidden={isSettings} tabIndex={-1} className="app-main" data-app={app}>
         <AppPathContext.Provider value={appPath}>
           <Switch>
             <Route path="/">

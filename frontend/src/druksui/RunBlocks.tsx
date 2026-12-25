@@ -7,8 +7,6 @@ import { useFormatters } from '../lib/preferences'
 import { LinkControl } from './LinkControl'
 import './SubjectActivity.css'
 
-// How much of one call a page block reads. A page can hold several.
-
 export function Status({ status }: { status: StatusValue }) {
   const className = `dui-status dui-status-${status.tone}`
   if (status.link) {
@@ -43,16 +41,14 @@ export function SubjectActivity({ lines }: { lines?: ActivityLine[] }) {
   )
 }
 
+/** The items, oldest first, as Druks ordered them. */
 export function Timeline({ title, items }: { title: string; items: TimelineItem[] }) {
   if (!items.length) return null
-  // Already oldest first: Druks orders the items where their stamps keep full
-  // precision.
-  const ordered = items
   return (
     <div className="dui-timeline">
       {title && <h3 className="dui-block-title">{title}</h3>}
       <ol className="dui-timeline-items">
-        {ordered.map((item, index) => (
+        {items.map((item, index) => (
           <li key={index} className="dui-timeline-item">
             <span className="dui-timeline-at mono dim">
               <RelTime iso={item.when} />
@@ -110,7 +106,7 @@ export function Progress({
         <span className="mono dim">{reading}</span>
       </div>
       <div
-        className={`dui-progress-bar ${completed === null ? 'dui-progress-unknown' : ''}`}
+        className={completed === null ? 'dui-progress-bar dui-progress-unknown' : 'dui-progress-bar'}
         role="progressbar"
         aria-label={label}
         aria-valuetext={reading}

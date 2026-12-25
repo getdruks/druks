@@ -2665,9 +2665,12 @@ async def test_a_row_shows_an_image_plays_an_mp4_links_each_other_file_and_says_
         listing = (await client.get("/api/file_page/pages/creative")).json()
         page = (await client.get(f"/api/file_page/pages/creative/{creative}")).json()
 
-    cards, facts = read_row_columns(page)
+    columns = next(block for block in page["blocks"][0]["blocks"] if block["block"] == "columns")
+    main, details = columns["blocks"]
+    [facts] = details["blocks"]
+    cards = [block for block in main["blocks"] if block["block"] != "gate_controls"]
     table = next(section for section in listing["blocks"] if section["name"] == "creative")
-    assert [fact["label"] for fact in facts] == ["Title"]
+    assert [fact["label"] for fact in facts["facts"]] == ["Title"]
     # A field with no file shows no card.
     assert [(card["title"], card["blocks"]) for card in cards] == [
         (
@@ -4730,16 +4733,6 @@ workflows:
     steps:
       - {name: watch, run: "true"}
 """
-
-
-def read_row_columns(page):
-    """The blocks on the left, after the question card, and the facts in Details on the
-    right."""
-    columns = next(block for block in page["blocks"][0]["blocks"] if block["block"] == "columns")
-    main, details = columns["blocks"]
-    [facts] = details["blocks"]
-    cards = [block for block in main["blocks"] if block["block"] != "gate_controls"]
-    return cards, facts["facts"]
 
 
 def read_row_form(page):

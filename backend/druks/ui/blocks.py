@@ -838,7 +838,6 @@ class TimelineItem(Schema):
     link: Link | None = Field(default=None, exclude_if=lambda link: not link)
 
     def to_markdown(self) -> str:
-        """The time and title of the event, with a link when it has an address."""
         return f"{_time(self.when)}: {_linked(self.title, self.link)}"
 
 
@@ -861,7 +860,6 @@ class Timeline(PageBlock):
         super().__init__(items=items, **data)
 
     def to_markdown(self) -> str:
-        """The timeline title and each event with its time and linked title."""
         return _titled(self.title, _bullets(item.to_markdown() for item in self.items))
 
 
@@ -873,12 +871,10 @@ class Calendar(PageBlock):
     items: list[TimelineItem]
 
     def __init__(self, month: date, items: Sequence[TimelineItem], **data):
-        """Show one month with the oldest event first."""
         super().__init__(month=month, items=items, **data)
         self.items.sort(key=lambda item: item.when.astimezone(UTC))
 
     def to_markdown(self) -> str:
-        """The events in time order, as in a timeline."""
         return _bullets(item.to_markdown() for item in self.items)
 
 
@@ -902,6 +898,7 @@ class Progress(PageBlock):
 
     @model_validator(mode="after")
     def _one_shape(self) -> "Progress":
+        # ast-grep-ignore: rule-2 -- Zero is a completed share. None means that none is given.
         if self.completed is None:
             return self
         if self.steps:
@@ -920,6 +917,7 @@ class Progress(PageBlock):
         if self.steps:
             steps = ((step.label, step.status.to_markdown()) for step in self.steps)
             return _join([self.label, _bullets(f"{label}: {status}" for label, status in steps)])
+        # ast-grep-ignore: rule-2 -- Zero is a completed share. None means that none is given.
         if self.completed is None:
             return f"{self.label}: still running"
         return f"{self.label}: {_number(self.completed)} of {_number(self.total)}"
@@ -1225,11 +1223,9 @@ class Table(PageBlock):
                     else:
                         values.append(cell.to_markdown())
                 cells.append(values)
-                if not row.detail:
-                    continue
                 if row.detail.startswith(("# ", "## ", "### ", "#### ", "##### ", "###### ")):
                     details.append(row.detail)
-                else:
+                elif row.detail:
                     name = " ".join(values[0].splitlines()) if values else ""
                     details.append(_titled(name or row.key or f"Row {number}", row.detail))
             body = _table(

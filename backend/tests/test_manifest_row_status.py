@@ -168,13 +168,13 @@ async def test_the_card_of_the_lead_names_the_reply_and_the_reply_has_the_questi
     caller = await Account.get_or_create(druks_db, "ana@example.com")
     question = await seed_question(druks_db, "reply_card.review_reply", reply, caller)
     async with call_as(caller) as client:
-        owner = (await client.get(f"/api/reply_card/pages/lead/{lead.id}")).json()
+        lead_page = (await client.get(f"/api/reply_card/pages/lead/{lead.id}")).json()
         tab = (await client.get(f"/api/reply_card/pages/lead/{lead.id}/replies")).json()
         page = (await client.get(f"/api/reply_card/pages/reply/{reply.id}")).json()
 
     # The shell shows no card for a status that names another row.
-    assert read_question_card(owner)["status"]["row"]["label"] == "Quote"
-    assert not owner["questionLinks"]
+    assert read_question_card(lead_page)["status"]["row"]["label"] == "Quote"
+    assert not lead_page["questionLinks"]
     assert ui.SubjectStatus.model_validate(get_status_cell(tab)).to_markdown() == "Needs you"
     card = read_question_card(page)
     assert (card["status"]["run"], "row" in card["status"]) == (question.id, False)
@@ -314,7 +314,7 @@ async def test_each_page_that_shows_the_state_of_a_lead_reads_again_with_the_doc
     assert (work["state"], work["label"]) == ("running", "Review reply")
 
 
-async def test_a_list_reads_the_same_number_of_queries_for_one_lead_and_many(
+async def test_a_list_sends_the_same_number_of_queries_for_one_lead_and_many(
     manifests, declared_services, druks_db
 ):
     records = await load_records(manifests, druks_db, "lead_queries", DESK)
@@ -486,7 +486,7 @@ def test_the_check_refuses_a_status_on_the_app(tmp_path):
 
 
 @pytest.mark.parametrize(
-    "name, reason", [("missing", "no field 'missing'"), ("replies", "one text")]
+    ("name", "reason"), [("missing", "no field 'missing'"), ("replies", "one text")]
 )
 def test_the_check_refuses_a_url_that_cannot_read_the_field(tmp_path, name, reason):
     app = yaml.safe_load(APP_FILE + DESK)

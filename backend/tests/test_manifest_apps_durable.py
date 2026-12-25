@@ -3543,7 +3543,9 @@ async def test_an_answer_cannot_replace_the_note_on_a_question_without_approval(
 
 
 @pytest.mark.parametrize("channel", ["slack", "msteams"])
-async def test_approve_in_a_message_saves_the_text_on_the_last_question(runtime, box, channel):
+async def test_approve_in_a_message_needs_the_text_and_saves_it_with_the_last_answer(
+    runtime, box, channel
+):
     _, run, _ = await review_memo(runtime, box, f"edit {channel}", questions=["Day?", "Time?"])
     await list_asked(runtime.engine, run.id, 1)
     async with session_scope(runtime.engine) as session:

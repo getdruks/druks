@@ -350,7 +350,6 @@ async def test_status_groups_use_the_same_number_of_queries_for_one_lead_and_man
     queries = []
 
     def record_query(connection, cursor, statement, parameters, context, executemany):
-        """Record each statement that the page sends to the database."""
         queries.append(statement)
 
     connection = druks_db.bind.sync_connection
@@ -426,10 +425,10 @@ async def test_local_days_have_relative_headings_and_no_time_comes_last(
     today = datetime.now(ZoneInfo(ana.timezone)).replace(hour=1, minute=0)
     headings = []
     for offset, prefix in [(-1, "Yesterday"), (0, "Today"), (1, "Tomorrow")]:
-        local = today + timedelta(days=offset)
-        headings.append(f"{prefix} · {local:%a %-d %b}")
+        local_time = today + timedelta(days=offset)
+        headings.append(f"{prefix} · {local_time:%a %-d %b}")
         await add_row(
-            druks_db, records.Lead, {"code": prefix, "follow_up_at": local.astimezone(UTC)}
+            druks_db, records.Lead, {"code": prefix, "follow_up_at": local_time.astimezone(UTC)}
         )
     await add_row(druks_db, records.Lead, {"code": "later"})
 
@@ -526,9 +525,9 @@ async def test_the_title_line_reads_a_count_on_the_list_the_row_and_a_details_li
     async with asgi_client(mount_app_files()) as client:
         table = await get_lead_table(client, "lead_line")
         page = (await client.get(f"/api/lead_line/pages/lead/{lead}")).json()
-        other = (await client.get(f"/api/lead_line/pages/contact/{contact}")).json()
+        contact_page = (await client.get(f"/api/lead_line/pages/contact/{contact}")).json()
 
-    form, _ = read_row_form(other)
+    form, _ = read_row_form(contact_page)
     link = next(entry["value"] for entry in form["fields"] if entry["label"] == "Lead")
     assert link["link"]["subject"]["subjectId"] == str(lead)
     assert table["columns"][0]["label"] == "Customer"
@@ -724,19 +723,18 @@ async def test_chips_and_a_path_each_read_the_listed_rows_once(
             await add_row(
                 druks_db, records.Item, {"_product_id": product, "code": "A", "state": "open"}
             )
-            if index not in (0, 3):
-                continue
-            queries.clear()
-            connection = druks_db.bind.sync_connection
-            event.listen(connection, "before_cursor_execute", record_query)
-            try:
-                page = (await client.get("/api/item_reads/pages/product")).json()
-            finally:
-                event.remove(connection, "before_cursor_execute", record_query)
+            if index in (0, 3):
+                queries.clear()
+                connection = druks_db.bind.sync_connection
+                event.listen(connection, "before_cursor_execute", record_query)
+                try:
+                    page = (await client.get("/api/item_reads/pages/product")).json()
+                finally:
+                    event.remove(connection, "before_cursor_execute", record_query)
 
-            _, rows = read_table(page, "product")
-            assert [row[1:] for row in rows] == [[["A"], "open"]] * (index + 1)
-            assert len(queries) == 2
+                _, rows = read_table(page, "product")
+                assert [row[1:] for row in rows] == [[["A"], "open"]] * (index + 1)
+                assert len(queries) == 2
 
 
 @pytest.mark.parametrize(

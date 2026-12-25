@@ -84,12 +84,15 @@ def value_type(
         # A limit on the pair of types does not reach the schema that the agent reads.
         # Pydantic refuses a limit such as 1.5 on an int, so the int takes the whole
         # numbers inside the limits. A limit of 0 is a limit, so only None means none.
-        whole_limits = pydantic.Field(
-            # ast-grep-ignore: rule-2
-            ge=None if entry.minimum is None else math.ceil(entry.minimum),
-            # ast-grep-ignore: rule-2
-            le=None if entry.maximum is None else math.floor(entry.maximum),
-        )
+        minimum = entry.minimum
+        # ast-grep-ignore: rule-2
+        if minimum is not None:
+            minimum = math.ceil(minimum)
+        maximum = entry.maximum
+        # ast-grep-ignore: rule-2
+        if maximum is not None:
+            maximum = math.floor(maximum)
+        whole_limits = pydantic.Field(ge=minimum, le=maximum)
         # A column of numbers holds no Infinity and no NaN that Druks can read back.
         limits = pydantic.Field(ge=entry.minimum, le=entry.maximum, allow_inf_nan=False)
         python_type = Annotated[int, whole_limits] | Annotated[float, limits]

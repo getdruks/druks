@@ -24,7 +24,6 @@ const DECEMBER: Block = {
   }],
 }
 
-/** A calendar on the lead list with a second filter in the address. */
 function renderCalendar() {
   const memory = memoryLocation({ path: '/desk/lead?view=calendar&team=a%26b&month=2026-12', record: true })
   render(
@@ -38,7 +37,7 @@ function renderCalendar() {
 }
 
 describe('Calendar', () => {
-  it('starts on Monday and completes the weeks around the current month', () => {
+  it('starts on Monday, completes the weeks around the month and marks today', () => {
     vi.useFakeTimers({ toFake: ['Date'] })
     vi.setSystemTime(new Date('2026-12-22T12:00:00Z'))
     renderCalendar()
@@ -68,7 +67,7 @@ describe('Calendar', () => {
   })
 
   it.each([['Previous month', '2026-11'], ['Next month', '2027-01']])(
-    '%s changes only the month in the address',
+    '%s takes the keyboard focus and changes only the month in the address',
     (name, month) => {
       const memory = renderCalendar()
       const control = screen.getByRole('link', { name })

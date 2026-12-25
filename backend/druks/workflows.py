@@ -795,8 +795,10 @@ async def _replace_status(workflow_id: str, subject: dict | None, stack: Stack) 
         if status := await Notification.get_status(session, run.id):
             await status.replace(stack, run=run)
         else:
+            account_id = None
             # A run that no chat started reports where its account's notifications go.
-            account_id = None if run.conversation_id else run.account_id
+            if not run.conversation_id:
+                account_id = run.account_id
             status = await Notification.create(
                 session,
                 conversation_id=run.conversation_id,
@@ -1092,15 +1094,16 @@ async def _log_run_event(
         facts["failure"] = run.failure
     if run.failure_code:
         facts["failure_code"] = run.failure_code
+    # ast-grep-ignore: rule-3 -- A body can return a model, a dict, or any other value.
     if isinstance(result, BaseModel):
         facts["result"] = result.model_dump(mode="json")
-    elif isinstance(result, dict):
+    elif isinstance(result, dict):  # ast-grep-ignore: rule-3
         facts["result"] = result
-    recorded = facts
+    payload = {"run": run.id, "kind": run.kind, **facts}
     if approves:
-        # The answer keeps the approval that its question asked for, because the question
-        # is another event. A subscriber gets the payload of before.
-        recorded = facts | {"approves": approves}
+        # The question is another event, so the answer keeps the approval that it asked
+        # for. Only the feed reads it, so the payload of a subscriber does not hold it.
+        facts["approves"] = approves
     await Event.emit(
         session,
         type=WorkflowEvent.for_state(state),
@@ -1108,10 +1111,10 @@ async def _log_run_event(
         key=key,
         run=run.id,
         kind=run.kind,
-        facts=recorded,
+        facts=facts,
         app=run.app,
     )
-    return {"run": run.id, "kind": run.kind, **facts}
+    return payload
 
 
 async def _broadcast_fatal(error: FatalError) -> None:
@@ -1682,11 +1685,12 @@ class Workflow:
                         secrets_hash=secrets_hash,
                     )
                     key = identity.id
+                idempotency_key = None
+                if self._workflow_id:
+                    idempotency_key = provisioning_key(self._workflow_id, step, key)
                 vm = sandbox_client.ephemeral(
                     machine=self.sandbox.get_machine(),
-                    idempotency_key=provisioning_key(self._workflow_id, step, key)
-                    if self._workflow_id
-                    else None,
+                    idempotency_key=idempotency_key,
                     secrets={**secrets, **entries},
                     template=template,
                     identity=identity,
@@ -3003,6 +3007,7 @@ class Instruction:
                 if agent:
                     # An agent with no skills gets none, not the whole catalog.
                     skills = await agent.list_enabled_skills(session)
+                # ast-grep-ignore: rule-2 -- An empty tuple gives no skill, and None gives all.
                 elif self.skills is not None:
                     enabled = {skill.name for skill in await Skill.list_enabled(session)}
                     if missing := [name for name in self.skills if name not in enabled]:

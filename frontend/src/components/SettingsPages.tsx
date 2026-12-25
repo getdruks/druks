@@ -233,14 +233,12 @@ export function SettingsPages({
   const personalTimezone = personalEdits.timezone ?? personalQuery.data?.timezone ?? 'UTC'
   const { theme, previewTheme } = useThemePreference()
   const personalTheme = personalEdits.theme ?? theme
-  const personalNotificationChannelId =
-    'notificationChannelId' in personalEdits
-      ? (personalEdits.notificationChannelId ?? null)
-      : (personalQuery.data?.notificationChannelId ?? null)
-  const personalChatSubscription =
-    'chatSubscription' in personalEdits
-      ? (personalEdits.chatSubscription ?? null)
-      : (personalQuery.data?.chatSubscription ?? null)
+  let personalNotificationChannelId = personalQuery.data?.notificationChannelId ?? null
+  if ('notificationChannelId' in personalEdits)
+    personalNotificationChannelId = personalEdits.notificationChannelId ?? null
+  let personalChatSubscription = personalQuery.data?.chatSubscription ?? null
+  if ('chatSubscription' in personalEdits)
+    personalChatSubscription = personalEdits.chatSubscription ?? null
   const personalChanges = Object.fromEntries(
     Object.entries(personalEdits).filter(([field, value]) =>
       value !== personalQuery.data?.[field as keyof UpdatePersonalSettingsRequest],
@@ -402,10 +400,9 @@ export function SettingsPages({
 
   async function save(pages: string[], proceed?: () => void) {
     if (saving || (pages.some((page) => page !== 'personal') && !settingsQuery.data)) return
-    focusBeforeSave.current =
-      document.activeElement instanceof HTMLElement && document.activeElement !== document.body
-        ? document.activeElement
-        : null
+    focusBeforeSave.current = null
+    if (document.activeElement instanceof HTMLElement && document.activeElement !== document.body)
+      focusBeforeSave.current = document.activeElement
     setSaving(true)
     let page = pages[0] ?? section
     try {

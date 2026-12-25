@@ -368,7 +368,7 @@ class Field(Entry):
 
         value = None
         for index, name in enumerate(names):
-            field = next((each for each in record.fields if each.name == name), None)
+            field = record.fields_by_name.get(name)
 
             if field and field.many and field.type in records:
                 record = records[field.type]
@@ -399,7 +399,7 @@ class Field(Entry):
             root, path = split_read(jinja2.Environment().parse(value))
         except jinja2.TemplateSyntaxError as error:
             raise ManifestError(f"{error.message}. Correct the template.") from error
-        fields = {field.name: field for field in owner.fields}
+        fields = owner.fields_by_name
         if root != "record" or len(path) != 1 or path[0] not in fields:
             raise ManifestError(
                 f"'{value}' is not one read of a field of '{owner.name}'. Write only one "

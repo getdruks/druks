@@ -550,15 +550,15 @@ describe('SettingsPages app fields', () => {
     expect(screen.getByRole('link', { name: 'Teams' })).toBeTruthy()
   })
 
-  it('shows the gear for an App file and reads the map only for an admin', async () => {
+  it('gives the gear and Details of an App file to an admin only, and reads no map for a member', async () => {
     stubFetch()
-    const map = vi.spyOn(api, 'readWorkflowMap').mockResolvedValue({ 'App:field_notes': fieldNotes })
+    const readWorkflowMap = vi.spyOn(api, 'readWorkflowMap').mockResolvedValue({ 'App:field_notes': fieldNotes })
     renderSettings('/field_notes', 'member')
 
     const path = await screen.findByRole('navigation', { name: 'App path' })
     expect(within(path).getByRole('link', { name: 'Field Notes' })).toBeTruthy()
     expect(screen.queryByRole('link', { name: 'Field Notes app settings' })).toBeNull()
-    expect(map).not.toHaveBeenCalled()
+    expect(readWorkflowMap).not.toHaveBeenCalled()
 
     cleanup()
     renderSettings('/field_notes')
@@ -1074,7 +1074,7 @@ describe('settings drafts and navigation', () => {
     ).toBe(true)
   })
 
-  it('restores a blocked browser Back before asking to discard', async () => {
+  it('restores a blocked browser Back before asking, and Discard returns to the page with its state', async () => {
     stubFetch(false)
     renderSettings('/events?app=field_notes#recent')
     const workDraft = await screen.findByRole('textbox', { name: 'Work draft' })
@@ -1106,7 +1106,6 @@ describe('settings drafts and navigation', () => {
     expect(window.location.pathname + window.location.search + window.location.hash).toBe(
       '/events?app=field_notes#recent',
     )
-    // The page that the person left for Settings kept its state.
     expect(screen.getByRole('textbox', { name: 'Work draft' })).toBe(workDraft)
     expect((workDraft as HTMLInputElement).value).toBe('unfinished work')
     expect(main.scrollTop).toBe(250)
@@ -1171,7 +1170,7 @@ describe('settings resource and keyboard behavior', () => {
     expect(patched).toEqual([])
   })
 
-  it('focuses the destination heading after phone drawer navigation', async () => {
+  it('lists the settings in the phone drawer and focuses the heading of the chosen one', async () => {
     stubFetch(false)
     renderSettings('/settings/personal', 'admin', 375)
     fireEvent.click(screen.getByRole('button', { name: 'Open navigation' }))
@@ -1242,7 +1241,7 @@ describe('App file settings', () => {
     expect(screen.queryByRole('textbox')).toBeNull()
   })
 
-  it('names the app over the title when the app has a column', async () => {
+  it('names the app over the title, with no gear, when the app has a column', async () => {
     stubFetch()
     vi.spyOn(api, 'listApps').mockResolvedValue([{
       name: 'field_notes', description: '', icon: 'notebook', builtin: false, subjectTypes: [], hasFrontend: false,

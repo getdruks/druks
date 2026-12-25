@@ -938,12 +938,15 @@ def get_blocks(
         "charts": slack.MESSAGE_CHARTS_LIMIT,
         "plans": slack.MESSAGE_PLANS_LIMIT,
     }
+    # An outcome closes the message, so its blocks lose their buttons.
+    if outcome:
+        token = ""
     draw = partial(
         get_parts,
         room=message_room,
         slack_file_ids=slack_file_ids,
         deep_link=deep_link,
-        token=None if outcome else token,
+        token=token,
     )
     line, links = deep_link or "", []
     if is_druks_page(line):

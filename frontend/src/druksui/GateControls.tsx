@@ -21,13 +21,12 @@ const QUESTION_CHANGED = 'This input request has changed.'
 // The wait before each read of a gate whose answer Druks accepted. Six reads
 // in three seconds, then the page goes on with what it has.
 const ANSWER_WAITS = [0, 100, 200, 400, 800, 1500]
+// With one of these, Druks refuses a start because someone started the workflow again first.
+const STARTED_AGAIN_CODES = ['RUN_NOT_FAILED', 'RUN_NOT_LATEST', 'SUBJECT_BUSY']
 
 function isGateClosedError(error: unknown) {
   return error instanceof ApiError && [404, 409].includes(error.status)
 }
-
-// With one of these, Druks refuses a start because someone started the workflow again first.
-const STARTED_AGAIN_CODES = ['RUN_NOT_FAILED', 'RUN_NOT_LATEST', 'SUBJECT_BUSY']
 
 export function WorkflowFailure({ status }: { status: SubjectStatus }) {
   const { app } = useContext(PagesContext)

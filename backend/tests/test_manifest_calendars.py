@@ -33,7 +33,7 @@ workflows:
 FOLLOW_UP = datetime(2026, 12, 4, 10, tzinfo=UTC)
 
 
-async def get_december(client, app):
+async def get_december_calendar(client, app):
     """The calendar block for December on the list of leads."""
     page = await client.get(f"/api/{app}/pages/lead?view=calendar&month=2026-12")
     return page.json()["blocks"][-1]["blocks"][0]
@@ -100,7 +100,7 @@ async def test_each_follow_up_has_the_title_and_link_of_its_lead(
         leads[company] = {"subjectType": "lead", "subjectId": str(lead)}
 
     async with asgi_client(mount_app_files()) as client:
-        calendar = await get_december(client, "lead_links")
+        calendar = await get_december_calendar(client, "lead_links")
 
     assert {item["title"]: item["link"]["subject"] for item in calendar["items"]} == leads
 
@@ -123,7 +123,7 @@ async def test_a_lead_has_one_entry_per_distinct_visible_call_time(
     monkeypatch.setattr(records.Call, "is_visible_to", lambda account: records.Call.id != hidden)
 
     async with asgi_client(mount_app_files()) as client:
-        calendar = await get_december(client, "lead_calls")
+        calendar = await get_december_calendar(client, "lead_calls")
 
     assert [(item["title"], item["when"]) for item in calendar["items"]] == [
         ("Acme", "2026-12-04T10:00:00Z"),
@@ -137,11 +137,11 @@ async def test_the_calendar_ends_at_the_next_local_monday(manifests, declared_se
     ana = await Account.get_or_create(druks_db, "ana@example.com")
     ana.timezone = "Asia/Tokyo"
     monday = datetime(2027, 1, 3, 15, tzinfo=UTC)
-    for code, at in [("sunday", monday - timedelta(minutes=1)), ("monday", monday)]:
-        await add_row(druks_db, records.Lead, {"code": code, "follow_up_at": at})
+    for code, follow_up_at in [("sunday", monday - timedelta(minutes=1)), ("monday", monday)]:
+        await add_row(druks_db, records.Lead, {"code": code, "follow_up_at": follow_up_at})
 
     async with call_as(ana) as client:
-        calendar = await get_december(client, "lead_weeks")
+        calendar = await get_december_calendar(client, "lead_weeks")
 
     assert [item["title"] for item in calendar["items"]] == ["sunday"]
 
@@ -188,7 +188,7 @@ async def test_only_a_question_for_the_caller_says_needs_you(
         await seed_question(druks_db, "lead_questions.follow_up", row, approver)
 
     async with call_as(ana) as client:
-        calendar = await get_december(client, "lead_questions")
+        calendar = await get_december_calendar(client, "lead_questions")
 
     statuses = {item["title"]: item["status"] for item in calendar["items"]}
     assert (statuses["one"]["label"], statuses["one"]["tone"]) == ("Needs you", "warning")
@@ -203,7 +203,7 @@ async def test_a_failed_lead_says_failed(manifests, declared_services, druks_db)
     await seed_run(druks_db, kind="lead_problem.follow_up", subject=row, state="failed")
 
     async with asgi_client(mount_app_files()) as client:
-        calendar = await get_december(client, "lead_problem")
+        calendar = await get_december_calendar(client, "lead_problem")
 
     status = calendar["items"][0]["status"]
     assert (status["label"], status["tone"]) == ("Failed", "danger")
@@ -216,7 +216,7 @@ async def test_a_hidden_lead_has_no_entry(manifests, declared_services, druks_db
     monkeypatch.setattr(records.Lead, "is_visible_to", lambda account: records.Lead.id != hidden)
 
     async with asgi_client(mount_app_files()) as client:
-        calendar = await get_december(client, "private_lead")
+        calendar = await get_december_calendar(client, "private_lead")
 
     assert calendar["items"] == []
 

@@ -117,10 +117,8 @@ async function throwApiError(response: Response, path: string): Promise<never> {
   } catch {
     // not JSON — fall through to the status line
   }
-  const message =
-    typeof detail === 'string' && detail
-      ? detail
-      : `${response.status} ${response.statusText}: ${body || path}`
+  let message = `${response.status} ${response.statusText}: ${body || path}`
+  if (typeof detail === 'string' && detail) message = detail
   // Druks names every refusal it makes in its envelope. A 401 or 403 without
   // one is the edge's.
   if ((response.status === 401 || response.status === 403) && !isFromDruks) {

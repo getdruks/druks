@@ -15,7 +15,7 @@ import { Menu } from '../components/Menu'
 import { MessageBar } from '../components/MessageBar'
 import { LinkControl } from './LinkControl'
 import { Fields } from './Fields'
-import { listInputs, startingValue } from './fieldValues'
+import { isTyped, listInputs, startingValue } from './fieldValues'
 import {
   hrefForLink,
   isOutbound,
@@ -65,8 +65,7 @@ export function Form({
     onSuccess: isLive ? undefined : fieldState.clear,
     returnHref: isInPlace ? cancelHref : undefined,
   })
-  // An edit since the last send: a blur with none sends nothing.
-  const edited = useRef(false)
+  const hasUnsentEdit = useRef(false)
   // The title of an in-place form is the title of the card that its short fields share.
   const heading = (
     <>
@@ -83,15 +82,15 @@ export function Form({
     )
   }
 
-  const immediate = new Set(
-    inputs
-      .filter((field) => !['text', 'text_area', 'number', 'secret'].includes(field.field))
-      .map((field) => field.name),
-  )
+  const immediate = new Set(inputs.filter((field) => !isTyped(field)).map((field) => field.name))
 
-  function commit(next: Action, values: Payload) {
-    edited.current = false
-    void run.call(next, values)
+  function commit(values: Payload) {
+    hasUnsentEdit.current = false
+    void run.call(action, values)
+  }
+
+  function commitUnsentEdit() {
+    if (hasUnsentEdit.current) commit(fieldState.values)
   }
 
   function getValuesToSend() {
@@ -139,14 +138,15 @@ export function Form({
     </div>
   )
 
+  const classes = ['dui-form', `dui-form-${layout}`]
+  if (isLive) classes.push('dui-form-live')
   return (
     <form
       id={formId}
-      className={`dui-form dui-form-${layout}${isLive ? ' dui-form-live' : ''}`}
+      className={classes.join(' ')}
       onSubmit={(event) => {
         event.preventDefault()
-        if (isLive) return
-        void run.call(action, getValuesToSend())
+        if (!isLive) void run.call(action, getValuesToSend())
       }}
     >
       {heading}
@@ -158,16 +158,10 @@ export function Form({
         title={isInPlace ? title : undefined}
         onChange={(name, value) => {
           fieldState.change(name, value)
-          edited.current = true
-          if (isLive && immediate.has(name)) commit(action, { ...fieldState.values, [name]: value })
+          hasUnsentEdit.current = true
+          if (isLive && immediate.has(name)) commit({ ...fieldState.values, [name]: value })
         }}
-        onBlur={
-          isLive
-            ? () => {
-                if (edited.current) commit(action, fieldState.values)
-              }
-            : undefined
-        }
+        onBlur={isLive ? commitUnsentEdit : undefined}
         layout={layout}
       />
       {isInPlace && formActionsElement ? createPortal(buttons, formActionsElement) : buttons}
@@ -194,8 +188,8 @@ export function ActionButton({
   disabled?: boolean
 }) {
   const { operations } = useContext(PagesContext)
-  const known = operations.some((one) => one.id === action.operation)
-  if (!known) {
+  const isKnown = operations.some((one) => one.id === action.operation)
+  if (!isKnown) {
     return (
       <span className="dui-action dui-action-broken" title={`no operation named ${action.operation}`}>
         {action.label}
@@ -339,7 +333,7 @@ export function ActionMenu({ menu }: { menu: PageMenu }) {
 }
 
 function FieldAction({ action, isInHeader }: { action: Action; isInHeader: boolean }) {
-  const [open, setOpen] = useState(false)
+  const [isOpen, setIsOpen] = useState(false)
   const trigger = useRef<HTMLButtonElement>(null)
   return (
     <>
@@ -347,12 +341,12 @@ function FieldAction({ action, isInHeader }: { action: Action; isInHeader: boole
         ref={trigger}
         type="button"
         className={`${actionButtonClass(action.tone, isInHeader)} dui-dialog-trigger`}
-        onClick={() => setOpen(true)}
+        onClick={() => setIsOpen(true)}
       >
         {action.label}
       </button>
-      {open && <ActionDialog action={action} onDismiss={() => {
-        setOpen(false)
+      {isOpen && <ActionDialog action={action} onDismiss={() => {
+        setIsOpen(false)
         trigger.current?.focus()
       }} />}
     </>
@@ -392,12 +386,12 @@ function ActionDialog({ action, onDismiss }: { action: Action; onDismiss: () => 
       onClick={(event) => {
         if (event.target === event.currentTarget) {
           const bounds = event.currentTarget.getBoundingClientRect()
-          const outside =
+          const isOutside =
             event.clientX < bounds.left ||
             event.clientX > bounds.right ||
             event.clientY < bounds.top ||
             event.clientY > bounds.bottom
-          if (outside && !run.pending) dismiss()
+          if (isOutside && !run.pending) dismiss()
         }
       }}
     >
@@ -757,7 +751,7 @@ function problems(
   }
   const fields: Record<string, string> = {}
   const loose: string[] = []
-  let redactForm = false
+  let isFormRedacted = false
   for (const one of error.detail as { loc?: unknown[]; msg?: string }[]) {
     const loc = one.loc ?? []
     // The first part is where the request held the value, such as body, and a
@@ -778,13 +772,13 @@ function problems(
     if (hasSecret) {
       // No field on screen owns this one. Whatever raised it saw the whole
       // body, so keep its words off the screen.
-      redactForm = true
+      isFormRedacted = true
       continue
     }
     loose.push(typeof name === 'string' ? `${name}: ${said}` : said)
   }
   const rest = loose.join('; ')
-  const fallback = redactForm ? SECRET_FORM_MESSAGE : FIELD_MESSAGE
+  const fallback = isFormRedacted ? SECRET_FORM_MESSAGE : FIELD_MESSAGE
   return { fields, rest: rest || fallback }
 }
 

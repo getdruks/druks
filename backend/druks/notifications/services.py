@@ -89,7 +89,6 @@ async def get_rendered_ask(session: AsyncSession, run: Run) -> dict:
             control["id"]: control["id"].replace("_", " ").capitalize()
             for control in ask["controls"]
         }
-        # The question of an approval reads Approve and Reject.
         if ask.get("approves"):
             labels |= {"continue": "Approve", "stop": "Reject"}
         actions = [
@@ -278,10 +277,12 @@ async def check_answerer(session: AsyncSession, run: Run, account_id: str | None
     # that channel asked. Else only the run's account or an admin answers the question of a
     # run with no subject, which went to that account, also in a chat. Only the team and
     # the admins answer a run of an app that a team lists.
-    account = await session.get(Account, account_id) if account_id else None
-    conversation = (
-        await session.get(Conversation, run.conversation_id) if run.conversation_id else None
-    )
+    account = None
+    if account_id:
+        account = await session.get(Account, account_id)
+    conversation = None
+    if run.conversation_id:
+        conversation = await session.get(Conversation, run.conversation_id)
     # Before the approver: an ask never opens a hidden run to another account.
     if await run.is_hidden_from(account):
         reason = OWNER_ONLY_MESSAGE.format(key=run.subject_key)
@@ -333,13 +334,13 @@ async def validate_in_app_answer(
     edits: dict[str, str] | None = None,
     has_note_input: bool = False,
 ) -> dict:
+    # The workflows import this module. Thus this import cannot be at the top.
+    from druks.workflows import AskReply  # noqa: PLC0415
+
     # The control must be one that the ask offered. The workflow owns the vocabulary.
     # Druks never reads it from the client. A spoofed control thus cannot change the
     # control flow. The answering account comes from the identity of the caller, never
     # from the client.
-    # The workflows import this module. Thus this import cannot be at the top.
-    from druks.workflows import AskReply  # noqa: PLC0415
-
     account = await check_answerer(session, run, account_id)
     ask = await run.get_ask()
     offered = await get_offered_control(ask, control)

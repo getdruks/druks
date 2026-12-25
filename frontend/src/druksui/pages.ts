@@ -40,12 +40,12 @@ export const HasTextFormContext = createContext(false)
 
 /** Empty when an argument is missing, which reads as a broken link. */
 export function fillPath(path: string, args: Record<string, string>): string {
-  let missing = false
+  let hasMissingArgument = false
   const query = new URLSearchParams(args)
   const filled = path.replace(/\{([a-zA-Z_][a-zA-Z0-9_]*)(:path)?\}/g, (_whole, name: string) => {
     const value = args[name]
     if (value === undefined) {
-      missing = true
+      hasMissingArgument = true
       return ''
     }
     query.delete(name)
@@ -53,7 +53,7 @@ export function fillPath(path: string, args: Record<string, string>): string {
       '%' + mark.charCodeAt(0).toString(16).toUpperCase(),
     )
   })
-  if (missing) return ''
+  if (hasMissingArgument) return ''
   return query.size ? `${filled}?${query}` : filled
 }
 
@@ -219,10 +219,10 @@ export function mergeRegion(
 type Region = Extract<Block, { block: 'section' }>
 
 // Every block that holds other blocks. A region can sit inside any of them.
-export function inside(block: Block): Block[] | undefined {
+export function childBlocks(block: Block): Block[] | undefined {
   if (block.block === 'section' || block.block === 'card') return block.blocks
   if (block.block === 'stack' || block.block === 'columns') return block.blocks
-  return undefined
+  return
 }
 
 // A page snapshot is data that an app produced. This code runs in the component
@@ -233,7 +233,7 @@ function regionsIn(blocks: Block[]): Region[] {
   const found: Region[] = []
   for (const block of blocks) {
     if (block.block === 'section' && block.name) found.push(block)
-    const nested = inside(block)
+    const nested = childBlocks(block)
     if (nested) found.push(...regionsIn(nested))
   }
   return found
@@ -241,12 +241,12 @@ function regionsIn(blocks: Block[]): Region[] {
 
 function replaceRegions(blocks: Block[], replacements: Map<string, Region>): Block[] {
   if (!Array.isArray(blocks)) return blocks
-  let changed = false
+  let hasChanged = false
   const next = blocks.map((block): Block => {
     if (block.block === 'section') {
       const fresh = replacements.get(block.name)
       if (fresh) {
-        changed = true
+        hasChanged = true
         return fresh
       }
     }
@@ -263,10 +263,10 @@ function replaceRegions(blocks: Block[], replacements: Map<string, Region>): Blo
     // Nothing under this block moved. Hand back the block itself. React
     // sees the same object and renders none of it again.
     if (inner === block.blocks) return block
-    changed = true
+    hasChanged = true
     return { ...block, blocks: inner }
   })
-  if (changed) return next
+  if (hasChanged) return next
   return blocks
 }
 
@@ -277,7 +277,7 @@ export function gateRuns(blocks: Block[]): string[] {
       return !block.status.row && block.status.gate && block.status.run ? [block.status.run] : []
     }
     if (block.block === 'cards') return gateRuns(block.cards)
-    const nested = inside(block)
+    const nested = childBlocks(block)
     return nested ? gateRuns(nested) : []
   })
 }
