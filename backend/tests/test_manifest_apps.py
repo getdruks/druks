@@ -6190,7 +6190,10 @@ async def test_an_agent_lists_the_workflows_whose_file_names_its_slug(
     async with asgi_client(api) as client:
         answer = await client.get(f"/api/agents/{agent.id}")
 
-    assert answer.json()["workflows"] == ["scout_work.scout_peers", "sum-up-peers"]
+    assert answer.json()["workflows"] == [
+        {"kind": "scout_work.scout_peers", "agent": "peer-scout"},
+        {"kind": "sum-up-peers", "agent": "peer-scout"},
+    ]
 
 
 async def test_the_workflows_page_lists_each_workflow_file_that_runs_on_demand(

@@ -94,11 +94,11 @@ describe('AgentPage', () => {
     expect(api.agent).toHaveBeenCalledTimes(1)
   })
 
-  it('shows the slug and the workflows whose file names the agent', async () => {
-    vi.mocked(api.agent).mockResolvedValue({ ...agent, workflows: ['release.cut', 'osv-scan'] })
+  it('shows the slug and the workflows that work as the agent', async () => {
+    vi.mocked(api.agent).mockResolvedValue({ ...agent, workflows: [{ kind: 'release.cut', agent: 'security-engineer' }, { kind: 'osv-scan', agent: '{{ workflow.reviewer }}' }] })
     mount()
     expect((await screen.findByText('Slug')).nextElementSibling).toHaveProperty('textContent', 'security-engineerThe file of a workflow names this agent with agent: security-engineer.')
-    expect(screen.getByText('Workflows').nextElementSibling).toHaveProperty('textContent', 'release.cutosv-scan')
+    expect(screen.getByText('Workflows').nextElementSibling).toHaveProperty('textContent', "release.cutosv-scan from input 'reviewer'")
   })
 
   it('keeps waiting work separate and loads results only when the row opens', async () => {

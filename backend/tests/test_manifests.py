@@ -1612,6 +1612,14 @@ def call(manifest, name, **arguments):
             "watcher on each sign-in to gmail, and it has 0 inputs typed with such a service.",
         ),
         (
+            "osv-scan-dependencies.yaml",
+            lambda manifest: manifest.update(
+                agent="{{ workflow.name }}", inputs=[{"name": "name", "type": "text"}]
+            ),
+            "agent",
+            "The input 'name' does not give one agent.",
+        ),
+        (
             "peer-tracker.yaml",
             lambda manifest: (
                 manifest["workflows"][0].update(agent="release-manager"),

@@ -62,6 +62,10 @@ async def list_rows(
     for file in files:
         manifest = file["workflow"]
         loaded = registry.get_workflow(manifest.name)
+        if source := manifest.agent_source:
+            agent = f"From {source}"
+        else:
+            agent = agents.get(manifest.agent, manifest.agent)
         schedule = manifest.runs.on_schedule
         is_paused = False
         if loaded and loaded.every:
@@ -75,7 +79,7 @@ async def list_rows(
                     "manifest": manifest.model_dump(by_alias=True, exclude_defaults=True),
                     "schedule": schedule,
                     "is_paused": is_paused,
-                    "agent": agents.get(manifest.agent, manifest.agent),
+                    "agent": agent,
                     "reconnect": reconnects.get(manifest.name),
                     "your_last_run": own_runs.get(manifest.name),
                     "runs": runs.get(manifest.name, []),

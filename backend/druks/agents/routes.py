@@ -21,6 +21,7 @@ from druks.chat.enums import BotAccess
 from druks.chat.models import Conversation
 from druks.chat.schemas import ConversationDetailResponse
 from druks.chat.workflows import DraftAgent, ImproveInstructions, RunTask
+from druks.durable.dbos_state import event_expression
 from druks.durable.models import Run
 from druks.durable.schemas import RunResponse
 from druks.exceptions import PermissionDenied, ValidationError
@@ -120,6 +121,30 @@ async def list_agent_details(
     since = datetime.now(UTC) - timedelta(days=7)
     usable_workflows = await account.list_usable_workflows()
     activity = await Agent.list_activity(session, agents, workflows=usable_workflows, since=since)
+    agent_ids = {agent.slug: agent.id for agent in agents}
+    workflows = {agent.id: [] for agent in agents}
+    reads = {}
+    for workflow in usable_workflows:
+        # Only the workflow of a manifest file names an agent.
+        manifest = workflow.manifest
+        if manifest and manifest.agent_read:
+            reads[workflow.kind] = manifest.agent
+        elif manifest and manifest.agent in agent_ids:
+            workflows[agent_ids[manifest.agent]].append(
+                {"kind": workflow.kind, "agent": manifest.agent}
+            )
+    if reads:
+        # A workflow that reads its agent from a value is a workflow of each agent that
+        # it worked as.
+        agent_id = event_expression(Run.id, "agent")
+        runs = (
+            select(Run.kind, agent_id)
+            .where(Run.kind.in_(reads), agent_id.in_(list(workflows)))
+            .distinct()
+            .order_by(Run.kind)
+        )
+        for kind, worked_as in await session.execute(runs):
+            workflows[worked_as].append({"kind": kind, "agent": reads[kind]})
     owners = {
         owner.id: owner
         for owner in await session.scalars(
@@ -163,12 +188,7 @@ async def list_agent_details(
                 "billing": billing,
                 "channel_name": channels.get(agent.channel_id),
                 "number": numbers.get(agent.number_id),
-                "workflows": [
-                    workflow.kind
-                    for workflow in usable_workflows
-                    # Only the workflow of a manifest file names an agent.
-                    if workflow.manifest and workflow.manifest.agent == agent.slug
-                ],
+                "workflows": workflows[agent.id],
             }
         )
     return rows

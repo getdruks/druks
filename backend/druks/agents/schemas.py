@@ -89,6 +89,13 @@ class AgentActivityResponse(Schema):
     last_ask_at: datetime | None
 
 
+class AgentWorkflowResponse(Schema):
+    kind: str
+    # The ``agent`` of the file of the workflow: the slug of the agent, or the read of
+    # the input or the field that named the agent.
+    agent: str
+
+
 class AgentListResponse(AgentResponse):
     owner: AccountResponse
     model_label: str
@@ -96,9 +103,9 @@ class AgentListResponse(AgentResponse):
     billing: AgentBillingResponse | None
     channel_name: str | None
     number: str | None
-    # The kind of each workflow whose file names the agent, among those that the reader
-    # can use.
-    workflows: list[str]
+    # Each workflow that works as the agent, among those that the reader can use: its
+    # file names the agent, or it read the agent from a value.
+    workflows: list[AgentWorkflowResponse]
 
 
 class AgentConversationResponse(Schema):

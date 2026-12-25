@@ -53,7 +53,7 @@ First the check decides what one file can decide by itself:
 - The check converts no value. It refuses `key: "yes"`, because `key` takes
   `true` or `false`.
 - A type is `text`, `markdown`, `number`, `boolean`, `time`, `slug`,
-  `repository`, `user`, `file`, `approval` or a name. A field of a record needs a
+  `repository`, `agent`, `user`, `file`, `approval` or a name. A field of a record needs a
   `type` unless it has `choices` or `title: true`. Both default to text. Each choice is a
   text, so a `number`, a `boolean`, a `time`, a `user`, a `file` and an
   `approval` have no `choices`.
@@ -120,7 +120,9 @@ First the check decides what one file can decide by itself:
   `browser` with `anonymous` has no `persist`. A Step file with `browser` has a
   `prompt`.
 - The `agent` of a workflow is the slug of a saved agent: lowercase letters
-  and digits with hyphens between them, such as `release-manager`.
+  and digits with hyphens between them, such as `release-manager`. Or it is one
+  read of a value of the type `agent`: `"{{ workflow.<input> }}"` or
+  `"{{ record.<field> }}"`, with no filter and no other text.
 - `onRecordAdd` needs a workflow with a `record`.
 - A Workflow file has no record, so it has no `onRecordAdd`. Give the App file
   that owns the record a workflow with that start, and name the Workflow file
@@ -382,7 +384,8 @@ app, a service of Druks that `druks.toml` does not turn off or a Service file.
   refuses the input instead.
 - For each event of its `onEvent`, a workflow gets each required input and
   each input that `needs` reads from the row, the sign-in, a field of the
-  event with its name or a line of `inputs` under that event.
+  event with its name or a line of `inputs` under that event. An input of the
+  type `agent` gets its value only from a line.
   When the workflow also runs `onRecordChange`, `onSchedule` or
   `onWorkflowFinished`, the rule of that start refuses the input instead.
 - A `many` field that lists a record with no `key` field loses no rows. An
@@ -750,6 +753,7 @@ answers with one value for each output of the instruction that has no
 | `number` | A number from `minimum` to `maximum`. |
 | `boolean` | True or false. |
 | `time` | A time. A time with no offset is UTC. |
+| `agent` | Text: the slug of a public agent. |
 | `user` | Text: the username of one user who can use the app. |
 | `file` | Text: the path of a file that the agent wrote in its box. Or the file that the step read, which keeps that file. See [A file in a row](#a-file-in-a-row). |
 | `choices` | One of the choices. |
@@ -1312,6 +1316,7 @@ table of the class, such as `insert(Peer.__table__).values(repo=...)`:
 | `number` | A number. 12 stays 12, and 1.5 stays 1.5. A [counted field](#a-number-that-druks-counts) has no column. |
 | `boolean` | True or false. |
 | `time` | A time in UTC. |
+| `agent` | Text: the slug of a public agent. A save refuses each other value. |
 | `user` | The id of one account, which links the account. An action and a step read and write the username. |
 | `file` | The id of one stored file, which links the file. See [A file in a row](#a-file-in-a-row). |
 | `approval` | One JSON column holds the username, the time and the values that the person saw. See [An approval in a row](#an-approval-in-a-row). |
@@ -1955,7 +1960,7 @@ as "peer 3". Each cell shows its field:
 
 | Field | Cell |
 | --- | --- |
-| `text`, `slug`, `repository`, `choices` | The text. A text field with one HTTP or HTTPS address shows the address as a link here and in **Details**. |
+| `text`, `slug`, `repository`, `agent`, `choices` | The text. A text field with one HTTP or HTTPS address shows the address as a link here and in **Details**. |
 | `number` | The number. |
 | `boolean` | "Yes" or "No". |
 | `time` | The day and the hour in the time zone of the reader, such as "Thu 17 Dec, 09:00". In a group for its day, only the hour, such as "09:00". In **Details**, a time less than 24 hours away also says how far away it was when the page opened, such as "in 14h" or "6h ago". A time with `editable: true` shows there as in [an in-place form](druks-ui.md#form). |
@@ -1996,6 +2001,7 @@ field of its type:
 | `boolean` | A checkbox. |
 | `time` | A date and a time, in the time zone of the person. |
 | `choices` | A select of the choices. |
+| `agent` | A select that shows the name of each public agent and sends its slug. With `many`, a list that takes more than one. |
 | `user` | A select of the usernames of the users who can use the app. |
 | `file` | An upload of one file of at most 25 MB. In an edit, it shows the file that the row holds. |
 | A record | A select that shows the title of each row and sends its key. |
@@ -2853,6 +2859,20 @@ workflows:
       - {name: publish, uses: publish-release-notes}
 ```
 
+`agent` can also read the slug from one value of the type `agent`, so one
+workflow does the work of each agent that a caller or a row names:
+
+- `agent: "{{ workflow.reviewer }}"` reads the input `reviewer` of the
+  workflow, in a Workflow file and in an App file.
+- `agent: "{{ record.coordinator }}"` reads the field `coordinator` of the row
+  of the workflow. A Workflow file has no record, so it reads an input.
+
+The check refuses each other template: a filter, a second read, text around the
+braces, a name that is no input and no field, a value of another type, and a
+`many` value. Each place that shows the agent of such a workflow says that the
+agent comes from the input or the field. The page of an agent counts each
+workflow that worked as that agent.
+
 Each step that an agent answers then works as that agent: an `instruction`
 step, and a `uses` step on a Step file with a `prompt`. The agent reads its
 name, its description and its instructions before the prompt of the step. The
@@ -2889,10 +2909,13 @@ workflow of its own, and the steps of that workflow work as the agent of that
 file. They work as no saved agent when that file has no `agent`.
 
 The workflow finds the agent one time, after it starts and before its first
-box. A retry keeps that agent. The workflow fails there in two cases, and the
-failure names the slug and says which case it is:
+box. A retry keeps that agent. The workflow fails there in these cases, and the
+failure names the slug, the input or the field that gave it, and the case:
 
-- No agent has the slug. Correct `agent`, or create the agent.
+- The input or the field that `agent` reads is empty.
+- No agent has the slug. Correct `agent`, the input or the field, or create
+  the agent. A row can hold such a slug, because an agent can be deleted after
+  the row was saved.
 - The agent is private. A schedule or an event starts a workflow for no
   person, and a private agent works only for its owner. So a workflow never
   works as a private agent, also when its owner starts it. Make the agent
@@ -3332,7 +3355,8 @@ of each other type takes the text that the template gives. In `lookup`, the
 same rule applies to the field of the owner.
 
 A field without a line in `fields` takes the value of the event with its own
-name. A field with no line and no value of that name keeps its value. In the
+name. A field of the type `agent` takes a value only from a line. A field with
+no line and no value of that name keeps its value. In the
 example above, an event never touches `stage`. A name that the delivery does
 not have is left out, because a Watcher file can leave out a field of its
 event. If a template in `fields` reads such a field, Druks leaves out the
@@ -3449,7 +3473,8 @@ A new row starts one run of each workflow that runs `onRecordAdd` on the record,
 in the order of the file. A new row in a list starts no `onRecordAdd` run,
 as when a step saves a row in a list.
 Each input that is no field of the record takes the
-value of the event with its name, when that value is not empty. An input takes
+value of the event with its name, when that value is not empty. An input of the
+type `agent` takes nothing. An input takes
 no `default`. A changed row starts the workflows that a change of a row starts;
 see [A change of a row](#a-change-of-a-row). Each run starts as the person
 behind the event, as a run of `onEvent` with no `actor` does. A workflow that
@@ -3574,6 +3599,15 @@ template reads a field that the delivery lacks, Druks leaves out the whole
 line. An empty value is left out. The key field and each input take the
 value of the template as a `value` output of that type does. For example,
 a text key keeps `"12345"` as text, and a `many` input takes a list.
+
+An event gives a value of the type `agent` only through a line of the file: a
+line of `inputs` under the event for an input, and a line of `fields` in
+`saves` for a field. Such a value takes nothing by name. For example,
+`github.pr_review_submitted` has the field `reviewer`, the GitHub login of the
+person who wrote the review. If an input `reviewer` of the type `agent` took
+that field, that person chose the agent that the workflow works as. With the
+line `reviewer: "{{ event.label }}"` under `github.issue_labeled`, the author
+of the file lets a label name the agent.
 
 An input named like a field of the record takes nothing from the event,
 because the workflow reads it from the row. Only the `saves` of the record

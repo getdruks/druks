@@ -10,6 +10,7 @@ TYPES = (
     "time",
     "slug",
     "repository",
+    "agent",
     "user",
     "file",
     "approval",
