@@ -808,8 +808,8 @@ class Installation:
     def check_views(self, app, records, subjects):
         """Each entry of ``views`` on a record needs one kind, and a record takes each
         kind once. A calendar needs a time on the row or on the rows that it lists.
-        A chart needs one category field and one or more number fields. A pie takes
-        one number field.
+        A timeline needs one time field on the row itself. A chart needs one category
+        field and one or more number fields. A pie takes one number field.
         Refuse a view of the app whose ``name`` a record or the address of a list has,
         and one whose ``rows`` names no record. A group needs a field with choices, a
         time, a link to one row, or ``status`` on a record with a workflow. Each name of
@@ -821,11 +821,11 @@ class Installation:
             seen = set()
             for index, view in enumerate(record.views):
                 if len(view.model_fields_set) != 1 or not (
-                    view.table or view.calendar or view.chart
+                    view.table or view.calendar or view.chart or view.timeline
                 ):
                     yield (
                         f"{key}.{index}",
-                        "A view needs one kind. Give 'table', 'calendar' or 'chart'.",
+                        "A view needs one kind. Give 'table', 'calendar', 'chart' or 'timeline'.",
                     )
                     continue
                 if view.kind in seen:
@@ -857,6 +857,15 @@ class Installation:
                                 f"{place}.series.{position}",
                                 f"'{name}' gives no single number. Name a field of type 'number'.",
                             )
+                    continue
+                if timeline := view.timeline:
+                    field = fields.get(timeline.time)
+                    if not field or field.many or field.type != "time":
+                        yield (
+                            f"{key}.{index}.timeline.time",
+                            f"'{timeline.time}' gives no single time. Name one field of type "
+                            "'time' of the record.",
+                        )
                     continue
                 place = f"{key}.{index}.calendar.time"
                 name = view.calendar.time

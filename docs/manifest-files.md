@@ -1758,9 +1758,9 @@ page of their record if it has one.
 `views` on a record gives the ways to show its list, on the list page and
 on each tab that lists its rows. Give each kind once, with one key per entry.
 With no `views`, Druks shows the default table. With two or more views, a
-switch shows **List** (`table`), **Calendar** (`calendar`) or **Chart** (`chart`)
-in the order you give them. The first view opens by default. Use
-`?view=<kind>` to open a view, for example `?view=chart`.
+switch shows **List** (`table`), **Calendar** (`calendar`), **Chart** (`chart`)
+or **Timeline** (`timeline`) in the order you give them. The first view opens
+by default. Use `?view=<kind>` to open a view, for example `?view=timeline`.
 
 ```yaml
 records:
@@ -1819,6 +1819,26 @@ more than 100 rows, it shows the last 100.
 Each row gives one point per series, even when two rows have the same category.
 A time shows the day and time in the reader's time zone. Druks skips a row
 if a series has no number for it. A pie skips values of zero or less.
+
+For `timeline`, name one `time` field of the record in `time`. Druks skips
+rows with no time and shows the rows oldest first. Each entry shows the full
+title, the small line of the row and the time. The title opens the page of
+the row if it has one. The list shows its last 100 rows, and a tab each row
+that the row lists.
+
+```yaml
+records:
+  - name: LeadNote
+    views:
+      - timeline: {time: written_at}
+    columns:
+      - {field: text, description: "{{ record.author }}"}
+    fields:
+      - {name: code, type: text, key: true}
+      - {name: text, title: true, editable: true}
+      - {name: author, type: text}
+      - {name: written_at, type: time}
+```
 
 `group` names one field or `status`. With `choices`, each value heads a group in the
 order of the choices. A `time` field gives one group per day in the time
