@@ -70,8 +70,9 @@ class BrowserProfile(Base, Uuid7Pk, SoftDelete):
     site: Mapped[str] = mapped_column(sqlalchemy.String(constants.SITE_MAX_LENGTH))
     # The kinds of the workflows that the person lets use the profile.
     workflows: Mapped[list[str]] = mapped_column(JSONB, default=list, server_default="[]")
-    # The browser drops each request that is not a GET. The browser of a chat holds more
-    # than one login, so it drops only the requests to the domains of this login.
+    # The browser drops each request that is not a GET. A browser that holds more than
+    # one login, of a chat or of a step of a manifest file, drops only the requests to
+    # the domains of this login.
     is_read_only: Mapped[bool] = mapped_column(default=True)
     status: Mapped[str] = mapped_column(
         sqlalchemy.String(16), default=BrowserSessionStatus.NEEDS_LOGIN.value
@@ -130,13 +131,16 @@ class BrowserProfile(Base, Uuid7Pk, SoftDelete):
         await self.session.flush()
 
     @classmethod
-    def is_visible_to(cls, account: Account) -> sqlalchemy.ColumnElement[bool]:
-        """The account's own profiles and the shared ones."""
+    def is_visible_to(cls, account: Account | None) -> sqlalchemy.ColumnElement[bool]:
+        """The account's own profiles and the shared ones. With no account, only the
+        shared ones: a run that no person started has no person."""
+        if not account:
+            return cls.is_shared
         return sqlalchemy.or_(cls.account_id == account.id, cls.is_shared)
 
     @classmethod
     async def lookup(
-        cls, session: AsyncSession, *, account: Account, host: str
+        cls, session: AsyncSession, *, account: Account | None, host: str
     ) -> "BrowserProfile | None":
         """The profile that serves ``host`` for the account: its own profile
         first, in any state, else the shared one. When two sites fit, the longest
@@ -167,26 +171,36 @@ class BrowserProfile(Base, Uuid7Pk, SoftDelete):
         )
 
     @classmethod
-    async def list_for_chat(
-        cls, session: AsyncSession, conversation: Conversation
+    async def list_allowed(
+        cls,
+        session: AsyncSession,
+        *,
+        account: Account | None,
+        conversation: Conversation | None = None,
+        workflow: str | None = None,
     ) -> dict[str, "BrowserProfile"]:
-        """The profiles that the agent of the chat can use now, by id: each profile of the
-        person of the chat that has a permission in this chat. A shared profile is not
-        one of them when the person now has a profile of their own for its site."""
-        account = conversation.account
-        profiles = await session.scalars(
-            select(cls)
-            .options(defer(cls.payload))
-            .join(BrowserPermission, BrowserPermission.profile_id == cls.id)
-            .where(
-                cls.is_active,
-                cls.is_visible_to(account),
+        """The profiles that an agent of ``account`` can use now, by id. In a chat, they
+        are the profiles that have a permission in ``conversation``. In a step, they are
+        each shared profile, which needs no Allow, and each profile of the person that
+        allows the kind ``workflow``. A run that no person started has no account and no
+        workflow. A shared profile is not one of them when the person now has a profile
+        of their own for its site."""
+        statement = (
+            select(cls).options(defer(cls.payload)).where(cls.is_active, cls.is_visible_to(account))
+        )
+        if conversation:
+            statement = statement.join(
+                BrowserPermission, BrowserPermission.profile_id == cls.id
+            ).where(
                 BrowserPermission.conversation_id == conversation.id,
                 BrowserPermission.expires_at > Base.utc_now(),
             )
-        )
+        else:
+            statement = statement.where(
+                sqlalchemy.or_(cls.is_shared, cls.workflows.contains([workflow]))
+            )
         allowed = {}
-        for profile in profiles:
+        for profile in await session.scalars(statement):
             if (
                 not profile.is_shared
                 or await cls.lookup(session, account=account, host=profile.site) == profile
@@ -419,7 +433,11 @@ class BrowserRecording(Base, Uuid7Pk):
                 started_at=min([started_at, *(pause["started_at"] for pause in pauses)]),
                 last_step_at=started_at,
             )
-            .on_conflict_do_update(index_elements=["id"], set_={"last_step_at": started_at})
+            # The browser of a step can get the login of its person after its first step.
+            .on_conflict_do_update(
+                index_elements=["id"],
+                set_={"last_step_at": started_at, "profile_id": browser.profile_id},
+            )
         )
         for pause in pauses:
             await BrowserEntry.create(session, browser.recording_id, **pause)

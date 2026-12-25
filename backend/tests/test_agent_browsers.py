@@ -9,11 +9,13 @@ from unittest.mock import AsyncMock
 
 import httpx
 import pytest
+from conftest import connect_provider, make_agent_result
 from dbos import DBOS
 from drukbox_sdk.exceptions import SandboxNotFoundError
 from druks.accounts.context import current_schedule_id
 from druks.accounts.models import Account, PersonalAccessToken
 from druks.agents.models import Agent
+from druks.apps import loader
 from druks.browser import agent_browsers, routes, sessions
 from druks.browser.agent_browsers import AgentBrowser
 from druks.browser.constants import (
@@ -45,13 +47,17 @@ from druks.chat.constants import BROWSER_ALLOWED_MESSAGE, CONVERSATION_HEADER
 from druks.chat.enums import ConversationKind, MessageState
 from druks.chat.models import Conversation, Message
 from druks.db import AutocommitSession, db_session
+from druks.durable.dbos_state import workflow_status
 from druks.durable.models import Run
+from druks.harnesses.providers import AnthropicProvider
 from druks.mcp.exceptions import MissingEndpointError
 from druks.notifications.models import Notification
 from druks.redis import get_client
+from druks.registry import get_instruction, get_workflow
 from druks.secrets.models import VaultSecret
 from druks.settings import get_settings
 from druks.testing import configure_app_for_test, make_settings, seed_call, seed_run
+from druks.workflows import current_workflow
 from sqlalchemy import delete, select, update
 
 
@@ -325,13 +331,14 @@ async def test_the_tools_answer_the_call_s_key_only(
 
 
 class FakeBox(FakeBrowser):
-    """A browser box that Druks provisions for a chat."""
+    """A browser box that Druks provisions for an agent."""
 
     def __init__(self, host_id):
         self.id = host_id
         self.launch = ""
         self.files = {}
         self.added = []
+        self.exported = []
 
     async def upload_file(self, *, local, remote, mode=0o600):
         self.files[remote] = local.read_bytes()
@@ -344,7 +351,13 @@ class FakeBox(FakeBrowser):
             self.launch = command[2]
         elif command[:2] == ["/work/session/session-state", "add"]:
             self.added.append(command[2:])
+        elif command[:2] == ["/work/session/session-state", "export"]:
+            self.exported.append(command[2])
+            self.files["/work/session/out/state.json"] = self.id.encode()
         return subprocess.CompletedProcess(command, 0, "", "")
+
+    async def download(self, *, remote, local):
+        local.write_bytes(self.files[remote])
 
     async def aclose(self):
         pass
@@ -452,6 +465,224 @@ async def read_permissions(chat, email, profile) -> list[dict]:
     listed = await chat.get("/api/browsers/profiles", headers={"X-User": email})
     [entry] = [entry for entry in listed.json() if entry["id"] == profile.id]
     return entry["permissions"]
+
+
+@pytest.fixture
+async def news(druks_db, account):
+    return await seed_run(druks_db, kind="read-the-news", account_id=account.id)
+
+
+@pytest.fixture
+async def browser_step(druks_db, manifests, chat, direct_steps, monkeypatch):
+    for name in ("read-the-news", "read-the-updates"):
+        (manifests / f"{name}.yaml").write_text(
+            f"""
+apiVersion: druks/v1
+kind: Workflow
+name: {name}
+runs:
+  onDemand: true
+instructions:
+  - name: read
+    prompt: Read the news.
+    outputs:
+      - name: summary
+        type: text
+steps:
+  - name: read
+    instruction: read
+"""
+        )
+    loader.load_installed_apps()
+    await connect_provider(AnthropicProvider, {"claudeAiOauth": {"accessToken": "test-token"}})
+
+    async def run_step(run, read):
+        workflow = get_workflow(run.kind)()
+        workflow._workflow_id = run.id
+        workflow.account = run.account
+        workflow.account_id = run.account_id
+
+        @asynccontextmanager
+        async def workspace(*, refs, **kwargs):
+            secret = next(ref for ref in refs if ref.name == "mcp_browser_token")
+            headers = await bearer_of(druks_db, secret)
+            yield SimpleNamespace(
+                host_id=run.id,
+                host=SimpleNamespace(),
+                is_ready=True,
+                run_agent=partial(read, headers),
+            )
+
+        monkeypatch.setattr(workflow, "_workspace", workspace)
+        token = current_workflow.set(workflow)
+        try:
+            return await get_instruction(f"{run.kind}.read")(step="read")
+        finally:
+            current_workflow.reset(token)
+
+    return run_step
+
+
+async def test_one_allow_opens_a_signed_in_page_and_a_public_page_in_one_step(
+    druks_db, browser_step, news, account, boxes, chat, monkeypatch
+):
+    profile = await make_profile(druks_db, account, "linkedin.com")
+    other = await make_profile(druks_db, account)
+    asks = []
+
+    async def answer(*args, **kwargs):
+        await druks_db.refresh(news)
+        asks.append(news.input_request)
+        return {"action": "continue"}
+
+    async def read(headers, **kwargs):
+        page = await chat.post(
+            "/api/browser/navigate", headers=headers, json={"url": "https://www.linkedin.com/feed"}
+        )
+        if not asks:
+            assert "end your turn" in page.json()["result"].lower()
+            assert not boxes.boxes
+            return make_agent_result({})
+        assert page.json()["readOnly"] == READ_ONLY_MESSAGE
+        public = await chat.post(
+            "/api/browser/navigate", headers=headers, json={"url": "https://news.example/"}
+        )
+        assert public.json()["url"] == "https://news.example/"
+        return make_agent_result({"summary": "News"})
+
+    monkeypatch.setattr(DBOS, "recv_async", answer)
+
+    assert await browser_step(news, read) == {"summary": "News"}
+
+    [ask] = asks
+    assert (ask["allows"], ask["controls"][0]["label"]) == (profile.id, "Allow")
+    await druks_db.refresh(profile)
+    assert profile.workflows == ["read-the-news"]
+    [box] = boxes.boxes
+    assert boxes.egress == ["public"]
+    assert "DRUKS_BROWSER_SITE='*'" in box.launch
+    assert box.files[f"/work/session/{profile.id}.json"] == b"login"
+    assert other.id not in box.launch
+    assert not box.exported
+    assert boxes.released == [box.id]
+
+
+async def test_a_step_with_browser_tools_that_opens_no_page_starts_no_browser(
+    browser_step, news, boxes
+):
+    async def read(headers, *, mcp_servers, **kwargs):
+        [server] = mcp_servers
+        assert server.name == "browser"
+        return make_agent_result({"summary": "No news"})
+
+    await browser_step(news, read)
+
+    assert not boxes.boxes
+    assert not await records()
+
+
+async def test_two_workflows_share_a_login_and_the_last_step_saves_its_state(
+    druks_db, browser_step, news, account, boxes, chat
+):
+    profile = await make_profile(druks_db, account, is_read_only=False)
+    read_only = await make_profile(druks_db, None, "news.example")
+    updates = await seed_run(druks_db, kind="read-the-updates", account_id=account.id)
+    await profile.allow(news.kind)
+    await profile.allow(updates.kind)
+
+    async def read(headers, *, agent, **kwargs):
+        opened = await chat.post(
+            "/api/browser/navigate", headers=headers, json={"url": "https://atlas.example/"}
+        )
+        assert opened.status_code == 200
+        if agent == "read-the-news.read":
+            assert await browser_step(updates, read) == {"summary": "read-the-updates.read"}
+            await druks_db.refresh(profile)
+            assert profile.payload.decrypt() == boxes.boxes[1].id.encode()
+        else:
+            assert len(boxes.boxes) == 2
+            assert not boxes.released
+        return make_agent_result({"summary": agent})
+
+    assert await browser_step(news, read) == {"summary": "read-the-news.read"}
+
+    first, second = boxes.boxes
+    for box in boxes.boxes:
+        assert profile.id in box.launch
+        assert json.dumps({read_only.id: read_only.site}) in box.launch
+        assert box.exported == [profile.id]
+    await druks_db.refresh(profile)
+    assert profile.payload.decrypt() == first.id.encode()
+    assert boxes.released == [second.id, first.id]
+
+
+async def test_a_watcher_gets_only_shared_logins_even_when_the_person_allowed_the_workflow(
+    druks_db, browser_step, news, account, boxes, chat
+):
+    profile = await make_profile(druks_db, account)
+    shared = await make_profile(druks_db, None, is_read_only=False)
+    await profile.allow(news.kind)
+    await druks_db.execute(
+        workflow_status.update()
+        .where(workflow_status.c.workflow_uuid == news.id)
+        .values(attributes={"started_by": "watcher"})
+    )
+
+    async def read(headers, **kwargs):
+        page = await chat.post(
+            "/api/browser/navigate", headers=headers, json={"url": "https://atlas.example/"}
+        )
+        assert page.status_code == 200
+        reported = await chat.post(
+            "/api/browser/sign-in", headers=headers, json={"url": "https://atlas.example/"}
+        )
+        assert "shared browser profile" in reported.json()["result"]
+        return make_agent_result({"summary": "News"})
+
+    await browser_step(news, read)
+
+    [box] = boxes.boxes
+    assert shared.id in box.launch
+    assert profile.id not in box.launch
+    assert not box.exported
+
+
+@pytest.mark.parametrize("signed_out", [False, True])
+async def test_the_step_starts_again_after_the_person_signs_in(
+    druks_db, browser_step, news, account, boxes, chat, monkeypatch, signed_out
+):
+    if signed_out:
+        profile = await make_profile(druks_db, account, is_read_only=False)
+        await profile.allow(news.kind)
+    url = "https://www.atlas.example/feed"
+
+    async def sign_in(*args, **kwargs):
+        await druks_db.refresh(news)
+        ask = news.input_request
+        profile = await druks_db.get(BrowserProfile, ask["allows"], populate_existing=True)
+        assert profile.status == ("stale" if signed_out else "needs_login")
+        [link] = ask["context"]
+        assert link["url"] == f"/browsers/profiles/{profile.id}/login?run={news.id}"
+        await profile.store_payload(b"new login")
+        await druks_db.commit()
+        return {"action": "continue"}
+
+    async def read(headers, **kwargs):
+        page = await chat.post("/api/browser/navigate", headers=headers, json={"url": url})
+        assert page.status_code == 200
+        if len(boxes.boxes) == 1:
+            asked = await chat.post("/api/browser/sign-in", headers=headers, json={"url": url})
+            assert "end your turn" in asked.json()["result"].lower()
+            return make_agent_result({})
+        return make_agent_result({"summary": "News"})
+
+    monkeypatch.setattr(DBOS, "recv_async", sign_in)
+
+    assert await browser_step(news, read) == {"summary": "News"}
+
+    first, second = boxes.boxes
+    assert not first.exported
+    assert b"new login" in second.files.values()
 
 
 async def test_a_chat_turn_opens_the_page_with_the_person_s_profile(
@@ -799,7 +1030,7 @@ async def test_only_a_person_s_agent_in_a_running_turn_gets_a_browser(
     assert not boxes.boxes
 
 
-async def test_the_key_of_an_agent_call_cannot_report_a_signed_out_profile(druks_db, account, chat):
+async def test_a_python_session_key_cannot_report_a_signed_out_profile(druks_db, account, chat):
     _, key = await PersonalAccessToken.create(
         druks_db, account_id=account.id, name="browser", allowed_tools=list(BROWSER_TOOLS)
     )

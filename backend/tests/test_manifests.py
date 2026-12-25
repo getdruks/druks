@@ -896,24 +896,8 @@ def fields(manifest):
             "call of its client.",
         ),
         (
-            "peer-tracker.yaml",
-            lambda manifest: manifest["instructions"][0].update(
-                browser={"site": "https://linkedin.com"}
-            ),
-            "instructions.0.browser.site",
-            "'https://linkedin.com' is not a site",
-        ),
-        (
-            "peer-tracker.yaml",
-            lambda manifest: manifest["instructions"][0].update(
-                browser={"site": "linkedin.com", "anonymous": True, "persist": True}
-            ),
-            "instructions.0.browser",
-            "The browser has 'anonymous' and 'persist'",
-        ),
-        (
             "wrangler-deploy-repo.yaml",
-            lambda manifest: manifest.update(browser={"site": "dash.cloudflare.com"}),
+            lambda manifest: manifest.update(browser={"headless": True}),
             "",
             "The step has 'browser' and 'run'",
         ),
@@ -927,6 +911,23 @@ def test_the_check_refuses_a_broken_copy_with_its_file_and_key(tmp_path, name, c
 
     (refusal,) = [line for line in str(refused.value).splitlines() if reason in line]
     assert refusal.startswith(f"{path}: {key}")
+
+
+@pytest.mark.parametrize(
+    ("key", "value"), [("site", "linkedin.com"), ("anonymous", True), ("persist", True)]
+)
+def test_the_check_tells_the_author_to_remove_a_browser_key(tmp_path, key, value):
+    path = write_manifest(
+        tmp_path,
+        "peer-tracker.yaml",
+        lambda manifest: manifest["instructions"][0].update(browser={key: value}),
+    )
+
+    with pytest.raises(ManifestError) as refused:
+        check_manifests([path])
+
+    assert f"instructions.0.browser.{key}" in str(refused.value)
+    assert f"The format has no key '{key}' here. Remove the key" in str(refused.value)
 
 
 def test_the_check_counts_an_input_named_like_the_field_once_and_lets_a_step_file_take_two(
@@ -3474,7 +3475,7 @@ def check_each_product_at_nine(manifest):
 
 
 def drive_a_browser(manifest):
-    manifest["instructions"][0]["browser"] = {"site": "linkedin.com", "readOnly": True}
+    manifest["instructions"][0]["browser"] = {"readOnly": True}
 
 
 def check_each_inbox_at_nine(manifest):

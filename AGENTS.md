@@ -108,9 +108,8 @@ For app-surface changes, inspect the proof app at
   too. Ask the app (`app.workflows.all()`) or the object that holds the name
   (`run.workflow`). A service, a webhook, and a channel belong to the installation, so
   each keeps a registry of its own in `druks.registry`. So do the workflow and the
-  instructions of a Workflow file, the browser sessions of a Workflow file and of a
-  Step file, and the workflow of a Watcher file: `workflow_registry`,
-  `instruction_registry` and `browser_session_registry`. Such a workflow has no app,
+  instructions of a Workflow file, and the workflow of a Watcher file:
+  `workflow_registry` and `instruction_registry`. Such a workflow has no app,
   and every account can use it.
 - Druks UI shows data and acts on an app's own records. Do not rebuild the
   screens or the settings of a connected service in app pages or app settings.

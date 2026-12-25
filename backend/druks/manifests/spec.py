@@ -25,7 +25,6 @@ from pydantic import (
 from pydantic.alias_generators import to_camel
 from pydantic_core import PydanticCustomError
 
-from druks.browser.constants import SITE_RE
 from druks.mcp.constants import HEADER_NAME_PATTERN
 from druks.models import snake_name
 
@@ -959,26 +958,11 @@ Outputs = Annotated[list[Output], AfterValidator(refuse_a_name_twice)]
 
 
 class Browser(Part):
-    """The site whose browser profile the agent of an instruction drives. Each key is
-    the keyword of a ``BrowserSession``."""
+    """How the browser of the agent of an instruction runs. Each key is the keyword of a
+    ``BrowserSession``."""
 
-    site: Annotated[
-        str, named(SITE_RE.pattern, "is not a site. Give a bare host, such as linkedin.com.")
-    ]
-    persist: bool = False
     headless: bool = False
     read_only: bool = False
-    anonymous: bool = False
-
-    @model_validator(mode="after")
-    def refuse_persist_when_anonymous(self) -> "Browser":
-        if self.anonymous and self.persist:
-            raise PydanticCustomError(
-                "anonymous_persist",
-                "The browser has 'anonymous' and 'persist'. An anonymous browser has no "
-                "state to write back. Remove 'persist'.",
-            )
-        return self
 
 
 class Instruction(Part):

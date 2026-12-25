@@ -48,7 +48,6 @@ def load_installed_apps(checked: "dict[Path, Manifest] | None" = None) -> None:
     registry.app_registry.clear()
     registry.workflow_registry.clear()
     registry.instruction_registry.clear()
-    registry.browser_session_registry.clear()
     register_enabled_apps(disabled)
     register_enabled_services(
         {slug for slug, table in settings.services.items() if table.get("enabled", True)}

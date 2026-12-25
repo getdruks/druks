@@ -65,6 +65,7 @@ from druks.browser.agent_browsers import AgentBrowser
 from druks.browser.enums import BrowserClient
 from druks.browser.exceptions import BrowserProfileNeededError
 from druks.browser.models import BrowserProfile
+from druks.browser.sessions import EACH_HOST
 from druks.chat.bots.service import ask_for_answer, request_approval
 from druks.chat.constants import REFUSED_FIELDS
 from druks.chat.models import Conversation
@@ -2924,16 +2925,21 @@ class Instruction:
                     borrower = workflow.kind
             # A later call of the instruction in a run is the next round of the same task.
             # It continues the session of the last call that succeeded, when the harness can
-            # continue that session with the credential of this call. A browser call runs on
-            # a box of its own, and a call from an after-agent hook is no next round. Each
-            # starts a session.
+            # continue that session with the credential of this call. A call that borrows
+            # the browser of one site runs on a box of its own, and a call from an
+            # after-agent hook is no next round. Each starts a session.
             continued_session = None
             # The call that a usage limit stopped, when this call continues its session.
             stopped_call = None
             retry_prompt = RETRY_PROMPT
             session_filename = config.harness_class.session_filename
+            # The instruction of a manifest file: its browser opens each site, and it
+            # starts at the first page that the agent opens.
+            is_multi_site = bool(self.browser and self.browser.site == EACH_HOST)
             can_continue_session = (
-                bool(session_filename) and not self.browser and not _hooked_workspace.get()
+                bool(session_filename)
+                and (not self.browser or is_multi_site)
+                and not _hooked_workspace.get()
             )
             if can_continue_session:
                 # Count the calls that succeeded or failed: a call that a stopped process left
@@ -2983,7 +2989,9 @@ class Instruction:
                 self.browser_client,
                 account_id=workflow.account_id,
                 workflow=borrower,
-                call_id=call_id,
+                # The box of a call that a stopped process left holds the key of that
+                # call. With the same key, this attempt finds that box again.
+                call_id=running_call.id if is_multi_site and running_call else call_id,
             )
         rig_loan = nullcontext()
         async with step_session():
@@ -2996,7 +3004,8 @@ class Instruction:
                 is_allowed=self.allow_rig,
                 lease_seconds=config.timeout + RIG_LEASE_MARGIN_SECONDS,
             )
-        async with gate, borrow as lent_browser, rig_loan as lent_rig:
+        async with gate, contextlib.AsyncExitStack() as browser_loan, rig_loan as lent_rig:
+            lent_browser = await browser_loan.enter_async_context(borrow)
             await set_run_phase("provisioning_vm")
             async with step_session() as session:
                 # The session reads everything that the box and the prompt need from rows,
@@ -3164,11 +3173,12 @@ class Instruction:
                     )
                 box = nullcontext(hooked_workspace)
             else:
-                # An agent browser's box holds the call's key. The box then belongs to the
-                # call. It is never the warm box. No other attempt resumes it.
+                # The box of a call that borrows the browser of one site holds the key of
+                # the call. The box then belongs to the call. It is never the warm box. No
+                # other attempt resumes it.
                 scope = self.id
                 host_id = None
-                if self.browser:
+                if self.browser and not is_multi_site:
                     scope = call_id
                 else:
                     host_id = await workflow._lease_host(config, refs, env)
@@ -3280,6 +3290,10 @@ class Instruction:
                     )
                 try:
                     result = await attempt
+                    # The end of the loan raises when the agent ended its turn for an
+                    # Allow or a sign-in. That turn has no output to check.
+                    if is_multi_site:
+                        await browser_loan.aclose()
                 except BaseException as error:
                     # The host writes the cost of an agent that it stopped for a cancel.
                     cost_usd, cost_metadata = read_cost(artifact_dir / call_id)

@@ -116,9 +116,7 @@ First the check decides what one file can decide by itself:
 - Each output of a step with `instruction` has a `value`. The agent answers
   only the outputs of the instruction.
 - An instruction has a `prompt`, or `skills` and no `prompt`.
-- The `site` of a `browser` is a bare host, such as `linkedin.com`. A
-  `browser` with `anonymous` has no `persist`. A Step file with `browser` has a
-  `prompt`.
+- A Step file with `browser` has a `prompt`.
 - The `agent` of a workflow is the slug of a saved agent: lowercase letters
   and digits with hyphens between them, such as `release-manager`. Or it is one
   read of a value of the type `agent`: `"{{ workflow.<input> }}"` or
@@ -2955,8 +2953,8 @@ MCP server of only these services. An empty list keeps none:
 ```
 
 List only services that the agent lists. When the list names another one, the
-step fails before its box starts, and the failure names that service. A step
-that drives a browser keeps its `browser` server. A step keeps each sign-in
+step fails before its box starts, and the failure names that service. Each
+agent step keeps its `browser` server. A step keeps each sign-in
 and each secret that its own `access` and `secrets` name.
 
 A Workflow file takes `agent` too. A `uses` step on a Workflow file starts a
@@ -2987,75 +2985,61 @@ A rename of the agent keeps its slug, so the file needs no change.
 
 ### An instruction that drives a browser
 
-An instruction with `browser` drives a signed-in browser for one site, as an
-instruction of a Python app does with
-[a browser session](writing-an-app.md#give-an-instruction-a-browser-session).
-A Step file with a `prompt` takes `browser` too:
+Each instruction of an App file and of a Workflow file gets the `browser`
+tools. So does a Step file with a `prompt`. The file names no site. The agent
+gives only the address of a page, as the agent of a
+[chat](chat.md#browser) does:
 
 ```yaml
-# linkedin-reply-to-leads.yaml
-apiVersion: druks/v1
-kind: Workflow
-name: linkedin-reply-to-leads
-agent: sales-assistant
-runs:
-  onDemand: true
 instructions:
-  - name: read_inboxes
-    prompt: Read the new messages in the inbox. Write a reply to each lead.
-    browser: {site: linkedin.com}
-    outputs:
-      - name: replies
-        type: markdown
-  - name: send_replies
-    prompt: Send each reply in {{ workflow.replies }} that the person approved.
-    browser: {site: linkedin.com, persist: true}
-steps:
-  - {name: read, instruction: read_inboxes}
-  - {name: review, ask: [replies]}
-  - {name: send, instruction: send_replies}
+  - name: write_comment
+    prompt: "Find a post of {{ record.name }} and draft a comment."
 ```
 
-`browser` has these keys:
+A step has one browser. It starts at the first page that the agent opens, and
+it closes when the step ends. A step whose agent opens no page starts no
+browser. The browser opens each public address. Druks starts PinchTab beside
+Chrome, and the agent drives the browser with the `browser` tools. The call
+also gets the MCP servers of the agent of the workflow. A page can try to
+control the agent, so give a step that reads pages `services: []`, or only the
+services that it needs: see
+[A workflow that a saved agent does](#a-workflow-that-a-saved-agent-does).
+
+When the browser starts, Druks puts in it each login that the workflow can
+use. They are the Ready [browser profiles](configuration.md#browser-profiles)
+of the account of the run that allow the workflow, and each Ready shared
+profile for a site where that person has no profile of their own. A person who
+starts the workflow, also with the tool `start_<file name>`, is the account of
+the run. So is a person who makes a [schedule](chat.md#schedules) in a chat
+with `create_schedule` that calls that tool. A run that no person started uses
+only the shared profiles.
+
+A person allows a workflow on a profile one time. When the agent opens a page
+of a site where the person has a Ready profile that does not allow the
+workflow, the tool tells the agent to end its turn. The workflow then waits
+with a question that has an **Allow** button. When a page asks for a sign-in
+that the task needs, or a site signed a login out, the agent calls
+`browser_sign_in`. The workflow then waits with a link to the sign-in window.
+After the answer, the step runs again from its start. For a shared profile
+that a site signed out, the admins get a notification, and the workflow does
+not wait.
+
+**Read only** holds for each login by itself: the browser drops each request
+that is not a GET to the site of a profile with **Read only** on. A new profile
+has **Read only** on. Turn it off in **Browsers** before an instruction sends.
+For a site that loads its data with POST, such as LinkedIn, turn it off before
+an instruction reads too. When the step ends, Druks saves the state of each
+login back to its profile, but not to a profile with **Read only** on. Two
+workflows can use one login at the same time. The step that ends later saves
+last.
+
+An instruction can have a `browser` key, and so can a Step file with a
+`prompt`. `browser` has these keys:
 
 | Key | What it does |
 | --- | --- |
-| `site` | The site, a bare host such as `linkedin.com`. Required. |
-| `persist` | Druks writes the state of the browser back to the profile after each call. Use it for a site that signs out a login that it does not see in use. |
 | `headless` | The browser runs with no screen. Use it only for a site that accepts a headless browser. |
-| `readOnly` | The browser drops each request that is not a GET. A site that loads its data with POST, such as LinkedIn, then shows an error page, so keep it off there and say "only read" in the prompt. |
-| `anonymous` | The browser opens with an empty profile, and nobody signs in. It has no `persist`. |
-
-The keys are those of `BrowserSession`. Druks starts PinchTab beside Chrome, and
-the agent drives the browser with the `browser` tools. The call also gets the
-MCP servers of the agent of the workflow. A page can try to control the agent,
-so give a step that reads pages `services: []`, or only the services that it
-needs: see [A workflow that a saved agent does](#a-workflow-that-a-saved-agent-does).
-
-Each instruction with `browser` has a browser session of its own, with the id
-of the instruction. The session of an App file belongs to its app. A Workflow
-file and a Step file have no app, so their sessions belong to the file.
-**Browsers** lists the site with the name of the app or of the file, under
-**Apps**, also for a Workflow file or a Step file. Two instructions that name
-one site borrow the same profile, as the example does: one reads, and the other
-sends.
-
-Each call borrows the [browser profile](configuration.md#browser-profiles) of
-the account of the run for the site: that person's own profile, else the shared
-one. The browser is read only when `readOnly` or the **Read only** switch of the
-profile says so. A new profile has **Read only** on. Turn it off in **Browsers**
-before an instruction sends. For a site that loads its data with POST, such as
-LinkedIn, turn it off before an instruction reads too. A person who starts the
-workflow, also with the tool `start_<file name>`, is the account of the run. So
-is a person who makes a [schedule](chat.md#schedules) in a chat with
-`create_schedule` that calls that tool. Each run of the schedule then borrows
-the profile of that person.
-
-When a person starts the workflow, the call uses a profile of that person only
-after the person allows the workflow. The workflow waits with a question: an
-**Allow** button, or a link to the sign-in window when the profile is not Ready.
-The step then runs again from its start. See
-[Browser profiles](configuration.md#browser-profiles).
+| `readOnly` | The browser drops each request that is not a GET, to each site. A site that loads its data with POST, such as LinkedIn, then shows an error page, so keep it off there and say "only read" in the prompt. |
 
 ### A run in its repository
 

@@ -31,7 +31,6 @@ from druks.registry import (
     _app_classes,
     _app_packages,
     app_registry,
-    browser_session_registry,
     event_registry,
     instruction_registry,
     service_registry,
@@ -238,7 +237,6 @@ def registered_apps():
             app_registry,
             workflow_registry,
             instruction_registry,
-            browser_session_registry,
         )
     }
     yield
