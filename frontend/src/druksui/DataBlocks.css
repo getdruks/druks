@@ -15,9 +15,15 @@
   height: 60px;
 }
 
-/* In rem, as the 8rem of each other column. A percent leaves no room in a list with many columns. */
+/* Room for a day and an hour, such as "Wed 23 Dec, 09:00": a cell has one line. */
+.dui-table-block .dui-table:has(th[data-title]) thead th:not([data-title]) {
+  width: 10.25rem;
+}
+
+/* In rem, as the 10.25rem of each other column. A percent leaves no room in a list with
+   many columns. */
 .dui-table-block .dui-table thead th[data-title] {
-  width: min(24rem, 60vw);
+  width: min(21rem, 60vw);
 }
 
 .dui-illustrated {
@@ -34,6 +40,8 @@
   text-overflow: ellipsis;
 }
 
+th[scope="row"] > .dui-link,
+th[scope="row"] > .dui-value > .dui-link,
 .dui-illustrated > .dui-link,
 .dui-illustrated .dui-value > :first-child {
   color: var(--druks-color-text-primary);

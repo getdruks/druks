@@ -8,7 +8,6 @@ import { ApiError, api } from '../api/client'
 import type { Action, App, Block, Field, Operation, PageEntry, PageSnapshot } from '../api/types'
 import { Page } from '../components/Page'
 import { ActionMessageProvider } from '../components/MessageBar'
-import { timeAway } from '../lib/format'
 import { AppPage } from './AppPage'
 import { Blocks } from './Blocks'
 import { pageQueryKey, PagesContext } from './pages'
@@ -461,10 +460,9 @@ describe('one in-place form for reading and editing', () => {
   }
 
   it('shows the short fields as facts in one card without inputs or required marks', async () => {
-    const when = '2026-12-07T09:30:00Z'
     readPage.mockResolvedValue(noteWithForm([
       { ...AUTHOR, isRequired: true },
-      { ...BODY, field: 'date_time', name: 'due', label: 'Due', value: when },
+      { ...BODY, field: 'date_time', name: 'due', label: 'Due', value: '2026-12-07T09:30:00Z' },
       { ...BODY, field: 'number', name: 'count', label: 'Count', value: 0, minimum: null, maximum: null, step: null },
       { ...BODY, field: 'checkbox', name: 'notify', label: 'Notify', value: false },
       BODY,
@@ -476,9 +474,26 @@ describe('one in-place form for reading and editing', () => {
     expect(Array.from(container.querySelectorAll('.dui-fact dt'), (label) => label.textContent))
       .toEqual(['Author', 'Due', 'Count', 'Notify', 'Note'])
     expect(Array.from(container.querySelectorAll('.dui-fact dd'), (cell) => cell.textContent))
-      .toEqual(['Ana', timeAway(when), '0', 'No', ''])
-    expect(screen.getByTitle(when)).toBeTruthy()
+      .toEqual(['Ana', 'Mon 7 Dec, 09:30', '0', 'No', ''])
     expect(container.querySelector('input, textarea, select, .dui-field-required')).toBeNull()
+  })
+
+  it('shows a time as its day and hour, with how far away it is only within 24 hours', async () => {
+    vi.useFakeTimers({ toFake: ['Date'] })
+    vi.setSystemTime(new Date('2026-12-16T18:55:00Z'))
+    try {
+      readPage.mockResolvedValue(noteWithForm([
+        { ...BODY, field: 'date_time', name: 'due', label: 'Due', value: '2026-12-17T09:00:00Z' },
+        { ...BODY, field: 'date_time', name: 'review', label: 'Review', value: '2027-01-03T18:55:00Z' },
+      ]))
+      const { container } = renderPage()
+
+      await screen.findByText('Thu 17 Dec, 09:00')
+      expect(Array.from(container.querySelectorAll('dd'), (cell) => cell.textContent))
+        .toEqual(['Thu 17 Dec, 09:00in 14h', 'Sun 3 Jan, 18:55'])
+    } finally {
+      vi.useRealTimers()
+    }
   })
 
   it('shows the chosen labels of a select, a radio group and a multi-select', async () => {

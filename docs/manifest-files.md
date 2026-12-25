@@ -983,10 +983,9 @@ of one owner row: the plan `team` of one Vendor and the plan `team` of another
 Vendor are two rows. A key twice in one answer fails the workflow. When the
 listed record has no key, the answer replaces the rows of the owner row, and a
 field that a row leaves out is empty. A row that lists rows itself saves them
-by the same rule, and a list that is null or left out changes no row, unless
-the step answers again after Request changes. The step saves its fields and its
-rows together, or none of them. The feed line gives the count of each change,
-such as `research: plans (1 added, 1 updated)`.
+by the same rule, and a list that is null or left out changes no row. The step
+saves its fields and its rows together, or none of them. The feed line gives
+the count of each change, such as `research: plans (1 added, 1 updated)`.
 
 To remove rows, name the list in `remove` and give a condition in `where`.
 Here `tier` is a workflow input. The step removes each plan of that tier that
@@ -1837,8 +1836,9 @@ question for that person says "Needs you", and an entry of a failed row says
 "Failed".
 
 For `chart`, give a `kind` of `line`, `bar`, `area` or `pie`. In `categories`,
-name one field that holds a text, number or time. In `series`, list one or
-more number fields, stored or counted, each one time. A pie takes one series.
+name one field that holds a text, number or time. A `markdown` field gives no
+category. In `series`, list one or more number fields, stored or counted, each
+one time. A pie takes one series.
 
 ```yaml
 records:
@@ -1902,8 +1902,8 @@ for Lead".
 `sort` lists the fields that order the rows in each group or in the whole
 list. Druks uses the next field when two values are equal. A minus sign
 puts the largest value first. Give a counted field or a field that holds
-one text, number, true or false, or time, each one time. With no `sort`, each
-group keeps the default order.
+one text, number, true or false, or time, each one time. A `markdown` field
+cannot order rows. With no `sort`, each group keeps the default order.
 
 On a record with a workflow, use `group: status` to group rows by the state
 that they show. A row stands under its own state, also when it lists a row

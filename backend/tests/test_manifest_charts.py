@@ -268,7 +268,8 @@ async def test_a_tab_without_views_lists_visible_rows_in_id_order(
         ),
         (
             "kind: bar, categories: notes, series: [minutes]",
-            "categories: 'notes' gives no single category",
+            "categories: 'notes' gives no single category. Name a field that holds one text, "
+            "number or time. A markdown field gives no category.",
         ),
         (
             "kind: pie, categories: city, series: [minutes, minutes]",

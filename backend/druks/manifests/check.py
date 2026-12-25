@@ -861,7 +861,7 @@ class Installation:
             yield (
                 f"{key}.categories",
                 f"'{chart.categories}' gives no single category. Name a field "
-                "that holds one text, number or time.",
+                "that holds one text, number or time. A markdown field gives no category.",
             )
         if chart.kind == "pie" and len(chart.series) != 1:
             yield f"{key}.series", "A pie takes one series. Name one number field."
@@ -943,7 +943,8 @@ class Installation:
                 yield (
                     f"{key}.sort.{position}",
                     f"'{table.sort[position]}' cannot order rows. Name a counted field or a "
-                    "field that holds one text, number, true or false, or time.",
+                    "field that holds one text, number, true or false, or time. A markdown "
+                    "field cannot order rows.",
                 )
             elif name in names[:position]:
                 yield f"{key}.sort.{position}", f"'{name}' occurs twice in sort. Name it once."
@@ -1078,12 +1079,12 @@ class Installation:
                         "or an editable field.",
                     )
             # The page of a row shows the list of each record that the row lists.
-            has_list = records_with_pages & {record.name, *owners.get(record.name, {})}
-            if record.views and not has_list:
+            shown_on = records_with_pages & {record.name, *owners.get(record.name, {})}
+            if record.views and not shown_on:
                 yield (
                     f"records.{number}.views",
-                    f"No page shows a list of '{record.name}'. Remove 'views', or give the "
-                    "record a workflow or an editable field.",
+                    f"No page reads the 'views' of '{record.name}'. Remove 'views', or give "
+                    "the record a workflow or an editable field.",
                 )
             for index, field in enumerate(record.fields):
                 field_key = f"records.{number}.fields.{index}"

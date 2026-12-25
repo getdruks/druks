@@ -335,7 +335,7 @@ async def list_calendar_sections(app: type[App], account: Account | None) -> lis
                 name=f"next_{models.snake_name(record.name)}",
                 title=f"{field.get_label()} next",
                 controls=[ui.Link("Calendar", page=link.page, arguments={"view": "calendar"})],
-                blocks=[ui.Table(columns=get_columns(labels, "title"), rows=table_rows)],
+                blocks=[ui.Table(columns=list_table_columns(labels, "title"), rows=table_rows)],
             )
         )
     return sections
@@ -434,7 +434,8 @@ async def get_list_page(
     rows too. The record list links to the add page if it exists. Only the home page
     opens the row when the caller sees exactly one. The shell reads the list again
     with the dock for a calendar, a chart, a timeline, a long table, a row that can
-    name a row that it lists, or the numbers of the app above the list."""
+    name a row that it lists, a number that Druks counts over other rows, or the
+    numbers of the app above the list."""
     module = sys.modules[f"{app.package}.manifest"]
     model = getattr(module, record.name)
     session = db_session()
@@ -837,15 +838,15 @@ def list_columns(record: spec.Record, subjects: set) -> list[str]:
     return [name for name in columns if name != "status"]
 
 
-def get_columns(
-    labels: dict[str, str], heading: str, numbers: Collection[str] = ()
+def list_table_columns(
+    labels: dict[str, str], naming_column: str, numbers: Collection[str] = ()
 ) -> list[ui.TableColumn]:
     """The columns of a table with ``labels``, by the name of the column. Each of
-    ``numbers`` aligns at the end. So does the last column, unless it is ``heading``, the
-    one that names the rows."""
+    ``numbers`` aligns at the end. So does the last column, unless it is
+    ``naming_column``, the one that names the rows."""
     aligns = dict.fromkeys(numbers, "end")
     *_, last = labels
-    if last != heading:
+    if last != naming_column:
         aligns[last] = "end"
     return [
         ui.TableColumn(label, align=aligns.get(name, "start")) for name, label in labels.items()
@@ -868,7 +869,7 @@ async def get_table(
     group: the value of a field with choices, the day of a time in the timezone of
     ``account``, the cell of the row that a link names, or the state of the row, in the
     order of ``get_status_words``. Under its day, a time shows the hour only.
-    ``get_columns`` gives the columns. A field that holds one number, or a counted field,
+    ``list_table_columns`` gives the columns. A field that holds one number, or a counted field,
     is one of its numbers.
 
     On the page of ``owner``, the table has the label of its list as the title, and each
@@ -912,8 +913,8 @@ async def get_table(
         words = get_status_words(model, rows, statuses)
         rows_by_id = {row.id: row for row in rows}
         rows = [rows_by_id[row_id] for row_id in words]
-    heading = record.naming_field.name if record.naming_field else "key"
-    names = [name for name in columns if name != heading]
+    naming_column = record.naming_field.name if record.naming_field else "key"
+    names = [name for name in columns if name != naming_column]
     if group_field and group_field.name not in columns:
         names.append(group_field.name)
     lookups = await get_lookups(model, names, rows, account, has_chips=True)
@@ -959,7 +960,7 @@ async def get_table(
                 if type(cell) is ui.TextValue:
                     link = cell.link
                 cells[name] = ui.TextValue(get_cell_text(cell), description=description, link=link)
-        cells[heading] = title_cells[row.id]
+        cells[naming_column] = title_cells[row.id]
         key = ""
         if owner:
             key = str(row.id)
@@ -974,7 +975,9 @@ async def get_table(
     numbers = [name for name, field in fields.items() if field.type == "number" and not field.many]
     return ui.Table(
         title=title,
-        columns=get_columns({name: titles[name] for name in columns}, heading, numbers),
+        columns=list_table_columns(
+            {name: titles[name] for name in columns}, naming_column, numbers
+        ),
         rows=table_rows,
         empty=get_empty_state(model, owner),
     )

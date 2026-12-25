@@ -881,7 +881,7 @@ async def test_chips_and_a_path_each_read_the_listed_rows_once(
         ({"views": [{"table": {"group": "status"}}]}, "No workflow works on 'Product'"),
         ({"views": [{"table": {"sort": ["-roadmap"]}}]}, "'-roadmap' cannot order"),
         ({"views": [{"table": {"sort": ["missing"]}}]}, "'missing' cannot order"),
-        ({"views": [{"table": {"sort": ["notes"]}}]}, "'notes' cannot order"),
+        ({"views": [{"table": {"sort": ["notes"]}}]}, "A markdown field cannot order rows."),
         ({"views": [{"table": {"sort": ["name", "-name"]}}]}, "'name' occurs twice in sort"),
         ({"columns": ["name", "first.state"]}, "lists no rows"),
         ({"columns": ["name", "roadmap.estimates"]}, "gives no single value"),

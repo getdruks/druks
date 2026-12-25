@@ -305,6 +305,17 @@ class Notification(Base, Uuid7Pk):
                         return action
         raise InvalidChoiceError(constants.ACTION_GONE_MESSAGE)
 
+    def list_fields_at(self, position: list[int]) -> list[dict]:
+        """The fields that the action at ``position`` sends: the inputs of its form, or its
+        own when it is alone or in a cell of a table. Raises as ``get_action_at`` does."""
+        action = self.get_action_at(position)
+        match position:
+            case [index, _]:
+                fields = ui.Form.model_validate(self.blocks[index]).inputs
+            case _:
+                fields = ui.Action.model_validate(action).fields
+        return [field.model_dump() for field in fields]
+
     async def get_inputs(
         self, session: AsyncSession, *, question: str | None = None
     ) -> tuple[list[dict] | None, list[dict] | None]:

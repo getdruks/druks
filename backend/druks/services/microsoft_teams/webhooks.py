@@ -8,7 +8,6 @@ from fastapi.responses import JSONResponse, Response
 from joserfc import jws
 from microsoft_teams.api.models.adaptive_card import AdaptiveCardActionMessageResponse
 
-from druks import ui
 from druks.accounts.exceptions import InvalidAssertionError
 from druks.accounts.jwt import verify_claims
 from druks.chat.channels.msteams.constants import SHOWN_FIELD_KEY
@@ -96,10 +95,7 @@ def get_values(notification: Notification, position: list[int], data: dict[str, 
     fields read. Teams sends each answer as text, and leaves out an empty one."""
     fields, prefix = notification.fields or [], ""
     if position:
-        block = notification.blocks[position[0]]
-        fields = block.get("fields", [])
-        if block["block"] == "form":
-            fields = [field.model_dump() for field in ui.Form.model_validate(block).inputs]
+        fields = notification.list_fields_at(position)
         prefix = INPUT_ID_PREFIX.format(position=position[0])
     values = {}
     for field in fields:

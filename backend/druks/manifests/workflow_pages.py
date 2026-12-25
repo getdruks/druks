@@ -362,14 +362,15 @@ async def list_current_steps(
             checkpoints = await DBOS.list_workflow_steps_async(run.id)
             # The last place of each checkpoint, because a step runs again after a request
             # for changes. The read of a step that ``needs`` skip gives nothing.
-            done = {
+            last_places = {
                 checkpoint["function_name"]: place
                 for place, checkpoint in enumerate(checkpoints, 1)
                 if checkpoint["output"] or checkpoint["function_name"].endswith(".write")
             }
             for step in manifest.steps:
                 checkpoint = f"{manifest.name}.step.{step.name}"
-                is_open = done.get(f"{checkpoint}.read", 0) > done.get(f"{checkpoint}.write", 0)
+                last_read = last_places.get(f"{checkpoint}.read", 0)
+                is_open = last_read > last_places.get(f"{checkpoint}.write", 0)
                 # An ``ask`` step has no write, and its run is parked, not running.
                 if is_open and not step.ask:
                     current_steps[run.id] = step.name
