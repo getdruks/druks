@@ -154,6 +154,10 @@ the exact cause.
   parameter of its own stays a tab when the parent has a parameter.
 - A parameterized child is not a tab. A `Link` opens it.
 - A detail page shows a link back to its parent unless it gives a path in `parents`.
+  When the parent is a tab, the link opens the tab of the app that the person last
+  opened. After a reload or a visit outside the app, the link opens the parent.
+- The last opened tab stays selected on each page of the app that is no tab, unless
+  `parents` names another tab first. The platform home clears it.
 - Tab order is the parent, then the static children in declaration order.
 - Declaration order does not control route matching.
 - Two pages in one app with the same name are a boot error. `Link` and
