@@ -1,0 +1,144 @@
+#!/usr/bin/env node
+// Moves the logins of the browser that session-launch started:
+//   session-state convert <profile id>   reads the state out of a saved profile directory
+//   session-state add <profile id>       adds the state of a login to the browser
+//   session-state export [profile id]    reads the state of one login, or of each site
+const { execFileSync } = require("node:child_process");
+const fs = require("node:fs");
+const path = require("node:path");
+
+const { chromium } = require("/opt/druks-browser/node_modules/playwright");
+
+const SESSION_ROOT = "/work/session";
+const CHROME_PATH = "/opt/google/chrome/chrome";
+const CDP_URL = "http://127.0.0.1:9222";
+
+// The cookies of each domain, and the local storage and IndexedDB of each origin.
+// Playwright reads the storage only of the origins where it saw a page open, and a new
+// connection saw none. So Chrome's settings page gives the origins that hold cookies or
+// data, and a page that sends no request opens each of them.
+async function readState(context) {
+  const page = await context.newPage();
+  try {
+    await page.goto("chrome://settings/");
+    const sites = await page.evaluate(
+      () =>
+        new Promise((resolve, reject) => {
+          const { webUIResponse, webUIListenerCallback } = window.cr;
+          // The settings page is no public interface. A new Chrome can change it.
+          setTimeout(() => reject(new Error("Chrome did not list its sites")), 30000);
+          // Chrome answers the message first, with the permissions of each site. The
+          // settings page did not send the message, so it must not get that answer.
+          window.cr.webUIResponse = (id, ...args) => {
+            if (id !== "sites") {
+              webUIResponse(id, ...args);
+            }
+          };
+          // The list of the origins with their data comes later, as an event.
+          window.cr.webUIListenerCallback = (name, ...args) => {
+            if (name === "onStorageListFetched") {
+              resolve(args[0].flatMap((group) => group.origins));
+            } else {
+              webUIListenerCallback(name, ...args);
+            }
+          };
+          chrome.send("getAllSites", ["sites"]);
+        }),
+    );
+    const origins = new Set(sites.map((site) => site.origin));
+    // Chrome lists an origin only after it writes the data of a page to disk.
+    for (const tab of context.pages()) {
+      origins.add(new URL(tab.url()).origin);
+    }
+    await page.route("**/*", (route) => route.fulfill({ body: "<html></html>" }));
+    for (const origin of origins) {
+      if (origin.startsWith("https://") || origin.startsWith("http://")) {
+        await page.goto(origin);
+      }
+    }
+  } finally {
+    await page.close();
+  }
+  return context.storageState({ indexedDB: true });
+}
+
+// A login that Druks saved before it kept storage states is the archive of a Chrome
+// profile directory. Chrome opens the directory, with no site, and gives its state.
+async function convert(profileId, statePath) {
+  const archivePath = path.join(SESSION_ROOT, `${profileId}.tar.gz`);
+  const profilePath = fs.mkdtempSync(path.join(SESSION_ROOT, "profile-"));
+  try {
+    execFileSync("tar", [
+      "-xzf", archivePath, "--no-same-owner", "--no-same-permissions", "-C", profilePath,
+    ]);
+    const context = await chromium.launchPersistentContext(profilePath, {
+      executablePath: CHROME_PATH,
+      headless: true,
+    });
+    try {
+      // Chrome drops session-only cookies when it closes, and a login often lives in
+      // one. The launcher that made the archive put them in this file.
+      const cookiesPath = path.join(profilePath, "druks-session-cookies.json");
+      if (fs.existsSync(cookiesPath)) {
+        await context.addCookies(JSON.parse(fs.readFileSync(cookiesPath, "utf8")));
+      }
+      fs.writeFileSync(statePath, JSON.stringify(await readState(context)), { mode: 0o600 });
+    } finally {
+      await context.close();
+    }
+  } finally {
+    fs.rmSync(profilePath, { force: true, recursive: true });
+    fs.rmSync(archivePath);
+  }
+}
+
+const getCookieDomain = ({ domain }) => domain.replace(/^\./, "").toLowerCase();
+const getOriginDomain = ({ origin }) => new URL(origin).hostname;
+
+async function main() {
+  const [action, profileId] = process.argv.slice(2);
+  const statePath = path.join(SESSION_ROOT, `${profileId}.json`);
+  if (action === "convert") {
+    await convert(profileId, statePath);
+    return;
+  }
+  const browser = await chromium.connectOverCDP(CDP_URL);
+  try {
+    const [context] = browser.contexts();
+    if (action === "add") {
+      const login = JSON.parse(fs.readFileSync(statePath, "utf8"));
+      // setStorageState puts the given cookies in place of all cookies, so the cookies
+      // of the browser go in with those of the login. It writes the storage only of the
+      // origins of the login: this connection saw no page open, so the storage of each
+      // other origin stays as it is.
+      await context.setStorageState({
+        cookies: [...(await context.cookies()), ...login.cookies],
+        origins: login.origins,
+      });
+      return;
+    }
+    const state = await readState(context);
+    if (profileId) {
+      // A login owns the domains that its state had when Druks put it in the box.
+      const login = JSON.parse(fs.readFileSync(statePath, "utf8"));
+      const domains = new Set([
+        ...login.cookies.map(getCookieDomain),
+        ...login.origins.map(getOriginDomain),
+      ]);
+      state.cookies = state.cookies.filter((cookie) => domains.has(getCookieDomain(cookie)));
+      state.origins = state.origins.filter((origin) => domains.has(getOriginDomain(origin)));
+    }
+    const outputPath = path.join(SESSION_ROOT, "out");
+    fs.mkdirSync(outputPath, { mode: 0o700, recursive: true });
+    fs.writeFileSync(path.join(outputPath, "state.json"), JSON.stringify(state), {
+      mode: 0o600,
+    });
+  } finally {
+    await browser.close();
+  }
+}
+
+main().catch((error) => {
+  console.error(error.stack || error.message);
+  process.exitCode = 1;
+});

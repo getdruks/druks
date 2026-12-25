@@ -1,5 +1,4 @@
 import asyncio
-import json
 import secrets
 import shlex
 import tempfile
@@ -227,10 +226,10 @@ class BrowserSession:
             async with sandbox_client.ephemeral(
                 machine=self.sandbox.get_machine(), template=template, egress="public"
             ) as browser:
-                await seed_state(browser, profile)
                 await launch(
                     browser,
                     self.site or self.name,
+                    profile,
                     headless=self.headless,
                     env=env,
                     proxy=proxy,
@@ -246,10 +245,7 @@ class BrowserSession:
                         error.profile_id = profile.id
                     raise
                 if self.persist:
-                    await profile.store_payload(
-                        await export_state(browser, self.site),
-                        payload_format=BrowserProfilePayloadFormat.PROFILE_DIR,
-                    )
+                    await profile.store_payload(await export_state(browser, self.site, profile))
 
 
 def get_launch_options(
@@ -308,8 +304,7 @@ async def open_browser(
     except Exception as error:
         raise BrowserLaunchError(site, str(error)) from error
     try:
-        await seed_state(browser, profile)
-        await launch(browser, site, headless=False, env=env, proxy=proxy)
+        await launch(browser, site, profile, headless=False, env=env, proxy=proxy)
     except BaseException:
         await sandbox_client.release(host_id=browser.id)
         raise
@@ -318,41 +313,61 @@ async def open_browser(
     return browser.id
 
 
-async def seed_state(browser, profile: BrowserProfile | None) -> None:
-    """Put the profile's stored browser state in the container before launch.
-    An anonymous borrow has no profile."""
-    payload = None
-    if profile:
-        payload = await profile.awaitable_attrs.payload
+async def seed_state(browser, profile: BrowserProfile) -> None:
+    """Put the storage state of the profile's login in the container, as
+    ``<profile id>.json``. A login saved as a profile directory becomes a storage state
+    the first time that a browser needs it: a browser in the container reads the state
+    out of the directory, and the profile stores it in place of the directory."""
+    # Another browser can convert the payload after this row was read, so the two are
+    # read together.
+    await profile.session.refresh(profile, ["payload", "payload_format"])
+    state_path = f"{SESSION_ROOT}/{profile.id}.json"
     with tempfile.TemporaryDirectory(prefix="druks-browser-") as staging:
-        if payload:
-            if profile.payload_format == BrowserProfilePayloadFormat.STORAGE_STATE.value:
-                state_filename = "state.json"
-            else:
-                state_filename = "state.tar.gz"
-            state_path = Path(staging) / state_filename
-            state_path.write_bytes(payload.decrypt())
-            await browser.upload_file(local=state_path, remote=f"{SESSION_ROOT}/{state_filename}")
-            metadata = {"format": profile.payload_format, "version": 1}
+        local_path = Path(staging) / "state"
+        local_path.write_bytes(profile.payload.decrypt())
+        if profile.payload_format == BrowserProfilePayloadFormat.STORAGE_STATE:
+            await browser.upload_file(local=local_path, remote=state_path)
         else:
-            # Nothing stored — an anonymous borrow, or a login window opened
-            # before the first sign-in. Version zero tells the launcher to
-            # open a blank profile.
-            metadata = {"format": BrowserProfilePayloadFormat.PROFILE_DIR.value, "version": 0}
-        metadata_path = Path(staging) / "state.meta.json"
-        metadata_path.write_text(json.dumps(metadata))
-        await browser.upload_file(local=metadata_path, remote=f"{SESSION_ROOT}/state.meta.json")
+            await browser.upload_file(
+                local=local_path, remote=f"{SESSION_ROOT}/{profile.id}.tar.gz"
+            )
+            converted = await browser.exec(
+                [f"{SESSION_ROOT}/session-state", "convert", profile.id],
+                timeout=SESSION_EXPORT_TIMEOUT_SECONDS,
+            )
+            if converted.returncode:
+                raise BrowserLaunchError(profile.site, converted.stderr.strip())
+            await browser.download(remote=state_path, local=local_path)
+            await profile.convert_payload(local_path.read_bytes())
+
+
+async def add_login(browser, profile: BrowserProfile) -> None:
+    """Add the profile's login to a browser that runs. The browser does not restart,
+    and its open pages and its other logins stay."""
+    await seed_state(browser, profile)
+    added = await browser.exec(
+        [f"{SESSION_ROOT}/session-state", "add", profile.id],
+        timeout=SESSION_LAUNCH_TIMEOUT_SECONDS,
+    )
+    if added.returncode:
+        raise BrowserLaunchError(profile.site, added.stderr.strip())
 
 
 async def launch(
-    browser, name: str | None, *, headless: bool, env: dict[str, str], proxy: str
+    browser,
+    name: str | None,
+    profile: BrowserProfile | None,
+    *,
+    headless: bool,
+    env: dict[str, str],
+    proxy: str,
 ) -> None:
-    """Start the launcher and wait for Chrome to report ready. ``env`` reaches the
-    launcher's process; an empty value is left unset. An empty ``proxy`` leaves the
-    browser on the box IP. ``name`` is what the error names the browser by: its site,
-    or else its session."""
+    """Start the launcher and wait for Chrome to report ready. The browser starts with
+    the login of ``profile``. ``env`` reaches the launcher's process; an empty value is
+    left unset. An empty ``proxy`` leaves the browser on the box IP. ``name`` is what the
+    error names the browser by: its site, or else its session."""
     # The scripts ship with this code, so a change to them needs no template build.
-    for script in ("session-launch", "session-export"):
+    for script in ("session-launch", "session-state"):
         await browser.upload_file(
             local=Path(__file__).with_name(script), remote=f"{SESSION_ROOT}/{script}", mode=0o755
         )
@@ -360,14 +375,18 @@ async def launch(
         # The proxy URL can hold a password. In the environment, a page reads it at
         # file:///proc/self/environ. The launcher reads this file and deletes it.
         await browser.write_secret(remote=f"{SESSION_ROOT}/proxy", secret=proxy)
-    mode = "--headless" if headless else "--headed"
+    command = f"{SESSION_ROOT}/session-launch {'--headless' if headless else '--headed'}"
+    # A profile that nobody signed in to has no state, so its browser starts blank.
+    if profile and profile.status != BrowserSessionStatus.NEEDS_LOGIN:
+        await seed_state(browser, profile)
+        command += f" {profile.id}"
     assignments = " ".join(f"{key}={shlex.quote(value)}" for key, value in env.items() if value)
     env_prefix = f"env {assignments} " if assignments else ""
     ready = await browser.exec(
         [
             "sh",
             "-c",
-            f"nohup setsid {env_prefix}{SESSION_ROOT}/session-launch {mode} "
+            f"nohup setsid {env_prefix}{command} "
             f">{SESSION_ROOT}/launch.log 2>&1 </dev/null & "
             'launcher=$!; attempt=0; while [ "$attempt" -lt 300 ]; do '
             f"if [ -f {SESSION_ROOT}/.runtime/ready.json ]; then exit 0; fi; "
@@ -382,14 +401,18 @@ async def launch(
         raise BrowserLaunchError(name, ready.stderr.strip())
 
 
-async def export_state(browser, site: str) -> bytes:
-    """Close the browser and read back its profile archive."""
-    exported = await browser.exec(
-        [f"{SESSION_ROOT}/session-export"], timeout=SESSION_EXPORT_TIMEOUT_SECONDS
-    )
+async def export_state(browser, site: str, profile: BrowserProfile | None = None) -> bytes:
+    """Read the storage state back from the browser, which stays open. With ``profile``,
+    read the login of that profile only: the state of the domains that the login had
+    when Druks put it in the container. With none, read the state of each site, as a
+    sign-in window saves it. ``site`` is what the error names the browser by."""
+    command = [f"{SESSION_ROOT}/session-state", "export"]
+    if profile:
+        command.append(profile.id)
+    exported = await browser.exec(command, timeout=SESSION_EXPORT_TIMEOUT_SECONDS)
     if exported.returncode:
         raise BrowserExportError(site, exported.stderr.strip())
     with tempfile.TemporaryDirectory(prefix="druks-browser-") as staging:
-        exported_path = Path(staging) / "state.tar.gz"
-        await browser.download(remote=f"{SESSION_ROOT}/out/state.tar.gz", local=exported_path)
+        exported_path = Path(staging) / "state.json"
+        await browser.download(remote=f"{SESSION_ROOT}/out/state.json", local=exported_path)
         return exported_path.read_bytes()

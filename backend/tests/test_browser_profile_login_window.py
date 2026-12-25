@@ -1,7 +1,11 @@
 import json
+import os
 import shlex
+import shutil
+import signal
 import subprocess
 from contextlib import asynccontextmanager
+from pathlib import Path
 from unittest.mock import AsyncMock
 
 import pytest
@@ -17,11 +21,6 @@ from druks.settings import Machine, configure_settings
 from druks.testing import make_settings
 from fastapi import HTTPException, WebSocket
 
-STATE_META_PATH = "/work/session/state.meta.json"
-STATE_PATH = "/work/session/state.json"
-PROFILE_PATH = "/work/session/state.tar.gz"
-OUTPUT_STATE_PATH = "/work/session/out/state.tar.gz"
-
 
 class FakeSandbox:
     def __init__(self, sandbox_id: str) -> None:
@@ -29,7 +28,7 @@ class FakeSandbox:
         self.files: dict[str, bytes] = {}
         self.launch_command: str | None = None
         self.export_exit_code = 0
-        self.export_payload = b"fresh-profile"
+        self.export_payload = b'{"cookies": [], "origins": []}'
 
     async def exec(
         self, command: list[str], *, timeout: float = 30.0
@@ -38,10 +37,12 @@ class FakeSandbox:
         if command[:2] == ["sh", "-c"] and "session-launch --headed" in command[2]:
             self.launch_command = command[2]
             self.files["/work/session/.runtime/ready.json"] = b"{}\n"
-        if command == ["/work/session/session-export"]:
+        if command[:2] == ["/work/session/session-state", "convert"]:
+            self.files[f"/work/session/{command[2]}.json"] = self.export_payload
+        if command == ["/work/session/session-state", "export"]:
             if self.export_exit_code:
                 return subprocess.CompletedProcess(command, self.export_exit_code, "", "failed")
-            self.files[OUTPUT_STATE_PATH] = self.export_payload
+            self.files["/work/session/out/state.json"] = self.export_payload
         return subprocess.CompletedProcess(command, 0, "", "")
 
     async def upload_file(self, *, local, remote: str, mode: int = 0o600) -> None:
@@ -97,6 +98,208 @@ async def create_session() -> BrowserProfile:
     return await BrowserProfile.create(
         db_session(), account=account, site="acme.example", is_read_only=True
     )
+
+
+@pytest.fixture
+def chrome(window_runtime, tmp_path, unused_tcp_port, monkeypatch):
+    """Run the scripts of the box here, with a real Chrome, in a directory of the test.
+    Each worker has its own CDP port."""
+    prefix = Path(os.environ.get("RUNNER_TEMP", "frontend")).resolve()
+    playwright = prefix / "node_modules/playwright"
+    if "CI" not in os.environ and not (playwright.exists() and shutil.which("google-chrome")):
+        pytest.skip("Install Google Chrome and the frontend dependencies to run the browser.")
+
+    async def upload(self, *, local, remote, mode=0o600):
+        data = local.read_bytes()
+        if mode == 0o755:
+            data = data.replace(b"/opt/druks-browser/node_modules/playwright", bytes(playwright))
+            data = data.replace(b"/work/session", bytes(tmp_path))
+            data = data.replace(b"9222", str(unused_tcp_port).encode())
+        Path(remote).write_bytes(data)
+        Path(remote).chmod(mode)
+
+    async def download(self, *, remote, local):
+        shutil.copyfile(remote, local)
+
+    async def execute(self, command, *, timeout):
+        if command[0] == "sh":
+            script = command[2].replace("--headed", "--headless")
+            script = script.replace("https://acme.example", "about:blank")
+            command[2] = script.replace("launcher=$!", "launcher=$!; echo $launcher > pid")
+        return subprocess.run(
+            command, cwd=tmp_path, timeout=timeout, capture_output=True, text=True
+        )
+
+    def visit(script):
+        result = subprocess.check_output(
+            [
+                "node",
+                "-e",
+                f"""
+                const {{ chromium }} = require("{playwright}");
+                const CDP_URL = "http://127.0.0.1:{unused_tcp_port}";
+                """
+                """
+                async function visit(context) {
+                  const page = await context.newPage();
+                  await page.route("**/*", route => route.fulfill({ body: "<html></html>" }));
+                """
+                + script
+                + """
+                }
+                chromium.connectOverCDP(CDP_URL).then(async browser => {
+                  try {
+                    console.log(JSON.stringify(await visit(browser.contexts()[0])));
+                  } finally {
+                    await browser.close();
+                  }
+                });
+                """,
+            ],
+            cwd=tmp_path,
+        )
+        return json.loads(result)
+
+    monkeypatch.setattr(sessions, "SESSION_ROOT", str(tmp_path))
+    monkeypatch.setattr(FakeSandbox, "upload_file", upload)
+    monkeypatch.setattr(FakeSandbox, "download", download)
+    monkeypatch.setattr(FakeSandbox, "exec", execute)
+    yield visit
+    pid = tmp_path / "pid"
+    if pid.exists():
+        os.kill(int(pid.read_text()), signal.SIGTERM)
+
+
+async def test_window_saves_the_login_across_domains(chrome):
+    profile = await create_session()
+    window = await LoginWindow.open(profile)
+    chrome("""
+        await page.goto("https://identity.example");
+        await page.evaluate(async () => {
+          document.cookie = "id=person";
+          localStorage.setItem("user", "person");
+          await new Promise((resolve, reject) => {
+            const request = indexedDB.open("login");
+            request.onupgradeneeded = () => request.result.createObjectStore("users").put("me", 1);
+            request.onsuccess = () => { request.result.close(); resolve(); };
+            request.onerror = () => reject(request.error);
+          });
+        });
+        await page.goto("https://acme.example");
+        await page.evaluate(() => document.cookie = "login=person");
+        return page.url();
+    """)
+
+    await window.save(profile)
+
+    await db_session().refresh(profile)
+    assert profile.payload_format == BrowserProfilePayloadFormat.STORAGE_STATE
+    state = json.loads(profile.payload.decrypt())
+    assert {cookie["domain"] for cookie in state["cookies"]} == {"identity.example", profile.site}
+    [identity] = state["origins"]
+    assert identity["origin"] == "https://identity.example"
+    assert identity["localStorage"] == [{"name": "user", "value": "person"}]
+    assert identity["indexedDB"][0]["stores"][0]["records"][0]["value"] == "me"
+
+
+async def test_add_login_keeps_the_open_page_and_exports_each_login(chrome, window_runtime):
+    first = await create_session()
+    second = await BrowserProfile.create(
+        db_session(), account=None, site="journal.example", is_read_only=False
+    )
+    for profile in (first, second):
+        cookie = {
+            "domain": f".{profile.site}",
+            "name": "login",
+            "value": profile.site,
+            "path": "/",
+            "expires": -1,
+            "httpOnly": False,
+            "secure": True,
+            "sameSite": "Lax",
+        }
+        origin = {
+            "origin": f"https://{profile.site}",
+            "localStorage": [{"name": "user", "value": profile.site}],
+        }
+        await profile.store_payload(json.dumps({"cookies": [cookie], "origins": [origin]}).encode())
+
+    await sessions.open_browser(first, env={}, proxy="")
+    [browser] = window_runtime.browsers
+    login_cookie = chrome("""
+        await page.goto("https://acme.example");
+        return page.evaluate(() => {
+          window.note = "unsaved";
+          localStorage.user = "updated";
+          return document.cookie;
+        });
+    """)
+    assert login_cookie == "login=acme.example"
+
+    await sessions.add_login(browser, second)
+
+    pages = chrome("""
+        const first = context.pages().find(tab => tab.url() === "https://acme.example/");
+        await page.goto("https://journal.example");
+        return [
+          await first.evaluate(() => [window.note, document.cookie, localStorage.user]),
+          await page.evaluate(() => [document.cookie, localStorage.user]),
+        ];
+    """)
+    assert pages == [
+        ["unsaved", "login=acme.example", "updated"],
+        ["login=journal.example", second.site],
+    ]
+    for profile, user in ((first, "updated"), (second, second.site)):
+        state = json.loads(await sessions.export_state(browser, profile.site, profile))
+        [cookie] = state["cookies"]
+        [origin] = state["origins"]
+        assert cookie["domain"] == f".{profile.site}"
+        assert origin["localStorage"] == [{"name": "user", "value": user}]
+
+
+async def test_profile_directory_opens_signed_in_and_becomes_storage_state(chrome, tmp_path):
+    profile = await create_session()
+    directory = tmp_path / "saved"
+    directory.mkdir()
+    cookies = [{"domain": profile.site, "name": "login", "value": "person", "path": "/"}]
+    (directory / "druks-session-cookies.json").write_text(json.dumps(cookies))
+    archive = shutil.make_archive(str(tmp_path / "login"), "gztar", directory)
+    profile.payload = Path(archive).read_bytes()
+    profile.payload_format = BrowserProfilePayloadFormat.PROFILE_DIR
+    profile.status = BrowserSessionStatus.READY
+    await db_session().flush()
+    await db_session().refresh(profile)
+
+    await sessions.open_browser(profile, env={}, proxy="")
+
+    login_cookie = chrome("""
+        await page.goto("https://acme.example");
+        return page.evaluate(() => document.cookie);
+    """)
+    assert login_cookie == "login=person"
+    await db_session().refresh(profile)
+    assert profile.payload_format == BrowserProfilePayloadFormat.STORAGE_STATE
+    assert json.loads(profile.payload.decrypt())["cookies"][0]["value"] == "person"
+
+
+async def test_open_converts_a_profile_directory_and_keeps_the_status(window_runtime):
+    client = window_runtime
+    profile = await create_session()
+    profile.payload = b"profile-archive"
+    profile.payload_format = BrowserProfilePayloadFormat.PROFILE_DIR
+    await profile.mark_stale()
+
+    await LoginWindow.open(profile)
+
+    browser = client.browsers[0]
+    assert browser.files[f"/work/session/{profile.id}.tar.gz"] == b"profile-archive"
+    assert f"session-launch --headed {profile.id} >" in browser.launch_command
+    db_session().expunge_all()
+    stored = await db_session().get(BrowserProfile, profile.id)
+    assert stored.payload_format == BrowserProfilePayloadFormat.STORAGE_STATE
+    assert stored.payload.decrypt() == browser.export_payload
+    assert stored.status == BrowserSessionStatus.STALE
 
 
 async def test_login_launch_leaves_the_box_untouched_when_nothing_is_set(window_runtime):
@@ -167,12 +370,7 @@ async def test_open_seeds_a_blank_profile_and_records_the_container(window_runti
     await LoginWindow.open(session)
 
     browser = client.browsers[0]
-    assert json.loads(browser.files[STATE_META_PATH]) == {
-        "format": BrowserProfilePayloadFormat.PROFILE_DIR,
-        "version": 0,
-    }
-    assert STATE_PATH not in browser.files
-    assert PROFILE_PATH not in browser.files
+    assert "session-launch --headed >" in browser.launch_command
     assert (await LoginWindow.get_for_profile(session.id)).host_id == browser.id
     assert client.provisions == [
         {"machine": Machine(provider="docker"), "template": "browser-template", "egress": "public"}
@@ -193,27 +391,21 @@ async def test_reopening_disposes_the_previous_window(window_runtime):
 async def test_storage_state_reconnect_saves_a_profile(window_runtime):
     client = window_runtime
     session = await create_session()
-    await session.store_payload(
-        b'{"cookies": [{"name": "login"}], "origins": []}',
-        payload_format=BrowserProfilePayloadFormat.STORAGE_STATE,
-    )
+    payload = b'{"cookies": [{"name": "login"}], "origins": []}'
+    await session.store_payload(payload)
     await session.mark_stale()
 
     await LoginWindow.open(session)
     browser = client.browsers[0]
-    assert browser.files[STATE_PATH]
-    assert json.loads(browser.files[STATE_META_PATH]) == {
-        "format": BrowserProfilePayloadFormat.STORAGE_STATE,
-        "version": 1,
-    }
+    assert browser.files[f"/work/session/{session.id}.json"] == payload
 
     await (await LoginWindow.get_for_profile(session.id)).save(session)
 
     db_session().expunge_all()
     stored = await db_session().get(BrowserProfile, session.id)
-    assert stored.payload_format == BrowserProfilePayloadFormat.PROFILE_DIR
+    assert stored.payload_format == BrowserProfilePayloadFormat.STORAGE_STATE
     assert stored.status == BrowserSessionStatus.READY.value
-    assert stored.payload.decrypt() == b"fresh-profile"
+    assert stored.payload.decrypt() == browser.export_payload
     assert client.released == [browser.id]
     with pytest.raises(BrowserLoginWindowGoneError):
         await LoginWindow.get_for_profile(session.id)

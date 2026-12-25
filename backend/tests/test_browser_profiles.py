@@ -139,6 +139,7 @@ async def test_create_writes_a_profile_that_needs_a_login(client, admin):
     assert created.status_code == 201
     assert created.json()["site"] == "atlas.example"
     assert created.json()["status"] == BrowserSessionStatus.NEEDS_LOGIN
+    assert created.json()["payloadFormat"] == BrowserProfilePayloadFormat.STORAGE_STATE
     assert created.json()["isShared"] is False
     assert created.json()["isReadOnly"] is True
     again = client.post("/api/browsers/profiles", json={"site": "atlas.example"})
@@ -291,7 +292,7 @@ async def test_delete_drops_the_login_keeps_the_row_and_closes_the_window(
     client, admin, login_window
 ):
     profile = await make_profile(admin, "archive.example")
-    await profile.store_payload(b"login", payload_format=BrowserProfilePayloadFormat.PROFILE_DIR)
+    await profile.store_payload(b"login")
     conversation = await Conversation.create(db_session(), account_id=admin.id, body="Read it")
     await BrowserPermission.allow(
         db_session(), conversation_id=conversation.id, profile_id=profile.id
@@ -317,6 +318,10 @@ async def test_import_stores_the_login_encrypted_and_it_survives_restart(
 ):
     profile = await make_profile(admin, "archive.example")
     payload = b'{"cookies":[{"name":"auth_token","value":"secret"}],"origins":[]}'
+    refused = client.put(
+        f"/api/browsers/profiles/{profile.id}/state?payloadFormat=profile_dir", content=payload
+    )
+    assert refused.status_code == 422
     uploaded = client.put(
         f"/api/browsers/profiles/{profile.id}/state?payloadFormat=storage_state",
         content=payload,
