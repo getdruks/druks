@@ -898,7 +898,10 @@ async def get_table(
     ``list_columns`` gives. An entry of ``columns`` can give a column its label and the
     small line under its value. A path through a list shows the values of the listed
     rows as words. The record list shows the rows that a row lists as chips, and the
-    picture of the ``image`` field before the title. ``table`` gives each row its
+    picture of the ``image`` field before the title. A record list and a view of the
+    app read where the work on their rows stands one time, for the groups and for the
+    small lines: a row whose own work failed shows the text of the failure under its
+    title, in place of its small line. ``table`` gives each row its
     group: the value of a field with choices, the day of a time in the timezone of
     ``account``, the cell of the row that a link names, or the state of the row, in the
     order of ``get_status_groups``. Under its day, a time shows the hour only.
@@ -927,8 +930,13 @@ async def get_table(
     group_field = fields.get(table.group)
     zone = ZoneInfo(model.get_local_timezone(account))
     today = datetime.now(zone).date()
+    statuses = {}
+    if not list_field and record.name in manifest.subjects:
+        app = registry.get_app(manifest.name)
+        identities = [(model.subject_type, str(row.id)) for row in rows]
+        statuses = await app.get_statuses_for_subjects(db_session(), identities, account)
     if table.group == "status":
-        states = await get_status_groups(model, manifest, rows, account)
+        states = get_status_groups(model, rows, statuses)
         rows_by_id = {row.id: row for row in rows}
         rows = [rows_by_id[row_id] for row_id in states]
     title = list_field.get_label() if list_field else ""
@@ -960,6 +968,11 @@ async def get_table(
         group = ""
         day = None
         cells = get_cells(model, cell_names, lookups, row, is_record_list=not list_field)
+        failure = ""
+        if statuses:
+            status = statuses[model.subject_type, str(row.id)]
+            if status.state in STOPPED_STATES and not status.row:
+                failure = status.failure or ""
         if table.group == "status":
             group = states[row.id] or "No value for Status"
         elif group_field and group_field.type in model.records:
@@ -995,7 +1008,9 @@ async def get_table(
         for name in columns:
             cell = cells[name]
             description = ""
-            if name in descriptions:
+            if name == heading_name and failure:
+                description = failure
+            elif name in descriptions:
                 description = await get_description(descriptions[name], record=context)
             # Only a text shows an hour alone, and only a text has a line under it.
             if type(cell) is ui.TimeValue and day:
@@ -1073,21 +1088,19 @@ async def get_calendar(
     return ui.Calendar(month, items)
 
 
-async def get_status_groups(
-    model, manifest: spec.App, rows: list, account: Account | None
+def get_status_groups(
+    model, rows: list, statuses: dict[tuple[str, str], SubjectStatus]
 ) -> dict[int, str]:
-    """The word of the state that each row of ``rows`` shows, by the id of the row, in
+    """The word that each row of ``rows`` shows from ``statuses``, by the id of the row, in
     the order of the groups of ``group: status``: "Needs you", "Failed", the word for
     work in progress, then the words of the ``status`` field in the order of its
     choices, then its other words in their order, and the rows with no word last. A row
     with no state of its own is in the group of the state that it takes from a row that
     it lists. The rows of one group keep the order of ``rows``."""
-    app = registry.get_app(manifest.name)
-    identities = [(model.subject_type, str(row.id)) for row in rows]
-    statuses = await app.get_statuses_for_subjects(db_session(), identities, account)
     words = {}
-    for row, identity in zip(rows, identities, strict=True):
+    for row in rows:
         # The head of a group is the word alone, with no name of a listed row.
+        identity = model.subject_type, str(row.id)
         status = statuses[identity].model_dump(mode="json", exclude={"row"})
         value = get_row_status(model.record, row).model_copy(update={"status": status})
         words[row.id] = value.to_markdown()

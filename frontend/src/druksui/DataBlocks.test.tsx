@@ -509,6 +509,29 @@ describe('Table', () => {
     link: { block: 'link', label: '', page: 'note', arguments: { note_id: '9' }, url: '', subject: null },
   }
 
+  it('shows only Failed in the state cell when the title gives the reason', () => {
+    const failure = 'The estimate is missing.'
+    const state = {
+      ...subjectStatus({ state: 'failed', failure }),
+      subject: { subjectType: 'product', subjectId: '7' },
+    }
+    const title: TextValue = {
+      ...TEXT,
+      text: 'Desk',
+      description: failure,
+      link: { block: 'link', label: '', page: '', arguments: {}, url: '', subject: state.subject },
+    }
+    renderBlocks([{
+      ...peers,
+      title: 'Products',
+      columns: [{ label: 'Product', align: 'start' }, { label: 'Status', align: 'start' }],
+      rows: [{ cells: [title, state], detail: '', key: '' }],
+    }])
+
+    expect(screen.getByRole('link', { name: 'Desk' }).nextElementSibling?.textContent).toBe(failure)
+    expect(screen.getByRole('cell').textContent).toBe('Failed')
+  })
+
   it('starts each group of adjacent rows with a header across all columns', () => {
     const row = { cells: [TEXT, NUMBER], detail: '', key: '' }
     renderBlocks([{

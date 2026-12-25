@@ -3,6 +3,7 @@ from zoneinfo import ZoneInfo
 
 import pytest
 import yaml
+from druks import ui
 from druks.accounts.models import Account
 from druks.manifests.check import check_manifests
 from druks.manifests.exceptions import ManifestError
@@ -17,6 +18,7 @@ from test_manifest_apps import (
     load_records,
     mount_app_files,
     read_cells,
+    read_question_card,
     read_row_form,
     read_table,
     seed_question,
@@ -337,11 +339,14 @@ async def test_leads_with_no_status_come_last(manifests, declared_services, druk
     assert [row["group"] for row in table["rows"]] == ["New", "Won", "No value for Status"]
 
 
+@pytest.mark.parametrize("group", ["Working", "Failed"])
 async def test_status_groups_use_the_same_number_of_queries_for_one_lead_and_many(
-    manifests, declared_services, druks_db
+    manifests, declared_services, druks_db, group
 ):
-    """A read gets the state of the listed replies in batches."""
-    records = await load_records(manifests, druks_db, "group_reads", GROUPED_DESK)
+    """A read gets the state of the leads and of their replies in batches, for the
+    groups and for the lines of the failures."""
+    name = f"group_reads_{group.lower()}"
+    records = await load_records(manifests, druks_db, name, GROUPED_DESK)
     queries = []
 
     def record_query(connection, cursor, statement, parameters, context, executemany):
@@ -355,17 +360,30 @@ async def test_status_groups_use_the_same_number_of_queries_for_one_lead_and_man
             for company in companies:
                 lead_id = await add_row(druks_db, records.Lead, {"company": company})
                 lead = await druks_db.get(records.Lead, lead_id)
-                reply = await add_reply(druks_db, records, lead)
-                await seed_run(druks_db, kind="group_reads.review_reply", subject=reply)
+                if group == "Failed":
+                    await seed_run(
+                        druks_db,
+                        kind=f"{name}.follow_up",
+                        subject=lead,
+                        state="failed",
+                        failure=f"No address for {company}.",
+                    )
+                else:
+                    reply = await add_reply(druks_db, records, lead)
+                    await seed_run(druks_db, kind=f"{name}.review_reply", subject=reply)
             queries.clear()
             event.listen(connection, "before_cursor_execute", record_query)
             try:
-                table = await get_lead_table(client, "group_reads")
+                table = await get_lead_table(client, name)
             finally:
                 event.remove(connection, "before_cursor_execute", record_query)
             counts.append(len(queries))
 
-    assert [row["group"] for row in table["rows"]] == ["Working"] * 4
+    assert [row["group"] for row in table["rows"]] == [group] * 4
+    if group == "Failed":
+        for row in table["rows"]:
+            title = row["cells"][0]
+            assert title["description"] == f"No address for {title['text']}."
     assert 0 < counts[0] == counts[1]
 
 
@@ -516,6 +534,103 @@ async def test_the_title_line_reads_a_count_on_the_list_the_row_and_a_details_li
     assert table["columns"][0]["label"] == "Customer"
     title = table["rows"][0]["cells"][0]
     assert title["description"] == page["description"] == link["description"] == "new · Calls 1"
+
+
+async def test_a_failure_replaces_the_title_line_without_a_status_column(
+    manifests, declared_services, druks_db
+):
+    """The list shows the reason from the failure card under the company name."""
+    records = await load_records(manifests, druks_db, "lead_reason", DESK)
+    lead_id = await add_row(
+        druks_db, records.Lead, {"code": "acme", "company": "Acme", "stage": "new"}
+    )
+    lead = await druks_db.get(records.Lead, lead_id)
+    await seed_run(
+        druks_db, kind="lead_reason.follow_up", subject=lead, state="failed", failure="No address."
+    )
+
+    async with asgi_client(mount_app_files()) as client:
+        table = await get_lead_table(client, "lead_reason")
+        page = (await client.get(f"/api/lead_reason/pages/lead/{lead_id}")).json()
+
+    title = table["rows"][0]["cells"][0]
+    assert title["description"] == read_question_card(page)["status"]["failure"] == "No address."
+
+
+async def test_an_app_view_shows_the_failure_under_a_key_without_a_line(
+    manifests, declared_services, druks_db
+):
+    """The key gives the reason from the state cell."""
+    desk = (
+        REPLY_DESK
+        + """
+navigation: [Lead, by_state]
+views:
+  - name: by_state
+    label: Leads by state
+    description: Each lead under its state.
+    table: {rows: Lead, group: status}
+"""
+    )
+    _, lead = await add_lead(manifests, druks_db, "failed_view", desk)
+    await seed_run(
+        druks_db, kind="failed_view.follow_up", subject=lead, state="failed", failure="No phone."
+    )
+
+    async with asgi_client(mount_app_files()) as client:
+        page = (await client.get("/api/failed_view/pages/by_state")).json()
+
+    [row] = page["blocks"][0]["blocks"][0]["rows"]
+    title, _, state = row["cells"]
+    assert title["text"] == "One"
+    assert title["description"] == state["status"]["failure"] == "No phone."
+
+
+async def test_a_retry_restores_the_title_line(manifests, declared_services, druks_db):
+    """The next read shows the lead's own line while work starts again."""
+    records = await load_records(manifests, druks_db, "retry_line", DESK)
+    lead_id = await add_row(druks_db, records.Lead, {"code": "acme", "stage": "new"})
+    lead = await druks_db.get(records.Lead, lead_id)
+    await seed_run(
+        druks_db, kind="retry_line.follow_up", subject=lead, state="failed", failure="No answer."
+    )
+
+    async with asgi_client(mount_app_files()) as client:
+        before = await get_lead_table(client, "retry_line")
+        await seed_run(druks_db, kind="retry_line.follow_up", subject=lead)
+        after = await get_lead_table(client, "retry_line")
+
+    assert before["rows"][0]["cells"][0]["description"] == "No answer."
+    assert after["rows"][0]["cells"][0]["description"] == "new · Calls 0"
+
+
+async def test_a_failed_reply_leaves_the_lead_its_own_line(manifests, declared_services, druks_db):
+    """The reply shows its failure. The lead names the reply and keeps its stage."""
+    desk = REPLY_DESK.replace(
+        "  - name: Lead",
+        """  - name: Lead
+    columns: [{field: company, description: "{{ record.stage }}"}, status]""",
+    )
+    desk += "navigation: [Lead, Reply]\n"
+    records, lead = await add_lead(manifests, druks_db, "reply_reason", desk)
+    reply = await add_reply(druks_db, records, lead)
+    await seed_run(
+        druks_db,
+        kind="reply_reason.review_reply",
+        subject=reply,
+        state="failed",
+        failure="No text.",
+    )
+
+    async with asgi_client(mount_app_files()) as client:
+        leads = await get_lead_table(client, "reply_reason")
+        replies = (await client.get("/api/reply_reason/pages/reply")).json()
+
+    title, state = leads["rows"][0]["cells"]
+    assert ui.SubjectStatus.model_validate(state).to_markdown() == "Quote failed"
+    assert title["description"] == "Won"
+    [reply_row] = replies["blocks"][0]["blocks"][0]["rows"]
+    assert reply_row["cells"][0]["description"] == "No text."
 
 
 async def test_a_path_column_takes_its_label_and_line_from_the_owner(
