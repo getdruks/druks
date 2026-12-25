@@ -45,7 +45,7 @@ export function Calendar({ month, items }: { month: string; items: TimelineItem[
     const target = new Date(first)
     target.setUTCMonth(first.getUTCMonth() + offset)
     const query = new URLSearchParams(search)
-    query.set('month', target.toISOString().slice(0, 7))
+    query.set('month', target.toISOString().slice(0, 10))
     return `${path.slice(base.length)}?${query}${window.location.hash}`
   }
 

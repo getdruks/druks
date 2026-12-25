@@ -1298,7 +1298,7 @@ async def test_an_operator_on_a_private_number_keeps_normal_gate_access(druks_db
     assert not conversation.admin_account_id
     for account_id in (operator.id, None):
         answer = await validate_in_app_answer(
-            druks_db, run, account_id=account_id, control="approve", answers={}, note=""
+            druks_db, run, account_id=account_id, control="approve", answers={}, edits={}, note=""
         )
         assert answer["action"] == "approve"
     # With no admin to decide, the operator's own chat hears the ask.
@@ -1331,10 +1331,16 @@ async def test_only_the_number_admin_answers_its_questions_or_resumes_its_chats(
     for account_id in (operator.id, None):
         with pytest.raises(AnswerNotAllowedError):
             await validate_in_app_answer(
-                druks_db, run, account_id=account_id, control="approve", answers={}, note=""
+                druks_db,
+                run,
+                account_id=account_id,
+                control="approve",
+                answers={},
+                edits={},
+                note="",
             )
     answer = await validate_in_app_answer(
-        druks_db, run, account_id=admin.account_id, control="approve", answers={}, note=""
+        druks_db, run, account_id=admin.account_id, control="approve", answers={}, edits={}, note=""
     )
     assert answer["action"] == "approve"
     with pytest.raises(HTTPException):
@@ -1369,10 +1375,16 @@ async def test_a_review_s_approver_answers_in_place_of_the_number_s_admin(druks_
 
     with pytest.raises(AnswerNotAllowedError, match="Only paulo@example.com can answer"):
         await validate_in_app_answer(
-            druks_db, run, account_id=admin.account_id, control="approve", answers={}, note=""
+            druks_db,
+            run,
+            account_id=admin.account_id,
+            control="approve",
+            answers={},
+            edits={},
+            note="",
         )
     answer = await validate_in_app_answer(
-        druks_db, run, account_id=approver.id, control="approve", answers={}, note=""
+        druks_db, run, account_id=approver.id, control="approve", answers={}, edits={}, note=""
     )
     assert answer["action"] == "approve"
 

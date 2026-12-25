@@ -16,9 +16,9 @@ change.
 - **It does the work with your tools.** Claude Code or Codex, with your own
   Claude or OpenAI account, in a sandbox, on your real repositories. You see
   the cost after every step.
-- **You make the call.** The run stops and asks you before it changes anything:
-  Approve, Change or Stop. It waits up to 14 days, and no agent runs while it
-  waits.
+- **You make the call.** The run stops and asks you before it changes
+  anything: Approve, Request changes or Reject. It waits up to 14 days, and no
+  agent runs while it waits.
 
 ## What a run looks like
 

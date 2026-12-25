@@ -32,7 +32,7 @@ const result: FeedItem = {
   payload: { run: 'run-ten', artifact_id: 'saved-ten', summary: 'The pump ran hot.' },
 }
 const app: App = {
-  name: 'field_notes', builtin: false, description: '', icon: 'box', hasFrontend: false,
+  name: 'field_notes', builtin: false, description: '', icon: 'box', hasFrontend: false, hasAppFile: false,
   subjectTypes: ['note'], navigation: [], pages: [], operations: [],
 }
 const defaultPreferences = {
@@ -276,7 +276,7 @@ it('shows past request facts and preserves filters and selection after returning
   history.mockResolvedValue({ items: [{ ...result, topic: 'workflow.parked',
     payload: { ...result.payload, artifact_id: null, gate: 'review',
       input_requested_at: '2026-09-09T15:00:00.123456Z', input_request: {
-      presentation: 'in_app', controls: [{ id: 'approve', note_required: false }], context: 'Recorded context',
+      presentation: 'in_app', controls: [{ id: 'approve', label: 'Approve', note_required: false }], context: 'Recorded context',
     } } }], cursor: '10:20:10', nextCursor: null })
   mount()
   fireEvent.click(await screen.findByRole('button', { name: /Pump A.*Input requested/ }))
@@ -301,7 +301,7 @@ it('shows a recorded block context through the app pages, with no status it neve
   history.mockResolvedValue({ items: [{ ...result, topic: 'workflow.parked',
     payload: { ...result.payload, artifact_id: null, gate: 'review',
       input_requested_at: '2026-09-09T15:00:00.123456Z', input_request: {
-      presentation: 'in_app', controls: [{ id: 'approve', note_required: false }], context: [
+      presentation: 'in_app', controls: [{ id: 'approve', label: 'Approve', note_required: false }], context: [
         { block: 'facts', title: '', facts: [
           { label: 'Pump', value: { value: 'text', text: 'Pump A', description: '', link: note } },
           { label: 'Work', value: { value: 'subject_status', subject: { subjectType: 'note', subjectId: '7' }, working: 'summarizing' } },

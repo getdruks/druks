@@ -1,7 +1,7 @@
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query'
 import { act, cleanup, fireEvent, render, screen, waitFor, within } from '@testing-library/react'
 import { afterEach, describe, expect, it, vi } from 'vitest'
-import { Router } from 'wouter'
+import { Route, Router } from 'wouter'
 import { memoryLocation } from 'wouter/memory-location'
 
 import { api } from '../api/client'
@@ -468,6 +468,23 @@ describe('values', () => {
     expect(container.querySelector('.dui-number-danger')).toBeTruthy()
   })
 
+  it('marks the numbers on the page of one row, and on no other page', () => {
+    const numbers: Block[] = [
+      { block: 'metrics', title: '', metrics: [{ label: 'Visits', value: NUMBER, description: 'in 6 days' }] },
+    ]
+    const list = renderBlocks(numbers)
+    expect(list.container.querySelector('.dui-metrics')).toBeTruthy()
+    expect(list.container.querySelector('.dui-metrics-row-page')).toBeNull()
+    list.unmount()
+
+    const { hook } = memoryLocation({ path: '/field_notes/notes/7' })
+    const row = render(
+      <Router hook={hook}>
+        <Route path="/field_notes/notes/:note_id"><Blocks blocks={numbers} /></Route>
+      </Router>,
+    )
+    expect(row.container.querySelector('.dui-metrics-row-page')).toBeTruthy()
+  })
 })
 
 describe('Table', () => {
@@ -568,6 +585,15 @@ describe('Table', () => {
     expect(screen.getByRole('img', { name: video.name }).querySelector('.lucide-play')).toBeTruthy()
   })
 
+  it('marks the head of the column with the pictures, also when it is not the first one', () => {
+    renderBlocks([{
+      ...peers,
+      columns: [{ label: 'Hour', align: 'start' }, ...peers.columns],
+      rows: [{ cells: [TEXT, { ...shop, image: logo }], detail: '', key: '' }],
+    }])
+    expect(screen.getAllByRole('columnheader').map((head) => 'illustrated' in head.dataset)).toEqual([false, true])
+  })
+
   it('reserves an empty square only in the column with pictures', () => {
     const { container } = renderBlocks([{
       ...peers,
@@ -585,17 +611,24 @@ describe('Table', () => {
       observe() {}
       disconnect() {}
     })
-    const cellWidth = vi.spyOn(Element.prototype, 'clientWidth', 'get').mockReturnValue(100)
+    let cellWidth = 100
+    const innerWidth = vi.spyOn(Element.prototype, 'clientWidth', 'get').mockImplementation(function (this: Element) {
+      return this.className === 'dui-chips' ? cellWidth : 0
+    })
     const itemWidth = vi.spyOn(HTMLElement.prototype, 'offsetWidth', 'get').mockImplementation(function (this: HTMLElement) {
       return this.tagName === 'BUTTON' ? 20 : 60
     })
     try {
       const chips = [{ ...shop, image: logo }, { ...shop, text: 'Desk' }, { ...shop, text: 'Store' }]
       renderBlocks([{ ...peers, rows: [{ cells: [chips], detail: '', key: '' }] }])
-      cellWidth.mockReturnValue(200)
+      cellWidth = 200
       act(() => resize())
       expect(screen.queryByRole('button', { name: /^\+/ })).toBeNull()
-      cellWidth.mockReturnValue(100)
+      // The first chip stays in a cell that is too narrow for it.
+      cellWidth = 40
+      act(() => resize())
+      expect(screen.getByRole('button', { name: '+2' })).toBeTruthy()
+      cellWidth = 100
       act(() => resize())
       const more = screen.getByRole('button', { name: '+2' })
       expect(more.title).toBe('Desk, Store')
@@ -607,7 +640,7 @@ describe('Table', () => {
       expect(document.activeElement).toBe(store)
       expect(store.getAttribute('href')).toBe('/field_notes/notes/9')
     } finally {
-      cellWidth.mockRestore()
+      innerWidth.mockRestore()
       itemWidth.mockRestore()
       vi.unstubAllGlobals()
     }
@@ -842,6 +875,16 @@ describe('Table', () => {
       expect(screen.getByRole('checkbox', { name: 'Select Peer 11', checked: true })).toBeTruthy()
     })
 
+    it('starts at the first page when a filter of the page changes', () => {
+      const { hook, searchHook, navigate } = memoryLocation({ path: '/field_notes?team=a' })
+      render(<Router hook={hook} searchHook={searchHook}><Blocks blocks={[{ ...peers, rows: peerRows(25) }]} /></Router>)
+      fireEvent.click(screen.getByRole('button', { name: 'Next' }))
+      expect(screen.getByText('11 to 20 of 25')).toBeTruthy()
+
+      act(() => navigate('/field_notes?team=b'))
+      expect(screen.getByText('1 to 10 of 25')).toBeTruthy()
+    })
+
     it('shows the last page when a fresh read has fewer rows than the open page needs', () => {
       const table = { ...peers, rows: peerRows(25) }
       const { rerender } = render(<Blocks blocks={[table]} />)
@@ -903,12 +946,16 @@ describe('Chart', () => {
 })
 
 describe('Chart kinds', () => {
-  function chart(kind: 'line' | 'bar' | 'area' | 'pie', points: number[]): Block {
+  function chart(
+    kind: 'line' | 'bar' | 'area' | 'pie',
+    points: number[],
+    categories = points.map((_point, index) => `c${index}`),
+  ): Block {
     return {
       block: 'chart',
       kind,
       title: '',
-      categories: points.map((_point, index) => `c${index}`),
+      categories,
       series: [{ label: 's', points }],
       categoryLabel: '',
       valueLabel: '',
@@ -926,6 +973,21 @@ describe('Chart kinds', () => {
 
     const area = renderBlocks([chart('area', [1, 2])])
     expect(area.container.querySelector('polygon.dui-chart-area')).toBeTruthy()
+  })
+
+  it.each(['bar', 'line', 'pie'] as const)('gives each of two categories with one name its place in a %s', (kind) => {
+    const logged = vi.spyOn(console, 'error').mockImplementation(() => {})
+    const { container } = renderBlocks([chart(kind, [1, 2], ['Acme', 'Acme'])])
+
+    expect(logged).not.toHaveBeenCalled()
+    expect(container.querySelectorAll('.dui-chart-data tbody tr')).toHaveLength(2)
+    logged.mockRestore()
+  })
+
+  it('writes the number above each bar of one series', () => {
+    const { container } = renderBlocks([chart('bar', [1200, 0])])
+    const numbers = container.querySelectorAll('.dui-chart-bar-values > span')
+    expect(Array.from(numbers, (number) => number.textContent)).toEqual(['1,200', '0'])
   })
 
   it('marks a series of one point, which no line could show', () => {

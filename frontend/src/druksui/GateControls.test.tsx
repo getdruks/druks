@@ -26,7 +26,7 @@ const GATE: Gate = {
   parkedAt: '2026-08-29T09:14:02Z',
   ask: {
     presentation: 'in_app',
-    controls: [{ id: 'approve', note_required: false }, { id: 'request_changes', note_required: false }],
+    controls: [{ id: 'approve', label: 'Approve', note_required: false }, { id: 'request_changes', label: 'Request changes', note_required: false }],
     questions: [
       {
         id: 'scope',
@@ -202,14 +202,14 @@ describe('GateControls', () => {
       </QueryClientProvider>,
     )
     fireEvent.click(await screen.findByText('Approve'))
-    expect(await screen.findByText('Answer sent.')).toBeTruthy()
+    expect((await screen.findByRole('status')).textContent).toBe('Answer sent for Plan.')
     expect(screen.queryByText('Approve')).toBeNull()
     await waitFor(() => expect(getGate).toHaveBeenCalledTimes(3))
     expect(onAnswer).not.toHaveBeenCalled()
 
     await act(async () => closeGate(CLOSED))
     await waitFor(() => expect(onAnswer).toHaveBeenCalled())
-    expect(screen.getByText('Answer sent.')).toBeTruthy()
+    expect(screen.getByRole('status').textContent).toBe('Answer sent for Plan.')
   })
 
   it('warns and reads the request again when someone answered the round first', async () => {
@@ -224,7 +224,7 @@ describe('GateControls', () => {
     await waitFor(() => expect(showMessage).toHaveBeenCalledWith({
       role: 'alert', text: 'This input request has changed.',
     }))
-    expect(screen.queryByText('Answer sent.')).toBeNull()
+    expect(screen.queryByRole('status')).toBeNull()
     await waitFor(() => expect(getGate).toHaveBeenCalledTimes(2))
     expect(screen.getByText('Approve')).toBeTruthy()
   })
@@ -261,10 +261,10 @@ describe('GateControls', () => {
     mockAcceptedAnswer()
     renderControls()
     fireEvent.click(await screen.findByText('Approve'))
-    expect(await screen.findByText('Answer sent.')).toBeTruthy()
+    expect((await screen.findByRole('status')).textContent).toBe('Answer sent for Plan.')
     await waitFor(() => expect(getGate).toHaveBeenCalledTimes(2))
     expect(screen.queryByText('The input request is unavailable.')).toBeNull()
-    expect(screen.getByText('Answer sent.')).toBeTruthy()
+    expect(screen.getByRole('status').textContent).toBe('Answer sent for Plan.')
   })
 
   it.each([404, 409])('removes a cached request when the server returns %s', async (status) => {

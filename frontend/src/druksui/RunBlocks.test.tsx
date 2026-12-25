@@ -51,17 +51,31 @@ describe('SubjectActivity', () => {
     expect(screen.getByRole('link', { name: 'Draft' }).getAttribute('href')).toBe('/field_notes/copy/8')
     expect(lines[2]?.querySelector('blockquote')?.textContent).toBe('Add a date.')
   })
+
+  it('says so when nothing happened yet', () => {
+    renderBlocks([{
+      block: 'subject_activity', subject: { subjectType: 'note', subjectId: '7' }, limit: 100, lines: [],
+    }])
+
+    expect(screen.getByText('Nothing happened yet.')).toBeTruthy()
+  })
 })
 
 describe('Timeline', () => {
-  it('shows the items in the order Druks ordered them', () => {
+  it('shows the items in the order Druks ordered them, each with its day and hour', () => {
     const { container } = renderBlocks([
       {
         block: 'timeline',
         title: 'Sweep',
         items: [
-          { when: '2026-08-29T09:00:00Z', title: 'Run started', description: '', status: ACTIVE },
-          { when: '2026-08-29T10:00:00Z', title: 'Run finished', description: '', status: DONE },
+          { when: '2026-08-29T09:00:00Z', title: 'Run started', description: '', status: ACTIVE, link: null },
+          {
+            when: '2026-08-29T10:00:00Z', title: 'Run finished', description: 'Report needs you', status: DONE, link: null,
+            descriptionLink: {
+              block: 'link', label: '', page: '', url: '', arguments: {},
+              subject: { subjectType: 'report', subjectId: '4' },
+            },
+          },
         ],
       },
     ])
@@ -72,6 +86,10 @@ describe('Timeline', () => {
     )
     expect(titles).toEqual(['Run started', 'Run finished'])
     expect(screen.getByText('active')).toBeTruthy()
+    expect(Array.from(container.querySelectorAll('time'), (time) => time.textContent)).toEqual([
+      'Sat 29 Aug, 09:00', 'Sat 29 Aug, 10:00',
+    ])
+    expect(screen.getByRole('link', { name: 'Report needs you' }).getAttribute('href')).toBe('/field_notes/report/4')
   })
 
   it('opens a status link from a timeline item', () => {
@@ -97,6 +115,7 @@ describe('Timeline', () => {
                 subject: null,
               },
             },
+            link: null,
           },
         ],
       },

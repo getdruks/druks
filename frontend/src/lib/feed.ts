@@ -1,4 +1,4 @@
-import { CircleCheck, CircleDot, CircleX, Clock3, MessageCircleQuestion, MessageSquareReply, Square, type LucideIcon } from 'lucide-react'
+import { CircleCheck, CircleDot, CircleX, Clock3, MessageCircleQuestion, MessageSquareReply, RefreshCw, Square, type LucideIcon } from 'lucide-react'
 import type { EventTopic, FeedItem } from '../api/types'
 import { getAppUI, type Tone } from '../apps/registry'
 import { zonedParts } from './format'
@@ -10,6 +10,7 @@ const LIFECYCLE_VERBS: Record<string, string> = {
   'workflow.finished': 'finished',
   'workflow.failed': 'failed',
   'workflow.cancelled': 'cancelled',
+  'workflow.retried': 'started again',
 }
 
 const LIFECYCLE_ICONS: Record<string, LucideIcon> = {
@@ -19,6 +20,7 @@ const LIFECYCLE_ICONS: Record<string, LucideIcon> = {
   'workflow.finished': CircleCheck,
   'workflow.failed': CircleX,
   'workflow.cancelled': Square,
+  'workflow.retried': RefreshCw,
 }
 
 export interface EventLine {

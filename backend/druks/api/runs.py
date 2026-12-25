@@ -84,7 +84,9 @@ async def resume_run(
         raise HTTPException(status.HTTP_403_FORBIDDEN, str(error)) from error
     except InvalidChoiceError as error:
         raise HTTPException(status.HTTP_422_UNPROCESSABLE_CONTENT, str(error)) from error
-    await run.resume(**resume_payload)
+    if not await run.resume(**resume_payload):
+        # Another answer took the round, so the question is closed for this one.
+        raise HTTPException(status.HTTP_409_CONFLICT, "run is not waiting on an in-app decision")
 
 
 # The "agent" tag also derives each route below into an MCP tool: its docstring

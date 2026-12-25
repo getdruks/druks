@@ -15,8 +15,7 @@
   height: 60px;
 }
 
-.dui-table-block .dui-table:has(.dui-illustrated) thead th:not(.dui-table-select):first-of-type,
-.dui-table-block .dui-table:has(.dui-illustrated) thead .dui-table-select + th {
+.dui-table-block .dui-table thead th[data-illustrated]:not([data-illustrated] ~ th) {
   width: 43%;
 }
 
@@ -48,7 +47,7 @@
   width: 44px;
   height: 44px;
   object-fit: cover;
-  border-radius: 6px;
+  border-radius: var(--dui-radius-control);
   color: var(--druks-color-text-tertiary);
   background: var(--druks-color-surface-subtle);
 }
@@ -87,7 +86,7 @@
   gap: 4px;
   min-height: 22px;
   padding-inline: 6px;
-  border-radius: 6px;
+  border-radius: var(--dui-radius-control);
   background: var(--druks-color-text-primary);
   color: var(--druks-color-surface);
   font-size: 12.5px;
@@ -101,8 +100,37 @@
   overflow-wrap: anywhere;
 }
 
+.dui-chips:not([data-open]) > .dui-chip:first-child:has(+ .dui-chip-count) {
+  flex: 0 1 auto;
+  min-width: 0;
+}
+
+.dui-chips:not([data-open]) .dui-chip > :last-child {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
 .dui-chip .dui-thumbnail { width: 18px; height: 18px; border-radius: 4px; }
 .dui-chip-link { color: inherit; text-decoration: none; }
 .dui-chip-link:hover { text-decoration: underline; }
 .dui-chip:focus-within { outline: 2px solid currentColor; outline-offset: -2px; }
 .dui-chips .dui-chip-count { flex: none; font-size: 13px; font-variant-numeric: tabular-nums; }
+
+.dui-chart-plot-box { position: relative; }
+.dui-chart-plot-box:has(> .dui-chart-bar-values) { margin-top: 26px; }
+
+.dui-chart-bar-values > span {
+  position: absolute;
+  margin-bottom: 6px;
+  overflow: hidden;
+  color: var(--druks-color-text-primary);
+  font-size: 13.5px;
+  font-weight: 500;
+  line-height: 18px;
+  font-variant-numeric: tabular-nums;
+  text-align: center;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}

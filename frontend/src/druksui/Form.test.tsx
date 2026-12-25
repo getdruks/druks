@@ -43,7 +43,7 @@ const PAGES: PageEntry[] = [
 ]
 const OPERATIONS: Operation[] = [
   { id: 'write_note', method: 'POST', path: '/api/field_notes/notes' },
-  { id: 'edit_note', method: 'POST', path: '/api/field_notes/actions/records/note/{row_id}/edit' },
+  { id: 'edit_note', method: 'PATCH', path: '/api/field_notes/actions/records/note/{row_id}/edit' },
   { id: 'clear_gist', method: 'POST', path: '/api/field_notes/notes/{note_id}/gist' },
   { id: 'summarize', method: 'POST', path: '/api/field_notes/notes/{note_id}/summary' },
 ]
@@ -88,6 +88,7 @@ const ROSTER: App[] = [
     builtin: false,
     subjectTypes: [],
     hasFrontend: false,
+    hasAppFile: false,
     navigation: [],
     pages: [...PAGES, {
       name: 'new_note',
@@ -549,7 +550,7 @@ describe('one in-place form for reading and editing', () => {
     fireEvent.click(await screen.findByRole('link', { name: 'Edit' }))
     const input = await screen.findByLabelText<HTMLInputElement>('Author')
     fireEvent.change(input, { target: { value: 'Draft' } })
-    queryClient.setQueryData(pageQueryKey('field_notes', '/notes/new', 'edit=1'), {
+    queryClient.setQueryData(pageQueryKey('field_notes', '/notes/new', ''), {
       ...noteWithForm([{ ...AUTHOR, value: 'Bo' }]), title: 'Changed note',
     })
 
@@ -743,7 +744,7 @@ describe('in-place editing of a generated row', () => {
     expect(save.closest('.dui-page-head')).toBeTruthy()
     fireEvent.click(save)
     await screen.findByText('Fan fixed')
-    expect(callOperation).toHaveBeenCalledWith('POST', '/api/field_notes/actions/records/note/7/edit', {
+    expect(callOperation).toHaveBeenCalledWith('PATCH', '/api/field_notes/actions/records/note/7/edit', {
       body: 'Fan fixed',
     })
     expect(memory.history.at(-1)).toBe('/field_notes/notes/new')
@@ -763,7 +764,7 @@ describe('in-place editing of a generated row', () => {
     fireEvent.click(screen.getByRole('button', { name: 'Save' }))
 
     await waitFor(() => expect(callOperation).toHaveBeenCalledWith(
-      'POST', '/api/field_notes/actions/records/note/7/edit', { body: '' },
+      'PATCH', '/api/field_notes/actions/records/note/7/edit', { body: '' },
     ))
   })
 
@@ -775,7 +776,7 @@ describe('in-place editing of a generated row', () => {
     fireEvent.click(await screen.findByRole('button', { name: 'Save' }))
 
     await screen.findByRole('link', { name: 'Edit' })
-    expect(callOperation).toHaveBeenCalledWith('POST', '/api/field_notes/actions/records/note/7/edit', {})
+    expect(callOperation).toHaveBeenCalledWith('PATCH', '/api/field_notes/actions/records/note/7/edit', {})
     expect(memory.history.at(-1)).toBe('/field_notes/notes/new')
     expect(screen.getByRole('status').textContent).toBe('Rack 3 saved.')
   })
@@ -791,7 +792,18 @@ describe('in-place editing of a generated row', () => {
     fireEvent.click(screen.getByRole('button', { name: 'Save' }))
 
     await waitFor(() => expect(callOperation).toHaveBeenCalledWith(
-      'POST', '/api/field_notes/actions/records/note/7/edit', {},
+      'PATCH', '/api/field_notes/actions/records/note/7/edit', {},
+    ))
+  })
+
+  it('sends every field when the operation is a POST', async () => {
+    const saveNote = action({ operation: 'summarize', arguments: { note_id: 7 } })
+    renderBlocks([form([BODY, AUTHOR], saveNote, { layout: 'inplace' })])
+    fireEvent.change(screen.getByLabelText('Note'), { target: { value: 'Fan noise' } })
+    fireEvent.click(screen.getByRole('button', { name: 'Save' }))
+
+    await waitFor(() => expect(callOperation).toHaveBeenCalledWith(
+      'POST', '/api/field_notes/notes/7/summary', { body: 'Fan noise', author: 'Ana' },
     ))
   })
 
@@ -882,47 +894,56 @@ describe('in-place editing of a generated row', () => {
     await screen.findByText('Fan noise')
   })
 
-  it('starts a second edit with the values from Save', async () => {
-    readPage
-      .mockResolvedValueOnce(note)
-      .mockResolvedValueOnce(note)
-      .mockResolvedValueOnce(rowPage('Fan fixed'))
-      .mockResolvedValueOnce(rowPage('Fan fixed'))
-    const { queryClient } = renderPage()
+  it('starts a second edit at once with the values from Save, and sends no edit in a read', async () => {
+    readPage.mockResolvedValueOnce(note).mockResolvedValueOnce(note).mockResolvedValue(rowPage('Fan fixed'))
+    renderPage()
     fireEvent.click(await screen.findByRole('link', { name: 'Edit' }))
     fireEvent.change(await screen.findByLabelText('Note'), { target: { value: 'Fan fixed' } })
     fireEvent.click(screen.getByRole('button', { name: 'Save' }))
-    const edit = await screen.findByRole('link', { name: 'Edit' })
-    expect(queryClient.getQueryData(pageQueryKey('field_notes', '/notes/new', 'edit=1'))).toEqual(note)
-    fireEvent.click(edit)
-    expect(screen.queryByRole('button', { name: 'Save' })).toBeNull()
-    expect(await screen.findByDisplayValue('Fan fixed')).toBeTruthy()
+    fireEvent.click(await screen.findByRole('link', { name: 'Edit' }))
+    expect(screen.getByDisplayValue('Fan fixed')).toBeTruthy()
+    expect(readPage).not.toHaveBeenCalledWith('field_notes', '/notes/new', 'edit=1')
   })
 
-  async function cancelEmptyEdit() {
-    readPage.mockResolvedValueOnce(rowPage('')).mockResolvedValueOnce(note)
-    renderPage('/field_notes/notes/new?edit=1')
-    fireEvent.click(await screen.findByRole('link', { name: 'Cancel' }))
-    return screen.findByRole('link', { name: 'Edit' })
-  }
-
-  it('waits for the saved text on a second edit of an empty note', async () => {
-    const edit = await cancelEmptyEdit()
-    readPage.mockResolvedValue(note)
-    fireEvent.click(edit)
-    expect(screen.getByText('loading Field Notes')).toBeTruthy()
-    expect(screen.queryByLabelText('Note')).toBeNull()
-    expect(screen.queryByRole('button', { name: 'Save' })).toBeNull()
-    expect(await screen.findByDisplayValue('Fan noise')).toBeTruthy()
+  it('keeps an empty note on screen on Edit and fills its input from the read that Edit starts', async () => {
+    readPage.mockResolvedValueOnce(rowPage('')).mockResolvedValue(note)
+    renderPage()
+    fireEvent.click(await screen.findByRole('link', { name: 'Edit' }))
+    expect(screen.queryByText('loading Field Notes')).toBeNull()
+    const input = screen.getByLabelText<HTMLTextAreaElement>('Note')
+    expect(input.value).toBe('')
+    await waitFor(() => expect(input.value).toBe('Fan noise'))
   })
 
-  it('shows the error without the empty form when the second edit cannot read the note', async () => {
-    const edit = await cancelEmptyEdit()
-    readPage.mockRejectedValue(new Error('Read failed'))
-    fireEvent.click(edit)
-    await screen.findByText('Read failed', {}, { timeout: 3000 })
-    expect(screen.queryByLabelText('Note')).toBeNull()
-    expect(screen.queryByRole('button', { name: 'Save' })).toBeNull()
+  it('keeps the form on screen when the read that Edit starts fails', async () => {
+    readPage.mockResolvedValueOnce(note).mockRejectedValue(new Error('Read failed'))
+    renderPage()
+    fireEvent.click(await screen.findByRole('link', { name: 'Edit' }))
+    // The first read of the page, then the three tries of the read that Edit starts.
+    await waitFor(() => expect(readPage).toHaveBeenCalledTimes(4), { timeout: 3000 })
+    await act(async () => {})
+    expect(screen.getByDisplayValue('Fan noise')).toBeTruthy()
+    expect(screen.queryByText('Read failed')).toBeNull()
+  })
+
+  it('shows the other action of the form before Cancel in the header, and Save after it', async () => {
+    readPage.mockResolvedValue(rowPage('Fan noise', [action({ label: 'Remove note', tone: 'danger' })]))
+    const { container } = renderPage('/field_notes/notes/new?edit=1')
+    await screen.findByRole('button', { name: 'Remove note' })
+    const controls = container.querySelectorAll('.dui-page-actions a, .dui-page-actions button')
+    expect(Array.from(controls, (control) => control.textContent)).toEqual(['Remove note', 'Cancel', 'Save'])
+  })
+
+  it('sends no value of a multi-select when the person takes a check back', async () => {
+    renderBlocks([form([{ ...REPOS, value: ['acme/api', 'beta/docs'] }], editNote, { layout: 'inplace' })])
+    const first = screen.getByLabelText('acme/api')
+    fireEvent.click(first)
+    fireEvent.click(first)
+    fireEvent.click(screen.getByRole('button', { name: 'Save' }))
+
+    await waitFor(() => expect(callOperation).toHaveBeenCalledWith(
+      'PATCH', '/api/field_notes/actions/records/note/7/edit', {},
+    ))
   })
 
   it('shows a danger action in the header as quiet text and asks before sending', async () => {
@@ -1292,6 +1313,19 @@ describe('submitting a form', () => {
     })
   })
 
+  it('sends a value that the person goes back to from a live form, and no other field', async () => {
+    const editNote = action({ operation: 'edit_note', arguments: { row_id: '7' }, refresh: 'none' })
+    renderBlocks([form([BODY, AUTHOR], editNote, { submit: 'change' })])
+    const author = screen.getByLabelText('Author')
+    for (const name of ['Sam', 'Ana']) {
+      fireEvent.change(author, { target: { value: name } })
+      await act(async () => { fireEvent.blur(author) })
+    }
+
+    const path = '/api/field_notes/actions/records/note/7/edit'
+    expect(callOperation.mock.calls).toEqual([['PATCH', path, { author: 'Sam' }], ['PATCH', path, { author: 'Ana' }]])
+  })
+
   it('shows no bar after a live form succeeds', async () => {
     callOperation.mockResolvedValueOnce({ message: 'Draft saved.' })
     renderBlocks([form([BODY], action({ refresh: 'none' }), { submit: 'change' })])
@@ -1478,7 +1512,7 @@ describe('submitting a form', () => {
 
     await waitFor(() => expect(callOperation).toHaveBeenCalled())
     expect(callOperation).toHaveBeenCalledWith('POST', '/api/field_notes/notes', {
-      repos: ['beta/docs', 'acme/web'],
+      repos: ['acme/web', 'beta/docs'],
     })
   })
 

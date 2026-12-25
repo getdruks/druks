@@ -38,6 +38,7 @@ const ROSTER = [
     builtin: false,
     subjectTypes: ['note'],
     hasFrontend: false,
+    hasAppFile: false,
     navigation: [],
     operations: [],
     pages: [{

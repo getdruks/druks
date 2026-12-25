@@ -6,7 +6,7 @@ import { Link } from 'wouter'
 
 import { App } from './App'
 import { api, identityApi } from './api/client'
-import type { Identity, App as InstalledApp, PersonalSettings, WorkflowMap } from './api/types'
+import type { Identity, App as InstalledApp, PersonalSettings } from './api/types'
 import { registerAppUI } from './apps/registry'
 import { Page } from './components/Page'
 import { GateControls } from './druksui/GateControls'
@@ -23,7 +23,6 @@ vi.mock('./api/client', () => ({
     listApps: vi.fn(),
     listNotifications: vi.fn().mockResolvedValue([]),
     getAppSettings: vi.fn(),
-    readWorkflowMap: vi.fn(),
     getPersonalSettings: vi.fn(),
     updatePersonalSettings: vi.fn(),
   },
@@ -95,6 +94,7 @@ const roster: InstalledApp[] = [
     builtin: false,
     subjectTypes: [],
     hasFrontend: false,
+    hasAppFile: false,
     navigation: [
       ['/notes', 'Overview'],
       ['/notes/history', 'History'],
@@ -109,6 +109,7 @@ const roster: InstalledApp[] = [
     builtin: false,
     subjectTypes: [],
     hasFrontend: true,
+    hasAppFile: false,
     navigation: [],
     pages: [],
     operations: [],
@@ -120,6 +121,7 @@ const roster: InstalledApp[] = [
     builtin: false,
     subjectTypes: [],
     hasFrontend: false,
+    hasAppFile: false,
     navigation: [['/headless', 'Overview']],
     pages: [],
     operations: [],
@@ -142,6 +144,7 @@ registerAppUI({
     { path: '/notes/review', render: () => <GateControls run="review" /> },
     { path: '/notes/history', render: () => <h1>Note history</h1> },
   ],
+  parentPath: (location) => (location === '/notes/one' ? '/notes' : undefined),
 })
 
 const onboardingId = '01995a3c-0000-7000-8000-000000000001'
@@ -197,7 +200,6 @@ beforeEach(() => {
   vi.mocked(identityApi.me).mockResolvedValue(identity)
   vi.mocked(api.listApps).mockResolvedValue(roster)
   vi.mocked(api.getAppSettings).mockResolvedValue({ allowedEfforts: [], apps: [], channels: [] })
-  vi.mocked(api.readWorkflowMap).mockResolvedValue({})
   setViewport(1280)
 })
 
@@ -496,7 +498,7 @@ describe('command center navigation', () => {
     vi.mocked(api.dashboardWaiting).mockResolvedValueOnce({ total: 1, byApp: { notes: 1 }, byPage: { '/notes': 1 } })
     vi.mocked(api.getGate).mockResolvedValue({
       run: 'review', gate: 'review', parkedAt, artifact: null,
-      ask: { presentation: 'in_app', controls: [{ id: 'approve', note_required: false }] },
+      ask: { presentation: 'in_app', controls: [{ id: 'approve', label: 'Approve', note_required: false }] },
     })
     vi.mocked(api.answerGate).mockImplementation(async () => {
       // The workflow takes the answer, so the next read finds the gate closed.
@@ -675,26 +677,15 @@ describe('command center navigation', () => {
     expect(screen.queryByRole('navigation', { name: 'App path' })).toBeNull()
   })
 
-  it('shows the gear after the read of the map, opens Details beside the column, and opens the settings form of an app with no file', async () => {
+  it('opens Details beside the column from the gear of an App file, and the settings form of an app with no file', async () => {
+    vi.mocked(api.listApps).mockResolvedValueOnce([{ ...roster[0]!, hasAppFile: true }, ...roster.slice(1)])
     vi.mocked(api.getAppSettings).mockResolvedValueOnce({
       allowedEfforts: [], channels: [],
       apps: roster.map((app) => ({ ...app, bot: null, botAccess: null, instructions: [], workflows: [], settings: [] })),
     })
-    let finish!: (map: WorkflowMap) => void
-    vi.mocked(api.readWorkflowMap).mockReturnValueOnce(new Promise((resolve) => { finish = resolve }))
     renderApp()
     const sidebar = within(screen.getByRole('complementary', { name: 'Druks navigation' }))
     const column = await sidebar.findByRole('navigation', { name: 'Notes pages' })
-    expect(within(column).queryByRole('link', { name: 'Notes app settings' })).toBeNull()
-    const notes = {
-      kind: 'App' as const, name: 'notes', title: 'Notes', file: 'notes.yaml', description: null,
-      uses: [], workflows: [], records: {}, problems: 0, agentId: null, inputs: [], outputs: [],
-      event: null, live: 0, isIdle: false, hasSignIn: false, isConnected: false,
-    }
-    await act(async () => finish({
-      'App:notes': notes,
-      'App:external': { ...notes, name: 'external', title: 'External', file: null },
-    }))
     fireEvent.click(await within(column).findByRole('link', { name: 'Notes app settings' }))
     expect(window.location.pathname).toBe('/apps/notes/settings/details')
     expect(sidebar.getByRole('navigation', { name: 'Notes pages' })).toBe(column)
@@ -986,14 +977,17 @@ describe('command center navigation', () => {
     expect(window.location.pathname).toBe('/onboarding')
   })
 
-  it.each(['/workflows', '/agents', '/schedules', '/browsers', '/events', '/usage'])(
-    'stays on %s when you press Escape',
-    (path) => {
-      renderApp(path)
-      fireEvent.keyDown(window, { key: 'Escape' })
-      expect(window.location.pathname).toBe(path)
-    },
-  )
+  it('stays on the page when you press Escape in a field, and opens its parent when you press it outside one', async () => {
+    renderApp('/notes/one')
+    await screen.findByRole('heading', { name: 'Note detail' })
+    const field = document.body.appendChild(document.createElement('input'))
+    fireEvent.keyDown(field, { key: 'Escape' })
+    expect(window.location.pathname).toBe('/notes/one')
+    field.remove()
+    fireEvent.keyDown(window, { key: 'Escape' })
+    await screen.findByRole('heading', { name: 'Notes home' })
+    expect(window.location.pathname).toBe('/notes')
+  })
 
   it('returns focus to the opener when the phone drawer closes', async () => {
     setViewport(375)

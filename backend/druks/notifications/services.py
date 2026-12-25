@@ -85,15 +85,7 @@ async def get_rendered_ask(session: AsyncSession, run: Run) -> dict:
             artifact = await session.get(Artifact, ask["artifact_id"])
             with contextlib.suppress(ArtifactContentMissing):
                 blocks.append(ui.Markdown(await artifact.read_content()))
-        labels = {
-            control["id"]: control["id"].replace("_", " ").capitalize()
-            for control in ask["controls"]
-        }
-        if ask.get("approves"):
-            labels |= {"continue": "Approve", "stop": "Reject"}
-        actions = [
-            {"id": control["id"], "label": labels[control["id"]]} for control in ask["controls"]
-        ]
+        actions = [{"id": control["id"], "label": control["label"]} for control in ask["controls"]]
         fields = []
         if "answers" in ask["reply_fields"]:
             for question in ask["questions"]:
@@ -330,8 +322,8 @@ async def validate_in_app_answer(
     account_id: str | None,
     control: str,
     answers: dict[str, str],
+    edits: dict[str, str],
     note: str,
-    edits: dict[str, str] | None = None,
     has_note_input: bool = False,
 ) -> dict:
     # The workflows import this module. Thus this import cannot be at the top.
@@ -380,7 +372,11 @@ async def validate_in_app_answer(
         "answered_by": account.username if account else "",
     }
     # Only Approve saves a text. Each other control leaves the texts as the question showed them.
-    if control == "continue" and edits:
+    if edits and control != "continue":
+        raise InvalidChoiceError(
+            f"The control {control!r} saves no text. Send 'edits' only with the control 'continue'."
+        )
+    if edits:
         shown = {text["name"]: text for text in ask.get("editable_texts", [])}
         changes = {}
         for name, value in edits.items():
@@ -510,13 +506,14 @@ async def respond_to_notification(
     has_note_input = False
     if has_inputs:
         names = [field["name"] for field in notification.fields or []]
-        # A channel can leave an empty input out of a click, so a text that the click
-        # lacks is empty. The answer that the message kept is the text of the question.
-        edits = {
-            name.removeprefix(EDIT_FIELD_PREFIX): values.get(name, "")
-            for name in names
-            if name.startswith(EDIT_FIELD_PREFIX)
-        }
+        if control == "continue":
+            # A channel can leave an empty input out of a click, so a text that the click
+            # lacks is empty. The answer that the message kept is the text of the question.
+            edits = {
+                name.removeprefix(EDIT_FIELD_PREFIX): values.get(name, "")
+                for name in names
+                if name.startswith(EDIT_FIELD_PREFIX)
+            }
         values = notification.get_values(values)
         answers = {
             name.removeprefix(QUESTION_FIELD_PREFIX): value
@@ -540,7 +537,9 @@ async def respond_to_notification(
     # question that is still open. This one must show the click instead.
     if not await notification.mark_acknowledged():
         raise AlreadyAcknowledgedError()
-    await run.resume(**resume_payload)
+    if not await run.resume(**resume_payload):
+        # An answer from another place took the round, so this message closes.
+        raise StaleRoundError()
     if notification.conversation_id:
         await conversation.create_message(
             session,

@@ -15,6 +15,7 @@ function roster(name: string, pages: App['pages']): App[] {
       builtin: false,
       subjectTypes: ['file'],
       hasFrontend: false,
+      hasAppFile: false,
       navigation: [],
       operations: [],
       pages,

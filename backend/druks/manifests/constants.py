@@ -65,3 +65,5 @@ TIMER_WORKFLOW = "druks.manifest_timer"
 SIGN_INS_URL = "/settings/connections?tab=services"
 # How long a poll of a watcher waits before Druks stops it, in seconds.
 TIME_LIMIT = 60
+# What a cell and the page of a row show for a file that someone deleted.
+FILE_GONE = "The file is gone."

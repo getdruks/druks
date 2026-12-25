@@ -7,6 +7,7 @@ from druks.ui import (
     Card,
     ControlsValue,
     EmptyState,
+    Fact,
     Form,
     Link,
     Menu,
@@ -568,6 +569,17 @@ def test_an_action_in_a_table_cell_that_refreshes_its_region_needs_one():
                 )
             ],
         )
+
+
+def test_an_action_in_a_fact_of_a_form_that_refreshes_its_region_needs_one():
+    go = Action(label="Go", operation="write_note", refresh="region")
+    form = Form(
+        fields=[Fact("Do", ControlsValue([go]))],
+        action=Action(label="Save", operation="write_note"),
+    )
+
+    with pytest.raises(ValueError, match="refreshes its region. It is in no region"):
+        Page("x", blocks=[form])
 
 
 def test_a_named_section_can_refresh_from_a_table_cell():

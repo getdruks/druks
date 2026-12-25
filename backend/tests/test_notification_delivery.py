@@ -1954,6 +1954,7 @@ async def test_an_approval_input_shows_the_start_of_a_long_label_and_keeps_each_
 
     async def resume(self, **reply):
         replies.append(reply)
+        return True
 
     monkeypatch.setattr(Run, "resume", resume)
 

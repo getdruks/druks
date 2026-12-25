@@ -67,8 +67,8 @@ async def answer_gate(
 ) -> schemas.GateAnswerResponse:
     """Answer the gate that get_gate showed, and resume the run. parkedAt must echo
     get_gate's value unchanged. A second answer to the same parkedAt reports
-    already_answered. An empty request_changes is valid only when get_gate's ask has
-    context: text that is not blank, or a list of one or more blocks."""
+    already_answered. request_changes needs a note when its control in get_gate's ask has
+    note_required."""
     return await services.answer_gate(
         session,
         run,

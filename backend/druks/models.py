@@ -31,6 +31,7 @@ from druks.registry import get_app_by_module, get_app_name
 
 if TYPE_CHECKING:
     from druks.accounts.models import Account
+    from druks.durable.datastructures import Subject
     from druks.durable.schemas import SubjectStatus, SubjectSummary
     from druks.workflows import Workflow
 
@@ -42,12 +43,6 @@ _CAMEL_BOUNDARY = re.compile(r"(?<=[a-z0-9])(?=[A-Z])|(?<=[A-Z])(?=[A-Z][a-z])")
 def snake_name(name: str) -> str:
     # "ProjectRepo" → "project_repo": the durable identity a class spells itself.
     return _CAMEL_BOUNDARY.sub("_", name).lower()
-
-
-def get_account_id(account: "Account | None") -> str | None:
-    """The id of ``account``, or None for a caller with no account."""
-    if account:
-        return account.id
 
 
 # A StrEnum or Literal column stores its value as text under a CHECK of the allowed
@@ -287,7 +282,7 @@ class StoredSubject(Model):
         caller with no account."""
         # A SQL expression has no truth value.
         # ast-grep-ignore: rule-2
-        return type(self).owner_id is None or self.owner_id == get_account_id(account)
+        return type(self).owner_id is None or self.owner_id == (account and account.id)
 
     @is_visible_to.inplace.expression
     @classmethod
@@ -295,7 +290,7 @@ class StoredSubject(Model):
         # A SQL expression has no truth value.
         # ast-grep-ignore: rule-2
         if cls.owner_id is not None:
-            return cls.owner_id == get_account_id(account)
+            return cls.owner_id == (account and account.id)
         return true()
 
     @classmethod
@@ -304,6 +299,13 @@ class StoredSubject(Model):
     ) -> ColumnElement[bool]:
         """Whether ``subject_id`` names a row of ``account`` in a class with an ``owner_id``."""
         return subject_id.in_(select(cast(cls.id, Text)).where(cls.is_visible_to(account)))
+
+    async def list_related_subjects(
+        self, account: "Account | None"
+    ) -> "Sequence[Subject | StoredSubject]":
+        """The other subjects that ``account`` sees and whose facts ``SubjectActivity``
+        shows with the facts of this row. A row has none by default."""
+        return []
 
     @classmethod
     def _list_app_workflows(cls) -> "list[type[Workflow]]":

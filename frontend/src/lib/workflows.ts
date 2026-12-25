@@ -50,18 +50,7 @@ export function changeReaches(parts: WorkflowMap, key: string) {
   return [...reached].map((id) => parts[id]!)
 }
 
-export function whenItRuns({ runs, record }: MappedWorkflow, events?: WorkflowEvents) {
-  const starts = []
-  if (runs.onDemand) starts.push('On demand')
-  if (runs.onRecordAdd && record) starts.push(`When a ${workflowLabel(record)} is added`)
-  if (runs.onRecordChange?.length) starts.push(`When ${runs.onRecordChange.map(workflowLabel).join(', ')} changes`)
-  if (runs.onSchedule) starts.push(cronWords(runs.onSchedule))
-  if (runs.onEvent) starts.push(eventWords(Object.keys(runs.onEvent), events))
-  if (runs.onWorkflowFinished) starts.push(`After ${runs.onWorkflowFinished.map(workflowLabel).join(', ')}`)
-  return starts.join(' · ') || 'Does not run'
-}
-
-/** When a workflow of an App file starts, in the words of the page of its app. */
+/** What starts a workflow, in words. */
 export function whenItStarts({ runs, record }: MappedWorkflow, events?: WorkflowEvents) {
   const changed = new Set(runs.onRecordChange?.map((change) => change.split('.')[0]!))
   const starts = []

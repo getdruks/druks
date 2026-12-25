@@ -25,6 +25,7 @@ const fieldNotes: App = {
   builtin: false,
   subjectTypes: [],
   hasFrontend: false,
+  hasAppFile: false,
   navigation: [],
   pages: [],
   operations: [],

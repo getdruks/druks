@@ -16,11 +16,13 @@ from druks.chat.service import deliver
 from druks.contrib.software_factory.workflows import Build
 from druks.durable import Run
 from druks.models import Base
+from druks.notifications.clicks import take_choice
 from druks.notifications.datastructures import NotificationState
 from druks.notifications.exceptions import (
     AlreadyAcknowledgedError,
     AnswerNotAllowedError,
     InvalidChoiceError,
+    StaleRoundError,
 )
 from druks.notifications.models import Notification
 from druks.notifications.services import (
@@ -352,6 +354,7 @@ def resume_spy(monkeypatch):
 
     async def _spy(self, **fields):
         calls.append({"id": self.id, **fields})
+        return True
 
     monkeypatch.setattr(Run, "resume", _spy)
     return calls
@@ -372,6 +375,52 @@ async def test_respond_resumes_and_marks_acknowledged(druks_db, resume_spy):
         {"id": run.id, "action": "approve", "answers": {"q1": "a"}, "note": "", "answered_by": ""}
     ]
     assert (await druks_db.get(Notification, notification.id)).state == "acknowledged"
+
+
+async def test_respond_closes_the_round_that_took_an_answer_from_another_place(
+    druks_db, monkeypatch
+):
+    monkeypatch.setattr(Run, "resume", AsyncMock(return_value=False))
+    _, notification = await _parked_notification(druks_db)
+
+    with pytest.raises(StaleRoundError):
+        await respond_to_notification(
+            druks_db,
+            notification.correlation_token,
+            {"control": "approve", "answers": {"q1": "a"}, "note": ""},
+            user_id=None,
+            account_id=None,
+        )
+
+
+async def test_a_click_on_reject_repeats_no_text_that_the_person_changed(druks_db, resume_spy):
+    ask = {
+        **_IN_APP_ASK,
+        "approves": "approval",
+        "controls": [
+            {"id": "continue", "note_required": False},
+            {"id": "stop", "note_required": False},
+        ],
+        "questions": [],
+        "reply_fields": ["action", "answers", "edits"],
+        "editable_texts": [
+            {"name": "message", "label": "Reply", "type": "text", "max_length": 2000, "value": "A"}
+        ],
+    }
+    run, notification = await _account_notification(druks_db, ask=ask)
+
+    _, outcome = await take_choice(
+        druks_db,
+        notification.correlation_token,
+        "stop",
+        user="U1",
+        account_id=run.account_id,
+        values={"edit:message": "B"},
+        person="Ana",
+        escape=str,
+    )
+
+    assert outcome == "Ana chose Reject."
 
 
 async def test_only_the_chat_s_person_answers_in_its_thread(druks_db, resume_spy):

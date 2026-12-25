@@ -56,15 +56,17 @@ function usePageSnapshot(app: string, path: string, filters: string) {
   const snapshot = useQuery({
     queryKey: key,
     queryFn: readPage,
-    // Keep focus while filtering. Other query changes can give the same
-    // path different actions, which must leave the screen at once.
+    // Keep focus while filtering, and on the month arrows of a calendar. Other
+    // query changes can give the same path different actions, which must leave
+    // the screen at once.
     placeholderData: (previous, query) => {
       if (query?.queryKey[1] !== app || query.queryKey[2] !== path) return
       const before = new URLSearchParams(query.queryKey[3])
       const after = new URLSearchParams(filters)
-      for (const field of previous?.filters ?? []) {
-        before.delete(field.name)
-        after.delete(field.name)
+      const names = (previous?.filters ?? []).map((field) => field.name)
+      for (const name of [...names, 'month']) {
+        before.delete(name)
+        after.delete(name)
       }
       return before.toString() === after.toString() ? previous : undefined
     },
@@ -194,6 +196,7 @@ export function AppPage({ app, page }: { app: string; page: string }) {
   const parkedAt = query.get('parkedAt')
   const target = run && parkedAt ? { run, parkedAt } : undefined
   const [formActionsElement, setFormActionsElement] = useState<HTMLDivElement | null>(null)
+  const [extraActionsElement, setExtraActionsElement] = useState<HTMLDivElement | null>(null)
   const roster = useQuery({ queryKey: ['apps'], queryFn: api.listApps, staleTime: 60_000 })
   const installed = roster.data?.find((entry) => entry.name === app)
   const pages = installed?.pages ?? []
@@ -201,6 +204,16 @@ export function AppPage({ app, page }: { app: string; page: string }) {
   const path = location.slice(`/${app}`.length)
   const filters = pageFilterSearch(search)
   const snapshot = usePageSnapshot(app, path, filters)
+
+  const isEditing = query.get('edit') === '1'
+  const wasEditing = useRef(isEditing)
+  const { refresh } = snapshot
+  // Edit keeps the page on screen, and the values on it can be old. The inputs that the
+  // person has not changed take the values of a new read.
+  useEffect(() => {
+    if (isEditing && !wasEditing.current) refresh()
+    wasEditing.current = isEditing
+  }, [isEditing, refresh])
 
   const followed = useMemo(
     () => (snapshot.data ? followedSubjects(snapshot.data) : []),
@@ -255,7 +268,7 @@ export function AppPage({ app, page }: { app: string; page: string }) {
   let cancelHref
   // A form whose Save opens another page adds a thing. It has no read state.
   if (listForms(snapshot.data.blocks).some((form) => form.layout === 'inplace' && !form.action.link)) {
-    if (query.get('edit') === '1') {
+    if (isEditing) {
       query.delete('edit')
       const address = query.size ? `${location}?${query}` : location
       cancelHref = address + window.location.hash
@@ -270,7 +283,12 @@ export function AppPage({ app, page }: { app: string; page: string }) {
   const hasStrip = blocks[0]?.block === 'metrics' && pageFilters?.some((field) => field.field === 'radio')
   const heading = (
     <>
-      <PageChrome {...chrome} snapshot={snapshot.data} setFormActionsElement={setFormActionsElement} />
+      <PageChrome
+        {...chrome}
+        snapshot={snapshot.data}
+        setFormActionsElement={setFormActionsElement}
+        setExtraActionsElement={setExtraActionsElement}
+      />
       {hasStrip && <Blocks blocks={blocks.slice(0, 1)} />}
       {pageFilters?.length ? <PageFilters fields={pageFilters} /> : null}
     </>
@@ -338,7 +356,11 @@ export function AppPage({ app, page }: { app: string; page: string }) {
           onGone={snapshot.refresh}
         />
       ))}
-      <PagesContext.Provider value={{ app, pages, operations, target, formActionsElement, editHref, cancelHref, question }}>
+      <PagesContext.Provider
+        value={{
+          app, pages, operations, target, formActionsElement, extraActionsElement, editHref, cancelHref, question,
+        }}
+      >
         <Page
           inset
           parents={snapshot.data.parents}
@@ -394,6 +416,7 @@ function PageChrome({
   tabs,
   snapshot,
   setFormActionsElement,
+  setExtraActionsElement,
 }: {
   app: string
   page: string
@@ -403,10 +426,11 @@ function PageChrome({
   tabs: PageEntry[]
   snapshot?: PageSnapshot
   setFormActionsElement?: (element: HTMLDivElement | null) => void
+  setExtraActionsElement?: (element: HTMLDivElement | null) => void
 }) {
   // The title is the app's to compute, so it is held rather than
   // guessed: a page label would show the wrong words first.
-  const { title = '…', description, controls, status, parents, tabCounts } = snapshot ?? {}
+  const { title = '…', description, descriptionLink, controls, status, parents, tabCounts } = snapshot ?? {}
   const { editHref, cancelHref } = useContext(PagesContext)
   return (
     <>
@@ -423,12 +447,17 @@ function PageChrome({
             {title}
             {status && <SubjectStatus value={status} isInHeader />}
           </h1>
-          {description && <p className="dui-description">{description}</p>}
+          {description && (
+            <p className="dui-description">
+              {descriptionLink ? <LinkControl link={descriptionLink} label={description} /> : description}
+            </p>
+          )}
           <WorkflowLine status={status?.status} />
         </div>
         <div className="dui-page-actions">
           {editHref && <RouteLink href={editHref} className="dui-action druks-button druks-button--compact">Edit</RouteLink>}
           {!cancelHref && controls && <Controls controls={controls} isInHeader />}
+          <div className="dui-form-actions" ref={setExtraActionsElement} />
           {cancelHref && <RouteLink href={cancelHref} className="dui-action druks-button druks-button--compact">Cancel</RouteLink>}
           <div className="dui-form-actions" ref={setFormActionsElement} />
         </div>

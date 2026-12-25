@@ -15,7 +15,7 @@ from dbos import EnqueueOptions
 from fastapi import APIRouter, Body, HTTPException, Query, status
 from githubkit.exception import RequestError, RequestFailed
 from psycopg.errors import UniqueViolation
-from sqlalchemy import Select, String, Table, cast, delete, insert, inspect, select, update
+from sqlalchemy import FromClause, Select, String, Table, cast, delete, insert, select, update
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.ext.asyncio import AsyncSession
 
@@ -30,9 +30,9 @@ from druks.durable.engine import enqueue_in_transaction
 from druks.durable.schemas import WorkflowStart
 from druks.files import File
 from druks.files.models import FileRecord
-from druks.services import Connection
 from druks.services.github import Github
 from druks.services.github.exceptions import RepositoryNotFoundError
+from druks.signals import is_following_event
 from druks.workflows import Workflow
 
 from . import constants, python_types, schemas, spec, steps
@@ -209,12 +209,6 @@ def get_start_operation(workflow: spec.AppWorkflow | spec.Workflow) -> str:
     return f"start_{workflow.name.replace('-', '_')}"
 
 
-def read_value(model, name: str, row):
-    """The value of the field ``name`` of ``row``. Python knows a column by another name
-    than the field, as ``loader.declare_records`` says."""
-    return getattr(row, inspect(model).get_property_by_column(model.__table__.c[name]).key)
-
-
 def make_key(title: str, key_field: spec.Field, title_name: str) -> str:
     """Make a key from the letters and digits of the title. Refuse a title with no
     letter or digit and a key longer than the key field permits. Mark the title input."""
@@ -324,9 +318,11 @@ def declare_add(
                     ) from error
                 not_started.append({"workflow": workflow.name, "row": row_id, "needs": error.needs})
                 continue
-            run_id = await listener._start(
-                given, subject=added.identity, subject_key=added.key, account_id=None
-            )
+            token = is_following_event.set(True)
+            try:
+                run_id = await listener.start(given, subject=added)
+            finally:
+                is_following_event.reset(token)
             started.append({"workflow": workflow.name, "run": run_id})
         starts, change_not_started = await list_listeners(
             session,
@@ -421,10 +417,9 @@ def declare_edit(
             else:
                 # The key of a listed record is unique only among the rows of one owner
                 # row, so a move to the list of another row can find the key there.
-                old_key = read_value(model, key, existing)
                 conflict = (
                     f"The list that the edit moves the {label} to has a {label} with the "
-                    f"key '{old_key}'. Link another row, or give another key."
+                    f"key '{existing.read_value(key)}'. Link another row, or give another key."
                 )
             raise HTTPException(status.HTTP_409_CONFLICT, conflict) from error
         # update_row uses an UPDATE statement, so the loaded row can still have the old key.
@@ -444,7 +439,7 @@ def declare_edit(
     router.add_api_route(
         f"/records/{models.snake_name(record.name)}/{{row_id}}/edit",
         edit,
-        methods=["POST"],
+        methods=["PATCH"],
         operation_id=get_record_operation("edit", record),
         tags=["agent"],
     )
@@ -553,7 +548,6 @@ def declare_list(
     no ``search``: a person has one row for each sign-in."""
     module = sys.modules[f"{app.package}.manifest"]
     model = getattr(module, record.name)
-    table = model.__table__
     key = record.key_field
     holds_a_sign_in = spec.holds_a_sign_in(record, records)
     query_model = schemas.ListQuery
@@ -577,20 +571,18 @@ def declare_list(
 
     async def list_rows(query: Annotated[query_model, Query()], session: SessionDep) -> dict:
         given = query.model_fields_set
-        statement = select_rows(record, table).order_by(table.c.id.desc()).limit(query.limit + 1)
-        if holds_a_sign_in:
-            # A record without a page is not a subject. Its sign-in names the owner.
-            account = await Account.get_caller(session)
-            statement = statement.where(Connection.is_owned_by(table.c[key.name], account))
+        visible = model.get_visible_rows(await Account.get_caller(session))
+        newest = select_rows(record, visible).order_by(visible.c.id.desc())
+        statement = newest.limit(query.limit + 1)
         if query.before:
-            statement = statement.where(table.c.id < query.before)
+            statement = statement.where(visible.c.id < query.before)
         if "key" in given:
-            statement = statement.where(table.c[key.name] == query.key)
+            statement = statement.where(visible.c[key.name] == query.key)
         if "search" in given:
             # No B-tree index finds a text inside a key, so a search reads the whole table,
             # about 100 ms on 100,000 rows. A trigram index would need the pg_trgm extension.
             statement = statement.where(
-                cast(table.c[key.name], String).icontains(query.search, autoescape=True)
+                cast(visible.c[key.name], String).icontains(query.search, autoescape=True)
             )
         rows = (await session.execute(statement)).mappings().all()
         next_cursor = rows[query.limit - 1]["id"] if len(rows) > query.limit else None
@@ -607,7 +599,7 @@ def declare_list(
         own_keys = {row["id"]: key and str(row[key.name]) for row in rows}
         if holds_a_sign_in:
             # The key column holds the id of the sign-in, and the row shows its login.
-            signed_in = select(model).where(table.c.id.in_(own_keys))
+            signed_in = select(model).where(model.id.in_(own_keys))
             own_keys = {row.id: str(row) for row in await session.scalars(signed_in)}
         answered = []
         for row in rows:
@@ -1101,13 +1093,15 @@ async def start_listeners(session: AsyncSession, app: type[App], starts: list[di
     """Start a run of each of ``starts``, from ``list_listeners``, with no input, as the
     caller. Give each workflow with the id of its run."""
     started = []
-    for entry in starts:
-        listener = app.workflows.get(f"{app.name}.{entry['workflow']}")
-        row = await session.get(listener.subject, entry["row"])
-        run_id = await listener._start(
-            {}, subject=row.identity, subject_key=row.key, account_id=None
-        )
-        started.append({"workflow": entry["workflow"], "run": run_id})
+    token = is_following_event.set(True)
+    try:
+        for entry in starts:
+            listener = app.workflows.get(f"{app.name}.{entry['workflow']}")
+            row = await session.get(listener.subject, entry["row"])
+            run_id = await listener.start(subject=row)
+            started.append({"workflow": entry["workflow"], "run": run_id})
+    finally:
+        is_following_event.reset(token)
     return started
 
 
@@ -1340,9 +1334,10 @@ def is_changed(value, stored) -> bool:
     return value != stored
 
 
-def select_rows(record: spec.Record, table: Table) -> Select:
-    """A query of the rows of ``table``, the table of ``record``. A ``user`` field gives
-    the username of its account, in place of the id that the column holds."""
+def select_rows(record: spec.Record, table: FromClause) -> Select:
+    """A query of the rows of ``table``, the table of ``record`` or some of its rows. A
+    ``user`` field gives the username of its account, in place of the id that the column
+    holds."""
     users = {field.name for field in record.fields if field.type == "user"}
     columns = []
     for column in table.c:

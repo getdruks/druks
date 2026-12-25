@@ -88,17 +88,6 @@ export function RetryRun({
   )
 }
 
-const CONTROL_LABEL: Record<string, string> = {
-  approve: 'Approve',
-  request_changes: 'Request changes',
-  revise_contract: 'Revise contract',
-  yes: 'Yes',
-  no: 'No',
-  continue: 'Continue',
-  stop: 'Stop',
-}
-const APPROVAL_LABEL: Record<string, string> = { ...CONTROL_LABEL, continue: 'Approve', stop: 'Reject' }
-
 export function InAppReview({
   runId,
   ask,
@@ -162,7 +151,6 @@ export function InAppReview({
   const hasEmptyDraft = [...drafts.values()].some((text) => !text.trim())
   const isAskStep = gate === 'ask'
   const isLastShown = !isAskStep || shownIndex >= questions.length - 1
-  const labels = ask.approves ? APPROVAL_LABEL : CONTROL_LABEL
   // A card never has three buttons, and the answer of an approval is Approve. So the
   // control that stops is quiet text beside Request changes and on an approval.
   const canRequestChanges = isAskStep && ask.controls?.some((control) => control.id === 'request_changes')
@@ -384,7 +372,7 @@ export function InAppReview({
                 else void choose(control.id)
               }}
             >
-              {labels[control.id] ?? control.id}
+              {control.label}
             </button>
           )
         })}

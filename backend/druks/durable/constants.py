@@ -9,6 +9,11 @@ SUBJECT_RUN_QUEUE = "druks_subject_runs"
 PAUSE_QUEUE = "druks_chat_pauses"
 # Delivery retries on its own schedule, fully decoupled from run lifecycles.
 NOTIFICATIONS_QUEUE = "druks_notifications"
+# The claim in Redis of the one answer that a round of a question takes, and how long it
+# lasts. A run takes its answer and leaves the question well inside that time. A process
+# that dies with the claim blocks the round no longer than that.
+ANSWER_CLAIM_KEY = "run:{run}:answer:{parked_at}"
+ANSWER_CLAIM_SECONDS = 60
 # The failure a run records when a newer run replaces it.
 REPLACED_FAILURE = "A newer run replaced this run."
 # The failure a run records when Druks cancels it, still parked after its ask expired.

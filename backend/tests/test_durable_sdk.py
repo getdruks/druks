@@ -820,8 +820,8 @@ async def test_duplicate_replies_to_one_round_collapse(runtime):
     )
     first_asked_at = parked.input_requested_at
 
-    await parked.resume(action="first")
-    await parked.resume(action="duplicate")
+    assert await parked.resume(action="first")
+    assert not await parked.resume(action="duplicate")
 
     with runtime.schema_engine.connect() as connection:
         delivered = connection.execute(

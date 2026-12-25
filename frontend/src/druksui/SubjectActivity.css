@@ -50,7 +50,7 @@
 .dui-activity > li > blockquote {
   margin: 8px 0 0;
   padding: 10px 14px;
-  border-radius: 8px;
+  border-radius: var(--dui-radius-surface);
   background: var(--druks-color-surface-subtle);
   font-size: 13.5px;
   font-weight: 400;

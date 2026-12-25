@@ -42,7 +42,7 @@ if TYPE_CHECKING:
     from druks.durable.models import Run
     from druks.durable.schemas import SubjectStatus, SubjectSummary
     from druks.models import StoredSubject
-    from druks.ui import Block, Page
+    from druks.ui import Page, Stack
     from druks.ui.page import PageRoute
 
     # A check that the app owns returns a verdict on one of its own preconditions. It
@@ -323,22 +323,18 @@ class App:
         )
 
     @classmethod
-    async def get_activity_for_blocks(
-        cls, session: AsyncSession, blocks: "list[Block]", account: "Account | None"
-    ) -> dict[tuple[str, str], list[dict]]:
-        """The lines of each ``SubjectActivity`` in ``blocks``, by the
-        ``(subject_type, subject_id)`` of its subject, from the facts of this app alone."""
+    async def _get_dump_context(
+        cls, session: AsyncSession, shown: "Page | Stack", account: "Account | None"
+    ) -> dict:
+        """What the blocks of ``shown`` read when Druks serves them: where the work on
+        each subject stands, from the runs of this app, and what happened to the subject
+        of each ``SubjectActivity``, from the facts of this app."""
         from druks.durable import reads
 
-        return await reads.get_activity_for_blocks(session, cls, blocks, account)
-
-    @classmethod
-    async def _list_rows_above_and_below(
-        cls, session: AsyncSession, subject: "StoredSubject", account: "Account | None"
-    ) -> "list[StoredSubject]":
-        """The rows whose facts the activity of ``subject`` also shows. An app of Python
-        has none, and the app of an App file overrides this."""
-        return []
+        return {
+            "statuses": await cls.get_statuses_for_subjects(session, shown.subjects(), account),
+            "activity": await reads.get_activity_for_blocks(session, cls, shown.blocks, account),
+        }
 
     @classmethod
     async def read_ask(cls, session: AsyncSession, run: "Run") -> dict:
@@ -354,10 +350,7 @@ class App:
             stack := ui.Stack.from_context(ask.get("context", ""))
         ):
             account = await Account.get_caller(session)
-            context = {
-                "statuses": await cls.get_statuses_for_subjects(session, stack.subjects(), account),
-                "activity": await cls.get_activity_for_blocks(session, stack.blocks, account),
-            }
+            context = await cls._get_dump_context(session, stack, account)
             ask["context"] = [
                 block.model_dump(mode="json", by_alias=True, context=context)
                 for block in stack.blocks
@@ -727,10 +720,7 @@ class App:
                 raise PageContractError(cls.name, declaration.name, str(error)) from error
             session = db_session()
             account = await Account.get_caller(session)
-            context = {
-                "statuses": await cls.get_statuses_for_subjects(session, page.subjects(), account),
-                "activity": await cls.get_activity_for_blocks(session, page.blocks, account),
-            }
+            context = await cls._get_dump_context(session, page, account)
             return JSONResponse(page.model_dump(mode="json", by_alias=True, context=context))
 
         return read_page

@@ -1950,10 +1950,13 @@ announcements, output artifacts, and operator cancellation use that run's
 recorded name. A rename during the run applies to the next run. A subject
 announcement records the subject's name when it records the event.
 
-Druks records `payload.run` and `payload.kind`. An announcement that names one
-of them raises `WorkflowError`. A later rename or deletion does not change
-history. Search matches a literal, case-insensitive part of the recorded key or
-title. It does not search current subjects, failure text, or artifacts.
+Druks records `payload.run`, `payload.kind` and `payload.is_feed_only`. A fact
+with one of these names raises `WorkflowError`. A workflow sets the last one
+with `announce(..., is_feed_only=True)`, for a fact with a `summary` that is
+no line of [`SubjectActivity`](druks-ui.md#subjectactivity). A later rename or
+deletion does not change history. Search matches a literal, case-insensitive
+part of the recorded key or title. It does not search current subjects, failure
+text, or artifacts.
 
 The feed exposes one `payload` dictionary with the stored fact names, including
 app-owned facts. The envelope supplies `id`, `seq`, `at`, `topic`, `app`,
@@ -3456,7 +3459,7 @@ Import from concern namespaces, not from `druks.durable` or internal modules:
 | `druks.db.fields` | `EncryptedJsonField`, `EncryptedTextField`, `Secret`, `SecretsMapping` |
 | `druks.exceptions` | `DruksError`, `ObjectNotFound`, `UnknownMachineError` |
 | `druks.schemas` | `Schema`, `InstructionOutput` |
-| `druks.ui` | `Action`, `Block`, `Callout`, `Card`, `Cards`, `Chart`, `ChartSeries`, `CheckboxField`, `Columns`, `ControlsValue`, `Divider`, `EmptyState`, `Fact`, `Facts`, `Field`, `FileSummary`, `Files`, `Follows`, `Form`, `GateControls`, `Image`, `ImageGallery`, `Link`, `List`, `Markdown`, `Menu`, `Metric`, `Metrics`, `MultiSelectField`, `MultiUploadField`, `NumberField`, `NumberValue`, `Option`, `Page`, `Progress`, `ProgressStep`, `Quote`, `RadioField`, `Section`, `SecretField`, `SelectField`, `Stack`, `StatusValue`, `SubjectStatus`, `Table`, `TableColumn`, `TableRow`, `Text`, `TextAreaField`, `TextField`, `TextValue`, `TimeValue`, `Timeline`, `TimelineItem`, `UploadField`, `Value`, `Video`, `page` |
+| `druks.ui` | `Action`, `Block`, `Calendar`, `Callout`, `Card`, `Cards`, `Chart`, `ChartSeries`, `CheckboxField`, `Columns`, `ControlsValue`, `Divider`, `EmptyState`, `Fact`, `Facts`, `Field`, `FileSummary`, `Files`, `Follows`, `Form`, `GateControls`, `Image`, `ImageGallery`, `Link`, `List`, `Markdown`, `Menu`, `Metric`, `Metrics`, `MultiSelectField`, `MultiUploadField`, `NumberField`, `NumberValue`, `Option`, `Page`, `Progress`, `ProgressStep`, `Quote`, `RadioField`, `Section`, `SecretField`, `SelectField`, `Stack`, `StatusValue`, `SubjectActivity`, `SubjectStatus`, `Table`, `TableColumn`, `TableRow`, `Text`, `TextAreaField`, `TextField`, `TextValue`, `TimeValue`, `Timeline`, `TimelineItem`, `UploadField`, `Value`, `Video`, `page` |
 | `druks.signals` | `subscribe` |
 | `druks.events` | `Event` |
 | `druks.files` | `File`, `FileField` |

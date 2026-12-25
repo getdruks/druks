@@ -2,34 +2,49 @@ from datetime import datetime
 
 import pydantic
 
+from druks import ui
 from druks.apps.schemas import Operation
 from druks.durable.enums import RunState
 from druks.schemas import Schema
-from druks.ui import Link, Page
 
 
-class RedirectPage(Page):
+class RowTitle(ui.TextValue):
+    """The cell that names a row in its list. ``description_link`` opens the row that the
+    small line names, as in "Quote needs you"."""
+
+    description_link: ui.Link | None = pydantic.Field(None, exclude_if=lambda link: not link)
+
+
+class RowItem(ui.TimelineItem):
+    """The entry of a row in a timeline, with the small line of a ``RowTitle``."""
+
+    description_link: ui.Link | None = pydantic.Field(None, exclude_if=lambda link: not link)
+
+
+class RedirectPage(ui.Page):
     """The home of an App file opens its only visible row."""
 
-    redirect: Link
+    redirect: ui.Link
 
 
-class RefreshedPage(Page):
-    """The shell reads this page again each time it reads the dock.
-    No stream reports changes to Overview. On a long list, the board stream
-    misses changes to rows beyond its limit. No stream reports a change of a listed
-    row to the list of the rows that list it."""
+class RefreshedPage(ui.Page):
+    """The shell reads this page again each time it reads the dock. No stream reports a
+    change to Overview, to a calendar, a chart or a timeline, or to the numbers of the
+    app. On a long list, the board stream misses changes to rows beyond its limit. It
+    reports no change of a listed row to the list of the rows that list it."""
 
     is_refreshed_with_dock: bool = True
 
 
-class RecordPage(Page):
+class RecordPage(ui.Page):
     """The counts on the tabs, and a link to each row with a question for the caller, in
-    the order of Needs you. The shell reads the page of a row that shows the state of
-    the rows it lists again with the dock, as it reads a ``RefreshedPage``."""
+    the order of Needs you. ``description_link`` opens the listed row that the line under
+    the title names. The shell reads a page that can name one again with the dock, as it
+    reads a ``RefreshedPage``."""
 
+    description_link: ui.Link | None = pydantic.Field(None, exclude_if=lambda link: not link)
     tab_counts: dict[str, int]
-    question_links: list[Link] = []
+    question_links: list[ui.Link] = []
     is_refreshed_with_dock: bool = pydantic.Field(False, exclude_if=lambda value: not value)
 
 
@@ -111,7 +126,7 @@ class WorkflowDetail(WorkflowRow):
     that its steps use. ``timezone`` is the installation timezone, in which ``schedule``
     runs. The ``week_`` fields count the runs of the last 7 days."""
 
-    start: Page | None
+    start: ui.Page | None
     operations: list[Operation]
     sign_ins: dict[str, str]
     last_inputs: dict[str, pydantic.JsonValue] | None

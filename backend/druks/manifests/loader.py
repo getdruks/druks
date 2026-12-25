@@ -91,9 +91,8 @@ def declare_app(
     a service of a step with an ``actor`` or of such a watcher. The record shows the items
     of the sign-in to each person who can use the app.
     The package of the app is the package that ``python`` names, and
-    ``App.discover()`` loads its modules. The class keeps the file as ``manifest``. Its
-    home page is ``pages.get_home_page``, unless the package declares a page at ``/``, and
-    ``pages.discover`` declares the row pages of ``manifest.records_with_pages``.
+    ``App.discover()`` loads its modules. The class keeps the file as ``manifest``, and
+    ``pages.discover`` declares the pages that Druks makes for it.
     ``steps.start_on_event`` receives each event that the ``saves`` of a record names.
     At each start of Druks, ``steps.set_held_timers`` sets the timers of its time fields."""
     package = manifest.python
@@ -148,10 +147,7 @@ def declare_app(
             "has_app_file": True,
             "manifest": manifest,
             "_get_action_routes": classmethod(lambda app: actions.get_routes(app, manifest)),
-            "_get_home_page": classmethod(lambda app: pages.get_home_page(app, manifest)),
-            "get_statuses_for_subjects": classmethod(pages.get_statuses_for_subjects),
-            "_list_rows_above_and_below": classmethod(pages.list_rows_above_and_below),
-            "discover": classmethod(lambda app: pages.discover(app, manifest)),
+            "discover": classmethod(pages.discover),
             "on_startup": classmethod(steps.set_held_timers),
         },
     )
@@ -500,7 +496,7 @@ def declare_records(app: type[App], manifest: spec.App) -> None:
                     )
         if title_attribute:
             # A workflow can give a row its title after the row already has a key.
-            fallback = attributes.get("__str__", base.__str__)
+            fallback = attributes.get("__str__", RecordRows.__str__)
             attributes["__str__"] = lambda self, title=title_attribute, fallback=fallback: (
                 getattr(self, title) or fallback(self)
             )

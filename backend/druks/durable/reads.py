@@ -15,7 +15,7 @@ from druks.database import session_scope
 from druks.durable.exceptions import AgentCallNotFound
 from druks.durable.live import keepalive_comment, serialize_model_event
 from druks.events.models import Event
-from druks.registry import get_app
+from druks.registry import get_app, get_workflow
 from druks.ui.blocks import iter_parts
 
 from .enums import TERMINAL_STATES, RunState
@@ -31,6 +31,7 @@ from .schemas import (
     SubjectSummary,
     TextSlice,
     TranscriptChunk,
+    get_display_label,
 )
 
 if TYPE_CHECKING:
@@ -131,9 +132,12 @@ async def get_statuses_for_subjects(
 async def get_activity_for_blocks(
     session: AsyncSession, app: "type[App]", blocks: list[ui.Block], account: Account | None
 ) -> dict[tuple[str, str], list[dict]]:
-    """The lines of each ``SubjectActivity`` in ``blocks``, by the identity of its
-    subject, for ``account``. A subject that the account cannot see has no lines. A line
-    of another row of the same chain of lists names that row in ``row``."""
+    """What happened to the subject of each ``SubjectActivity`` in ``blocks``, by the
+    identity of that subject, for ``account``, newest first. A subject that the account
+    cannot see has nothing. Each entry holds ``when``, the ``topic`` and the ``facts`` of
+    one event, and the label of its workflow and of what that workflow is about. The
+    block writes the sentence. An entry of a related subject, as
+    ``list_related_subjects`` gives them, links to it in ``row``."""
     # Two blocks can show one subject with two limits. One read serves the longer one.
     limits = {}
     for block in iter_parts(blocks, ui.SubjectActivity):
@@ -143,7 +147,7 @@ async def get_activity_for_blocks(
     activity = {}
     for identity, limit in limits.items():
         subject_type, subject_id = identity
-        lines = activity[identity] = []
+        entries = activity[identity] = []
         # A block can name a subject of another app. This app has no facts about it.
         subject_class = subject_classes.get(subject_type)
         if not subject_class:
@@ -153,14 +157,25 @@ async def get_activity_for_blocks(
             continue
         related = {
             (row.subject_type, str(row.id)): row
-            for row in await app._list_rows_above_and_below(session, subject, account)
+            for row in await subject.list_related_subjects(account)
         }
         statement = Event.select_activity(app.name, [identity, *related], limit)
         for event in await session.scalars(statement):
-            line = event.get_activity_line()
+            kind = event.payload["kind"]
+            entry = {
+                "when": event.created_at.isoformat(),
+                "topic": event.type,
+                "facts": event.payload,
+                "workflow_label": get_display_label(kind),
+                "subject_label": get_display_label(event.subject_type),
+            }
+            # An old fact can outlive its workflow, or what its workflow was about.
+            if workflow := get_workflow(kind):
+                entry["workflow_label"] = workflow.get_label()
+                entry["subject_label"] = workflow.get_subject_label() or entry["subject_label"]
             if row := related.get((event.subject_type, event.subject_id)):
-                line["row"] = ui.Link(row.key, subject=row).model_dump(mode="json", by_alias=True)
-            lines.append(line)
+                entry["row"] = ui.Link(row.key, subject=row).model_dump(mode="json", by_alias=True)
+            entries.append(entry)
     return activity
 
 

@@ -173,7 +173,7 @@ from druks.services.base import Connection
 from druks.services.exceptions import ServiceNotConnectedError
 from druks.services.sign_ins import list_connections, list_sign_ins
 from druks.settings import get_settings
-from druks.signals import is_publishing, publish
+from druks.signals import is_following_event, publish
 from druks.skills.models import Skill
 from druks.teams.exceptions import AppAccessDenied
 from druks.teams.models import Team
@@ -467,6 +467,8 @@ class Gate(BaseModel):
             kind=workflow.kind,
             gate=cls.name,
         ):
+            # A webhook and a subscriber can answer one round at the same moment. The
+            # run goes on with the first answer, so the second one is no failure.
             await parked_run.resume(**reply)
             return
         raise WorkflowError(
@@ -589,7 +591,11 @@ async def _park(
             # decides on, so it guides nothing. Every place that takes an answer reads this.
             is_guided = gate.name != AskReply.name and bool(stack or context and context.strip())
             input_request["controls"] = [
-                {"id": control, "note_required": control == "request_changes" and not is_guided}
+                {
+                    "id": control,
+                    "label": Run.get_control_label(input_request, control),
+                    "note_required": control == "request_changes" and not is_guided,
+                }
                 for control in input_request.get("controls", get_args(action.annotation))
             ]
         if approver := input_request.get("approver"):
@@ -1486,8 +1492,10 @@ class Workflow:
         # releases a rig that a later call of the run made.
         self._rig: AgentRig | None = None
 
-    async def announce(self, topic: str, **facts) -> None:
-        """Record a domain fact, then notify subscribers in a separate checkpoint."""
+    async def announce(self, topic: str, *, is_feed_only: bool = False, **facts) -> None:
+        """Record a domain fact, then notify subscribers in a separate checkpoint. A fact
+        with a ``summary`` is a line of ``SubjectActivity``, unless ``is_feed_only`` keeps
+        it on the feed alone."""
         if _in_step.get():
             raise WorkflowError(
                 "announce() runs only in a workflow body, outside every @step. Call it there."
@@ -1505,6 +1513,7 @@ class Workflow:
                     kind=self.kind,
                     facts=facts,
                     app=self.app,
+                    is_feed_only=is_feed_only,
                 )
 
         await DBOS.run_step_async(StepOptions(name=topic, **_IO_RETRIES), record)
@@ -2007,6 +2016,16 @@ class Workflow:
         return get_display_label(cls.kind)
 
     @classmethod
+    def get_subject_label(cls) -> str | None:
+        """The name for a person of what the workflow is about: the label of the record
+        of its file, or else its subject type in words. None for a workflow about
+        nothing."""
+        if cls.manifest and cls.manifest.record:
+            return cls.records[cls.manifest.record].get_label()
+        if cls.subject:
+            return get_display_label(cls.subject.subject_type)
+
+    @classmethod
     def _get_start_question(cls) -> str:
         """What a person reads before the tool of their chat's agent starts the workflow."""
         tool, arguments = current_tool_call.get() or (None, {})
@@ -2052,7 +2071,6 @@ class Workflow:
             subject=subject.identity if subject else None,
             subject_key=subject.key if subject else None,
             account_id=account_id,
-            is_requested=True,
         )
 
     @classmethod
@@ -2063,7 +2081,6 @@ class Workflow:
         subject: dict | None,
         subject_key: str | None,
         account_id: str | None,
-        is_requested: bool = False,
     ) -> str:
         """What ``start`` does, from the identity and the key of the subject. It reads no
         row of the subject, so a replay takes the same path when the row is gone."""
@@ -2224,13 +2241,12 @@ class Workflow:
             )
             if subject:
                 facts = {}
-                # Only a start that a person asked for names the person. A subscriber runs
-                # in the request of the person whose action published its event, and that
-                # start belongs to the event.
+                # Only a start that a person asked for names the person. A start that
+                # follows an event runs in the request of the person whose action made the
+                # event, and it belongs to the event.
                 if (
-                    is_requested
-                    and not started_by
-                    and not is_publishing.get()
+                    not started_by
+                    and not is_following_event.get()
                     and not DBOS.workflow_id
                     and not current_schedule_id.get()
                     and (caller := await Account.get_caller(session))
@@ -2965,7 +2981,7 @@ class Instruction:
                         # sign-in of the person, so it stays.
                         held = {ref.name for ref in refs}
                         services = [name for name in agent_services if name not in held]
-                        sign_in_connections = await list_connections(session, account.id, services)
+                        sign_in_connections = await list_connections(session, account, services)
                         refs.extend(
                             [
                                 SecretRef(
@@ -2977,7 +2993,7 @@ class Instruction:
                             ]
                         )
                         connections.extend(sign_in_connections)
-                        sign_ins = await list_sign_ins(session, account.id, services)
+                        sign_ins = await list_sign_ins(session, account, services)
                         if sign_ins:
                             facts = await render_prompt("chat/_sign_ins.md", sign_ins=sign_ins)
                             agent_prompt = f"{agent_prompt}\n\n{facts.rstrip()}"

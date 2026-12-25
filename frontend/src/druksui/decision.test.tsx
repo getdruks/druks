@@ -42,7 +42,7 @@ const gate: Gate = {
   run,
   gate: 'review',
   parkedAt,
-  ask: { presentation: 'in_app', controls: [{ id: 'approve', note_required: false }], questions: [] },
+  ask: { presentation: 'in_app', controls: [{ id: 'approve', label: 'Approve', note_required: false }], questions: [] },
   artifact: null,
 }
 
@@ -57,6 +57,7 @@ function mount(blocks: Block[], target = true) {
       builtin: false,
       subjectTypes: ['note'],
       hasFrontend: false,
+      hasAppFile: false,
       navigation: [],
       operations: [],
       pages: [
@@ -121,7 +122,7 @@ it('does not report an answered decision as unavailable when its region rereads'
   })
   mount([decision([gateControls(run)])])
   fireEvent.click(await screen.findByRole('button', { name: 'Approve' }))
-  await screen.findByText('Answer sent.')
+  expect((await screen.findByRole('status')).textContent).toBe('Answer sent for Delivery confirmation.')
 
   vi.mocked(api.readPage).mockResolvedValue({
     title: 'Delivery confirmation', description: '', controls: [], follows: null,
@@ -145,7 +146,7 @@ it('shows the next question of the row without the message of the answered one',
   })
   mount([decision(run)], false)
   fireEvent.click(await screen.findByRole('button', { name: 'Approve' }))
-  await screen.findByText('Answer sent.')
+  expect((await screen.findByRole('status')).textContent).toBe('Answer sent for Delivery confirmation.')
 
   // The next workflow of the row asks, and the read of its question has no reply yet.
   vi.mocked(api.getGate).mockReturnValue(new Promise(() => {}))
@@ -155,7 +156,7 @@ it('shows the next question of the row without the message of the answered one',
   await act(async () => vi.mocked(useSSE).mock.calls.at(-1)?.[1].handlers.snapshot?.({}))
 
   expect(await screen.findByText('Reading the input request…')).toBeTruthy()
-  expect(screen.queryByText('Answer sent.')).toBeNull()
+  expect(screen.queryByText('Delivery confirmation', { selector: 'strong' })).toBeNull()
 })
 
 it('keeps direct app visits actionable', async () => {
@@ -202,7 +203,7 @@ const editForm: Block = {
 // The shell gives the router the query without its question mark.
 const useShellSearch = () => useLocationProperty(() => window.location.search.slice(1))
 
-const askControls = [{ id: 'continue', note_required: false }, { id: 'stop', note_required: false }]
+const askControls = [{ id: 'continue', label: 'Continue', note_required: false }, { id: 'stop', label: 'Stop', note_required: false }]
 
 function openRow(
   subjectType = 'post', search = '', rows?: Link[], message = 'Answer sent for **Launch video**.',
@@ -211,11 +212,9 @@ function openRow(
   window.history.replaceState(null, '', `/posts/${subjectType}/1${search}`)
   vi.mocked(api.listApps).mockResolvedValue([])
   const listed = rows ?? (subjectType === 'post' ? questionLinks : questionLinks.slice(1))
-  vi.mocked(api.readPage).mockImplementation(async (_app, path, filters) => {
-    const rowType = path === '/post/1' ? 'post' : 'reply'
-    const page = rowPage(rowType, listed)
-    // During Edit the row shows its form below the question.
-    return filters === 'edit=1' ? { ...page, blocks: [...page.blocks, editForm] } : page
+  vi.mocked(api.readPage).mockImplementation(async (_app, path) => {
+    const page = rowPage(path === '/post/1' ? 'post' : 'reply', listed)
+    return { ...page, blocks: [...page.blocks, editForm] }
   })
   // The workflow takes an accepted answer, so the next read finds its gate closed.
   const answered = new Set<string>()
@@ -300,7 +299,10 @@ it.each([
 ])('reads the destination again and shows the answer after $choice', async ({
   subjectType, title, path, heading, page, choice, sentence, expected,
 }) => {
-  const client = openRow(subjectType, '', undefined, sentence, { approves: 'approval' })
+  const client = openRow(subjectType, '', undefined, sentence, {
+    approves: 'approval',
+    controls: [{ id: 'continue', label: 'Approve', note_required: false }, { id: 'stop', label: 'Reject', note_required: false }],
+  })
   const button = await screen.findByRole('button', { name: choice })
   const destinationKey = pageQueryKey('posts', path, '')
   client.setQueryData(destinationKey, { ...rowPage('post'), title: 'Cached question' })
@@ -338,7 +340,7 @@ it('opens the earlier row that still waits after the last question', async () =>
 
 it('sends the note of Request changes, says that changes are requested and opens the row that still waits', async () => {
   openRow('reply', '', questionLinks, 'Changes requested for **Dana Whitfield**.', {
-    controls: [askControls[0]!, { id: 'request_changes', note_required: true }, askControls[1]!],
+    controls: [askControls[0]!, { id: 'request_changes', label: 'Request changes', note_required: true }, askControls[1]!],
   })
   fireEvent.click(await screen.findByRole('button', { name: 'Request changes' }))
   fireEvent.change(screen.getByRole('textbox', { name: 'What must change?' }), { target: { value: 'Name the film.' } })
@@ -382,6 +384,23 @@ it('keeps the form and the typed text when the answer comes during Edit', async 
   expect((screen.getByRole('textbox', { name: 'Title' }) as HTMLInputElement).value).toBe('Launch video, second cut')
 })
 
+it('keeps a half-written request for changes on Edit and on Cancel', async () => {
+  openRow('reply', '', questionLinks, '', {
+    controls: [askControls[0]!, { id: 'request_changes', label: 'Request changes', note_required: true }, askControls[1]!],
+  })
+  fireEvent.click(await screen.findByRole('button', { name: 'Request changes' }))
+  const request = screen.getByRole<HTMLTextAreaElement>('textbox', { name: 'What must change?' })
+  fireEvent.change(request, { target: { value: 'Name the' } })
+
+  await act(async () => { fireEvent.click(screen.getByRole('link', { name: 'Edit' })) })
+  expect(screen.getByRole('textbox', { name: 'Title' })).toBeTruthy()
+  expect(screen.getByRole('textbox', { name: 'What must change?' })).toBe(request)
+  await act(async () => { fireEvent.click(screen.getByRole('link', { name: 'Cancel' })) })
+  expect(screen.queryByRole('textbox', { name: 'Title' })).toBeNull()
+  expect(screen.getByRole('textbox', { name: 'What must change?' })).toBe(request)
+  expect(request.value).toBe('Name the')
+})
+
 it('stays on Edit and shows the message of the answer when the person opens Edit during the wait', async () => {
   openRow()
   const button = await screen.findByRole('button', { name: 'Continue' })
@@ -396,7 +415,7 @@ it('stays on Edit and shows the message of the answer when the person opens Edit
   await screen.findByRole('heading', { name: /Launch video/ })
   await act(async () => finishRead(rowPage('reply', questionLinks.slice(1))))
 
-  const message = (await screen.findByText('Launch video', { selector: 'strong' })).closest('[role="status"]')
+  const message = (await screen.findByText('Launch video', { selector: '.message-bar strong' })).closest('.message-bar')
   expect(message?.textContent).toBe('Answer sent for Launch video.')
   expect(window.location.pathname).toBe('/posts/post/1')
   expect(window.location.search).toBe('?edit=1')

@@ -25,6 +25,7 @@ from conftest import (
     PINNED,
     connect_provider,
     connect_service,
+    hide_row,
     make_agent_result,
     snapshot_apps,
     snapshot_webhooks,
@@ -103,7 +104,6 @@ from fastapi import FastAPI
 from fastapi.responses import JSONResponse
 from sqlalchemy import NullPool, create_engine, delete, func, insert, select, update
 from sqlalchemy.ext.asyncio import create_async_engine
-from sqlalchemy.ext.hybrid import hybrid_method
 from sqlalchemy.orm import Session
 
 # A run of a workflow of an App file needs a launched engine: DBOS takes a workflow
@@ -131,11 +131,18 @@ instructions:
     prompt: "Write the message. Note: [{{ workflow.note }}]"
     outputs:
       - {name: message}
+  - name: rewrite_mail
+    prompt: "Warning: [{{ record.warning }}] Note: [{{ workflow.note }}]"
+    outputs:
+      - {name: message}
+      - {name: warning, optional: true}
 records:
   - name: Memo
     fields:
       - {name: title, type: text, key: true}
       - {name: message, type: text, label: Reply, editable: true}
+      - {name: warning, type: text}
+      - {name: score, type: number}
       - {name: approval, type: approval, of: [title, message]}
   - name: Peer
     fields:
@@ -177,7 +184,7 @@ workflows:
         announce: "Drafted {{ record.title }}: {{ workflow.message }}."
       - {name: proofread, run: proofread}
       - {name: compare, run: compare, needs: [note], announce: "Compared."}
-      - {name: revise, run: revise, when: "{{ workflow.note != '' }}", announce: "Revised."}
+      - {name: revise, run: revise, when: "{{ workflow.note is not none }}", announce: "Revised."}
       - {name: review, ask: [title, message, questions], approves: approval, requestChanges: draft}
       - {name: send, run: send, needs: [approval], announce: "Sent to the printer."}
   - name: clarify_memo
@@ -187,6 +194,20 @@ workflows:
     steps:
       - {name: prepare, run: prepare}
       - {name: clarify, ask: [message, questions], requestChanges: prepare}
+  - name: rewrite_memo
+    record: Memo
+    outputs:
+      - name: message
+      - name: warning
+    steps:
+      - {name: draft, instruction: rewrite_mail}
+      - name: rate
+        when: "{{ workflow.note is none }}"
+        run: rate
+        outputs:
+          - name: score
+      - {name: review, ask: [message], requestChanges: draft}
+      - {name: print_copies, run: print, announce: "{{ 100 / record.score }} copies."}
   - name: update_desk
     record: Desk
     steps:
@@ -2971,6 +2992,30 @@ async def test_an_add_that_is_refused_leaves_no_row_and_no_run(runtime, box):
     ] == [added.json()["started"][0]["run"]]
 
 
+async def test_a_start_by_a_listener_of_an_add_names_no_person(runtime, box):
+    answering_scripts(box)
+    greet = get_workflow("run_peers.greet_lead")
+    async with get_session(runtime.engine) as session:
+        caller = await Account.get_or_create(session, "adder@example.com")
+        _, token = await PersonalAccessToken.create(session, account_id=caller.id, name="add")
+        await session.commit()
+    api = FastAPI()
+    loader.load(api)
+
+    async with asgi_client(api) as client:
+        added = await client.post(
+            "/api/run_peers/actions/records/lead/add",
+            json={"email": "listened@example.com", "note": "hello"},
+            headers={"Authorization": f"Bearer {token}"},
+        )
+    [greeting] = added.json()["started"]
+    await wait_for_the_end(runtime.engine, greeting["run"])
+    async with get_session(runtime.engine) as session:
+        lead = await session.get(greet.subject, added.json()["id"])
+
+    assert [line["text"] for line in await list_activity(lead)] == ["Sent a greeting."]
+
+
 async def test_a_start_of_a_workflow_file_runs_once_as_the_caller_with_no_record(runtime):
     async with get_session(runtime.engine) as session:
         caller = await Account.get_or_create(session, "files@example.com")
@@ -3307,9 +3352,7 @@ async def test_activity_hides_the_line_of_a_row_the_caller_cannot_see(runtime, m
                 type="step.announced",
                 facts={"summary": row.key},
             )
-    # The page asks the rule for one row, and for the rows of a query.
-    is_visible_to = hybrid_method(lambda row, account: row.id != private.id)
-    monkeypatch.setattr(peers, "is_visible_to", is_visible_to)
+    hide_row(monkeypatch, peers, private.id)
 
     assert [line["text"] for line in await list_activity(product)] == ["shared"]
 
@@ -3355,6 +3398,18 @@ async def test_reject_names_the_row_in_the_answer(runtime, box):
 
     assert answer["message"] == "**Launch video** rejected."
     assert (await list_activity(memo))[0]["text"] == "op@example.com rejected the memo."
+
+
+async def test_an_approval_with_no_account_names_a_person_in_the_activity(runtime, box):
+    memo, run, _ = await review_memo(runtime, box, "Banner")
+    async with get_session(runtime.engine) as session:
+        parked = await session.get(Run, run.id)
+        # The answer link of a notification names no account.
+        await parked.resume(action="continue")
+    await wait_for_the_end(runtime.engine, run.id)
+
+    lines = await list_activity(memo)
+    assert "A person approved the memo." in [line["text"] for line in lines]
 
 
 async def test_request_changes_names_the_row_in_the_answer(runtime, box):
@@ -3409,9 +3464,9 @@ async def test_a_covered_text_without_editable_stays_read_only(runtime, box):
 async def test_request_changes_repeats_only_the_steps_from_the_draft_to_the_review(runtime, box):
     memo, first, ask = await review_memo(runtime, box, "revise")
     assert ask["controls"] == [
-        {"id": "continue", "note_required": False},
-        {"id": "request_changes", "note_required": True},
-        {"id": "stop", "note_required": False},
+        {"id": "continue", "label": "Approve", "note_required": False},
+        {"id": "request_changes", "label": "Request changes", "note_required": True},
+        {"id": "stop", "label": "Reject", "note_required": False},
     ]
     assert ask["approves"] == "approval"
     assert ask["editable_texts"] == [
@@ -3423,14 +3478,16 @@ async def test_request_changes_repeats_only_the_steps_from_the_draft_to_the_revi
             "value": "First",
         }
     ]
-    await answer_the_ask(
-        runtime.engine,
-        first.id,
-        "request_changes",
-        {},
-        note="Add the date.",
-        edits={"message": "No"},
-    )
+    with pytest.raises(InvalidChoiceError, match="saves no text"):
+        await answer_the_ask(
+            runtime.engine,
+            first.id,
+            "request_changes",
+            {},
+            note="Add the date.",
+            edits={"message": "No"},
+        )
+    await answer_the_ask(runtime.engine, first.id, "request_changes", {}, note="Add the date.")
     _, revised = await wait_for_the_ask(runtime.engine, first.id, after=first.input_requested_at)
 
     assert revised["editable_texts"] == [
@@ -3464,6 +3521,64 @@ async def test_request_changes_repeats_only_the_steps_from_the_draft_to_the_revi
     assert (await wait_for_the_end(runtime.engine, first.id)).state == RunState.FINISHED
     [sent] = list_stdins(box, "send")
     assert sent["workflow"]["message"] == "Second"
+
+
+async def rewrite_memo(runtime, box, title):
+    workflow = get_workflow("run_peers.rewrite_memo")
+    memo = await add_row(runtime.engine, workflow.subject, title=title)
+    answering_scripts(box, rate={"score": 4})
+    box.run_agent = answering(
+        {"message": "First", "warning": "No date."},
+        {"message": "Second", "warning": None},
+        agent="run_peers.rewrite_mail",
+    )
+    run_id = await workflow.start(subject=memo)
+    run, _ = await wait_for_the_ask(runtime.engine, run_id)
+    return memo, run
+
+
+async def test_a_new_draft_replaces_the_earlier_answer_in_full(runtime, box):
+    memo, run = await rewrite_memo(runtime, box, "replaced")
+    columns = ("message", "warning", "score")
+    assert await list_rows(runtime.engine, type(memo), *columns, id=memo.id) == [
+        ("First", "No date.", 4)
+    ]
+    await answer_the_ask(runtime.engine, run.id, "request_changes", {}, note="Add the date.")
+    await wait_for_the_ask(runtime.engine, run.id, after=run.input_requested_at)
+
+    # The second draft still reads the first one. It gives no warning, and the note skips
+    # the step that rates it.
+    assert [call.kwargs["prompt"] for call in box.run_agent.await_args_list] == [
+        "Warning: [] Note: []",
+        "Warning: [No date.] Note: [Add the date.]",
+    ]
+    assert await list_rows(runtime.engine, type(memo), *columns, id=memo.id) == [
+        ("Second", None, None)
+    ]
+    assert await list_feed_lines(runtime, "fields.written", memo) == [
+        "draft: message, warning",
+        "rate: score",
+        "draft: message, warning",
+        "rate: score",
+    ]
+    await answer_the_ask(runtime.engine, run.id, "continue", {})
+    assert await get_result(runtime.engine, run.id) == {"message": "Second"}
+    [printed] = list_stdins(box, "print")
+    assert [printed["workflow"][name] for name in columns] == ["Second", None, None]
+
+
+async def test_a_sentence_that_druks_cannot_fill_shows_the_label_of_the_step(runtime, box, caplog):
+    memo, run = await rewrite_memo(runtime, box, "unrated")
+    table = memo.__table__
+    async with session_scope(runtime.engine) as session:
+        await session.execute(update(table).where(table.c.id == memo.id).values(score=None))
+    with caplog.at_level(logging.WARNING, logger=steps.__name__):
+        await answer_the_ask(runtime.engine, run.id, "continue", {})
+        ended = await wait_for_the_end(runtime.engine, run.id)
+
+    assert (ended.state, ended.failure) == (RunState.FINISHED, None)
+    assert await list_feed_lines(runtime, "step.announced", memo) == ["Print copies"]
+    assert "The step 'print_copies'" in caplog.text
 
 
 async def test_only_approve_saves_the_values_of_the_revised_draft(runtime, box):
@@ -3771,7 +3886,7 @@ async def test_an_edit_that_moves_a_rival_starts_the_listeners_of_both_brands_an
     rival = await add_rival(runtime, "getdruks/move", old)
 
     async with asgi_client(admin_api()) as client:
-        edited = await client.post(
+        edited = await client.patch(
             f"/api/track_brands/actions/records/rival/{rival.id}/edit",
             json={"brand": "move-new"},
         )
@@ -3898,10 +4013,10 @@ async def test_changes_while_a_run_goes_join_the_run_that_waits(runtime, box):
     rival = await add_rival(runtime, "getdruks/line")
     async with asgi_client(admin_api()) as client:
         path = f"/api/track_brands/actions/records/rival/{rival.id}/edit"
-        [going] = (await client.post(path, json={"profile": "First"})).json()["started"]
+        [going] = (await client.patch(path, json={"profile": "First"})).json()["started"]
         await wait_for_the_state(runtime.engine, going["run"], RunState.RUNNING)
-        [second] = (await client.post(path, json={"profile": "Second"})).json()["started"]
-        [third] = (await client.post(path, json={"profile": "Third"})).json()["started"]
+        [second] = (await client.patch(path, json={"profile": "Second"})).json()["started"]
+        [third] = (await client.patch(path, json={"profile": "Third"})).json()["started"]
         started_id = await compare.start({"brand": "line-owner"}, subject=rival)
     release.set()
 
@@ -3988,7 +4103,7 @@ async def test_an_edit_to_a_new_time_starts_one_run_at_the_new_time_and_none_at_
         # The load of the apps is no write of the test, so the times start after it.
         old, new = soon(6), soon(7)
         for due in (old, new):
-            await client.post(path, json={"due": due.isoformat()})
+            await client.patch(path, json={"due": due.isoformat()})
 
     await wait_for_the_timer(REMIND, contender.id, old)
     await wait_for_the_timer(REMIND, contender.id, new)
@@ -4994,7 +5109,13 @@ async def test_an_ask_of_a_workflow_file_parks_for_the_account_of_the_run_alone_
             run.conversation_id = conversation_id
             with pytest.raises(AnswerNotAllowedError, match=r"Only op@example\.com or an admin"):
                 await validate_in_app_answer(
-                    session, run, account_id=other.id, control="continue", answers={}, note=""
+                    session,
+                    run,
+                    account_id=other.id,
+                    control="continue",
+                    answers={},
+                    edits={},
+                    note="",
                 )
 
     await answer_the_ask(runtime.engine, run_id, "continue", {})
@@ -6272,7 +6393,7 @@ async def test_another_cover_with_the_same_name_empties_the_approval_and_starts_
     path = f"/api/post_creatives/actions/records/placement/{post.id}"
 
     async with asgi_client(admin_api()) as client:
-        edit = await client.post(f"{path}/edit", json={"cover": cover.id})
+        edit = await client.patch(f"{path}/edit", json={"cover": cover.id})
         refused = await client.post(f"{path}/workflows/publish_post/start")
 
     [started] = edit.json()["started"]
@@ -6286,7 +6407,7 @@ async def test_another_cover_with_the_same_name_empties_the_approval_and_starts_
 async def test_an_edit_while_the_run_waits_leaves_the_approval_empty(runtime, box):
     post, run_id, _ = await review_post(runtime, box, "changed")
     async with asgi_client(admin_api()) as client:
-        await client.post(
+        await client.patch(
             f"/api/post_creatives/actions/records/placement/{post.id}/edit", json={"body": "Second"}
         )
 
@@ -6322,7 +6443,7 @@ async def test_the_cell_and_the_list_show_only_the_person_and_time_while_the_val
         assert row["fields"]["approval"] == approval
         assert await cell() == ui.TextValue(approval["by"], description=approval["at"])
 
-        await client.post(f"{path}/{post.id}/edit", json={"body": "Changed"})
+        await client.patch(f"{path}/{post.id}/edit", json={"body": "Changed"})
 
         row = (await client.get(path, params={"key": post.key})).json()["rows"][0]
         assert not row["fields"]["approval"]
@@ -6332,7 +6453,7 @@ async def test_the_cell_and_the_list_show_only_the_person_and_time_while_the_val
 async def test_stop_writes_no_text_or_approval(runtime, box):
     post, run_id, _ = await review_post(runtime, box, "stopped")
 
-    await answer_the_ask(runtime.engine, run_id, "stop", {}, edits={"body": "Discard"})
+    await answer_the_ask(runtime.engine, run_id, "stop", {})
     await wait_for_the_end(runtime.engine, run_id)
 
     assert await list_rows(runtime.engine, type(post), "body", "approval", id=post.id) == [

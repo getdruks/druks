@@ -63,7 +63,7 @@ async function addRow(request: APIRequestContext, record: string, values: Record
 }
 
 async function editRow(request: APIRequestContext, row: Row, values: Record<string, unknown>) {
-  const response = await request.post(`${ACTIONS}/${row.record}/${row.id}/edit`, { data: values })
+  const response = await request.patch(`${ACTIONS}/${row.record}/${row.id}/edit`, { data: values })
   expect(response.status(), await response.text()).toBe(200)
 }
 

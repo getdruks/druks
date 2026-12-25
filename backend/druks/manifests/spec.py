@@ -319,11 +319,11 @@ class Field(Entry):
         return self.model_fields_set & {"count", "sum", "max", "median"}
 
     @property
-    def operation(self) -> str:
+    def count_key(self) -> str:
         """How a counted field counts: the one of ``count``, ``sum``, ``max`` and
         ``median`` that it has."""
-        [operation] = self.count_keys
-        return operation
+        [key] = self.count_keys
+        return key
 
     @property
     def is_counted(self) -> bool:
@@ -346,63 +346,69 @@ class Field(Entry):
     @property
     def path(self) -> str:
         """The path of a counted field, as the file gives it."""
-        return getattr(self, self.operation)
+        return self.count or self.sum or self.max or self.median
 
-    def get_count_path(
-        self, owner: "Record | None", records: dict[str, "Record"]
+    def find_count_path(
+        self, holder: "Record | None", records: dict[str, "Record"]
     ) -> tuple[list["Record"], "Field | None"]:
         """The records that the path of a counted field visits, and the field that it
-        ends at, if it names one. ``owner`` is the record that holds the field, and None
-        for a field of the app. A path that starts at a list of the row leaves ``owner``
-        out. Raise ``ManifestError`` for a path that names nothing, and for a ``sum``, a
-        ``max`` or a ``median`` that ends at no number."""
+        ends at, if it names one. ``holder`` is the record that holds this field, and
+        None for a field of the app. A path that starts at a list of the row leaves
+        ``holder`` out. Raise ``ManifestError`` for a path that names nothing, for a
+        ``sum``, a ``max`` or a ``median`` that ends at no number, and for a ``count``
+        that ends at a ``many`` field."""
         names = self.path.split(".")
-        path = []
-        record = owner
+        visited = []
+        record = holder
 
         if names[0] in records:
             record = records[names.pop(0)]
-            path.append(record)
-        elif not owner:
+            visited.append(record)
+        elif not holder:
             raise ManifestError(f"'{self.path}' starts at no record. Start with a record name.")
 
-        value = None
+        last_field = None
         for index, name in enumerate(names):
             field = record.fields_by_name.get(name)
 
             if field and field.many and field.type in records:
                 record = records[field.type]
-                path.append(record)
-            elif field and path and index == len(names) - 1:
-                value = field
+                visited.append(record)
+            elif field and visited and index == len(names) - 1:
+                last_field = field
             else:
                 raise ManifestError(
                     f"'{name}' in '{self.path}' names no list of '{record.name}'. "
                     "Follow a 'many' field that lists a record, or end at a field of that record."
                 )
-        if not self.count and (not value or value.type != "number" or value.many):
+        if not self.count and (not last_field or last_field.type != "number" or last_field.many):
             raise ManifestError(
                 f"'{self.path}' gives no single number per row. End at a field of type 'number'."
             )
-        return path, value
+        if self.count and last_field and last_field.many:
+            raise ManifestError(
+                f"'{self.path}' gives no single value per row. End at a field that holds one value."
+            )
+        return visited, last_field
 
-    def get_where_value(self, name: str, owner: "Record | None") -> "JsonValue | Field":
+    def get_where_value(self, name: str, holder: "Record | None") -> "JsonValue | Field":
         """What the filter ``name`` of a counted field compares with: the value as the
-        file gives it, or the field of ``owner`` that the text reads as
-        ``{{ record.<field> }}``. Raise ``ManifestError`` for another text with ``{{``."""
+        file gives it, or the field of ``holder``, the record that holds this field, that
+        the text reads as ``{{ record.<field> }}``. Raise ``ManifestError`` for another
+        text with ``{{``."""
         value = self.where[name]
         if type(value) is not str or "{{" not in value:
             return value
-        if not owner:
+        if not holder:
             raise ManifestError("The app has no row. Give a value without a template.")
         try:
             root, path = split_read(jinja2.Environment().parse(value))
         except jinja2.TemplateSyntaxError as error:
             raise ManifestError(f"{error.message}. Correct the template.") from error
-        fields = owner.fields_by_name
+        fields = holder.fields_by_name
         if root != "record" or len(path) != 1 or path[0] not in fields:
             raise ManifestError(
-                f"'{value}' is not one read of a field of '{owner.name}'. Write only one "
+                f"'{value}' is not one read of a field of '{holder.name}'. Write only one "
                 "read, as {{ record.<field> }}."
             )
         return fields[path[0]]
@@ -416,7 +422,7 @@ class Field(Entry):
                 "counted_number",
                 "Give a counted field 'type: number' and one of 'count', 'sum', 'max' or 'median'.",
             )
-        for key in ("editable", "key", "title", "many", "choices"):
+        for key in ("editable", "key", "title", "many", "choices", "minimum", "maximum"):
             if key in self.model_fields_set:
                 raise PydanticCustomError(
                     "counted_option",
@@ -575,11 +581,11 @@ class Column(Part):
     ``status``, or a path through a list to a field of the listed rows, such as
     ``copies.goes_out``. It can be a map with ``field``, ``label`` and ``description``,
     the small line under the value. The description of the title field is the small
-    line of the row."""
+    line of the row. A record with no title field takes it from its key."""
 
     field: str
-    label: str = ""
-    description: str = ""
+    label: str = pydantic.Field("", min_length=1)
+    description: str = pydantic.Field("", min_length=1)
 
     @model_validator(mode="before")
     @classmethod
@@ -645,6 +651,17 @@ class RecordView(Part):
         """The key that selects this view in the address of the list."""
         return next(iter(self.model_fields_set))
 
+    @model_validator(mode="after")
+    def refuse_no_single_kind(self) -> "RecordView":
+        if len(self.model_fields_set) != 1 or not (
+            self.table or self.calendar or self.chart or self.timeline
+        ):
+            raise PydanticCustomError(
+                "view_kinds",
+                "A view needs one kind. Give 'table', 'calendar', 'chart' or 'timeline'.",
+            )
+        return self
+
 
 class AppTable(Table):
     """A table on a page of the app. ``rows`` names the record that gives its rows."""
@@ -656,9 +673,12 @@ class AppView(Part):
     """A page of the app with its own address, column label and line under the title."""
 
     name: Slug
-    label: str = pydantic.Field(min_length=1)
-    description: str = pydantic.Field(min_length=1)
+    label: str | None = None
+    description: str | None = None
     table: AppTable
+
+    def get_label(self) -> str:
+        return self.label or make_label(self.name)
 
 
 class Record(Part):
@@ -673,14 +693,11 @@ class Record(Part):
     fields: Annotated[list[Field], AfterValidator(refuse_a_name_twice)]
     saves: Saves | None = None
 
-    @property
-    def table(self) -> Table:
-        """The ``table`` view of the record. A record without one has a table with no
-        group and no order of its own."""
-        for view in self.views:
-            if view.table:
-                return view.table
-        return Table()
+    def get_view(self, kind: str | None) -> RecordView:
+        """The view of the list that ``kind`` names, or else the first one. A record
+        without ``views`` has a table with no group and no order of its own."""
+        views = self.views or [RecordView(table=Table())]
+        return next((view for view in views if view.kind == kind), views[0])
 
     @property
     def fields_by_name(self) -> dict[str, Field]:
@@ -693,10 +710,11 @@ class Record(Part):
     @property
     def title_description(self) -> str:
         """The template of the small line of a row: the ``description`` of the entry of
-        ``columns`` that names the title field."""
-        title = self.title_field
+        ``columns`` that names the title field, or the key of a record with no title
+        field."""
+        named = self.title_field or self.key_field
         for column in self.columns:
-            if title and column.field == title.name:
+            if named and column.field == named.name:
                 return column.description
         return ""
 
@@ -704,6 +722,10 @@ class Record(Part):
     def stored_fields(self) -> list[Field]:
         """The fields that the table holds: each field but the counted ones."""
         return [field for field in self.fields if not field.is_counted]
+
+    @property
+    def counted_fields(self) -> list[Field]:
+        return [field for field in self.fields if field.is_counted]
 
     def get_label(self) -> str:
         return self.label or make_label(self.name)
@@ -734,6 +756,19 @@ class Record(Part):
         for field in self.fields:
             if field.many and field.type == listed.name:
                 return field
+
+    def get_editable_texts(self, approval_field: Field) -> dict[str, Field]:
+        """The fields that the approval covers and whose text a person can change in its
+        question, by name. The box takes any text, so a field with ``choices`` is none of
+        them."""
+        return {
+            field.name: field
+            for field in self.fields
+            if field.name in approval_field.covers
+            and field.editable
+            and field.type in ("text", "markdown")
+            and not (field.many or field.choices)
+        }
 
     def get_covered_values(self, approval_field: Field, values: dict) -> dict:
         """What ``values`` holds for each field that the approval covers. Only the id
@@ -800,6 +835,28 @@ class Record(Part):
                 "two_titles",
                 "The fields {names} each have 'title'. Keep 'title' on one field.",
                 {"names": " and ".join(titles)},
+            )
+        return self
+
+    @model_validator(mode="after")
+    def refuse_two_statuses(self) -> "Record":
+        statuses = [field.name for field in self.fields if field.is_status]
+        if len(statuses) > 1:
+            raise PydanticCustomError(
+                "two_statuses",
+                "'{name}' already has 'status'. Keep 'status' on one field.",
+                {"name": statuses[0]},
+            )
+        return self
+
+    @model_validator(mode="after")
+    def refuse_two_images(self) -> "Record":
+        images = [field for field in self.fields if field.is_image]
+        if len(images) > 1:
+            raise PydanticCustomError(
+                "two_images",
+                "'{name}' has two pictures. Keep 'image: true' on one file field.",
+                {"name": self.name},
             )
         return self
 
@@ -985,6 +1042,9 @@ class WorkflowStep(Part):
         list[StepOutput], AfterValidator(refuse_a_name_twice), AfterValidator(refuse_writes)
     ] = []
 
+    def get_label(self) -> str:
+        return make_label(self.name)
+
     @model_validator(mode="after")
     def refuse_a_wrong_mix(self) -> "WorkflowStep":
         given = {
@@ -1090,6 +1150,11 @@ class WorkflowStep(Part):
             raise PydanticCustomError(
                 "fail_with_outputs",
                 "The step has 'fail' and 'outputs'. A 'fail' step ends the run. Remove 'outputs'.",
+            )
+        if self.fail and self.announce:
+            raise PydanticCustomError(
+                "fail_with_announce",
+                "A 'fail' step ends the work. Remove 'announce'.",
             )
         if self.remove and self.outputs:
             raise PydanticCustomError(
@@ -1406,14 +1471,11 @@ class App(Manifest):
     def subjects(self) -> set[str]:
         return {workflow.record for workflow in self.workflows if workflow.record}
 
-    def get_listed_subjects(self, record: Record) -> list[str]:
+    def list_listed_subjects(self, record: Record) -> list[str]:
         """The records that a row of ``record`` lists and that a workflow works on, in
-        the order of their tabs. A row of ``record`` shows the state of the first of its
-        listed rows while it has none of its own. A record that no workflow works on
-        shows no state, so it has none."""
+        the order of their tabs. A row of ``record`` names the first of its listed rows
+        that waits for the caller or failed."""
         subjects = self.subjects
-        if record.name not in subjects:
-            return []
         return [field.type for field in record.fields if field.many and field.type in subjects]
 
     def has_activity(self, record: Record) -> bool:
@@ -1442,8 +1504,8 @@ class App(Manifest):
         for holder, fields in holders:
             for field in fields:
                 if field.is_counted and field.days:
-                    path, _ = field.get_count_path(holder, records)
-                    ends.add(path[-1].name)
+                    visited, _ = field.find_count_path(holder, records)
+                    ends.add(visited[-1].name)
         return ends
 
     @property

@@ -93,7 +93,7 @@ class DraftAgent(Workflow):
         skills = await Skill.list_enabled(session)
         services = {
             sign_in["name"]: sign_in["title"]
-            for sign_in in await list_sign_ins(session, self.account_id)
+            for sign_in in await list_sign_ins(session, self.account)
         }
         draft = await Chat.draft_agent(
             prompt=prompt,

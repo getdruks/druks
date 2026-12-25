@@ -56,7 +56,13 @@ async def take_choice(
         values=values,
         has_inputs=True,
     )
-    answers = escape(get_answer(notification.fields or [], notification.get_values(values)))
+    fields = notification.fields or []
+    if notification.run_id and choice != "continue":
+        # Only Approve saves a text that the person changed, so no other choice repeats one.
+        fields = [
+            field for field in fields if not field["name"].startswith(constants.EDIT_FIELD_PREFIX)
+        ]
+    answers = escape(get_answer(fields, notification.get_values(values)))
     if notification.fields and not notification.run_id:
         return notification, f"{person} answered:\n{answers}"
     outcome = f"{person} chose {notification.get_action(choice)['label']}."

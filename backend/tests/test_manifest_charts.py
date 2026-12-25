@@ -1,13 +1,13 @@
 from datetime import UTC, datetime
 
 import pytest
+from conftest import hide_row
 from druks.accounts.models import Account
 from druks.manifests.check import check_manifests
 from druks.manifests.exceptions import ManifestError
 from druks.testing import asgi_client
-from sqlalchemy.ext.hybrid import hybrid_method
 from test_manifest_apps import APP_FILE, add_row, call_as, load_records, mount_app_files, read_cells
-from test_manifest_counts import DESK
+from test_manifest_counts import COUNTED_LEADS
 
 TRACKER = """
 records:
@@ -57,11 +57,11 @@ async def test_a_list_chart_orders_each_point_by_category(manifests, declared_se
 
 async def test_a_counted_field_gives_one_point_per_lead(manifests, declared_services, druks_db):
     """The chart uses the sum of the minutes on each lead's calls."""
-    desk = DESK.replace(
+    app_file = COUNTED_LEADS.replace(
         "  - name: Lead",
         "  - name: Lead\n    views: [{chart: {kind: bar, categories: company, series: [minutes]}}]",
     )
-    records = await load_records(manifests, druks_db, "lead_minutes", desk)
+    records = await load_records(manifests, druks_db, "lead_minutes", app_file)
     for company, calls in [("Shop", [5]), ("Acme", [7, 3])]:
         lead = await add_row(druks_db, records.Lead, {"company": company})
         for minutes in calls:
@@ -74,6 +74,56 @@ async def test_a_counted_field_gives_one_point_per_lead(manifests, declared_serv
     [chart] = page["blocks"][-1]["blocks"]
     assert chart["categories"] == ["Acme", "Shop"]
     assert chart["series"] == [{"label": "Minutes", "points": [10, 5]}]
+
+
+async def test_a_chart_of_one_series_has_the_label_of_the_series_as_its_title(
+    manifests, declared_services, druks_db
+):
+    """The legend names the series of a chart with two."""
+    records = await load_records(manifests, druks_db, "reading_title", READINGS)
+    await add_row(druks_db, records.Reading, {"code": "A", "hour": 1, "stars": 4, "forks": 2})
+    path = "/api/reading_title/pages/reading"
+    async with asgi_client(mount_app_files()) as client:
+        [two_series] = (await client.get(path)).json()["blocks"][0]["blocks"]
+
+    app_file = READINGS.replace("series: [stars, forks]", "series: [stars]")
+    await load_records(manifests, druks_db, "reading_title", app_file)
+    async with asgi_client(mount_app_files()) as client:
+        [one_series] = (await client.get(path)).json()["blocks"][0]["blocks"]
+
+    assert (one_series["title"], two_series["title"]) == ("Total stars", "")
+
+
+async def test_a_list_chart_shows_the_last_100_readings(manifests, declared_services, druks_db):
+    """A chart over time leaves out its oldest point first."""
+    records = await load_records(manifests, druks_db, "reading_limit", READINGS)
+    for hour in range(101):
+        values = {"code": str(hour), "hour": hour, "stars": hour, "forks": 0}
+        await add_row(druks_db, records.Reading, values)
+
+    async with asgi_client(mount_app_files()) as client:
+        page = (await client.get("/api/reading_limit/pages/reading")).json()
+
+    [chart] = page["blocks"][0]["blocks"]
+    assert chart["categories"] == [str(hour) for hour in range(1, 101)]
+
+
+async def test_a_pie_has_no_share_for_a_reading_at_zero(manifests, declared_services, druks_db):
+    """``ui.Chart`` refuses a pie with a point of zero, so the page would fail with one."""
+    tracker = READINGS.replace(
+        "kind: line, categories: hour, series: [stars, forks]",
+        "kind: pie, categories: code, series: [stars]",
+    )
+    records = await load_records(manifests, druks_db, "reading_shares", tracker)
+    for code, stars in [("A", 3), ("B", 0), ("C", None)]:
+        await add_row(druks_db, records.Reading, {"code": code, "stars": stars})
+
+    async with asgi_client(mount_app_files()) as client:
+        page = (await client.get("/api/reading_shares/pages/reading")).json()
+
+    [chart] = page["blocks"][0]["blocks"]
+    assert chart["categories"] == ["A"]
+    assert chart["series"] == [{"label": "Total stars", "points": [3]}]
 
 
 async def test_a_time_category_shows_the_callers_day_and_time(
@@ -103,10 +153,8 @@ async def test_a_hidden_reading_gives_no_point(manifests, declared_services, dru
     records = await load_records(manifests, druks_db, "reading_access", READINGS)
     for hour in (1, 2):
         values = {"code": str(hour), "hour": hour, "stars": hour, "forks": 0}
-        await add_row(druks_db, records.Reading, values)
-    monkeypatch.setattr(
-        records.Reading, "is_visible_to", lambda account: records.Reading.__table__.c.hour == 1
-    )
+        hidden = await add_row(druks_db, records.Reading, values)
+    hide_row(monkeypatch, records.Reading, hidden)
 
     async with asgi_client(mount_app_files()) as client:
         page = (await client.get("/api/reading_access/pages/reading")).json()
@@ -134,6 +182,22 @@ async def test_a_tab_charts_only_the_readings_of_its_product(
     assert chart["categories"] == ["3"]
     assert [series["points"] for series in chart["series"]] == [[8], [5]]
     assert page["tabCounts"] == {"product.readings": 2}
+
+
+async def test_a_tab_with_no_point_shows_the_empty_state_of_its_table(
+    manifests, declared_services, druks_db
+):
+    """The words name the list of the product, as the table of the tab does."""
+    records = await load_records(manifests, druks_db, "product_no_chart", TRACKER)
+    product = await add_row(druks_db, records.Product, {"name": "Desk"})
+
+    async with asgi_client(mount_app_files()) as client:
+        path = f"/api/product_no_chart/pages/product/{product}/readings"
+        empty = (await client.get(path)).json()["blocks"][0]["blocks"][0]
+        table = (await client.get(f"{path}?view=table")).json()["blocks"][0]["blocks"][0]
+
+    assert (empty["block"], empty["title"]) == ("empty_state", "No Readings yet.")
+    assert table["empty"]["title"] == empty["title"]
 
 
 async def test_the_tab_switch_opens_the_grouped_and_sorted_table(
@@ -172,14 +236,13 @@ async def test_a_tab_without_views_lists_visible_rows_in_id_order(
     manifests, declared_services, druks_db, monkeypatch
 ):
     """The default table shows and counts only the calls the caller can see."""
-    records = await load_records(manifests, druks_db, "lead_calls_tab", DESK)
+    records = await load_records(manifests, druks_db, "lead_calls_tab", COUNTED_LEADS)
     lead = await add_row(druks_db, records.Lead, {"company": "Acme"})
     first, hidden, last = [
         await add_row(druks_db, records.Contact, {"_lead_id": lead, "code": code, "minutes": 5})
         for code in ("Z", "B", "A")
     ]
-    is_visible_to = hybrid_method(lambda row, account: row.id != hidden)
-    monkeypatch.setattr(records.Contact, "is_visible_to", is_visible_to)
+    hide_row(monkeypatch, records.Contact, hidden)
 
     async with asgi_client(mount_app_files()) as client:
         page = (await client.get(f"/api/lead_calls_tab/pages/lead/{lead}/calls")).json()
@@ -207,14 +270,20 @@ async def test_a_tab_without_views_lists_visible_rows_in_id_order(
             "kind: pie, categories: city, series: [minutes, minutes]",
             "series: A pie takes one series",
         ),
+        (
+            "kind: bar, categories: city, series: [minutes, minutes]",
+            "series.1: 'minutes' occurs twice in series. Name it once.",
+        ),
         ("kind: dots, categories: city, series: [minutes]", "kind: Input should be 'line'"),
     ],
 )
 def test_the_check_refuses_an_invalid_chart(tmp_path, chart, reason):
     """The refusal identifies the chart key that needs a change."""
-    desk = DESK.replace("  - name: Lead", f"  - name: Lead\n    views:\n      - chart: {{{chart}}}")
+    app_file = COUNTED_LEADS.replace(
+        "  - name: Lead", f"  - name: Lead\n    views:\n      - chart: {{{chart}}}"
+    )
     path = tmp_path / "desk.yaml"
-    path.write_text(APP_FILE.replace("peer_tracker", "desk") + desk)
+    path.write_text(APP_FILE.replace("peer_tracker", "desk") + app_file)
 
     with pytest.raises(ManifestError) as refused:
         check_manifests([path])

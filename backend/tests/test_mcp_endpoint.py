@@ -71,8 +71,8 @@ _START_WORKFLOW = Workflow.start.__func__
 _IN_APP_ASK = {
     "presentation": "in_app",
     "controls": [
-        {"id": "approve", "note_required": False},
-        {"id": "request_changes", "note_required": True},
+        {"id": "approve", "label": "Approve", "note_required": False},
+        {"id": "request_changes", "label": "Request changes", "note_required": True},
     ],
     "questions": [],
 }
@@ -155,6 +155,7 @@ def resume_spy(monkeypatch):
 
     async def _spy(self, **fields):
         calls.append({"id": self.id, **fields})
+        return True
 
     monkeypatch.setattr(Run, "resume", _spy)
     return calls
@@ -672,7 +673,7 @@ async def test_gate_cycle_reads_answers_and_reports_stale_rounds(
             )
         ).structured_content
         assert answered["result"] == "answered"
-        assert answered["message"] == f"Answer sent for **{item.key}**."
+        assert answered["message"] == f"**{item.key}** approved."
         assert resume_spy == [
             {
                 "id": run.id,

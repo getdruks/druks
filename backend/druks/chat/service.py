@@ -728,7 +728,7 @@ async def deliver_pending(session: AsyncSession, conversation: Conversation) -> 
                     skip_unauthenticated=True,
                     services=services,
                 )
-                connections = await list_connections(session, conversation.account_id, services)
+                connections = await list_connections(session, conversation.account, services)
                 secret_refs.extend(
                     [
                         SecretRef(
@@ -739,7 +739,7 @@ async def deliver_pending(session: AsyncSession, conversation: Conversation) -> 
                         for connection in connections
                     ]
                 )
-                sign_ins = await list_sign_ins(session, conversation.account_id, services)
+                sign_ins = await list_sign_ins(session, conversation.account, services)
             bot_id, prompt, tools = await get_agent(session, conversation, sign_ins=sign_ins)
             try:
                 if conversation.agent:

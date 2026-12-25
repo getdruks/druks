@@ -134,6 +134,25 @@ describe('WorkflowsPage', () => {
     expect(await screen.findAllByText('When a pull request opens in GitHub or on report.approved')).toHaveLength(2)
   })
 
+  it('says on the map what starts a workflow', async () => {
+    const workflow = { name: 'digest', runs: { onDemand: true, onSchedule: '0 9 * * *' }, record: null, uses: [], steps: {}, live: 0 }
+    vi.spyOn(api, 'listWorkflowEvents').mockResolvedValue({})
+    vi.spyOn(api, 'listWorkflows').mockResolvedValue({ workflows: [], invalid: [] })
+    vi.spyOn(api, 'readWorkflowMap').mockResolvedValue({
+      'Workflow:digest': {
+        kind: 'Workflow', name: 'digest', title: 'Digest', file: 'digest.yaml', description: null,
+        uses: [], workflows: [workflow], records: {}, problems: 0, agentId: null, inputs: [], outputs: [],
+        event: null, live: 0, isIdle: false, hasSignIn: false, isConnected: false,
+      },
+    })
+    const location = memoryLocation({ path: '/workflows?tab=map' })
+    render(<QueryClientProvider client={new QueryClient()}>
+      <Router hook={location.hook}><WorkflowsPage isAdmin /></Router>
+    </QueryClientProvider>)
+
+    expect(await screen.findByText('Every day at 09:00, or from Start')).toBeTruthy()
+  })
+
   it('shows each user of a picked step, also through another workflow, until Escape', async () => {
     const part: WorkflowMapPart = {
       kind: 'Step', name: 'send', title: 'Send', file: 'send.yaml', description: 'Sends mail.',

@@ -186,9 +186,10 @@ page declares. A `Link` without one of its arguments is broken.
 
 A page function can take extra parameters with defaults. Those are query
 filters. The shell keeps their values in the URL and sends them on every page
-read. The shell keeps `run` and `parkedAt` for itself. They name a parked
-decision, not a filter. A `RadioField` in `filters` shows its options in
-one segmented control. In a form it shows radio buttons.
+read. The shell keeps `run`, `parkedAt` and `edit` for itself. `run` and
+`parkedAt` name a parked decision, and `edit` opens the inputs of an [in-place
+form](#form). None of them is a filter. A `RadioField` in `filters` shows its
+options in one segmented control. In a form it shows radio buttons.
 
 ```python
 @ui.page("/peers")
@@ -485,11 +486,6 @@ page title. For example, `ui.SubjectStatus(lead, default="Won")` shows
 
 `finishedAt` gives the time of the last update for work that finished, failed,
 or stopped after a cancellation. Otherwise it is `null`.
-
-A status can hold `row`, the link to another row. The facts are then of the work
-on that row, and the words name it: "Quote needs you", "Quote failed". The page
-shows no question card and no failure card for such a status. The app of an App
-file gives it to [a row that lists rows](manifest-files.md#the-page-of-a-row).
 
 `subjects()` on a block or a page gives the `(subject_type, subject_id)` of every
 `SubjectStatus` and `GateControls` inside it, at any depth. Druks gets the status
@@ -1223,7 +1219,8 @@ input than they store:
 | Field | Author passes | Druks stores |
 | --- | --- | --- |
 | `Page.follows`, `Section.follows`, `Link.subject`, `GateControls.subject`, `SubjectStatus.subject`, `SubjectActivity.subject` | a subject | `Follows` |
-| `Files.files` | `druks.files.File` objects | `list[FileSummary]` |
+| `Files.files`, `MultiUploadField.value` | `druks.files.File` objects | `list[FileSummary]` |
+| `TextValue.image`, `UploadField.value` | a `druks.files.File` | `FileSummary` |
 | `Metric.value`, `Fact.value`, `TableRow.cells`, `List.items` | a `str` | `TextValue` |
 | `Metric.value`, `Fact.value`, `TableRow.cells`, `List.items` | an `int` or a `float` | `NumberValue` |
 | `Metric.value`, `Fact.value`, `TableRow.cells`, `List.items` | a `Value` | the same value |
@@ -1370,7 +1367,9 @@ class Section:
 ```
 
 A section's controls belong to that section. The shell chooses where to show
-them. An action in `blocks` stays with the body content.
+them. A `Link` with the default tone shows as a text link beside the title,
+and one with the tone `primary` as a button. An action in `blocks` stays with
+the body content.
 
 The controls are inside the section region. A region refresh then replaces the
 heading, the controls, and the body together.
@@ -1681,6 +1680,12 @@ Druks refuses the form when the page function builds it.
 
 `extra_actions` are more buttons that send the same fields.
 
+A form sends all its fields. When its action calls a `PATCH` route, the form
+sends only the fields that the person changed. A field that a workflow or
+another person wrote after the form opened then keeps its new value. Give each
+field of such a route a default. The dialog of an `Action` with fields always
+sends all of them.
+
 ```json
 {
   "block": "form",
@@ -1816,19 +1821,44 @@ class Timeline:
       "when": "2026-08-29T09:14:02Z",
       "title": "Run started",
       "description": "",
-      "status": {"value": "status", "label": "active", "tone": "active", "link": null}
+      "status": {"value": "status", "label": "active", "tone": "active", "link": null},
+      "link": null
     }
   ]
 }
 ```
 
-`when` must name an offset. Druks can then order items from different
-sources. Druks orders the items oldest first. It compares the stamps at their
-full precision. Items that share a moment keep their declared order. A snapshot
-arrives in the order that the shell shows it. Give an item a `link` to
-open a page from its title.
+`when` must name an offset. Druks can then order items from different sources.
+Druks orders the items oldest first. It compares the stamps at their full
+precision. Items that share a moment keep their declared order. A snapshot
+arrives in the order that the shell shows it. Give an item a `link` to open a
+page from its title. The shell shows the day and the hour of each item in the
+time zone of the person, such as "Thu 17 Dec, 09:03".
 
 ### Calendar
+
+```python
+class Calendar:
+    block: Literal["calendar"] = "calendar"
+    month: date
+    items: list[TimelineItem]
+```
+
+```json
+{
+  "block": "calendar",
+  "month": "2026-12-01",
+  "items": [
+    {
+      "when": "2026-12-17T09:03:00Z",
+      "title": "Rack visit",
+      "description": "",
+      "status": {"value": "status", "label": "Needs you", "tone": "warning", "link": null},
+      "link": null
+    }
+  ]
+}
+```
 
 `ui.Calendar(month, items)` shows one month. Give any `datetime.date` in
 that month and a list of `ui.TimelineItem` entries. The week starts on
@@ -1836,9 +1866,19 @@ Monday. Include the days of the next and previous months that complete
 the weeks. Each day shows the time, title and status of each entry in
 time order. The shell uses the person's time zone.
 
-The month controls change only `month` in the address, for example
-`?month=2026-12`. Take `month` as an optional page parameter. With no
-value, show the current month in the person's time zone.
+The month controls change only `month` in the address. They write the first
+day of the month as a full date, for example `?month=2026-12-01`. Take
+`month` as an optional page parameter of the type `date`. With no value, show
+the current month in the person's time zone.
+
+```python
+from datetime import date
+
+
+@ui.page("/visits")
+async def visits(month: date | None = None):
+    return ui.Page("Visits", blocks=[ui.Calendar(month or date.today(), items=[...])])
+```
 
 ### Progress
 
@@ -2279,10 +2319,10 @@ class TextValue:
 `description` says what the thing is, on a quieter second line under its name.
 A name then needs no column of its own to explain it.
 
-Give a [`FileSummary`](#files) in `image`, as in
-`ui.TextValue("Acme", image=logo)`. The shell shows a small copy before
-the text or a mark for the file type if the file has no small copy. In
-a table, the shell leaves a square for each missing image in that column.
+Give a `druks.files.File` in `image`, as in
+`ui.TextValue("Acme", image=logo)`. The shell shows a small copy before the
+text or a mark for the file type if the file has no small copy. In a table,
+the shell leaves a square for each missing image in that column.
 
 ### NumberValue
 
@@ -2352,11 +2392,12 @@ class SubjectActivity:
 {"block": "subject_activity", "subject": {"subjectType": "note", "subjectId": "7"}, "limit": 3, "lines": [{"when": "2026-12-17T09:03:00Z", "mark": "app", "text": "Sent to the printer.", "workflow": "Print"}]}
 ```
 
-The author writes `ui.SubjectActivity(note)`. The block shows what happened
-to the note, the newest line first, at most 200 lines.
-`ui.SubjectActivity(note, limit=3)` shows the newest three. Druks adds
-`lines` when it serves the page or reads the ask of a review. A stored block
-keeps no lines.
+The author writes `ui.SubjectActivity(note)`. The block shows what happened to
+the note, the newest line first. `limit` is the largest number of lines, from
+1 to 200: `ui.SubjectActivity(note, limit=3)` shows the newest three. With no
+`limit`, the block shows at most 200. With no line, it says "Nothing happened
+yet." Druks adds `lines` when it serves the page or reads the ask of a review.
+A stored block keeps no lines.
 
 Each line is one sentence with its time. Druks writes a line when it asks a
 person in Druks, when a person answers, when a person starts a workflow of
@@ -2364,8 +2405,9 @@ the subject, and when the work fails. A workflow adds a line with a fact
 that has a `summary`:
 `await self.announce("note.printed", summary="Sent to the printer.")`.
 The summary is Markdown, and the label of the workflow shows after the time.
-A fact with no `summary` gives no line. The note of an answer shows under
-its line.
+A fact with no `summary` gives no line. Neither does a fact that the workflow
+announces with `is_feed_only=True`: it shows only on the Activity page. The
+note of an answer shows under its line.
 
 ### TimeValue
 
@@ -2669,10 +2711,10 @@ The field takes one file. Nothing that the server sends can fill a file
 input. An empty field sends no value, so an operation that edits keeps the
 file that it holds. Give an optional parameter a default, such as `None`.
 
-`value` is the file that the field holds, as a [`FileSummary`](#files). The
-shell shows its name above the file input, with **Remove**. The shell does
-not send that file again. It sends `null` when the person removes it, and the
-id of the new file when the person picks another.
+`value` is the file that the field holds, a `druks.files.File`. The shell
+shows its name above the file input, with **Remove**. The shell does not send
+that file again. It sends `null` when the person removes it, and the id of the
+new file when the person picks another.
 
 Druks passes `accept` as it is to the filter of the file picker, in its own syntax,
 such as `"image/*"` or `".csv,.tsv"`. It narrows what the operator can pick. It
@@ -2720,10 +2762,10 @@ dialog. The shell shows their names and a Remove button for each file before
 submit. Another selection replaces the files that the operator selected
 before.
 
-`value` is the files that the field holds. The shell lists them with the
-selected files, and a selection does not replace them. On submit the shell
-sends the id of each file in the list: the files that the field still holds,
-then the new files.
+`value` is the files that the field holds, a list of `druks.files.File`
+objects. The shell lists them with the selected files, and a selection does
+not replace them. On submit the shell sends the id of each file in the list:
+the files that the field still holds, then the new files.
 
 `accept` has the same file-dialog filter syntax as
 [`UploadField`](#uploadfield). It does not validate the bytes. `is_required=True`
@@ -2867,12 +2909,13 @@ return ui.Page(
 )
 ```
 
-`status` puts the [state of the subject](#where-the-work-stands) beside the
-title. A page with `status` updates when the state of that subject changes.
-The badge keeps the working word during startup and waits. While a workflow
-works on the subject, the line under the title names it and shows how long ago
-it started. After success, the line names the last workflow to finish and shows
-when it finished. Otherwise the page shows its `description`, if it has one.
+The page shows its `description` under the title. `status` puts the [state of
+the subject](#where-the-work-stands) beside the title. A page with `status`
+updates when the state of that subject changes. The state keeps the working
+word during startup and waits. While a workflow works on the subject, a line
+under the description names the workflow and shows how long ago it started.
+After success, that line names the last workflow to finish and shows when it
+finished.
 
 `parents` gives the links above the title, outermost first. Give each link a
 label. The shell puts " / " between links and omits the back link. In an app

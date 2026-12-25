@@ -79,8 +79,10 @@ First the check decides what one file can decide by itself:
 - A record has at most one field with `key: true`. A `key` field has no
   `many`, because a key holds one value.
 - Give each field, path or `status` only once in `columns`. No
-  column is a `markdown` field. If the rows have a page, and the record has a
-  key and no title field, `columns` must include the key field. See
+  column is a `markdown` field or a path that ends at one. If the rows have a
+  page, and the record has a key and no title field, `columns` must include
+  the key field. With a title field, the entry of the key takes no `label` and
+  no `description`, because the list shows the title in its place. See
   [The home page of an App file](#the-home-page-of-an-app-file).
 - The `name` of a record is letters, digits and underscores, and it starts
   with a letter, such as `PeerRepo`. A record does not take the name of a
@@ -99,11 +101,15 @@ First the check decides what one file can decide by itself:
   `every` and `times`.
 - A step of an App file takes `announce`, a sentence for the Activity tab of
   the row, such as `announce: "Sent to the printer."`. A `fail` step takes
-  none. The sentence is Markdown and a template. It reads `record`,
-  `workflow` and `now`, as `fail` does, and the outputs of its own step under
-  `workflow`. The step says the sentence one time, after it wrote its values.
-  A step with `repeat` says it after the try that met the condition. A
-  skipped step says nothing, and a replay does not say the sentence again.
+  none, and a step of a workflow with no record takes none, because no row
+  shows the sentence. The sentence is Markdown and a template. It reads
+  `record`, `workflow` and `now`, as `fail` does, and the outputs of its own
+  step under `workflow`. The step says the sentence one time, after it wrote
+  its values. A step with `repeat` says it after the try that met the
+  condition. A skipped step says nothing, and a replay does not say the
+  sentence again. When the template cannot give a text, such as after a
+  division by zero, the workflow goes on. The line is then the name of the
+  step in words, such as "Send mail", and the log holds the error.
 - A step with `remove` has a `where`, and only that step takes `where`.
   `remove` names a `many` field of the record of the workflow that lists a
   record with a key.
@@ -1210,12 +1216,14 @@ The person who answers can change a text of the question before Approve. Such
 a text is a `text` or a `markdown` field of the record with `editable: true`
 that the approval covers, with one value and no `choices`. The page shows the
 text with the label of the field and Edit. Edit opens a box with the text, and
-Cancel shows the text of the question again. In Slack and in Teams, the message
-shows the text, and its last question has a box with the text before the
-note. Slack takes at most 3,000 characters in a box. For a longer text, its
-message has no box, and the person approves on the page. Druks refuses Approve
-with an empty box and with a text that is longer than the field takes. A
-changed text is not an item of `workflow.answers`.
+Cancel shows the text of the question again. In Slack and in Teams, the
+message shows the text, and its last question has a box with the text before
+the note. Slack takes at most 3,000 characters in a box. For a longer text,
+its message has no box, and the person approves on the page. Druks refuses
+Approve with an empty box and with a text that is longer than the field takes.
+A changed text is not an item of `workflow.answers`. It does not pass the
+steps above the question again, so put a check that must hold for the final
+text below the question.
 
 Only an `ask` step takes `requestChanges`. It names a step above it in the
 same workflow:
@@ -1237,36 +1245,47 @@ does each step again from `draft` down to `review`, reads the `needs` and the
 `when` of each again, and asks the person again. A person can request changes
 any number of times.
 
+When a step runs again, its new answer takes the place of its earlier answer
+in full. An output that it leaves out this time becomes empty, in the workflow
+and in the row. A step that is skipped this time loses what it gave the time
+before. Druks empties a value only after the step answered or was skipped, so
+the step still reads the note and the earlier text, as `record.<field>`. A
+listed record with a key keeps its rows, as after each answer.
+
 Each step of a workflow with `requestChanges` reads the note as
 `workflow.note`, so the prompt of `write_mail` can hold `{{ workflow.note }}`.
-The note is empty until the first request, and each request replaces it. The
-check refuses `once: true` on a step from the named step down to the `ask`
-step, and an input or an output named `note` in such a workflow.
+The note is null until the first request, and each request replaces it. A
+prompt shows a null as an empty text. A step that is only for a later draft
+takes `needs: [note]`, or `when: "{{ workflow.note is not none }}"`. The check
+refuses `once: true` on a step from the named step down to the `ask` step, and
+an input, an output or a field of the record named `note` in such a workflow.
 
 A step with a script, or with only `value` outputs, is two checkpoints of the
 run: `<kind>.step.<name>` holds what the script printed, and
 `<kind>.step.<name>.write` holds what the step wrote. A `call` step is two
 checkpoints too, and `<kind>.step.<name>` holds the answer of the call. For a
-`remove` step, the first checkpoint holds the keys of the rows to remove.
-The write uses these keys without reading `where` again. An `ask`
-step is the checkpoint `<kind>.step.<name>.read`, and the workflow then waits on
-the gate `ask`. With `approves`, the checkpoint `<kind>.step.<name>.write`
-saves the approval after Approve. A step with `actor` starts with one more checkpoint,
-`<kind>.step.<name>.actor`, which holds the sign-ins that the step acts with. An
-`instruction` step, and a `uses` step on a Step file with a `prompt`, is three:
-`<kind>.step.<name>.read` holds what the step read and whether its `needs` or `when`
-skipped it, `<kind>.step.<name>` holds the answer of the agent, and
-`<kind>.step.<name>.write` holds what the step wrote. A `uses` step on a
-Workflow file is two: `<kind>.step.<name>.read` holds the start of the called
-workflow, and `<kind>.step.<name>.write` holds what the step wrote. A recovered
-run does not run a finished step again, and a step that the workflow skipped
-stays skipped, also when its need has a value by then. So a run that stopped
-after the agent answered does not call the agent again. A step that was running
-when Druks stopped runs again, in a new box, so write a script that can run
-twice. A `call` step that was running calls the service again unless it has
-[`once: true`](#a-step-that-calls-a-client). When the last
-step ends, the workflow returns the `outputs` that it wrote. When a chat started
-the workflow, Druks gives that result to the agent of the chat.
+`remove` step, the first checkpoint holds the keys of the rows to remove. The
+write uses these keys without reading `where` again. An `ask` step is the
+checkpoint `<kind>.step.<name>.read`, and the workflow then waits on the gate
+`ask`. With `approves`, the checkpoint `<kind>.step.<name>.write` saves the
+approval after Approve. A step with `actor` starts with one more checkpoint,
+`<kind>.step.<name>.actor`, which holds the sign-ins that the step acts with.
+An `instruction` step, and a `uses` step on a Step file with a `prompt`, is
+three: `<kind>.step.<name>.read` holds what the step read and whether its
+`needs` or `when` skipped it, `<kind>.step.<name>` holds the answer of the
+agent, and `<kind>.step.<name>.write` holds what the step wrote. A `uses` step
+on a Workflow file is two: `<kind>.step.<name>.read` holds the start of the
+called workflow, and `<kind>.step.<name>.write` holds what the step wrote.
+After Request changes, a skipped step that takes back what it gave before is
+one checkpoint more: `<kind>.step.<name>.empty` empties those values in the
+row. A recovered run does not run a finished step again, and a step that the
+workflow skipped stays skipped, also when its need has a value by then. So a
+run that stopped after the agent answered does not call the agent again. A
+step that was running when Druks stopped runs again, in a new box, so write a
+script that can run twice. A `call` step that was running calls the service
+again unless it has [`once: true`](#a-step-that-calls-a-client). When the last
+step ends, the workflow returns the `outputs` that it wrote. When a chat
+started the workflow, Druks gives that result to the agent of the chat.
 
 With `repeat`, each try has its own checkpoints for the answer and the write.
 The write also keeps the result of `until`. Each wait has its own checkpoint.
@@ -1394,21 +1413,21 @@ the workflows that the change starts, as [a change of a row](#a-change-of-a-row)
 says, but none on the new row: `onRecordAdd` is the start for the new row. The
 answer names these runs in the same `started` and `not_started`.
 
-Druks makes one edit action for each record with an `editable` field. A
-`many` field that lists a record is not in the edit. The
-action is the route `POST /api/<app>/actions/records/<record>/<row_id>/edit` and
-the tool `<app>_edit_<record>`, with the text "Edit a Vendor." and then the
-`description` of the record. The `row_id` is the id of the row. The body
-holds only the `editable` fields, and each one is optional. A field that the
-call leaves out keeps its value. A field given as null or as an empty text
-becomes empty, except a key. Druks writes only the columns of the fields that the call gives. A link
-field takes a key, as in the add, and the row moves to the list of the row that
-the key names. A key that a row of that list has is a 409. The tool drops
-an argument that is null, so an agent cannot empty a field with the tool.
-A field that is not `editable`, or a value that the add would
-refuse, is a 422. Druks asks GitHub about a `repository` value that the edit
-gives, as the add does. An `id` that names no row is a 404. A step can write the
-same field later, and the last write wins.
+Druks makes one edit action for each record with an `editable` field. A `many`
+field that lists a record is not in the edit. The action is the route
+`PATCH /api/<app>/actions/records/<record>/<row_id>/edit` and the tool
+`<app>_edit_<record>`, with the text "Edit a Vendor." and then the
+`description` of the record. The `row_id` is the id of the row. The body holds
+only the `editable` fields, and each one is optional. A field that the call
+leaves out keeps its value. A field given as null or as an empty text becomes
+empty, except a key. Druks writes only the columns of the fields that the call
+gives. A link field takes a key, as in the add, and the row moves to the list
+of the row that the key names. A key that a row of that list has is a 409. The
+tool drops an argument that is null, so an agent cannot empty a field with the
+tool. A field that is not `editable`, or a value that the add would refuse, is
+a 422. Druks asks GitHub about a `repository` value that the edit gives, as
+the add does. An `id` that names no row is a 404. A step can write the same
+field later, and the last write wins.
 
 The edit writes only the fields whose value differs. A link that names the row
 that it names already, and a time that is the same instant in another offset,
@@ -1607,7 +1626,8 @@ lists. A path that starts at the name of a record counts over each row of that
 record. A dot follows a `many` field of the last record, and the last name
 can be a field of the last record. `sum`, `max` and `median` end at a `number`
 field. That field can be a counted field too, but two counted fields cannot
-count each other. With no rows, a `count` is 0 and each other number is empty.
+count each other. A `count` ends at a field that holds one value, not at a
+field with `many`. With no rows, a `count` is 0 and each other number is empty.
 
 `where` keeps the rows of the last record of the path whose fields match. It
 maps a field of that record to a text, a number, true or false. For a link, it
@@ -1615,14 +1635,17 @@ gives the key of the linked row. A value can also be one read of a field of
 the row that holds the counted field, written as `"{{ record.<field> }}"`. To
 match a link, read a link to the same record, or a `many` field that lists
 it: the link then matches each row of the list. `days` keeps the rows that
-Druks added in the last days of that number.
+Druks added in the last days of that number. When the last record is in a
+list and has no key, the check refuses `days`: an answer replaces all the
+rows of such a list, so each of them is new. Give that record a key.
 
-A list shows a counted field as a column, and the page of a row shows it in
-Details, as each other number. A counted field takes no `editable`, `key`,
-`title`, `many` and `choices`. A workflow and an event read and write only
-what a table holds, so the check refuses a counted field in an input, an
-output, `needs`, `ask`, `onRecordChange`, `saves` and each template of a
-step. The add, the edit and the list action leave it out.
+A list shows a counted field as a column. The page of a row shows it in
+**Details**, or in the strip on top of the page when the `metrics` of the
+record name it. A counted field takes no `editable`, `key`, `title`, `many`,
+`choices`, `minimum` and `maximum`. A workflow and an event read and write
+only what a table holds, so the check refuses a counted field in an input, an
+output, `needs`, `ask`, `onRecordChange`, `saves` and each template of a step.
+The add, the edit and the list action leave it out.
 
 The app has `fields` too. Each is a counted field, and its path starts at the
 name of a record, because the app has no row. `metrics` names the fields of
@@ -1639,17 +1662,19 @@ metrics:
 ```
 
 An entry of `metrics` is the name of a field of the app, or a map with
-`field`, `label` and `description`. With no `label`, the number takes the
-label of the field. `description` is the line under the number: a template
-that reads each field of the app as `app.<name>`. When the template cannot
-give a text, such as a division by a number that is empty, the line is empty.
+`field`, `label` and `description`. Name each field once. With no `label`, the
+number takes the label of the field. `description` is the small text beside
+the number: a template that reads each field of the app as `app.<name>`. When
+the template cannot give a text, such as a division by a number that is empty,
+the text is empty.
 
-A record takes `metrics` too. The strip then shows on top of
-[the page of each row](#the-page-of-a-row), above the question or the
+A record whose rows have a page takes `metrics` too. The strip then shows on
+top of [the page of each row](#the-page-of-a-row), above the question or the
 failure. An entry names a field of the record that a list can show as a
-column, counted or not, and the strip shows its value for the row. A
-`description` reads the row as `record.<name>`: each counted field, and each
-field that holds one text, number, true or false, or time.
+column, counted or not, and the strip shows its value for the row. **Details**
+leaves that field out, unless a person can edit it there. A `description`
+reads the row as `record.<name>`: each counted field, and each field that
+holds one text, number, true or false, or time.
 
 ```yaml
 records:
@@ -1682,14 +1707,15 @@ with a page that no record lists in a `many` field. The lists follow the order
 of the file.
 
 Each entry of `views` on the app gives a page. Give it a unique slug in
-`name`. It gives the path, such as `/calls_by_lead`. Do not use a record
-name or the path of its pages. The column shows a view only when
-`navigation` names it. The column and the page title use `label`.
-The page shows `description` under the title, then the strip of app numbers
-and the `table`. In `rows`, name the record that gives the rows and columns.
-The table takes the same `group` and `sort` as a record table. When `group`
-names a field, the table has a heading such as **By lead**. The page has no
-add button. A row opens its page if it has one.
+`name`. It gives the path, such as `/calls_by_lead`. Do not use a record name
+or the path of its pages. The column shows a view only when `navigation` names
+it. The column and the page title use `label`. With no `label`, Druks makes
+one from the name, here "Calls by lead". The page shows `description` under
+the title, if you give one, then the strip of app numbers and the `table`. In
+`rows`, name the record that gives the rows and columns. The table takes the
+same `group` and `sort` as a record table. When `group` names a field, the
+table has a title such as **By lead**. The page has no add button. A row opens
+its page if it has one.
 
 The app opens on **Overview** when `navigation` gives more than one page
 or a workflow with no `record` runs `onDemand`. The column shows Overview
@@ -1709,10 +1735,10 @@ Only the page of the row with the question shows the question card.
 If another row lists that row, Druks does not add the other row to
 **Needs you** for the same question.
 
-**Failed** lists the rows whose
-[status](druks-ui.md#where-the-work-stands) is **Failed**. It shows the state
-of each row and how long ago work stopped. **Open** opens the row. A row
-that waits for someone else appears in neither table.
+**Failed** lists the rows whose [state](druks-ui.md#where-the-work-stands) is
+**Failed**. It shows the state of each row and how long ago work stopped.
+**Open** opens the row. A row that waits for someone else appears in neither
+table.
 
 Both tables show only rows the person can open, and each row as its list
 shows it: its picture, its title as a link to its page and its small line.
@@ -1728,10 +1754,16 @@ path, a row with two times from now is there two times. **Calendar** in
 the head opens the calendar view of the list. A record with no time from
 now gets no table.
 
-Druks updates some pages with the dock every 30 seconds while the window is
-active. These are Overview, a row page with a question card, a list with
-more than 100 rows, and a list or a row page whose rows show the state of rows
-that they list.
+Druks updates these pages with the dock, every 30 seconds while the window is
+active:
+
+- Overview.
+- A list or an app view with the numbers of the app above it, or with more
+  than 100 rows.
+- A list or a tab in its calendar, chart or timeline view.
+- A row page with a question card.
+- Each list, app view, tab and row page whose rows can [name a row that they
+  list](#the-page-of-a-row).
 
 The number on the app tile in the dock is the sum of the page counts.
 Each visible row with a question for the person who opens the app counts
@@ -1745,15 +1777,15 @@ hides zero counts. Home in the dock counts every question for the person,
 even on a row the person cannot see. The Dashboard shows how many questions
 wait and lists the first four.
 
-Each table shows the rows of its record, at most 100. By default, rows that need an
-answer from the person who reads the list come first, then rows that failed,
-then the other rows. Each group shows the newest movement first. The higher
-row id comes first when two rows changed at the same time.
-A list of a record whose key is a sign-in shows only the rows of
-the person who reads it. A list updates while workflows work on its rows.
-When a `many` field of another record lists the record, its rows are on
-[the page of the row](#the-page-of-a-row) that lists them and on the list
-page of their record if it has one.
+Each table shows the rows of its record, at most 100. By default, rows that
+need an answer from the person who reads the list come first, then rows that
+failed, then the other rows. Each group shows the newest movement first. The
+higher row id comes first when two rows changed at the same time. A list of a
+record whose key is a sign-in shows only the rows of the person who reads it.
+A list updates while workflows work on its rows. When a `many` field of
+another record lists the record, its rows are on [the page of the
+row](#the-page-of-a-row) that lists them and on the list page of their record
+if it has one.
 
 `views` on a record gives the ways to show its list, on the list page and
 on each tab that lists its rows. Give each kind once, with one key per entry.
@@ -1795,7 +1827,7 @@ question for that person says "Needs you", and an entry of a failed row says
 
 For `chart`, give a `kind` of `line`, `bar`, `area` or `pie`. In `categories`,
 name one field that holds a text, number or time. In `series`, list one or
-more number fields, stored or counted. A pie takes one series.
+more number fields, stored or counted, each one time. A pie takes one series.
 
 ```yaml
 records:
@@ -1818,13 +1850,16 @@ A chart shows its rows in category order, smallest or oldest first. With
 more than 100 rows, it shows the last 100.
 Each row gives one point per series, even when two rows have the same category.
 A time shows the day and time in the reader's time zone. Druks skips a row
-if a series has no number for it. A pie skips values of zero or less.
+if a series has no number for it. A pie skips values of zero or less. With no
+point, the page shows the line of an empty table, such as "No Reading yet.",
+in place of the chart.
 
 For `timeline`, name one `time` field of the record in `time`. Druks skips
-rows with no time and shows the rows oldest first. Each entry shows the full
-title, the small line of the row and the time. The title opens the page of
-the row if it has one. The list shows its last 100 rows, and a tab each row
-that the row lists.
+rows with no time and shows the rows oldest first. Each entry shows the day
+and the hour, the full title and the small line of the row. The title opens
+the page of the row if it has one. The list shows its last 100 rows, and a tab
+each row that the row lists. With no entry, the page shows the line of an
+empty table in place of the timeline.
 
 ```yaml
 records:
@@ -1840,32 +1875,32 @@ records:
       - {name: written_at, type: time}
 ```
 
-`group` names one field or `status`. With `choices`, each value heads a group in the
-order of the choices. A `time` field gives one group per day in the time
-zone of the person who reads the list. The oldest day comes first. Put
-that field first in `sort` with a minus sign to show the newest day first.
-A heading reads "Wed 30 Dec". Druks adds "Today · ", "Tomorrow · " or
+`group` names one field or `status`. With `choices`, each value heads a group
+in the order of the choices. A `time` field gives one group per day in the
+time zone of the person who reads the list. The oldest day comes first. Put
+that field first in `sort` with a minus sign to show the newest day first. A
+group heading reads "Wed 30 Dec". Druks adds "Today · ", "Tomorrow · " or
 "Yesterday · " for those days.
 
 A field that links to one row of another record gives one group per linked
-row. Druks orders the groups by the titles of those rows and uses the key
-when a row has no title. The heading opens the linked row if it has a page.
-Rows with no value or no visible link come last in a group such as
-"No value for Lead".
+row. Druks orders the groups by the titles of those rows and uses the key when
+a row has no title. The group heading opens the linked row if it has a page.
+Rows with no value or no visible link come last in a group such as "No value
+for Lead".
 
 `sort` lists the fields that order the rows in each group or in the whole
 list. Druks uses the next field when two values are equal. A minus sign
 puts the largest value first. Give a counted field or a field that holds
-one text, number, true or false, or time. With no `sort`, each group keeps
-the default order.
+one text, number, true or false, or time, each one time. With no `sort`, each
+group keeps the default order.
 
 On a record with a workflow, use `group: status` to group rows by the state
-they show. A row can take its state from a row it lists. **Needs you** comes
-first, then **Failed**, then **Working**. In **Needs you**, the questions
-for the person who reads the list come first, the longest wait first, and
-`sort` orders the rest. The words of the field with `status: true` follow in
-the order of its `choices`. Druks puts all other words in alphabetical order
-after the choices. Rows with no word come last.
+that they show. A row stands under its own state, also when it lists a row
+that needs you. **Needs you** comes first, then **Failed**, then **Working**.
+In **Needs you**, the questions for the person who reads the list come first,
+the longest wait first, and `sort` orders the rest. The words of the field
+with `status: true` follow in the order of its `choices`. Druks puts all other
+words in alphabetical order after the choices. Rows with no word come last.
 
 `columns` gives the columns of the list and their order. Each entry takes
 one of three forms.
@@ -1878,31 +1913,35 @@ one of three forms.
   It shows times in the time zone of the reader. A time on the day of its
   group shows only the hour and minute, as in "09:00 and 12:00".
 - Give a map with `field` and an optional `label` and `description`. Give
-  the name, `status` or path in `field`. The label replaces the column
-  heading. The description reads the row as `record.<name>` with the
+  the name, `status` or path in `field`. The label replaces the title of the
+  column. The description reads the row as `record.<name>` with the
   [same rules as a metric](#a-number-that-druks-counts). Druks shows one
   line under the value and cuts it to fit. If the template cannot give
   text, the line stays empty. `status` and a `many` field that lists rows
   take no `description`.
 
-The description of the title field is the small line of the row. It also
-appears under the title on the page of the row, and under a link to that row
-in **Details** when nobody edits the link.
-When the row itself fails, Druks shows the reason in place of the small
-line under its title in lists.
+The description of the title field is the small line of the row. A record with
+no title field takes it from its key. It also appears under the title on the
+page of the row, and under a link to that row in **Details** when nobody edits
+the link. When the row itself fails, each list and tab shows the reason in
+place of the small line. When a row that it lists needs you or failed, the
+line can [name that row](#the-page-of-a-row) instead.
 
-Put `image: true` on at most one `file` field per record. Druks shows a small copy
-before the title in the list and in chips. If the file has no small
-copy, Druks shows a mark for its kind. An empty square keeps titles in
-line when only some rows have pictures.
+Put `image: true` on at most one `file` field per record. Druks shows a small
+copy before the title in lists, tabs and chips. If the file has no small copy,
+Druks shows a mark for its kind. An empty square keeps titles in line when
+only some rows have pictures.
 
 A title field replaces the key. It keeps its place in `columns`, and comes
-first when `columns` leaves it out. With no `columns`,
-the list shows the title or key, then each other field in the order
-of the file, then `status`. Only a record that a workflow works on has
-`status`. A `markdown` field has no column, because a cell holds one line. A
-record with no title or key gets a first column that shows the record name and the id
-of the row, such as "peer 3". Each cell shows its field:
+first when `columns` leaves it out. With no `columns`, the list shows the
+title or key, then each other field in the order of the file, then `status`.
+Only a record that a workflow works on has `status`. These default columns
+leave out the field with `image: true`, because the picture before the title
+shows it, and the field with `status: true`, because `status` shows it. To
+show the name of the picture file, name its field in `columns`. A `markdown`
+field has no column, because a cell holds one line. A record with no title or
+key gets a first column that shows the record name and the id of the row, such
+as "peer 3". Each cell shows its field:
 
 | Field | Cell |
 | --- | --- |
@@ -2001,9 +2040,9 @@ The `label` names one row. Here Druks shows "Add post", "Remove post" and
 "Posts". With no label, Druks makes one from the record name.
 
 Give at most one field `title: true`. It holds one text, slug or repository.
-The default type for a title is text. Druks uses the title in lists, links,
-messages and the page heading. An empty or missing title shows the key.
-With neither value, Druks shows the record name and the row id.
+The default type for a title is text. Druks uses the title in lists, links and
+messages, and as the title of the page. An empty or missing title shows the
+key. With neither value, Druks shows the record name and the row id.
 
 When a record has a title field, its add form asks for the title. Druks
 keeps that text. Give the key a separate text or slug field without choices.
@@ -2018,12 +2057,13 @@ opens the list and the post. In an app with no column, the app name comes
 first, as in "Peer Tracker / Products".
 
 When no workflow works on the record, the page shows the fields on Overview
-and the listed rows on their tabs. It has no status or question.
+and the listed rows on their tabs. It has no state and no question.
 
 On a record with a workflow, give one text field `status: true` to show its
 value while no workflow gives the row a state. The field can have `choices`.
 It cannot be a key, a title, a list or a counted field. The default columns
-leave the field out, because `status` shows it. **Details** keeps the field.
+and **Details** leave the field out, because the state shows it. A field with
+`editable: true` stays in **Details**, where **Edit** has its input.
 
 ```yaml
 records:
@@ -2041,27 +2081,36 @@ workflows:
       - {name: review, ask: [company, stage]}
 ```
 
-`url` adds the link **Open on example.com** to the heading of Overview for
-an address such as `https://www.example.com/leads/3`. Druks writes the host
+`url` adds the link **Open on example.com** to the header of Overview for an
+address such as `https://www.example.com/leads/3`. Druks writes the host
 without a leading `www.`. The template reads the fields that the description
 of a [record metric](#a-number-that-druks-counts) reads. If the result is not
-one HTTP or HTTPS address, the page has no link.
+one HTTP or HTTPS address, the page has no link. Put `urlencode` after a value
+that can hold a space or a `#`, as in
+`"https://example.com/search?q={{ record.name | urlencode }}"`. When the
+template starts with a fixed text, that text starts with `http://` or
+`https://`. Only a record whose rows have a page takes `url`.
 
 The page updates when the [state](druks-ui.md#where-the-work-stands) of the
-row changes. An open question shows "Needs you". A failure shows "Failed".
-Neither has a workflow line. While a workflow works on the row, the badge
-says "Working" and the line names the workflow and shows how long ago it
-started. After success, the line names the last workflow to finish and
-shows when it finished.
+row changes. The state stands beside the title. An open question shows "Needs
+you", and a failure shows "Failed". Neither has a workflow line. While a
+workflow works on the row, the state is "Working", and the line names the
+workflow and shows how long ago it started. After success, the line names the
+last workflow to finish and shows when it finished. When the row has none of
+these states, it shows the value of the field with `status: true`, if the
+record has one.
 
-When the row has no state of its own, the heading and the `status` cell
-show the state of a row it lists. Only rows you can see one list deep
-count. A question for you comes first, then a failure, then work in
-progress. List order breaks ties. For example, a lead can show "Quote
-needs you" or "Quote failed" for a reply named Quote. Work in progress
-shows "Working" with the workflow name below it. Only the page of the
-reply shows its question or failure card. If no listed row gives a state,
-Druks shows the value of the status field or leaves the badge out.
+A row can name a row that it lists. For example, a lead lists a reply named
+Quote. When the reply needs you or failed, the line under the title of the
+lead says "Quote needs you" or "Quote failed" and opens the reply. These words
+stand in place of the small line, on the page of the lead and in each list and
+tab. The state of the lead stays its own. The line names no reply while the
+lead itself has a question, a failure or work in progress.
+
+The line names one row: a question for you comes first, then a failure, in the
+order of the tabs. Only the rows that the lead lists itself count, and only
+the ones that you can see. Work in progress on a reply shows only on the
+reply, and so does its question or failure card.
 
 If the row is in **Needs you** for the person, Overview starts with a
 [question card](druks-ui.md#gates) above the facts. The card has a warning
@@ -2090,21 +2139,23 @@ shows under its label: an image, an MP4 video that plays in the page, or
 else a link that opens the file. A file that someone deleted shows "The
 file is gone."
 
-Each `many` field that lists a record adds a tab in file order. The tab
-shows the field label and the number of rows the reader can see in this
-list. The tab uses the `views` of the listed record, with the same switch,
-and shows only the rows that the row lists. The field label is the table title.
-Druks shows the row count beside each table title. The table uses the
-`columns` of that record. Only a record that a workflow works on has
-`status`. A list follows work on its rows. Select a row to read its other
-fields at the side of the table. If the add form takes a link to
-the owner, it appears below the view. The form has no field for the link
-to this row, because it always sends this row.
+Each `many` field that lists a record adds a tab in file order. The tab shows
+the field label and the number of rows the reader can see in this list. The
+tab uses the `views` of the listed record, with the same switch, and shows
+only the rows that the row lists. The field label is the table title. Druks
+shows the row count beside each table title. The table uses the `columns` of
+that record and shows the same cells as its list: the picture, the small line,
+the chips, and the reason when a row failed. Only a record that a workflow
+works on has `status`. The table follows work on its rows. Select a row to
+read its other fields at the side of the table. If the add form takes a link
+to the owner, it appears below the view. The form has no field for the link to
+this row, because it always sends this row.
 
-If a workflow of this record has a step with `ask` or a step with
-`announce`, **Activity** is the last tab. No key turns it on, and it has no
-count. It shows what happened to the row, the newest line first, at most
-200 lines. Each line is one sentence with its time:
+If a workflow of this record has a step with `ask` or a step with `announce`,
+**Activity** is the last tab. No key turns it on, and it has no count. It
+shows what happened to the row, the newest line first, at most 200 lines. With
+no line, it says "Nothing happened yet." Each line is one sentence with its
+time:
 
 - Druks asked a person, and what the person answered: approved, rejected,
   or requested changes, with the note under the line.
@@ -2152,11 +2203,11 @@ fields that you changed. A field that a workflow or another person wrote
 during your edit keeps its new value. If Druks refuses the change,
 the inputs keep what you typed.
 
-Only a record that a workflow works on has a Remove button. It appears in
-the header during an edit. If the row has no fields to edit, it appears
-in the header of Overview. Remove asks first, cancels the workflows that still work on the row,
-and opens the home page. When the app has an Overview page and the record
-has a list page, Remove opens that list instead.
+Only a record that a workflow works on has a Remove button. It appears in the
+header during an edit. If the row has no fields to edit, it appears in the
+header of Overview. Remove asks first, cancels the workflows that still work
+on the row, and opens the home page. When the app has an Overview page and the
+record has a list page, Remove opens that list instead.
 
 When the `python` package of the file declares a page with `subject=` for a
 record, that page is the page of its rows instead.

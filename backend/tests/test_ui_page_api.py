@@ -1,5 +1,4 @@
 from datetime import UTC, datetime
-from inspect import signature
 from unittest.mock import AsyncMock
 
 import httpx
@@ -10,7 +9,6 @@ from druks.chat.models import Conversation
 from druks.contrib.software_factory.workflows import PullRequestReview
 from druks.events.models import Event
 from druks.testing import seed_run
-from druks_field_notes import pages
 from druks_field_notes.models import Note
 from druks_field_notes.workflows import Summarize
 
@@ -139,7 +137,6 @@ async def test_the_note_page_serves_one_form_with_and_without_edit(
     page = (await druks_client.get(path)).json()
     editor = (await druks_client.get(path, params={"edit": 1})).json()
 
-    assert "edit" not in signature(pages.note.function).parameters
     assert editor == page
     assert not page["controls"]
     form = page["blocks"][0]
@@ -361,6 +358,7 @@ async def test_note_activity_shows_the_200_newest_announcements_and_no_field_wri
         subject=note.identity,
         kind=Summarize.kind,
         facts={"summary": "paper"},
+        is_feed_only=True,
     )
 
     page = (await druks_client.get(f"/api/field_notes/pages/notes/{note.id}/history")).json()
@@ -368,3 +366,36 @@ async def test_note_activity_shows_the_200_newest_announcements_and_no_field_wri
     assert [line["text"] for line in page["blocks"][0]["lines"]] == [
         f"Copy {number}." for number in range(200, 0, -1)
     ]
+
+
+async def test_note_activity_names_the_workflow_of_a_failure_with_no_text(
+    druks_db, druks_client: httpx.AsyncClient, note: Note
+):
+    await Event.emit(
+        druks_db,
+        type="workflow.failed",
+        app="field_notes",
+        subject=note.identity,
+        kind=Summarize.kind,
+    )
+
+    page = (await druks_client.get(f"/api/field_notes/pages/notes/{note.id}/history")).json()
+
+    assert page["blocks"][0]["lines"][0]["text"] == "Summarize failed."
+
+
+async def test_note_activity_says_that_a_person_started_a_workflow_again(
+    druks_db, druks_client: httpx.AsyncClient, note: Note
+):
+    await Event.emit(
+        druks_db,
+        type="workflow.retried",
+        app="field_notes",
+        subject=note.identity,
+        kind=Summarize.kind,
+        facts={"person": "sam@example.com"},
+    )
+
+    page = (await druks_client.get(f"/api/field_notes/pages/notes/{note.id}/history")).json()
+
+    assert page["blocks"][0]["lines"][0]["text"] == "sam@example.com started Summarize again."

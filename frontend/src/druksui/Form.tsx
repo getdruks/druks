@@ -41,20 +41,28 @@ function actionButtonClass(tone: Action['tone'], isInHeader = false) {
   return classes.join(' ')
 }
 
-/** Inputs and the action that sends them. */
-export function Form({
-  title,
-  description,
-  fields,
-  action,
-  extraActions,
-  submit,
-  layout,
-}: Omit<Extract<Block, { block: 'form' }>, 'block'>) {
-  const { formActionsElement, editHref, cancelHref } = useContext(PagesContext)
+type FormBlock = Omit<Extract<Block, { block: 'form' }>, 'block'>
+
+/** Inputs and the action that sends them. An in-place form shows its values as text
+ * until the person edits, and each edit starts from the values of the page. */
+export function Form(form: FormBlock) {
+  const { editHref } = useContext(PagesContext)
+  if (form.layout === 'inplace' && editHref) {
+    return (
+      <div className="dui-form dui-form-inplace">
+        {form.description && <p className="dui-form-desc dim">{form.description}</p>}
+        <Fields fields={form.fields} title={form.title} layout="inplace" isReadOnly />
+      </div>
+    )
+  }
+  return <FormInputs {...form} />
+}
+
+function FormInputs({ title, description, fields, action, extraActions, submit, layout }: FormBlock) {
+  const { formActionsElement, extraActionsElement, cancelHref, operations } = useContext(PagesContext)
   const isInPlace = layout === 'inplace'
-  // The edit of a row of an App file writes only the fields that it gets.
-  const isRowEdit = isInPlace && 'row_id' in action.arguments
+  // A PATCH writes only the fields that it gets.
+  const isPatch = operations.some((one) => one.id === action.operation && one.method === 'PATCH')
   const id = useId()
   const formId = isInPlace ? id : undefined
   const inputs = listInputs(fields)
@@ -66,6 +74,7 @@ export function Form({
     returnHref: isInPlace ? cancelHref : undefined,
   })
   const hasUnsentEdit = useRef(false)
+  const changedNames = useRef(new Set<string>())
   // The title of an in-place form is the title of the card that its short fields share.
   const heading = (
     <>
@@ -73,39 +82,47 @@ export function Form({
       {description && <p className="dui-form-desc dim">{description}</p>}
     </>
   )
-  if (isInPlace && editHref) {
-    return (
-      <div className="dui-form dui-form-inplace">
-        {heading}
-        <Fields fields={fields} title={title} layout="inplace" isReadOnly />
-      </div>
-    )
-  }
-
   const immediate = new Set(inputs.filter((field) => !isTyped(field)).map((field) => field.name))
 
   function commit(values: Payload) {
     hasUnsentEdit.current = false
-    void run.call(action, values)
+    void run.call(action, getValuesToSend(values))
   }
 
   function commitUnsentEdit() {
     if (hasUnsentEdit.current) commit(fieldState.values)
   }
 
-  function getValuesToSend() {
-    const { values, startingValues } = fieldState
-    if (!isRowEdit) return values
+  function getValuesToSend(values: Payload) {
+    if (!isPatch) return values
     // A field that the person did not change keeps what a workflow or another person
-    // wrote to the row after the form opened.
+    // wrote to it after the form opened.
     return Object.fromEntries(
-      Object.entries(values).filter(
-        ([name, value]) => JSON.stringify(value) !== JSON.stringify(startingValues[name]),
-      ),
+      Object.entries(values).filter(([name, value]) => {
+        // A live form that sent a value also sends the one that the person goes back to.
+        if (isLive) return changedNames.current.has(name)
+        return JSON.stringify(value) !== JSON.stringify(fieldState.startingValues[name])
+      }),
     )
   }
 
   const submitTone = isInPlace && cancelHref && action.tone === 'default' ? 'primary' : action.tone
+  // The header of the page shows the buttons of an in-place form: the other actions
+  // before Cancel, and the action of the form after it.
+  const submitElement = isInPlace && formActionsElement
+  const extrasElement = isInPlace && extraActionsElement
+  const extraButtons = extraActions.map((extra) => (
+    <button
+      key={`${extra.operation}:${extra.label}`}
+      type="button"
+      className={actionButtonClass(extra.tone, isInPlace)}
+      disabled={run.blocked}
+      aria-busy={run.pending}
+      onClick={() => void run.call(extra, getValuesToSend(fieldState.values))}
+    >
+      {extra.label}
+    </button>
+  ))
   const buttons = !isLive && (
     <div className="dui-form-submit">
       {run.asked ? (
@@ -121,18 +138,7 @@ export function Form({
           >
             {action.label}
           </button>
-          {extraActions.map((extra) => (
-            <button
-              key={`${extra.operation}:${extra.label}`}
-              type="button"
-              className={actionButtonClass(extra.tone, isInPlace)}
-              disabled={run.blocked}
-              aria-busy={run.pending}
-              onClick={() => void run.call(extra, getValuesToSend())}
-            >
-              {extra.label}
-            </button>
-          ))}
+          {!extrasElement && extraButtons}
         </>
       )}
     </div>
@@ -146,7 +152,7 @@ export function Form({
       className={classes.join(' ')}
       onSubmit={(event) => {
         event.preventDefault()
-        if (!isLive) void run.call(action, getValuesToSend())
+        if (!isLive) void run.call(action, getValuesToSend(fieldState.values))
       }}
     >
       {heading}
@@ -159,12 +165,15 @@ export function Form({
         onChange={(name, value) => {
           fieldState.change(name, value)
           hasUnsentEdit.current = true
+          changedNames.current.add(name)
           if (isLive && immediate.has(name)) commit({ ...fieldState.values, [name]: value })
         }}
         onBlur={isLive ? commitUnsentEdit : undefined}
         layout={layout}
       />
-      {isInPlace && formActionsElement ? createPortal(buttons, formActionsElement) : buttons}
+      {extrasElement && !isLive && !run.asked && extraButtons.length > 0 &&
+        createPortal(<div className="dui-form-submit">{extraButtons}</div>, extrasElement)}
+      {submitElement ? createPortal(buttons, submitElement) : buttons}
     </form>
   )
 }

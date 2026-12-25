@@ -13,8 +13,10 @@ from pydantic import (
     Discriminator,
     Field,
     SerializationInfo,
+    SerializeAsAny,
     SerializerFunctionWrapHandler,
     StringConstraints,
+    Tag,
     computed_field,
     model_serializer,
     model_validator,
@@ -33,7 +35,7 @@ if TYPE_CHECKING:
 Part = TypeVar("Part", bound=Schema)
 
 # An address that names its own host, and a path from the root of the dashboard.
-_ABSOLUTE_URL = re.compile(r"https?://", re.IGNORECASE)
+ABSOLUTE_URL = re.compile(r"https?://", re.IGNORECASE)
 _DASHBOARD_PATH = re.compile(r"/(?!/)")
 # quote() leaves the delimiters of an address and its encoded octets as they are.
 _ADDRESS_MARKS = ":/?#[]@!$&'*+,;=%"
@@ -174,7 +176,7 @@ def get_absolute_url(path: str) -> str:
     address, or a path on an installation with no endpoint, gives an empty string."""
     endpoint = get_settings().urls.endpoint.rstrip("/")
     address = ""
-    if _ABSOLUTE_URL.match(path):
+    if ABSOLUTE_URL.match(path):
         address = path
     elif _DASHBOARD_PATH.match(path) and endpoint:
         address = f"{endpoint}{path}"
@@ -437,6 +439,8 @@ class Form(PageBlock):
         self.action.check_placement(followed=followed, regions=regions, region=region)
         for extra in self.extra_actions:
             extra.check_placement(followed=followed, regions=regions, region=region)
+        for fact in iter_parts(self.fields, Fact):
+            fact.value.check_placement(followed=followed, regions=regions, region=region)
 
     @model_validator(mode="after")
     def _one_name_for_each_value(self) -> "Form":
@@ -472,6 +476,7 @@ class Form(PageBlock):
     @property
     def inputs(self) -> list[FormField]:
         """The fields that the form sends: each entry of ``fields`` but the facts."""
+        # ast-grep-ignore: rule-3 -- A fact among the fields has no key that names its kind.
         return [field for field in self.fields if not isinstance(field, Fact)]
 
     def to_markdown(self) -> str:
@@ -695,12 +700,10 @@ class SubjectStatus(PageValue):
         # The word that the dashboard writes. A stored value has no status to read.
         if not self.status:
             return self.default
-        # The status of a row with no state of its own names the listed row that gives it.
-        row = self.status.get("row")
         if self.status["gate"]:
-            return f"{row['label']} needs you" if row else "Needs you"
+            return "Needs you"
         if self.status["state"] in ("failed", "cancelled", "orphaned"):
-            return f"{row['label']} failed" if row else "Failed"
+            return "Failed"
         if self.status["state"] in ("scheduled", "running"):
             return self.working
         return self.default
@@ -726,9 +729,57 @@ class SubjectActivity(PageBlock):
     ) -> dict:
         if info.context and "activity" in info.context:
             identity = (self.subject.subject_type, self.subject.subject_id)
-            lines = info.context["activity"][identity]
-            return {**serialize(self), "lines": lines[: self.limit]}
+            entries = info.context["activity"][identity]
+            lines = [self._get_line(entry) for entry in entries[: self.limit]]
+            return {**serialize(self), "lines": lines}
         return serialize(self)
+
+    @staticmethod
+    def _get_line(entry: dict) -> dict:
+        """The line for ``entry``, what the read of the page gives for one event of the
+        subject: ``when``, the sentence as ``text``, a ``mark`` that says who acted, the
+        ``note`` of an answer, the ``workflow`` that announced a fact, and the link to a
+        related ``row``."""
+        topic = entry["topic"]
+        facts = entry["facts"]
+        workflow = entry["workflow_label"]
+        line = {"when": entry["when"], "mark": "app"}
+        if "row" in entry:
+            line["row"] = entry["row"]
+        if topic == "workflow.failed":
+            # Druks records the text of a failure only when the failure has one.
+            text = facts.get("failure", f"{workflow} failed.")
+            return line | {"text": text, "mark": "failure"}
+        if topic == "workflow.parked":
+            if facts["input_request"].get("approves"):
+                return line | {"text": "Druks asked for approval."}
+            return line | {"text": "Druks asked a question."}
+        if topic == "workflow.running":
+            answer = facts["result"]
+            # The answer link of a notification names no account.
+            person = answer["answered_by"] or "A person"
+            record = entry["subject_label"].lower()
+            # A gate of an app has the fields of its own class, with or without an action.
+            action = answer.get("action")
+            # A review of a Python app approves with its own action.
+            is_approval = facts.get("approves") or action == "approve"
+            if action == "request_changes":
+                text = f"{person} requested changes."
+            elif is_approval and action == "stop":
+                text = f"{person} rejected the {record}."
+            elif is_approval:
+                text = f"{person} approved the {record}."
+            elif action == "stop":
+                text = f"{person} stopped the work."
+            else:
+                text = f"{person} answered."
+            return line | {"text": text, "mark": "person", "note": answer.get("note", "")}
+        if topic == "workflow.scheduled":
+            return line | {"text": f"{facts['person']} started {workflow}.", "mark": "person"}
+        if topic == "workflow.retried":
+            text = f"{facts['person']} started {workflow} again."
+            return line | {"text": text, "mark": "person"}
+        return line | {"text": facts["summary"], "workflow": workflow}
 
     def to_markdown(self) -> str:
         items = []
@@ -746,9 +797,7 @@ class SubjectActivity(PageBlock):
 
 
 class GateControls(PageBlock):
-    """The question that needs an answer or the failure that stopped work on a subject.
-    A status that names another row in ``row`` gives no card: the question and the
-    failure of a row show only on the page of that row."""
+    """The question that needs an answer or the failure that stopped work on a subject."""
 
     block: Literal["gate_controls"] = "gate_controls"
     subject: Subject
@@ -835,10 +884,21 @@ class TimelineItem(Schema):
     title: str
     description: str = ""
     status: StatusValue | None = None
-    link: Link | None = Field(default=None, exclude_if=lambda link: not link)
+    link: Link | None = None
 
     def to_markdown(self) -> str:
         return f"{_time(self.when)}: {_linked(self.title, self.link)}"
+
+
+def _oldest_first(items: list[TimelineItem]) -> list[TimelineItem]:
+    # Druks sorts here, at full precision. A browser compares only milliseconds.
+    # It treats two times that differ by a few microseconds as the same moment. The sort is
+    # stable. Items with the same time keep the order that the app gave them.
+    return sorted(items, key=lambda item: item.when.astimezone(UTC))
+
+
+# An entry of a page of an App file adds a link to its small line, as a cell does.
+TimelineItems = Annotated[list[SerializeAsAny[TimelineItem]], AfterValidator(_oldest_first)]
 
 
 class Timeline(PageBlock):
@@ -846,15 +906,7 @@ class Timeline(PageBlock):
 
     block: Literal["timeline"] = "timeline"
     title: str = ""
-    items: list[TimelineItem] = Field(default_factory=list)
-
-    @model_validator(mode="after")
-    def _oldest_first(self) -> "Timeline":
-        # Druks sorts here, at full precision. A browser compares only milliseconds.
-        # It treats two times that differ by a few microseconds as the same moment. The sort is
-        # stable. Items with the same time keep the order that the app gave them.
-        self.items.sort(key=lambda item: item.when)
-        return self
+    items: TimelineItems = Field(default_factory=list)
 
     def __init__(self, items=(), **data):
         super().__init__(items=items, **data)
@@ -868,11 +920,10 @@ class Calendar(PageBlock):
 
     block: Literal["calendar"] = "calendar"
     month: date
-    items: list[TimelineItem]
+    items: TimelineItems
 
     def __init__(self, month: date, items: Sequence[TimelineItem], **data):
         super().__init__(month=month, items=items, **data)
-        self.items.sort(key=lambda item: item.when.astimezone(UTC))
 
     def to_markdown(self) -> str:
         return _bullets(item.to_markdown() for item in self.items)
@@ -1097,13 +1148,29 @@ class TableColumn(Schema):
         super().__init__(label=label, **data)
 
 
+def _cell_shape(cell) -> str:
+    # A cell with a list holds chips. Without this, the error of a wrong chip says that a
+    # cell takes no list.
+    if type(cell) is list:
+        return "chips"
+    return "value"
+
+
+# The cell that names a row of an App file adds a link to its small line. The class of the
+# cell, ``druks.manifests.schemas.RowTitle``, is not one that an author gives.
+TableCell = Annotated[
+    Annotated[SerializeAsAny[Value], Tag("value")] | Annotated[list[TextValue], Tag("chips")],
+    Discriminator(_cell_shape),
+]
+
+
 class TableRow(Schema):
     """One row of a table. A cell holds one value, or a list of ``TextValue`` that the
     shell draws as chips. It shows the chips that fit and counts the rest. ``group`` is
     the head that the shell shows once above the rows that follow each other with the
     same group: a string, or a ``TextValue`` with a link."""
 
-    cells: list[Value | list[TextValue]] = Field(default_factory=list)
+    cells: list[TableCell] = Field(default_factory=list)
     group: str | TextValue = Field(default="", exclude_if=lambda group: not group)
     detail: str = ""
     # The identity that the shell sends when the operator selects this row.
