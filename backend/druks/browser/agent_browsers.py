@@ -17,7 +17,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from druks.accounts.models import Account, PersonalAccessToken
 from druks.browser import constants, exceptions, sessions
 from druks.browser.enums import BrowserClient
-from druks.browser.models import BrowserPermission, BrowserProfile, BrowserRecording
+from druks.browser.models import BrowserProfile, BrowserRecording
 from druks.browser.pinchtab import PinchTab
 from druks.core.models import uuid7_str
 from druks.database import session_scope
@@ -68,9 +68,20 @@ def get_page_host(url: str) -> str:
     return host
 
 
-def _last_key(conversation_id: str) -> str:
-    """The key that holds the key of the browser of the chat's last browser_navigate."""
-    return f"{constants.AGENT_BROWSER_KEY_PREFIX}chat:{conversation_id}:last"
+def _chat_key(conversation_id: str) -> str:
+    """The key of the record of the chat's one browser."""
+    return f"{constants.AGENT_BROWSER_KEY_PREFIX}chat:{conversation_id}"
+
+
+def _get_login(profile: BrowserProfile) -> dict:
+    """What the browser of a chat keeps of a login that it holds. A change of Read only
+    closes the browser at the agent's next call. A new sign-in to the profile puts the new
+    state in the browser at the next browser_navigate to its site."""
+    refreshed_at = profile.last_refreshed_at
+    return {
+        "is_read_only": profile.is_read_only,
+        "refreshed_at": refreshed_at and refreshed_at.isoformat(),
+    }
 
 
 def _get_screen_recording_fields(
@@ -88,8 +99,8 @@ def _get_screen_recording_fields(
 
 class AgentBrowser:
     """A browser that an agent drives through the browser tools: the borrowed
-    browser of one agent call, or in a chat the browser of one site or the browser
-    with no profile. Its record in Redis is all that ties the tools to it."""
+    browser of one agent call, or the one browser of a chat. Its record in Redis is all
+    that ties the tools to it."""
 
     def __init__(
         self,
@@ -103,12 +114,14 @@ class AgentBrowser:
         conversation_id: str | None = None,
         agent_call_id: str | None = None,
         is_headless: bool = False,
-        is_read_only: bool = False,
+        logins: dict[str, dict] | None = None,
+        login_site: str | None = None,
         names: dict[str, str] | None = None,
     ) -> None:
         self.record_key = record_key
         self.host_id = host_id
         self.token = token
+        # The browser of a chat opens each public address, so it has no site.
         self.site = site
         # The recording gets its row at the first step.
         self.recording_id = recording_id
@@ -117,9 +130,12 @@ class AgentBrowser:
         self.conversation_id = conversation_id
         self.agent_call_id = agent_call_id
         self.is_headless = is_headless
-        # How this browser started. A change of the profile's switch closes it at the
-        # agent's next call.
-        self.is_read_only = is_read_only
+        # The logins that the browser of a chat holds, by the id of their profile, each as
+        # ``_get_login`` gave it when the login went in.
+        self.logins = logins or {}
+        # In a chat, the site of the login for the page that browser_navigate opened last.
+        # None when the browser holds no login for that page.
+        self.login_site = login_site
         # The names of the page's elements by ref, from the last browser_snapshot.
         self.names = names or {}
 
@@ -203,13 +219,9 @@ class AgentBrowser:
     async def get_for_chat(
         cls, session: AsyncSession, conversation: "Conversation"
     ) -> "AgentBrowser":
-        """The browser of the chat's last browser_navigate."""
-        record_key = await get_client().getex(
-            _last_key(conversation.id), ex=constants.CHAT_BROWSER_IDLE_SECONDS
-        )
-        if record_key and (
-            browser := await cls._load_in_chat(session, conversation, record_key.decode())
-        ):
+        """The open browser of the chat."""
+        profiles = await BrowserProfile.list_for_chat(session, conversation)
+        if browser := await cls._load_in_chat(_chat_key(conversation.id), profiles):
             return browser
         raise exceptions.AgentBrowserGoneError
 
@@ -218,56 +230,62 @@ class AgentBrowser:
         cls, session: AsyncSession, *, conversation: "Conversation", url: str
     ) -> tuple["AgentBrowser", BrowserProfile | None]:
         """The chat's browser for the page at ``url``, and the profile that the person who
-        asks has for the site of the page. Makes it the browser of the chat's next tools.
-        With a Ready profile, it is the browser of that site, opened with the profile when
-        the chat has none. Raises when the person has not allowed the agent on that
-        profile in this chat. The answer names the card of the reply. With no profile for
-        the site, or with one that is not Ready, it is the chat's one browser with no
-        profile, which needs no permission."""
+        asks has for the site of the page. A chat has one browser, which opens each public
+        address. It starts here, with the login of each Ready profile that the person
+        allowed in this chat. A login that the person allowed after the start, or signed
+        in to again, goes into the open browser here, and its open pages and its other
+        logins stay. Raises when the person has a Ready profile for the site and has not
+        allowed the agent on it in this chat. The answer names the card of the reply. A
+        page of a site with no profile, or with one that is not Ready, needs no
+        permission."""
         host = get_page_host(url)
+        profiles = await BrowserProfile.list_for_chat(session, conversation)
         profile = await BrowserProfile.lookup(session, account=conversation.account, host=host)
-        ready_profile = profile if profile and profile.is_ready else None
-        if ready_profile and not await BrowserPermission.exists(
-            session, conversation_id=conversation.id, profile_id=ready_profile.id
-        ):
+        login = profile if profile and profile.is_ready else None
+        if login and login.id not in profiles:
             ending = get_card_message(conversation, button="Allow", action="allows it")
-            raise exceptions.BrowserNotAllowedError(ready_profile.site, ending)
-        # A chat has one browser for each site with a Ready profile, and one with no profile.
-        name = f"site:{ready_profile.site}" if ready_profile else "no-profile"
-        record_key = f"{constants.AGENT_BROWSER_KEY_PREFIX}chat:{conversation.id}:{name}"
-        browser = await cls._load_in_chat(session, conversation, record_key)
-        if not browser:
-            browser = await cls._open_in_chat(conversation, ready_profile, record_key)
-        await get_client().set(
-            _last_key(conversation.id), record_key, ex=constants.CHAT_BROWSER_IDLE_SECONDS
-        )
+            raise exceptions.BrowserNotAllowedError(login.site, ending)
+        record_key = _chat_key(conversation.id)
+        # A harness can call the tool twice at once: the second call waits for the
+        # start, and gets the browser of the first. The add of a login opens a tab of its
+        # own for a moment, so no tool uses the browser at that time.
+        async with lock(f"lock:{record_key}"):
+            browser = await cls._load_in_chat(record_key, profiles)
+            if browser and login and not browser.holds(login):
+                try:
+                    async with sandbox_client.attach(host_id=browser.host_id) as box:
+                        await sessions.add_login(box, login)
+                except (exceptions.BrowserLaunchError, asyncssh.Error, OSError, HostGone) as error:
+                    # A browser that cannot take the login is dead. The new one starts
+                    # with the login.
+                    logger.warning(
+                        "the browser in sandbox host %s took no login: %r", browser.host_id, error
+                    )
+                    await browser.close()
+                    browser = None
+                else:
+                    browser.logins[login.id] = _get_login(login)
+                    await login.mark_used()
+            if not browser:
+                browser = await cls._open_in_chat(conversation, profiles, record_key)
+            browser.login_site = login and login.site
+            await browser.save(constants.CHAT_BROWSER_IDLE_SECONDS)
         return browser, profile
 
     @classmethod
     async def _load_in_chat(
-        cls, session: AsyncSession, conversation: "Conversation", record_key: str
+        cls, record_key: str, profiles: dict[str, BrowserProfile]
     ) -> "AgentBrowser | None":
-        """The chat's open browser with the key ``record_key``, with its life renewed. The
-        agent must still have the profile that the browser started with: after a change of Read
-        only, or when the permission is gone, the browser closes here. A browser whose
-        box is gone closes here too."""
+        """The chat's open browser, with its life renewed. ``profiles`` are the profiles
+        that the agent can use in the chat now, by id. The agent must still have each
+        login that the browser holds: after a change of Read only, or when a permission
+        is gone, the browser closes here. A browser whose box is gone closes here too."""
         browser = await cls._load(record_key, constants.CHAT_BROWSER_IDLE_SECONDS)
         if not browser:
             return
-        if browser.profile_id:
-            profile = await BrowserProfile.lookup(
-                session, account=conversation.account, host=browser.site
-            )
-            has_same_profile = (
-                profile
-                and profile.is_ready
-                and profile.id == browser.profile_id
-                and profile.is_read_only == browser.is_read_only
-                and await BrowserPermission.exists(
-                    session, conversation_id=conversation.id, profile_id=profile.id
-                )
-            )
-            if not has_same_profile:
+        for profile_id, login in browser.logins.items():
+            profile = profiles.get(profile_id)
+            if not profile or profile.is_read_only != login["is_read_only"]:
                 await browser.close()
                 return
         expires_at = datetime.now(UTC) + timedelta(seconds=constants.CHAT_BROWSER_LEASE_SECONDS)
@@ -280,44 +298,44 @@ class AgentBrowser:
 
     @classmethod
     async def _open_in_chat(
-        cls, conversation: "Conversation", profile: BrowserProfile | None, record_key: str
+        cls, conversation: "Conversation", profiles: dict[str, BrowserProfile], record_key: str
     ) -> "AgentBrowser":
-        """Start a browser for the profile's site in the chat, or with no profile the
-        chat's browser with no site, under the key ``record_key``. No block holds it,
-        because each tool call is its own request. Its state is never saved back to the
-        profile."""
-        site = profile and profile.site
-        is_read_only = bool(profile and profile.is_read_only)
-        # A harness can call the tool twice at once: the second call waits for the
-        # start, and gets the browser of the first.
-        async with lock(f"lock:{record_key}"):
-            if browser := await cls._load(record_key):
-                return browser
-            token = secrets.token_urlsafe(32)
-            env, proxy = sessions.get_launch_options(
-                site,
-                client=BrowserClient.PINCHTAB,
-                token=token,
-                read_only=is_read_only,
-                is_recorded=True,
-            )
-            host_id = await sessions.open_browser(
-                profile, env=env, proxy=proxy, lease_seconds=constants.CHAT_BROWSER_LEASE_SECONDS
-            )
-            browser = cls(
-                record_key,
-                host_id,
-                token,
-                site=site,
-                recording_id=uuid7_str(),
-                profile_id=profile and profile.id,
-                conversation_id=conversation.id,
-                is_read_only=is_read_only,
-            )
-            await browser.save(constants.CHAT_BROWSER_IDLE_SECONDS)
-        if profile:
+        """Start the browser of the chat with the login of each Ready profile of
+        ``profiles``. No block holds it, because each tool call is its own request. Its
+        state is never saved back to a profile. The caller saves its record."""
+        logins = [profile for profile in profiles.values() if profile.is_ready]
+        token = secrets.token_urlsafe(32)
+        env, proxy = sessions.get_launch_options(
+            sessions.EACH_HOST,
+            client=BrowserClient.PINCHTAB,
+            token=token,
+            read_only=False,
+            is_recorded=True,
+        )
+        # The browser holds more than one login, so Read only holds for each login by
+        # itself: the launcher drops only the requests to the domains of these logins.
+        env["DRUKS_BROWSER_READ_ONLY_LOGINS"] = json.dumps(
+            {profile.id: profile.site for profile in logins if profile.is_read_only}
+        )
+        host_id = await sessions.open_browser(
+            None, logins, env=env, proxy=proxy, lease_seconds=constants.CHAT_BROWSER_LEASE_SECONDS
+        )
+        for profile in logins:
             await profile.mark_used()
-        return browser
+        return cls(
+            record_key,
+            host_id,
+            token,
+            site=None,
+            recording_id=uuid7_str(),
+            conversation_id=conversation.id,
+            logins={profile.id: _get_login(profile) for profile in logins},
+        )
+
+    def holds(self, profile: BrowserProfile) -> bool:
+        """Whether the browser of a chat holds the login of the profile, with the state
+        that the profile has now."""
+        return self.logins.get(profile.id) == _get_login(profile)
 
     async def close(self) -> None:
         """Release the box of the browser and drop its record."""
@@ -336,7 +354,8 @@ class AgentBrowser:
             "conversation_id": self.conversation_id,
             "agent_call_id": self.agent_call_id,
             "is_headless": self.is_headless,
-            "is_read_only": self.is_read_only,
+            "logins": self.logins,
+            "login_site": self.login_site,
             "names": self.names,
         }
         await get_client().set(
