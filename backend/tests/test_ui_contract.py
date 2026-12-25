@@ -1,7 +1,7 @@
 import httpx
 import pytest
 from druks.accounts.dependencies import current_account
-from druks.api.server import _page_read_error_handler
+from druks.api.errors import page_read_error_handler
 from druks.apps.loader import load_app
 from druks.registry import get_app_name
 from druks.testing import asgi_client
@@ -18,7 +18,7 @@ def failing_page(monkeypatch, project) -> FastAPI:
     monkeypatch.setattr(pages.note, "function", project)
     app = load_app("field_notes")
     api = FastAPI()
-    api.add_exception_handler(PageReadError, _page_read_error_handler)
+    api.add_exception_handler(PageReadError, page_read_error_handler)
     api.dependency_overrides[current_account] = lambda: None
     api.include_router(
         app._get_page_routes(), prefix="/api/field_notes", dependencies=[Depends(current_account)]

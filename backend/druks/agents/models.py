@@ -548,10 +548,9 @@ class Agent(Model, Uuid7Pk, SoftDelete):
         whose file names one of ``agents``."""
         agent_ids = {agent.slug: agent.id for agent in agents}
         workflow_agents = {
-            workflow.kind: agent_ids[workflow.manifest.agent]
+            workflow.kind: agent_ids[slug]
             for workflow in workflows
-            # Only the workflow of a manifest file names an agent.
-            if workflow.manifest and workflow.manifest.agent in agent_ids
+            if (slug := workflow.get_agent_slug()) in agent_ids
         }
         # PostgreSQL refuses a CASE with no WHEN.
         agent_id = case(workflow_agents, value=Run.kind) if workflow_agents else null()

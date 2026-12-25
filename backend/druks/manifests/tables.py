@@ -26,7 +26,7 @@ def change_file_tables(connection: Connection) -> None:
     """Bring the tables of each enabled App file to its file, and log each table and
     each column that Druks keeps. The caller holds the transaction, so a refusal, or a
     change that the rows do not fit, changes no table."""
-    for app in [app for app in iter_apps() if app.has_app_file]:
+    for app in [app for app in iter_apps() if app.manifest]:
         new_tables, changes, kept, _ = list_table_changes(connection, app)
         for line in kept:
             logger.info(line)
@@ -56,7 +56,7 @@ def check_file_tables(connection: Connection) -> None:
     the file. ``web`` calls it at start; it changes no table, only ``druks init-db``
     does. A table or a column that ``druks init-db`` already kept matches."""
     mismatches = []
-    for app in [app for app in iter_apps() if app.has_app_file]:
+    for app in [app for app in iter_apps() if app.manifest]:
         try:
             new_tables, changes, _, differences = list_table_changes(connection, app)
         except TableChangeError as error:

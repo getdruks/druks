@@ -1,3 +1,5 @@
+from datetime import datetime
+
 import sqlalchemy as sa
 from sqlalchemy.dialects.postgresql import JSONB
 
@@ -61,6 +63,20 @@ def subject_filter(
             subject_workflow.c.workflow_uuid == run_id,
             subject_workflow.c.attributes["subject_type"].as_string() == subject_type,
             subject_workflow.c.attributes["subject_id"].as_string() == subject_id,
+        )
+        .exists()
+    )
+
+
+def is_started_before(run_id: sa.ColumnElement, moment: datetime) -> sa.ColumnElement[bool]:
+    """Whether DBOS got the run before ``moment``. ``runs.created_at`` holds whole seconds,
+    and this time holds milliseconds."""
+    started = workflow_status.alias()
+    return (
+        sa.select(started.c.workflow_uuid)
+        .where(
+            started.c.workflow_uuid == run_id,
+            started.c.created_at <= int(moment.timestamp() * 1000),
         )
         .exists()
     )

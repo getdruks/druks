@@ -25,7 +25,8 @@ from druks.accounts.enums import AccountKind
 from druks.accounts.models import Account
 from druks.api.dependencies import SessionDep
 from druks.apps import App
-from druks.apps_box.replay import current_replay
+from druks.apps_box.calls import current_route_call
+from druks.apps_box.replay import get_box_call
 from druks.durable.constants import TASK_QUEUE
 from druks.durable.engine import enqueue_in_transaction
 from druks.durable.schemas import WorkflowStart
@@ -163,6 +164,39 @@ def list_start_entries(
             )
         )
     return entries
+
+
+def get_checked_values(app: type[App] | None) -> dict[str, dict[str, dict]]:
+    """The values that only core can check, in the body of each action of the App file of
+    ``app``, by operation and by name: a repository, a sign-in, a user and a file. With no
+    ``app``, those of the Workflow files."""
+    entries = {}
+    if not app:
+        for _, manifest in list_workflow_files():
+            entries[get_start_operation(manifest)] = list_start_entries(manifest, {})
+    elif app.has_app_file:
+        records = {record.name: record for record in app.manifest.records}
+        for record in app.manifest.records:
+            entries[get_record_operation("add", record)] = list_add_entries(
+                record, app.manifest, records
+            )
+            entries[get_record_operation("edit", record)] = list_edit_entries(record, records)
+        for workflow in app.manifest.workflows:
+            entries[get_start_operation(workflow)] = list_start_entries(workflow, records)
+    services = {service.slug for service in registry.service_registry.declared()}
+    types = {"repository", "user", "file"} | services
+    return {
+        operation: {
+            entry.name: {
+                "type": entry.declaration.type,
+                "many": entry.declaration.many,
+                "default": entry.default,
+            }
+            for entry in given
+            if entry.declaration.type in types
+        }
+        for operation, given in entries.items()
+    }
 
 
 def get_body_field(entry: BodyEntry, records: dict[str, spec.Record]) -> tuple:
@@ -781,7 +815,7 @@ async def check_start(
     try:
         values = listener._run_input_model.model_validate(given)
         # The apps box has no users and no files. Core checks them when it does the start.
-        if not current_replay.get():
+        if not get_box_call():
             await check_users_and_files(session, app, get_checked_inputs(listener), given)
         needs = await list_empty_needs(
             session,
@@ -1006,19 +1040,27 @@ async def set_timers(
             # compares its time with the row, so it takes the time that the row holds.
             time = await session.scalar(select(table.c[schedule]).where(table.c.id == row_id))
             if time and time > now:
-                instant = time.astimezone(UTC)
+                timer = {"row_id": row_id, "time": time.astimezone(UTC).isoformat()}
                 kind = f"{app}.{workflow.name}"
-                options: EnqueueOptions = {
-                    "workflow_name": constants.TIMER_WORKFLOW,
-                    "queue_name": TASK_QUEUE,
-                    "workflow_id": (
-                        f"{constants.TIMER_WORKFLOW}:{kind}:{row_id}:{instant.isoformat()}"
-                    ),
-                    "delay_seconds": (instant - now).total_seconds(),
-                }
-                await enqueue_in_transaction(
-                    session, options, kind, row_id, instant.isoformat(), current_account_id.get()
-                )
+                if call := get_box_call():
+                    await call.save_action(session, "timer", kind, **timer)
+                else:
+                    await enqueue_timer(session, kind, account_id=current_account_id.get(), **timer)
+
+
+async def enqueue_timer(
+    session: AsyncSession, kind: str, *, row_id: int, time: str, account_id: str | None
+) -> None:
+    """Set the timer of the workflow ``kind`` on a row, as ``set_timers`` says. ``time`` is
+    an ISO time in UTC. A time that passed runs at once."""
+    delay = datetime.fromisoformat(time) - datetime.now(UTC)
+    options: EnqueueOptions = {
+        "workflow_name": constants.TIMER_WORKFLOW,
+        "queue_name": TASK_QUEUE,
+        "workflow_id": f"{constants.TIMER_WORKFLOW}:{kind}:{row_id}:{time}",
+        "delay_seconds": max(delay.total_seconds(), 0),
+    }
+    await enqueue_in_transaction(session, options, kind, row_id, time, account_id)
 
 
 def get_owner_changes(
@@ -1116,7 +1158,10 @@ async def check_repositories(values: dict, declarations: dict[str, spec.Entry]) 
     gives the part that types each name. GitHub answers the name in its own case, and the
     new name of a renamed repository, so a row keeps the name that the events of GitHub
     carry. A repository that GitHub does not find is a 422, and each other answer of
-    GitHub is a 502, so the action writes nothing and starts nothing."""
+    GitHub is a 502, so the action writes nothing and starts nothing. Core checked the
+    values before a route of the apps box."""
+    if current_route_call.get():
+        return values
     checked = dict(values)
     for name, declaration in declarations.items():
         # The edit leaves out the fields that it does not change, and null empties one.
@@ -1147,7 +1192,10 @@ async def check_sign_ins(values: dict, declarations: dict[str, spec.Entry]) -> d
     """``values`` with the id of a sign-in in place of each value typed with a service.
     ``declarations`` gives the part that types each name. A person gives the login of one
     of their own sign-ins, so nobody names the sign-in of another person.
-    A value that names none is a 422 that lists the sign-ins of the caller."""
+    A value that names none is a 422 that lists the sign-ins of the caller. Core checked the
+    values before a route of the apps box."""
+    if current_route_call.get():
+        return values
     services = {service.slug: service for service in registry.service_registry.declared()}
     checked = dict(values)
     for name, declaration in declarations.items():

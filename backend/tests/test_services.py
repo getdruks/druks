@@ -906,7 +906,7 @@ def test_a_failed_callback_logs_its_reason_without_the_code_or_the_state(
         page = client.get("/api/oauth/callback", params={"state": "stale-s", "code": "secret-c"})
 
     assert page.status_code == 400
-    [record] = [record for record in caplog.records if record.name == "druks.api.server"]
+    [record] = [record for record in caplog.records if record.name == "druks.api.errors"]
     assert record.getMessage() == (
         "oauth page failure: 400 /api/oauth/callback: OAuth exchange for 'oauth' failed: "
         "unknown or expired state; start the connect flow again. Connect it again."

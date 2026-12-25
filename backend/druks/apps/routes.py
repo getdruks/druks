@@ -24,7 +24,7 @@ async def list_apps(account: Account = Depends(current_account)) -> list[AppResp
                 icon=app.icon,
                 description=app.description,
                 builtin=app.builtin,
-                subject_types=[subject.subject_type for subject in app.subjects()],
+                subject_types=app.subject_types(),
                 has_frontend=bool(app.frontend_dist()),
                 navigation=[
                     (f"/{app.name}{page.route}".rstrip("/"), page.label)

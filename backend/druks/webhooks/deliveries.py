@@ -2,9 +2,8 @@ from datetime import UTC, datetime
 
 from druks.redis import get_client
 
-from .constants import DELIVERY_REFUSED_PREFIX, DELIVERY_SEEN_PREFIX
+from .constants import DELIVERY_REFUSED_PREFIX, DELIVERY_SEEN_PREFIX, DELIVERY_SEEN_SECONDS
 
-_DEDUP_TTL_SECONDS = 24 * 60 * 60
 _REFUSAL_TTL_SECONDS = 24 * 60 * 60
 
 
@@ -13,7 +12,7 @@ async def mark_delivery(provider: str, key: str | None) -> bool:
         return True
     return bool(
         await get_client().set(
-            f"{DELIVERY_SEEN_PREFIX}{provider}:{key}", "1", nx=True, ex=_DEDUP_TTL_SECONDS
+            f"{DELIVERY_SEEN_PREFIX}{provider}:{key}", "1", nx=True, ex=DELIVERY_SEEN_SECONDS
         )
     )
 

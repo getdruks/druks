@@ -1,7 +1,8 @@
+from datetime import datetime
 from typing import Literal
 from zoneinfo import ZoneInfo
 
-from pydantic import AwareDatetime, BaseModel, JsonValue
+from pydantic import AwareDatetime, Base64Bytes, BaseModel, JsonValue
 
 
 class AnyInput(BaseModel, extra="allow"):
@@ -10,6 +11,11 @@ class AnyInput(BaseModel, extra="allow"):
 
 class RunReference(BaseModel):
     kind: str
+    release: str
+
+
+class AppReference(BaseModel):
+    app: str
     release: str
 
 
@@ -61,3 +67,106 @@ class StepCall(BaseModel):
     history: list[dict] = []
     # The body then answers it at the operation after the history, and does nothing new.
     question: Question | None = None
+
+
+class TimerRequest(BaseModel):
+    """What core sends when the timer of a row goes off."""
+
+    release: str
+    kind: str
+    row_id: int
+    time: AwareDatetime
+    # The account that wrote the time. None for a timer that core set at its start.
+    account_id: str | None
+
+
+class RowRun(BaseModel):
+    """The run that gives a row its status, when it asks the caller or stopped."""
+
+    run_id: str
+    kind: str
+    subject_type: str
+    subject_id: str
+    needs_answer: bool
+    # When it asked or stopped.
+    since: datetime
+    failure: str
+
+
+class OpenQuestion(BaseModel):
+    """A question of a run for the caller."""
+
+    run_id: str
+    kind: str
+    subject_type: str | None
+    subject_key: str | None
+    since: datetime
+
+
+class PageNeeds(BaseModel):
+    """What the page of an App file reads in the tables of core, for the caller."""
+
+    row_runs: list[RowRun]
+    questions: list[OpenQuestion]
+    # The users, and the logins by service, that a form of the app offers.
+    usernames: list[str]
+    logins: dict[str, list[str]]
+
+
+class RouteRequest(BaseModel):
+    """What core sends for one route of an app, after its own gates let the caller through."""
+
+    id: str
+    release: str
+    # None for the start of a Workflow file.
+    app: str | None
+    method: str
+    # The path and the query as the caller sent them, with their percent-encoding.
+    path: str
+    query: str
+    headers: list[tuple[str, str]]
+    body: Base64Bytes
+    # None for a webhook.
+    account_id: str | None
+    # The first start then ends the route, because the person must confirm it first.
+    refuses_starts: bool
+    # The chat and the schedule that call the route. The box gives them back with a start.
+    caller: dict
+    # For a page of an App file.
+    needs: PageNeeds | None = None
+
+
+class WebhookDelivery(BaseModel):
+    """The fields of ``accounts.context.Delivery``."""
+
+    provider: str
+    key: str | None
+    actor_id: str | None
+
+
+class WebhookRequest(RouteRequest):
+    """What core sends for one question about a request to the webhook ``webhook``: whose
+    ``delivery`` it is and whether it is authentic, the answer of the handler, the answer to a
+    ``duplicate``, or the answer to the ``address_check`` of a provider."""
+
+    asks: Literal["delivery", "handler", "duplicate", "address_check"]
+    webhook: str
+    path_values: dict[str, str]
+    # Core then checked the signature of the manager, and the box checks nothing.
+    is_managed: bool
+    delivery: WebhookDelivery | None
+
+
+class SummariesRequest(RouteRequest):
+    """What core sends for the board of ``subject_type``, or for one of its subjects."""
+
+    subject_type: str
+    subject_id: str | None
+
+
+class CountsRequest(AppReference):
+    """What core sends for the numbers beside the pages of an App file."""
+
+    account_id: str
+    # The ``subject_type`` and the ``subject_id`` of each question for the account.
+    waiting: list[dict[str, str | None]]

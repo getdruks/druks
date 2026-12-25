@@ -38,6 +38,7 @@ from druks.durable.constants import (
 from druks.durable.dbos_state import (
     event_expression,
     is_dequeued,
+    is_started_before,
     operation_outputs,
     retry_chain,
     retry_from_expression,
@@ -247,6 +248,7 @@ class Run(Base):
         workflows: Sequence[str] | None = None,
         include_calls: bool = False,
         is_active: bool = False,
+        started_before: datetime | None = None,
         limit: int | None = None,
     ) -> list["Run"]:
         # Every run about this subject, newest first. Workflow.start() stamps the subject
@@ -269,6 +271,8 @@ class Run(Base):
             statement = statement.where(cls.kind.in_(workflows))
         if is_active:
             statement = statement.where(cls.state.in_([state.value for state in ACTIVE_STATES]))
+        if started_before:
+            statement = statement.where(is_started_before(cls.id, started_before))
         if include_calls:
             statement = statement.options(selectinload(cls.agent_calls))
         return list(await session.scalars(statement.limit(limit)))
@@ -392,12 +396,16 @@ class Run(Base):
         *,
         gate: str | None = None,
         state: RunState | None = None,
+        started_before: datetime | None = None,
+        asked_before: datetime | None = None,
     ) -> "Run | None":
         """The run that speaks for the subject: the run that DBOS dequeued, else the
         newest run. A Python workflow holds at most one active run per subject (queue
         dedup), so its newest run speaks. A workflow whose runs wait in line holds one
         going run, and newer runs that wait or were replaced. ``gate`` narrows to the
-        run parked on that gate, and ``state`` to the runs in that state."""
+        run parked on that gate, ``state`` to the runs in that state, ``started_before``
+        to the runs that DBOS got before, and ``asked_before`` to the runs that asked
+        their question before."""
         statement = (
             select(cls)
             .where(subject_filter(cls.id, subject_type, subject_id))
@@ -411,6 +419,10 @@ class Run(Base):
             statement = statement.where(cls.input_gate == gate, cls.state == RunState.PARKED.value)
         if state:
             statement = statement.where(cls.state == state.value)
+        if started_before:
+            statement = statement.where(is_started_before(cls.id, started_before))
+        if asked_before:
+            statement = statement.where(cls.input_requested_at <= asked_before)
         return (await session.scalars(statement)).first()
 
     @classmethod
@@ -637,6 +649,10 @@ class Run(Base):
         ``get_status_runs`` picks the run, so a subject is open when its status is.
         Cancelled work is not open: the person who cancelled it does not want it back in
         the list."""
+        # The apps box imports the workflows, which import this module.
+        from druks.apps_box.replay import check_runs_are_here  # noqa: PLC0415
+
+        check_runs_are_here()
         status_runs = cls.get_status_runs(workflows, None)
         return (
             select(status_runs.c.subject_id)
@@ -886,17 +902,18 @@ class Run(Base):
         # run is not on. A None topic silently sends the reply into the void.
         if not self.input_gate:
             raise ValueError(f"run {self.id} is not parked on a gate")
+        await DBOS.send_async(
+            self.id, fields, topic=self.input_gate, idempotency_key=self.answer_key
+        )
+
+    @property
+    def answer_key(self) -> str:
         # The idempotency key names the parked round the resumer read (each park
         # stamps a fresh input_requested_at beside the gate). One round admits one
         # reply. DBOS keeps a consumed notification under its key. A duplicate —
         # concurrent or late — collapses against it instead of buffering FIFO on
         # the topic and ghost-resuming the gate's next round with a stale answer.
-        await DBOS.send_async(
-            self.id,
-            fields,
-            topic=self.input_gate,
-            idempotency_key=f"{self.input_gate}:{self.input_requested_at}",
-        )
+        return f"{self.input_gate}:{self.input_requested_at}"
 
     async def get_subject(self) -> dict[str, str] | None:
         # Workflow.start() stamps it. A run with no subject has none, and its attributes

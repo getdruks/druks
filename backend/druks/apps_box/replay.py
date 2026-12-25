@@ -13,13 +13,14 @@ from functools import cache
 from typing import NoReturn, get_type_hints
 
 from pydantic import TypeAdapter
-from pydantic_core import to_jsonable_python
 from sqlalchemy.ext.asyncio import AsyncSession
 
+from druks import registry
 from druks.durable import exceptions as durable_exceptions
 from druks.durable.engine import step_session
 
 from . import exceptions
+from .calls import BoxCall, current_route_call, to_json_value
 from .errors import load_error
 from .models import Receipt
 from .schemas import StepCall
@@ -27,20 +28,23 @@ from .schemas import StepCall
 logger = logging.getLogger(__name__)
 
 
-class Replay:
+class Replay(BoxCall):
     """One call of core for a run. Each operation of the body takes the next position.
 
     ``answer`` gets the first new operation, or the end of the body. An operation that
     gives the answer raises ``CancelledError``, so that the body does not go on past it."""
 
     def __init__(self, run_id: str, call: StepCall) -> None:
-        self.run_id = run_id
+        super().__init__(run_id, account_id=call.account_id)
         self.call = call
         self.history = call.history
         self.position = 0
         self.answer: asyncio.Future[dict] = asyncio.get_running_loop().create_future()
         # The task of the new operation. The body can start it in a task of its own.
         self.operation_task: asyncio.Task | None = None
+
+    def get_app(self) -> str | None:
+        return registry.get_workflow(self.call.run.kind).app
 
     async def step(
         self, name: str, *, method: Callable, run: Callable[[], Awaitable], retries: int
@@ -55,7 +59,7 @@ class Replay:
             return return_type.validate_json(json.dumps(saved["result"]))
 
         async with self._receipt_session() as session:
-            receipt = await session.get(Receipt, (self.run_id, position))
+            receipt = await session.get(Receipt, (self.id, position))
         if receipt:
             if receipt.name != name:
                 self._mismatch(position, expected=f"step {receipt.name}", found=f"step {name}")
@@ -81,9 +85,7 @@ class Replay:
             self._refuse_step(position, name, unsaved, retryable=False, retries=retries)
         saved_result = json.loads(text)
         async with self._receipt_session() as session:
-            session.add(
-                Receipt(run_id=self.run_id, position=position, name=name, result=saved_result)
-            )
+            session.add(Receipt(run_id=self.id, position=position, name=name, result=saved_result))
         self.end("step", position=position, name=name, result=saved_result)
 
     async def announce(self, topic: str, facts: dict) -> None:
@@ -204,20 +206,32 @@ class Replay:
 current_replay: ContextVar[Replay | None] = ContextVar("current_replay", default=None)
 
 
+def get_box_call() -> BoxCall | None:
+    """The call that the apps box answers now: a step or a route. None in web."""
+    return current_replay.get() or current_route_call.get()
+
+
+def check_runs_are_here() -> None:
+    """Refuse a read of the runs in the apps box. Only core has them."""
+    if get_box_call():
+        raise exceptions.NotInAppsBoxError(
+            "The apps box has no runs, so get_status(), get_statuses() and list_open() do not "
+            "work there. A page shows a status with ui.SubjectStatus."
+        )
+
+
 def name_call(record: logging.LogRecord) -> bool:
     """A log filter that drops nothing: a line that the box writes during a call starts with
-    the run and the position that core asked for."""
+    the run and the position that core asked for, or with the route."""
+    call = ""
     if replay := current_replay.get():
-        call = f"run {replay.run_id}, position {len(replay.history)}"
+        call = f"run {replay.id}, position {len(replay.history)}"
+    elif route_call := current_route_call.get():
+        call = f"{route_call.request.method} {route_call.request.path}"
+    if call:
         record.msg = f"[{call}] {record.getMessage()}"
         record.args = ()
     return True
-
-
-def to_json_value(value: object) -> object:
-    """``value`` as plain JSON values. JSON has no NaN and no infinity, and they become
-    null."""
-    return to_jsonable_python(value, inf_nan_mode="null")
 
 
 def _describe(saved: dict) -> str:

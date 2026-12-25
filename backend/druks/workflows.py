@@ -61,8 +61,9 @@ from druks.apps.settings import (
     validate_setting_override,
     validate_settings_declaration,
 )
+from druks.apps_box.calls import current_route_call
 from druks.apps_box.errors import dump_error
-from druks.apps_box.replay import Replay, current_replay
+from druks.apps_box.replay import Replay, current_replay, get_box_call
 from druks.apps_box.schemas import Question, SavedFile
 from druks.browser.agent_browsers import AgentBrowser
 from druks.browser.enums import BrowserClient
@@ -303,6 +304,18 @@ def _get_replay(operation: str) -> Replay | None:
     return replay
 
 
+async def _tell_core(operation: str, name: str, **fields) -> bool:
+    """In the apps box, let core do the ``operation``: at once for a body, and after the
+    call for a @step and for a route. False in web, which does the operation itself."""
+    replay = current_replay.get()
+    if replay and not _in_step.get():
+        await replay.ask_core(operation, name, **fields)
+        return True
+    if call := get_box_call():
+        await call.save_action(db_session(), operation, name, **fields)
+    return bool(call)
+
+
 def _resolve_body_method(cls: type["Workflow"]) -> str:
     # This makes run() a @step before _wrap_steps runs. _wrap_steps then wraps it too.
     has_run = "run" in cls.__dict__
@@ -486,14 +499,9 @@ class Gate(BaseModel):
                 "answered. Leave it out."
             )
         workflow._validate_subject(subject)
-        if replay := _get_replay(f"{cls.__name__}.answer()"):
-            await replay.ask_core(
-                "answer_gate",
-                cls.name,
-                kind=workflow.kind,
-                subject=subject.identity,
-                reply=reply,
-            )
+        if await _tell_core(
+            "answer_gate", cls.name, kind=workflow.kind, subject=subject.identity, reply=reply
+        ):
             return
         await workflow._answer_gate(db_session(), subject.identity, cls.name, reply)
 
@@ -1415,6 +1423,12 @@ class Workflow:
     # What core knows of the ``subject`` of a workflow of the apps box, whose class is only in
     # the box: its ``type``, and whether it ``has_owner``, the only account that sees it.
     _box_row: ClassVar[dict | None] = None
+    # What core shows of the file of a workflow of the apps box, which is only in the box: its
+    # ``label``, its ``description``, the slug of its saved ``agent``, and its
+    # ``text_outputs``. None for a workflow of Python code.
+    _box_file: ClassVar[dict | None] = None
+    # The names of the text answers of the steps of a workflow of a file.
+    text_answers: ClassVar[list[str]] = []
 
     class Settings(BaseModel):
         # The settings that an operator tunes. A workflow overrides this inner class to
@@ -2003,6 +2017,11 @@ class Workflow:
         return bool(cls.subject) and cls.subject.owner_id is not None
 
     @classmethod
+    def _get_row_type(cls) -> str:
+        """The subject type of the rows that the workflow works on."""
+        return cls._box_row["type"] if cls._box_row else cls.subject.subject_type
+
+    @classmethod
     def _validate_subject(cls, subject: "Subject | StoredSubject | None") -> None:
         # The declaration is the contract. Subscribers derive their subject class from
         # ``workflow=``. It must then be true for every run.
@@ -2024,18 +2043,24 @@ class Workflow:
     async def cancel(cls, subject: Subject | StoredSubject, *, failure: str | None = None) -> None:
         """Cancel each live run of this workflow on ``subject``."""
         cls._validate_subject(subject)
-        if replay := _get_replay(f"{cls.__name__}.cancel()"):
-            await replay.ask_core("cancel", cls.kind, subject=subject.identity, failure=failure)
+        if await _tell_core("cancel", cls.kind, subject=subject.identity, failure=failure):
             return
         await cls._cancel(subject.identity, failure=failure)
 
     @classmethod
-    async def _cancel(cls, subject: dict, *, failure: str | None) -> None:
+    async def _cancel(
+        cls, subject: dict, *, failure: str | None, started_before: datetime | None = None
+    ) -> None:
         async with bound_session() as session:
             # Newest first: the waiting run ends before the cancel of the going run frees
             # the line for it.
             for run in await Run.list_for_subject(
-                session, subject["type"], str(subject["id"]), kind=cls.kind, is_active=True
+                session,
+                subject["type"],
+                str(subject["id"]),
+                kind=cls.kind,
+                is_active=True,
+                started_before=started_before,
             ):
                 await run.cancel(failure=failure)
 
@@ -2056,41 +2081,60 @@ class Workflow:
                 f"answer() on {topic!r} takes failure= or facts, not both. Pass one of them."
             )
         message = {"failure": failure} if failure else facts
-        if replay := _get_replay(f"{cls.__name__}.answer()"):
-            await replay.ask_core(
-                "answer", topic, kind=cls.kind, subject=subject.identity, message=message
-            )
+        if await _tell_core(
+            "answer", topic, kind=cls.kind, subject=subject.identity, message=message
+        ):
             return
         await cls._answer(subject.identity, topic, message)
 
     @classmethod
     async def _answer(cls, subject: dict, topic: str, message: dict) -> None:
+        if run_id := await cls._get_waiting_id(subject, topic):
+            await DBOS.send_async(run_id, message=message, topic=topic)
+
+    @classmethod
+    async def _get_waiting_id(
+        cls, subject: dict, topic: str, *, started_before: datetime | None = None
+    ) -> str | None:
+        """The run of ``subject`` that waits on ``topic``."""
         async with bound_session() as session:
             run = await Run.get_latest_for_subject(
                 session,
                 subject_type=subject["type"],
                 subject_id=str(subject["id"]),
                 kind=cls.kind,
+                started_before=started_before,
             )
         if (
             run
             and await DBOS.get_event_async(run.id, _WAITING_ON_EVENT, timeout_seconds=0) == topic
         ):
-            await DBOS.send_async(run.id, message=message, topic=topic)
+            return run.id
 
     @classmethod
     async def _answer_gate(
         cls, session: AsyncSession, subject: dict, gate: str, reply: dict
     ) -> None:
+        await (await cls._get_parked_run(session, subject, gate)).resume(**reply)
+
+    @classmethod
+    async def _get_parked_run(
+        cls,
+        session: AsyncSession,
+        subject: dict,
+        gate: str,
+        *,
+        asked_before: datetime | None = None,
+    ) -> Run:
         if parked_run := await Run.get_latest_for_subject(
             session,
             subject_type=subject["type"],
             subject_id=str(subject["id"]),
             kind=cls.kind,
             gate=gate,
+            asked_before=asked_before,
         ):
-            await parked_run.resume(**reply)
-            return
+            return parked_run
         raise WorkflowError(
             f"{cls.__name__} has no run for {subject['type']}:{subject['id']} "
             f"parked on gate {gate!r}. Answer the gate only while the workflow waits on "
@@ -2135,7 +2179,16 @@ class Workflow:
         kind in words."""
         if cls.manifest:
             return cls.manifest.get_label()
+        if cls._box_file:
+            return cls._box_file["label"]
         return get_display_label(cls.kind)
+
+    @classmethod
+    def get_agent_slug(cls) -> str | None:
+        """The slug of the saved agent that the file of the workflow names, if it does."""
+        if cls.manifest:
+            return cls.manifest.agent
+        return cls._box_file["agent"] if cls._box_file else None
 
     @classmethod
     def _get_start_question(cls) -> str:
@@ -2146,6 +2199,8 @@ class Workflow:
         # Only a file describes its workflow in words for a person.
         if cls.manifest:
             description = cls.manifest.description
+        elif cls._box_file:
+            description = cls._box_file["description"]
         # A tool of a Python app can start another workflow first, such as the one that
         # prepares a new repository. The question then names the tool.
         elif tool and (command := get_command_name(tool)):
@@ -2193,13 +2248,25 @@ class Workflow:
         subject: dict | None,
         subject_key: str | None,
         account_id: str | None,
+        new_run_id: str | None = None,
     ) -> str:
         """What ``start`` does, from the identity and the key of the subject. It reads no
-        row of the subject, so a replay takes the same path when the row is gone."""
+        row of the subject, so a replay takes the same path when the row is gone. The apps
+        box gives the ``new_run_id`` of a start that a workflow body does for it. That body
+        checked the chat."""
         if _in_step.get():
             raise WorkflowError(
                 "start() cannot run inside a @step, because DBOS starts a run only from a "
                 "workflow body. Call it there."
+            )
+        if route_call := current_route_call.get():
+            return await route_call.start(
+                db_session(),
+                cls.kind,
+                input=cls._dump_given_input(input_),
+                subject=subject,
+                subject_key=subject_key,
+                account_id=account_id,
             )
         if replay := _get_replay("start()"):
             return await replay.ask_core(
@@ -2227,7 +2294,7 @@ class Workflow:
             conversation = None
             if conversation_id:
                 conversation = await Conversation.get_locked(session, conversation_id)
-                if not conversation.is_active:
+                if not (new_run_id or conversation.is_active):
                     raise PermissionDenied(
                         "This agent was deleted. Start a new chat with another agent."
                     )
@@ -2279,7 +2346,7 @@ class Workflow:
                     "hand, or make the chain of 'onWorkflowFinished' and 'onRecordChange' "
                     "shorter."
                 )
-            workflow_id = str(uuid7())
+            workflow_id = new_run_id or str(uuid7())
             options: EnqueueOptions = {
                 "workflow_name": cls.kind,
                 "queue_name": RUN_QUEUE,
@@ -2354,28 +2421,44 @@ class Workflow:
             if run_id != workflow_id:
                 # Another run holds the slot. That run is the live run of the subject.
                 return run_id
-            # The body also creates its row, idempotently. This one commits with the start.
-            await Run.create_row(
-                session,
-                workflow_id=workflow_id,
-                kind=cls.kind,
-                account_id=account_id,
-                conversation_id=conversation_id,
-                schedule_id=current_schedule_id.get(),
-                schedule_item=current_schedule_item.get(),
-            )
-            if subject:
-                await Event.emit(
+
+            async def record(session: AsyncSession) -> None:
+                # The body also creates its row, idempotently.
+                await Run.create_row(
                     session,
-                    type=WorkflowEvent.SCHEDULED,
-                    subject=subject,
-                    key=subject_key,
-                    run=workflow_id,
+                    workflow_id=workflow_id,
                     kind=cls.kind,
-                    app=cls.app,
+                    account_id=account_id,
+                    conversation_id=conversation_id,
+                    schedule_id=current_schedule_id.get(),
+                    schedule_item=current_schedule_item.get(),
                 )
-                await publish(WorkflowEvent.SCHEDULED, subject=subject, kind=cls.kind)
-            return workflow_id
+                if subject:
+                    await Event.emit(
+                        session,
+                        type=WorkflowEvent.SCHEDULED,
+                        subject=subject,
+                        key=subject_key,
+                        run=workflow_id,
+                        kind=cls.kind,
+                        app=cls.app,
+                    )
+                    await publish(WorkflowEvent.SCHEDULED, subject=subject, kind=cls.kind)
+
+            if not new_run_id:
+                # The row commits with the start.
+                await record(session)
+                return workflow_id
+
+        async def record_once() -> None:
+            async with step_session() as step:
+                await record(step)
+
+        # A replay has the same id, and gets here again. It must not write a second line.
+        await DBOS.run_step_async(
+            StepOptions(name=f"{cls.kind}.record_start", **_IO_RETRIES), record_once
+        )
+        return workflow_id
 
     @classmethod
     def _dump_input(cls, input_: Mapping[str, object]) -> dict:

@@ -71,6 +71,9 @@ def write_probe(site: Path) -> None:
         prompts=PROBE_PROMPTS,
         models=PROBE_MODELS,
         workflows=PROBE_WORKFLOWS,
+        routes=PROBE_ROUTES,
+        pages=PROBE_PAGES,
+        webhooks=PROBE_WEBHOOKS,
     )
 
 
@@ -474,6 +477,178 @@ PROBE_PROMPTS = {
     "describe.md": "Describe {{ chart }} and {{ charts[0] }} in {{ workspace.repo_path }} "
     "for {{ workflow.kind }}, {{ (workflow.subject).count }}."
 }
+PROBE_ROUTES = """\
+from druks.accounts import Account, current_account
+from fastapi import APIRouter, Depends, Header, Request, Response
+from fastapi.responses import StreamingResponse
+
+from probe_code.models import Counter, Diary
+
+router = APIRouter(prefix="/reads")
+
+
+@router.post("/counters/{counter_id}/add", operation_id="add_one")
+async def add_one(counter_id: int) -> None:
+    counter = await Counter.get(id=counter_id)
+    counter.count += 1
+
+
+@router.post("/diaries/{diary_id}/announce", operation_id="announce_diary")
+async def announce_diary(diary_id: int) -> None:
+    await (await Diary.get(id=diary_id)).announce("diary.opened", note="hi")
+
+
+@router.get("/headers")
+async def read_headers(
+    request: Request, response: Response, x_color: str = Header(""), q: str = ""
+) -> dict:
+    response.set_cookie("probe", "1")
+    response.headers["X-Probe"] = "yes"
+    return {"color": x_color, "q": q, "names": sorted(request.headers)}
+
+
+@router.get("/files/{path:path}")
+async def read_path(path: str) -> str:
+    return path
+
+
+@router.get("/status")
+async def read_status() -> dict:
+    return {"statuses": await Counter.get_statuses(["1"])}
+
+
+@router.get("/open")
+async def read_open() -> dict:
+    return {"open": len(await Counter.list_open())}
+
+
+@router.get("/account")
+async def read_account(account: Account = Depends(current_account)) -> str:
+    return account.username
+
+
+@router.get("/stream")
+async def stream() -> StreamingResponse:
+    return StreamingResponse(iter(["a", "b"]))
+"""
+PROBE_WEBHOOKS = """\
+import asyncio
+
+from druks.exceptions import PermissionDenied
+from druks.signals import publish
+from druks.webhooks import Webhook
+from fastapi import HTTPException, Response
+from fastapi.responses import JSONResponse
+
+from probe_code.models import Counter
+from probe_code.workflows import Ask
+
+
+class Pings(Webhook):
+    provider = "github"
+    category = "pings/{counter_id}"
+
+    async def request_is_authentic(self) -> bool:
+        sent = self.request.headers.get("X-Probe-Signature")
+        if sent == "blocked":
+            raise HTTPException(403, "This sender is blocked.", headers={"X-Reason": "blocked"})
+        self.counter = await Counter.get(id=int(self.kwargs["counter_id"]))
+        return sent == "right"
+
+    def get_delivery_key(self) -> str | None:
+        return self.request.headers.get("X-Delivery")
+
+    def get_actor_id(self) -> str | None:
+        return self.data.get("person")
+
+    def get_action(self) -> str:
+        return self.data["action"]
+
+    async def on_start(self) -> Response:
+        self.counter.count += 1
+        run_id = await Ask.start(subject=self.counter)
+        return JSONResponse({"run": run_id}, 202, headers={"X-Probe": "yes"})
+
+    async def on_fail(self) -> None:
+        self.counter.count += 1
+        await Ask.start(subject=self.counter)
+        raise HTTPException(409, "Not now.")
+
+    async def on_deny(self) -> None:
+        self.counter.count += 1
+        raise PermissionDenied("Not you.")
+
+    async def on_count(self) -> None:
+        self.counter.count += 1
+
+    async def on_wait(self) -> Response:
+        await Counter.create(count=self.counter.id)
+        await asyncio.sleep(1)
+        return JSONResponse({"waited": True})
+
+    async def on_publish(self) -> None:
+        await publish("probe.pinged", note="hi")
+
+    async def on_duplicate(self) -> Response:
+        return JSONResponse({"count": self.counter.count})
+
+    async def respond_to_check(self) -> Response:
+        return Response(self.request.query_params["challenge"])
+"""
+PROBE_PAGES = """\
+from druks import ui
+from druks.db import db_session
+from sqlalchemy import select
+
+from probe_code.models import Counter
+
+
+@ui.page("/")
+async def counters():
+    found = await db_session().scalars(select(Counter).order_by(Counter.id))
+    return ui.Page(
+        "Counters",
+        blocks=[
+            ui.Table(
+                columns=[ui.TableColumn("Count"), ui.TableColumn("State")],
+                rows=[
+                    ui.TableRow(
+                        [
+                            ui.TextValue(
+                                str(each.count),
+                                link=ui.Link(page="counter", arguments={"counter_id": each.id}),
+                            ),
+                            ui.SubjectStatus(each, working="counting"),
+                        ]
+                    )
+                    for each in found
+                ],
+            )
+        ],
+    )
+
+
+@ui.page("/counters/{counter_id}", subject=Counter)
+async def counter(counter_id: int, note: str = ""):
+    found = await Counter.get(id=counter_id)
+    return ui.Page(
+        f"Counter {found.count}",
+        status=ui.SubjectStatus(found),
+        controls=[
+            ui.Action(label="Add", operation="add_one", arguments={"counter_id": found.id})
+        ],
+        blocks=[
+            ui.Text(note or "status:1:0"),
+            ui.Section(name="ask", follows=found, blocks=[ui.GateControls(found)]),
+        ],
+    )
+
+
+@counter.child("/state")
+async def counter_state(counter_id: int):
+    found = await Counter.get(id=counter_id)
+    return ui.Page(str(await found.get_status()))
+"""
 PROBE_WORKFLOWS = """\
 import asyncio
 from datetime import datetime
@@ -481,7 +656,9 @@ from itertools import chain, repeat
 
 from druks.chat.workflows import ImproveInstructions
 from druks.exceptions import PermissionDenied
+from druks.db import atomic
 from druks.sandbox import Sandbox, SandboxSecret
+from druks.signals import publish
 from druks.ui import Markdown
 from druks.workflows import (
     FatalError,
@@ -709,7 +886,7 @@ class Ask(Probe):
 class Listen(Probe):
     async def run_multistep(self) -> str:
         try:
-            facts = await self.wait("checks", label="Waiting for checks", ttl_seconds=20)
+            facts = await self.wait("checks", label="Waiting for checks", ttl_seconds=120)
         except WaitFailed as error:
             return error.failure
         return facts["conclusion"]
@@ -731,6 +908,45 @@ class Tell(Workflow):
                 return await Ask.replace(subject=counter, seconds=50)
             case "improve":
                 return await ImproveInstructions.start(subject=None, instructions="Be kind.")
+
+
+class Act(Workflow):
+    async def run_multistep(self, id: int, what: str, is_failing: bool = False) -> None:
+        await self.act(id, what, is_failing)
+
+    @step
+    async def act(self, id: int, what: str, is_failing: bool) -> None:
+        counter = Counter(id=id)
+        match what:
+            case "password":
+                await Password.answer(counter, workflow=Ask, word="sesame")
+            case "checks":
+                await Listen.answer(counter, "checks", conclusion="green")
+            case "cancel":
+                await Ask.cancel(counter, failure="enough")
+            case "announce":
+                await counter.announce("probe.acted", note="hi")
+            case "publish":
+                await publish("probe.published", note="hi")
+            case "object":
+                await publish("probe.published", note=object())
+        if is_failing:
+            raise Stop("No more.")
+
+
+class Leave(Probe):
+    async def run_multistep(self) -> None:
+        await self.leave()
+
+    @step
+    async def leave(self) -> None:
+        counter = await self.subject
+        if not counter.count:
+            async with atomic():
+                counter.count = 1
+                await counter.save()
+                await Listen.cancel(counter, failure="left")
+            await asyncio.sleep(60)
 
 
 class Catch(Workflow):
@@ -861,6 +1077,21 @@ workflows:
       - name: forget
         remove: visits
         where: "{{ row.starts_at < now }}"
+  - name: postpone
+    record: Place
+    steps:
+      - name: postpone
+        outputs:
+          - {name: opens_at, type: time, value: "2099-01-05T08:00:00Z"}
+  - name: open
+    record: Place
+    runs: {onSchedule: opens_at}
+    steps:
+      - {name: open, outputs: [{name: log, value: open}]}
+  - name: guide
+    record: Visit
+    steps:
+      - {name: guide, fail: "Nobody came."}
   - name: refuse
     record: Place
     steps:
@@ -898,6 +1129,17 @@ steps:
   - {name: write, instruction: praise}
 outputs:
   - {name: praise}
+"""
+OPEN_MAILBOX = """\
+apiVersion: druks/v1
+kind: Workflow
+name: open-a-mailbox
+inputs: [{name: mailbox, type: gmail}]
+runs:
+  onDemand: true
+steps:
+  - {name: open, outputs: [{name: opened, type: text, value: "{{ workflow.mailbox }}"}]}
+outputs: [{name: opened}]
 """
 LOOK_UP = """\
 apiVersion: druks/v1
@@ -1040,6 +1282,7 @@ FILES = BULLETIN | {
     "greet.yaml": GREET,
     "praise.yaml": PRAISE,
     "look-up.yaml": LOOK_UP,
+    "open-a-mailbox.yaml": OPEN_MAILBOX,
 }
 
 
@@ -1494,9 +1737,9 @@ def place(apps_engine, request) -> SimpleNamespace:
         "VALUES (:title, 'old', '2026-01-05T08:00:00Z', now(), now()) RETURNING id"
     )
     execute(
-        "INSERT INTO diary_visit (_place_id, starts_at, ends_at) VALUES "
-        "(:id, '2026-01-10T08:00:00Z', '2026-01-10T09:00:00Z'), "
-        "(:id, '2099-02-10T08:00:00Z', '2099-02-10T09:00:00Z')"
+        "INSERT INTO diary_visit (_place_id, starts_at, ends_at, created_at, updated_at) VALUES "
+        "(:id, '2026-01-10T08:00:00Z', '2026-01-10T09:00:00Z', now(), now()), "
+        "(:id, '2099-02-10T08:00:00Z', '2099-02-10T09:00:00Z', now(), now())"
     )
     return SimpleNamespace(subject={"type": "place", "id": id}, execute=execute)
 
@@ -1571,7 +1814,7 @@ def test_a_step_that_gives_times_back_keeps_the_edit_of_a_person(box, place):
     )
 
 
-def test_a_step_removes_rows_that_no_workflow_is_about(box, place):
+def test_a_step_removes_rows(box, place):
     *_, done = box.run("forget", "diary.forget", subject=place.subject)
 
     assert done["op"] == "done"
@@ -1698,3 +1941,40 @@ def test_the_manifest_has_what_web_shows_of_an_app(box):
     assert workflows["errands.read_mail"]["checked_inputs"] == {"host": "user"}
     assert workflows["errands.read_mail"]["acts_as_user"]
     assert not workflows["errands.measure"]["acts_as_user"]
+
+
+def test_the_manifest_has_the_pages_of_an_app_and_the_texts_of_its_files(box):
+    manifest = box.call("GET", "/_druks/manifest").json()
+
+    apps = {app["name"]: app for app in manifest["apps"]}
+    assert [(page["name"], page["parent"]) for page in apps["probe"]["pages"]] == [
+        ("counters", None),
+        ("counter", None),
+        ("counter_state", "counter"),
+    ]
+    assert apps["probe"]["pages"][1]["subject_type"] == "counter"
+    assert {each["id"] for each in apps["probe"]["operations"]} >= {"add_one", "announce_diary"}
+    assert apps["probe"]["subject_types"] == ["counter", "diary"]
+    # Only the pages of an App file need values that core sends.
+    assert (apps["probe"]["has_app_file"], apps["probe"]["form_types"]) == (False, [])
+    assert "gmail" in apps["errands"]["form_types"] or "user" in apps["errands"]["form_types"]
+    assert apps["bulletin"]["description"].startswith("Writes a post from a brief")
+    workflows = {each["kind"]: each for each in apps["bulletin"]["workflows"]}
+    assert workflows["bulletin.write"]["file"]["label"]
+    assert workflows["bulletin.deliver"]["file"] is None
+    of_files = {each["kind"]: each for each in manifest["workflows"]}
+    assert of_files["greet-new-person"]["file"]["text_outputs"] == ["greeting"]
+
+
+def test_the_manifest_has_the_webhooks_of_an_app_and_none_of_druks(box):
+    manifest = box.call("GET", "/_druks/manifest").json()
+
+    apps = {app["name"]: app for app in manifest["apps"]}
+    assert apps["probe"]["webhooks"] == [
+        {
+            "name": "probe_code.webhooks.Pings",
+            "provider": "github",
+            "path": "github/pings/{counter_id}/",
+        }
+    ]
+    assert apps["bulletin"]["webhooks"] == []

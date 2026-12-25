@@ -9,14 +9,17 @@ from fastapi import Body, FastAPI, Request
 from fastapi.responses import JSONResponse
 from pydantic import StringConstraints
 
-from druks.registry import get_workflow
+from druks.database import configure_session, create_async_engine_from_url
+from druks.durable.engine import configure_engine
+from druks.manifests.steps import list_held_timers, list_timer_starts
+from druks.registry import get_app, get_workflow
 from druks.settings import get_settings
 from druks.workflows import Workflow
 
+from . import requests, schemas
 from .exceptions import CallRefusedError, FilesRefusedError
 from .loader import load_files
 from .runs import take_step
-from .schemas import StepCall
 from .signature import HEALTH_PATH, PROTOCOL, SignatureMiddleware
 
 # The box writes each file in a folder, so a name holds no path.
@@ -49,22 +52,27 @@ class Release:
             raise CallRefusedError(422, "files_refused", self.refusals)
         return self.manifest
 
-    def get_workflow(self, kind: str, release_name: str) -> type[Workflow]:
-        """The workflow ``kind``, for a run of the release ``release_name``."""
+    def check_app(self, name: str | None, release_name: str) -> None:
+        """Refuse a call for another release, and one for the app ``name`` when it did not
+        load."""
         if release_name != self.name:
             raise CallRefusedError(
                 409,
                 "other_release",
-                f"The run belongs to the release {release_name}, and the box serves the "
+                f"The call is for the release {release_name}, and the box serves the "
                 f"release {self.name}.",
             )
-        manifest = self.get_manifest()
-        app_name, _, _ = kind.rpartition(".")
-        for app in manifest["apps"]:
-            if app["name"] == app_name and app["status"] == "failed":
+        for app in self.get_manifest()["apps"]:
+            if app["name"] == name and app["status"] == "failed":
                 raise CallRefusedError(
-                    503, "app_failed", f"The app {app_name} did not load: {app['error']}"
+                    503, "app_failed", f"The app {name} did not load: {app['error']}"
                 )
+
+    def get_workflow(self, kind: str, release_name: str) -> type[Workflow]:
+        """The workflow ``kind``, for a run of the release ``release_name``."""
+        app_name, _, _ = kind.rpartition(".")
+        self.check_app(app_name, release_name)
+        manifest = self.get_manifest()
         for owner in [manifest, *manifest["apps"]]:
             if kind in [workflow["kind"] for workflow in owner["workflows"]]:
                 return get_workflow(kind)
@@ -98,6 +106,9 @@ def create_app(release_name: str) -> SignatureMiddleware:
     """The server of the box for one release. The secret of the settings signs each
     message."""
     release = Release(release_name)
+    engine = create_async_engine_from_url(get_settings().database_url.get_secret_value())
+    configure_engine(engine)
+    configure_session(engine)
     app = FastAPI(openapi_url=None)
     # The step that runs for each run.
     steps: dict[str, asyncio.Task[dict]] = {}
@@ -119,8 +130,52 @@ def create_app(release_name: str) -> SignatureMiddleware:
     async def get_manifest() -> dict:
         return release.get_manifest()
 
+    @app.post("/_druks/requests")
+    async def post_request(request: schemas.RouteRequest) -> dict:
+        release.check_app(request.app, request.release)
+        return await requests.run_route(request)
+
+    @app.post("/_druks/webhooks")
+    async def post_webhook(request: schemas.WebhookRequest) -> dict:
+        release.check_app(request.app, request.release)
+        return await requests.run_webhook(request)
+
+    @app.post("/_druks/pages")
+    async def post_page(request: schemas.RouteRequest) -> dict:
+        release.check_app(request.app, request.release)
+        return await requests.run_route(request)
+
+    @app.post("/_druks/summaries")
+    async def post_summaries(request: schemas.SummariesRequest) -> dict:
+        release.check_app(request.app, request.release)
+        return {"summaries": await requests.list_summaries(request)}
+
+    @app.post("/_druks/counts")
+    async def post_counts(request: schemas.CountsRequest) -> dict:
+        release.check_app(request.app, request.release)
+        return {"counts": await requests.count_pages(request)}
+
+    @app.post("/_druks/timers")
+    async def post_timers(owner: schemas.AppReference) -> dict:
+        """The timers of the rows of an app that hold a time ahead."""
+        release.check_app(owner.app, owner.release)
+        return {"timers": await list_held_timers(get_app(owner.app))}
+
+    @app.post("/_druks/starts")
+    async def post_starts(timer: schemas.TimerRequest) -> dict:
+        """What a timer that goes off starts."""
+        workflow = release.get_workflow(timer.kind, timer.release)
+        starts = await list_timer_starts(
+            workflow(),
+            workflow.manifest,
+            row_id=timer.row_id,
+            time=timer.time,
+            account_id=timer.account_id,
+        )
+        return {"starts": starts}
+
     @app.post("/_druks/runs/{run_id}/step")
-    async def post_step(run_id: str, call: StepCall, request: Request) -> dict:
+    async def post_step(run_id: str, call: schemas.StepCall, request: Request) -> dict:
         workflow = release.get_workflow(call.run.kind, call.run.release)
         # Core lost the connection of a call that still runs, and calls again. Two copies of
         # one step must not run together.

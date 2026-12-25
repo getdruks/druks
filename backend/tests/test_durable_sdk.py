@@ -27,7 +27,7 @@ from druks.accounts.models import Account, PersonalAccessToken
 from druks.agents.models import Agent
 from druks.agents.routes import router as agents_router
 from druks.api.dependencies import request_session
-from druks.api.server import _permission_denied_handler, _validation_error_handler
+from druks.api.errors import permission_denied_handler, validation_error_handler
 from druks.apps import App
 from druks.browser.enums import BrowserSessionStatus
 from druks.browser.exceptions import BrowserSessionSignedOutError
@@ -2994,8 +2994,8 @@ async def test_a_person_makes_their_schedule_in_a_chat_and_only_they_change_it(
     runtime,
 ):
     api = FastAPI(dependencies=[Depends(request_session)])
-    api.add_exception_handler(PermissionDenied, _permission_denied_handler)
-    api.add_exception_handler(exceptions.ValidationError, _validation_error_handler)
+    api.add_exception_handler(PermissionDenied, permission_denied_handler)
+    api.add_exception_handler(exceptions.ValidationError, validation_error_handler)
     api.include_router(schedules_router, dependencies=[Depends(current_conversation)])
     api.dependency_overrides[current_session_account] = current_account
     # The MCP surface names the tools that a schedule can call.

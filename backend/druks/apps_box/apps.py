@@ -2,46 +2,47 @@
 
 import asyncio
 import importlib.util
+import logging
 import sys
+from datetime import datetime
 from functools import partial
 from importlib.machinery import ModuleSpec
+from types import ModuleType
 
 from blinker import signal
 from dbos import DBOS, StepOptions
 from dbos import error as dbos_error
+from fastapi import APIRouter, Depends, FastAPI
 
-from druks import registry
+from druks import registry, workflows
+from druks.accounts.dependencies import current_account
 from druks.apps import App
+from druks.apps.loader import mount
+from druks.chat.dependencies import current_conversation
 from druks.durable import exceptions as durable_exceptions
 from druks.durable.engine import step_session
 from druks.durable.models import Run
+from druks.manifests import steps as file_steps
 from druks.manifests.constants import MAX_HOPS
-from druks.manifests.steps import (
-    continue_waiting_runs,
-    find_agent,
-    run_workflow_file,
-)
 from druks.sandbox.datastructures import Sandbox
 from druks.user_settings.models import SettingsOverride
-from druks.workflows import _IO_RETRIES, Workflow, _park
 
-from . import instructions, steps
+from . import instructions, pages, steps
+from .actions import do_actions
+from .calls import to_json_value
 from .client import BoxClient
-from .errors import dump_error
-from .replay import to_json_value
+from .errors import dump_error, load_error
+from .exceptions import BoxDownError
+from .routes import join_openapi, make_router
 from .schemas import AnyInput
+from .webhooks import declare_webhook
 
-# A read that can refuse. Another try of a refusal gives the same one.
-_CHECK_RETRIES: StepOptions = {
-    **_IO_RETRIES,
-    # ast-grep-ignore: rule-3 -- DBOS gives each error of the step.
-    "should_retry": lambda error: not isinstance(error, durable_exceptions.FatalError),
-}
+logger = logging.getLogger(__name__)
 
 
 def declare_apps(box: BoxClient, manifest: dict) -> None:
-    """Make the App class of each app of ``manifest`` that loaded in ``box``, and the
-    Workflow class of each workflow. ``register_workflows()`` then gives them to DBOS."""
+    """Make the App class of each app of ``manifest`` that loaded in ``box``, its webhooks, and
+    the Workflow class of each workflow. ``register_workflows()`` then gives them to DBOS."""
     for app in manifest["apps"]:
         if app["status"] != "loaded":
             continue
@@ -57,6 +58,13 @@ def declare_apps(box: BoxClient, manifest: dict) -> None:
             {
                 "name": app["name"],
                 "package": package,
+                "box": box,
+                "icon": app["icon"],
+                "description": app["description"],
+                "has_app_file": app["has_app_file"],
+                "get_routers": classmethod(partial(_get_routers, app)),
+                "on_startup": classmethod(_set_held_timers),
+                **pages.declare_pages(app),
                 **instructions.declare_services(app["services"]),
             },
         )
@@ -69,6 +77,8 @@ def declare_apps(box: BoxClient, manifest: dict) -> None:
         )
         for workflow in app["workflows"]:
             declare_workflow(box, workflow, {"__module__": f"{package}.workflows"})
+        for webhook in app["webhooks"]:
+            declare_webhook(app_class, webhook)
     instructions.declare_instructions(
         manifest["instructions"],
         registry.instruction_registry,
@@ -85,13 +95,46 @@ def declare_apps(box: BoxClient, manifest: dict) -> None:
         declare_workflow(box, workflow, owner)
 
 
+def _get_routers(manifest: dict, app: type[App], modules: list[ModuleType]) -> list[APIRouter]:
+    return [
+        pages.make_page_router(manifest["form_types"], app),
+        # Core keeps the bytes of an upload.
+        app._get_upload_routes(),
+        *pages.make_board_routers(app),
+        make_router(app.box, manifest["routes"], app),
+    ]
+
+
+async def _set_held_timers(app: type[App]) -> None:
+    """The ``on_startup`` of an app of a box."""
+    await file_steps.enqueue_held_timers(await app.box.list_held_timers(app.name))
+
+
+def connect_box(api: FastAPI, box: BoxClient, manifest: dict) -> None:
+    """Give web the apps and the workflows of ``box``, and put the routes of the apps on
+    ``api``. Call it before ``create_mcp_app()``, which reads the routes, and before
+    ``Run.list_changed``, which cancels the runs of a workflow that web does not know."""
+    declare_apps(box, manifest)
+    # No app can have the name "workflows".
+    documents = {"workflows": manifest["openapi"]}
+    for app in manifest["apps"]:
+        if app["status"] == "loaded":
+            mount(api, registry.get_app(app["name"]), [])
+            documents[app["name"]] = app["openapi"]
+    join_openapi(api, documents)
+    api.include_router(
+        make_router(box, manifest["routes"], None),
+        dependencies=[Depends(current_account), Depends(current_conversation)],
+    )
+
+
 def declare_workflow(box: BoxClient, workflow: dict, owner: dict) -> None:
     """Make the Workflow class of ``workflow``. ``owner`` holds the attribute that says
     which app has it."""
     name = workflow["kind"].rpartition(".")[2]
     type(
         name,
-        (Workflow,),
+        (workflows.Workflow,),
         {
             **owner,
             "kind": name,
@@ -109,21 +152,50 @@ def declare_workflow(box: BoxClient, workflow: dict, owner: dict) -> None:
             "_max_depth": MAX_HOPS if workflow["fingerprint"] else 0,
             "_checked_inputs": workflow["checked_inputs"],
             "_box_row": workflow["row"],
+            "_box_file": workflow["file"],
+            "text_answers": workflow["text_answers"],
+            **({"schedule.time": list_timer_starts} if workflow["has_timers"] else {}),
         },
     )
     if workflow["acts_as_user"]:
-        signal("oauth.apps_changed").connect(continue_waiting_runs)
+        signal("oauth.apps_changed").connect(file_steps.continue_waiting_runs)
+
+
+@workflows.step(name="schedule.time")
+async def list_timer_starts(
+    self: workflows.Workflow, row_id: int, time: datetime, account_id: str | None
+) -> list[dict]:
+    """Ask the box what the timer of the row starts, as ``manifests.steps.list_timer_starts``
+    says. A timer that gets no answer fails, and Druks does not set it again."""
+    timer = {
+        "release": self.box.release,
+        "kind": self.kind,
+        "row_id": row_id,
+        "time": time.isoformat(),
+        "account_id": account_id,
+    }
+    try:
+        return await self.box.list_timer_starts(timer)
+    except (BoxDownError, durable_exceptions.FatalError) as error:
+        logger.error(
+            "The timer of %s at %s started no run on the row %d: %s",
+            self.kind,
+            timer["time"],
+            row_id,
+            error,
+        )
+        raise
 
 
 def get_sandbox(workflow: dict) -> Sandbox:
     if declared := workflow["sandbox"]:
         # A sandbox with no script text reads a file, and the file is only in the box.
         return Sandbox(**declared | {"script": declared["script"] or "\n"})
-    return Workflow.sandbox
+    return workflows.Workflow.sandbox
 
 
 # An input can have any name, also ``self``.
-async def run_in_box(self: Workflow, /, **_input) -> object:
+async def run_in_box(self: workflows.Workflow, /, **_input) -> object:
     """The body of each workflow of a box: call the box for one operation after another,
     until the run ends."""
 
@@ -141,7 +213,7 @@ async def run_in_box(self: Workflow, /, **_input) -> object:
 
     # One read for the whole run: a setting that changes later does not change the run.
     context = await DBOS.run_step_async(
-        StepOptions(name="run.context", **_IO_RETRIES), read_context
+        StepOptions(name="run.context", **workflows._IO_RETRIES), read_context
     )
     release = context.pop("release") or self.box.release
     self.pin = None
@@ -161,6 +233,10 @@ async def run_in_box(self: Workflow, /, **_input) -> object:
             self.workflow_id,
             call | {"history": history},
         )
+        results = await do_actions(answer.pop("actions", []))
+        if refusals := [result["refusal"] for result in results if "refusal" in result]:
+            await save_error(self, len(history), refusals[0])
+            raise load_error("", refusals[0])
         match answer["op"]:
             case "done":
                 return answer["result"]
@@ -175,7 +251,7 @@ async def run_in_box(self: Workflow, /, **_input) -> object:
         history.append(answer)
 
 
-async def answer_operation(run: Workflow, operation: dict, call: dict) -> dict:
+async def answer_operation(run: workflows.Workflow, operation: dict, call: dict) -> dict:
     """Do ``operation`` and return its entry in the history, with its ``result`` or its
     ``error``. ``call`` is the call that the box answered with it. The error is a
     checkpoint, which a retry of the run reads."""
@@ -190,20 +266,25 @@ async def answer_operation(run: Workflow, operation: dict, call: dict) -> dict:
         saved = dump_error(error.errors[-1])
     except Exception as error:  # noqa: BLE001 — the body gets each error, as in web
         saved = dump_error(error)
+    return entry | {"error": await save_error(run, operation["position"], saved)}
+
+
+async def save_error(run: workflows.Workflow, position: int, error: dict) -> dict:
+    """Save as a checkpoint that core refused or failed at ``position``. A retry of the run
+    then starts there."""
 
     async def save() -> dict:
-        return saved
+        return error
 
-    error_name = f"{run.kind}.{operation['position']}.error"
-    return entry | {"error": await DBOS.run_step_async(StepOptions(name=error_name), save)}
+    return await DBOS.run_step_async(StepOptions(name=f"{run.kind}.{position}.error"), save)
 
 
-async def do_operation(run: Workflow, operation: dict, call: dict) -> object:
+async def do_operation(run: workflows.Workflow, operation: dict, call: dict) -> object:
     """Do what the body of ``run`` asked for, as a workflow of web does it."""
     name = operation["name"]
     match operation["op"]:
         case "gate":
-            return await _park(
+            return await workflows._park(
                 run,
                 name,
                 input_request=operation["input_request"],
@@ -249,12 +330,12 @@ async def do_operation(run: Workflow, operation: dict, call: dict) -> object:
             )
         case "agent":
             return await DBOS.run_step_async(
-                StepOptions(name=f"{run.kind}.run.agent"), find_agent, run.kind, name
+                StepOptions(name=f"{run.kind}.run.agent"), file_steps.find_agent, run.kind, name
             )
         case "pin":
             # Core keeps the pin. Each later box of the run reads it, on each replay too.
             run.pin = await DBOS.run_step_async(
-                StepOptions(name=f"{run.kind}.run.repository", **_CHECK_RETRIES),
+                StepOptions(name=f"{run.kind}.run.repository", **steps.CHECK_RETRIES),
                 steps.read_pin,
                 name,
             )
@@ -262,20 +343,22 @@ async def do_operation(run: Workflow, operation: dict, call: dict) -> object:
         case "uses":
             start = operation["start"]
             try:
-                await check_input(find_workflow(start["workflow"]), start["inputs"])
+                await steps.check_start_input(
+                    steps.find_workflow(start["workflow"]), start["inputs"]
+                )
             except durable_exceptions.FatalError as error:
                 start |= {"reason": str(error)}
-            return await run_workflow_file(run, steps.get_step_name(operation), start)
+            return await file_steps.run_workflow_file(run, steps.get_step_name(operation), start)
         case "start":
-            await check_input(find_workflow(name), operation["input"])
-            return await find_workflow(name)._start(
+            await steps.check_start_input(steps.find_workflow(name), operation["input"])
+            return await steps.find_workflow(name)._start(
                 operation["input"],
                 subject=operation["subject"],
                 subject_key=operation["subject_key"],
                 account_id=operation["account_id"],
             )
         case "replace":
-            return await find_workflow(name)._replace(
+            return await steps.find_workflow(name)._replace(
                 operation["input"],
                 subject=operation["subject"],
                 subject_key=operation["subject_key"],
@@ -284,19 +367,19 @@ async def do_operation(run: Workflow, operation: dict, call: dict) -> object:
         # Each of these reads the run of the subject, and a replay can find another one. So
         # the read and the write are one checkpoint.
         case "cancel":
-            workflow = find_workflow(name)
+            workflow = steps.find_workflow(name)
             return await DBOS.run_step_async(
-                StepOptions(name=f"{name}.cancel", **_IO_RETRIES),
+                StepOptions(name=f"{name}.cancel", **workflows._IO_RETRIES),
                 partial(workflow._cancel, operation["subject"], failure=operation["failure"]),
             )
         case "answer":
-            workflow = find_workflow(operation["kind"])
+            workflow = steps.find_workflow(operation["kind"])
             return await DBOS.run_step_async(
                 StepOptions(name=f"{workflow.kind}.answer"),
                 partial(workflow._answer, operation["subject"], name, operation["message"]),
             )
         case "answer_gate":
-            workflow = find_workflow(operation["kind"])
+            workflow = steps.find_workflow(operation["kind"])
 
             async def answer_gate() -> None:
                 async with step_session() as session:
@@ -312,26 +395,6 @@ async def do_operation(run: Workflow, operation: dict, call: dict) -> object:
                 f"Druks does not know the operation {op} of the apps box. Run the same version "
                 "of Druks in both."
             )
-
-
-async def check_input(workflow: type[Workflow], input_: dict) -> None:
-    """Refuse a start that names a user or a file that ``workflow`` cannot take. The box
-    checked the rest of ``input_``."""
-    if any(input_.get(name) for name in workflow._checked_inputs):
-        await DBOS.run_step_async(
-            StepOptions(name=f"{workflow.kind}.check_input", **_CHECK_RETRIES),
-            steps.check_input,
-            workflow.kind,
-            input_,
-        )
-
-
-def find_workflow(kind: str) -> type[Workflow]:
-    if workflow := registry.get_workflow(kind):
-        return workflow
-    raise durable_exceptions.FatalError(
-        f"Druks has no workflow {kind}. Install the app or the file that declares it."
-    )
 
 
 async def take_step(box: BoxClient, run_id: str, call: dict) -> dict:

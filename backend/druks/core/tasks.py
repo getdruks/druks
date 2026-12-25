@@ -1,6 +1,7 @@
 import logging
 from zoneinfo import ZoneInfo
 
+from druks.apps_box.actions import delete_expired_receipts, enqueue_remaining
 from druks.browser.models import BrowserRecording
 from druks.db import db_session
 from druks.durable.constants import STALE_PARKED_FAILURE
@@ -42,6 +43,16 @@ async def reap_browser_recordings() -> None:
 @task(every="0 * * * *")
 async def reap_usage_readings() -> None:
     await UsageScrape.prune_older_than(db_session(), days=30)
+
+
+@task(every="* * * * *")
+async def do_remaining_actions() -> None:
+    await enqueue_remaining(db_session())
+
+
+@task(every="0 * * * *")
+async def reap_webhook_receipts() -> None:
+    await delete_expired_receipts()
 
 
 @task(every="*/15 * * * *")

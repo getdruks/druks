@@ -7,7 +7,7 @@ records:
   - name: Post
     fields:
       - {name: title, type: text, key: true}
-      - {name: brief, type: text}
+      - {name: brief, type: text, editable: true}
       - {name: text, type: markdown}
       - {name: address, type: text}
       - {name: delivered_at, type: time}
@@ -19,6 +19,8 @@ instructions:
 workflows:
   - name: write
     record: Post
+    runs: {onRecordAdd: true, onDemand: true}
+    inputs: [{name: brief, optional: true}]
     steps:
       - {name: draft, instruction: draft}
       - {name: review, ask: [text]}
