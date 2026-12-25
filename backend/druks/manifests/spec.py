@@ -614,30 +614,16 @@ Outputs = Annotated[list[Output], AfterValidator(refuse_a_name_twice)]
 
 
 class Browser(Part):
-    """The browser that the agent of an instruction drives: the profile of a site, or an
-    empty profile with ``anonymous``. Each key is the keyword of a ``BrowserSession``."""
+    """The site whose browser profile the agent of an instruction drives. Each key is
+    the keyword of a ``BrowserSession``."""
 
-    site: (
-        Annotated[
-            str, named(SITE_RE.pattern, "is not a site. Give a bare host, such as linkedin.com.")
-        ]
-        | None
-    ) = None
+    site: Annotated[
+        str, named(SITE_RE.pattern, "is not a site. Give a bare host, such as linkedin.com.")
+    ]
     persist: bool = False
     headless: bool = False
     read_only: bool = False
     anonymous: bool = False
-
-    @model_validator(mode="after")
-    def refuse_no_site(self) -> "Browser":
-        if not (self.site or self.anonymous):
-            raise PydanticCustomError(
-                "no_site",
-                "The browser has no 'site'. Add the 'site' whose profile the agent uses. "
-                "For a browser that opens each public page with no sign-in, add "
-                "'anonymous: true'.",
-            )
-        return self
 
     @model_validator(mode="after")
     def refuse_persist_when_anonymous(self) -> "Browser":

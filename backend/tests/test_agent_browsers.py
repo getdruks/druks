@@ -21,13 +21,16 @@ from druks.browser.constants import (
     CARD_MESSAGE,
     CHAT_BROWSER_IDLE_SECONDS,
     CHAT_BROWSER_LEASE_SECONDS,
+    HAS_PROFILE_MESSAGE,
+    NAVIGATE_TOOL,
+    NO_PROFILE_MESSAGE,
     READ_ONLY_MESSAGE,
+    SIGN_IN_TOOL,
     SIGNED_OUT_OWN_MESSAGE,
 )
 from druks.browser.enums import BrowserClient, BrowserProfilePayloadFormat, BrowserSessionStatus
 from druks.browser.exceptions import (
     AgentBrowserGoneError,
-    BrowserNoProfileError,
     BrowserNotAllowedError,
     BrowserOutsideTurnError,
     BrowserScheduleError,
@@ -514,21 +517,19 @@ async def test_a_chat_keeps_one_browser_for_each_site(druks_db, account, turn, b
     assert tokens == [atlas, beacon, beacon, atlas, atlas]
 
 
-async def test_an_anonymous_page_opens_in_the_chat_s_one_browser_with_no_profile(
+async def test_a_page_of_a_site_with_no_profile_opens_in_the_one_browser_with_no_profile(
     druks_db, account, turn, boxes, chat
 ):
     profile = await make_profile(druks_db, account)
     await allow(druks_db, turn, profile)
 
-    async def navigate(url, **arguments):
-        body = {"url": url, **arguments}
-        return await chat.post("/api/browser/navigate", headers=turn.headers, json=body)
+    async def navigate(url):
+        return await chat.post("/api/browser/navigate", headers=turn.headers, json={"url": url})
 
-    opened = await navigate("https://forms.example/apply", anonymous=True)
+    opened = await navigate("https://forms.example/apply")
     read = await chat.get("/api/browser/text", headers=turn.headers)
     await navigate("https://atlas.example/")
-    # A site with a profile opens with no profile too, when the agent asks for it.
-    await navigate("https://atlas.example/pricing", anonymous=True)
+    await navigate("https://beacon.example/pricing")
     await chat.get("/api/browser/text", headers=turn.headers)
 
     assert (opened.status_code, read.json()) == (200, {"text": "Atlas"})
@@ -549,19 +550,40 @@ async def test_an_anonymous_page_opens_in_the_chat_s_one_browser_with_no_profile
     assert recorded.all() == [(None, None), ("atlas.example", profile.id)]
 
 
-async def test_the_browser_with_no_profile_reports_no_signed_out_profile(
+async def test_a_sign_in_to_a_site_with_no_profile_asks_the_person_and_keeps_the_browser(
     druks_db, turn, boxes, chat
 ):
     await chat.post(
-        "/api/browser/navigate",
-        headers=turn.headers,
-        json={"url": "https://forms.example/apply", "anonymous": True},
+        "/api/browser/navigate", headers=turn.headers, json={"url": "https://forms.example/apply"}
     )
 
-    reported = await chat.post("/api/browser/sign-in", headers=turn.headers)
+    asked = await chat.post(
+        "/api/browser/sign-in",
+        headers=turn.headers,
+        json={"url": "https://www.forms.example/login"},
+    )
 
-    assert reported.status_code == 409
-    assert reported.json()["detail"] == BrowserNoProfileError().args[0]
+    card = CARD_MESSAGE.format(button="Sign in", action="signs in")
+    assert asked.json() == {"result": NO_PROFILE_MESSAGE.format(site="forms.example", ending=card)}
+    assert not boxes.released
+
+
+async def test_a_sign_in_to_a_site_whose_profile_the_page_did_not_open_with_marks_nothing(
+    druks_db, account, turn, boxes, chat
+):
+    profile = await make_profile(druks_db, account)
+    await allow(druks_db, turn, profile)
+    await chat.post(
+        "/api/browser/navigate", headers=turn.headers, json={"url": "https://forms.example/apply"}
+    )
+
+    asked = await chat.post(
+        "/api/browser/sign-in", headers=turn.headers, json={"url": "https://atlas.example/login"}
+    )
+
+    assert asked.json() == {"result": HAS_PROFILE_MESSAGE.format(site="atlas.example")}
+    await druks_db.refresh(profile)
+    assert profile.status == BrowserSessionStatus.READY
     assert not boxes.released
 
 
@@ -793,7 +815,11 @@ async def test_the_key_of_an_agent_call_cannot_report_a_signed_out_profile(druks
     )
     await druks_db.commit()
 
-    reported = await chat.post("/api/browser/sign-in", headers={"Authorization": f"Bearer {key}"})
+    reported = await chat.post(
+        "/api/browser/sign-in",
+        headers={"Authorization": f"Bearer {key}"},
+        json={"url": "https://atlas.example/"},
+    )
 
     assert reported.status_code == 403
 
@@ -807,7 +833,9 @@ async def test_a_signed_out_profile_of_the_person_s_own_turns_stale(
         "/api/browser/navigate", headers=turn.headers, json={"url": "https://atlas.example/"}
     )
 
-    reported = await chat.post("/api/browser/sign-in", headers=turn.headers)
+    reported = await chat.post(
+        "/api/browser/sign-in", headers=turn.headers, json={"url": "https://atlas.example/"}
+    )
     after = await chat.get("/api/browser/text", headers=turn.headers)
 
     card = CARD_MESSAGE.format(button="Sign in", action="signs in")
@@ -819,6 +847,25 @@ async def test_a_signed_out_profile_of_the_person_s_own_turns_stale(
     assert boxes.released == ["box-1"]
     assert after.status_code == 409
     assert not await records()
+
+
+async def test_a_sign_in_page_of_another_site_marks_no_profile_signed_out(
+    druks_db, account, turn, boxes, chat
+):
+    profile = await make_profile(druks_db, account)
+    await allow(druks_db, turn, profile)
+    await chat.post(
+        "/api/browser/navigate", headers=turn.headers, json={"url": "https://atlas.example/"}
+    )
+
+    refused = await chat.post(
+        "/api/browser/sign-in", headers=turn.headers, json={"url": "https://accounts.example/"}
+    )
+
+    assert refused.status_code == 422
+    await druks_db.refresh(profile)
+    assert profile.status == BrowserSessionStatus.READY
+    assert not boxes.released
 
 
 async def test_a_signed_out_shared_profile_tells_the_admins_once_a_day(
@@ -833,7 +880,11 @@ async def test_a_signed_out_shared_profile_tells_the_admins_once_a_day(
         await chat.post(
             "/api/browser/navigate", headers=turn.headers, json={"url": "https://atlas.example/"}
         )
-        reported = await chat.post("/api/browser/sign-in", headers=turn.headers)
+        reported = await chat.post(
+            "/api/browser/sign-in",
+            headers=turn.headers,
+            json={"url": "https://atlas.example/"},
+        )
         assert reported.status_code == 200
 
     await druks_db.refresh(shared)
@@ -871,7 +922,9 @@ async def test_a_chat_in_a_channel_gets_the_link_to_its_card(druks_db, account, 
     await chat.post(
         "/api/browser/navigate", headers=turn.headers, json={"url": "https://atlas.example/"}
     )
-    reported = await chat.post("/api/browser/sign-in", headers=turn.headers)
+    reported = await chat.post(
+        "/api/browser/sign-in", headers=turn.headers, json={"url": "https://atlas.example/"}
+    )
 
     allow_card = CARD_MESSAGE.format(button="Allow", action="allows it")
     assert refused.json()["detail"] == (
@@ -905,14 +958,16 @@ async def test_a_chat_in_a_channel_gets_the_place_when_druks_has_no_address(
     )
 
 
-def navigate_calls(url: str, status: str = "failed", **arguments) -> dict[str, dict]:
-    """A browser_navigate call of a reply, as the adapter of each harness reports it."""
-    arguments = {"url": url, **arguments}
+def browser_calls(
+    url: str, status: str = "failed", *, tool: str = NAVIGATE_TOOL
+) -> dict[str, dict]:
+    """A call of a reply to a browser tool, as the adapter of each harness reports it."""
+    arguments = {"url": url}
     return {
         "claude": {
             "toolCallId": "navigate",
             "status": status,
-            "_meta": {"claudeCode": {"toolName": "mcp__druks__browser_navigate"}},
+            "_meta": {"claudeCode": {"toolName": f"mcp__druks__{tool}"}},
             "rawInput": arguments,
             "textOffset": 0,
         },
@@ -920,13 +975,13 @@ def navigate_calls(url: str, status: str = "failed", **arguments) -> dict[str, d
             "toolCallId": "navigate",
             "status": status,
             "_meta": {"is_mcp_tool_call": True},
-            "rawInput": {"server": "druks", "tool": "browser_navigate", "arguments": arguments},
+            "rawInput": {"server": "druks", "tool": tool, "arguments": arguments},
             "textOffset": 0,
         },
         "opencode": {
             "toolCallId": "navigate",
             "status": status,
-            "title": "druks_browser_navigate",
+            "title": f"druks_{tool}",
             "rawInput": arguments,
             "textOffset": 0,
         },
@@ -985,7 +1040,7 @@ async def test_a_reply_whose_agent_may_not_use_the_profile_shows_the_card(
         druks_db,
         monkeypatch,
         turn,
-        [navigate_calls("https://www.atlas.example/feed")[harness]],
+        [browser_calls("https://www.atlas.example/feed")[harness]],
         harness=harness,
     )
 
@@ -996,11 +1051,15 @@ async def test_a_reply_whose_agent_may_not_use_the_profile_shows_the_card(
     }
 
 
-async def test_a_reply_with_no_profile_for_the_site_asks_to_sign_in(
-    druks_db, account, turn, chat, monkeypatch
+@pytest.mark.parametrize("harness", ["claude", "codex", "opencode"])
+async def test_a_reply_that_asks_for_a_sign_in_to_a_site_with_no_profile_shows_the_card(
+    druks_db, account, turn, chat, monkeypatch, harness
 ):
+    opened = browser_calls("https://search.example/", "completed")
+    asked = browser_calls("https://www.atlas.example/login", "completed", tool=SIGN_IN_TOOL)
+
     reply = await finish(
-        druks_db, monkeypatch, turn, [navigate_calls("https://www.atlas.example/")["claude"]]
+        druks_db, monkeypatch, turn, [opened[harness], asked[harness]], harness=harness
     )
 
     assert await read_card(chat, account.username, reply) == {
@@ -1012,7 +1071,7 @@ async def test_a_reply_with_no_profile_for_the_site_asks_to_sign_in(
 async def test_a_reply_whose_last_page_opened_with_no_profile_shows_no_card(
     druks_db, turn, monkeypatch
 ):
-    calls = navigate_calls("https://forms.example/apply", "completed", anonymous=True)
+    calls = browser_calls("https://forms.example/apply", "completed")
 
     reply = await finish(druks_db, monkeypatch, turn, [calls["claude"]])
 
@@ -1027,7 +1086,7 @@ async def test_a_reply_in_a_channel_shows_the_card_to_the_web_chat(
     await druks_db.commit()
 
     reply = await finish(
-        druks_db, monkeypatch, turn, [navigate_calls("https://atlas.example/")["claude"]]
+        druks_db, monkeypatch, turn, [browser_calls("https://atlas.example/")["claude"]]
     )
 
     assert reply.shown_page == f"/chat/browser/{reply.id}"
@@ -1050,9 +1109,7 @@ async def test_a_reply_shows_no_card_when_the_person_has_nothing_to_answer(
         url = "file://atlas.example/etc/passwd"
     await druks_db.commit()
 
-    reply = await finish(
-        druks_db, monkeypatch, turn, [navigate_calls(url)["claude"]], status=status
-    )
+    reply = await finish(druks_db, monkeypatch, turn, [browser_calls(url)["claude"]], status=status)
 
     assert not reply.shown_page
 
@@ -1076,7 +1133,7 @@ async def test_set_up_druks_shows_its_tools_card_before_the_browser_card(
         druks_db,
         monkeypatch,
         turn,
-        [connect, navigate_calls("https://atlas.example/")["claude"]],
+        [connect, browser_calls("https://atlas.example/")["claude"]],
     )
 
     assert reply.shown_page == f"/chat/tools/{reply.id}"
@@ -1090,7 +1147,9 @@ async def test_a_profile_that_the_agent_reports_signed_out_asks_to_sign_in_again
     await chat.post(
         "/api/browser/navigate", headers=turn.headers, json={"url": "https://atlas.example/"}
     )
-    await chat.post("/api/browser/sign-in", headers=turn.headers)
+    await chat.post(
+        "/api/browser/sign-in", headers=turn.headers, json={"url": "https://atlas.example/"}
+    )
     # The turn's end reads the profile that the request of the agent marked.
     await druks_db.refresh(profile)
 
@@ -1098,7 +1157,7 @@ async def test_a_profile_that_the_agent_reports_signed_out_asks_to_sign_in_again
         druks_db,
         monkeypatch,
         turn,
-        [navigate_calls("https://atlas.example/", status="completed")["claude"]],
+        [browser_calls("https://atlas.example/", status="completed")["claude"]],
     )
 
     assert (await read_card(chat, account.username, reply))["buttons"] == ["Not now", "Sign in"]
@@ -1107,7 +1166,7 @@ async def test_a_profile_that_the_agent_reports_signed_out_asks_to_sign_in_again
 async def test_allow_lets_the_agent_go_on(druks_db, account, turn, chat, monkeypatch, started):
     profile = await make_profile(druks_db, account)
     reply = await finish(
-        druks_db, monkeypatch, turn, [navigate_calls("https://atlas.example/")["claude"]]
+        druks_db, monkeypatch, turn, [browser_calls("https://atlas.example/")["claude"]]
     )
 
     allowed = await click(chat, account.username, reply)
@@ -1141,7 +1200,7 @@ async def test_sign_in_makes_the_person_s_profile_and_opens_its_window(
     await shared.mark_stale()
     await druks_db.commit()
     reply = await finish(
-        druks_db, monkeypatch, turn, [navigate_calls("https://atlas.example/")["claude"]]
+        druks_db, monkeypatch, turn, [browser_calls("https://atlas.example/")["claude"]]
     )
 
     first = await click(chat, account.username, reply)
@@ -1164,9 +1223,8 @@ async def test_sign_in_makes_the_person_s_profile_and_opens_its_window(
 async def test_sign_in_opens_the_window_at_the_host_of_the_click_when_druks_has_no_address(
     druks_db, account, turn, chat, monkeypatch, started
 ):
-    reply = await finish(
-        druks_db, monkeypatch, turn, [navigate_calls("https://atlas.example/")["claude"]]
-    )
+    asked = browser_calls("https://atlas.example/", "completed", tool=SIGN_IN_TOOL)
+    reply = await finish(druks_db, monkeypatch, turn, [asked["claude"]])
     monkeypatch.setattr(get_settings().urls, "endpoint", "")
 
     answer = await chat.post(
@@ -1185,7 +1243,7 @@ async def test_only_the_person_of_the_chat_answers_a_card_that_the_chat_shows(
 ):
     profile = await make_profile(druks_db, account)
     reply = await finish(
-        druks_db, monkeypatch, turn, [navigate_calls("https://atlas.example/")["claude"]]
+        druks_db, monkeypatch, turn, [browser_calls("https://atlas.example/")["claude"]]
     )
 
     by_key = await chat.post(
@@ -1207,7 +1265,7 @@ async def test_an_agent_that_turned_private_gets_no_profile_from_its_card(
 ):
     profile = await make_profile(druks_db, account)
     reply = await finish(
-        druks_db, monkeypatch, turn, [navigate_calls("https://atlas.example/")["claude"]]
+        druks_db, monkeypatch, turn, [browser_calls("https://atlas.example/")["claude"]]
     )
     other = await Account.get_or_create(druks_db, "other@example.com")
     turn.conversation.agent.owner_id = other.id
@@ -1247,9 +1305,8 @@ async def save(chat, email, profile, message_id):
 async def test_the_save_of_a_card_s_sign_in_lets_the_agent_go_on(
     druks_db, account, turn, chat, monkeypatch, started, saved_window
 ):
-    reply = await finish(
-        druks_db, monkeypatch, turn, [navigate_calls("https://atlas.example/")["claude"]]
-    )
+    asked = browser_calls("https://atlas.example/", "completed", tool=SIGN_IN_TOOL)
+    reply = await finish(druks_db, monkeypatch, turn, [asked["claude"]])
     await click(chat, account.username, reply)
     own = await BrowserProfile.lookup(druks_db, account=account, host="atlas.example")
 
@@ -1271,9 +1328,8 @@ async def test_the_save_of_a_card_s_sign_in_lets_the_agent_go_on(
 async def test_a_save_lets_no_agent_go_on_with_no_card_or_after_a_later_message(
     druks_db, account, turn, chat, monkeypatch, started, saved_window
 ):
-    reply = await finish(
-        druks_db, monkeypatch, turn, [navigate_calls("https://atlas.example/")["claude"]]
-    )
+    asked = browser_calls("https://atlas.example/", "completed", tool=SIGN_IN_TOOL)
+    reply = await finish(druks_db, monkeypatch, turn, [asked["claude"]])
     await click(chat, account.username, reply)
     own = await BrowserProfile.lookup(druks_db, account=account, host="atlas.example")
 
@@ -1328,7 +1384,7 @@ async def test_simultaneous_tools_commit_one_recording(druks_db, account, turn, 
     profile = await make_profile(druks_db, account)
     await allow(druks_db, turn, profile)
     first = await AgentBrowser.navigate_in_chat(
-        druks_db, conversation=turn.conversation, url="https://atlas.example/", is_anonymous=False
+        druks_db, conversation=turn.conversation, url="https://atlas.example/"
     )
     second = await AgentBrowser.get_for_chat(druks_db, turn.conversation)
 

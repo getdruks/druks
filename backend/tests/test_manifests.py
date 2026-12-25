@@ -888,12 +888,6 @@ def fields(manifest):
         ),
         (
             "peer-tracker.yaml",
-            lambda manifest: manifest["instructions"][0].update(browser={"headless": True}),
-            "instructions.0.browser",
-            "The browser has no 'site'",
-        ),
-        (
-            "peer-tracker.yaml",
             lambda manifest: manifest["instructions"][0].update(
                 browser={"site": "linkedin.com", "anonymous": True, "persist": True}
             ),

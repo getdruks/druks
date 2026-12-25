@@ -131,16 +131,6 @@ class AgentBrowserGoneError(BrowserApiError):
         super().__init__("No browser is open. Open a page with browser_navigate first.")
 
 
-class BrowserNoProfileError(BrowserApiError):
-    status_code = 409
-
-    def __init__(self) -> None:
-        super().__init__(
-            "This browser has no profile, so no site signed it out. For a page that needs a "
-            "sign-in, call browser_navigate without 'anonymous'."
-        )
-
-
 class BrowserOutsideTurnError(BrowserApiError):
     status_code = 409
 
@@ -163,18 +153,24 @@ class BrowserAddressInvalidError(ValidationError):
         super().__init__(f"{url!r} is not a page. Give an http or https address with a host.")
 
 
+class BrowserPageOutsideSiteError(ValidationError):
+    def __init__(self, url: str, site: str) -> None:
+        super().__init__(
+            f"{url!r} is not a page of {site}, the site of the open browser. Give the address "
+            f"of the page of {site} that you need, not of a sign-in page that it sent you to."
+        )
+
+
 class BrowserProfileNotReadyError(BrowserApiError):
     """``ending`` tells the agent how the person signs in."""
 
     status_code = 409
 
-    def __init__(self, site: str, status: str | None, ending: str) -> None:
+    def __init__(self, site: str, status: str, ending: str) -> None:
         if status == BrowserSessionStatus.STALE:
             reason = f"The browser profile for {site} is signed out."
-        elif status:
-            reason = f"Nobody has signed in to the browser profile for {site} yet."
         else:
-            reason = f"The person has no browser profile for {site}."
+            reason = f"Nobody has signed in to the browser profile for {site} yet."
         super().__init__(f"{reason} {ending}")
 
 

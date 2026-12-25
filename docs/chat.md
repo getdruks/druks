@@ -1130,11 +1130,13 @@ task with two items.
 
 ## Browser
 
-An agent in a chat can open a site in a browser that is signed in as the person
-who asks. It opens pages, reads them, runs JavaScript in them, and clicks. The
-browser uses a [browser profile](configuration.md#browser-profiles): the
-person's own profile for the site first, then the shared profile that an admin
-keeps.
+An agent in a chat can open a page in a browser. It opens pages, reads them,
+runs JavaScript in them, and clicks. The agent gives only the address of the
+page. When the person who asks has a
+[browser profile](configuration.md#browser-profiles) for the site of the page,
+the page opens signed in as that person. The browser uses the person's own
+profile for the site first, then the shared profile that an admin keeps. A page
+of a site with no profile opens with nobody signed in.
 
 The first time an agent wants a profile in a chat, the person allows it. The
 agent's reply shows a card: "*Agent* wants to use your browser profile for
@@ -1166,22 +1168,24 @@ and then makes a profile of their own allows the agent again. In **Browsers**,
 each profile lists the chats that you allowed and the day that each permission
 ends. **Remove** takes one back.
 
-A chat has one browser for each site. The first page of a site starts its
-browser. The browser stays open between messages, so the agent finds the page
-as it left it. The browser closes 15 minutes after its last use. When a browser
-crashes, the next page that the agent opens starts a new one. The tools act on
-the browser of the last page that the agent opened. The browser does not save
-its state back to the profile.
+A chat has one browser for each site with a profile. The first page of a site
+starts its browser. The browser stays open between messages, so the agent finds
+the page as it left it. The browser closes 15 minutes after its last use. When
+a browser crashes, the next page that the agent opens starts a new one. The
+tools act on the browser of the last page that the agent opened. The browser
+does not save its state back to the profile.
 
-For a page that needs no sign-in, such as a public page, or a form that anyone
-can fill in, the agent gives `anonymous: true` to `browser_navigate`. The page then opens in a browser
-with an empty profile. The agent needs no profile and no permission for it, so
-the reply shows no card. A chat has one such browser. It opens each public
-address, never holds a profile of a person, and closes 15 minutes after its
-last use. The rules of its container block each private address of the
+A page of a site that has no profile for the person, their own or a shared
+one, opens in a browser with an empty profile. Such a page is a public page, or
+a form that anyone can fill in. The agent needs no profile and no permission
+for it, so the reply shows no card. A chat has one such browser. It opens each
+public address, never holds a profile of a person, and closes 15 minutes after
+its last use. The rules of its container block each private address of the
 network, as for each browser: see
-[Browser profiles](configuration.md#browser-profiles). When the page asks for a
-sign-in after all, the agent opens it again without `anonymous`.
+[Browser profiles](configuration.md#browser-profiles). When the request needs a
+sign-in to such a site, the agent calls `browser_sign_in` with the address of
+the page that it needs. The reply then shows the card with **Sign in** for the
+site of that page.
 
 **Read only** on the profile makes the browser drop each request that is not a
 GET, so a form on the site does nothing. The answer of `browser_navigate` tells
@@ -1194,11 +1198,12 @@ then. The agent opens the page again with the profile as it stands, or it asks t
 person to allow it or to sign in.
 
 When the agent finds that the site signed the profile out, it calls
-`browser_sign_in`, and the browser closes. On the person's own profile, the
-profile becomes Stale. The reply then shows the card with **Sign in**. A shared
-profile does not change. The admins get a notification, at most one a day for
-each profile. Its link opens the login window of the profile. The agent tells the
-person so. The person can also make a profile of their own with **New profile**.
+`browser_sign_in` with the address of the page that it needs, and the browser
+closes. On the person's own profile, the profile becomes Stale. The reply then
+shows the card with **Sign in**. A shared profile does not change. The admins
+get a notification, at most one a day for each profile. Its link opens the
+login window of the profile. The agent tells the person so. The person can also
+make a profile of their own with **New profile**.
 
 Only a signed-in person gets a browser: in the web chat, and in a channel where
 the person linked their account. A Bot's account, a phone call, a schedule, a
