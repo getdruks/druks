@@ -68,12 +68,6 @@ def get_page_host(url: str) -> str:
     return host
 
 
-def _browser_key(conversation_id: str, site: str | None) -> str:
-    """The key of the chat's browser of ``site``, or of its one browser with no profile."""
-    name = f"site:{site}" if site else "no-profile"
-    return f"{constants.AGENT_BROWSER_KEY_PREFIX}chat:{conversation_id}:{name}"
-
-
 def _last_key(conversation_id: str) -> str:
     """The key that holds the key of the browser of the chat's last browser_navigate."""
     return f"{constants.AGENT_BROWSER_KEY_PREFIX}chat:{conversation_id}:last"
@@ -238,10 +232,12 @@ class AgentBrowser:
         ):
             ending = get_card_message(conversation, button="Allow", action="allows it")
             raise exceptions.BrowserNotAllowedError(profile.site, ending)
-        record_key = _browser_key(conversation.id, profile and profile.site)
+        # A chat has one browser for each site with a profile, and one with no profile.
+        name = f"site:{profile.site}" if profile else "no-profile"
+        record_key = f"{constants.AGENT_BROWSER_KEY_PREFIX}chat:{conversation.id}:{name}"
         browser = await cls._load_in_chat(session, conversation, record_key)
         if not browser:
-            browser = await cls._open_in_chat(conversation, profile)
+            browser = await cls._open_in_chat(conversation, profile, record_key)
         await get_client().set(
             _last_key(conversation.id), record_key, ex=constants.CHAT_BROWSER_IDLE_SECONDS
         )
@@ -272,25 +268,25 @@ class AgentBrowser:
                 )
             )
             if not has_same_profile:
-                await cls.close_in_chat(conversation.id, browser.site)
+                await browser.close()
                 return
         expires_at = datetime.now(UTC) + timedelta(seconds=constants.CHAT_BROWSER_LEASE_SECONDS)
         try:
             await sandbox_client.set_expiry(host_id=browser.host_id, expires_at=expires_at)
         except SandboxNotFoundError:
-            await cls.close_in_chat(conversation.id, browser.site)
+            await browser.close()
             return
         return browser
 
     @classmethod
     async def _open_in_chat(
-        cls, conversation: "Conversation", profile: BrowserProfile | None
+        cls, conversation: "Conversation", profile: BrowserProfile | None, record_key: str
     ) -> "AgentBrowser":
         """Start a browser for the profile's site in the chat, or with no profile the
-        chat's browser with no site. No block holds it, because each tool call is its
-        own request. Its state is never saved back to the profile."""
+        chat's browser with no site, under the key ``record_key``. No block holds it,
+        because each tool call is its own request. Its state is never saved back to the
+        profile."""
         site = profile and profile.site
-        record_key = _browser_key(conversation.id, site)
         is_read_only = bool(profile and profile.is_read_only)
         # A harness can call the tool twice at once: the second call waits for the
         # start, and gets the browser of the first.
@@ -323,13 +319,10 @@ class AgentBrowser:
             await profile.mark_used()
         return browser
 
-    @classmethod
-    async def close_in_chat(cls, conversation_id: str, site: str | None) -> None:
-        """Close the chat's browser of ``site``, or with no site its browser with no
-        profile. A second call does nothing."""
-        if browser := await cls._load(_browser_key(conversation_id, site)):
-            await sandbox_client.release(host_id=browser.host_id)
-            await get_client().delete(browser.record_key)
+    async def close(self) -> None:
+        """Release the box of the browser and drop its record."""
+        await sandbox_client.release(host_id=self.host_id)
+        await get_client().delete(self.record_key)
 
     async def save(self, seconds: int | None = None) -> None:
         """Write the record, which lasts ``seconds``. Without them, a record that is still
@@ -377,8 +370,7 @@ class AgentBrowser:
             # call.
             if self.conversation_id:
                 logger.warning("the browser in sandbox host %s died: %r", self.host_id, error)
-                await sandbox_client.release(host_id=self.host_id)
-                await get_client().delete(self.record_key)
+                await self.close()
                 raise exceptions.AgentBrowserGoneError from error
             raise
 

@@ -385,7 +385,7 @@ async def browser_sign_in(
     # card are those of the site that the agent opened.
     if not profile or profile.id != browser.profile_id:
         raise exceptions.BrowserPageOutsideSiteError(url, browser.site)
-    await AgentBrowser.close_in_chat(conversation.id, profile.site)
+    await browser.close()
     if not profile.is_shared:
         await profile.mark_stale()
         return {"result": SIGNED_OUT_OWN_MESSAGE.format(site=profile.site, ending=ending)}
