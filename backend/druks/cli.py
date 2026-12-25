@@ -1,4 +1,5 @@
 import argparse
+import logging
 from datetime import date
 
 import druks.settings
@@ -151,6 +152,18 @@ def main() -> None:
         help="Load one installed app and check its contracts. Needs no database.",
     )
     app_parser.add_argument("app", help="The installed app's name.")
+    apps_parser = subparsers.add_parser("apps", help="Run the apps of an installation.")
+    apps_subparsers = apps_parser.add_subparsers(dest="action", required=True)
+    serve_parser = apps_subparsers.add_parser(
+        "serve",
+        help=(
+            "Serve the apps box: load the apps and the manifest files that core sends, and "
+            "answer the signed requests of core. Starts no DBOS."
+        ),
+    )
+    serve_parser.add_argument("--host", required=True, help="The address to listen on.")
+    serve_parser.add_argument("--port", required=True, type=int, help="The port to listen on.")
+    serve_parser.add_argument("--release", required=True, help="The release that the box serves.")
     args = parser.parse_args()
 
     # Doctor must run before any shared setup that could itself crash
@@ -272,6 +285,25 @@ def main() -> None:
     druks.settings.configure_settings(settings)
     druks.settings.setup_logging(settings)
     druks.settings.ensure_data_dirs(settings)
+
+    # The box loads its apps when core sends the manifest files.
+    if args.command == "apps":
+        if not settings.apps_box_secret:
+            raise SystemExit(
+                "druks apps serve: DRUKS_APPS_BOX_SECRET is not set. Set it to the secret "
+                "that signs the messages between core and the box."
+            )
+        import uvicorn
+
+        from .apps_box.replay import name_call
+        from .apps_box.server import create_app
+
+        for handler in logging.getLogger().handlers:
+            handler.addFilter(name_call)
+        # setup_logging() configured the log, so uvicorn configures none.
+        uvicorn.run(create_app(args.release), host=args.host, port=args.port, log_config=None)
+        return
+
     from .apps.loader import load_installed_apps
 
     load_installed_apps()

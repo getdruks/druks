@@ -1,0 +1,249 @@
+"""The operations of a workflow body in the apps box: the saved ones come from the history,
+and the first new one is the answer of the box."""
+
+import asyncio
+import base64
+import json
+import logging
+import pickle
+from collections.abc import AsyncIterator, Awaitable, Callable
+from contextlib import asynccontextmanager
+from contextvars import ContextVar
+from functools import cache
+from typing import NoReturn, get_type_hints
+
+from pydantic import TypeAdapter
+from pydantic_core import to_jsonable_python
+from sqlalchemy.ext.asyncio import AsyncSession
+
+from druks.durable import exceptions as durable_exceptions
+from druks.durable.engine import step_session
+
+from . import exceptions
+from .errors import load_error
+from .models import Receipt
+from .schemas import StepCall
+
+logger = logging.getLogger(__name__)
+
+
+class Replay:
+    """One call of core for a run. Each operation of the body takes the next position.
+
+    ``answer`` gets the first new operation, or the end of the body. An operation that
+    gives the answer raises ``CancelledError``, so that the body does not go on past it."""
+
+    def __init__(self, run_id: str, call: StepCall) -> None:
+        self.run_id = run_id
+        self.call = call
+        self.history = call.history
+        self.position = 0
+        self.answer: asyncio.Future[dict] = asyncio.get_running_loop().create_future()
+        # The task of the new operation. The body can start it in a task of its own.
+        self.operation_task: asyncio.Task | None = None
+
+    async def step(
+        self, name: str, *, method: Callable, run: Callable[[], Awaitable], retries: int
+    ):
+        """Do the step ``name``: ``run`` calls its ``method``, whose return type reads a
+        saved result."""
+        position = self.position
+        return_type = _get_return_type(method)
+        if saved := self._take_position(f"step {name}"):
+            if saved["op"] == "error":
+                raise _load_error(saved["error"])
+            return return_type.validate_json(json.dumps(saved["result"]))
+
+        async with self._receipt_session() as session:
+            receipt = await session.get(Receipt, (self.run_id, position))
+        if receipt:
+            if receipt.name != name:
+                self._mismatch(position, expected=f"step {receipt.name}", found=f"step {name}")
+            self.end("step", position=position, name=name, result=receipt.result)
+
+        try:
+            result = await run()
+        except durable_exceptions.FatalError as error:
+            self._refuse_step(position, name, error, retryable=False, retries=retries)
+        except Exception as error:
+            logger.exception("The step %s failed.", name)
+            self._refuse_step(position, name, error, retryable=True, retries=retries)
+        try:
+            text = return_type.dump_json(result, warnings=False)
+            return_type.validate_json(text)
+        except ValueError as error:
+            unsaved = exceptions.StepResultError(
+                f"The step {name} ran, and the apps box cannot save its result as JSON and "
+                f"read it back as its return type: {error}. Return plain values or a Pydantic "
+                "model that fit the return type."
+            )
+            # Another try would repeat the writes of the step.
+            self._refuse_step(position, name, unsaved, retryable=False, retries=retries)
+        saved_result = json.loads(text)
+        async with self._receipt_session() as session:
+            session.add(
+                Receipt(run_id=self.run_id, position=position, name=name, result=saved_result)
+            )
+        self.end("step", position=position, name=name, result=saved_result)
+
+    async def announce(self, topic: str, facts: dict) -> None:
+        position = self.position
+        if not self._take_position(f"announce {topic}"):
+            self.end("announce", position=position, topic=topic, facts=to_json_value(facts))
+
+    async def ask_core(
+        self,
+        op: str,
+        name: str = "",
+        prepare: Callable[[], Awaitable[dict]] | None = None,
+        **fields: object,
+    ):
+        """Let core do the operation ``op``, and return its result. ``name`` says which
+        one, such as the name of a gate. ``prepare`` gives more fields, and runs only for a
+        new operation. A failure in core raises here."""
+        position = self.position
+        if saved := self._take_position(_describe({"op": op, "name": name})):
+            if "error" in saved:
+                raise load_error(name, saved["error"])
+            return saved["result"]
+        if prepare:
+            fields |= await prepare()
+        self.end(op, position=position, name=name, **to_json_value(fields))
+
+    def finish(self, result: object) -> NoReturn:
+        """The body returned ``result``."""
+        if self.operation_task:
+            self._refuse_overlap()
+        if self.position < len(self.history):
+            self._mismatch(
+                self.position, expected=_describe(self.history[self.position]), found="the end"
+            )
+        self._check_question("the end")
+        self.end("done", result=to_json_value(result))
+
+    def fail(
+        self,
+        error: str,
+        *,
+        code: str = "",
+        broadcast_topic: str = "",
+        broadcast_facts: object = None,
+    ) -> NoReturn:
+        """The run failed with ``error``. Core then sends the signal ``broadcast_topic``."""
+        self.end(
+            "failed",
+            error=error,
+            code=code,
+            broadcast_topic=broadcast_topic,
+            broadcast_facts=broadcast_facts or {},
+        )
+
+    def end(self, op: str, **fields: object) -> NoReturn:
+        """Answer the call, unless it has an answer, and stop the body."""
+        if not self.answer.done():
+            self.answer.set_result({"op": op, **fields})
+        raise asyncio.CancelledError
+
+    def _take_position(self, operation: str) -> dict | None:
+        """The saved form of the next operation of the body, or None for a new one."""
+        if self.operation_task:
+            self._refuse_overlap()
+        position = self.position
+        self.position += 1
+        if position < len(self.history):
+            saved = self.history[position]
+            if _describe(saved) != operation:
+                self._mismatch(position, expected=_describe(saved), found=operation)
+            return saved
+        self._check_question(operation)
+        self.operation_task = asyncio.current_task()
+
+    def _check_question(self, operation: str) -> None:
+        """Do no other ``operation`` when core asks about the one that it does now."""
+        if question := self.call.question:
+            expected = _describe({"op": question.op, "name": question.name})
+            if operation != expected:
+                self._mismatch(len(self.history), expected=expected, found=operation)
+
+    def _mismatch(self, position: int, *, expected: str, found: str) -> NoReturn:
+        self.end("mismatch", position=position, expected=expected, found=found)
+
+    def _refuse_overlap(self) -> NoReturn:
+        self.fail(
+            "The workflow went on before its last operation ended. The apps box runs one "
+            "operation at a time. Await each step before the next one, with no "
+            "asyncio.gather()."
+        )
+
+    def _refuse_step(
+        self, position: int, name: str, error: Exception, *, retryable: bool, retries: int
+    ) -> NoReturn:
+        self.end(
+            "error",
+            position=position,
+            name=name,
+            error=_dump_error(error),
+            retryable=retryable,
+            retries=retries,
+        )
+
+    @asynccontextmanager
+    async def _receipt_session(self) -> AsyncIterator[AsyncSession]:
+        # The body must not catch a failure of the receipts as an error of the step. The
+        # call fails, and core calls again.
+        try:
+            async with step_session() as session:
+                yield session
+        except Exception as error:
+            if not self.answer.done():
+                self.answer.set_exception(error)
+            raise asyncio.CancelledError from error
+
+
+# The call that the running body answers. It is None in web, where DBOS keeps the history.
+current_replay: ContextVar[Replay | None] = ContextVar("current_replay", default=None)
+
+
+def name_call(record: logging.LogRecord) -> bool:
+    """A log filter that drops nothing: a line that the box writes during a call starts with
+    the run and the position that core asked for."""
+    if replay := current_replay.get():
+        call = f"run {replay.run_id}, position {len(replay.history)}"
+        record.msg = f"[{call}] {record.getMessage()}"
+        record.args = ()
+    return True
+
+
+def to_json_value(value: object) -> object:
+    """``value`` as plain JSON values. JSON has no NaN and no infinity, and they become
+    null."""
+    return to_jsonable_python(value, inf_nan_mode="null")
+
+
+def _describe(saved: dict) -> str:
+    """An operation of the history, as text to compare and to show."""
+    if saved["op"] == "announce":
+        return f"announce {saved['topic']}"
+    # A step that failed is in the history as its ``error``.
+    op = "step" if saved["op"] == "error" else saved["op"]
+    return f"{op} {saved['name']}".rstrip()
+
+
+@cache
+def _get_return_type(method: Callable) -> TypeAdapter:
+    return TypeAdapter(get_type_hints(method, include_extras=True)["return"])
+
+
+def _dump_error(error: Exception) -> str:
+    try:
+        saved = pickle.dumps(error)
+        # Some errors save and do not load, such as httpx.HTTPStatusError.
+        pickle.loads(saved)
+    except Exception:  # noqa: BLE001 — an error of an app can fail here in any way
+        saved = pickle.dumps(exceptions.StepFailedError(f"{type(error).__name__}: {error}"))
+    return base64.b64encode(saved).decode()
+
+
+def _load_error(saved: str) -> Exception:
+    # The box made it, and the signature of the call proves that it comes from core.
+    return pickle.loads(base64.b64decode(saved))

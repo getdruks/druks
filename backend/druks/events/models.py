@@ -75,7 +75,11 @@ class Event(Base):
         recorded key literally; from is inclusive and until is exclusive. Only the
         Activity of ``apps`` matches. The Activity of a row of a class with an
         ``owner_id`` matches only for its owner ``account_id``; once the row is gone it
-        matches for nobody."""
+        matches for nobody. The rows of the apps box are not in this database, so the
+        Activity of such a row matches for the account of its run."""
+        # The durable package imports this module.
+        from druks.durable.models import Run
+
         owners = [owner for owner in apps if not owner.builtin]
         statement = sa.select(cls).where(cls.app.in_([owner.name for owner in owners]))
         for owner in owners:
@@ -88,6 +92,17 @@ class Event(Base):
                             cls.app != owner.name,
                             cls.subject_type.is_distinct_from(subject.subject_type),
                             subject.is_owned_by(cls.subject_id, account_id),
+                        )
+                    )
+            for workflow in owner.workflows.all():
+                if workflow._box_row and workflow._has_owned_rows():
+                    statement = statement.where(
+                        sa.or_(
+                            cls.app != owner.name,
+                            cls.subject_type.is_distinct_from(workflow._box_row["type"]),
+                            cls.payload["run"]
+                            .as_string()
+                            .in_(sa.select(Run.id).where(Run.account_id == account_id)),
                         )
                     )
         if app:

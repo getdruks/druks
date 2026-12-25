@@ -1,0 +1,24 @@
+apiVersion: druks/v1
+kind: App
+name: bulletin
+description: Writes a post from a brief, asks a person, and delivers it to an address.
+python: bulletin_code
+records:
+  - name: Post
+    fields:
+      - {name: title, type: text, key: true}
+      - {name: brief, type: text}
+      - {name: text, type: markdown}
+      - {name: address, type: text}
+      - {name: delivered_at, type: time}
+instructions:
+  - name: draft
+    prompt: "Write the post {{ record.title }} from this brief: {{ record.brief }}"
+    outputs:
+      - {name: text, type: markdown}
+workflows:
+  - name: write
+    record: Post
+    steps:
+      - {name: draft, instruction: draft}
+      - {name: review, ask: [text]}

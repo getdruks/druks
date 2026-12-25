@@ -25,6 +25,7 @@ from druks.accounts.enums import AccountKind
 from druks.accounts.models import Account
 from druks.api.dependencies import SessionDep
 from druks.apps import App
+from druks.apps_box.replay import current_replay
 from druks.durable.constants import TASK_QUEUE
 from druks.durable.engine import enqueue_in_transaction
 from druks.durable.schemas import WorkflowStart
@@ -775,19 +776,13 @@ async def check_start(
     of the app, or a need is empty. Each start of a workflow of a file goes through this
     check."""
     manifest = listener.manifest
-    fields = listener.records[manifest.record].fields if manifest.record else []
     # A Workflow file has no app.
     app = registry.get_app(listener.app) if listener.app else None
     try:
         values = listener._run_input_model.model_validate(given)
-        for entry in manifest.inputs:
-            value = given.get(entry.name)
-            if value:
-                kind = spec.find_declaration(entry, fields).type
-                if kind == "user":
-                    await get_user(session, app, entry.name, value)
-                elif kind == "file":
-                    await get_file(session, app, entry.name, value)
+        # The apps box has no users and no files. Core checks them when it does the start.
+        if not current_replay.get():
+            await check_users_and_files(session, app, get_checked_inputs(listener), given)
         needs = await list_empty_needs(
             session,
             # The class of a workflow of an App file is in the module of the tables of
@@ -804,6 +799,26 @@ async def check_start(
         raise StartRefusedError(error.detail, []) from error
     if needs:
         raise StartRefusedError(f"empty needs {', '.join(needs)}", needs)
+
+
+def get_checked_inputs(listener: type[Workflow]) -> dict[str, str]:
+    """The type of each ``user`` input and each ``file`` input of ``listener``, the workflow
+    of a file, by the name of the input."""
+    manifest = listener.manifest
+    fields = listener.records[manifest.record].fields if manifest.record else []
+    types = {entry.name: spec.find_declaration(entry, fields).type for entry in manifest.inputs}
+    return {name: type_ for name, type_ in types.items() if type_ in ("user", "file")}
+
+
+async def check_users_and_files(
+    session: AsyncSession, app: type[App] | None, types: dict[str, str], given: dict
+) -> None:
+    """Refuse ``given``, the inputs of a start, when one names a user who cannot use ``app``
+    or a file that ``app`` does not have. ``types`` is what ``get_checked_inputs`` gives."""
+    for name, type_ in types.items():
+        if value := given.get(name):
+            check = get_user if type_ == "user" else get_file
+            await check(session, app, name, value)
 
 
 def is_empty_need(value) -> bool:
