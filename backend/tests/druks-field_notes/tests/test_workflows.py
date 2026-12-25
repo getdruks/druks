@@ -215,5 +215,9 @@ async def test_survey_workspace_clones_the_subject_repo(druks_db, monkeypatch):
     )
     [secret] = await workflow.workspace_class.get_secrets(await workflow.subject)
     assert secret == SandboxSecret(
-        name="github", secret_id=row.id, resources=("acme/widgets",), host="github.com"
+        name="github",
+        secret_id=row.id,
+        resources=("acme/widgets",),
+        host="github.com",
+        access="read",
     )

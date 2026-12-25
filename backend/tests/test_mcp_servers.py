@@ -148,7 +148,7 @@ async def test_delivery_names_the_variable_and_binds_the_header_row(druks_db):
     assert linear.bearer_token_env_var == ""
     assert linear.env_headers == {"Authorization": "MCP_LINEAR_HEADER_0"}
     [ref] = refs.values()
-    assert ref.key == ("mcp_linear_header_0", row.id, (), "mcp.linear.app")
+    assert ref.key == ("mcp_linear_header_0", row.id, (), "mcp.linear.app", "")
     assert _TOKEN not in repr(linear) + repr(refs)
     assert await row.issue_token(()) == (f"Bearer {_TOKEN}", None)
 
@@ -179,6 +179,7 @@ async def test_workspace_server_delivers_beside_the_registry(druks_db):
         row.id,
         ("acme/widgets",),
         "api.githubcopilot.com",
+        "",
     )
     assert "linear" in {s.name for s in servers}
     assert "mcp_linear_header_0" in by_name

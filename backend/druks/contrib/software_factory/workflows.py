@@ -60,6 +60,8 @@ async def get_project_repos(repo: str) -> tuple[str, ...]:
 
 
 class BuildWorkspace(RepoWorkspace):
+    github_access = "write"
+
     @property
     def workspace_root(self) -> str:
         return get_work_root(self.host.ssh_username)
@@ -83,6 +85,7 @@ class BuildWorkspace(RepoWorkspace):
                 secret_id=(await cls.github.get()).id,
                 resources=await get_project_repos(subject.repo),
                 host=cls.github.host,
+                access=cls.github_access,
             )
         ]
 
@@ -93,6 +96,7 @@ class BuildWorkspace(RepoWorkspace):
             url=GITHUB_MCP_URL,
             secret_id=(await cls.github.get()).id,
             resources=await get_project_repos(subject.repo),
+            access=cls.github_access,
         )
         if (await SoftwareFactory.settings()).tracker == "druks":
             return (github, get_druks_mcp_server(allowed_tools=TICKET_TOOLS))
@@ -873,6 +877,8 @@ class Profile(Workflow):
 
 
 class ReviewWorkspace(RepoWorkspace):
+    github_access = "write"
+
     # A checkout of the default branch, with room beside it for siblings. The reviewer
     # checks out the PR itself. The add_dirs grant needs the directory to exist.
     @classmethod
@@ -885,6 +891,7 @@ class ReviewWorkspace(RepoWorkspace):
                 secret_id=(await actor.service.get()).id,
                 resources=await get_project_repos(subject.repo),
                 host=actor.service.host,
+                access=cls.github_access,
             )
         ]
 
@@ -897,6 +904,7 @@ class ReviewWorkspace(RepoWorkspace):
                 url=GITHUB_MCP_URL,
                 secret_id=(await actor.service.get()).id,
                 resources=await get_project_repos(subject.repo),
+                access=cls.github_access,
             ),
         )
 

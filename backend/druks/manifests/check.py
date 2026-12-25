@@ -632,11 +632,12 @@ class Installation:
                 "signed in names a sign-in. Give the output another name and another type.",
             )
 
-    def check_access(self, access, key, sign_ins):
+    def check_access(self, access, key, sign_ins, *, has_repository):
         """Each entry of ``access`` is a service, or a service and one of its names with
         a dot between them. ``sign_ins`` gives the service of each value that can give a
         sign-in to a box, by its name: the key of the record, the input of a workflow on
-        a sign-in, or an input of a Step file."""
+        a sign-in, or an input of a Step file. With ``has_repository``, the repository of
+        the workflow gives the box its GitHub token, so GitHub needs no such value."""
         for entry in access:
             slug, _, name = entry.partition(".")
             if slug not in self.secret_fields:
@@ -651,7 +652,7 @@ class Installation:
                     f"People do not sign in to '{slug}'. 'access' names a service that "
                     f"people sign in to. Name a secret field of '{slug}' in 'secrets'.",
                 )
-            elif slug not in sign_ins.values():
+            elif slug not in sign_ins.values() and not (has_repository and slug == Github.slug):
                 yield (
                     key,
                     f"Nothing gives the box a sign-in to '{slug}'. A box gets the sign-in "
@@ -2092,7 +2093,6 @@ class Installation:
         )
         yield from self.check_inputs(workflow, place, fields, records)
         yield from self.check_unfilled(workflow, place, record, records)
-        yield from self.check_repositories(workflow, place, fields, sign_ins)
         yield from self.check_runs(workflow, place, record, records, fields, named, kind)
         yield from self.check_steps(
             workflow, place, record, records, instructions, givers, sign_ins
@@ -2275,15 +2275,17 @@ class Installation:
                         "of the record or of the event, or remove the need.",
                     )
 
-    def check_repositories(self, workflow, place, fields, sign_ins):
-        """A run works in one repository, and its box already holds the token for it."""
+    def check_repositories(self, workflow, place, fields):
+        """A run works in one repository. A list gives it no checkout."""
         # An input named like a field is that field.
         repositories = [
-            f"the field '{name}'" for name, field in fields.items() if field.type == "repository"
+            f"the field '{name}'"
+            for name, field in fields.items()
+            if field.type == "repository" and not field.many
         ] + [
             f"the input '{entry.name}'"
             for entry in workflow.inputs
-            if entry.type == "repository" and entry.name not in fields
+            if entry.type == "repository" and not entry.many and entry.name not in fields
         ]
         if len(repositories) > 1:
             yield (
@@ -2292,20 +2294,7 @@ class Installation:
                 "type 'repository'. A run works in one repository. Keep one, and give each "
                 "other one the type 'text'.",
             )
-        # The box of a run in its repository holds the token of the GitHub App under the
-        # name of the service, and a box holds one secret under a name.
-        if repositories and Github.slug in sign_ins.values():
-            for number, step in enumerate(workflow.steps):
-                holder = self.steps.get(step.uses, step)
-                if Github.slug in holder.access:
-                    yield (
-                        f"{place}steps.{number}.access",
-                        f"The workflow '{workflow.name}' works in {repositories[0]}, and its "
-                        f"step '{step.name}' gives its box the sign-in to {Github.slug}. The "
-                        f"box of the run holds the token of the GitHub App as {Github.slug} "
-                        "already, and a box holds one secret under a name. Remove the "
-                        "sign-in from the step, or give the repository the type 'text'.",
-                    )
+        return bool(repositories)
 
     def check_runs(self, workflow, place, record, records, fields, named, kind):
         """Check each start that ``runs`` names: the records, the workflows, the events
@@ -2466,6 +2455,7 @@ class Installation:
         values that it can read. ``givers`` give the type of a value with only a name."""
         named = {instruction.name: instruction for instruction in instructions}
         fields = record.fields_by_name if record else {}
+        has_repository = yield from self.check_repositories(workflow, place, fields)
         declarations = {entry.name: fields.get(entry.name, entry) for entry in workflow.inputs}
         if read := workflow.agent_read:
             root, name = read
@@ -2608,7 +2598,9 @@ class Installation:
             if step.call:
                 signature = yield from self.check_call(step, key, held)
             else:
-                yield from self.check_access(step.access, f"{key}.access", held)
+                yield from self.check_access(
+                    step.access, f"{key}.access", held, has_repository=has_repository
+                )
             for name, value in step.arguments.items():
                 argument_key = f"{key}.with.{name}"
                 parameter = signature and signature.parameters.get(name)
@@ -2756,7 +2748,9 @@ class Installation:
                         "keeps services only of the agent of its workflow. Add 'agent' to the "
                         "workflow, or remove 'services'.",
                     )
-            yield from self.check_uses(step, key, record, records, values, sign_ins)
+            yield from self.check_uses(
+                step, key, record, records, values, sign_ins, has_repository=has_repository
+            )
 
     def check_actor(self, step, key, workflow, record, records):
         """The ``actor`` of ``step`` names a field of the record or an input of the type
@@ -2899,7 +2893,7 @@ class Installation:
             yield f"{place}outputs", f"{call} gives no answer. Remove 'outputs'."
         return signature
 
-    def check_uses(self, step, key, record, records, values, sign_ins):
+    def check_uses(self, step, key, record, records, values, sign_ins, *, has_repository):
         """Check what a ``uses`` step names: the Step file or the Workflow file exists,
         the key of the record gives each sign-in that a Step file takes, and something
         gives each input that the file needs."""
@@ -2920,9 +2914,18 @@ class Installation:
                 )
             yield from check_template(text, f"{key}.forEach.{name}", records, [(record, values)])
         if step_file:
+            asked = {each.partition(".")[0] for each in step_file.access}
+            if (
+                Github.slug in asked
+                and not has_repository
+                and not any(entry.type == Github.slug for entry in step_file.inputs)
+            ):
+                yield (
+                    f"{key}.uses",
+                    f"The Step file '{step.uses}' needs the GitHub token of a repository. "
+                    "Give the workflow a field or input of type 'repository'.",
+                )
             for entry in step_file.inputs:
-                # The check of the Step file refuses an ``access`` with no such input.
-                asked = {each.partition(".")[0] for each in step_file.access}
                 if entry.type in asked and sign_ins.get(entry.name) != entry.type:
                     yield (
                         f"{key}.uses",
@@ -3082,7 +3085,8 @@ class Installation:
         }
         for secret in step.secrets:
             yield from self.check_secret(secret, "secrets")
-        yield from self.check_access(step.access, "access", sign_ins)
+        # A Step file can ask for the caller's repository. check_uses checks the caller.
+        yield from self.check_access(step.access, "access", sign_ins, has_repository=True)
         if step.prompt:
             yield from check_template(step.prompt, "prompt", {}, [(None, values)])
             yield from self.check_documents(step, "outputs", [])

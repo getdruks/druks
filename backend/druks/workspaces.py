@@ -189,6 +189,7 @@ class Workspace:
                     secret_id=secret_id,
                     resources=list(server.resources),
                     host=urlsplit(server.url).hostname,
+                    access=server.access,
                 )
             )
         owner = await Account.get_secrets_owner(session, account_id)
@@ -267,17 +268,20 @@ class RepoWorkspace(Workspace):
 
     # The GitHub identity that the box's git and gh act as: a connected service.
     github: ClassVar[type[Github]] = Github
+    # What the token can do: ``read``, or ``write`` for a box that pushes or writes to GitHub.
+    github_access: ClassVar[str] = "read"
 
     @classmethod
     async def get_secrets(cls, subject) -> list[SandboxSecret]:
-        # The identity's vault row and the repo: the whole selection that the issuer reads. A
-        # service that is not connected fails here, before the box exists.
+        # The identity's vault row, the repo and the level: the whole selection that the
+        # issuer reads. A service that is not connected fails here, before the box exists.
         return [
             SandboxSecret(
                 name=cls.github.slug,
                 secret_id=(await cls.github.get()).id,
                 resources=(subject.repo,),
                 host=cls.github.host,
+                access=cls.github_access,
             )
         ]
 
