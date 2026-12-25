@@ -1661,27 +1661,44 @@ records:
 
 ### The home page of an App file
 
-The `navigation` of an App file names the records that have a list page,
-in the order of the column.
+The `navigation` of an App file names records and app views in the order
+of the column. Here each `Call` has a field `lead` of type `Lead` and a
+number field `minutes`.
 
 ```yaml
-navigation: [Post, Conversation]
+navigation: [Lead, calls_by_lead]
+views:
+  - name: calls_by_lead
+    label: Calls
+    description: Each call, under its lead.
+    table: {rows: Call, group: lead, sort: [-minutes]}
 ```
 
-Name each record once. Its rows must have [a page](#the-page-of-a-row).
+Name each entry once. A record in `navigation` has a list page.
+Its rows must have [a page](#the-page-of-a-row).
 A row has a page if a workflow works on the record or the record has an
 `editable` field. When `navigation` is absent or empty, Druks uses the records
 with a page that no record lists in a `many` field. The lists follow the order
 of the file.
 
-The app opens on **Overview** when it has more than one list or a workflow
-with no `record` that runs `onDemand`. With more than one page, the column
-shows Overview first, then the lists. In this example, the next two links
-are **Posts** and **Conversations**.
+Each entry of `views` on the app gives a page. Give it a unique slug in
+`name`. It gives the path, such as `/calls_by_lead`. Do not use a record
+name or the path of its pages. The column shows a view only when
+`navigation` names it. The column and the page title use `label`.
+The page shows `description` under the title, then the strip of app numbers
+and the `table`. In `rows`, name the record that gives the rows and columns.
+The table takes the same `group` and `sort` as a record table. When `group`
+names a field, the table has a heading such as **By lead**. The page has no
+add button. A row opens its page if it has one.
 
-With one list and no such workflow, the app has no column. It opens on the
-list. If the person who opens the app sees exactly one row, Druks opens
-that row instead. The list name in the path always opens the list.
+The app opens on **Overview** when `navigation` gives more than one page
+or a workflow with no `record` runs `onDemand`. The column shows Overview
+first. In this example, the next two links are **Leads** and **Calls**.
+
+With one page and no such workflow, the app has no column. It opens on that
+page. For a record list, if the person who opens the app sees exactly one
+row, Druks opens that row instead. The list name in the path always opens
+the list.
 
 Above **Workflows**, **Needs you** lists the rows with a question for the
 person who opens the app. It also lists each question for that person
@@ -1708,7 +1725,7 @@ its record. If the record has no list page, Druks follows the rows that
 list it and uses the first list page it finds. If no such page exists, the
 row counts on the home page of the app.
 Each question without a row page also counts on the home page of the app.
-The column shows the number beside each page, including Overview. Druks
+The column shows the number beside Overview and each record list. Druks
 hides zero counts. Home in the dock counts every question for the person,
 even on a row the person cannot see. The Dashboard shows how many questions
 wait and lists the first four.
@@ -1755,8 +1772,13 @@ order of the choices. A `time` field gives one group per day in the time
 zone of the person who reads the list. The oldest day comes first. Put
 that field first in `sort` with a minus sign to show the newest day first.
 A heading reads "Wed 30 Dec". Druks adds "Today · ", "Tomorrow · " or
-"Yesterday · " for those days. Rows with no value come last in a group
-such as "No value for Stage".
+"Yesterday · " for those days.
+
+A field that links to one row of another record gives one group per linked
+row. Druks orders the groups by the titles of those rows and uses the key
+when a row has no title. The heading opens the linked row if it has a page.
+Rows with no value or no visible link come last in a group such as
+"No value for Lead".
 
 `sort` lists the fields that order the rows in each group or in the whole
 list. Druks uses the next field when two values are equal. A minus sign

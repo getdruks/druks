@@ -599,10 +599,9 @@ class Metric(Column):
 
 
 class Table(Part):
-    """The list of a record as a table. ``group`` names the field whose value puts a
-    row in a group: a field with choices, or a time, which groups by the day. ``sort``
-    names the fields that order the rows of a group, each with ``-`` before it for the
-    largest or newest first."""
+    """A table of rows of a record. ``group`` names a field that gives one group per
+    choice, day or linked row. ``sort`` names the fields that order the rows of a
+    group, each with ``-`` before it for the largest or newest first."""
 
     group: str = pydantic.Field("", min_length=1)
     sort: list[str] = []
@@ -613,6 +612,21 @@ class RecordView(Part):
     kind of the view."""
 
     table: Table
+
+
+class AppTable(Table):
+    """A table on a page of the app. ``rows`` names the record that gives its rows."""
+
+    rows: RecordName
+
+
+class AppView(Part):
+    """A page of the app with its own address, column label and line under the title."""
+
+    name: Slug
+    label: str = pydantic.Field(min_length=1)
+    description: str = pydantic.Field(min_length=1)
+    table: AppTable
 
 
 class Record(Part):
@@ -1348,7 +1362,8 @@ class App(Manifest):
     records: list[Record] = []
     fields: Annotated[list[Field], AfterValidator(refuse_a_name_twice)] = []
     metrics: list[Metric] = []
-    navigation: list[RecordName] = []
+    views: Annotated[list[AppView], AfterValidator(refuse_a_name_twice)] = []
+    navigation: list[str] = []
     # The id of an instruction and the kind of a workflow hold the name.
     instructions: Annotated[list[Instruction], AfterValidator(refuse_a_name_twice)] = []
     workflows: Annotated[list[AppWorkflow], AfterValidator(refuse_a_name_twice)] = []
@@ -1399,8 +1414,16 @@ class App(Manifest):
         return ends
 
     @property
-    def navigation_record_names(self) -> list[str]:
-        """The records with a list page, in column order."""
+    def navigable_names(self) -> set[str]:
+        """The names that the column can take. Only a record with row pages has a list."""
+        pages = self.records_with_pages
+        return {record.name for record in self.records if record.name in pages} | {
+            view.name for view in self.views
+        }
+
+    @property
+    def navigation_names(self) -> list[str]:
+        """The records and views in column order. By default, list top-level records."""
         if self.navigation:
             return self.navigation
         pages = self.records_with_pages
@@ -1410,6 +1433,12 @@ class App(Manifest):
             for record in self.records
             if record.name in pages and record.name not in listed
         ]
+
+    @property
+    def navigation_record_names(self) -> list[str]:
+        """The records with a list page, in column order. A view has no list count."""
+        pages = self.records_with_pages
+        return [name for name in self.navigation_names if name in pages]
 
     @property
     def overview_workflows(self) -> list[AppWorkflow]:
@@ -1430,7 +1459,8 @@ class App(Manifest):
 
     @property
     def has_overview(self) -> bool:
-        return len(self.navigation_record_names) > 1 or bool(self.overview_workflows)
+        """Whether the app opens on Overview before its lists and views."""
+        return len(self.navigation_names) > 1 or bool(self.overview_workflows)
 
 
 class Workflow(WorkflowPart, Manifest):

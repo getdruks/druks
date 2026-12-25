@@ -52,15 +52,18 @@ WEB_ADDRESS = re.compile(r"https?://\S+")
 async def get_home_page(app: type[App], manifest: spec.App) -> ui.Page:
     """The home page of the App file of ``app``. Overview holds the workflows that
     a person starts without a row. Above them it shows questions for the
-    caller and the rows whose work failed. With one list and no such workflow,
-    the home page opens the only row that the caller sees, or shows the list
-    otherwise."""
+    caller and the rows whose work failed. With one entry and no such workflow,
+    the home page shows that view or list. A record list opens the only row when
+    the caller sees exactly one."""
     records = {record.name: record for record in manifest.records}
     lists = manifest.navigation_record_names
 
     if not manifest.has_overview:
         if lists:
             return await get_list_page(app, manifest, records[lists[0]], is_home=True)
+        for view in manifest.views:
+            if view.name in manifest.navigation:
+                return await get_list_page(app, manifest, records[view.table.rows], view=view)
         return ui.Page(app.title, description=app.description)
 
     account = await Account.get_caller(db_session())
@@ -102,7 +105,7 @@ async def get_home_page(app: type[App], manifest: spec.App) -> ui.Page:
 
 
 async def list_strip_blocks(app: type[App], account: Account | None) -> list[ui.Metrics]:
-    """The strip of numbers on top of Overview and of each list page: one ``ui.Metrics``
+    """The strip of numbers on Overview, record lists and app views: one ``ui.Metrics``
     with the ``metrics`` of the App file, or nothing for a file with none. It counts the
     rows that ``account`` sees, each field of the app in the same query. A description
     reads each of them as ``app.<name>``, and it is empty when its template cannot give
@@ -504,16 +507,23 @@ def list_page_count_queries(app: type[App], waiting: CTE, account: Account | Non
 
 
 async def get_list_page(
-    app: type[App], manifest: spec.App, record: spec.Record, *, is_home: bool = False
+    app: type[App],
+    manifest: spec.App,
+    record: spec.Record,
+    *,
+    view: spec.AppView | None = None,
+    is_home: bool = False,
 ) -> ui.Page:
-    """The list of ``record`` shows at most 100 rows that the caller sees.
-    The table sets the groups and the order inside each group.
+    """The list of ``record`` or an app ``view`` of it shows at most 100 rows that
+    the caller sees. The table sets the groups and the order inside each group.
+    An app view gives its own title and description and has no add control.
+    Its grouped table has a heading that names the field.
     A table of a record that a workflow works on follows its rows
     and can have an add form. The ``columns`` of the record give the columns, as
     ``list_columns`` says, and ``get_cells`` gives the cells of a row.
 
     The page of a row shows the rows that it lists. The list page includes those
-    rows too. The header links to the add page if it exists. Only the home page
+    rows too. The record list links to the add page if it exists. Only the home page
     opens the row when the caller sees exactly one. The shell reads the list again
     with the dock when it has more rows than it shows, or when a row can show the
     state of a row that it lists."""
@@ -521,8 +531,10 @@ async def get_list_page(
     model = getattr(module, record.name)
     session = db_session()
     account = await Account.get_caller(session)
-    work = select_runs_needing_attention(app, [model.subject_type], account)
-    statement = model.select_list_rows(account, work)
+    name = models.snake_name(record.name)
+    work = select_runs_needing_attention(app, [name], account)
+    table = view.table if view else record.table
+    statement = model.select_list_rows(account, work, table)
     # An extra row means the board stream can miss a change to the list.
     rows = list(await session.scalars(statement.limit(models.BOARD_LIMIT + 1)))
     if is_home and len(rows) == 1:
@@ -530,23 +542,33 @@ async def get_list_page(
         return RedirectPage(row.key, redirect=ui.Link(subject=row))
 
     controls = []
-    pages = get_pages_by_path(app.page_routes.all())
-
-    if add_page := pages.get(f"/{models.snake_name(record.name)}/add"):
-        controls.append(ui.Link(add_page.label, page=add_page.name, tone="primary"))
+    if view:
+        title = view.label
+        description = view.description
+    else:
+        title = record.get_list_label()
+        description = record.description or ""
+        pages = get_pages_by_path(app.page_routes.all())
+        if add_page := pages.get(f"/{name}/add"):
+            controls.append(ui.Link(add_page.label, page=add_page.name, tone="primary"))
     subjects = manifest.subjects
     is_refreshed = manifest.get_listed_subjects(record) or len(rows) > models.BOARD_LIMIT
     page = RefreshedPage if is_refreshed else ui.Page
     rows = rows[: models.BOARD_LIMIT]
-    table = await get_table(model, manifest, rows, account)
+    heading = ""
+    group_field = record.fields_by_name.get(table.group)
+    if view and group_field:
+        heading = f"By {group_field.get_label().lower()}"
+    listing = await get_table(model, manifest, rows, account, table)
     section = ui.Section(
-        name=model.subject_type,
+        name=name,
+        title=heading,
         follows=model if record.name in subjects else None,
-        blocks=[table],
+        blocks=[listing],
     )
     return page(
-        record.get_list_label(),
-        description=record.description or "",
+        title,
+        description=description,
         controls=controls,
         blocks=[*await list_strip_blocks(app, account), section],
     )
@@ -831,16 +853,17 @@ async def get_table(
     manifest: spec.App,
     rows: list,
     account: Account | None,
+    table: spec.Table,
     list_field: spec.Field | None = None,
 ) -> ui.Table:
     """A table of ``rows``, rows of the record of ``model``, in the columns that
     ``list_columns`` gives. An entry of ``columns`` can give a column its label and the
     small line under its value. A path through a list shows the values of the listed
     rows as words. The record list shows the rows that a row lists as chips, and the
-    picture of the ``image`` field before the title. The ``table`` view of the record
-    gives each row its group: the value of a field with choices, the day of a time in
-    the timezone of ``account``, or the state of the row, in the order of
-    ``get_status_groups``. Under its day, a time shows the hour only.
+    picture of the ``image`` field before the title. ``table`` gives each row its
+    group: the value of a field with choices, the day of a time in the timezone of
+    ``account``, the cell of the row that a link names, or the state of the row, in the
+    order of ``get_status_groups``. Under its day, a time shows the hour only.
 
     On the page of an owner, ``list_field`` names the table and each row shows the fields
     outside the columns in its detail. A row with a title field omits the key field from
@@ -863,7 +886,7 @@ async def get_table(
         if entry.description and not list_field and entry.field in columns:
             descriptions[entry.field] = entry.description
 
-    table = spec.Table() if list_field else record.table
+    group_field = fields.get(table.group)
     zone = ZoneInfo(model.get_local_timezone(account))
     today = datetime.now(zone).date()
     if table.group == "status":
@@ -884,7 +907,10 @@ async def get_table(
             if name not in columns and not (field.key and record.title_field)
         ]
     names = [*columns, *detail_names]
-    reads = list(names)
+    cell_names = list(names)
+    if group_field and group_field.name not in names:
+        cell_names.append(group_field.name)
+    reads = list(cell_names)
     if descriptions:
         reads.extend(field.name for field in record.fields if field.is_counted)
     if image_field:
@@ -895,20 +921,24 @@ async def get_table(
     for row in rows:
         group = ""
         day = None
+        cells = get_cells(model, cell_names, lookups, row, is_record_list=not list_field)
         if table.group == "status":
             group = states[row.id] or "No value for Status"
-        elif table.group:
-            field = fields[table.group]
-            value = actions.read_value(model, field.name, row)
-            if not value:
-                group = f"No value for {field.get_label()}"
-            elif field.choices:
+        elif group_field and group_field.type in model.records:
+            # A linked row that the caller does not see gives an empty cell, and only a
+            # row with a page gives a link.
+            cell = cells[group_field.name]
+            group = cell if cell.link else cell.text
+        elif group_field:
+            value = actions.read_value(model, group_field.name, row)
+            if value and group_field.choices:
                 group = value
-            else:
+            elif value:
                 day = value.astimezone(zone).date()
                 group = prefixes.get((day - today).days, "") + day.strftime("%a %-d %b")
+        if group_field and not group:
+            group = f"No value for {group_field.get_label()}"
 
-        cells = get_cells(model, names, lookups, row, is_record_list=not list_field)
         for name, field in paths.items():
             words = [
                 get_cell_text(get_value_cell(field, value), zone, day)
@@ -1293,10 +1323,11 @@ def discover(app: type[App], manifest: spec.App) -> list[ModuleType]:
     The package declares its pages when Druks imports
     it, so Druks declares its own after. A second discover declares nothing.
 
-    Declare Overview when the app has several lists or a workflow that a person
-    starts without a row. Declare the lists in column order and the add pages
-    of records with an add form. Keep each page that the package declares at
-    the same path and the navigation that the package gives the app."""
+    Declare Overview when the column has several entries or a person can start a
+    workflow without a row. Declare each app view, each record list and its add page
+    if the record has an add form. Put the lists and views in column order. Keep
+    each page that the package declares at the same path and the navigation that
+    the package gives the app."""
     modules = super(app, app).discover()
     module = sys.modules[f"{app.package}.manifest"]
     declared = app.page_routes.all()
@@ -1314,6 +1345,12 @@ def discover(app: type[App], manifest: spec.App) -> list[ModuleType]:
 
     async def read_overview() -> ui.Page:
         return await get_home_page(app, manifest)
+
+    def declare_view(view: spec.AppView) -> PageRoute:
+        async def read_view() -> ui.Page:
+            return await get_list_page(app, manifest, records[view.table.rows], view=view)
+
+        return declare_page(f"/{view.name}", f"view:{view.name}", view.label, read_view)
 
     def declare_list(record: spec.Record) -> PageRoute:
         name = models.snake_name(record.name)
@@ -1362,8 +1399,10 @@ def discover(app: type[App], manifest: spec.App) -> list[ModuleType]:
     if manifest.has_overview:
         overview = declare_page("/", "app:overview", "Overview", read_overview)
         navigation.append(overview.name)
-    for name in manifest.navigation_record_names:
-        navigation.append(declare_list(records[name]).name)
+    pages = {name: declare_list(records[name]) for name in manifest.navigation_record_names}
+    for view in manifest.views:
+        pages[view.name] = declare_view(view)
+    navigation.extend(pages[name].name for name in manifest.navigation_names)
     if "navigation" not in vars(app):
         app.navigation = navigation
 
@@ -1669,7 +1708,7 @@ async def get_listed_table(
     statement = select(listed).where(table.c[record.link_column] == row.id).order_by(table.c.id)
     rows = list(await db_session().scalars(statement))
     account = await Account.get_caller(db_session())
-    return await get_table(listed, manifest, rows, account, field)
+    return await get_table(listed, manifest, rows, account, spec.Table(), field)
 
 
 async def list_edit_fields(

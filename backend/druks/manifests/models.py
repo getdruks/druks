@@ -17,7 +17,7 @@ from sqlalchemy import (
     select,
 )
 from sqlalchemy.dialects.postgresql import JSONB
-from sqlalchemy.orm import Mapped, mapped_column
+from sqlalchemy.orm import Mapped, aliased, mapped_column
 from sqlalchemy.types import TypeDecorator
 
 from druks.accounts.models import Account
@@ -92,31 +92,45 @@ class RecordRows:
         return get_settings().timezone
 
     @classmethod
-    def select_list_rows(cls, account: Account | None, work: Subquery) -> Select:
-        """The first ``BOARD_LIMIT`` rows of the list of the record that ``account``
-        sees, in the order of its ``table`` view. The rows of one group come together: the
-        groups of a field with choices in the order of the choices, and the days of a time
-        oldest first, or newest first when ``sort`` starts with that time and ``-``. A row
-        with no value comes last. Inside a group, ``sort`` gives the order. With no
-        ``sort``, the questions for the caller in ``work`` come first, then the failures,
-        then the other rows, each in the order of the board.
+    def select_list_rows(cls, account: Account | None, work: Subquery, table: spec.Table) -> Select:
+        """The first ``BOARD_LIMIT`` rows of the record that ``account`` sees, in the
+        order of ``table``: the ``table`` view of the record, or of a view of the app.
+        The rows of one group come together: the groups of a field with choices in the
+        order of the choices, the days of a time oldest first, or newest first when
+        ``sort`` starts with that time and ``-``, and the groups of a link in the order
+        of the titles of the linked rows that ``account`` sees. A row with no value
+        comes last. Inside a group, ``sort`` gives the order. With no ``sort``, the
+        questions for the caller in ``work`` come first, then the failures, then the
+        other rows, each in the order of the board. The rows of a record with no page
+        have no work and no board, and they follow their ids.
 
         The page puts the rows of ``group: status`` in their groups, because a row can
         take its state from a row that it lists. Here the questions for the caller come
         first, longest wait first, and then the failures, also with ``sort``, so that
         the limit keeps them."""
-        table = cls.record.table
+        has_page = issubclass(cls, StoredSubject)
+        rows = cls.__table__ if has_page else cls.select_visible_rows(account)
         fields = cls.record.fields_by_name
         priority = case((work.c.needs_answer, 0), (work.c.run_id.is_not(None), 1), else_=2)
         is_by_status = table.group == "status"
         order = []
+        joins = []
         if is_by_status:
             asked_at = case((work.c.needs_answer, work.c.input_requested_at))
             order.extend([priority, asked_at])
+            joins.append((work, work.c.subject_id == cast(cls.id, Text)))
         elif table.group:
             group = fields[table.group]
-            column = cls.__table__.c[group.name]
-            if group.choices:
+            column = rows.c[group.name]
+            if group.type in cls.records:
+                linked = getattr(sys.modules[cls.__module__], group.type)
+                linked_rows = linked.select_visible_rows(account)
+                title = cast(linked_rows.c[linked.record.key_field.name], Text)
+                if title_field := linked.record.title_field:
+                    title = func.coalesce(func.nullif(linked_rows.c[title_field.name], ""), title)
+                order.extend([title.nulls_last(), linked_rows.c.id.nulls_last()])
+                joins.append((linked_rows, linked_rows.c.id == column))
+            elif group.choices:
                 positions = {choice: index for index, choice in enumerate(group.choices)}
                 order.append(case(positions, value=column).nulls_last())
             else:
@@ -124,21 +138,25 @@ class RecordRows:
                 if table.sort and table.sort[0] == f"-{group.name}":
                     day = day.desc()
                 order.append(day.nulls_last())
-        if table.sort:
-            for name in table.sort:
-                field = fields[name.removeprefix("-")]
-                value = cls.get_field_value(field, cls.__table__, account)
-                if name.startswith("-"):
-                    value = value.desc()
-                order.append(value.nulls_last())
+        for name in table.sort:
+            field = fields[name.removeprefix("-")]
+            value = cls.get_field_value(field, rows, account)
+            if name.startswith("-"):
+                value = value.desc()
+            order.append(value.nulls_last())
+
+        if not has_page:
+            statement = select(aliased(cls, rows)).order_by(*order, rows.c.id)
+        elif table.sort:
             statement = cls.select_board_rows(account).order_by(None).order_by(*order, cls.id)
-            if not is_by_status:
-                return statement
         elif is_by_status:
             statement = cls.select_board_rows(account, *order)
         else:
             statement = cls.select_board_rows(account, *order, priority)
-        return statement.outerjoin(work, work.c.subject_id == cast(cls.id, Text))
+            joins.append((work, work.c.subject_id == cast(cls.id, Text)))
+        for target, condition in joins:
+            statement = statement.outerjoin(target, condition)
+        return statement
 
     @classmethod
     def select_visible_rows(cls, account: Account | None) -> Subquery:

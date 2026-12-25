@@ -6,13 +6,17 @@ import yaml
 from druks.accounts.models import Account
 from druks.manifests.check import check_manifests
 from druks.manifests.exceptions import ManifestError
+from druks.registry import get_app
 from druks.testing import asgi_client, seed_run
 from sqlalchemy import event
+from sqlalchemy.ext.hybrid import hybrid_method
 from test_manifest_apps import (
+    APP_FILE,
     add_row,
     call_as,
     load_records,
     mount_app_files,
+    read_cells,
     read_row_form,
     read_table,
     seed_question,
@@ -52,6 +56,183 @@ workflows:
     steps:
       - {name: read, run: "true"}
 """
+
+CALLS = """
+navigation: [Lead, calls_by_lead, Call]
+views:
+  - name: calls_by_lead
+    label: Calls by lead
+    description: Each call, under its lead.
+    table: {rows: Call, group: lead, sort: [-minutes]}
+fields:
+  - {name: calls, type: number, count: Call}
+metrics: [calls]
+records:
+  - name: Lead
+    fields:
+      - {name: code, type: text, key: true}
+      - {name: company, title: true, editable: true}
+  - name: Call
+    columns: [code, {field: minutes, label: Length}]
+    fields:
+      - {name: code, type: text, key: true}
+      - {name: lead, type: Lead}
+      - {name: minutes, type: number}
+workflows:
+  - name: review
+    record: Call
+    steps:
+      - {name: read, run: "true"}
+"""
+
+
+async def test_navigation_places_the_view_between_the_lists(manifests, declared_services, druks_db):
+    """The column uses the label and address of the view at its place in navigation."""
+    await load_records(manifests, druks_db, "desk_column", CALLS)
+
+    pages = get_app("desk_column").navigation_pages()
+
+    assert [(page.route, page.label) for page in pages] == [
+        ("/", "Overview"),
+        ("/lead", "Leads"),
+        ("/calls_by_lead", "Calls by lead"),
+        ("/call", "Calls"),
+    ]
+
+
+async def test_an_app_view_shows_the_strip_and_the_record_columns(
+    manifests, declared_services, druks_db
+):
+    """The view has its own heading and a link to the row. Only the list can add a row."""
+    records = await load_records(manifests, druks_db, "desk_view", CALLS)
+    call = await add_row(druks_db, records.Call, {"code": "First", "minutes": 5})
+
+    async with asgi_client(mount_app_files()) as client:
+        page = (await client.get("/api/desk_view/pages/calls_by_lead")).json()
+
+    assert (page["title"], page["description"]) == ("Calls by lead", "Each call, under its lead.")
+    assert not page["controls"]
+    strip, section = page["blocks"]
+    [metric] = strip["metrics"]
+    assert (metric["label"], metric["value"]["number"]) == ("Calls", 1)
+    assert section["title"] == "By lead"
+    [table] = section["blocks"]
+    assert [column["label"] for column in table["columns"]] == ["Code", "Length"]
+    assert read_cells(table) == [[("First", str(call)), 5]]
+
+
+async def test_an_app_view_orders_rows_without_pages_by_a_count(
+    manifests, declared_services, druks_db
+):
+    """The items with the most estimates come first."""
+    tracker = TRACKER.replace(
+        "  - name: Item\n    fields:",
+        """  - name: Item
+    columns: [code, estimate_count]
+    fields:
+      - {name: estimate_count, type: number, count: estimates}""",
+    )
+    tracker += """
+navigation: [Product, by_estimates]
+views:
+  - name: by_estimates
+    label: Estimates
+    description: Items with the most estimates first.
+    table: {rows: Item, sort: [-estimate_count]}
+"""
+    records = await load_records(manifests, druks_db, "item_estimates", tracker)
+    product = await add_row(druks_db, records.Product, {"name": "Desk"})
+    for code, count in [("A", 0), ("B", 2), ("C", 1)]:
+        item = await add_row(druks_db, records.Item, {"_product_id": product, "code": code})
+        for day in range(count):
+            await add_row(druks_db, records.Estimate, {"_item_id": item, "day": str(day)})
+
+    async with asgi_client(mount_app_files()) as client:
+        page = (await client.get("/api/item_estimates/pages/by_estimates")).json()
+
+    _, rows = read_table(page, "item")
+    assert rows == [["B", 2], ["C", 1], ["A", 0]]
+
+
+async def test_calls_group_by_lead_title_then_sort_by_minutes(
+    manifests, declared_services, druks_db
+):
+    """Each heading opens its lead. Calls without a lead come last."""
+    records = await load_records(manifests, druks_db, "call_groups", CALLS)
+    zed = await add_row(druks_db, records.Lead, {"code": "Zed"})
+    apex = await add_row(druks_db, records.Lead, {"code": "Zulu", "company": "Apex"})
+    other = await add_row(druks_db, records.Lead, {"code": "Bravo", "company": "Apex"})
+    for lead, minutes in [(apex, 2), (zed, 6), (other, 3), (apex, 4), (None, 8)]:
+        await add_row(
+            druks_db, records.Call, {"code": str(minutes), "lead": lead, "minutes": minutes}
+        )
+
+    async with asgi_client(mount_app_files()) as client:
+        page = (await client.get("/api/call_groups/pages/calls_by_lead")).json()
+
+    _, section = page["blocks"]
+    [table] = section["blocks"]
+    assert [row["cells"][1]["number"] for row in table["rows"]] == [4, 2, 3, 6, 8]
+    *groups, missing = [row["group"] for row in table["rows"]]
+    assert [(head["text"], head["link"]["subject"]) for head in groups] == [
+        ("Apex", {"subjectType": "lead", "subjectId": str(apex)}),
+        ("Apex", {"subjectType": "lead", "subjectId": str(apex)}),
+        ("Apex", {"subjectType": "lead", "subjectId": str(other)}),
+        ("Zed", {"subjectType": "lead", "subjectId": str(zed)}),
+    ]
+    assert missing == "No value for Lead"
+
+
+async def test_a_view_shows_only_visible_calls_and_lead_titles(
+    manifests, declared_services, druks_db, monkeypatch
+):
+    """A hidden lead gives no heading. A hidden call gives no row or count."""
+    records = await load_records(manifests, druks_db, "call_access", CALLS)
+    lead = await add_row(druks_db, records.Lead, {"code": "Private"})
+    visible = await add_row(druks_db, records.Call, {"code": "Open", "lead": lead})
+    hidden = await add_row(druks_db, records.Call, {"code": "Closed"})
+    # The page asks the rule for one row, and for the rows of a query.
+    is_visible_to = hybrid_method(lambda row, account: row.id != hidden)
+    monkeypatch.setattr(records.Call, "is_visible_to", is_visible_to)
+    is_visible_to = hybrid_method(lambda row, account: row.id != lead)
+    monkeypatch.setattr(records.Lead, "is_visible_to", is_visible_to)
+
+    async with asgi_client(mount_app_files()) as client:
+        page = (await client.get("/api/call_access/pages/calls_by_lead")).json()
+
+    strip, section = page["blocks"]
+    assert strip["metrics"][0]["value"]["number"] == 1
+    [row] = section["blocks"][0]["rows"]
+    assert row["cells"][0]["link"]["subject"]["subjectId"] == str(visible)
+    assert row["group"] == "No value for Lead"
+
+
+async def test_a_record_groups_by_link_without_app_views(manifests, declared_services, druks_db):
+    """The record table can group by lead with the same pages and column."""
+    desk = DESK.replace(
+        "  - name: Contact\n", "  - name: Contact\n    views: [{table: {group: lead}}]\n"
+    )
+    records = await load_records(manifests, druks_db, "contact_groups", desk)
+    lead = await add_row(druks_db, records.Lead, {"code": "Shop"})
+    await add_row(druks_db, records.Contact, {"name": "Ana", "_lead_id": lead, "lead": lead})
+
+    app = get_app("contact_groups")
+    assert [page.route for page in app.navigation_pages()] == ["/", "/lead", "/contact"]
+    assert {page.route for page in app.pages()} == {
+        "/",
+        "/lead",
+        "/lead/add",
+        "/lead/{row_id}",
+        "/lead/{row_id}/contacts",
+        "/contact",
+        "/contact/{row_id}",
+    }
+    async with asgi_client(mount_app_files()) as client:
+        page = (await client.get("/api/contact_groups/pages/contact")).json()
+
+    [row] = page["blocks"][0]["blocks"][0]["rows"]
+    assert row["group"] == row["cells"][1]
+    assert row["group"]["text"] == "Shop"
 
 
 GROUPED_DESK = REPLY_DESK.replace(
@@ -450,7 +631,6 @@ async def test_chips_and_a_path_each_read_the_listed_rows_once(
         ({"views": [{"table": {}}, {"table": {}}]}, "Give 'table' once"),
         ({"views": [{"table": {"group": "team"}}]}, "'team' cannot group"),
         ({"views": [{"table": {"group": "status"}}]}, "No workflow works on 'Product'"),
-        ({"views": [{"table": {"group": "first"}}]}, "'first' cannot group"),
         ({"views": [{"table": {"sort": ["-roadmap"]}}]}, "'-roadmap' cannot order"),
         ({"views": [{"table": {"sort": ["missing"]}}]}, "'missing' cannot order"),
         ({"columns": ["name", "first.state"]}, "lists no rows"),
@@ -483,6 +663,41 @@ def test_the_check_refuses_an_invalid_table(tmp_path, change, reason):
     path.write_text(
         yaml.safe_dump({"kind": "App", "apiVersion": "druks/v1", "name": "tracker", **tracker})
     )
+
+    with pytest.raises(ManifestError) as refused:
+        check_manifests([path])
+
+    assert reason in str(refused.value)
+
+
+@pytest.mark.parametrize(
+    ("entry", "change", "reason"),
+    [
+        ("Lead, calls_by_lead, Call", "Lead, missing", "navigation.1: 'missing'"),
+        ("rows: Call, ", "", "views.0.table.rows: Field required"),
+        ("rows: Call", "rows: Missing", "views.0.table.rows: 'Missing' names no record"),
+        (
+            "records:",
+            "records:\n  - {name: calls_by_lead, fields: [{name: note, type: text}]}",
+            "views.0.name: 'calls_by_lead' names a record",
+        ),
+        ("calls_by_lead", "lead", "views.0.name: 'lead' names a record"),
+        (
+            "views:",
+            """views:
+  - name: calls_by_lead
+    label: Calls
+    description: Each call.
+    table: {rows: Call}""",
+            "The name 'calls_by_lead' is here twice",
+        ),
+        ("group: lead", "group: minutes", "views.0.table.group: 'minutes' cannot group"),
+    ],
+)
+def test_the_check_refuses_an_invalid_app_view(tmp_path, entry, change, reason):
+    """The check names the invalid entry in the App file."""
+    path = tmp_path / "desk.yaml"
+    path.write_text(APP_FILE.replace("peer_tracker", "desk") + CALLS.replace(entry, change))
 
     with pytest.raises(ManifestError) as refused:
         check_manifests([path])
