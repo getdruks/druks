@@ -1,6 +1,8 @@
+from collections.abc import Collection
 from datetime import datetime
 
-from sqlalchemy import BigInteger, CheckConstraint, ForeignKey, Index, String
+from sqlalchemy import BigInteger, CheckConstraint, ForeignKey, Index, String, select
+from sqlalchemy.ext.asyncio import AsyncSession
 from sqlalchemy.orm import Mapped, mapped_column
 
 from druks.core.models import Uuid7Pk
@@ -31,3 +33,11 @@ class FileRecord(Base, Uuid7Pk):
     )
     created_at: Mapped[datetime] = mapped_column(default=Base.utc_now)
     deleted_at: Mapped[datetime | None] = mapped_column(default=None)
+
+    @classmethod
+    async def list_gone_ids(cls, session: AsyncSession, ids: Collection[str]) -> set[str]:
+        """The ids among ``ids`` of the files that someone deleted."""
+        if not ids:
+            return set()
+        statement = select(cls.id).where(cls.id.in_(ids), cls.deleted_at.is_not(None))
+        return set(await session.scalars(statement))

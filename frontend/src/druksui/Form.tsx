@@ -61,8 +61,6 @@ export function Form(form: FormBlock) {
 function FormInputs({ title, description, fields, action, extraActions, submit, layout }: FormBlock) {
   const { formActionsElement, extraActionsElement, cancelHref, operations } = useContext(PagesContext)
   const isInPlace = layout === 'inplace'
-  // A PATCH writes only the fields that it gets.
-  const isPatch = operations.some((one) => one.id === action.operation && one.method === 'PATCH')
   const id = useId()
   const formId = isInPlace ? id : undefined
   const inputs = listInputs(fields)
@@ -86,14 +84,16 @@ function FormInputs({ title, description, fields, action, extraActions, submit, 
 
   function commit(values: Payload) {
     hasUnsentEdit.current = false
-    void run.call(action, getValuesToSend(values))
+    void run.call(action, getValuesToSend(action, values))
   }
 
   function commitUnsentEdit() {
     if (hasUnsentEdit.current) commit(fieldState.values)
   }
 
-  function getValuesToSend(values: Payload) {
+  function getValuesToSend(target: Action, values: Payload) {
+    // A PATCH writes only the fields that it gets.
+    const isPatch = operations.some((one) => one.id === target.operation && one.method === 'PATCH')
     if (!isPatch) return values
     // A field that the person did not change keeps what a workflow or another person
     // wrote to it after the form opened.
@@ -118,7 +118,7 @@ function FormInputs({ title, description, fields, action, extraActions, submit, 
       className={actionButtonClass(extra.tone, isInPlace)}
       disabled={run.blocked}
       aria-busy={run.pending}
-      onClick={() => void run.call(extra, getValuesToSend(fieldState.values))}
+      onClick={() => void run.call(extra, getValuesToSend(extra, fieldState.values))}
     >
       {extra.label}
     </button>
@@ -152,7 +152,7 @@ function FormInputs({ title, description, fields, action, extraActions, submit, 
       className={classes.join(' ')}
       onSubmit={(event) => {
         event.preventDefault()
-        if (!isLive) void run.call(action, getValuesToSend(fieldState.values))
+        if (!isLive) void run.call(action, getValuesToSend(action, fieldState.values))
       }}
     >
       {heading}
@@ -457,12 +457,18 @@ export function useFieldState(fields: Field[]) {
   // edits so the next operation carries the fields that are on screen.
   const shape = fields.map((one) => `${one.field}:${one.name}`).join('|')
   const [known, setKnown] = useState(shape)
+  // Only the fields that the person changed, each with the value that they saw at the
+  // first change. A later read of the page gives its values to the other fields.
   const [edits, setEdits] = useState<{ startingValues: Payload; values: Payload } | null>(null)
-  const [resets, setResets] = useState(0)
-  // The starting values are those that the person saw at their first change. A later
-  // read of the page does not replace them.
-  const startingValues = edits?.startingValues ?? Object.fromEntries(fields.map(startingValue))
-  const values = edits?.values ?? startingValues
+  const [resetCount, setResetCount] = useState(0)
+  const pageValues: Payload = Object.fromEntries(fields.map(startingValue))
+  const startingValues: Payload = { ...pageValues, ...edits?.startingValues }
+  const values: Payload = { ...pageValues, ...edits?.values }
+  // An input that holds its own state starts again with a new key: after a clear or a fill,
+  // and when the page changes the value of a field that the person did not change.
+  const resets = Object.fromEntries(
+    fields.map(({ name }) => [name, `${resetCount}:${JSON.stringify(startingValues[name])}`]),
+  )
   if (known !== shape) {
     setKnown(shape)
     setEdits(null)
@@ -473,14 +479,17 @@ export function useFieldState(fields: Field[]) {
     values,
     resets,
     change: (name: string, value: unknown) =>
-      setEdits({ startingValues, values: { ...values, [name]: value } }),
+      setEdits({
+        startingValues: { ...edits?.startingValues, [name]: startingValues[name] },
+        values: { ...edits?.values, [name]: value },
+      }),
     fill: (next: Payload) => {
       setEdits({ startingValues, values: next })
-      setResets((count) => count + 1)
+      setResetCount((count) => count + 1)
     },
     clear: () => {
       setEdits(null)
-      setResets((count) => count + 1)
+      setResetCount((count) => count + 1)
     },
   }
 }
@@ -678,7 +687,13 @@ export function useAction(fields: Field[] = [], {
       if (owner) {
         const path = target.pathname.slice(owner.length + 1)
         const queryKey = pageQueryKey(owner, path, pageFilterSearch(target.search))
-        await queryClient.resetQueries({ queryKey })
+        // A reset removes the page from the screen. The page that is open reads in place, and
+        // keeps what the person typed in a question or in another form.
+        if (queryClient.getQueryCache().find({ queryKey })?.isActive()) {
+          await queryClient.invalidateQueries({ queryKey })
+        } else {
+          await queryClient.resetQueries({ queryKey })
+        }
       }
       if (!isActionPageOpen()) return
       navigate(href)

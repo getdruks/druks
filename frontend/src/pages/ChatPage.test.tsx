@@ -1013,11 +1013,11 @@ describe('Run statuses', () => {
 
 describe('Chat blocks', () => {
   const chart: Block = { block: 'chart', kind: 'bar', title: 'Builds this week', categories: ['Mon', 'Tue'], series: [{ label: 'Builds', points: [4, 7] }], categoryLabel: '', valueLabel: '' }
-  const facts: Block = { block: 'facts', title: 'Project', facts: [{ label: 'Owner', value: { value: 'text', text: 'Ana', description: '', link: null } }] }
+  const facts: Block = { block: 'facts', title: 'Project', facts: [{ label: 'Owner', value: { value: 'text', text: 'Ana', description: '', link: null, image: null } }] }
   const table: Block = {
     block: 'table', title: 'Runs', empty: null, select: '', actions: [],
     columns: [{ label: 'Run', align: 'start' }, { label: 'State', align: 'start' }],
-    rows: [{ cells: [{ value: 'text', text: 'Build 7', description: '', link: null }, { value: 'status', label: 'failed', tone: 'danger', link: null }], detail: '', key: '' }],
+    rows: [{ cells: [{ value: 'text', text: 'Build 7', description: '', link: null, image: null }, { value: 'status', label: 'failed', tone: 'danger', link: null }], group: '', detail: '', key: '' }],
   }
   const question: Question = { question: 'Which run first?', choices: [{ label: 'Build 7', description: '' }, { label: 'Build 8', description: '' }], fields: [] }
 

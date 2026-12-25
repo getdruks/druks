@@ -1492,10 +1492,14 @@ class Workflow:
         # releases a rig that a later call of the run made.
         self._rig: AgentRig | None = None
 
-    async def announce(self, topic: str, *, is_feed_only: bool = False, **facts) -> None:
+    async def announce(self, topic: str, **facts) -> None:
         """Record a domain fact, then notify subscribers in a separate checkpoint. A fact
-        with a ``summary`` is a line of ``SubjectActivity``, unless ``is_feed_only`` keeps
-        it on the feed alone."""
+        with a ``summary`` is a line of ``SubjectActivity``."""
+        await self._announce(topic, facts)
+
+    async def _announce(self, topic: str, facts: dict, *, is_feed_only: bool = False) -> None:
+        """Record and publish ``facts``, as ``announce`` does. ``is_feed_only`` keeps a fact
+        of Druks itself, such as a step that ran, off ``SubjectActivity``."""
         if _in_step.get():
             raise WorkflowError(
                 "announce() runs only in a workflow body, outside every @step. Call it there."

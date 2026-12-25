@@ -157,7 +157,7 @@ test('a late answer gets an alert and the next question', async ({ page, context
   const { parkedAt } = await (await request.get(`/api/gates/${run}`)).json()
 
   await heldAnswers[0].continue()
-  await expect(page.getByRole('alert').filter({ hasText: 'This input request has changed.' })).toBeVisible()
+  await expect(page.getByRole('alert').filter({ hasText: 'This question has an answer already.' })).toBeVisible()
   await expect(page.getByLabel('Which size?')).toHaveValue('')
   expect((await (await request.get(`/api/gates/${run}`)).json()).parkedAt).toBe(parkedAt)
 

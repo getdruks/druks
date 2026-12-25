@@ -10,9 +10,11 @@ from druks.schemas import Schema
 
 class RowTitle(ui.TextValue):
     """The cell that names a row in its list. ``description_link`` opens the row that the
-    small line names, as in "Quote needs you"."""
+    small line names, as in "Quote needs you". ``is_title`` tells the shell that this cell
+    heads its row, in the wide column."""
 
     description_link: ui.Link | None = pydantic.Field(None, exclude_if=lambda link: not link)
+    is_title: bool = True
 
 
 class RowItem(ui.TimelineItem):

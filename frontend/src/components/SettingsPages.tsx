@@ -281,8 +281,10 @@ export function SettingsPages({
     (channel) => !['call', 'mcp'].includes(channel) || app?.botAccess === 'public',
   )
   const hasChannels = Boolean(app?.bot && channels.length)
-  const map = useQuery({ ...workflowMapQuery, enabled: Boolean(isAdmin && appName) })
-  const part = appName && isAdmin ? map.data?.[`App:${appName}`] : undefined
+  const roster = useQuery({ queryKey: ['apps'], queryFn: api.listApps, staleTime: 60_000 })
+  const appFile = roster.data?.find((entry) => isAdmin && entry.name === appName && entry.hasAppFile)
+  const map = useQuery({ ...workflowMapQuery, enabled: Boolean(appFile) })
+  const part = map.data?.[`App:${appName}`]
   const appTab = ['instructions', 'bots', 'channels', 'details'].find((tab) => location.endsWith(`/${tab}`)) ?? 'options'
   const validAppPage =
     !appName ||
@@ -290,18 +292,18 @@ export function SettingsPages({
       (location === `/apps/${appName}/settings` ||
         (hasInstructions && location === `/apps/${appName}/settings/instructions`) ||
         Boolean(app?.bot && location === `/apps/${appName}/settings/bots`) ||
-        (part?.file && location === `/apps/${appName}/settings/details`) ||
+        (appFile && location === `/apps/${appName}/settings/details`) ||
         (hasChannels && location === `/apps/${appName}/settings/channels`)))
   const hasOptions = Boolean(
     app && (app.settings.length || app.workflows.some((workflow) => workflow.fields.length)),
   )
   // Details stands alone on the page of an App file with no settings.
-  const hasAppTabs = Boolean(app?.bot || (hasOptions && hasInstructions) || (part?.file && (hasOptions || hasInstructions)))
+  const hasAppTabs = Boolean(app?.bot || (hasOptions && hasInstructions) || (appFile && (hasOptions || hasInstructions)))
   let paneSection = appTab
   if (!hasOptions && appTab === 'options') {
     if (hasInstructions) paneSection = 'instructions'
     else if (app?.bot) paneSection = 'bots'
-    else if (part?.file) paneSection = 'details'
+    else if (app && appFile) paneSection = 'details'
   }
   const executionPage = isAdmin && (section === 'instructions' || Boolean(appName && ['instructions', 'bots'].includes(paneSection)))
   const Content = appName ? 'section' : 'main'
@@ -651,23 +653,25 @@ export function SettingsPages({
         tabIndex={-1}
       >
         <Page inset>
-          {paneSection === 'details' && part?.file ? (
+          {paneSection === 'details' && appFile ? (
             <>
               {/* An app with no column has its name in the line over the page. */}
               {!appPath && (
                 <nav className="nv-path" aria-label="App path">
-                  <Link href={appHome(part.name)}>{part.title}</Link>
+                  <Link href={appHome(appFile.name)}>{appLabel(appFile.name)}</Link>
                 </nav>
               )}
               <header className="wf-detail-head">
                 <div>
-                  <h1 ref={heading} tabIndex={-1}>{part.title}<span className="druks-badge">App</span></h1>
-                  <p>{part.description}</p>
+                  <h1 ref={heading} tabIndex={-1}>{appLabel(appFile.name)}<span className="druks-badge">App</span></h1>
+                  <p>{appFile.description}</p>
                 </div>
-                <Link className="druks-button druks-button--compact" href={editPath(part.file)}>
-                  <Pencil size={16} aria-hidden="true" />
-                  Edit the file
-                </Link>
+                {part?.file && (
+                  <Link className="druks-button druks-button--compact" href={editPath(part.file)}>
+                    <Pencil size={16} aria-hidden="true" />
+                    Edit the file
+                  </Link>
+                )}
               </header>
             </>
           ) : section !== 'teams' && <PageHeading
@@ -688,7 +692,7 @@ export function SettingsPages({
             <>
               {hasAppTabs && (
                 <nav className="settings-tabs druks-tabs" aria-label="App settings sections">
-                  {part?.file && (
+                  {appFile && (
                     <Link
                       href={`/apps/${app.name}/settings/details`}
                       className="druks-tab"
@@ -993,9 +997,9 @@ export function SettingsPages({
                 ))}
             </div>
           ))}
-          {appTab === 'details' && isAdmin && map.isPending && <p role="status">Loading the app…</p>}
-          {appTab === 'details' && map.isError && <p role="alert">{map.error.message}</p>}
-          {appsQuery.isSuccess && (appTab !== 'details' || !isAdmin || map.isSuccess) &&
+          {paneSection === 'details' && appFile && map.isPending && <p role="status">Loading the app…</p>}
+          {paneSection === 'details' && map.isError && <p role="alert">{map.error.message}</p>}
+          {appsQuery.isSuccess && (appTab !== 'details' || !isAdmin || roster.isSuccess) &&
             (!validAppPage || (!sections.some((entry) => entry.id === section) && !app)) && (
               <p>No settings page matches this address.</p>
             )}

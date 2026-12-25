@@ -147,7 +147,7 @@ async def test_the_note_page_serves_one_form_with_and_without_edit(
     # A fact of the form has a label and a value, and no name to send.
     assert written_by == {
         "label": "Written by",
-        "value": {"value": "text", "text": "", "description": "", "link": None},
+        "value": {"value": "text", "text": "", "description": "", "link": None, "image": None},
     }
 
 
@@ -183,7 +183,13 @@ async def test_a_page_of_plain_values_serves_typed_values(
     ]
     assert columns["blocks"][0]["facts"][0] == {
         "label": "Body",
-        "value": {"value": "text", "text": note.body, "description": "", "link": None},
+        "value": {
+            "value": "text",
+            "text": note.body,
+            "description": "",
+            "link": None,
+            "image": None,
+        },
     }
 
 

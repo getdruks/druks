@@ -21,7 +21,7 @@ from test_manifest_apps import (
     seed_question,
     store_file,
 )
-from test_manifest_counts import TRACKER
+from test_manifest_counts import COUNTED_ITEMS
 from test_manifest_row_status import LEADS_AND_REPLIES, add_lead, add_reply, read_state
 
 LEADS_AND_CONTACTS = """
@@ -140,7 +140,7 @@ async def test_an_app_view_orders_rows_without_pages_by_a_count(
     manifests, declared_services, druks_db
 ):
     """The items with the most estimates come first."""
-    tracker = TRACKER.replace(
+    tracker = COUNTED_ITEMS.replace(
         "  - name: Item\n    fields:",
         """  - name: Item
     columns: [code, estimate_count]
@@ -345,7 +345,7 @@ async def test_leads_with_no_status_come_last(manifests, declared_services, druk
     async with asgi_client(mount_app_files()) as client:
         table = await get_lead_table(client, "empty_status")
 
-    assert [row["group"] for row in table["rows"]] == ["New", "Won", "No value for Status"]
+    assert [row["group"] for row in table["rows"]] == ["New", "Won", "No value for State"]
 
 
 @pytest.mark.parametrize(
@@ -465,7 +465,7 @@ async def test_sort_by_a_stored_field_replaces_question_priority(
 
 
 async def test_sort_by_a_count_then_a_name(manifests, declared_services, druks_db):
-    tracker = TRACKER.replace(
+    tracker = COUNTED_ITEMS.replace(
         "    columns:", "    views: [{table: {sort: [-items, name]}}]\n    columns:"
     )
     records = await load_records(manifests, druks_db, "by_size", tracker)
@@ -511,6 +511,68 @@ async def test_a_path_orders_distinct_local_times_and_omits_the_group_day(
 
     assert table["columns"][2]["label"] == "Call time"
     assert table["rows"][0]["cells"][2]["text"] == expected
+
+
+async def test_a_time_is_its_day_and_hour_in_a_list_and_in_details(
+    manifests, declared_services, druks_db
+):
+    """Ana reads a time in her timezone, and the hour alone under its day."""
+    app_file = LEADS_AND_CONTACTS.replace(
+        "navigation: [Lead, Contact]",
+        """navigation: [Lead, Contact, by_day]
+views:
+  - name: by_day
+    table: {rows: Contact, group: called_at}""",
+    )
+    records = await load_records(manifests, druks_db, "call_times", app_file)
+    ana = await Account.get_or_create(druks_db, "ana@example.com")
+    ana.timezone = "Asia/Tokyo"
+    call = {"name": "Bo", "called_at": datetime(2026, 12, 17, tzinfo=UTC)}
+    contact = await add_row(druks_db, records.Contact, call)
+
+    async with call_as(ana) as client:
+        listing = (await client.get("/api/call_times/pages/contact")).json()
+        by_day = (await client.get("/api/call_times/pages/by_day")).json()
+        page = (await client.get(f"/api/call_times/pages/contact/{contact}")).json()
+
+    _, [listed] = read_table(listing, "contact")
+    _, [grouped] = read_table(by_day, "contact")
+    form, _ = read_row_form(page)
+    details = {entry["label"]: entry["value"] for entry in form["fields"]}
+    assert (listed[-1], grouped[-1]) == ("Thu 17 Dec, 09:00", "09:00")
+    assert details["Call time"]["text"] == "Thu 17 Dec, 09:00"
+
+
+async def test_details_say_how_far_a_time_is_that_is_less_than_a_day_away(
+    manifests, declared_services, druks_db
+):
+    """A cell of the list shows the day and the hour only."""
+    records = await load_records(manifests, druks_db, "near_calls", LEADS_AND_CONTACTS)
+    now = datetime.now(UTC)
+    # Druks counts whole hours and minutes, and the page opens some moments after now.
+    calls = {
+        "in 14h": now + timedelta(hours=14, minutes=30),
+        "in 25m": now + timedelta(minutes=25, seconds=30),
+        "6h ago": now - timedelta(hours=6, minutes=30),
+        "": now + timedelta(days=18),
+    }
+    contacts = [
+        await add_row(druks_db, records.Contact, {"name": f"Call {away}", "called_at": called_at})
+        for away, called_at in calls.items()
+    ]
+
+    shown = []
+    async with asgi_client(mount_app_files()) as client:
+        for contact in contacts:
+            page = (await client.get(f"/api/near_calls/pages/contact/{contact}")).json()
+            form, _ = read_row_form(page)
+            [called] = [entry for entry in form["fields"] if entry["label"] == "Call time"]
+            shown.append(called["value"]["description"])
+        listing = (await client.get("/api/near_calls/pages/contact")).json()
+
+    assert shown == list(calls)
+    table = next(block for block in listing["blocks"] if block["name"] == "contact")["blocks"][0]
+    assert [row["cells"][-1]["description"] for row in table["rows"]] == ["", "", "", ""]
 
 
 async def test_the_title_line_reads_a_count_on_the_list_the_row_and_a_details_link(
@@ -649,7 +711,7 @@ async def test_a_path_shows_a_web_address_as_its_words(manifests, declared_servi
 async def test_the_line_of_a_key_without_a_title_shows_on_the_list_and_on_the_row(
     manifests, declared_services, druks_db
 ):
-    tracker = TRACKER.replace(
+    tracker = COUNTED_ITEMS.replace(
         "columns: [name, items, open_items]",
         'columns: [{field: name, description: "Team {{ record.team }}"}, items]',
     )
@@ -664,10 +726,15 @@ async def test_the_line_of_a_key_without_a_title_shows_on_the_list_and_on_the_ro
     assert table["rows"][0]["cells"][0]["description"] == page["description"] == "Team Core"
 
 
-async def test_a_column_of_one_number_aligns_at_the_end(manifests, declared_services, druks_db):
-    """A count and a stored number align as numbers, and a text at the start."""
-    tracker = TRACKER.replace("{name: team, type: text}", "{name: seats, type: number}")
-    tracker = tracker.replace("[name, items, open_items]", "[name, seats, items, roadmap]")
+async def test_a_number_and_the_last_column_align_at_the_end(
+    manifests, declared_services, druks_db
+):
+    """A count and a stored number align as numbers, and a text before the last column at
+    the start."""
+    tracker = COUNTED_ITEMS.replace(
+        "{name: team, type: text}", "{name: team, type: text}\n      - {name: seats, type: number}"
+    )
+    tracker = tracker.replace("[name, items, open_items]", "[name, seats, team, items, roadmap]")
     await load_records(manifests, druks_db, "number_columns", tracker)
 
     async with asgi_client(mount_app_files()) as client:
@@ -677,8 +744,9 @@ async def test_a_column_of_one_number_aligns_at_the_end(manifests, declared_serv
     assert [(column["label"], column["align"]) for column in table["columns"]] == [
         ("Name", "start"),
         ("Seats", "end"),
+        ("Team", "start"),
         ("Items", "end"),
-        ("Roadmap", "start"),
+        ("Roadmap", "end"),
     ]
 
 
@@ -785,7 +853,7 @@ async def test_only_visible_contacts_give_chips_and_path_values(
 async def test_chips_and_a_path_each_read_the_listed_rows_once(
     manifests, declared_services, druks_db
 ):
-    tracker = TRACKER.replace("name, items, open_items", "name, roadmap, roadmap.state")
+    tracker = COUNTED_ITEMS.replace("name, items, open_items", "name, roadmap, roadmap.state")
     records = await load_records(manifests, druks_db, "item_reads", tracker)
     async with asgi_client(mount_app_files()) as client:
         for index in range(4):
@@ -813,6 +881,7 @@ async def test_chips_and_a_path_each_read_the_listed_rows_once(
         ({"views": [{"table": {"group": "status"}}]}, "No workflow works on 'Product'"),
         ({"views": [{"table": {"sort": ["-roadmap"]}}]}, "'-roadmap' cannot order"),
         ({"views": [{"table": {"sort": ["missing"]}}]}, "'missing' cannot order"),
+        ({"views": [{"table": {"sort": ["notes"]}}]}, "'notes' cannot order"),
         ({"views": [{"table": {"sort": ["name", "-name"]}}]}, "'name' occurs twice in sort"),
         ({"columns": ["name", "first.state"]}, "lists no rows"),
         ({"columns": ["name", "roadmap.estimates"]}, "gives no single value"),
@@ -837,9 +906,12 @@ async def test_chips_and_a_path_each_read_the_listed_rows_once(
 )
 def test_the_check_refuses_an_invalid_table(tmp_path, change, reason):
     """The check names the field or view that the list cannot show."""
-    tracker = yaml.safe_load(TRACKER)
+    tracker = yaml.safe_load(COUNTED_ITEMS)
     product, item, _ = tracker["records"]
-    product["fields"].append({"name": "first", "type": "Item"})
+    product["fields"] += [
+        {"name": "first", "type": "Item"},
+        {"name": "notes", "type": "markdown"},
+    ]
     item["fields"].append({"name": "product", "type": "Product"})
     product.update(change)
     path = tmp_path / "tracker.yaml"

@@ -222,7 +222,7 @@ describe('GateControls', () => {
     fireEvent.click(await screen.findByText('Approve'))
 
     await waitFor(() => expect(showMessage).toHaveBeenCalledWith({
-      role: 'alert', text: 'This input request has changed.',
+      role: 'alert', text: 'This question has an answer already.',
     }))
     expect(screen.queryByRole('status')).toBeNull()
     await waitFor(() => expect(getGate).toHaveBeenCalledTimes(2))

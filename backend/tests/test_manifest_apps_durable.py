@@ -66,6 +66,7 @@ from druks.manifests import actions, constants, pages, steps
 from druks.manifests.check import check_manifests
 from druks.manifests.exceptions import StepCheckError
 from druks.manifests.models import WatcherPosition
+from druks.manifests.workflow_pages import list_texts
 from druks.mcp.gateway import routes as gate_routes
 from druks.models import Base
 from druks.notifications.buttons import decode_button
@@ -134,6 +135,7 @@ instructions:
   - name: rewrite_mail
     prompt: "Warning: [{{ record.warning }}] Note: [{{ workflow.note }}]"
     outputs:
+      - {name: title, optional: true}
       - {name: message}
       - {name: warning, optional: true}
 records:
@@ -196,6 +198,8 @@ workflows:
       - {name: clarify, ask: [message, questions], requestChanges: prepare}
   - name: rewrite_memo
     record: Memo
+    inputs:
+      - {name: score, optional: true}
     outputs:
       - name: message
       - name: warning
@@ -233,6 +237,20 @@ workflows:
         run: read
         outputs:
           - name: sightings
+  - name: visit_product
+    record: Product
+    steps:
+      - name: look
+        run: look
+        outputs:
+          - {name: sightings, optional: true}
+          - {name: summary, type: text, optional: true}
+      - name: judge
+        when: "{{ workflow.note is none }}"
+        run: judge
+        outputs:
+          - {name: verdict, type: text}
+      - {name: review, ask: [repo, summary], requestChanges: look}
   - name: save_peers
     record: Product
     inputs:
@@ -3525,11 +3543,11 @@ async def test_request_changes_repeats_only_the_steps_from_the_draft_to_the_revi
 
 async def rewrite_memo(runtime, box, title):
     workflow = get_workflow("run_peers.rewrite_memo")
-    memo = await add_row(runtime.engine, workflow.subject, title=title)
+    memo = await add_row(runtime.engine, workflow.subject, title=title, score=2)
     answering_scripts(box, rate={"score": 4})
     box.run_agent = answering(
-        {"message": "First", "warning": "No date."},
-        {"message": "Second", "warning": None},
+        {"title": title, "message": "First", "warning": "No date."},
+        {"title": None, "message": "Second", "warning": None},
         agent="run_peers.rewrite_mail",
     )
     run_id = await workflow.start(subject=memo)
@@ -3539,21 +3557,21 @@ async def rewrite_memo(runtime, box, title):
 
 async def test_a_new_draft_replaces_the_earlier_answer_in_full(runtime, box):
     memo, run = await rewrite_memo(runtime, box, "replaced")
-    columns = ("message", "warning", "score")
+    columns = ("title", "message", "warning", "score")
     assert await list_rows(runtime.engine, type(memo), *columns, id=memo.id) == [
-        ("First", "No date.", 4)
+        ("replaced", "First", "No date.", 4)
     ]
     await answer_the_ask(runtime.engine, run.id, "request_changes", {}, note="Add the date.")
     await wait_for_the_ask(runtime.engine, run.id, after=run.input_requested_at)
 
-    # The second draft still reads the first one. It gives no warning, and the note skips
-    # the step that rates it.
+    # The second draft still reads the first one. It gives no title and no warning, and the
+    # note skips the step that rates it. The title is the key of the row, so it stays there.
     assert [call.kwargs["prompt"] for call in box.run_agent.await_args_list] == [
         "Warning: [] Note: []",
         "Warning: [No date.] Note: [Add the date.]",
     ]
     assert await list_rows(runtime.engine, type(memo), *columns, id=memo.id) == [
-        ("Second", None, None)
+        ("replaced", "Second", None, None)
     ]
     assert await list_feed_lines(runtime, "fields.written", memo) == [
         "draft: message, warning",
@@ -3564,7 +3582,32 @@ async def test_a_new_draft_replaces_the_earlier_answer_in_full(runtime, box):
     await answer_the_ask(runtime.engine, run.id, "continue", {})
     assert await get_result(runtime.engine, run.id) == {"message": "Second"}
     [printed] = list_stdins(box, "print")
-    assert [printed["workflow"][name] for name in columns] == ["Second", None, None]
+    # The score is an input too, so the workflow has the value of the input again.
+    assert [printed["workflow"][name] for name in columns] == [None, "Second", None, 2]
+
+
+async def test_a_new_answer_takes_back_the_rows_and_the_texts_of_the_earlier_one(runtime, box):
+    visit = get_workflow("run_peers.visit_product")
+    sighting_class = sys.modules[visit.__module__].Sighting
+    product = await add_row(runtime.engine, visit.subject, repo="getdruks/visited")
+    seen = {"sightings": [{"place": "Oslo"}], "summary": "Seen in Oslo"}
+    answering_scripts(box, look=seen, judge={"verdict": "Good"})
+    run_id = await visit.start(subject=product)
+    run, _ = await wait_for_the_ask(runtime.engine, run_id)
+    assert await list_rows(runtime.engine, sighting_class, "place", _product_id=product.id) == [
+        ("Oslo",)
+    ]
+    assert await list_texts(visit, run_id) == {"summary": "Seen in Oslo", "verdict": "Good"}
+
+    answering_scripts(box, look={"sightings": None})
+    await answer_the_ask(runtime.engine, run_id, "request_changes", {}, note="Look again.")
+    await wait_for_the_ask(runtime.engine, run_id, after=run.input_requested_at)
+
+    # The script gives a null list and no summary, and the note skips the verdict.
+    assert await list_rows(runtime.engine, sighting_class, "place", _product_id=product.id) == []
+    assert await list_texts(visit, run_id) == {}
+    await answer_the_ask(runtime.engine, run_id, "stop", {})
+    await wait_for_the_end(runtime.engine, run_id)
 
 
 async def test_a_sentence_that_druks_cannot_fill_shows_the_label_of_the_step(runtime, box, caplog):
@@ -6434,14 +6477,17 @@ async def test_the_cell_and_the_list_show_only_the_person_and_time_while_the_val
 
     async def cell():
         async with session_scope(runtime.engine):
-            page = await pages.get_record_page(app, app.manifest, record, post.id)
+            page = await pages.get_record_page(app, record, post.id)
         return next(fact.value for fact in page.iter_parts(ui.Fact) if fact.label == "Approval")
 
     async with asgi_client(admin_api()) as client:
         path = "/api/post_creatives/actions/records/placement"
         row = (await client.get(path, params={"key": post.key})).json()["rows"][0]
         assert row["fields"]["approval"] == approval
-        assert await cell() == ui.TextValue(approval["by"], description=approval["at"])
+        approved_at = datetime.fromisoformat(approval["at"])
+        assert await cell() == ui.TextValue(
+            approval["by"], description=f"{approved_at:%a %-d %b, %H:%M}"
+        )
 
         await client.patch(f"{path}/{post.id}/edit", json={"body": "Changed"})
 
@@ -6450,7 +6496,7 @@ async def test_the_cell_and_the_list_show_only_the_person_and_time_while_the_val
         assert await cell() == ui.TextValue("")
 
 
-async def test_stop_writes_no_text_or_approval(runtime, box):
+async def test_stop_writes_no_approval(runtime, box):
     post, run_id, _ = await review_post(runtime, box, "stopped")
 
     await answer_the_ask(runtime.engine, run_id, "stop", {})

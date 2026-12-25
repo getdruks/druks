@@ -1984,11 +1984,11 @@ async def test_the_list_page_shows_each_field_of_a_row_in_its_cell(
         ("Stage", "new"),
         ("Score", 12),
         ("Active", "No"),
-        ("Compared at", "2026-12-07T00:00:00Z"),
+        ("Compared at", "Mon 7 Dec, 00:00"),
         ("Product", ("druks", "product", str(product))),
         ("Tags", "fast, small"),
         ("Features", ["Pages"]),
-        ("Status", "subject_status"),
+        ("State", "subject_status"),
     ]
 
 
@@ -2009,7 +2009,7 @@ async def test_the_columns_of_a_record_give_the_columns_of_its_list_in_their_ord
         page = (await client.get("/api/home_columns/pages/peer")).json()
 
     assert read_table(page, "peer") == (
-        ["Score", "Status", "Repo"],
+        ["Score", "State", "Repo"],
         [[1.5, "subject_status", ("getdruks/druks", "peer", str(peer))]],
     )
 
@@ -2143,7 +2143,7 @@ async def test_a_row_sent_as_the_add_form_sends_it_shows_in_the_list(
         "",
         "",
         "Yes",
-        "2026-12-07T04:00:00Z",
+        "Mon 7 Dec, 04:00",
         "druks",
         "fast, small",
     ]
@@ -2695,7 +2695,7 @@ async def test_home_opens_the_only_visible_row_and_its_path_opens_the_list(
 
     assert [control["label"] for control in own["controls"]] == ["Add mailbox"]
     assert read_table(own, "mailbox") == (
-        ["Account", "Label", "Status"],
+        ["Account", "Label", "State"],
         [[("Ana@Example.com", "mailbox", str(row.id)), "", "subject_status"]],
     )
 
@@ -4433,8 +4433,8 @@ async def test_an_edit_reports_only_a_repeated_key_as_a_duplicate(
 @pytest.mark.parametrize(
     ("name", "columns", "shown"),
     [
-        ("post_title_last", "[status, name]", ["Status", "Name"]),
-        ("post_title_left_out", "[status, code]", ["Name", "Status"]),
+        ("post_title_last", "[status, name]", ["State", "Name"]),
+        ("post_title_left_out", "[status, code]", ["Name", "State"]),
     ],
 )
 async def test_a_title_keeps_its_place_in_the_columns_and_is_first_when_they_leave_it_out(
@@ -4467,7 +4467,7 @@ async def test_a_list_links_the_title_first_and_falls_back_to_the_key(
 
     assert home["title"] == "Posts"
     columns, rows = read_table(home, "article")
-    assert columns == ["Name", "Status"]
+    assert columns == ["Name", "State"]
     assert [row[0] for row in rows] == [
         ("second", "article", str(last)),
         ("Launch video", "article", str(first)),
@@ -4950,7 +4950,7 @@ async def test_a_link_and_a_listed_key_open_an_editable_row_without_a_workflow(
     assert [section["name"] for section in listing["blocks"]] == ["product"]
     assert linked["title"] == key == "acme/site"
     [peers] = page["blocks"][0]["blocks"]
-    assert read_cells(peers) == [[("acme/site", str(peer)), "", 0]]
+    assert read_cells(peers) == [[("acme/site", str(peer)), "", []]]
 
 
 async def test_only_records_with_a_workflow_or_an_editable_field_have_a_page(

@@ -9,7 +9,7 @@ from druks.testing import asgi_client
 from test_manifest_apps import APP_FILE, add_row, call_as, load_records, mount_app_files, read_cells
 from test_manifest_counts import COUNTED_LEADS
 
-TRACKER = """
+CHARTED_READINGS = """
 records:
   - name: Product
     fields:
@@ -29,7 +29,7 @@ records:
       - {name: forks, type: number}
 """
 
-READINGS = TRACKER.replace("key: true}", "key: true, editable: true}")
+READINGS = CHARTED_READINGS.replace("key: true}", "key: true, editable: true}")
 READINGS += "navigation: [Product, Reading]\n"
 
 
@@ -168,7 +168,7 @@ async def test_a_tab_charts_only_the_readings_of_its_product(
     manifests, declared_services, druks_db
 ):
     """The tab counts even a reading that lacks a number for one series."""
-    records = await load_records(manifests, druks_db, "product_chart", TRACKER)
+    records = await load_records(manifests, druks_db, "product_chart", CHARTED_READINGS)
     product = await add_row(druks_db, records.Product, {"name": "Desk"})
     other_product = await add_row(druks_db, records.Product, {"name": "Shelf"})
     for owner, hour, forks in [(other_product, 1, 3), (product, 2, None), (product, 3, 5)]:
@@ -188,7 +188,7 @@ async def test_a_tab_with_no_point_shows_the_empty_state_of_its_table(
     manifests, declared_services, druks_db
 ):
     """The words name the list of the product, as the table of the tab does."""
-    records = await load_records(manifests, druks_db, "product_no_chart", TRACKER)
+    records = await load_records(manifests, druks_db, "product_no_chart", CHARTED_READINGS)
     product = await add_row(druks_db, records.Product, {"name": "Desk"})
 
     async with asgi_client(mount_app_files()) as client:
@@ -204,7 +204,7 @@ async def test_the_tab_switch_opens_the_grouped_and_sorted_table(
     manifests, declared_services, druks_db
 ):
     """List keeps the detail of a reading with no page."""
-    records = await load_records(manifests, druks_db, "product_views", TRACKER)
+    records = await load_records(manifests, druks_db, "product_views", CHARTED_READINGS)
     product = await add_row(druks_db, records.Product, {"name": "Desk"})
     for code, period, stars in [("A", "evening", 9), ("B", "morning", 2), ("C", "morning", 5)]:
         values = {
@@ -267,6 +267,10 @@ async def test_a_tab_without_views_lists_visible_rows_in_id_order(
             "categories: 'calls' gives no single category",
         ),
         (
+            "kind: bar, categories: notes, series: [minutes]",
+            "categories: 'notes' gives no single category",
+        ),
+        (
             "kind: pie, categories: city, series: [minutes, minutes]",
             "series: A pie takes one series",
         ),
@@ -280,7 +284,9 @@ async def test_a_tab_without_views_lists_visible_rows_in_id_order(
 def test_the_check_refuses_an_invalid_chart(tmp_path, chart, reason):
     """The refusal identifies the chart key that needs a change."""
     app_file = COUNTED_LEADS.replace(
-        "  - name: Lead", f"  - name: Lead\n    views:\n      - chart: {{{chart}}}"
+        "  - name: Lead\n    fields:",
+        f"  - name: Lead\n    views:\n      - chart: {{{chart}}}\n"
+        "    fields:\n      - {name: notes, type: markdown}",
     )
     path = tmp_path / "desk.yaml"
     path.write_text(APP_FILE.replace("peer_tracker", "desk") + app_file)

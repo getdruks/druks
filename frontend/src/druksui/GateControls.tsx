@@ -161,7 +161,7 @@ export function GateControls({ run, expected, onAnswer }: { run: string; expecte
             onAnswer?.()
           } else {
             // Someone answered this round first, or the question closed.
-            showMessage({ role: 'alert', text: QUESTION_CHANGED })
+            showMessage({ role: 'alert', text: response?.message ?? QUESTION_CHANGED })
             void queryClient.invalidateQueries({ queryKey: ['page', app], type: 'active' })
             await queryClient.invalidateQueries({ queryKey: ['gate', run] })
           }

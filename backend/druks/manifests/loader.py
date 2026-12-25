@@ -33,7 +33,7 @@ from .check import is_cron
 from .contracts import ManifestOutput
 from .datastructures import WatchedCard
 from .exceptions import ServiceFileError
-from .models import Number, RecordRows, Times
+from .models import Number, RecordRow, Times
 
 logger = logging.getLogger(__name__)
 
@@ -496,7 +496,7 @@ def declare_records(app: type[App], manifest: spec.App) -> None:
                     )
         if title_attribute:
             # A workflow can give a row its title after the row already has a key.
-            fallback = attributes.get("__str__", RecordRows.__str__)
+            fallback = attributes.get("__str__", RecordRow.__str__)
             attributes["__str__"] = lambda self, title=title_attribute, fallback=fallback: (
                 getattr(self, title) or fallback(self)
             )
@@ -507,7 +507,7 @@ def declare_records(app: type[App], manifest: spec.App) -> None:
         # finds a model by its class name, so the class takes the name of its app too.
         model = type(
             f"{app.name}_{record.name}",
-            (RecordRows, base),
+            (RecordRow, base),
             {
                 "__module__": name,
                 "record": record,

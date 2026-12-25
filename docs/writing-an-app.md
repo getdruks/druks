@@ -1940,6 +1940,7 @@ Druks records these workflow facts without app calls:
   remain available to subscribers but do not enter Activity.
 - Run cancelled: an operator cancelled the run through the cancel route. Domain
   cleanup that cancels a run records no row and announces no owner outcome.
+- Run started again: a person retried a failed run.
 
 An external owner can announce an outcome after the run stops. When the owner
 reports that outcome, record it. Do not infer it from the run state.
@@ -1951,12 +1952,11 @@ recorded name. A rename during the run applies to the next run. A subject
 announcement records the subject's name when it records the event.
 
 Druks records `payload.run`, `payload.kind` and `payload.is_feed_only`. A fact
-with one of these names raises `WorkflowError`. A workflow sets the last one
-with `announce(..., is_feed_only=True)`, for a fact with a `summary` that is
-no line of [`SubjectActivity`](druks-ui.md#subjectactivity). A later rename or
-deletion does not change history. Search matches a literal, case-insensitive
-part of the recorded key or title. It does not search current subjects, failure
-text, or artifacts.
+with one of these names raises `WorkflowError`. The last one marks a fact of
+Druks itself that is no line of [`SubjectActivity`](druks-ui.md#subjectactivity).
+A later rename or deletion does not change history. Search matches a literal,
+case-insensitive part of the recorded key or title. It does not search current
+subjects, failure text, or artifacts.
 
 The feed exposes one `payload` dictionary with the stored fact names, including
 app-owned facts. The envelope supplies `id`, `seq`, `at`, `topic`, `app`,

@@ -25,6 +25,8 @@ from sqlalchemy.types import TypeDecorator
 
 from druks.accounts.models import Account
 from druks.core.utils.time import ensure_utc
+from druks.files import File
+from druks.files.models import FileRecord
 from druks.models import Base, StoredSubject, snake_name
 from druks.prompts.resolver import get_template_from_text
 from druks.services import Connection
@@ -89,7 +91,7 @@ async def get_rendered_text(template: str, **context: dict) -> str:
         return ""
 
 
-class RecordRows:
+class RecordRow:
     """What the table class of a record of an App file adds to its base: the record, the
     reads of its rows, and the SQL of a list, a calendar, a chart and a counted field."""
 
@@ -183,6 +185,16 @@ class RecordRows:
                 if field.holds_one_plain_value:
                     values[row.id][field.name] = row.read_value(field.name)
         return values
+
+    @classmethod
+    async def get_pictures(cls, session: AsyncSession, rows: Sequence[Self]) -> dict[int, File]:
+        """The picture of each of ``rows`` that has one, by the id of the row: the file of
+        the ``image`` field of the record, unless someone deleted it."""
+        pictures = {}
+        if image := cls.record.image_field:
+            pictures = {row.id: file for row in rows if (file := row.read_value(image.name))}
+        gone = await FileRecord.list_gone_ids(session, [file.id for file in pictures.values()])
+        return {row_id: file for row_id, file in pictures.items() if file.id not in gone}
 
     async def get_small_line(self, values: dict) -> str:
         """The small line of this row: what the ``description`` of its title in ``columns``

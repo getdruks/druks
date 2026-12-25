@@ -387,7 +387,8 @@ describe('tabs', () => {
         title: 'Recent notes',
         columns: [{ label: 'Note', align: 'start' }],
         rows: Array.from({ length: 62 }, (_, index) => ({
-          cells: [{ value: 'text', text: `Note ${index + 1}`, description: '', link: null }],
+          cells: [{ value: 'text', text: `Note ${index + 1}`, description: '', link: null, image: null }],
+          group: '',
           detail: '',
           key: '',
         })),
@@ -550,6 +551,20 @@ describe('the parent link', () => {
     fireEvent.change(screen.getByLabelText('Status'), { target: { value: 'todo' } })
 
     await waitFor(() => expect(readPage).toHaveBeenCalledWith('field_notes', '', 'status=todo'))
+  })
+
+  it('puts the numbers on top of a page above its filters', async () => {
+    renderAt('/field_notes', 'notes', {
+      ...NOTES,
+      blocks: [{
+        block: 'metrics', title: '',
+        metrics: [{ label: 'Open notes', value: { value: 'number', number: 3, unit: '', tone: 'neutral' }, description: '' }],
+      }],
+      filters: [{ field: 'select', name: 'status', label: 'Status', helpText: '', isRequired: false, options: [{ value: '', label: 'Any' }], value: '' }],
+    })
+    const filter = await screen.findByLabelText('Status')
+    const position = screen.getByText('Open notes').compareDocumentPosition(filter)
+    expect(position & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy()
   })
 
   it('keeps the calendar and the focus on its arrow while the next month loads', async () => {

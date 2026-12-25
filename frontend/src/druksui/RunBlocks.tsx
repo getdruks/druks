@@ -17,7 +17,9 @@ export function Status({ status }: { status: StatusValue }) {
 /** What happened to a subject, newest first, as Druks ordered it. */
 export function SubjectActivity({ lines }: { lines?: ActivityLine[] }) {
   const { dayAndTime } = useFormatters()
-  if (!lines?.length) return <p className="dui-activity dui-text dim">Nothing happened yet.</p>
+  // A stored block has no lines. Druks reads them only for a page.
+  if (!lines) return null
+  if (!lines.length) return <p className="dui-activity dui-text dim">Nothing happened yet.</p>
   return (
     <ul className="dui-activity">
       {lines.map((line, index) => (

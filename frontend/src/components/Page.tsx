@@ -27,6 +27,8 @@ interface PageProps {
   scroll?: 'page' | 'internal'
   /** Apply shared content spacing. Omit for full-width lists and split panes. */
   inset?: boolean
+  /** The page of one row, or the Overview of an app. */
+  kind?: 'row' | 'overview'
 }
 
 export function Page({
@@ -36,12 +38,13 @@ export function Page({
   parents = [],
   scroll = 'page',
   inset = false,
+  kind,
 }: PageProps) {
   const { message, showMessage } = useContext(ActionMessageContext)
   const appPath = useContext(AppPathContext)
   const cls = ['page-shell', className].filter(Boolean).join(' ')
   return (
-    <div className={cls} data-scroll={scroll} data-inset={inset}>
+    <div className={cls} data-scroll={scroll} data-inset={inset} data-kind={kind}>
       {message && <MessageBar message={message} onClose={() => showMessage(null)} />}
       {(appPath || parents.length > 0) && (
         <nav className="nv-path" aria-label="App path">

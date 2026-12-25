@@ -97,13 +97,31 @@ async def answer_gate(
         raise exceptions.GateAnswerNotAllowed(str(error)) from error
     except InvalidChoiceError as error:
         raise exceptions.InvalidGateAnswer(str(error)) from error
-    message = await run.get_answer_message(control)
+    message = await _get_answer_message(run, control)
     # Another answer can take the round before the run records its receipt.
     if not await run.resume(**payload):
         return already_answered
     return schemas.GateAnswerResponse(
         run=run.id, parked_at=parked_at, result="answered", message=message
     )
+
+
+async def _get_answer_message(run: Run, control: str) -> str:
+    """The sentence that a person reads after the answer ``control`` to the question that
+    ``run`` waits on. It names the subject of the run in bold, or the workflow of a run
+    with no subject."""
+    # A person can rename the row while the question is open.
+    subject = await run.get_subject()
+    row = subject and await run.workflow.subject.get_or_none(id=subject["id"])
+    name = row.key if row else run.label
+    if control == "request_changes":
+        return f"Changes requested for **{name}**."
+    # A review of a Python app approves with its own control.
+    if run.input_request.get("approves") or control == "approve":
+        if control == "stop":
+            return f"**{name}** rejected."
+        return f"**{name}** approved."
+    return f"Answer sent for **{name}**."
 
 
 async def get_agent_call(session: AsyncSession, call_id: str) -> schemas.AgentCallDetailResponse:

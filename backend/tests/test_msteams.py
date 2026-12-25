@@ -1245,6 +1245,8 @@ async def test_only_the_clicked_actions_fields_reach_its_route(
                 name="sites", label="Sites", options=[ui.Option("Both", value="a,b")]
             ),
             ui.TextField(name="body", label="Note"),
+            # A fact of the form has no name and sends nothing.
+            ui.Fact("Written by", ui.TextValue("Ana")),
         ],
         action=ui.Action(label="Write", operation="write_note"),
     )

@@ -25,6 +25,7 @@ from pydantic import (
 from druks.schemas import Schema
 from druks.settings import get_settings
 
+from . import constants
 from .exceptions import NoTextFormError
 from .fields import Field as FormField
 from .fields import MultiUploadField, Option, UploadField
@@ -34,8 +35,7 @@ if TYPE_CHECKING:
 
 Part = TypeVar("Part", bound=Schema)
 
-# An address that names its own host, and a path from the root of the dashboard.
-ABSOLUTE_URL = re.compile(r"https?://", re.IGNORECASE)
+# A path from the root of the dashboard.
 _DASHBOARD_PATH = re.compile(r"/(?!/)")
 # quote() leaves the delimiters of an address and its encoded octets as they are.
 _ADDRESS_MARKS = ":/?#[]@!$&'*+,;=%"
@@ -176,7 +176,7 @@ def get_absolute_url(path: str) -> str:
     address, or a path on an installation with no endpoint, gives an empty string."""
     endpoint = get_settings().urls.endpoint.rstrip("/")
     address = ""
-    if ABSOLUTE_URL.match(path):
+    if constants.ABSOLUTE_URL.match(path):
         address = path
     elif _DASHBOARD_PATH.match(path) and endpoint:
         address = f"{endpoint}{path}"
@@ -635,7 +635,7 @@ class TextValue(PageValue):
     text: str
     description: str = ""
     link: Link | None = None
-    image: FileSummary | None = Field(default=None, exclude_if=lambda image: not image)
+    image: FileSummary | None = None
 
     def to_markdown(self) -> str:
         return _linked(self.text, self.link)
@@ -681,8 +681,8 @@ class SubjectStatus(PageValue):
 
     value: Literal["subject_status"] = "subject_status"
     subject: Subject
-    working: str = "Working"
-    default: str = Field(default="", exclude_if=lambda value: not value)
+    working: str = constants.WORKING
+    default: str = ""
     status: dict | None = Field(default=None, exclude_if=lambda status: not status)
 
     def __init__(self, subject, **data):
@@ -697,16 +697,26 @@ class SubjectStatus(PageValue):
         return serialize(self)
 
     def to_markdown(self) -> str:
-        # The word that the dashboard writes. A stored value has no status to read.
+        # A stored value has no status to read.
         if not self.status:
             return self.default
-        if self.status["gate"]:
-            return "Needs you"
-        if self.status["state"] in ("failed", "cancelled", "orphaned"):
-            return "Failed"
-        if self.status["state"] in ("scheduled", "running"):
-            return self.working
-        return self.default
+        return get_status_word(
+            self.status["gate"], self.status["state"], working=self.working, default=self.default
+        )
+
+
+def get_status_word(
+    gate: str | None, state: str | None, *, working: str = constants.WORKING, default: str = ""
+) -> str:
+    """The word that the dashboard writes for the work on a subject, from the ``gate``
+    and the ``state`` of its status."""
+    if gate:
+        return constants.NEEDS_YOU
+    if state in ("failed", "cancelled", "orphaned"):
+        return constants.FAILED
+    if state in ("scheduled", "running"):
+        return working
+    return default
 
 
 class SubjectActivity(PageBlock):
@@ -744,8 +754,9 @@ class SubjectActivity(PageBlock):
         facts = entry["facts"]
         workflow = entry["workflow_label"]
         line = {"when": entry["when"], "mark": "app"}
-        if "row" in entry:
-            line["row"] = entry["row"]
+        if row := entry.get("row"):
+            link = Link(row["key"], subject=row["subject"])
+            line["row"] = link.model_dump(mode="json", by_alias=True)
         if topic == "workflow.failed":
             # Druks records the text of a failure only when the failure has one.
             text = facts.get("failure", f"{workflow} failed.")
@@ -1171,7 +1182,7 @@ class TableRow(Schema):
     same group: a string, or a ``TextValue`` with a link."""
 
     cells: list[TableCell] = Field(default_factory=list)
-    group: str | TextValue = Field(default="", exclude_if=lambda group: not group)
+    group: str | TextValue = ""
     detail: str = ""
     # The identity that the shell sends when the operator selects this row.
     key: str = ""

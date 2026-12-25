@@ -809,11 +809,15 @@ async def test_the_page_says_at_which_step_a_run_is(manifests, druks_db, monkeyp
     loader.load_installed_apps()
     at_hello = await seed_run(druks_db, kind="nightly-sweep-repos", account_id=admin.id)
     between = await seed_run(druks_db, kind="nightly-sweep-repos", account_id=admin.id)
+    at_first_again = await seed_run(druks_db, kind="nightly-sweep-repos", account_id=admin.id)
     first = [("first.read", {"workflow": {}}), ("first", {}), ("first.write", None)]
+    hello = [("hello.read", {"workflow": {}}), ("hello", {}), ("hello.write", None)]
     done = {
         # The call of an agent has checkpoints of its own after the read.
-        at_hello.id: [*first, ("hello.read", {"workflow": {}}), ("sandbox", "box")],
+        at_hello.id: [*first, hello[0], ("sandbox", "box")],
         between.id: first,
+        # After a request for changes, the run does the steps again.
+        at_first_again.id: [*first, *hello, first[0]],
     }
     monkeypatch.setattr(
         DBOS,
@@ -829,7 +833,7 @@ async def test_the_page_says_at_which_step_a_run_is(manifests, druks_db, monkeyp
     async with read_page_as(admin) as client:
         page = (await client.get("/api/workflows/nightly-sweep-repos")).json()
 
-    assert page["currentSteps"] == {at_hello.id: "hello"}
+    assert page["currentSteps"] == {at_hello.id: "hello", at_first_again.id: "first"}
 
 
 async def test_the_page_and_the_check_name_the_step_files_of_a_workflow(manifests, druks_db):

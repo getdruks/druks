@@ -104,12 +104,12 @@ First the check decides what one file can decide by itself:
   none, and a step of a workflow with no record takes none, because no row
   shows the sentence. The sentence is Markdown and a template. It reads
   `record`, `workflow` and `now`, as `fail` does, and the outputs of its own
-  step under `workflow`. The step says the sentence one time, after it wrote
-  its values. A step with `repeat` says it after the try that met the
-  condition. A skipped step says nothing, and a replay does not say the
-  sentence again. When the template cannot give a text, such as after a
-  division by zero, the workflow goes on. The line is then the name of the
-  step in words, such as "Send mail", and the log holds the error.
+  step under `workflow`. The step says the sentence after it wrote its values,
+  and again when it runs again after Request changes. A step with `repeat` says
+  it after the try that met the condition. A skipped step says nothing, and a
+  replay does not say the sentence again. When the template cannot give a text,
+  such as after a division by zero, the workflow goes on. The line is then the
+  name of the step in words, such as "Send mail", and the log holds the error.
 - A step with `remove` has a `where`, and only that step takes `where`.
   `remove` names a `many` field of the record of the workflow that lists a
   record with a key.
@@ -958,7 +958,8 @@ The script prints one JSON object with the `outputs` of the step that have no
 each other line to stderr. Druks checks the answer: each name, each type and
 each limit. An output that the script leaves out fails the workflow, unless the
 output is `optional`. A step with no `outputs` can print nothing. Each answer
-stays in the workflow, and a later step reads it as `workflow.<name>`.
+stays in the workflow, and a later step reads it as `workflow.<name>`. After
+Request changes, the new answer of the step takes its place.
 
 Druks reads the row before the step starts. When the step ends, Druks writes
 an answer to the field of the same name only if the answer differs from what
@@ -982,9 +983,10 @@ of one owner row: the plan `team` of one Vendor and the plan `team` of another
 Vendor are two rows. A key twice in one answer fails the workflow. When the
 listed record has no key, the answer replaces the rows of the owner row, and a
 field that a row leaves out is empty. A row that lists rows itself saves them
-by the same rule, and a list that is null or left out changes no row. The step
-saves its fields and its rows together, or none of them. The feed line gives
-the count of each change, such as `research: plans (1 added, 1 updated)`.
+by the same rule, and a list that is null or left out changes no row, unless
+the step answers again after Request changes. The step saves its fields and its
+rows together, or none of them. The feed line gives the count of each change,
+such as `research: plans (1 added, 1 updated)`.
 
 To remove rows, name the list in `remove` and give a condition in `where`.
 Here `tier` is a workflow input. The step removes each plan of that tier that
@@ -1034,9 +1036,10 @@ The prompt reads `record` and `workflow` with the values that the JSON above
 holds. The agent answers in a box of its own, and Druks checks the answer
 against the outputs of the instruction. An answer goes where the answer of a
 script goes: to the field with its name, or else it stays in the workflow. An
-optional output that the agent leaves empty changes nothing. Druks fills each
-output of the instruction that has a `value` after the answer, so its template
-also reads the answer of the agent as `workflow.<name>`:
+optional output that the agent leaves empty changes nothing, unless the step
+answers again after Request changes. Druks fills each output of the instruction
+that has a `value` after the answer, so its template also reads the answer of
+the agent as `workflow.<name>`:
 
 ```yaml
 instructions:
@@ -1246,11 +1249,13 @@ does each step again from `draft` down to `review`, reads the `needs` and the
 any number of times.
 
 When a step runs again, its new answer takes the place of its earlier answer
-in full. An output that it leaves out this time becomes empty, in the workflow
-and in the row. A step that is skipped this time loses what it gave the time
-before. Druks empties a value only after the step answered or was skipped, so
-the step still reads the note and the earlier text, as `record.<field>`. A
-listed record with a key keeps its rows, as after each answer.
+in full. An output that it leaves out or gives as null this time becomes empty,
+in the workflow and in the row. If the workflow has an input with the name of
+the output, the workflow has the value of that input again. A step that is
+skipped this time loses what it gave the time before. Druks empties a value
+only after the step answered or was skipped, so the step still reads the note
+and the earlier text, as `record.<field>`. Druks never empties the key field of
+the row, and a listed record with a key keeps its rows, as after each answer.
 
 Each step of a workflow with `requestChanges` reads the note as
 `workflow.note`, so the prompt of `write_mail` can hold `{{ workflow.note }}`.
@@ -1276,10 +1281,12 @@ three: `<kind>.step.<name>.read` holds what the step read and whether its
 agent, and `<kind>.step.<name>.write` holds what the step wrote. A `uses` step
 on a Workflow file is two: `<kind>.step.<name>.read` holds the start of the
 called workflow, and `<kind>.step.<name>.write` holds what the step wrote.
-After Request changes, a skipped step that takes back what it gave before is
-one checkpoint more: `<kind>.step.<name>.empty` empties those values in the
-row. A recovered run does not run a finished step again, and a step that the
-workflow skipped stays skipped, also when its need has a value by then. So a
+A step with `announce` ends with one more checkpoint,
+`<kind>.step.<name>.announce`, which holds the sentence. After Request changes,
+a skipped step that takes back what it gave before is one checkpoint more:
+`<kind>.step.<name>.left_out` holds the names of those values and empties them
+in the row. A recovered run does not run a finished step again, and a step that
+the workflow skipped stays skipped, also when its need has a value by then. So a
 run that stopped after the agent answered does not call the agent again. A
 step that was running when Druks stopped runs again, in a new box, so write a
 script that can run twice. A `call` step that was running calls the service
@@ -1637,20 +1644,21 @@ match a link, read a link to the same record, or a `many` field that lists
 it: the link then matches each row of the list. `days` keeps the rows that
 Druks added in the last days of that number. When the last record is in a
 list and has no key, the check refuses `days`: an answer replaces all the
-rows of such a list, so each of them is new. Give that record a key.
+rows of such a list, so each of them is new. The same is true when a record
+above it in the lists is in a list and has no key, because its rows go with
+the rows that list them. Give that record a key.
 
 A list shows a counted field as a column. The page of a row shows it in
-**Details**, or in the strip on top of the page when the `metrics` of the
-record name it. A counted field takes no `editable`, `key`, `title`, `many`,
-`choices`, `minimum` and `maximum`. A workflow and an event read and write
-only what a table holds, so the check refuses a counted field in an input, an
-output, `needs`, `ask`, `onRecordChange`, `saves` and each template of a step.
-The add, the edit and the list action leave it out.
+**Details**, or on top of the page when the `metrics` of the record name it. A
+counted field takes no `editable`, `key`, `title`, `many`, `choices`, `minimum`
+and `maximum`. A workflow and an event read and write only what a table holds,
+so the check refuses a counted field in an input, an output, `needs`, `ask`,
+`onRecordChange`, `saves` and each template of a step. The add, the edit and
+the list action leave it out.
 
 The app has `fields` too. Each is a counted field, and its path starts at the
 name of a record, because the app has no row. `metrics` names the fields of
-the app that Druks shows as a strip of numbers on top of Overview and of each
-list page:
+the app whose numbers Druks shows on top of Overview and of each list page:
 
 ```yaml
 fields:
@@ -1668,13 +1676,13 @@ the number: a template that reads each field of the app as `app.<name>`. When
 the template cannot give a text, such as a division by a number that is empty,
 the text is empty.
 
-A record whose rows have a page takes `metrics` too. The strip then shows on
+A record whose rows have a page takes `metrics` too. The numbers then show on
 top of [the page of each row](#the-page-of-a-row), above the question or the
 failure. An entry names a field of the record that a list can show as a
-column, counted or not, and the strip shows its value for the row. **Details**
-leaves that field out, unless a person can edit it there. A `description`
-reads the row as `record.<name>`: each counted field, and each field that
-holds one text, number, true or false, or time.
+column, counted or not, and shows its value for the row. **Details** leaves
+that field out, unless a person can edit it there. A `description` reads the
+row as `record.<name>`: each counted field, and each field that holds one text,
+number, true or false, or time.
 
 ```yaml
 records:
@@ -1711,7 +1719,7 @@ Each entry of `views` on the app gives a page. Give it a unique slug in
 or the path of its pages. The column shows a view only when `navigation` names
 it. The column and the page title use `label`. With no `label`, Druks makes
 one from the name, here "Calls by lead". The page shows `description` under
-the title, if you give one, then the strip of app numbers and the `table`. In
+the title, if you give one, then the numbers of the app and the `table`. In
 `rows`, name the record that gives the rows and columns. The table takes the
 same `group` and `sort` as a record table. When `group` names a field, the
 table has a title such as **By lead**. The page has no add button. A row opens
@@ -1764,6 +1772,8 @@ active:
 - A row page with a question card.
 - Each list, app view, tab and row page whose rows can [name a row that they
   list](#the-page-of-a-row).
+- Each list, app view, tab and row page of a record with a [counted
+  field](#a-number-that-druks-counts).
 
 The number on the app tile in the dock is the sum of the page counts.
 Each visible row with a question for the person who opens the app counts
@@ -1789,10 +1799,11 @@ if it has one.
 
 `views` on a record gives the ways to show its list, on the list page and
 on each tab that lists its rows. Give each kind once, with one key per entry.
-With no `views`, Druks shows the default table. With two or more views, a
-switch shows **List** (`table`), **Calendar** (`calendar`), **Chart** (`chart`)
-or **Timeline** (`timeline`) in the order you give them. The first view opens
-by default. Use `?view=<kind>` to open a view, for example `?view=timeline`.
+For a plain table, write `table: {}`. With no `views`, Druks shows the default
+table. With two or more views, a switch shows **List** (`table`), **Calendar**
+(`calendar`), **Chart** (`chart`) or **Timeline** (`timeline`) in the order you
+give them. The first view opens by default. Use `?view=<kind>` to open a view,
+for example `?view=timeline`.
 
 ```yaml
 records:
@@ -1910,8 +1921,6 @@ one of three forms.
   lists rows. End at a field of those rows that holds one text, number,
   true or false, or time. The column takes the label of the last field.
   Druks shows each different value once, in order, as in "a, b and c".
-  It shows times in the time zone of the reader. A time on the day of its
-  group shows only the hour and minute, as in "09:00 and 12:00".
 - Give a map with `field` and an optional `label` and `description`. Give
   the name, `status` or path in `field`. The label replaces the title of the
   column. The description reads the row as `record.<name>` with the
@@ -1948,7 +1957,7 @@ as "peer 3". Each cell shows its field:
 | `text`, `slug`, `repository`, `choices` | The text. A text field with one HTTP or HTTPS address shows the address as a link here and in **Details**. |
 | `number` | The number. |
 | `boolean` | "Yes" or "No". |
-| `time` | The time. |
+| `time` | The day and the hour in the time zone of the reader, such as "Thu 17 Dec, 09:00". In a group for its day, only the hour, such as "09:00". In **Details**, a time less than 24 hours away also says how far away it was when the page opened, such as "in 14h" or "6h ago". A time with `editable: true` shows there as in [an in-place form](druks-ui.md#form). |
 | `user` | The username. |
 | `file` | The name of the file, which opens it. "The file is gone." when someone deleted the file. |
 | `approval` | The username and the time while the approved values match the row. |
@@ -2128,8 +2137,8 @@ approved." or "**Launch video** rejected." After Request changes it says
 "Changes requested for **Launch video**." After each other answer it says
 "Answer sent for **Launch video**." For a question with no row, the message
 names the workflow. If someone else answered first or the question changed,
-the person stays on the page. Druks says that the question changed and
-removes it or shows the new question.
+the person stays on the page. Druks says that the question has an answer
+already, or that it changed. It removes the question or shows the new one.
 
 If work failed, Overview starts with the failure. On the left, Overview shows a
 card for each nonempty `markdown` or `file` field. **Details** shows the facts

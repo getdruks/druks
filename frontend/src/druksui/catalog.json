@@ -70,7 +70,8 @@
             "label": "running",
             "tone": "active",
             "link": null
-          }
+          },
+          "link": null
         }
       ]
     },
@@ -82,7 +83,8 @@
           "when": "2026-12-04T10:00:00Z",
           "title": "Call Acme",
           "description": "",
-          "status": null
+          "status": null,
+          "link": null
         }
       ]
     },
@@ -204,6 +206,7 @@
             "value": "text",
             "text": "a",
             "link": null,
+            "image": null,
             "description": ""
           }
         },
@@ -234,6 +237,7 @@
               "subjectId": "7"
             },
             "working": "summarizing",
+            "default": "",
             "status": {
               "state": "failed",
               "run": "run-1",
@@ -279,6 +283,7 @@
               "value": "text",
               "text": "one",
               "link": null,
+              "image": null,
               "description": "what this row is about"
             },
             {
@@ -298,6 +303,7 @@
               ]
             }
           ],
+          "group": "",
           "detail": "The scout could not reach the repository: HTTP 404.",
           "key": "one"
         }
@@ -331,6 +337,7 @@
           "value": "text",
           "text": "one",
           "link": null,
+          "image": null,
           "description": ""
         }
       ]

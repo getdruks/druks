@@ -280,7 +280,10 @@ export function AppPage({ app, page }: { app: string; page: string }) {
 
   const { blocks, filters: pageFilters } = snapshot.data
   const isSplit = hasSplit(blocks)
-  const hasStrip = blocks[0]?.block === 'metrics' && pageFilters?.some((field) => field.field === 'radio')
+  const hasMetricsAboveFilters = blocks[0]?.block === 'metrics' && !!pageFilters?.length
+  let kind: 'row' | 'overview' | undefined
+  if (current?.subjectType) kind = 'row'
+  else if (page === 'app:overview') kind = 'overview'
   const heading = (
     <>
       <PageChrome
@@ -289,7 +292,7 @@ export function AppPage({ app, page }: { app: string; page: string }) {
         setFormActionsElement={setFormActionsElement}
         setExtraActionsElement={setExtraActionsElement}
       />
-      {hasStrip && <Blocks blocks={blocks.slice(0, 1)} />}
+      {hasMetricsAboveFilters && <Blocks blocks={blocks.slice(0, 1)} />}
       {pageFilters?.length ? <PageFilters fields={pageFilters} /> : null}
     </>
   )
@@ -359,10 +362,12 @@ export function AppPage({ app, page }: { app: string; page: string }) {
       <PagesContext.Provider
         value={{
           app, pages, operations, target, formActionsElement, extraActionsElement, editHref, cancelHref, question,
+          isOnPage: true,
         }}
       >
         <Page
           inset
+          kind={kind}
           parents={snapshot.data.parents}
           scroll={isSplit ? 'internal' : 'page'}
           className={isSplit ? 'dui-page dui-page-split' : 'dui-page'}
@@ -372,7 +377,7 @@ export function AppPage({ app, page }: { app: string; page: string }) {
           {target && !gateRuns(snapshot.data.blocks).includes(target.run) && (
             <p role="alert">This input request is unavailable. Return to the Dashboard to open the current request.</p>
           )}
-          <Blocks blocks={hasStrip ? blocks.slice(1) : blocks} />
+          <Blocks blocks={hasMetricsAboveFilters ? blocks.slice(1) : blocks} />
           {snapshot.data.follows?.subjectId && <TimelineLink subject={snapshot.data.follows} />}
         </Page>
       </PagesContext.Provider>
@@ -496,7 +501,7 @@ function PageFilters({ fields }: { fields: Field[] }) {
         fields={fields}
         values={values}
         errors={{}}
-        resets={0}
+        resets={{}}
         onChange={(name, value) => {
           const query = new URLSearchParams(search.startsWith('?') ? search.slice(1) : search)
           const next = String(value ?? '')

@@ -44,14 +44,14 @@ def named(pattern: str, fix: str) -> AfterValidator:
 
 
 def at_least(least: int) -> AfterValidator:
-    def check(limit: int) -> int:
-        if limit < least:
+    def check(number: int) -> int:
+        if number < least:
             raise PydanticCustomError(
-                "limit",
-                "The limit {limit} is below {least}. Give {least} or more, or remove the limit.",
-                {"limit": limit, "least": least},
+                "number",
+                "The number {number} is below {least}. Give {least} or more, or remove the number.",
+                {"number": number, "least": least},
             )
-        return limit
+        return number
 
     return AfterValidator(check)
 
@@ -332,7 +332,7 @@ class Field(Entry):
     @property
     def holds_one_plain_value(self) -> bool:
         """Whether the field holds one text, number, true or false, or time. The line
-        under a number of a strip reads such a field by its name."""
+        under a number of ``metrics`` reads such a field by its name."""
         return not self.many and (self.type or "text") in (
             "text",
             "markdown",
@@ -596,10 +596,9 @@ class Column(Part):
 
 
 class Metric(Column):
-    """One number of a strip: of the app, on top of Overview and of each list page, or
-    of a record, on top of the page of each row. An entry of ``metrics`` names a field
-    of the app or of the record, or it is a map with ``field``, ``label`` and
-    ``description``."""
+    """One number of the app, on top of Overview and of each list page, or of a record,
+    on top of the page of each row. An entry of ``metrics`` names a field of the app or
+    of the record, or it is a map with ``field``, ``label`` and ``description``."""
 
     field: Slug
 
@@ -652,13 +651,14 @@ class RecordView(Part):
         return next(iter(self.model_fields_set))
 
     @model_validator(mode="after")
-    def refuse_no_single_kind(self) -> "RecordView":
+    def refuse_a_wrong_kind(self) -> "RecordView":
         if len(self.model_fields_set) != 1 or not (
             self.table or self.calendar or self.chart or self.timeline
         ):
             raise PydanticCustomError(
                 "view_kinds",
-                "A view needs one kind. Give 'table', 'calendar', 'chart' or 'timeline'.",
+                "A view needs one kind. Give 'table', 'calendar', 'chart' or 'timeline'. "
+                "For a plain table, write 'table: {}'.",
             )
         return self
 
@@ -694,10 +694,13 @@ class Record(Part):
     saves: Saves | None = None
 
     def get_view(self, kind: str | None) -> RecordView:
-        """The view of the list that ``kind`` names, or else the first one. A record
+        """The view of the list that ``kind`` names. None gives the first one. A record
         without ``views`` has a table with no group and no order of its own."""
         views = self.views or [RecordView(table=Table())]
-        return next((view for view in views if view.kind == kind), views[0])
+        if not kind:
+            return views[0]
+        [view] = [view for view in views if view.kind == kind]
+        return view
 
     @property
     def fields_by_name(self) -> dict[str, Field]:
@@ -710,11 +713,9 @@ class Record(Part):
     @property
     def title_description(self) -> str:
         """The template of the small line of a row: the ``description`` of the entry of
-        ``columns`` that names the title field, or the key of a record with no title
-        field."""
-        named = self.title_field or self.key_field
+        ``columns`` that names the ``naming_field``."""
         for column in self.columns:
-            if named and column.field == named.name:
+            if self.naming_field and column.field == self.naming_field.name:
                 return column.description
         return ""
 
@@ -742,6 +743,11 @@ class Record(Part):
         return next((field for field in self.fields if field.title), None)
 
     @property
+    def naming_field(self) -> Field | None:
+        """The field that names a row: the title, or else the key."""
+        return self.title_field or self.key_field
+
+    @property
     def status_field(self) -> Field | None:
         return next((field for field in self.fields if field.is_status), None)
 
@@ -757,7 +763,7 @@ class Record(Part):
             if field.many and field.type == listed.name:
                 return field
 
-    def get_editable_texts(self, approval_field: Field) -> dict[str, Field]:
+    def get_editable_fields(self, approval_field: Field) -> dict[str, Field]:
         """The fields that the approval covers and whose text a person can change in its
         question, by name. The box takes any text, so a field with ``choices`` is none of
         them."""

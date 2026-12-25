@@ -375,11 +375,13 @@ async def test_announce_carries_the_runs_routing(druks_db):
     assert event.app == "field_notes"
     assert event.subject_key == note.key
     assert event.payload == {"pr_number": 12, "run": run.id, "kind": workflow.kind}
-    with (
-        mock.patch("druks.workflows.DBOS.run_step_async", side_effect=run_inline),
-        pytest.raises(WorkflowError, match="kind"),
-    ):
-        await workflow.announce("test.announced", kind="forged.kind")
+    # Druks marks its own facts with the second name.
+    for reserved in ({"kind": "forged.kind"}, {"is_feed_only": True}):
+        with (
+            mock.patch("druks.workflows.DBOS.run_step_async", side_effect=run_inline),
+            pytest.raises(WorkflowError, match=next(iter(reserved))),
+        ):
+            await workflow.announce("test.announced", **reserved)
 
 
 @pytest.mark.asyncio

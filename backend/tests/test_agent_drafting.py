@@ -61,6 +61,7 @@ async def draft_run(druks_db, monkeypatch, tmp_path):
     model = AsyncMock()
     monkeypatch.setattr(Chat, "draft_agent", model)
     workflow = DraftAgent()
+    workflow.account = account
     workflow.account_id = account.id
     return workflow, model
 

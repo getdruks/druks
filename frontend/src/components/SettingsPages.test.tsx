@@ -1,6 +1,6 @@
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query'
 import { act, cleanup, fireEvent, render, screen, waitFor, within } from '@testing-library/react'
-import { afterEach, describe, expect, it, onTestFinished, vi } from 'vitest'
+import { afterEach, beforeEach, describe, expect, it, onTestFinished, vi } from 'vitest'
 
 import { App } from '../App'
 import { api } from '../api/client'
@@ -574,7 +574,7 @@ describe('SettingsPages app fields', () => {
     const title = await screen.findByRole('heading', { level: 1 })
     expect(within(title).getByText('App')).toBeTruthy()
     expect(title.textContent).toContain('Field Notes')
-    expect(screen.getByText('Collect notes from the team.')).toBeTruthy()
+    expect(screen.getByText('Field notes settings')).toBeTruthy()
   })
 
   it('treats shared and app settings addresses as unknown for a member', async () => {
@@ -1189,6 +1189,13 @@ describe('settings resource and keyboard behavior', () => {
 })
 
 describe('App file settings', () => {
+  beforeEach(() => {
+    vi.spyOn(api, 'listApps').mockResolvedValue([{
+      name: 'field_notes', description: '', icon: 'notebook', builtin: false, subjectTypes: [], hasFrontend: false, hasAppFile: true,
+      navigation: [], pages: [], operations: [],
+    }])
+  })
+
   it('puts Details first and keeps Options at the settings address', async () => {
     const app = {
       ...appSettings.apps[2]!,
@@ -1247,7 +1254,7 @@ describe('App file settings', () => {
   it('names the app over the title, with no gear, when the app has a column', async () => {
     stubFetch()
     vi.spyOn(api, 'listApps').mockResolvedValue([{
-      name: 'field_notes', description: '', icon: 'notebook', builtin: false, subjectTypes: [], hasFrontend: false, hasAppFile: false,
+      name: 'field_notes', description: '', icon: 'notebook', builtin: false, subjectTypes: [], hasFrontend: false, hasAppFile: true,
       navigation: [['/field_notes', 'Overview'], ['/field_notes/authors', 'Authors']], pages: [], operations: [],
     }])
     vi.spyOn(api, 'readWorkflowMap').mockResolvedValue({ 'App:field_notes': fieldNotes })

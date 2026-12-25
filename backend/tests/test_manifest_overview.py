@@ -13,7 +13,7 @@ from test_manifest_apps import (
     seed_question,
     store_file,
 )
-from test_manifest_counts import TRACKER
+from test_manifest_counts import COUNTED_ITEMS
 from test_manifest_tables import LEADS_AND_CONTACTS
 
 LEADS_TO_FOLLOW_UP = LEADS_AND_CONTACTS.replace(
@@ -223,7 +223,7 @@ async def test_a_time_without_a_calendar_gives_no_next_table(
     manifests, declared_services, druks_db
 ):
     """Only the product list has a calendar. An item also has a review time."""
-    tracker = TRACKER.replace(
+    tracker = COUNTED_ITEMS.replace(
         "  - name: Product", "  - name: Product\n    views: [{calendar: {time: review_at}}]"
     ).replace(
         "    fields:", "    fields:\n      - {name: review_at, type: time, editable: true}", 2
