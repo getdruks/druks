@@ -177,8 +177,11 @@ async def retry_run(
         if not conversation.is_active:
             raise ConversationDeleted()
     label = run.workflow.get_label()
-    # A person can rename the row after the failure, and can remove it.
-    row = subject and await run.workflow.subject.get_or_none(id=subject["id"])
+    row = None
+    # The class of a row of the apps box is only in the box.
+    if subject and run.workflow.subject:
+        # A person can rename the row after the failure, and can remove it.
+        row = await run.workflow.subject.get_or_none(id=subject["id"])
     if row:
         message = f"**{label}** started again for {row.key}."
     else:

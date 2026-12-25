@@ -283,7 +283,11 @@ async def check_answerer(session: AsyncSession, run: Run, account_id: str | None
         raise ObjectNotFound("run", {"id": run.id})
     # The admin of a number answers the questions of its chats.
     is_asked_of_its_account = not (
-        workflow.subject or approver or conversation and conversation.admin_account_id
+        workflow.subject
+        or workflow._box_row
+        or approver
+        or conversation
+        and conversation.admin_account_id
     )
     is_its_account_or_an_admin = bool(
         account and (account.is_admin or account.id == run.account_id)

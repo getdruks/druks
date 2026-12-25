@@ -16,10 +16,11 @@ from pydantic import TypeAdapter
 from pydantic_core import to_jsonable_python
 from sqlalchemy.ext.asyncio import AsyncSession
 
+from druks.durable import exceptions as durable_exceptions
 from druks.durable.engine import step_session
-from druks.durable.exceptions import FatalError
 
-from .exceptions import StepFailedError, StepResultError
+from . import exceptions
+from .errors import load_error
 from .models import Receipt
 from .schemas import StepCall
 
@@ -62,7 +63,7 @@ class Replay:
 
         try:
             result = await run()
-        except FatalError as error:
+        except durable_exceptions.FatalError as error:
             self._refuse_step(position, name, error, retryable=False, retries=retries)
         except Exception as error:
             logger.exception("The step %s failed.", name)
@@ -71,7 +72,7 @@ class Replay:
             text = return_type.dump_json(result, warnings=False)
             return_type.validate_json(text)
         except ValueError as error:
-            unsaved = StepResultError(
+            unsaved = exceptions.StepResultError(
                 f"The step {name} ran, and the apps box cannot save its result as JSON and "
                 f"read it back as its return type: {error}. Return plain values or a Pydantic "
                 "model that fit the return type."
@@ -90,6 +91,25 @@ class Replay:
         if not self._take_position(f"announce {topic}"):
             self.end("announce", position=position, topic=topic, facts=to_json_value(facts))
 
+    async def ask_core(
+        self,
+        op: str,
+        name: str = "",
+        prepare: Callable[[], Awaitable[dict]] | None = None,
+        **fields: object,
+    ):
+        """Let core do the operation ``op``, and return its result. ``name`` says which
+        one, such as the name of a gate. ``prepare`` gives more fields, and runs only for a
+        new operation. A failure in core raises here."""
+        position = self.position
+        if saved := self._take_position(_describe({"op": op, "name": name})):
+            if "error" in saved:
+                raise load_error(name, saved["error"])
+            return saved["result"]
+        if prepare:
+            fields |= await prepare()
+        self.end(op, position=position, name=name, **to_json_value(fields))
+
     def finish(self, result: object) -> NoReturn:
         """The body returned ``result``."""
         if self.operation_task:
@@ -98,6 +118,7 @@ class Replay:
             self._mismatch(
                 self.position, expected=_describe(self.history[self.position]), found="the end"
             )
+        self._check_question("the end")
         self.end("done", result=to_json_value(result))
 
     def fail(
@@ -134,7 +155,15 @@ class Replay:
             if _describe(saved) != operation:
                 self._mismatch(position, expected=_describe(saved), found=operation)
             return saved
+        self._check_question(operation)
         self.operation_task = asyncio.current_task()
+
+    def _check_question(self, operation: str) -> None:
+        """Do no other ``operation`` when core asks about the one that it does now."""
+        if question := self.call.question:
+            expected = _describe({"op": question.op, "name": question.name})
+            if operation != expected:
+                self._mismatch(len(self.history), expected=expected, found=operation)
 
     def _mismatch(self, position: int, *, expected: str, found: str) -> NoReturn:
         self.end("mismatch", position=position, expected=expected, found=found)
@@ -196,7 +225,8 @@ def _describe(saved: dict) -> str:
     if saved["op"] == "announce":
         return f"announce {saved['topic']}"
     # A step that failed is in the history as its ``error``.
-    return f"step {saved['name']}"
+    op = "step" if saved["op"] == "error" else saved["op"]
+    return f"{op} {saved['name']}".rstrip()
 
 
 @cache
@@ -210,7 +240,7 @@ def _dump_error(error: Exception) -> str:
         # Some errors save and do not load, such as httpx.HTTPStatusError.
         pickle.loads(saved)
     except Exception:  # noqa: BLE001 — an error of an app can fail here in any way
-        saved = pickle.dumps(StepFailedError(f"{type(error).__name__}: {error}"))
+        saved = pickle.dumps(exceptions.StepFailedError(f"{type(error).__name__}: {error}"))
     return base64.b64encode(saved).decode()
 
 

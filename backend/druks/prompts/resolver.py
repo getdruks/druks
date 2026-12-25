@@ -134,7 +134,12 @@ async def get_template(name: str, *, repo: str | None) -> Template:
     failures propagate — those are real misconfigurations and the
     caller should decide whether to retry, fall back, or fail.
     """
-    if override := await _resolve_override(name, repo=repo):
+    return load_template(name, override=await resolve_override(name, repo=repo))
+
+
+def load_template(name: str, *, override: str | None) -> Template:
+    """The template ``name`` of an app, or that of the text ``override`` in its place."""
+    if override:
         return _environment().from_string(override)
     return _environment().get_template(name)
 
@@ -165,7 +170,7 @@ async def render_prompt(
     return await template.render_async(**context)
 
 
-async def _resolve_override(name: str, *, repo: str | None) -> str | None:
+async def resolve_override(name: str, *, repo: str | None) -> str | None:
     namespaced = _app_prompt_path(name)
     if repo and namespaced:
         owner = repo.partition("/")[0]

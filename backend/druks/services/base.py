@@ -150,6 +150,11 @@ class ServiceField:
         return field_kind(self.service.settings_model.model_fields[self.name]) == "secret"
 
     @property
+    def id(self) -> str:
+        """The name that a manifest file gives the field, such as ``acme.api_key``."""
+        return f"{self.service.slug}.{self.name}"
+
+    @property
     def secret_name(self) -> str:
         """The sandbox's name for the secret. Its variable is this name in upper
         case, and the issuer reads the field back out of it."""

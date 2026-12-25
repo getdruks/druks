@@ -1,23 +1,49 @@
 """What the saved answers of an apps box say about a run."""
 
+# The answers that core does nothing for but save them, or end the run.
+_OPS_OF_THE_BOX = {"step", "error", "announce", "done", "failed", "mismatch"}
 
-def get_retry_position(answers: list[dict | None]) -> int:
+
+def get_retry_position(answers: list[dict | None], failed_operations: set[int]) -> int:
     """The position that a retry of a run starts from. ``answers`` holds the answer of each
-    call of the run, and None for a call with no answer. It is the rule of ``Run.retry``: DBOS
+    call of the run, and None for a call with no answer. ``failed_operations`` holds the
+    positions of the operations that core could not do. It is the rule of ``Run.retry``: DBOS
     saves the failure of a step in the box as an answer, and not as an error."""
     last = answers[-1]
     if not last:
         return len(answers) - 1
     if last["op"] == "mismatch":
         return last["position"]
-    finished = {
-        answer["name"]: position
-        for position, answer in enumerate(answers)
-        if answer["op"] == "step"
-    }
-    failed = [
-        position
-        for position, answer in enumerate(answers)
-        if answer["op"] == "error" and finished.get(answer["name"], -1) < position
+    if last["op"] not in _OPS_OF_THE_BOX:
+        # The run stopped while core did this operation.
+        return _find_start(answers, len(answers) - 1)
+    finished = {}
+    failed = {}
+    for position, answer in enumerate(answers):
+        if answer["op"] == "error" or position in failed_operations:
+            failed[position] = _get_identity(answer)
+        elif "name" in answer:
+            finished[_get_identity(answer)] = position
+    unrepaired = [
+        position for position, identity in failed.items() if finished.get(identity, -1) < position
     ]
-    return max(failed or finished.values(), default=0)
+    steps = [position for (op, _), position in finished.items() if op in ("step", "instruction")]
+    return _find_start(answers, max(unrepaired or steps, default=0))
+
+
+def _find_start(answers: list[dict], position: int) -> int:
+    """Where a retry of the operation at ``position`` starts. For the script and the call of
+    a step of a file, that is the read of the step, so a person can correct a field first."""
+    operation = answers[position]
+    if operation["op"] not in ("run", "call"):
+        return position
+    return max(
+        earlier
+        for earlier, answer in enumerate(answers[:position])
+        if answer["op"] == "step" and answer["name"] == operation["name"]
+    )
+
+
+def _get_identity(answer: dict) -> tuple[str, str]:
+    """What a later try of the same operation has too."""
+    return "step" if answer["op"] == "error" else answer["op"], answer["name"]

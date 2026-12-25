@@ -819,13 +819,7 @@ class Run(Base):
         """The workflows whose runs work on a row of a class with an ``owner_id``. Only the
         owner starts a run on such a row, so the account of the run is the owner, also
         once the row is gone."""
-        return [
-            workflow.kind
-            for workflow in iter_workflows()
-            # A SQL expression has no truth value.
-            # ast-grep-ignore: rule-2
-            if workflow.subject and workflow.subject.owner_id is not None
-        ]
+        return [workflow.kind for workflow in iter_workflows() if workflow._has_owned_rows()]
 
     async def is_hidden_from(self, account: Account | None) -> bool:
         """Whether ``is_visible_to`` hides the run from ``account``. A read of a hidden run
@@ -1046,7 +1040,15 @@ class Run(Base):
             for step in own_steps
             if step["function_name"].removeprefix(f"{self.kind}.").isdigit()
         ]:
-            position = get_retry_position([call["output"] for call in calls])
+            own_names = {step["function_name"] for step in own_steps}
+            position = get_retry_position(
+                [call["output"] for call in calls],
+                failed_operations={
+                    position
+                    for position in range(len(calls))
+                    if f"{self.kind}.{position}.error" in own_names
+                },
+            )
             start_step = calls[position]["function_id"]
         # A run in a line retries in its line, so that a start during the retry waits.
         partition_key = await self.session.scalar(

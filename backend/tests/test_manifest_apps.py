@@ -1745,9 +1745,9 @@ async def test_a_box_gets_the_token_of_the_app_that_a_service_installed(
         secrets={"access_token": "token"},
     )
 
-    step = SimpleNamespace(secrets=["pager.access_token"], access={})
+    grants = {"secrets": ["pager.access_token"], "access": [], "sign_ins": {}}
 
-    secrets = await get_box_secrets(step, {})
+    secrets = await get_box_secrets(grants)
 
     assert secrets == (
         SandboxSecret(name="pager_access_token", secret_id=grant.id, host="acme.pager.example"),
@@ -1764,10 +1764,10 @@ async def test_a_box_gets_no_token_of_a_service_with_no_installed_app(declared_s
                 token_endpoint="https://pager.example/oauth/token",
             )
 
-    step = SimpleNamespace(secrets=["pager.access_token"], access={})
+    grants = {"secrets": ["pager.access_token"], "access": [], "sign_ins": {}}
 
     with pytest.raises(ServiceNotConnectedError, match="pager is not connected"):
-        await get_box_secrets(step, {})
+        await get_box_secrets(grants)
 
 
 async def test_a_box_sends_a_sign_in_to_the_host_that_the_card_names(declared_services, druks_db):
@@ -1792,9 +1792,9 @@ async def test_a_box_sends_a_sign_in_to_the_host_that_the_card_names(declared_se
         identity={"subdomain": "acme"},
         secrets={},
     )
-    step = SimpleNamespace(secrets=[], access={})
+    grants = {"secrets": [], "access": [], "sign_ins": {"pager": "sign-in-1"}}
 
-    secrets = await get_box_secrets(step, {"pager": "sign-in-1"})
+    secrets = await get_box_secrets(grants)
 
     assert secrets == (
         SandboxSecret(name="pager", secret_id="sign-in-1", host="acme.pager.example"),
