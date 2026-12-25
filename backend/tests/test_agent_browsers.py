@@ -1400,11 +1400,15 @@ async def test_a_reopened_chat_browser_starts_another_recording(
 ):
     profile = await make_profile(druks_db, account)
     await allow(druks_db, turn, profile)
-    for _ in range(2):
-        await AgentBrowser.close_in_chat(turn.conversation.id, profile.site)
-        await chat.post(
-            "/api/browser/navigate", headers=turn.headers, json={"url": "https://atlas.example/"}
-        )
+    await chat.post(
+        "/api/browser/navigate", headers=turn.headers, json={"url": "https://atlas.example/"}
+    )
+    browser = await AgentBrowser.get_for_chat(druks_db, turn.conversation)
+    await browser.close()
+    boxes.renewed.clear()
+    await chat.post(
+        "/api/browser/navigate", headers=turn.headers, json={"url": "https://atlas.example/"}
+    )
 
     headers = {"X-User": account.username}
     [key] = await records()
