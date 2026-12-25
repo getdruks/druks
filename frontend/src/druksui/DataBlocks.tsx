@@ -89,9 +89,11 @@ export function SubjectStatus({
   const { timezone } = useFormatters()
   const state = workState(status)
   if (!status || !state || state === 'finished') {
-    if (!fallback) return null
-    const className = isInHeader ? 'druks-badge druks-badge--tinted' : 'dui-subject-status'
-    return <span className={className}>{fallback}</span>
+    if (fallback) {
+      const className = isInHeader ? 'druks-badge druks-badge--tinted' : 'dui-subject-status'
+      return <span className={className}>{fallback}</span>
+    }
+    return null
   }
 
   const { failure, phase, phaseEndsAt, row } = status
@@ -165,7 +167,9 @@ function Thumbnail({ file }: { file: FileSummary }) {
       <img className="dui-thumbnail" src={`${file.url}/thumbnail`} alt="" onError={() => setHasFailed(true)} />
     )
   }
-  const Mark = isVideo ? Play : isImage ? ImageIcon : File
+  let Mark = File
+  if (isImage) Mark = ImageIcon
+  if (isVideo) Mark = Play
   return (
     <span className="dui-thumbnail" role="img" aria-label={file.name}>
       <Mark size={16} aria-hidden="true" fill={isVideo ? 'currentColor' : 'none'} />
@@ -535,7 +539,7 @@ export function Table({
 }) {
   const titleId = useId()
   const detailId = useId()
-  const selectable = Boolean(select)
+  const isSelectable = Boolean(select)
   const [askedPage, setAskedPage] = useState(1)
   const lastPage = Math.max(1, Math.ceil(rows.length / TABLE_PAGE_SIZE))
   // A fresh read can hold fewer rows than the page that the person is on.
@@ -546,11 +550,11 @@ export function Table({
     const cell = row.cells[index]
     return !Array.isArray(cell) && cell?.value === 'text' && cell.image
   }))
-  const groups: { group: TableRow['group']; rows: TableRow[]; start: number }[] = []
+  const groups: { group: TableRow['group']; groupRows: TableRow[]; firstIndex: number }[] = []
   pageRows.forEach((row, index) => {
     const last = groups.at(-1)
-    if (last && JSON.stringify(last.group) === JSON.stringify(row.group)) last.rows.push(row)
-    else groups.push({ group: row.group, rows: [row], start: start + index })
+    if (last && JSON.stringify(last.group) === JSON.stringify(row.group)) last.groupRows.push(row)
+    else groups.push({ group: row.group, groupRows: [row], firstIndex: start + index })
   })
   const keys = rows.map((row) => row.key)
   const pageKeys = pageRows.map((row) => row.key)
@@ -593,10 +597,10 @@ export function Table({
   )
 
   const head =
-    title || selectable || pager ? (
+    title || isSelectable || pager ? (
       <div className="dui-table-head">
         {heading}
-        {selectable && (
+        {isSelectable && (
           <div className="dui-links">
             {actions.map((action, index) => (
               <ActionButton
@@ -624,9 +628,9 @@ export function Table({
     )
   }
 
-  function toggle(key: string, on: boolean) {
+  function toggle(key: string, isSelected: boolean) {
     setPicked((current) => {
-      if (on) return current.includes(key) ? current : [...current, key]
+      if (isSelected) return current.includes(key) ? current : [...current, key]
       return current.filter((one) => one !== key)
     })
   }
@@ -638,7 +642,7 @@ export function Table({
         <table className="dui-table" aria-labelledby={title ? titleId : undefined}>
           <thead>
             <tr>
-              {selectable && (
+              {isSelectable && (
                 <th className="dui-table-select" scope="col">
                   <input
                     ref={allBox}
@@ -660,27 +664,27 @@ export function Table({
               ))}
             </tr>
           </thead>
-          {groups.map(({ group, rows, start }) => (
-            <tbody key={start}>
+          {groups.map(({ group, groupRows, firstIndex }) => (
+            <tbody key={firstIndex}>
               {group && (
                 <tr>
-                  <th scope="rowgroup" colSpan={columns.length + Number(selectable)}>
+                  <th scope="rowgroup" colSpan={columns.length + Number(isSelectable)}>
                     {typeof group === 'string' ? group : <Datum value={group} />}
                   </th>
                 </tr>
               )}
-              {rows.map((row, index) => (
+              {groupRows.map((row, index) => (
                 <Row
-                  key={rowKey(row, start + index)}
+                  key={rowKey(row, firstIndex + index)}
                   row={row}
                   columns={columns}
                   imageColumns={imageColumns}
-                  selectable={selectable}
-                  selected={chosen.includes(row.key)}
+                  isSelectable={isSelectable}
+                  isSelected={chosen.includes(row.key)}
                   onSelect={toggle}
                   isCurrent={row === currentRow}
                   detailId={detailId}
-                  onShowDetail={() => setDetailKey(rowKey(row, start + index))}
+                  onShowDetail={() => setDetailKey(rowKey(row, firstIndex + index))}
                 />
               ))}
             </tbody>
@@ -717,8 +721,8 @@ function Row({
   row,
   columns,
   imageColumns,
-  selectable,
-  selected,
+  isSelectable,
+  isSelected,
   onSelect,
   isCurrent,
   detailId,
@@ -727,9 +731,9 @@ function Row({
   row: TableRow
   columns: TableColumn[]
   imageColumns: boolean[]
-  selectable: boolean
-  selected: boolean
-  onSelect: (key: string, on: boolean) => void
+  isSelectable: boolean
+  isSelected: boolean
+  onSelect: (key: string, isSelected: boolean) => void
   isCurrent: boolean
   detailId: string
   onShowDetail: () => void
@@ -737,7 +741,7 @@ function Row({
   const name = rowName(row)
   return (
     <tr
-      data-selected={selected ? 'true' : undefined}
+      data-selected={isSelected ? 'true' : undefined}
       aria-current={isCurrent ? 'true' : undefined}
       onClick={(event) => {
         const target = event.target
@@ -745,12 +749,12 @@ function Row({
         if (row.detail && !control) onShowDetail()
       }}
     >
-      {selectable && (
+      {isSelectable && (
         <td className="dui-table-select">
           <input
             className="dui-checkbox"
             type="checkbox"
-            checked={selected}
+            checked={isSelected}
             onChange={(event) => onSelect(row.key, event.target.checked)}
             aria-label={`Select ${name}`}
           />

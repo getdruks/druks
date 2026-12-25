@@ -12,8 +12,8 @@ import '../workflows.css'
 export function FileText({ text }: { text: string }) {
   return <div className="wf-code">
     {text.replace(/\n$/, '').split('\n').map((line, index) => (
-      <div key={index}><span aria-hidden="true">{index + 1}</span><span>{line.split(/(\b[\w-]+(?=: ))/g).map((token, i) =>
-        i % 2 ? <span className="k" key={i}>{token}</span> : token,
+      <div key={index}><span aria-hidden="true">{index + 1}</span><span>{line.split(/(\b[\w-]+(?=: ))/g).map((token, tokenIndex) =>
+        tokenIndex % 2 ? <span className="k" key={tokenIndex}>{token}</span> : token,
       )}</span></div>
     ))}
   </div>
@@ -22,7 +22,7 @@ export function FileText({ text }: { text: string }) {
 /** What a Step file or an App file takes, gives and uses, what uses it, and its text. */
 export function ManifestDetails({ part, parts }: { part: WorkflowMapPart, parts: WorkflowMap }) {
   const isApp = part.kind === 'App'
-  const [expanded, setExpanded] = useState(!isApp)
+  const [isExpanded, setIsExpanded] = useState(!isApp)
   const file = useQuery({
     queryKey: ['page', '', 'workflow-text', part.file],
     queryFn: () => api.readWorkflowFile(part.file!),
@@ -34,12 +34,16 @@ export function ManifestDetails({ part, parts }: { part: WorkflowMapPart, parts:
   const uses = part.uses.map((id) => parts[id]!)
   const agents = uses.filter((one) => one.kind === 'Agent')
   const sources = uses.filter((one) => ['Service', 'Step', 'Workflow'].includes(one.kind))
-  // The page of an app says it one time, under the list.
+  // The page of an app shows one note about the sign-ins for the whole list.
   const hasOnlySignIns = isApp && sources.length > 0 && sources.every((one) => one.hasSignIn)
   const live = users.flatMap((user) => user.workflows).filter((workflow) => workflow.uses.includes(key))
     .reduce((count, workflow) => count + workflow.live, 0)
   const records = Object.entries(part.records)
-  const changed = file.data && (isApp ? relativeTimeInWords(secondsSince(file.data.changedAt)) : relTimeFromIso(file.data.changedAt))
+  let changed
+  if (file.data) {
+    if (isApp) changed = relativeTimeInWords(secondsSince(file.data.changedAt))
+    else changed = relTimeFromIso(file.data.changedAt)
+  }
   const lines = file.data?.text.trimEnd().split('\n').length
   return <div className="wf-columns">
     <aside>
@@ -117,11 +121,11 @@ export function ManifestDetails({ part, parts }: { part: WorkflowMapPart, parts:
       <div className="wf-file">
         <div className="wf-file-head">
           <code>{part.file}</code>
-          {isApp ? <button className="wf-quiet" aria-expanded={expanded} onClick={() => setExpanded(!expanded)}>{expanded ? 'Hide the file' : 'Show the file'}</button>
+          {isApp ? <button className="wf-quiet" aria-expanded={isExpanded} onClick={() => setIsExpanded(!isExpanded)}>{isExpanded ? 'Hide the file' : 'Show the file'}</button>
             : part.problems ? <span className="wf-valid wf-bad"><CircleX size={16} />Not valid</span>
             : <span className="wf-valid"><CircleCheck size={16} />Valid</span>}
         </div>
-        {expanded && file.data && <FileText text={file.data.text} />}
+        {isExpanded && file.data && <FileText text={file.data.text} />}
       </div>
     </div>
   </div>

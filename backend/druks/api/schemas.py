@@ -12,9 +12,9 @@ from druks.schemas import Schema
 
 class ResumeRequest(BaseModel):
     # The operator's decision on a parked run: a control id the ask offered, an answer
-    # per question (an offered option id or the operator's own words), and an optional
-    # free-text note. The control is checked against the stored ask; answers and note
-    # are content for the next agent prompt, never control flow.
+    # per question (an offered option id or the operator's own words), each text of the
+    # ask that the operator changed, and an optional free-text note. The control is
+    # checked against the stored ask; the rest is content, never control flow.
     model_config = ConfigDict(str_strip_whitespace=True)
     control: str
     answers: dict[str, str] = Field(default_factory=dict)

@@ -102,7 +102,7 @@ def list_add_entries(
         if workflow.record == record.name and workflow.runs.on_record_add
         for entry in workflow.inputs
     ]
-    fields = {field.name: field for field in record.fields}
+    fields = record.fields_by_name
     entries = []
     if field := record.title_field or key:
         entries.append(BodyEntry(field.name, field, field.get_label(), field.help, True, None))
@@ -152,6 +152,9 @@ def list_start_entries(
     for entry in workflow.inputs:
         declaration = spec.find_declaration(entry, fields)
         optional = entry.optional or entry.name in field_names
+        default = entry.default
+        if entry.name in field_names:
+            default = None
         entries.append(
             BodyEntry(
                 name=entry.name,
@@ -159,7 +162,7 @@ def list_start_entries(
                 label=entry.label or declaration.get_label(),
                 help=entry.help or declaration.help,
                 is_required=not optional,
-                default=None if entry.name in field_names else entry.default,
+                default=default,
             )
         )
     return entries
@@ -186,9 +189,13 @@ def get_body_field(entry: BodyEntry, records: dict[str, spec.Record]) -> tuple:
 def take_empty_as_none(python_type):
     """``python_type`` for a value that a body may leave out, which takes an empty text as
     no value. A form sends an empty text for a value that the person left empty."""
-    return Annotated[
-        python_type | None, pydantic.BeforeValidator(lambda value: None if value == "" else value)
-    ]
+
+    def read_empty_text_as_none(value):
+        if value == "":
+            return None
+        return value
+
+    return Annotated[python_type | None, pydantic.BeforeValidator(read_empty_text_as_none)]
 
 
 def get_record_operation(action: str, record: spec.Record) -> str:
@@ -259,7 +266,7 @@ def declare_add(
         for workflow in manifest.workflows
         if workflow.record == record.name and workflow.runs.on_record_add
     ]
-    fields = {field.name: field for field in record.fields}
+    fields = record.fields_by_name
     entries = list_add_entries(record, manifest, records)
     declarations = {entry.name: entry.declaration for entry in entries}
     body = {entry.name: get_body_field(entry, records) for entry in entries}
@@ -1337,14 +1344,11 @@ def select_rows(record: spec.Record, table: Table) -> Select:
     """A query of the rows of ``table``, the table of ``record``. A ``user`` field gives
     the username of its account, in place of the id that the column holds."""
     users = {field.name for field in record.fields if field.type == "user"}
-    return select(
-        *(
-            select(Account.username)
-            .where(Account.id == column)
-            .scalar_subquery()
-            .label(column.name)
-            if column.name in users
-            else column
-            for column in table.c
-        )
-    )
+    columns = []
+    for column in table.c:
+        if column.name in users:
+            username = select(Account.username).where(Account.id == column).scalar_subquery()
+            columns.append(username.label(column.name))
+        else:
+            columns.append(column)
+    return select(*columns)

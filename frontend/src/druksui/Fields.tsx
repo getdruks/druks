@@ -1,4 +1,4 @@
-import { useId, useRef, useState } from 'react'
+import { useId, useRef, useState, type ReactNode } from 'react'
 
 import type { Cell, Fact, Field, FileSummary, Option, RowsField } from '../api/types'
 import { Select } from '../components/Control'
@@ -6,6 +6,7 @@ import { Markdown } from '../components/Markdown'
 import { zonedInput, zonedToUtc } from '../lib/format'
 import { useTimezone } from '../lib/preferences'
 import { Datum } from './DataBlocks'
+import { isTyped } from './fieldValues'
 import { FoldedText } from './FoldedText'
 import { LinkControl } from './LinkControl'
 import { MarkdownEditor } from './MarkdownEditor'
@@ -32,50 +33,42 @@ export function Fields(props: { fields: (Field | Fact)[]; title?: string } & ({
   const form = useId()
   const { fields, layout, title } = props
   const isInPlace = layout === 'inplace'
-  const controls = []
-  const sharedEntries = []
+  const controls: ReactNode[] = []
+  const sharedEntries: ReactNode[] = []
   let sharedIndex = -1
   for (const [index, field] of fields.entries()) {
     const isFact = !('field' in field)
     const hasOwnCard = !isFact && isInPlace && (
       ['upload', 'multi_upload'].includes(field.field) || (field.field === 'text_area' && !field.isList)
     )
-    if (isInPlace && !hasOwnCard && sharedIndex < 0) sharedIndex = controls.length
+    const isShared = isInPlace && !hasOwnCard
+    if (isShared && sharedIndex < 0) sharedIndex = controls.length
+    const entries = isShared ? sharedEntries : controls
     if (isFact || props.isReadOnly) {
       const value = isFact ? <Datum value={field.value} /> : <FieldValue field={field} />
       if (hasOwnCard) {
         if (hasValue(field)) {
-          controls.push(
+          entries.push(
             <div key={index} className="dui-card">
               <div className="dui-card-title">{field.label}</div>
               {field.field === 'text_area' ? <FoldedText>{value}</FoldedText> : value}
             </div>,
           )
         }
-        continue
-      }
-      // A secret shows nothing while nobody edits.
-      if (!isFact && field.field === 'secret') continue
-      let entry
-      if (props.isReadOnly) {
-        entry = (
-          <div key={index} className="dui-fact">
-            <dt className="dui-fact-label dim">{field.label}</dt>
-            <dd className="dui-fact-value">{value}</dd>
-          </div>
-        )
-      } else {
-        entry = (
+      } else if (!props.isReadOnly) {
+        entries.push(
           <div key={index} className="dui-field">
             <div className="dui-field-label">{field.label}</div>
             <div>{value}</div>
-          </div>
+          </div>,
         )
-      }
-      if (isInPlace) {
-        sharedEntries.push(entry)
-      } else {
-        controls.push(entry)
+      } else if (isFact || field.field !== 'secret') {
+        entries.push(
+          <div key={index} className="dui-fact">
+            <dt className="dui-fact-label dim">{field.label}</dt>
+            <dd className="dui-fact-value">{value}</dd>
+          </div>,
+        )
       }
       continue
     }
@@ -94,7 +87,7 @@ export function Fields(props: { fields: (Field | Fact)[]; title?: string } & ({
         {field.isRequired && <span className="dui-field-required"> *</span>}
       </>
     )
-    const control = (
+    entries.push(
       <div key={field.name} className={hasOwnCard ? 'dui-card' : 'dui-field'}>
         {hasOwnCard && (
           <div className="dui-card-title">
@@ -117,9 +110,7 @@ export function Fields(props: { fields: (Field | Fact)[]; title?: string } & ({
           id={id}
           value={values[field.name]}
           onChange={onChange}
-          onBlur={
-            ['text', 'text_area', 'number', 'secret'].includes(field.field) ? onBlur : undefined
-          }
+          onBlur={isTyped(field) ? onBlur : undefined}
           describedBy={describedBy}
           isInvalid={Boolean(errors[field.name])}
           resets={resets}
@@ -136,13 +127,8 @@ export function Fields(props: { fields: (Field | Fact)[]; title?: string } & ({
             {errors[field.name]}
           </div>
         )}
-      </div>
+      </div>,
     )
-    if (isInPlace && !hasOwnCard) {
-      sharedEntries.push(control)
-    } else {
-      controls.push(control)
-    }
   }
   if (sharedEntries.length) {
     controls.splice(sharedIndex, 0,
@@ -157,8 +143,7 @@ export function Fields(props: { fields: (Field | Fact)[]; title?: string } & ({
 
 // Whether a long text or an upload has something to show while nobody edits.
 function hasValue(field: Field) {
-  if (field.field === 'text_area') return Boolean(field.value)
-  if (field.field === 'upload') return Boolean(field.value)
+  if (field.field === 'text_area' || field.field === 'upload') return Boolean(field.value)
   return field.field === 'multi_upload' && Boolean(field.value?.length)
 }
 
@@ -166,6 +151,7 @@ function hasValue(field: Field) {
 function FieldValue({ field, value: given }: { field: Field; value?: unknown }) {
   if (field.field === 'secret') return null
   const value = given === undefined ? field.value : given
+  // Zero and false are values.
   if (value == null) return null
   switch (field.field) {
     case 'text': {
@@ -370,7 +356,7 @@ function Input({
           min={field.minimum ?? undefined}
           max={field.maximum ?? undefined}
           step={field.step ?? undefined}
-          value={value === null || value === undefined ? '' : String(value)}
+          value={String(value ?? '')}
           onChange={(event) =>
             onChange(field.name, event.target.value === '' ? null : Number(event.target.value))
           }
@@ -585,9 +571,7 @@ function MultiSelect({
 }) {
   const [search, setSearch] = useState('')
   const needle = search.trim().toLowerCase()
-  const shown = needle
-    ? field.options.filter((option) => option.label.toLowerCase().includes(needle))
-    : field.options
+  const shown = field.options.filter((option) => option.label.toLowerCase().includes(needle))
   const choices = (
     <div
       className={field.isSearchable ? 'dui-choices dui-choices-list' : 'dui-choices'}
@@ -601,14 +585,10 @@ function MultiSelect({
             name={id}
             value={option.value}
             checked={chosen.includes(option.value)}
-            onChange={(event) =>
-              onChange(
-                field.name,
-                event.target.checked
-                  ? [...chosen, option.value]
-                  : chosen.filter((one) => one !== option.value),
-              )
-            }
+            onChange={(event) => {
+              const others = chosen.filter((one) => one !== option.value)
+              onChange(field.name, event.target.checked ? [...others, option.value] : others)
+            }}
           />
           {option.label}
         </label>

@@ -263,7 +263,7 @@ describe('InAppReview', () => {
     })
   })
 
-  it('keeps Continue and Stop as two buttons on a question with no approval', () => {
+  it('shows Continue and Stop as plain buttons on a question with no approval', () => {
     render(
       <InAppReview
         runId="run-123"
@@ -353,7 +353,7 @@ describe('InAppReview', () => {
     })
   })
 
-  it('blocks only Approve when a text box is empty', () => {
+  it('blocks only Approve while a text box is blank', () => {
     render(<InAppReview runId="memo" gate="ask" ask={APPROVAL} />)
     fireEvent.click(screen.getByText('Edit'))
     const reply = screen.getByRole('textbox')
@@ -367,7 +367,7 @@ describe('InAppReview', () => {
     expect(approve.disabled).toBe(false)
   })
 
-  it('opens a box for the note of Request changes, and Cancel gives the question back', async () => {
+  it('opens a box for the note of Request changes, gives the question back on Cancel and sends the trimmed note', async () => {
     const send = vi.fn(async () => {})
     render(
       <InAppReview

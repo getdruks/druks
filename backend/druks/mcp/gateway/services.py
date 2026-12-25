@@ -146,7 +146,7 @@ async def get_usage(session: AsyncSession, account: Account) -> schemas.AgentUsa
     spend = 0.0
     tokens = 0
     for _, cost_usd, row_tokens, _ in [*calls, *turns]:
-        if cost_usd is not None:
+        if cost_usd:
             spend += float(cost_usd)
         tokens += row_tokens
     return schemas.AgentUsageResponse(
@@ -156,7 +156,8 @@ async def get_usage(session: AsyncSession, account: Account) -> schemas.AgentUsa
         tokens_today=tokens,
         runs_today=len(calls),
         providers=[
-            await _provider_usage(session, p.id, account.id, now=now) for p in get_providers()
+            await _provider_usage(session, provider.id, account.id, now=now)
+            for provider in get_providers()
         ],
     )
 
@@ -179,6 +180,7 @@ async def _provider_usage(
     five_hour = [
         UsageHistoryPoint(t=point.scraped_at, pct=point.five_hour_percent_left)
         for point in history
+        # ast-grep-ignore: rule-2 -- Zero percent left is a sample; None means no reading.
         if point.five_hour_percent_left is not None and point.scraped_at >= five_hour_cutoff
     ]
     week = [

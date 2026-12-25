@@ -12,6 +12,9 @@ from druks.files.models import FileRecord
 from druks.models import Base
 from druks.settings import get_settings
 
+# In pixels: twice the size at which a list draws it, so that it is sharp on a dense screen.
+_THUMBNAIL_SIZE = (88, 88)
+
 
 class LocalFileStorage:
     def __init__(self, root: Path) -> None:
@@ -38,11 +41,12 @@ class LocalFileStorage:
         if record.content_type.startswith("image/"):
             try:
                 with Image.open(destination) as picture:
-                    picture.thumbnail((88, 88))
+                    picture.thumbnail(_THUMBNAIL_SIZE)
                     thumbnail = ImageOps.exif_transpose(picture).convert("RGBA")
             except (OSError, ValueError, SyntaxError, Image.DecompressionBombError):
                 # The file can hold an image that Pillow cannot read.
                 return
+            # The small copy keeps no metadata of the picture.
             thumbnail.info.clear()
             thumbnail.save(self.thumbnail_path(record.id), format="PNG")
 

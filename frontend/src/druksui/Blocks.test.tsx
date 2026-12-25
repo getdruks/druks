@@ -347,7 +347,7 @@ describe('Cards', () => {
       vi.unstubAllGlobals()
     })
 
-    it('folds only the Markdown that fills a card and keeps it open after a press', () => {
+    it('folds only the Markdown that fills a card, and Show more keeps it open when the page reads itself again', () => {
       const blocks: Block[] = [
         profile,
         { block: 'markdown', text: 'Outside' },
@@ -361,7 +361,6 @@ describe('Cards', () => {
       expect(text.style.overflow).toBe('clip')
 
       fireEvent.click(more)
-      // The text stays open when the page reads itself again.
       rerender(<Blocks blocks={blocks} />)
 
       expect(text.style.maxHeight).toBe('')

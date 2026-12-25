@@ -177,9 +177,9 @@ async def note(note_id: int):
                 layout="inplace",
                 title="Details",
                 fields=[
-                    ui.TextAreaField(name="body", label="Note", value=found.body),
+                    ui.TextAreaField(name="body", label="Note", value=found.body, is_required=True),
                     # Nobody edits who wrote the note, so it is a fact of the form.
-                    ui.Fact("Written by", ui.TextValue(found.written_by or "")),
+                    ui.Fact("Written by", found.written_by or ""),
                 ],
                 action=ui.Action(
                     label="Save", operation="edit_note", arguments={"note_id": found.id}

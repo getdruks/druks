@@ -532,7 +532,7 @@ describe('Table', () => {
     expect(screen.getByRole('cell').textContent).toBe('Failed')
   })
 
-  it('starts each group of adjacent rows with a header across all columns', () => {
+  it('starts each group of adjacent rows with a header across all columns, which keeps its link', () => {
     const row = { cells: [TEXT, NUMBER], detail: '', key: '' }
     renderBlocks([{
       ...peers,
@@ -540,13 +540,13 @@ describe('Table', () => {
       rows: ['New', 'New', shop, { ...shop }, 'New'].map((group) => ({ ...row, group })),
     }])
 
-    const heads = screen.getAllByRole('rowheader').filter((head) => head.getAttribute('scope') === 'rowgroup')
-    expect(heads.map((head) => head.textContent)).toEqual(['New', 'Shop', 'New'])
-    expect(heads[0]?.getAttribute('colspan')).toBe('2')
+    const headers = screen.getAllByRole('rowheader').filter((header) => header.getAttribute('scope') === 'rowgroup')
+    expect(headers.map((header) => header.textContent)).toEqual(['New', 'Shop', 'New'])
+    expect(headers[0]?.getAttribute('colspan')).toBe('2')
     expect(screen.getByRole('link', { name: 'Shop' }).getAttribute('href')).toBe('/field_notes/notes/9')
   })
 
-  it('loads the small copy before the title and keeps the line below it', () => {
+  it('shows the small copy of the picture before the title and the description below it', () => {
     const value = { ...shop, image: logo, description: 'Stage: Ready' }
     renderBlocks([{ ...peers, rows: [{ cells: [value], detail: '', key: '' }] }])
 
@@ -585,17 +585,17 @@ describe('Table', () => {
       observe() {}
       disconnect() {}
     })
-    const width = vi.spyOn(Element.prototype, 'clientWidth', 'get').mockReturnValue(100)
-    const item = vi.spyOn(HTMLElement.prototype, 'offsetWidth', 'get').mockImplementation(function (this: HTMLElement) {
+    const cellWidth = vi.spyOn(Element.prototype, 'clientWidth', 'get').mockReturnValue(100)
+    const itemWidth = vi.spyOn(HTMLElement.prototype, 'offsetWidth', 'get').mockImplementation(function (this: HTMLElement) {
       return this.tagName === 'BUTTON' ? 20 : 60
     })
     try {
       const chips = [{ ...shop, image: logo }, { ...shop, text: 'Desk' }, { ...shop, text: 'Store' }]
       renderBlocks([{ ...peers, rows: [{ cells: [chips], detail: '', key: '' }] }])
-      width.mockReturnValue(200)
+      cellWidth.mockReturnValue(200)
       act(() => resize())
       expect(screen.queryByRole('button', { name: /^\+/ })).toBeNull()
-      width.mockReturnValue(100)
+      cellWidth.mockReturnValue(100)
       act(() => resize())
       const more = screen.getByRole('button', { name: '+2' })
       expect(more.title).toBe('Desk, Store')
@@ -607,8 +607,8 @@ describe('Table', () => {
       expect(document.activeElement).toBe(store)
       expect(store.getAttribute('href')).toBe('/field_notes/notes/9')
     } finally {
-      width.mockRestore()
-      item.mockRestore()
+      cellWidth.mockRestore()
+      itemWidth.mockRestore()
       vi.unstubAllGlobals()
     }
   })
@@ -729,7 +729,6 @@ describe('Table', () => {
     const button = within(cell).getByRole('button', { name: 'Show details for peer-9' })
     expect(button.tagName).toBe('BUTTON')
     expect(button.contains(link) || link.contains(button)).toBe(false)
-    // The row is no stop of its own, and it has no role of a button.
     expect(row.hasAttribute('tabindex')).toBe(false)
     fireEvent.click(button)
 
@@ -759,11 +758,11 @@ describe('Table', () => {
   })
 
   describe('with more than ten rows', () => {
-    function peerRows(count: number, select = false): TableRow[] {
+    function peerRows(count: number, isSelectable = false): TableRow[] {
       return Array.from({ length: count }, (_, index) => ({
         cells: [{ value: 'text', text: `Peer ${index + 1}`, description: '', link: null }],
         detail: `Detail ${index + 1}`,
-        key: select ? String(index + 1) : '',
+        key: isSelectable ? String(index + 1) : '',
       }))
     }
 
@@ -823,21 +822,21 @@ describe('Table', () => {
       renderBlocks([{ ...peers, rows: peerRows(11, true), select: 'peer_ids' }])
 
       fireEvent.click(screen.getByRole('checkbox', { name: 'Select Peer 7' }))
-      const all = () => screen.getByRole('checkbox', { name: 'Select all rows' }) as HTMLInputElement
-      expect(all().indeterminate).toBe(true)
+      const selectAll = () => screen.getByRole('checkbox', { name: 'Select all rows' }) as HTMLInputElement
+      expect(selectAll().indeterminate).toBe(true)
       fireEvent.click(screen.getByRole('button', { name: 'Next' }))
-      expect(all().indeterminate).toBe(false)
-      expect(all().checked).toBe(false)
+      expect(selectAll().indeterminate).toBe(false)
+      expect(selectAll().checked).toBe(false)
 
-      fireEvent.click(all())
+      fireEvent.click(selectAll())
       expect(screen.getByRole('checkbox', { name: 'Select Peer 11', checked: true })).toBeTruthy()
       fireEvent.click(screen.getByRole('button', { name: 'Previous' }))
       expect(screen.getAllByRole('checkbox', { checked: true }).map((box) => box.getAttribute('aria-label'))).toEqual([
         'Select Peer 7',
       ])
 
-      fireEvent.click(all())
-      fireEvent.click(all())
+      fireEvent.click(selectAll())
+      fireEvent.click(selectAll())
       expect(screen.queryAllByRole('checkbox', { checked: true })).toHaveLength(0)
       fireEvent.click(screen.getByRole('button', { name: 'Next' }))
       expect(screen.getByRole('checkbox', { name: 'Select Peer 11', checked: true })).toBeTruthy()

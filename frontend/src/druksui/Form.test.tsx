@@ -448,6 +448,8 @@ function stubResizeObserver() {
 }
 
 describe('one in-place form for reading and editing', () => {
+  const heldFile = { id: '7', name: 'rack.png', contentType: 'image/png', size: 512, url: '/api/files/7' }
+
   beforeEach(stubResizeObserver)
   afterEach(() => {
     vi.restoreAllMocks()
@@ -569,7 +571,7 @@ describe('one in-place form for reading and editing', () => {
     expect(callOperation).toHaveBeenCalledWith('POST', '/api/field_notes/notes', { author: 'Bo' })
   })
 
-  it('opens a form whose action has a link with its inputs at once, and the link after Save', async () => {
+  it('opens the inputs at once when the action has a link, and opens that link after Save', async () => {
     const link = { block: 'link', label: 'Notes', page: 'notes', arguments: {}, url: '', subject: null } as const
     readPage.mockResolvedValueOnce(noteWithForm([AUTHOR], action({ link })))
       .mockResolvedValue({ ...notePage([]), title: 'Notes', blocks: [] })
@@ -621,24 +623,22 @@ describe('one in-place form for reading and editing', () => {
   })
 
   it('shows the picture that an upload holds, and its name with Remove during Edit', async () => {
-    const held = { id: '7', name: 'rack.png', contentType: 'image/png', size: 512, url: '/api/files/7' }
-    readPage.mockResolvedValue(noteWithForm([{ ...PHOTO, value: held }]))
+    readPage.mockResolvedValue(noteWithForm([{ ...PHOTO, value: heldFile }]))
     const { container } = renderPage()
 
     const picture = await screen.findByRole('img', { name: 'rack.png' })
-    expect(picture.getAttribute('src')).toBe(held.url)
+    expect(picture.getAttribute('src')).toBe(heldFile.url)
     expect(picture.closest('.dui-card')?.querySelector('.dui-card-title')?.textContent).toBe('Photo')
     expect(container.querySelector('input')).toBeNull()
     fireEvent.click(screen.getByRole('link', { name: 'Edit' }))
 
-    expect((await screen.findByRole('link', { name: 'rack.png' })).getAttribute('href')).toBe(held.url)
+    expect((await screen.findByRole('link', { name: 'rack.png' })).getAttribute('href')).toBe(heldFile.url)
     expect(screen.getByRole('button', { name: 'Remove rack.png' }).textContent).toBe('Remove')
     expect(screen.getByLabelText('Photo').getAttribute('type')).toBe('file')
   })
 
   it('does not send the file that an upload holds', async () => {
-    const held = { id: '7', name: 'rack.png', contentType: 'image/png', size: 512, url: '/api/files/7' }
-    renderBlocks([form([{ ...PHOTO, value: held }, AUTHOR], action(), { layout: 'inplace' })])
+    renderBlocks([form([{ ...PHOTO, value: heldFile }, AUTHOR], action(), { layout: 'inplace' })])
     fireEvent.click(screen.getByRole('button', { name: 'Save' }))
 
     await waitFor(() => expect(callOperation).toHaveBeenCalledWith('POST', '/api/field_notes/notes', { author: 'Ana' }))
@@ -646,8 +646,7 @@ describe('one in-place form for reading and editing', () => {
   })
 
   it('sends null for the file that the person removed from an upload', async () => {
-    const held = { id: '7', name: 'rack.png', contentType: 'image/png', size: 512, url: '/api/files/7' }
-    renderBlocks([form([{ ...PHOTO, value: held }, AUTHOR], action(), { layout: 'inplace' })])
+    renderBlocks([form([{ ...PHOTO, value: heldFile }, AUTHOR], action(), { layout: 'inplace' })])
     fireEvent.click(screen.getByRole('button', { name: 'Remove rack.png' }))
     expect(screen.queryByRole('link', { name: 'rack.png' })).toBeNull()
     fireEvent.click(screen.getByRole('button', { name: 'Save' }))
@@ -658,9 +657,8 @@ describe('one in-place form for reading and editing', () => {
   })
 
   it('sends the id of the file that replaces the one that an upload holds', async () => {
-    const held = { id: '7', name: 'rack.png', contentType: 'image/png', size: 512, url: '/api/files/7' }
-    upload.mockResolvedValueOnce({ ...held, id: '8', name: SHOPFRONT.name })
-    renderBlocks([form([{ ...PHOTO, value: held }], action(), { layout: 'inplace' })])
+    upload.mockResolvedValueOnce({ ...heldFile, id: '8', name: SHOPFRONT.name })
+    renderBlocks([form([{ ...PHOTO, value: heldFile }], action(), { layout: 'inplace' })])
     fireEvent.change(screen.getByLabelText('Photo'), { target: { files: [SHOPFRONT] } })
     expect(screen.queryByRole('link', { name: 'rack.png' })).toBeNull()
     fireEvent.click(screen.getByRole('button', { name: 'Save' }))
@@ -669,10 +667,9 @@ describe('one in-place form for reading and editing', () => {
   })
 
   it('sends the files that a multi-upload still holds, then the new files', async () => {
-    const first = { id: '7', name: 'rack.png', contentType: 'image/png', size: 512, url: '/api/files/7' }
-    const second = { ...first, id: '8', name: 'fan.png', url: '/api/files/8' }
-    upload.mockResolvedValueOnce({ ...first, id: '9', name: SHOPFRONT.name })
-    renderBlocks([form([{ ...PHOTOS, value: [first, second] }], action(), { layout: 'inplace' })])
+    const secondFile = { ...heldFile, id: '8', name: 'fan.png', url: '/api/files/8' }
+    upload.mockResolvedValueOnce({ ...heldFile, id: '9', name: SHOPFRONT.name })
+    renderBlocks([form([{ ...PHOTOS, value: [heldFile, secondFile] }], action(), { layout: 'inplace' })])
     fireEvent.change(screen.getByLabelText('Photos'), { target: { files: [SHOPFRONT] } })
     fireEvent.click(screen.getByRole('button', { name: 'Remove rack.png' }))
     fireEvent.click(screen.getByRole('button', { name: 'Save' }))
@@ -736,7 +733,7 @@ describe('in-place editing of a generated row', () => {
     expect(await screen.findByDisplayValue('Fan noise')).toBeTruthy()
   })
 
-  it('sends the body from the header and shows the saved row on Overview', async () => {
+  it('sends the body from the header, leaves Edit and shows the saved row', async () => {
     readPage.mockResolvedValueOnce(note).mockResolvedValueOnce(note).mockResolvedValue(rowPage('Fan fixed'))
     callOperation.mockResolvedValueOnce({ message: '**Rack 3** saved.' })
     const { memory } = renderPage()
@@ -756,11 +753,11 @@ describe('in-place editing of a generated row', () => {
   })
 
   it('sends only the cleared field after a refresh changes another field', async () => {
-    const note = { ...BODY, value: 'Fan noise' }
-    const { rerender } = renderBlocks([form([note, AUTHOR], editNote, { layout: 'inplace' })])
+    const body = { ...BODY, value: 'Fan noise' }
+    const { rerender } = renderBlocks([form([body, AUTHOR], editNote, { layout: 'inplace' })])
     fireEvent.change(screen.getByLabelText('Note'), { target: { value: '' } })
     rerender(
-      <Blocks blocks={[form([note, { ...AUTHOR, value: 'Sam' }], editNote, { layout: 'inplace' })]} />,
+      <Blocks blocks={[form([body, { ...AUTHOR, value: 'Sam' }], editNote, { layout: 'inplace' })]} />,
     )
 
     fireEvent.click(screen.getByRole('button', { name: 'Save' }))
@@ -770,7 +767,7 @@ describe('in-place editing of a generated row', () => {
     ))
   })
 
-  it('saves an unchanged row with an empty body and shows the message on Overview', async () => {
+  it('saves an unchanged row with an empty body, leaves Edit and shows the message', async () => {
     readPage.mockResolvedValue(note)
     callOperation.mockResolvedValueOnce({ message: '**Rack 3** saved.' })
     const { memory } = renderPage('/field_notes/notes/new?edit=1')

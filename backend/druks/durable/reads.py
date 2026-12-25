@@ -139,16 +139,16 @@ async def get_activity_for_blocks(
     for block in iter_parts(blocks, ui.SubjectActivity):
         identity = (block.subject.subject_type, block.subject.subject_id)
         limits[identity] = max(limits.get(identity, 0), block.limit)
-    subjects = {model.subject_type: model for model in app.subjects()}
+    subject_classes = {subject.subject_type: subject for subject in app.subjects()}
     activity = {}
     for identity, limit in limits.items():
         subject_type, subject_id = identity
         lines = activity[identity] = []
         # A block can name a subject of another app. This app has no facts about it.
-        model = subjects.get(subject_type)
-        if not model:
+        subject_class = subject_classes.get(subject_type)
+        if not subject_class:
             continue
-        subject = await model.get_or_none(id=subject_id)
+        subject = await subject_class.get_or_none(id=subject_id)
         if not subject or not subject.is_visible_to(account):
             continue
         related = {
@@ -227,12 +227,12 @@ def _status(status_run: Run | None, retryable_run_ids: set[str]) -> SubjectStatu
         return SubjectStatus()
     # A parked run is always the active one (ACTIVE_STATES). The status run
     # alone decides parked-ness.
-    parked = status_run.state == RunState.PARKED.value
+    is_parked = status_run.state == RunState.PARKED.value
     # ``agent`` is the *running* run's latest agent. A parked run's calls are
     # history, not the current step. ``gate`` is the inverse. Only a parked
     # run's input_gate is a live ask (a timed-out run keeps the stale column).
     agent = None
-    if not parked and status_run.agent_calls:
+    if not is_parked and status_run.agent_calls:
         agent = status_run.agent_calls[-1].agent
     finished_at = None
     if status_run.state in TERMINAL_STATES:
@@ -244,7 +244,7 @@ def _status(status_run: Run | None, retryable_run_ids: set[str]) -> SubjectStatu
         label=status_run.workflow.get_label(),
         can_retry=status_run.id in retryable_run_ids,
         agent=agent,
-        gate=status_run.input_gate if parked else None,
+        gate=status_run.input_gate if is_parked else None,
         failure=status_run.failure_message,
         reason=status_run.failure_code,
         triggered_at=status_run.created_at,

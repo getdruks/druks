@@ -145,20 +145,20 @@ async def get_metric_strip(
     metrics = []
     for entry in owner.metrics:
         field = fields[entry.field]
-        description = await get_description(entry.description, **context)
+        description = await get_rendered_text(entry.description, **context)
         metrics.append(
             ui.Metric(entry.label or field.get_label(), cells[field.name], description=description)
         )
     return ui.Metrics(metrics)
 
 
-async def get_description(template: str, **context: dict) -> str:
-    """The small line that ``template`` gives under a value, from the fields in
-    ``context``. A template that fails gives no line."""
+async def get_rendered_text(template: str, **context: dict) -> str:
+    """The text that ``template`` gives from the fields in ``context``. A template that
+    fails gives an empty text."""
     try:
         return await get_template_from_text(template).render_async(**context)
     except constants.TEMPLATE_ERRORS:
-        # A number over no rows is empty, and a line that divides by it has no text.
+        # A number over no rows is empty, and a template that divides by it fails.
         return ""
 
 
@@ -345,14 +345,10 @@ async def list_rows_needing_attention(
 
     visible_rows = {}
     for model in records:
-        if model.subject_type not in row_ids:
-            continue
-        statement = select(model).where(
-            model.is_visible_to(account),
-            model.id.in_(row_ids[model.subject_type]),
-        )
-        for row in await session.scalars(statement):
-            visible_rows[model.subject_type, str(row.id)] = row
+        if ids := row_ids.get(model.subject_type):
+            statement = select(model).where(model.is_visible_to(account), model.id.in_(ids))
+            for row in await session.scalars(statement):
+                visible_rows[model.subject_type, str(row.id)] = row
 
     rows = []
     for subject_type, subject_id, needs_answer, since, run in runs:
@@ -392,7 +388,7 @@ async def get_overview_rows(
                 ui.TableRow(
                     [
                         cell,
-                        get_row_status(row.record, row),
+                        get_row_status(row),
                         ui.TimeValue(since),
                         ui.TextValue("Open", link=link),
                     ]
@@ -462,7 +458,9 @@ async def list_next_sections(
         name = models.snake_name(record.name)
         now = datetime.now(ZoneInfo(model.get_local_timezone(account)))
         work = select_runs_needing_attention(app, [name], account)
-        statement = model.select_calendar_rows(account, work, now, None, calendar).limit(5)
+        statement = model.select_calendar_rows(
+            account, work, start=now, end=None, calendar=calendar
+        ).limit(5)
         entries = (await session.execute(statement)).all()
         if not entries:
             continue
@@ -482,7 +480,7 @@ async def list_next_sections(
             hour = get_cell_text(ui.TimeValue(moment), now.tzinfo, day)
             values = [ui.TextValue(hour), cells[row.id]]
             if has_state:
-                values.append(get_row_status(record, row))
+                values.append(get_row_status(row))
             table_rows.append(ui.TableRow(values, group=get_day_group(day, now.date())))
         link = get_list_link(app, record)
         sections.append(
@@ -698,7 +696,9 @@ async def get_list_section(
         block = await get_table(model, manifest, rows, account, table, list_field)
 
     blocks = [block]
-    follows = model if record.name in manifest.subjects else None
+    follows = None
+    if record.name in manifest.subjects:
+        follows = model
     heading = ""
     if view and (group_field := fields.get(view.table.group)):
         heading = f"By {group_field.get_label().lower()}"
@@ -727,8 +727,9 @@ def find_owner_link(
         for field in record.fields
         if field.type == owner.name and not field.many and field.name in given
     ]
-    # With two links to the owner, the add takes the list from the last one.
-    return links[-1] if links else None
+    if links:
+        # With two links to the owner, the add takes the list from the last one.
+        return links[-1]
 
 
 async def get_workflow_cards(
@@ -842,8 +843,10 @@ async def get_form_field(module, entry: BodyEntry, records: dict, services: dict
     if declaration.type in services:
         return await get_sign_in_field(services[declaration.type], shared, default or "")
     if declaration.type == "user":
+        app = None
         # The Workflows page has no module, because a Workflow file has no app.
-        app = registry.get_app_by_module(module.__name__) if module else None
+        if module:
+            app = registry.get_app_by_module(module.__name__)
         users = await actions.list_users(db_session(), app)
         options = [ui.Option(user.username, value=user.username) for user in users]
         return ui.SelectField(**shared, options=options, value=default or "")
@@ -1110,7 +1113,7 @@ async def get_table(
             cell = cells[name]
             description = ""
             if name in descriptions:
-                description = await get_description(descriptions[name], record=context)
+                description = await get_rendered_text(descriptions[name], record=context)
             # Only a text shows an hour alone, and only a text has a line under it.
             if type(cell) is ui.TimeValue and day:
                 cell = ui.TextValue(get_cell_text(cell, zone, day))
@@ -1286,7 +1289,7 @@ def get_status_groups(
         # The head of a group is the word alone, with no name of a listed row.
         identity = model.subject_type, str(row.id)
         status = statuses[identity].model_dump(mode="json", exclude={"row"})
-        value = get_row_status(model.record, row).model_copy(update={"status": status})
+        value = get_row_status(row).model_copy(update={"status": status})
         words[row.id] = value.to_markdown()
     heads = ["Needs you", "Failed", "Working"]
     field = model.record.status_field
@@ -1450,7 +1453,7 @@ async def get_lookups(
             key = actions.read_value(listed, listed.record.key_field.name, item)
             cell = get_row_cell(item)
             if template:
-                cell.description = await get_description(
+                cell.description = await get_rendered_text(
                     template, record=get_record_values(item, numbers)
                 )
             links[item.id] = (str(key), cell)
@@ -1458,8 +1461,9 @@ async def get_lookups(
     return lookups
 
 
-def get_row_title(record: spec.Record, row) -> str:
+def get_row_title(row) -> str:
     """A row without a page or key needs a name when its title is empty."""
+    record = row.record
     if record.key_field:
         return str(row)
     label = models.snake_name(record.name).replace("_", " ")
@@ -1468,13 +1472,14 @@ def get_row_title(record: spec.Record, row) -> str:
     return value or f"{label} {row.id}"
 
 
-def get_row_status(record: spec.Record, row: models.StoredSubject) -> ui.SubjectStatus:
+def get_row_status(row: models.StoredSubject) -> ui.SubjectStatus:
     """The state of ``row``. While no workflow gives it one, it shows the value of the
     ``status`` field of the record."""
-    field = record.status_field
-    if not field:
-        return ui.SubjectStatus(row)
-    return ui.SubjectStatus(row, default=actions.read_value(type(row), field.name, row) or "")
+    field = row.record.status_field
+    if field:
+        value = actions.read_value(type(row), field.name, row)
+        return ui.SubjectStatus(row, default=value or "")
+    return ui.SubjectStatus(row)
 
 
 async def get_list_row_cells(
@@ -1522,7 +1527,7 @@ async def get_list_row_cell(
     if failure:
         cell.description = failure
     elif template:
-        cell.description = await get_description(template, record=get_record_values(row, lookups))
+        cell.description = await get_rendered_text(template, record=get_record_values(row, lookups))
     return cell
 
 
@@ -1534,7 +1539,7 @@ def get_row_cell(row) -> ui.TextValue:
     # ast-grep-ignore: rule-3
     if isinstance(row, models.StoredSubject):
         return ui.TextValue(row.key, link=ui.Link(subject=row))
-    title = get_row_title(row.record, row)
+    title = get_row_title(row)
     address = get_web_address(title)
     return ui.TextValue(title, link=address and ui.Link(url=title))
 
@@ -1553,7 +1558,7 @@ def get_cells(
         if "." in name:
             continue
         if name == "status":
-            cells[name] = get_row_status(model.record, row)
+            cells[name] = get_row_status(row)
             continue
         if name == "key" or fields[name].key or fields[name].title:
             cells[name] = get_row_cell(row)
@@ -1609,13 +1614,12 @@ def get_file_block(file: ui.FileSummary) -> ui.Image | ui.Video | ui.Link:
 
 def get_web_address(text: str) -> pydantic.AnyHttpUrl | None:
     """``text`` as an address, when it is one ``http`` or ``https`` address."""
-    if not WEB_ADDRESS.fullmatch(text):
-        return
-    try:
-        return pydantic.AnyHttpUrl(text)
-    except pydantic.ValidationError:
-        # The pattern takes a text with no host, such as "http://[".
-        return
+    if WEB_ADDRESS.fullmatch(text):
+        try:
+            return pydantic.AnyHttpUrl(text)
+        except pydantic.ValidationError:
+            # The pattern takes a text with no host, such as "http://[".
+            return
 
 
 def get_value_cell(field: spec.Field, value):
@@ -1853,7 +1857,6 @@ async def get_record_page(
     if not row:
         raise ObjectNotFound(record.get_label(), {"id": row_id})
     records = {each.name: each for each in manifest.records}
-    subjects = manifest.subjects
     parents = await list_parent_links(app, manifest, record, row)
     counts = {}
     for field in record.fields:
@@ -1865,13 +1868,15 @@ async def get_record_page(
     if counts:
         totals = (await session.execute(select(*counts.values()))).one()
         tab_counts = dict(zip(counts, totals, strict=True))
-    status = get_row_status(record, row) if record.name in subjects else None
+    status = None
+    if record.name in manifest.subjects:
+        status = get_row_status(row)
     is_refreshed_with_dock = bool(manifest.get_listed_subjects(record))
     description = ""
     if template := record.title_description:
         counted = [field for field in record.fields if field.is_counted]
         numbers = await get_counts(model, counted, [row.id], account)
-        description = await get_description(template, record=get_record_values(row, numbers))
+        description = await get_rendered_text(template, record=get_record_values(row, numbers))
     if is_activity:
         return RecordPage(
             str(row),
@@ -1999,12 +2004,12 @@ async def get_record_page(
             # Another person can answer between the two reads.
             if row in questions:
                 question_links = [ui.Link(subject=each) for each in questions]
-        is_shown = current and current.state in (
+        is_working_or_stopped = current and current.state in (
             *STOPPED_STATES,
             RunState.SCHEDULED,
             RunState.RUNNING,
         )
-        if is_shown and manifest.has_activity(record):
+        if is_working_or_stopped and manifest.has_activity(record):
             main.insert(
                 0, ui.Card(title="What happened", blocks=[ui.SubjectActivity(row, limit=3)])
             )
@@ -2022,11 +2027,7 @@ async def get_record_page(
     if record.metrics:
         strip.append(await get_metric_strip(record, cells, record=row_values))
     if record.url:
-        try:
-            text = await get_template_from_text(record.url).render_async(record=row_values)
-        except constants.TEMPLATE_ERRORS:
-            # A template that cannot give a text gives no link, as it gives no line of a strip.
-            text = ""
+        text = await get_rendered_text(record.url, record=row_values)
         if address := get_web_address(text):
             site = address.host.removeprefix("www.")
             controls.append(ui.Link(f"Open on {site}", url=text))

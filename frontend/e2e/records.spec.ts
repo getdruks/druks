@@ -307,7 +307,7 @@ test('another file with the same name clears the approval', async ({ page, reque
   expect(await getFields(request, post)).toMatchObject({ cover: { name: 'cover.png', size: RED_PICTURE.length }, approval: null })
 })
 
-test('one of two files goes, and the other stays', async ({ page, request }) => {
+test('one of two files goes on Save and not before, and the other stays', async ({ page, request }) => {
   const post = await addRow(request, 'post', {
     cover: await upload(request, 'cover.png', RED_PICTURE),
     extra: await upload(request, 'extra.txt', Buffer.from('The extra file.')),
@@ -317,7 +317,6 @@ test('one of two files goes, and the other stays', async ({ page, request }) => 
   await page.goto(`/e2e_records/post/${post.id}?edit=1`)
   await remove.click()
   await expect(remove).toHaveCount(0)
-  // Remove changes the form only. The row keeps the file until Save.
   expect(await getFields(request, post)).toMatchObject({ cover: { name: 'cover.png' } })
 
   await page.getByRole('button', { name: 'Save', exact: true }).click()

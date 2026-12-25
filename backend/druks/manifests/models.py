@@ -261,7 +261,7 @@ class RecordRows:
             target = child
         if field.days:
             conditions.append(target.c.created_at >= func.now() - timedelta(days=field.days))
-        fields = {each.name: each for each in model.record.fields}
+        fields = model.record.fields_by_name
         for name in field.where:
             column = model.get_field_value(fields[name], target, account)
             expected = field.get_where_value(name, owner)
@@ -280,9 +280,7 @@ class RecordRows:
                 conditions.append(column.in_(select(linked_rows.c.id).where(key == expected)))
             else:
                 conditions.append(column == expected)
-        if not value:
-            number = func.count()
-        else:
+        if value:
             column = model.get_field_value(value, target, account)
             if field.count:
                 number = func.count(column.distinct())
@@ -292,5 +290,7 @@ class RecordRows:
                 number = cast(func.sum(column), Number)
             else:
                 number = func.max(column)
+        else:
+            number = func.count()
         # The number reads the row of the outer query, and no other table of it.
         return select(number).select_from(rows).where(*conditions).correlate(row)

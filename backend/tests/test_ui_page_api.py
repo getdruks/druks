@@ -341,7 +341,7 @@ async def test_note_activity_reads_the_review_and_the_workflows_summary(
     assert "lines" not in activity.model_dump()
 
 
-async def test_note_activity_limits_visible_facts_before_it_serves_the_page(
+async def test_note_activity_shows_the_200_newest_announcements_and_no_field_writes(
     druks_db, druks_client: httpx.AsyncClient, note: Note
 ):
     for number in range(201):

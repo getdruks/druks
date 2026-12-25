@@ -95,7 +95,7 @@ async def test_a_failure_replaces_the_small_line_in_both_tables(
     assert state == status
 
 
-async def test_only_the_listed_row_has_the_question_on_overview(
+async def test_overview_asks_about_the_contact_and_not_about_its_lead(
     manifests, declared_services, druks_db
 ):
     """The lead shows the state of its contact but only the contact needs an answer."""
@@ -194,7 +194,7 @@ async def test_a_path_gives_a_lead_each_visible_time_from_now(
     assert {row["cells"][1]["link"]["subject"]["subjectId"] for row in table["rows"]} == {str(lead)}
 
 
-async def test_overview_skips_past_rows_and_keeps_calendars_in_column_order(
+async def test_overview_skips_past_rows_and_keeps_calendars_in_navigation_order(
     manifests, declared_services, druks_db
 ):
     """The contact table appears before the leads once a contact has a call due."""
@@ -278,7 +278,6 @@ async def test_overview_reads_one_lead_and_many_with_the_same_number_of_queries(
     queries = []
 
     def record_query(connection, cursor, statement, parameters, context, executemany):
-        """Keep each statement that Overview sends to the database."""
         queries.append(statement)
 
     connection = druks_db.bind.sync_connection

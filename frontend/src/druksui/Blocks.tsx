@@ -1,6 +1,6 @@
 import {
   createContext, useContext, useEffect, useId, useRef,
-  useSyncExternalStore, type ReactNode,
+  useSyncExternalStore, type DragEvent as ReactDragEvent, type ReactNode,
 } from 'react'
 import { Link as RouteLink } from 'wouter'
 
@@ -69,11 +69,11 @@ function setCardsDrag(next: CardsDrag | null) {
   ) {
     return
   }
-  const started = !cardsDrag && next
-  const ended = cardsDrag && !next
+  const isStart = !cardsDrag && next
+  const isEnd = cardsDrag && !next
   cardsDrag = next
-  if (started) window.addEventListener('dragover', onWindowDragOver)
-  if (ended) window.removeEventListener('dragover', onWindowDragOver)
+  if (isStart) window.addEventListener('dragover', onWindowDragOver)
+  if (isEnd) window.removeEventListener('dragover', onWindowDragOver)
   cardsDragListeners.forEach((listener) => listener())
 }
 
@@ -194,16 +194,13 @@ function BlockContent({ block }: { block: Block }) {
           <Blocks blocks={block.blocks} />
         </div>
       )
-    case 'columns':
+    case 'columns': {
       if (!block.blocks.length) return null
+      let className = 'dui-columns'
+      if (block.layout === 'sidebar') className = 'dui-columns dui-columns-sidebar'
+      if (block.layout === 'split') className = 'dui-columns-split'
       return (
-        <div
-          className={
-            block.layout === 'split'
-              ? 'dui-columns-split'
-              : `dui-columns${block.layout === 'sidebar' ? ' dui-columns-sidebar' : ''}`
-          }
-        >
+        <div className={className}>
           {block.blocks.map((column, index) => (
             <div key={index} className="dui-column">
               <BlockContent block={column} />
@@ -211,6 +208,7 @@ function BlockContent({ block }: { block: Block }) {
           ))}
         </div>
       )
+    }
     case 'callout':
       return (
         <div className={`dui-callout dui-callout-${block.tone}`} role="note">
@@ -241,12 +239,12 @@ function BlockContent({ block }: { block: Block }) {
       if (!block.drop) return <CardsStatic block={block} />
       return <CardsDrop block={block} drop={block.drop} />
     case 'section': {
-      const decision = !question && block.blocks.some(
+      const hasDecision = !question && block.blocks.some(
         (insideBlock) => insideBlock.block === 'gate_controls' && !insideBlock.status.row && insideBlock.status.gate,
       )
       return (
         <section
-          className={`dui-section${decision ? ' dui-decision' : ''}`}
+          className={hasDecision ? 'dui-section dui-decision' : 'dui-section'}
           data-region={block.name || undefined}
         >
           <RegionContext.Provider value={block.name || enclosingRegion}>
@@ -279,13 +277,9 @@ function CardPanel({ block, children }: { block: CardBlock; children?: ReactNode
   const { app, pages, path } = useContext(PagesContext)
   const wrapHref = block.link && !block.controls.length ? hrefForLink(block.link, app, pages) : ''
   const title = block.title && (
-    block.link && !wrapHref ? (
-      <div className="dui-card-title">
-        <LinkControl link={block.link} label={block.title} />
-      </div>
-    ) : (
-      <div className="dui-card-title">{block.title}</div>
-    )
+    <div className="dui-card-title">
+      {block.link && !wrapHref ? <LinkControl link={block.link} label={block.title} /> : block.title}
+    </div>
   )
   const inner = (
     <>
@@ -357,49 +351,43 @@ function CardItem({ card }: { card: CardBlock }) {
   // navigate. A real click clears it with its own pointerdown.
   const skipClick = useRef(false)
   const payload = card.drag ?? {}
-  const movable = Boolean(zone && Object.keys(payload).length)
-  const dragged = Boolean(drag && drag.source === zone && isDragged(card, drag))
-  const away = Boolean(dragged && drag && drag.over !== zone)
+  const isMovable = Boolean(zone && Object.keys(payload).length)
+  const isPickedUp = Boolean(drag && drag.source === zone && isDragged(card, drag))
+  const isAway = Boolean(isPickedUp && drag && drag.over !== zone)
+  let className
+  if (isPickedUp) className = 'dui-cards-item-dim'
+  if (isAway) className = 'dui-cards-item-away'
+
+  function startDrag(event: ReactDragEvent) {
+    skipClick.current = true
+    event.dataTransfer.setData('application/json', JSON.stringify(payload))
+    event.dataTransfer.setData('text/x-druks-zone', zone)
+    setCardsDrag({
+      source: zone,
+      over: zone,
+      card,
+      payload,
+      accept: () => {},
+    })
+  }
+
   return (
     <li
-      className={away ? 'dui-cards-item-away' : dragged ? 'dui-cards-item-dim' : undefined}
-      draggable={movable}
-      aria-hidden={away || undefined}
-      onDragStart={
-        movable
-          ? (event) => {
-              skipClick.current = true
-              event.dataTransfer.setData('application/json', JSON.stringify(payload))
-              event.dataTransfer.setData('text/x-druks-zone', zone)
-              setCardsDrag({
-                source: zone,
-                over: zone,
-                card,
-                payload,
-                accept: () => {},
-              })
-            }
-          : undefined
-      }
+      className={className}
+      draggable={isMovable}
+      aria-hidden={isAway || undefined}
+      onDragStart={isMovable ? startDrag : undefined}
       onDragEnd={() => setCardsDrag(null)}
-      onPointerDown={
-        movable
-          ? () => {
-              skipClick.current = false
-            }
-          : undefined
-      }
-      onClickCapture={
-        movable
-          ? (event) => {
-              if (skipClick.current) {
-                event.preventDefault()
-                event.stopPropagation()
-                skipClick.current = false
-              }
-            }
-          : undefined
-      }
+      onPointerDown={() => {
+        skipClick.current = false
+      }}
+      onClickCapture={(event) => {
+        if (isMovable && skipClick.current) {
+          event.preventDefault()
+          event.stopPropagation()
+          skipClick.current = false
+        }
+      }}
     >
       <BlockContent block={card} />
     </li>
@@ -427,20 +415,23 @@ function CardsDrop({
   const run = useAction()
   const zone = useId()
   const drag = useCardsDrag()
-  const hovering = drag?.over === zone
-  const holding = Boolean(drag && hovering && drag.source !== zone)
+  const isUnderDrag = drag?.over === zone
+  const isReceiving = Boolean(drag && isUnderDrag && drag.source !== zone)
+  const classes = ['dui-cards-drop']
+  if (drag) classes.push('dui-cards-drop-live')
+  if (isUnderDrag) classes.push('dui-cards-drop-over')
   const inside = (
     <>
-      {block.cards.length || holding ? (
+      {block.cards.length || isReceiving ? (
         <ul className={cardsClass(block.layout)}>
           {block.cards.map((card, index) => (
             <CardItem key={index} card={card} />
           ))}
-          {holding && drag ? <CardGhost card={drag.card} /> : null}
+          {isReceiving && drag ? <CardGhost card={drag.card} /> : null}
         </ul>
       ) : null}
       {block.empty && !block.cards.length ? (
-        <div hidden={holding || undefined}>
+        <div hidden={isReceiving || undefined}>
           <BlockContent block={block.empty} />
         </div>
       ) : null}
@@ -454,7 +445,7 @@ function CardsDrop({
   return (
     <CardsZoneContext.Provider value={zone}>
       <div
-        className={`dui-cards-drop${drag ? ' dui-cards-drop-live' : ''}${hovering ? ' dui-cards-drop-over' : ''}`}
+        className={classes.join(' ')}
         data-cards-zone={zone}
         onDragEnter={(event) => event.preventDefault()}
         onDragOver={(event) => {

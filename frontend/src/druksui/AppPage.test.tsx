@@ -176,7 +176,7 @@ describe('the header of a page with an in-place form', () => {
     }
   })
 
-  it('shows only Cancel and Save during Edit', async () => {
+  it('shows only Cancel and a primary Save during Edit', async () => {
     const { container } = renderAt('/field_notes/notes/7?edit=1', 'note', note)
     const save = await screen.findByRole('button', { name: 'Save' })
     expect(save.classList.contains('druks-button--primary')).toBe(true)
@@ -376,7 +376,7 @@ describe('a declared page', () => {
 })
 
 describe('tabs', () => {
-  it('keeps the count of all rows in the tab and in the title of the table on each page, from one read', async () => {
+  it('keeps the count of all rows in the tab and in the table title on the second page, from one read', async () => {
     readPage.mockClear()
     renderAt('/field_notes/recent', 'recent_notes', {
       ...NOTES,
@@ -551,7 +551,7 @@ describe('the parent link', () => {
     await waitFor(() => expect(readPage).toHaveBeenCalledWith('field_notes', '', 'status=todo'))
   })
 
-  it('shows a radio filter as a segment and changes the view in the address', async () => {
+  it('shows a radio filter as a segment and changes only its own value in the address', async () => {
     const view = {
       field: 'radio' as const, name: 'view', label: 'View', helpText: '', isRequired: false,
       options: [{ value: '', label: 'List' }, { value: 'calendar', label: 'Calendar' }],

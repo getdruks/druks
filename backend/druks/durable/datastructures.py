@@ -4,6 +4,8 @@ from typing import TYPE_CHECKING, Any, ClassVar, Self
 
 from druks.accounts.models import Account
 from druks.db import atomic, db_session
+from druks.durable.models import Run
+from druks.durable.reads import get_subject_status, get_subject_statuses
 from druks.durable.schemas import SubjectSummary
 from druks.events.models import Event
 from druks.exceptions import ObjectNotFound
@@ -105,8 +107,6 @@ class Subject:
         """Where this subject stands across its app's workflows or for ``workflow`` alone.
         A question for the caller comes first, then another open question, then work in
         progress, then a failure."""
-        from druks.durable.reads import get_subject_status
-
         if workflow:
             workflows = [workflow]
         else:
@@ -124,8 +124,6 @@ class Subject:
     async def get_statuses(cls, subject_ids: Sequence[str]) -> "dict[str, SubjectStatus]":
         """Where a whole board stands, keyed by subject id — one read for the whole
         board, so a page listing subjects does not ask once per row."""
-        from druks.durable.reads import get_subject_statuses
-
         session = db_session()
         return await get_subject_statuses(
             session,
@@ -144,10 +142,6 @@ class Subject:
         or of ``workflows`` when given. What an app's active view lists when the subject
         is identity alone; a subject with rows of its own lists them with
         ``StoredSubject.list_open``."""
-        # Cycle: the durable read side is built on this package's models.
-        from druks.db import db_session
-        from druks.durable.models import Run
-
         # An empty list counts no runs, so only None means the class's own app.
         if workflows is None:  # ast-grep-ignore: rule-2
             workflows = cls._list_app_workflows()

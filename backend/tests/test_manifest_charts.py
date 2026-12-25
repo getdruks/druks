@@ -122,8 +122,8 @@ async def test_a_tab_charts_only_the_readings_of_its_product(
     """The tab counts even a reading that lacks a number for one series."""
     records = await load_records(manifests, druks_db, "product_chart", TRACKER)
     product = await add_row(druks_db, records.Product, {"name": "Desk"})
-    other = await add_row(druks_db, records.Product, {"name": "Shelf"})
-    for owner, hour, forks in [(other, 1, 3), (product, 2, None), (product, 3, 5)]:
+    other_product = await add_row(druks_db, records.Product, {"name": "Shelf"})
+    for owner, hour, forks in [(other_product, 1, 3), (product, 2, None), (product, 3, 5)]:
         values = {"_product_id": owner, "code": str(hour), "hour": hour, "stars": 8, "forks": forks}
         await add_row(druks_db, records.Reading, values)
 

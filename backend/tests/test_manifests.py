@@ -2299,19 +2299,20 @@ def test_request_changes_names_a_step_above_its_ask_step(tmp_path, target):
         check_manifests([path])
 
 
+LOOKUP_ONCE = {
+    "name": "lookup",
+    "call": "gmail.get_item",
+    "with": {"item_id": "x"},
+    "actor": "owner",
+    "access": ["gmail.read"],
+    "once": True,
+}
+
+
 @pytest.mark.parametrize("target", ["draft", "lookup"])
 def test_request_changes_refuses_a_call_with_once_that_it_runs_again(tmp_path, target):
-    lookup = {
-        "name": "lookup",
-        "call": "gmail.get_item",
-        "with": {"item_id": "x"},
-        "actor": "owner",
-        "access": ["gmail.read"],
-        "once": True,
-    }
-
     def add_call(app):
-        app["workflows"][0]["steps"].insert(1, lookup)
+        app["workflows"][0]["steps"].insert(1, LOOKUP_ONCE)
         step(app, "review").update(requestChanges=target)
 
     path = write_manifest(tmp_path, "lead-desk.yaml", add_call)
@@ -2321,17 +2322,8 @@ def test_request_changes_refuses_a_call_with_once_that_it_runs_again(tmp_path, t
 
 
 def test_request_changes_takes_a_call_with_once_above_the_step_that_it_names(tmp_path):
-    lookup = {
-        "name": "lookup",
-        "call": "gmail.get_item",
-        "with": {"item_id": "x"},
-        "actor": "owner",
-        "access": ["gmail.read"],
-        "once": True,
-    }
-
     def add_call(app):
-        app["workflows"][0]["steps"].insert(0, lookup)
+        app["workflows"][0]["steps"].insert(0, LOOKUP_ONCE)
         step(app, "review").update(requestChanges="draft")
 
     check_manifests([write_manifest(tmp_path, "lead-desk.yaml", add_call)])

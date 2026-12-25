@@ -71,7 +71,7 @@ workflows:
 """
 
 
-async def test_a_strip_leaves_the_list_of_a_file_without_counts_intact(
+async def test_a_strip_comes_first_and_the_rest_of_the_list_page_stays(
     manifests, declared_services, druks_db
 ):
     records = await load_records(manifests, druks_db, "plain_list", RECORDS)
@@ -658,7 +658,7 @@ def test_the_app_counts_only_from_a_record(tmp_path, declaration, key, reason):
         ('{field: total, description: "{{ record.name }}"}', "description", "names nothing"),
     ],
 )
-def test_a_metric_names_a_field_of_the_app(tmp_path, entry, key, reason):
+def test_the_check_refuses_an_invalid_app_metric(tmp_path, entry, key, reason):
     path = tmp_path / "tracker.yaml"
     path.write_text(
         "apiVersion: druks/v1\nkind: App\nname: tracker\n"

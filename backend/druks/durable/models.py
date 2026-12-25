@@ -1391,7 +1391,7 @@ class Artifact(Base, Uuid7Pk):
         # Platform-owned: write a call's declared renderable output into its dir and
         # record the descriptor on the call's step session. Idempotent per call
         # (unique fk) so a replayed step never double-records.
-        name = f"artifact.{'md' if kind == 'markdown' else 'txt'}"
+        name = "artifact.md" if kind == "markdown" else "artifact.txt"
         call_dir.mkdir(parents=True, exist_ok=True)
         (call_dir / name).write_text(content)
         artifact_id = await session.scalar(

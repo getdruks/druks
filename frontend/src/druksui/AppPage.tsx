@@ -163,19 +163,19 @@ function usePageSnapshot(app: string, path: string, filters: string) {
   const refreshError = failure?.key === key ? failure.error : undefined
   // The row of a cached page can be gone, and then the page has nothing true to show.
   const isGone = refreshError instanceof ApiError && refreshError.status === 404
-  const refreshFailed = !!refreshError && (needsFreshRead || isGone)
+  const hasRefreshFailed = !!refreshError && (needsFreshRead || isGone)
   return {
     data: needsFreshRead || isGone ? undefined : snapshot.data,
-    isLoading: snapshot.isLoading || (needsFreshRead && !refreshFailed),
-    isError: refreshFailed || (!hasCachedPage && snapshot.isError),
-    error: refreshFailed ? refreshError : snapshot.error,
+    isLoading: snapshot.isLoading || (needsFreshRead && !hasRefreshFailed),
+    isError: hasRefreshFailed || (!hasCachedPage && snapshot.isError),
+    error: hasRefreshFailed ? refreshError : snapshot.error,
     reread,
     refresh,
     retry() {
       if (isGone) {
         // The cached page shows a row that is gone, so the error stays until a read gives the page.
         refresh()
-      } else if (refreshFailed) {
+      } else if (hasRefreshFailed) {
         setFailure(undefined)
         refresh()
       } else {
@@ -257,7 +257,8 @@ export function AppPage({ app, page }: { app: string; page: string }) {
   if (listForms(snapshot.data.blocks).some((form) => form.layout === 'inplace' && !form.action.link)) {
     if (query.get('edit') === '1') {
       query.delete('edit')
-      cancelHref = location + (query.size ? `?${query}` : '') + window.location.hash
+      const address = query.size ? `${location}?${query}` : location
+      cancelHref = address + window.location.hash
     } else {
       query.set('edit', '1')
       editHref = `${location}?${query}${window.location.hash}`
@@ -265,7 +266,7 @@ export function AppPage({ app, page }: { app: string; page: string }) {
   }
 
   const { blocks, filters: pageFilters } = snapshot.data
-  const split = hasSplit(blocks)
+  const isSplit = hasSplit(blocks)
   const hasStrip = blocks[0]?.block === 'metrics' && pageFilters?.some((field) => field.field === 'radio')
   const heading = (
     <>
@@ -341,11 +342,11 @@ export function AppPage({ app, page }: { app: string; page: string }) {
         <Page
           inset
           parents={snapshot.data.parents}
-          scroll={split ? 'internal' : 'page'}
-          className={split ? 'dui-page dui-page-split' : 'dui-page'}
-          header={split ? heading : undefined}
+          scroll={isSplit ? 'internal' : 'page'}
+          className={isSplit ? 'dui-page dui-page-split' : 'dui-page'}
+          header={isSplit ? heading : undefined}
         >
-          {split ? null : heading}
+          {!isSplit && heading}
           {target && !gateRuns(snapshot.data.blocks).includes(target.run) && (
             <p role="alert">This input request is unavailable. Return to the Dashboard to open the current request.</p>
           )}
@@ -469,11 +470,10 @@ function PageFilters({ fields }: { fields: Field[] }) {
         resets={0}
         onChange={(name, value) => {
           const query = new URLSearchParams(search.startsWith('?') ? search.slice(1) : search)
-          const next = value == null || value === '' ? '' : String(value)
+          const next = String(value ?? '')
           if (next) query.set(name, next)
           else query.delete(name)
-          const qs = query.toString()
-          navigate(`${location}${qs ? `?${qs}` : ''}`, { replace: true })
+          navigate(query.size ? `${location}?${query}` : location, { replace: true })
         }}
       />
     </div>
