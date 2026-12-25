@@ -270,6 +270,7 @@ _hooked_workspace: ContextVar[Workspace | None] = ContextVar("_hooked_workspace"
 # A body parameter must not use these reserved names.
 _ACCOUNT_INPUT_KEY = "__account_id__"
 _CONVERSATION_INPUT_KEY = "__conversation_id__"
+_CALLED_INPUT_KEY = "__called__"
 
 # The DBOS event that names what a run waits on: a topic, or the reset of its quota.
 _WAITING_ON_EVENT = "waiting_on"
@@ -647,10 +648,12 @@ async def _park(
 
 
 async def _notify_account(workflow_id: str, subject: dict | None) -> None:
-    # A run that a chat started asks in that chat when the chat is active and its account
-    # can answer. The person then does not get the same buttons twice. Otherwise the
-    # approver gets the question, or else the run's account. The step runs also when it
-    # tells nobody, so a parked run replays its recorded steps in their order.
+    # A run with a chat asks in that chat when the chat is active and its account can
+    # answer. The person then does not get the same buttons twice. Otherwise the
+    # approver gets the question, or else the run's account. So does the person of a
+    # web chat that Druks made for the run: nothing else calls them to that chat. The
+    # step runs also when it tells nobody, so a parked run replays its recorded steps
+    # in their order.
     async def _create() -> str | None:
         async with step_session() as session:
             run = await session.get(Run, workflow_id)
@@ -659,7 +662,11 @@ async def _notify_account(workflow_id: str, subject: dict | None) -> None:
                 return
             if run.conversation_id:
                 conversation = await session.get(Conversation, run.conversation_id)
-                if conversation.is_active and run.is_answerable_by(conversation.account):
+                if (
+                    conversation.is_active
+                    and not conversation.is_web_workflow
+                    and run.is_answerable_by(conversation.account)
+                ):
                     return
             if approver := ask.get("approver"):
                 account_id = (await Account.get_for_username(session, approver)).id
@@ -731,10 +738,11 @@ async def _create_failure_notification(
         run = await session.get(Run, workflow_id)
         # The step reads the conversation when it runs. A run whose chat is still active
         # reported the failure there. Nobody reads the chat when a schedule starts the run,
-        # so its failure also goes where the account's notifications go.
+        # and nothing calls a person to a web chat that Druks made for the run. So such a
+        # failure also goes where the account's notifications go.
         if run.conversation_id and not run.schedule_id:
             conversation = await session.get(Conversation, run.conversation_id)
-            if conversation.is_active:
+            if conversation.is_active and not conversation.is_web_workflow:
                 return
         if subject and run.workflow._tells_a_failure_once:
             newest = await Run.list_for_subject(
@@ -774,10 +782,10 @@ async def _create_quota_wait_notification(
     async with step_session() as session:
         run = await session.get(Run, workflow_id)
         # A run whose chat is still active reported the wait there. Nobody reads the chat
-        # when a schedule starts the run.
+        # when a schedule starts the run, or a web chat that Druks made for the run.
         if run.conversation_id and not run.schedule_id:
             conversation = await session.get(Conversation, run.conversation_id)
-            if conversation.is_active:
+            if conversation.is_active and not conversation.is_web_workflow:
                 return
         local_time = resumes_at.astimezone(ZoneInfo(run.account.local_timezone))
         blocks = [
@@ -804,7 +812,7 @@ async def _replace_status(workflow_id: str, subject: dict | None, stack: Stack) 
             await status.replace(stack, run=run)
         else:
             account_id = None
-            # A run that no chat started reports where its account's notifications go.
+            # A run with no chat reports where its account's notifications go.
             if not run.conversation_id:
                 account_id = run.account_id
             status = await Notification.create(
@@ -822,8 +830,8 @@ async def _replace_status(workflow_id: str, subject: dict | None, stack: Stack) 
 
 
 async def _post_to_chat(workflow_id: str, name: str, post: Callable) -> None:
-    # A run that a chat's tool call started answers through chat. When post() returns
-    # the conversation, the conversation's agent takes its message from there.
+    # A run with a chat answers through chat. When post() returns the conversation, the
+    # conversation's agent takes its message from there.
     async def _post() -> str | None:
         async with step_session() as session:
             run = await session.get(Run, workflow_id)
@@ -1185,8 +1193,6 @@ async def _execute_run(
     subject: dict | None,
     account_id: str,
     body: Callable,
-    *,
-    conversation_id: str | None = None,
 ):
     # This creates the row. It then runs the body between its running event and its
     # finished or failed event. The create is idempotent. A scheduled run with no start()
@@ -1195,13 +1201,17 @@ async def _execute_run(
     # Every failure raises again, so that DBOS records the terminal ERROR that the
     # derived state reads. An operator cancel already carries its own reason and
     # terminal status. Druks raises it again as it is.
+    #
+    # The body of a run that no chat started can make its conversation, so each read of
+    # the conversation is from the instance.
+    workflow = current_workflow.get()
     async with step_session() as session:
         await Run.create_row(
             session,
             workflow_id=workflow_id,
             kind=kind,
             account_id=account_id,
-            conversation_id=conversation_id,
+            conversation_id=workflow.conversation_id,
         )
 
     async def record_failed(error: BaseException, code: str) -> None:
@@ -1213,7 +1223,7 @@ async def _execute_run(
         await _record_failure(
             workflow_id,
             subject=subject,
-            conversation_id=conversation_id,
+            conversation_id=workflow.conversation_id,
             failure=str(error),
             code=code,
         )
@@ -1245,7 +1255,7 @@ async def _execute_run(
         await record_failed(error, code="")
         raise
     await _emit_run_event(workflow_id, RunState.FINISHED, subject=subject, result=result)
-    if conversation_id:
+    if workflow.conversation_id:
         post = partial(report_result, result=result)
         await _post_to_chat(workflow_id, name="chat.report_result", post=post)
     return result
@@ -1486,8 +1496,11 @@ class Workflow:
         # The dispatcher binds the authenticated or default account before execution.
         self.account: Account
         self.account_id: str
-        # The chat conversation whose tool call started the run, if one did.
+        # The chat conversation of the run: the one whose tool call started the run, or
+        # the one that Druks made for a run that no chat started.
         self.conversation_id: str | None = None
+        # True for a run that a ``uses`` step started. Its caller takes its outputs.
+        self._is_called = False
         self.journal = self.journal_class()
         self._host: Host | None = None
         # The run's rig, once a call of this process used it. A replay holds none and never
@@ -1532,7 +1545,7 @@ class Workflow:
 
     async def report(self, blocks: list[Block]) -> None:
         """Show ``blocks`` as the status of the workflow, in place of the status before.
-        The first report posts the status in the chat that started the workflow, or else
+        The first report posts the status in the chat of the workflow, or else
         where its account's notifications go. Each later report edits that message. The
         report is a checkpoint. A replay of it changes nothing and sends nothing."""
         stack = Stack(blocks)
@@ -2145,9 +2158,11 @@ class Workflow:
         subject_key: str | None,
         account_id: str | None,
         actor: str | None = None,
+        is_called: bool = False,
     ) -> str:
         """What ``start`` does, from the identity and the key of the subject. It reads no
-        row of the subject, so a replay takes the same path when the row is gone."""
+        row of the subject, so a replay takes the same path when the row is gone.
+        ``is_called`` marks the start of a ``uses`` step."""
         if _in_step.get():
             raise WorkflowError(
                 "start() cannot run inside a @step, because DBOS starts a run only from a "
@@ -2176,6 +2191,8 @@ class Workflow:
                         "This agent was deleted. Start a new chat with another agent."
                     )
                 arguments[_CONVERSATION_INPUT_KEY] = conversation_id
+            if is_called:
+                arguments[_CALLED_INPUT_KEY] = True
             if not current_workflow.get(None):
                 await check_start_confirmation(
                     session, conversation, question=cls._get_start_question()
@@ -2422,6 +2439,7 @@ def _bind_instance(
     input_.pop(_ACCOUNT_INPUT_KEY, None)
     instance.account = account
     instance.account_id = account.id
+    instance._is_called = input_.pop(_CALLED_INPUT_KEY, False)
     instance.conversation_id = input_.pop(_CONVERSATION_INPUT_KEY, None)
     # The body's input validates again from its wire dict. A cron fires with no input. A
     # scheduled workflow must then give every parameter a default. Druks also sets the
@@ -2461,7 +2479,6 @@ async def _run_instance(cls: type[Workflow], subject: dict | None, input_: dict)
             subject=subject,
             account_id=instance.account_id,
             body=lambda: getattr(instance, cls._body_method)(**run_kwargs),
-            conversation_id=instance.conversation_id,
         )
     finally:
         current_account_id.reset(account_token)

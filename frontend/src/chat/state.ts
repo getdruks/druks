@@ -6,7 +6,7 @@ export interface ConversationSummary {
   id: string
   title: string | null
   isPinned: boolean
-  kind: 'default' | 'schedule' | 'onboarding' | 'preview'
+  kind: 'default' | 'workflow' | 'schedule' | 'onboarding' | 'preview'
   source: 'web' | 'whatsapp' | 'slack' | 'msteams' | 'github'
   userId: string | null
   userName: string

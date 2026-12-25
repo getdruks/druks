@@ -116,8 +116,12 @@ async def test_unclassified_application_failure_keeps_its_reason_and_run(
     async def fail():
         raise RuntimeError("The source document is missing")
 
-    with pytest.raises(RuntimeError, match="source document"):
-        await _execute_run(run.id, run.kind, note.identity, run.account_id, fail)
+    token = current_workflow.set(Summarize())
+    try:
+        with pytest.raises(RuntimeError, match="source document"):
+            await _execute_run(run.id, run.kind, note.identity, run.account_id, fail)
+    finally:
+        current_workflow.reset(token)
 
     account = await Account.get_or_create(druks_db, "op@example.com")
     feed = await list_feed(session=druks_db, topic="workflow.failed", account=account)

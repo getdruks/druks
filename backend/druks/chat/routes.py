@@ -305,7 +305,7 @@ async def read_thread(session: SessionDep) -> list[dict]:
     messages, oldest first. Each one has ts, user_id, user_name, text, and files, with
     each file's id, name, and content_type. It also has is_from_you (you wrote it) and
     is_from_user (the person you answer wrote it). chat_read_file reads one of the
-    files. A direct message has no thread."""
+    files. In a direct message, call this tool only from a thread."""
     conversation_id = current_conversation_id.get()
     if not conversation_id:
         raise HTTPException(
@@ -370,7 +370,8 @@ async def require_tag(
     ],
 ) -> None:
     """Require a tag from the person in the thread of the conversation this call comes
-    from, or stop requiring one. A tag is required until the person asks otherwise.
+    from, or stop requiring one. A tag is required until the person asks otherwise,
+    except in the thread that Druks made for a workflow of the person.
     While none is required, their untagged replies in the thread reach the agent that
     owns the thread. Everyone else in the thread still tags the bot."""
     conversation_id = current_conversation_id.get()

@@ -98,6 +98,16 @@ class Channel:
         raise NotImplementedError
 
     @classmethod
+    async def start_workflow_thread(
+        cls, session: AsyncSession, conversation: Conversation, message: Message
+    ) -> None:
+        """Post ``message`` where the account of the web conversation gets its
+        notifications, and move the conversation to the thread under it. The person
+        needs no tag there. A person that the channel cannot reach keeps the web
+        conversation."""
+        raise NotImplementedError
+
+    @classmethod
     def validate_fields(cls, fields: list[dict]) -> None:
         """Refuse the fields of the agent's form that the channel cannot show, with a
         FormError that says why. A channel takes every form unless it says otherwise."""
