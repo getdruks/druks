@@ -1215,8 +1215,11 @@ Steps = Annotated[list[WorkflowStep], AfterValidator(refuse_a_name_twice)]
 class EventRun(OnEvent):
     """The templates that tell Druks when and how to start a workflow from one event.
     ``subject`` gives the key of what the run is about: the key of the row of a workflow
-    with a record, or else of an item of the sign-in of the event."""
+    with a record, or else of an item of the sign-in of the event. ``actor`` gives the
+    id of the person that the workflow starts as, or a list of such ids, in place of the
+    sender of the event."""
 
+    actor: str = pydantic.Field("", min_length=1)
     subject: str = pydantic.Field("", min_length=1)
     inputs: dict[str, str] = {}
 

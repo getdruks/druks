@@ -1518,6 +1518,14 @@ def call(manifest, name, **arguments):
             "to_default_branch.",
         ),
         (
+            "osv-scan-dependencies.yaml",
+            lambda manifest: manifest.update(
+                runs={"onEvent": {"cloudflare.deployed": {"actor": "{{ event.sender }}"}}}
+            ),
+            "runs.onEvent.cloudflare.deployed.actor",
+            "Only an event from a webhook takes 'actor'. Remove 'actor'.",
+        ),
+        (
             "peer-tracker.yaml",
             lambda manifest: listen_to(manifest, {"workflow.finished": {}}),
             "workflows.2.runs.onEvent",
