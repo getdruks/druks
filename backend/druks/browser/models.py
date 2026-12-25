@@ -74,7 +74,7 @@ class BrowserProfile(Base, Uuid7Pk, SoftDelete):
         sqlalchemy.String(16), default=BrowserSessionStatus.NEEDS_LOGIN.value
     )
     payload_format: Mapped[str] = mapped_column(
-        sqlalchemy.String(16), default=BrowserProfilePayloadFormat.PROFILE_DIR.value
+        sqlalchemy.String(16), default=BrowserProfilePayloadFormat.STORAGE_STATE.value
     )
     payload: Mapped[SecretBytes] = EncryptedBytesField(default=b"")
     created_at: Mapped[datetime] = mapped_column(default=Base.utc_now)
@@ -195,15 +195,13 @@ class BrowserProfile(Base, Uuid7Pk, SoftDelete):
         self.last_used_at = Base.utc_now()
         await self.session.flush()
 
-    async def store_payload(
-        self, payload: bytes, *, payload_format: BrowserProfilePayloadFormat
-    ) -> None:
+    async def store_payload(self, payload: bytes) -> None:
         # A delete can land while a borrow or a sign-in window holds this row.
         # The locked read sees it, so a deleted profile never gets its state back.
         await self.session.refresh(self, ["deleted_at"], with_for_update=True)
         if self.is_active:
             self.payload = payload  # type: ignore[assignment] — the column takes plaintext in, hands SecretBytes back
-            self.payload_format = payload_format.value
+            self.payload_format = BrowserProfilePayloadFormat.STORAGE_STATE.value
             self.status = BrowserSessionStatus.READY.value
             self.last_refreshed_at = Base.utc_now()
             await self.session.flush()
@@ -211,6 +209,22 @@ class BrowserProfile(Base, Uuid7Pk, SoftDelete):
             # encrypted column's SecretBytes, so reload the column now — an
             # expired attribute can't lazy-load under the async session.
             await self.session.refresh(self, ["payload"])
+
+    async def convert_payload(self, payload: bytes) -> None:
+        """Replace a stored profile directory with the storage state that a browser read
+        out of it. Nobody signed in, so the status stays."""
+        # A new login or a delete can land while the browser reads the directory. The
+        # one statement leaves each of them as it is.
+        await self.session.execute(
+            sqlalchemy.update(BrowserProfile)
+            .where(
+                BrowserProfile.id == self.id,
+                BrowserProfile.is_active,
+                BrowserProfile.payload_format == BrowserProfilePayloadFormat.PROFILE_DIR.value,
+            )
+            .values(payload=payload, payload_format=BrowserProfilePayloadFormat.STORAGE_STATE.value)
+        )
+        await self.session.refresh(self, ["payload", "payload_format"])
 
     async def delete(self) -> None:
         """Mark the profile deleted and drop its state and the permissions on it. The row

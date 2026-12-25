@@ -67,8 +67,8 @@ class FakeBrowser:
 
     async def exec(self, command, *, timeout=None):
         self.commands.append(command)
-        if command[0] == "/work/session/session-export":
-            self.files["/work/session/out/state.tar.gz"] = b"exported-profile"
+        if command[:2] == ["/work/session/session-state", "export"]:
+            self.files["/work/session/out/state.json"] = b"exported-state"
             return subprocess.CompletedProcess(command, self.export_exit, "", "export stderr")
         return subprocess.CompletedProcess(command, self.launch_exit, "", "launch stderr")
 
@@ -137,7 +137,7 @@ async def stored_profile(
     profile = await BrowserProfile.create(
         db_session(), account=account, site=declaration.site, is_read_only=is_read_only
     )
-    await profile.store_payload(payload, payload_format=BrowserProfilePayloadFormat.STORAGE_STATE)
+    await profile.store_payload(payload)
     return profile
 
 
@@ -185,7 +185,7 @@ async def test_get_status_does_not_load_the_payload(person, notebook, monkeypatc
 
 async def test_borrow_yields_a_tunneled_cdp_url(borrow, notebook):
     browser = borrow
-    await stored_profile(notebook.journal)
+    profile = await stored_profile(notebook.journal)
 
     async with notebook.journal.cdp() as cdp_url:
         assert cdp_url == "http://127.0.0.1:43987"
@@ -194,13 +194,9 @@ async def test_borrow_yields_a_tunneled_cdp_url(borrow, notebook):
     assert browser.machine == Machine(provider="docker")
     assert browser.template == "browser-template"
     assert browser.egress == "public"
-    assert browser.files["/work/session/state.json"] == b"stored-state"
-    assert json.loads(browser.files["/work/session/state.meta.json"]) == {
-        "format": "storage_state",
-        "version": 1,
-    }
+    assert browser.files[f"/work/session/{profile.id}.json"] == b"stored-state"
     launch_script = browser.commands[0][2]
-    assert "session-launch --headed >/work/session/launch.log" in launch_script
+    assert f"session-launch --headed {profile.id} >/work/session/launch.log" in launch_script
     assert "DRUKS_BROWSER_CLIENT" not in launch_script
     assert "DRUKS_BROWSER_READ_ONLY" not in launch_script
     assert not await writer_locks()
@@ -233,12 +229,12 @@ async def test_headless_declaration_launches_headless(borrow):
     quiet = BrowserSession(site="journal.example")
     quiet.headless = True
     quiet.name = "notebook.quiet"
-    await stored_profile(quiet)
+    profile = await stored_profile(quiet)
 
     async with quiet.cdp():
         pass
 
-    assert "session-launch --headless >/work/session/launch.log" in browser.commands[0][2]
+    assert f"session-launch --headless {profile.id}" in browser.commands[0][2]
 
 
 async def test_borrow_launch_routes_through_the_proxy_when_the_scope_is_all(
@@ -287,11 +283,11 @@ async def test_persisting_borrow_locks_exports_and_stores(borrow, notebook):
         assert await writer_locks()
 
     assert not await writer_locks()
-    assert browser.commands[-1] == ["/work/session/session-export"]
+    assert browser.commands[-1] == ["/work/session/session-state", "export", row.id]
     db_session().expunge_all()
     stored = await db_session().get(BrowserProfile, row.id)
-    assert stored.payload.decrypt() == b"exported-profile"
-    assert stored.payload_format == BrowserProfilePayloadFormat.PROFILE_DIR.value
+    assert stored.payload.decrypt() == b"exported-state"
+    assert stored.payload_format == BrowserProfilePayloadFormat.STORAGE_STATE
 
 
 async def test_persisting_borrow_stores_nothing_after_a_delete(borrow, notebook):
@@ -336,12 +332,12 @@ async def test_each_person_borrows_their_own_profile(borrow, notebook, person):
     browser = borrow
     other = await Account.get_or_create(db_session(), "other@example.com")
     await stored_profile(notebook.journal, b"other-state", account_id=other.id)
-    await stored_profile(notebook.journal, b"own-state")
+    profile = await stored_profile(notebook.journal, b"own-state")
 
     async with notebook.journal.cdp():
         pass
 
-    assert browser.files["/work/session/state.json"] == b"own-state"
+    assert browser.files[f"/work/session/{profile.id}.json"] == b"own-state"
 
 
 async def test_another_person_s_profile_lends_no_login(borrow, notebook):
@@ -358,12 +354,12 @@ async def test_another_person_s_profile_lends_no_login(borrow, notebook):
 
 async def test_a_person_with_no_profile_borrows_the_shared_profile(borrow, notebook):
     browser = borrow
-    await stored_profile(notebook.journal, b"shared-state", is_shared=True)
+    profile = await stored_profile(notebook.journal, b"shared-state", is_shared=True)
 
     async with notebook.journal.cdp():
         pass
 
-    assert browser.files["/work/session/state.json"] == b"shared-state"
+    assert browser.files[f"/work/session/{profile.id}.json"] == b"shared-state"
 
 
 async def test_a_stale_own_profile_does_not_fall_back_to_the_shared_one(borrow, notebook):
@@ -455,7 +451,7 @@ async def test_signed_out_borrow_stamps_the_session_and_stores_nothing(borrow, n
     assert caught.value.profile_id == row.id
     db_session().expunge_all()
     assert (await db_session().get(BrowserProfile, row.id)).payload.decrypt() == b"live-state"
-    assert ["/work/session/session-export"] not in browser.commands
+    assert len(browser.commands) == 1
     assert not await writer_locks()  # the writer lock released on the way out
 
 
@@ -468,15 +464,10 @@ async def test_anonymous_borrow_needs_no_login(borrow, notebook):
         assert cdp_url == "http://127.0.0.1:43987"
 
     assert sorted(browser.files) == [
-        "/work/session/session-export",
         "/work/session/session-launch",
-        "/work/session/state.meta.json",
+        "/work/session/session-state",
     ]
-    assert json.loads(browser.files["/work/session/state.meta.json"]) == {
-        "format": "profile_dir",
-        "version": 0,
-    }
-    assert ["/work/session/session-export"] not in browser.commands
+    assert len(browser.commands) == 1
     assert not await writer_locks()  # no writer lock: nothing to serialize
     assert not await list_profiles()
 
@@ -745,4 +736,4 @@ async def test_cancelled_pinchtab_borrow_releases_everything(borrow, bridge_requ
     assert browser.listener.is_closed
     assert browser.is_released
     assert not await writer_locks()
-    assert ["/work/session/session-export"] not in browser.commands
+    assert len(browser.commands) == 1
