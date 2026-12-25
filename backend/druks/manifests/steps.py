@@ -63,6 +63,7 @@ from druks.accounts.models import Account
 from druks.agents.constants import AGENT_EVENT
 from druks.agents.models import Agent
 from druks.apps import App
+from druks.chat.service import start_workflow_conversation
 from druks.core.models import uuid7_str
 from druks.durable import FatalError, Run, RunState
 from druks.durable.constants import FOR_EACH_STEP
@@ -510,6 +511,15 @@ def declare_steps(
                     AGENT_EVENT,
                     self.agent_id,
                     serialization_type=WorkflowSerializationFormat.PORTABLE,
+                )
+            # The agent tells the outputs to the person of the run. A run that a chat
+            # started has its conversation. The caller of a called run takes its outputs.
+            if workflow.outputs and not self.conversation_id and not self._is_called:
+                self.conversation_id = await DBOS.run_step_async(
+                    StepOptions(name="chat.start_workflow_conversation"),
+                    start_workflow_conversation,
+                    self.workflow_id,
+                    self.agent_id,
                 )
         pin = None
         if repository_field or repository_input:
@@ -1685,7 +1695,7 @@ def declare_step(
         if listed is None:
             return
         if not for_each:
-            [started] = await start_listed(listed)
+            [started] = await start_listed(listed, is_called=True)
             result = await get_called_result(self, started)
             return await save_answer(self, result, fallbacks)
 
@@ -1702,7 +1712,8 @@ def declare_step(
             caller, checked = await getattr(self, f"{attribute}{FOR_EACH_STEP}")(
                 [listed[index] for index in pending]
             )
-            for index, entry in zip(pending, await start_listed(checked), strict=True):
+            started = await start_listed(checked, is_called=True)
+            for index, entry in zip(pending, started, strict=True):
                 entries[index] = entry
             if caller == self.workflow_id:
                 break
@@ -2181,10 +2192,11 @@ async def check_listed(
     return listed
 
 
-async def start_listed(listed: list[dict]) -> list[dict]:
+async def start_listed(listed: list[dict], *, is_called: bool = False) -> list[dict]:
     """Start a run for each start of ``listed`` that holds no ``reason``. Give each start
     with the id of its run as ``run``, or with why it did not start as ``reason``: what
     it held, why Druks refused the account, or that the chain of runs is too long.
+    ``is_called`` marks the starts of a ``uses`` step, which takes the outputs of each run.
 
     Call it in a workflow body, or in the session of a delivery, and never in a
     ``@step``. In a body, DBOS records each start as a child of the run, so a replay
@@ -2207,6 +2219,7 @@ async def start_listed(listed: list[dict]) -> list[dict]:
                 subject_key=entry["key"],
                 account_id=entry["account"],
                 actor=entry.get("actor"),
+                is_called=is_called,
             )
         except (PermissionDenied, FatalError) as error:
             entries.append(entry | {"reason": str(error)})

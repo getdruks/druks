@@ -1,6 +1,7 @@
 import json
 import logging
 import secrets
+from collections.abc import Callable
 from functools import partial
 
 import aiohttp
@@ -54,8 +55,8 @@ logger = logging.getLogger(__name__)
 
 def get_thread_id(message: dict) -> str:
     """Where a message lives, as the room and the thread in one id. A direct message
-    has none. A message at the top of a room starts a thread at itself."""
-    if message["channel_type"] == "im":
+    outside a thread has none. A message at the top of a room starts a thread at itself."""
+    if message["channel_type"] == "im" and not message.get("thread_ts"):
         return ""
     return f"{message['channel']}:{message.get('thread_ts') or message['ts']}"
 
@@ -73,6 +74,15 @@ class SlackChannel(Channel):
     reaction_ack = "eyes"
 
     @classmethod
+    async def get_user_id(cls, session: AsyncSession, account_id: str) -> str | None:
+        """The Slack user of the account, from its sign-in to Slack."""
+        sign_ins = await VaultSecret.list_account_connections(
+            session, audience=Audience.service(Slack.slug), account_id=account_id
+        )
+        if sign_ins:
+            return sign_ins[0].identity["subject"]
+
+    @classmethod
     async def list_rooms(
         cls, *, account: Account | None = None, members_only: bool = False
     ) -> list[dict]:
@@ -82,12 +92,9 @@ class SlackChannel(Channel):
         client = await Slack.get_client()
         rooms = sorted(await client.list_member_channels(), key=lambda room: room["name"])
         if account:
-            sign_ins = await VaultSecret.list_account_connections(
-                account.session, audience=Audience.service(Slack.slug), account_id=account.id
-            )
             shared_ids = set()
-            if sign_ins:
-                user_rooms = await client.list_member_channels(user=sign_ins[0].identity["subject"])
+            if user_id := await cls.get_user_id(account.session, account.id):
+                user_rooms = await client.list_member_channels(user=user_id)
                 shared_ids = {room["id"] for room in user_rooms}
             rooms = [
                 room
@@ -138,8 +145,9 @@ class SlackChannel(Channel):
         under a private link until the person connects their Slack account. A tag
         followed by an agent's name reaches the person's conversation with that agent. A
         tag that names none reaches the agent that owns the thread, or else the
-        channel's agent, or else the Bot. So does a reply with no tag, from a person who
-        turned the tag off for the thread.
+        channel's agent, or else the Bot. So does a reply in a direct message thread
+        that Druks started for a workflow, or a reply from a person whose tag is off in
+        a room thread. Each other reply in a direct message is a direct message.
 
         The tag of an automation, which is another app's bot or a workflow, reaches the
         default account once an admin accepted the automation, and the agent as a
@@ -148,7 +156,7 @@ class SlackChannel(Channel):
         thread_id = get_thread_id(message)
         mention = f"<@{row.identity['bot_user_id']}>"
         is_tagged = mention in message["text"]
-        is_addressed = not thread_id or is_tagged
+        is_addressed = message["channel_type"] == "im" or is_tagged
         if bot_id := message.get("bot_id"):
             automation = await Automation.get_or_none(
                 session, connection_id=row.id, source_id=bot_id
@@ -174,6 +182,17 @@ class SlackChannel(Channel):
                 if is_addressed:
                     await cls.send_link(message)
                 return
+        if (
+            message["channel_type"] == "im"
+            and thread_id
+            and not await Conversation.get_for_thread(
+                session, row, account_id=account.id, thread_id=thread_id
+            )
+        ):
+            # In a direct message, only a thread that Druks started for a workflow is a
+            # conversation of its own. A reply under each other message is for the
+            # direct conversation, which has the history.
+            thread_id = ""
         agent = None
         if is_tagged:
             # "@Druks, Security engineer" and "@Druks: Security engineer" name it too.
@@ -201,6 +220,7 @@ class SlackChannel(Channel):
             row,
             account=account,
             message=message,
+            thread_id=thread_id,
             agent_id=agent.id if agent else None,
         )
 
@@ -212,12 +232,13 @@ class SlackChannel(Channel):
         account: Account,
         message: dict,
         *,
+        thread_id: str,
         agent_id: str | None,
     ) -> Conversation:
         """Save the message in the account's conversation with the agent, or with the
-        Bot, for its place, and start its turn. Each file that the message carries is a Druks
-        file: the first on the message, each further one on a message of its own. A
-        message with no text and no file gives the agent nothing to read."""
+        Bot, in the thread ``thread_id``, and start its turn. Each file that the message
+        carries is a Druks file: the first on the message, each further one on a message
+        of its own. A message with no text and no file gives the agent nothing to read."""
         client = SlackClient(token=await Slack.get_bot_token())
         shares = message.get("files", [])
         # Every download first: a failed one then leaves no file on disk.
@@ -241,7 +262,7 @@ class SlackChannel(Channel):
             user_id=message.get("user") or message["bot_id"],
             user_name="",
             user_phone="",
-            thread_id=get_thread_id(message),
+            thread_id=thread_id,
             agent_id=agent_id,
         )
         # Else the agent takes the bot's own mention for the person that it answers.
@@ -263,11 +284,14 @@ class SlackChannel(Channel):
 
     @classmethod
     async def get_prompt_context(cls, session: AsyncSession, conversation: Conversation) -> dict:
-        """Whether the conversation is the top of a room, and whether the person must tag
-        the bot in its thread. The agent's prompt reads both."""
+        """Whether the conversation is the top of a room, whether other people write in
+        its thread, and whether the person must tag the bot there. The agent's prompt
+        reads them. A thread in a direct message has only its person."""
         room, _, thread_ts = conversation.thread_id.partition(":")
         return {
             "is_room": bool(room and not thread_ts),
+            # The id of a direct message starts with D.
+            "is_shared_thread": bool(room and not room.startswith("D")),
             "is_tag_required": await Conversation.is_tag_required_for_user(
                 session,
                 conversation.connection,
@@ -311,8 +335,8 @@ class SlackChannel(Channel):
             message["user"],
             LINK_MESSAGE.format(url=f"{endpoint}/api/chat/services/slack/link/{token}"),
         )
-        if thread_id := get_thread_id(message):
-            room, _, thread_ts = thread_id.partition(":")
+        if message["channel_type"] != "im":
+            room, _, thread_ts = get_thread_id(message).partition(":")
             await client.post_markdown(
                 room, UNLINKED_REPLY.format(user=message["user"]), thread_ts=thread_ts
             )
@@ -383,21 +407,51 @@ class SlackChannel(Channel):
         return {}
 
     @classmethod
+    async def start_workflow_thread(
+        cls, session: AsyncSession, conversation: Conversation, message: Message
+    ) -> None:
+        account = conversation.account
+        user_id = await cls.get_user_id(session, account.id)
+        # Without a sign-in, Druks cannot tell which Slack user answers in the thread.
+        if not user_id:
+            return
+        post = partial(
+            deliver_notification,
+            await Slack.get_client(),
+            body=message.body,
+            session=session,
+            account=account,
+            **await cls.get_sender(conversation),
+        )
+        try:
+            message.source_id = await cls._post_to_rooms(
+                [room for room in (account.notification_channel_id, user_id) if room], post
+            )
+        except DeliveryError as error:
+            # A post that Slack refuses does not stop the workflow. The web chat has the
+            # message.
+            logger.warning("Slack has no thread for conversation %s: %s", conversation.id, error)
+            return
+        conversation.source = ConversationSource.SLACK
+        conversation.connection_id = (await Slack.get()).id
+        conversation.user_id = user_id
+        # The id of the first message is the id of its thread, as ``get_thread_id`` gives it.
+        conversation.thread_id = message.source_id
+        conversation.is_tag_required = False
+
+    @classmethod
     async def create_room_conversation(
         cls, session: AsyncSession, *, account_id: str, agent_id: str | None, room: str
     ) -> Conversation:
         """The internal conversation at the top of the Slack channel that ``room`` names by
         id or by name. The bot and the person must both be members: Druks posts in a
         channel for nobody who is not in it."""
-        sign_ins = await VaultSecret.list_account_connections(
-            session, audience=Audience.service(Slack.slug), account_id=account_id
-        )
-        if not sign_ins:
+        user_id = await cls.get_user_id(session, account_id)
+        if not user_id:
             raise ValidationError(
                 "Druks does not know the person's Slack account. Ask them to connect Slack "
                 "in Druks first."
             )
-        user_id = sign_ins[0].identity["subject"]
         client = SlackClient(token=await Slack.get_bot_token())
         # A person writes #eng. Slack sends a mention as <#C0123ABCD|eng>.
         name = room.strip("<>").removeprefix("#").partition("|")[0]
@@ -493,12 +547,7 @@ class SlackChannel(Channel):
             if notification.is_acknowledged:
                 actions, fields, outcome = None, None, CLOSED_MESSAGE
         else:
-            sign_ins = await VaultSecret.list_account_connections(
-                session,
-                audience=Audience.service(Slack.slug),
-                account_id=notification.account_id,
-            )
-            user_id = sign_ins[0].identity["subject"] if sign_ins else None
+            user_id = await cls.get_user_id(session, account.id)
             rooms = [room for room in (account.notification_channel_id, user_id) if room]
             if not rooms:
                 return
@@ -537,6 +586,12 @@ class SlackChannel(Channel):
                 logger.warning("question %s left its thread: %s", notification.id, error)
             else:
                 return f"{posted['channel']}:{posted['ts']}"
+        return await cls._post_to_rooms(rooms, post)
+
+    @staticmethod
+    async def _post_to_rooms(rooms: list[str], post: Callable) -> str:
+        """Post in the first of ``rooms`` that takes the message, and give the Slack id
+        of the message."""
         try:
             posted = await post(rooms[0])
         except ChannelUnavailableError:
@@ -617,7 +672,7 @@ class SlackChannel(Channel):
         cls, session: AsyncSession, conversation: Conversation, message: Message, is_working: bool
     ) -> None:
         """Set Slack's status line while the agent works, or clear it. The line goes under the
-        conversation's thread. A DM has no thread, so the line goes under the person's message
+        conversation's thread. Outside a thread, the line goes under the person's message
         that the turn answers. A turn that a click starts answers the person's last message
         before it. A reply clears the line in a thread but not in a DM, so the end of each
         turn clears it. A failed call or a disconnected Slack only logs: the line never stops
@@ -710,7 +765,7 @@ class SlackChannel(Channel):
         room, _, thread_ts = conversation.thread_id.partition(":")
         if not thread_ts:
             raise ChannelHasNoThreadsError(
-                "A direct message or the top of a room has no thread to read."
+                "A direct message outside a thread or the top of a room has no thread to read."
             )
         client = SlackClient(token=await Slack.get_bot_token())
         messages = await client.list_replies(
@@ -748,10 +803,12 @@ class SlackChannel(Channel):
         Slack id, as its bytes, name, and content type."""
         room, _, _ = conversation.thread_id.partition(":")
         if not room:
-            raise ChannelHasNoThreadsError("A direct message has no thread to read.")
+            raise ChannelHasNoThreadsError(
+                "A direct message outside a thread has no thread to read."
+            )
         client = SlackClient(token=await Slack.get_bot_token())
         shared = (await client.files_info(file=file_id))["file"]
-        if room not in shared["channels"] + shared["groups"]:
+        if room not in shared["channels"] + shared["groups"] + shared["ims"]:
             raise FileNotInThreadError(
                 f"File {file_id} is not shared where this thread lives. "
                 "Give the id of a file that the thread lists."

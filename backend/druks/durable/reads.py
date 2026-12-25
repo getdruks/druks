@@ -150,8 +150,8 @@ async def get_subject_response(
 async def list_active_runs_for_conversation(
     session: AsyncSession, conversation_id: str
 ) -> list[ActiveRunResponse]:
-    """The runs that the conversation started and that still work or wait, each with
-    what it does now."""
+    """The runs of the conversation that still work or wait, each with what it does
+    now: the runs that it started, and the run that Druks made it for."""
     return [
         ActiveRunResponse.model_validate(run)
         for run in await Run.list_active_for_conversation(session, conversation_id)

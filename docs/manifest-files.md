@@ -2953,6 +2953,13 @@ A Workflow file takes `agent` too. A `uses` step on a Workflow file starts a
 workflow of its own, and the steps of that workflow work as the agent of that
 file. They work as no saved agent when that file has no `agent`.
 
+When the workflow has outputs and no chat started it, Druks makes a
+[conversation with the agent](chat.md#start-a-workflow-from-a-chat) for the
+account of the workflow. The agent tells the outputs to the person there, and
+the person answers the agent there. A workflow with no outputs gets no
+conversation. A workflow that a `uses` step started gets none either, because
+its caller takes its outputs.
+
 The workflow finds the agent one time, after it starts and before its first
 box. A retry keeps that agent. The workflow fails there in these cases, and the
 failure names the slug, the input or the field that gave it, and the case:
