@@ -125,6 +125,8 @@ function BlockContent({ block }: { block: Block }) {
         />
       )
     case 'gate_controls':
+      // The question or the failure of a listed row shows on the page of that row.
+      if (block.status.row) return null
       if (target && target.run !== block.status.run) return null
       if (workState(block.status) === 'stopped') {
         return <WorkflowFailure key={block.status.run} status={block.status} />
@@ -237,7 +239,7 @@ function BlockContent({ block }: { block: Block }) {
       return <CardsDrop block={block} drop={block.drop} />
     case 'section': {
       const decision = !question && block.blocks.some(
-        (insideBlock) => insideBlock.block === 'gate_controls' && insideBlock.status.gate,
+        (insideBlock) => insideBlock.block === 'gate_controls' && !insideBlock.status.row && insideBlock.status.gate,
       )
       return (
         <section

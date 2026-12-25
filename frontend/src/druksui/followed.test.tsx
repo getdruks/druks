@@ -188,6 +188,68 @@ describe('a row header', () => {
     }
   }
 
+  const reply = {
+    block: 'link', label: 'Quote', page: '', url: '', arguments: {},
+    subject: { subjectType: 'reply', subjectId: '4' },
+  } as const
+
+  it.each([
+    [null, null, 'Won'],
+    ['finished', null, 'Won'],
+    ['parked', 'review', 'Quote needs you'],
+    ['failed', null, 'Quote failed'],
+  ] as const)('shows %s work or the default in the header and cell', async (state, gate, words) => {
+    const page = row({ state, gate, row: gate || state === 'failed' ? reply : undefined })
+    const status = { ...page.status, default: 'Won' }
+    renderPage({
+      ...page,
+      status,
+      blocks: [{
+        block: 'table', title: '',
+        columns: [{ label: 'Lead', align: 'start' }, { label: 'Status', align: 'start' }],
+        rows: [{
+          cells: [{ value: 'text', text: 'One', description: '', link: null }, status],
+          detail: '', key: '',
+        }],
+        empty: null, select: '', actions: [],
+      }],
+    })
+
+    const heading = await screen.findByRole('heading', { name: /Note 7/ })
+    const badge = within(heading).getByText(words)
+    if (words === 'Won') expect(badge.className).toBe('druks-badge druks-badge--tinted')
+    expect(screen.getByRole('cell').textContent).toBe(words)
+  })
+
+  it.each([
+    ['parked', 'review'],
+    ['failed', null],
+  ] as const)('keeps the card for a %s reply off the page that lists it', async (state, gate) => {
+    renderPage(overview({ state, gate, row: reply }))
+
+    await screen.findByRole('heading', { name: /Note 7/ })
+    expect(api.getGate).not.toHaveBeenCalled()
+    expect(screen.queryByText('Make roadmap failed')).toBeNull()
+  })
+
+  it('links the address of an editable field while the form shows its values', async () => {
+    const address = 'https://example.org/desk'
+    renderPage(snapshot([{
+      block: 'form', title: 'Details', description: '', submit: 'button', layout: 'inplace', extraActions: [],
+      fields: [{
+        field: 'text', label: 'Address', name: 'address', value: address, placeholder: '', helpText: '', isRequired: false,
+      }],
+      action: {
+        block: 'action', label: 'Save', operation: 'edit_product', arguments: { row_id: '7' },
+        fields: [], tone: 'default', link: null, confirm: '', refresh: 'page',
+      },
+    }]))
+
+    const link = await screen.findByRole('link', { name: `${address} (opens in a new tab)` })
+    expect(link.getAttribute('href')).toBe(address)
+    expect(link.getAttribute('target')).toBe('_blank')
+  })
+
   it('shows the reason and the time since the workflow failed', async () => {
     const finishedAt = new Date(Date.now() - 5 * 24 * 60 * 60 * 1000).toISOString()
     renderPage(overview({ state: 'failed', failure: 'The file is missing.', finishedAt, canRetry: true }))

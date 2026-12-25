@@ -72,19 +72,23 @@ export function Datum({ value }: { value: Value }) {
 
 /** The state of the work on one subject. It shows "Needs you" for an open question.
  * The phase or the app's working word appears above the workflow name and start time.
- * It shows "Failed" with the reason when work stops. Otherwise it shows no word. */
-export function SubjectStatus({ value: { status, working }, isInHeader = false }: {
+ * It shows "Failed" with the reason when work stops. Otherwise it shows the default. */
+export function SubjectStatus({ value: { status, working, default: fallback }, isInHeader = false }: {
   value: SubjectStatusValue
   isInHeader?: boolean
 }) {
   const { timezone } = useFormatters()
   const state = workState(status)
-  if (!status || !state || state === 'finished') return null
+  if (!status || !state || state === 'finished') {
+    if (!fallback) return null
+    const className = isInHeader ? 'druks-badge druks-badge--tinted' : 'dui-subject-status'
+    return <span className={className}>{fallback}</span>
+  }
 
-  const { failure, phase, phaseEndsAt } = status
+  const { failure, phase, phaseEndsAt, row } = status
   const { label, tone } = {
-    waiting: { label: 'Needs you', tone: 'warning' },
-    stopped: { label: 'Failed', tone: 'danger' },
+    waiting: { label: row ? `${row.label} needs you` : 'Needs you', tone: 'warning' },
+    stopped: { label: row ? `${row.label} failed` : 'Failed', tone: 'danger' },
     working: { label: working, tone: 'info' },
   }[state]
   if (isInHeader) {
@@ -95,7 +99,7 @@ export function SubjectStatus({ value: { status, working }, isInHeader = false }
     return (
       <span className="dui-value">
         <span className="dui-subject-status dui-status-danger">{label}</span>
-        {failure && <span className="dui-value-desc">{failure}</span>}
+        {!row && failure && <span className="dui-value-desc">{failure}</span>}
       </span>
     )
   }

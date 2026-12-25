@@ -1,0 +1,501 @@
+import pytest
+import yaml
+from druks import ui
+from druks.accounts.models import Account
+from druks.manifests.check import check_manifests
+from druks.manifests.exceptions import ManifestError
+from druks.testing import asgi_client, seed_run
+from sqlalchemy import event
+from test_manifest_apps import (
+    APP_FILE,
+    add_row,
+    call_as,
+    load_records,
+    mount_app_files,
+    read_cells,
+    read_question_card,
+    read_row_form,
+    read_table,
+    seed_question,
+)
+
+DESK = """
+records:
+  - name: Lead
+    fields:
+      - {name: company, type: text, key: true}
+      - {name: stage, choices: [New, Won], status: true}
+      - {name: replies, type: Reply, many: true}
+  - name: Reply
+    fields:
+      - {name: code, type: slug, key: true}
+      - {name: title, title: true}
+      - {name: message, type: text}
+      - {name: approval, type: approval, of: [message]}
+      - {name: stage, type: text, status: true}
+workflows:
+  - name: follow_up
+    record: Lead
+    steps:
+      - {name: read, run: "true"}
+  - name: review_reply
+    record: Reply
+    label: Review reply
+    steps:
+      - {name: review, ask: [message], approves: approval}
+"""
+
+TRACKER = """
+records:
+  - name: Product
+    fields:
+      - {name: name, type: text, key: true, editable: true}
+      - {name: address, type: text}
+"""
+
+
+def get_desk_with_bids(owner):
+    desk = yaml.safe_load(DESK)
+    record = next(record for record in desk["records"] if record["name"] == owner)
+    record["fields"].append({"name": "bids", "type": "Bid", "many": True})
+    desk["records"].append(
+        {"name": "Bid", "fields": [{"name": "item", "type": "text", "key": True}]}
+    )
+    desk["workflows"].append(
+        {"name": "price", "record": "Bid", "steps": [{"name": "read", "run": "true"}]}
+    )
+    return yaml.safe_dump(desk)
+
+
+async def add_lead(manifests, session, name, desk=DESK):
+    records = await load_records(manifests, session, name, desk)
+    lead_id = await add_row(session, records.Lead, {"company": "One", "stage": "Won"})
+    return records, await session.get(records.Lead, lead_id)
+
+
+async def add_reply(session, records, lead, title="Quote"):
+    values = {"_lead_id": lead.id, "code": title.lower(), "title": title, "stage": "Draft"}
+    reply_id = await add_row(session, records.Reply, values)
+    return await session.get(records.Reply, reply_id)
+
+
+def get_status_cell(page):
+    [section] = page["blocks"]
+    table = section["blocks"][0]
+    [row] = table["rows"]
+    return row["cells"][-1]
+
+
+async def test_the_status_column_replaces_the_stage_column(manifests, declared_services, druks_db):
+    await add_lead(manifests, druks_db, "lead_columns")
+    async with asgi_client(mount_app_files()) as client:
+        page = (await client.get("/api/lead_columns/pages/lead")).json()
+
+    columns, _ = read_table(page, "lead")
+    assert columns == ["Company", "Replies", "Status"]
+    assert get_status_cell(page)["default"] == "Won"
+
+
+async def test_the_header_uses_the_stage_and_details_keeps_it(
+    manifests, declared_services, druks_db
+):
+    _, lead = await add_lead(manifests, druks_db, "lead_stage")
+    async with asgi_client(mount_app_files()) as client:
+        page = (await client.get(f"/api/lead_stage/pages/lead/{lead.id}")).json()
+
+    assert ui.SubjectStatus.model_validate(page["status"]).to_markdown() == "Won"
+    details = page["blocks"][0]["blocks"][-1]
+    facts = details["blocks"][0]["facts"]
+    assert next(fact for fact in facts if fact["label"] == "Stage")["value"]["text"] == "Won"
+
+
+async def test_the_list_tab_uses_the_stage_of_the_reply(manifests, declared_services, druks_db):
+    records, lead = await add_lead(manifests, druks_db, "reply_stage")
+    await add_reply(druks_db, records, lead)
+    async with asgi_client(mount_app_files()) as client:
+        page = (await client.get(f"/api/reply_stage/pages/lead/{lead.id}/replies")).json()
+
+    assert get_status_cell(page)["default"] == "Draft"
+
+
+@pytest.mark.parametrize(
+    ("state", "words"),
+    [("parked", "Needs you"), ("running", "Working"), ("failed", "Failed"), ("finished", "Won")],
+)
+async def test_work_on_the_lead_comes_before_its_stage(
+    manifests, declared_services, druks_db, state, words
+):
+    name = f"lead_{state}"
+    _, lead = await add_lead(manifests, druks_db, name)
+    caller = await Account.get_or_create(druks_db, "ana@example.com")
+
+    if state == "parked":
+        await seed_question(druks_db, f"{name}.follow_up", lead, caller)
+    else:
+        await seed_run(druks_db, kind=f"{name}.follow_up", subject=lead, state=state)
+    async with call_as(caller) as client:
+        page = (await client.get(f"/api/{name}/pages/lead/{lead.id}")).json()
+
+    assert page["status"]["default"] == "Won"
+    assert ui.SubjectStatus.model_validate(page["status"]).to_markdown() == words
+
+
+async def test_the_list_and_header_name_the_reply_that_waits(
+    manifests, declared_services, druks_db
+):
+    desk = DESK.replace(", status: true", "")
+    records, lead = await add_lead(manifests, druks_db, "lead_wait", desk)
+    reply = await add_reply(druks_db, records, lead)
+    caller = await Account.get_or_create(druks_db, "ana@example.com")
+    await seed_question(druks_db, "lead_wait.review_reply", reply, caller)
+    async with call_as(caller) as client:
+        listing = (await client.get("/api/lead_wait/pages/lead")).json()
+        page = (await client.get(f"/api/lead_wait/pages/lead/{lead.id}")).json()
+
+    for value in (get_status_cell(listing), page["status"]):
+        assert ui.SubjectStatus.model_validate(value).to_markdown() == "Quote needs you"
+        assert value["status"]["row"]["subject"] == {
+            "subjectType": "reply",
+            "subjectId": str(reply.id),
+        }
+
+
+async def test_the_card_of_the_lead_names_the_reply_and_the_reply_has_the_question(
+    manifests, declared_services, druks_db
+):
+    records, lead = await add_lead(manifests, druks_db, "reply_card")
+    reply = await add_reply(druks_db, records, lead)
+    caller = await Account.get_or_create(druks_db, "ana@example.com")
+    question = await seed_question(druks_db, "reply_card.review_reply", reply, caller)
+    async with call_as(caller) as client:
+        owner = (await client.get(f"/api/reply_card/pages/lead/{lead.id}")).json()
+        tab = (await client.get(f"/api/reply_card/pages/lead/{lead.id}/replies")).json()
+        page = (await client.get(f"/api/reply_card/pages/reply/{reply.id}")).json()
+
+    # The shell shows no card for a status that names another row.
+    assert read_question_card(owner)["status"]["row"]["label"] == "Quote"
+    assert not owner["questionLinks"]
+    assert ui.SubjectStatus.model_validate(get_status_cell(tab)).to_markdown() == "Needs you"
+    card = read_question_card(page)
+    assert (card["status"]["run"], "row" in card["status"]) == (question.id, False)
+
+
+async def test_a_failed_reply_precedes_work_but_keeps_its_own_failure_card(
+    manifests, declared_services, druks_db
+):
+    records, lead = await add_lead(manifests, druks_db, "reply_failure")
+    active_reply = await add_reply(druks_db, records, lead, "Offer")
+    failed_reply = await add_reply(druks_db, records, lead)
+    await seed_run(druks_db, kind="reply_failure.review_reply", subject=active_reply)
+    failure = await seed_run(
+        druks_db, kind="reply_failure.review_reply", subject=failed_reply, state="failed"
+    )
+    async with asgi_client(mount_app_files()) as client:
+        page = (await client.get(f"/api/reply_failure/pages/lead/{lead.id}")).json()
+        listing = (await client.get("/api/reply_failure/pages/lead")).json()
+        reply = (await client.get(f"/api/reply_failure/pages/reply/{failed_reply.id}")).json()
+
+    for value in (page["status"], get_status_cell(listing), read_question_card(page)):
+        assert value["status"]["row"]["label"] == "Quote"
+    assert ui.SubjectStatus.model_validate(page["status"]).to_markdown() == "Quote failed"
+    card = read_question_card(reply)
+    assert (card["status"]["run"], "row" in card["status"]) == (failure.id, False)
+
+
+async def test_the_first_question_for_the_caller_precedes_a_failure(
+    manifests, declared_services, druks_db
+):
+    records, lead = await add_lead(manifests, druks_db, "reply_order")
+    caller = await Account.get_or_create(druks_db, "ana@example.com")
+    failed_reply = await add_reply(druks_db, records, lead, "Offer")
+    first_reply = await add_reply(druks_db, records, lead, "Quote")
+    second_reply = await add_reply(druks_db, records, lead, "Invoice")
+    await seed_run(druks_db, kind="reply_order.review_reply", subject=failed_reply, state="failed")
+    for reply in (second_reply, first_reply):
+        await seed_question(druks_db, "reply_order.review_reply", reply, caller)
+    async with call_as(caller) as client:
+        page = (await client.get("/api/reply_order/pages/lead")).json()
+
+    assert get_status_cell(page)["status"]["row"]["label"] == "Quote"
+
+
+async def test_two_lists_give_the_lead_a_state_in_tab_order(manifests, declared_services, druks_db):
+    records, lead = await add_lead(manifests, druks_db, "lead_bids", get_desk_with_bids("Lead"))
+    bid_id = await add_row(druks_db, records.Bid, {"_lead_id": lead.id, "item": "Desk"})
+    bid = await druks_db.get(records.Bid, bid_id)
+    await seed_run(druks_db, kind="lead_bids.price", subject=bid, state="failed")
+    await add_reply(druks_db, records, lead, "Offer")
+    reply = await add_reply(druks_db, records, lead)
+    await seed_run(druks_db, kind="lead_bids.review_reply", subject=reply, state="failed")
+
+    async with asgi_client(mount_app_files()) as client:
+        page = (await client.get(f"/api/lead_bids/pages/lead/{lead.id}")).json()
+
+    assert page["status"]["status"]["row"]["label"] == "Quote"
+
+
+async def test_another_persons_question_gives_no_state(manifests, declared_services, druks_db):
+    records, lead = await add_lead(manifests, druks_db, "reply_caller")
+    reply = await add_reply(druks_db, records, lead)
+    ana = await Account.get_or_create(druks_db, "ana@example.com")
+    bo = await Account.get_or_create(druks_db, "bo@example.com")
+    await seed_question(druks_db, "reply_caller.review_reply", reply, bo)
+    async with call_as(ana) as client:
+        page = (await client.get("/api/reply_caller/pages/lead")).json()
+
+    assert ui.SubjectStatus.model_validate(get_status_cell(page)).to_markdown() == "Won"
+
+
+async def test_only_visible_replies_give_the_lead_a_state(
+    manifests, declared_services, druks_db, monkeypatch
+):
+    records, lead = await add_lead(manifests, druks_db, "reply_visibility")
+    private_reply = await add_reply(druks_db, records, lead, "Private")
+    shared_reply = await add_reply(druks_db, records, lead, "Shared")
+    for reply in (private_reply, shared_reply):
+        await seed_run(
+            druks_db, kind="reply_visibility.review_reply", subject=reply, state="failed"
+        )
+    monkeypatch.setattr(
+        records.Reply,
+        "is_visible_to",
+        classmethod(lambda model, account: model.id != private_reply.id),
+    )
+    async with asgi_client(mount_app_files()) as client:
+        page = (await client.get("/api/reply_visibility/pages/lead")).json()
+
+    assert get_status_cell(page)["status"]["row"]["label"] == "Shared"
+
+
+async def test_work_on_the_lead_wins_over_a_reply_that_waits(
+    manifests, declared_services, druks_db
+):
+    records, lead = await add_lead(manifests, druks_db, "own_work")
+    reply = await add_reply(druks_db, records, lead)
+    caller = await Account.get_or_create(druks_db, "ana@example.com")
+    await seed_question(druks_db, "own_work.review_reply", reply, caller)
+    await seed_run(druks_db, kind="own_work.follow_up", subject=lead)
+    async with call_as(caller) as client:
+        page = (await client.get("/api/own_work/pages/lead")).json()
+
+    assert ui.SubjectStatus.model_validate(get_status_cell(page)).to_markdown() == "Working"
+
+
+async def test_work_below_the_reply_stops_at_the_reply(manifests, declared_services, druks_db):
+    records, lead = await add_lead(manifests, druks_db, "reply_bids", get_desk_with_bids("Reply"))
+    reply = await add_reply(druks_db, records, lead)
+    bid_id = await add_row(druks_db, records.Bid, {"_reply_id": reply.id, "item": "Desk"})
+    bid = await druks_db.get(records.Bid, bid_id)
+    await seed_run(druks_db, kind="reply_bids.price", subject=bid, state="failed")
+
+    async with asgi_client(mount_app_files()) as client:
+        page = (await client.get(f"/api/reply_bids/pages/lead/{lead.id}/replies")).json()
+
+    assert ui.SubjectStatus.model_validate(page["status"]).to_markdown() == "Won"
+    assert ui.SubjectStatus.model_validate(get_status_cell(page)).to_markdown() == "Desk failed"
+
+
+async def test_each_page_that_shows_the_state_of_a_lead_reads_again_with_the_dock(
+    manifests, declared_services, druks_db
+):
+    records, lead = await add_lead(manifests, druks_db, "reply_changes")
+    reply = await add_reply(druks_db, records, lead)
+    async with asgi_client(mount_app_files()) as client:
+        for path in ("lead", f"lead/{lead.id}", f"lead/{lead.id}/replies"):
+            page = (await client.get(f"/api/reply_changes/pages/{path}")).json()
+            assert page["isRefreshedWithDock"]
+        # The page of a reply lists no row with a state.
+        page = (await client.get(f"/api/reply_changes/pages/reply/{reply.id}")).json()
+        assert "isRefreshedWithDock" not in page
+        await seed_run(druks_db, kind="reply_changes.review_reply", subject=reply)
+        page = (await client.get(f"/api/reply_changes/pages/lead/{lead.id}")).json()
+
+    work = page["status"]["status"]
+    assert (work["state"], work["label"]) == ("running", "Review reply")
+
+
+async def test_a_list_reads_the_same_number_of_queries_for_one_lead_and_many(
+    manifests, declared_services, druks_db
+):
+    records = await load_records(manifests, druks_db, "lead_queries", DESK)
+    queries = []
+
+    def record_query(connection, cursor, statement, parameters, context, executemany):
+        queries.append(statement)
+
+    connection = druks_db.bind.sync_connection
+    counts = []
+    async with asgi_client(mount_app_files()) as client:
+        for companies in (["One"], ["Two", "Three", "Four", "Five"]):
+            for company in companies:
+                lead_id = await add_row(druks_db, records.Lead, {"company": company})
+                lead = await druks_db.get(records.Lead, lead_id)
+                reply = await add_reply(druks_db, records, lead)
+                await seed_run(druks_db, kind="lead_queries.review_reply", subject=reply)
+            queries.clear()
+            event.listen(connection, "before_cursor_execute", record_query)
+            try:
+                page = (await client.get("/api/lead_queries/pages/lead")).json()
+            finally:
+                event.remove(connection, "before_cursor_execute", record_query)
+            counts.append(len(queries))
+    rows = page["blocks"][0]["blocks"][0]["rows"]
+    assert [row["cells"][-1]["status"]["label"] for row in rows] == ["Review reply"] * 5
+    assert 0 < counts[0] == counts[1]
+
+
+async def test_the_product_header_names_the_host_without_www(
+    manifests, declared_services, druks_db
+):
+    tracker = TRACKER.replace(
+        "    fields:", '    url: "https://www.example.org/{{ record.name }}"\n    fields:'
+    )
+    records = await load_records(manifests, druks_db, "product_site", tracker)
+    product = await add_row(druks_db, records.Product, {"name": "desk"})
+    async with asgi_client(mount_app_files()) as client:
+        page = (await client.get(f"/api/product_site/pages/product/{product}")).json()
+
+    [link] = page["controls"]
+    assert (link["label"], link["url"]) == ("Open on example.org", "https://www.example.org/desk")
+
+
+async def test_the_link_of_the_header_can_read_a_count(manifests, declared_services, druks_db):
+    desk = yaml.safe_load(DESK)
+    record = desk["records"][0]
+    record["url"] = "https://desk.example/{{ record.company }}/{{ record.total }}"
+    record["fields"].append({"name": "total", "type": "number", "count": "replies"})
+    records, lead = await add_lead(manifests, druks_db, "lead_site", yaml.safe_dump(desk))
+    await add_reply(druks_db, records, lead)
+    async with asgi_client(mount_app_files()) as client:
+        page = (await client.get(f"/api/lead_site/pages/lead/{lead.id}")).json()
+        tab = (await client.get(f"/api/lead_site/pages/lead/{lead.id}/replies")).json()
+
+    *_, link = page["controls"]
+    assert (link["label"], link["url"]) == ("Open on desk.example", "https://desk.example/One/1")
+    # The header has its controls on Overview only.
+    assert not tab["controls"]
+
+
+@pytest.mark.parametrize(
+    "address", [None, "ftp://example.org", "http://[", "https://a.org and https://b.org"]
+)
+async def test_the_header_omits_a_link_without_one_web_address(
+    manifests, declared_services, druks_db, address
+):
+    tracker = TRACKER.replace("    fields:", '    url: "{{ record.address }}"\n    fields:')
+    records = await load_records(manifests, druks_db, "product_address", tracker)
+    product = await add_row(druks_db, records.Product, {"name": "desk", "address": address})
+    async with asgi_client(mount_app_files()) as client:
+        page = (await client.get(f"/api/product_address/pages/product/{product}")).json()
+
+    assert not page["controls"]
+
+
+async def test_a_plain_address_links_from_details_and_the_list_without_a_url_key(
+    manifests, declared_services, druks_db
+):
+    records = await load_records(manifests, druks_db, "plain_address", TRACKER)
+    address = "http://example.org/desk"
+    product = await add_row(druks_db, records.Product, {"name": "desk", "address": address})
+    async with asgi_client(mount_app_files()) as client:
+        listing = (await client.get("/api/plain_address/pages/product")).json()
+        page = (await client.get(f"/api/plain_address/pages/product/{product}")).json()
+
+    [table] = listing["blocks"][0]["blocks"]
+    assert read_cells(table)[0][1] == (address, address)
+    form, _ = read_row_form(page)
+    value = form["fields"][1]["value"]
+    assert (value["text"], value["link"]["url"]) == (address, address)
+
+
+async def test_an_address_that_names_a_row_without_a_page_opens_the_site(
+    manifests, declared_services, druks_db
+):
+    tracker = (
+        TRACKER
+        + """
+      - {name: sites, type: Site, many: true}
+  - name: Site
+    fields:
+      - {name: address, type: text, key: true}
+"""
+    )
+    records = await load_records(manifests, druks_db, "product_sites", tracker)
+    product = await add_row(druks_db, records.Product, {"name": "desk"})
+    address = "https://example.org/desk"
+    await add_row(druks_db, records.Site, {"_product_id": product, "address": address})
+    async with asgi_client(mount_app_files()) as client:
+        page = (await client.get(f"/api/product_sites/pages/product/{product}/sites")).json()
+
+    [table] = page["blocks"][0]["blocks"]
+    assert read_cells(table) == [[(address, address)]]
+
+
+@pytest.mark.parametrize(
+    ("field", "reason"),
+    [
+        ({"type": "number"}, "Give the status field type 'text'"),
+        ({"type": "text", "many": True}, "Remove 'many'"),
+        ({"type": "text", "key": True}, "separate text field"),
+        ({"title": True}, "separate text field"),
+        ({"type": "number", "count": "replies"}, "counted field"),
+    ],
+)
+def test_the_check_refuses_an_invalid_status_field(tmp_path, field, reason):
+    app = yaml.safe_load(APP_FILE + DESK)
+    fields = app["records"][0]["fields"]
+    if field.get("key"):
+        fields[0].pop("key")
+    fields[1] = {"name": "stage", "status": True, **field}
+    path = tmp_path / "desk.yaml"
+    path.write_text(yaml.safe_dump(app))
+
+    with pytest.raises(ManifestError) as refused:
+        check_manifests([path])
+
+    assert "records.0.fields.1.status:" in str(refused.value)
+    assert reason in str(refused.value)
+
+
+def test_the_check_refuses_two_status_fields(tmp_path):
+    app = yaml.safe_load(APP_FILE + DESK)
+    app["records"][0]["fields"].append({"name": "progress", "type": "text", "status": True})
+    path = tmp_path / "desk.yaml"
+    path.write_text(yaml.safe_dump(app))
+
+    with pytest.raises(ManifestError, match="Keep 'status' on one field"):
+        check_manifests([path])
+
+
+def test_the_check_refuses_a_status_without_a_workflow(tmp_path):
+    path = tmp_path / "tracker.yaml"
+    path.write_text(APP_FILE + TRACKER.replace("name: address,", "name: address, status: true,"))
+
+    with pytest.raises(ManifestError, match="No workflow works on 'Product'"):
+        check_manifests([path])
+
+
+def test_the_check_refuses_a_status_on_the_app(tmp_path):
+    app = yaml.safe_load(APP_FILE + TRACKER)
+    app["fields"] = [{"name": "total", "type": "number", "count": "Product", "status": True}]
+    path = tmp_path / "tracker.yaml"
+    path.write_text(yaml.safe_dump(app))
+
+    with pytest.raises(ManifestError, match="The app has no row. Remove 'status'"):
+        check_manifests([path])
+
+
+@pytest.mark.parametrize(
+    "name, reason", [("missing", "no field 'missing'"), ("replies", "one text")]
+)
+def test_the_check_refuses_a_url_that_cannot_read_the_field(tmp_path, name, reason):
+    app = yaml.safe_load(APP_FILE + DESK)
+    app["records"][0]["url"] = "{{ record." + name + " }}"
+    path = tmp_path / "desk.yaml"
+    path.write_text(yaml.safe_dump(app))
+
+    with pytest.raises(ManifestError) as refused:
+        check_manifests([path])
+
+    assert "records.0.url:" in str(refused.value)
+    assert reason in str(refused.value)

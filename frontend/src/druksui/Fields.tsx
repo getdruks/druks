@@ -7,7 +7,9 @@ import { zonedInput, zonedToUtc } from '../lib/format'
 import { useTimezone } from '../lib/preferences'
 import { Datum } from './DataBlocks'
 import { FoldedText } from './FoldedText'
+import { LinkControl } from './LinkControl'
 import { MarkdownEditor } from './MarkdownEditor'
+import { isOutbound } from './pages'
 import { Files, Image, Video } from './RunBlocks'
 
 /** The fields of a form. An in-place form gives each long text and each upload a card
@@ -166,8 +168,14 @@ function FieldValue({ field, value: given }: { field: Field; value?: unknown }) 
   const value = given === undefined ? field.value : given
   if (value == null) return null
   switch (field.field) {
-    case 'text':
-      return String(value)
+    case 'text': {
+      const text = String(value)
+      // A text that is one address of a site opens it, as in a cell of a list.
+      if (isOutbound(text) && !/\s/.test(text) && URL.canParse(text)) {
+        return <LinkControl link={{ block: 'link', url: text, label: text, arguments: {}, page: '', subject: null }} />
+      }
+      return text
+    }
     case 'text_area': {
       if (field.isList) return String(value).split('\n').filter(Boolean).join(', ')
       if (field.isMarkdown) return <Markdown source={String(value)} className="dui-markdown" />
