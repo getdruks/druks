@@ -40,9 +40,19 @@ class StepFailedError(DruksError):
     class and the message of that error."""
 
 
+class OperationFailedError(DruksError):
+    """Core could not do an operation of the body, for a reason that the box has no class of
+    its own for. ``error_class`` is the name of the class in core."""
+
+    def __init__(self, message: str, *, error_class: str, code: str) -> None:
+        super().__init__(message)
+        self.error_class = error_class
+        self.code = code
+
+
 class RunFailedError(FatalError):
-    """A workflow of the apps box failed. It has the code and the signal that the error
-    has in the box."""
+    """A ``FatalError`` that came from the other side: the end of a workflow of the box, or
+    an operation that core refused. It has the code and the signal of that error."""
 
     broadcast_facts: dict = {}
 
