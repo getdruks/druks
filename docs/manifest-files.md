@@ -227,8 +227,8 @@ app, a service of Druks that `druks.toml` does not turn off or a Service file.
   `needs` on a step can also name `note`. `needs` on a workflow names no
   output. A name can go through a field that is typed with a record:
   `product.profile`.
-- `actor` names a field of the record or an input of the workflow, of the
-  type `user`. The check refuses `actor` in a workflow on a record whose rows
+- On a step, `actor` names a `user` field of the record or a `user` input of the
+  workflow. The check refuses `actor` in a workflow on a record whose rows
   hold a sign-in, because a run on such a row acts as the person who signed
   in.
 - Each value that `ask` names is a text, a markdown, a file, rows, a `many` text
@@ -351,11 +351,12 @@ app, a service of Druks that `druks.toml` does not turn off or a Service file.
   with `onWorkflowFinished`, not with an event.
   `druks check manifest` loads the apps that the installation enables, as the
   start does, so it knows the events of their webhooks.
-- Each event in `runs.onEvent` takes only `when`, `subject`, `inputs` and
-  `includeBots`. Each event in `saves.onEvent` takes only `when`, `lookup`,
-  `fields` and `includeBots`. The check refuses a template that does not parse
-  or reads another template. Druks gives each template only `event`, `now`,
-  `duration` and `time`. In `event.<name>`, the event has a field named
+- Each event in `runs.onEvent` takes only `when`, `actor`, `subject`, `inputs` and
+  `includeBots`. Only an event from a webhook takes `actor`. Each event in
+  `saves.onEvent` takes only `when`, `lookup`, `fields` and `includeBots`.
+  The check refuses a template that does not parse or reads another template.
+  Druks gives each template only `event`, `now`, `duration` and `time`.
+  In `event.<name>`, the event has a field named
   `<name>`. The check stops at the first name. A field of the event of a
   Watcher file takes any value.
 - Only a workflow with a record, and a workflow on the event of a watcher on a
@@ -3445,9 +3446,9 @@ Each input that is no field of the record takes the
 value of the event with its name, when that value is not empty. An input takes
 no `default`. A changed row starts the workflows that a change of a row starts;
 see [A change of a row](#a-change-of-a-row). Each run starts as the person
-behind the event, as a run of `onEvent` does. A workflow that does not start
-because a value does not fit an input, because a need is empty, or because
-Druks refused the account, is skipped. The row that the workflow does not
+behind the event, as a run of `onEvent` with no `actor` does. A workflow that
+does not start because a value does not fit an input, because a need is empty,
+or because Druks refused the account, is skipped. The row that the workflow does not
 start on then gets one feed line `workflow.not_started` with the reason. These
 runs are runs of an add and of a change, so
 a run by a change joins the run that waits on its row. A time that an event
@@ -3495,8 +3496,9 @@ events are those that a webhook declares as a `WebhookEvent` class;
 [Stripe facts](writing-an-app.md#stripe-facts) and
 [Tracker events](writing-an-app.md#tracker-events) list them.
 
-Under each event, you can give `when`, `subject`, `inputs` and `includeBots`.
-All four are optional. With `{}`, Druks takes the key and the inputs by name.
+Under each event, you can give `when`, `actor`, `subject`, `inputs` and
+`includeBots`. All five are optional. With `{}`, Druks takes the key and the
+inputs by name.
 With `when`, Druks reads the template as it reads the `when` of a step. If it
 gives false, the event does not start this workflow.
 
@@ -3547,8 +3549,8 @@ have one of the three fields, or has no value in it, is not dropped by that
 field.
 
 Druks gives the templates only `event`, `now`, `duration` and `time`. The value
-of `event` holds the fields of the event that the delivery has. In `when` and
-`subject`, a field that the delivery does not have reads as empty.
+of `event` holds the fields of the event that the delivery has. In `when`,
+`actor` and `subject`, a field that the delivery does not have reads as empty.
 
 `subject` gives the key of what the run is about. For a workflow with a
 record, that is the key of the row. The workflow
@@ -3575,16 +3577,34 @@ writes a value of an event to a row. See
 start action does. The lines of `inputs` under the event have no effect on a
 run that `onRecordAdd` starts.
 
-The workflow starts as the person behind the event, as a run that a Python
-subscriber starts does. When the delivery names no person, the workflow starts as
-the default account. When the person has no Druks account, an app with a team
-refuses the start, and an app with no team or a Workflow file starts the workflow as
-the default account.
+Without `actor`, the workflow starts as the person behind the event, as a run
+that a Python subscriber starts does. When the delivery names no person, the
+workflow starts as the default account. When the person has no Druks account, an
+app with a team refuses the start, and an app with no team or a Workflow file
+starts the workflow as the default account.
 
-If the template of `when` or `subject` fails, Druks skips the workflow and
+With `actor`, the workflow starts as another person, in place of the sender of
+the event. The template gives the id that the service of the event gives for a
+person, or a list of such ids. Druks reads each id as text, and finds the
+account that has a sign-in to that service with that id. A list starts the
+workflow one time for each id, in the order of the list. Such a start is a start
+by that person: the workflow uses the sign-ins and the browser logins of the
+person as when the person starts it by hand. The `actor` of an event is not the
+`actor` of a step. The `actor` of a step names a `user` field or input, and only
+that step acts with the sign-in of that user.
+
+An `actor` that gives null, no value or an empty list starts no run and leaves
+no line, as a false `when`. A start with `actor` never starts as the default
+account. When Druks finds no account for an id, that start does not start, and
+it gives its reason as a start that Druks refuses does. This is also so when no
+webhook delivered the event, and when Druks cannot find an account by an id of
+the service of the event.
+
+If the template of `when`, `actor` or `subject` fails, Druks skips the workflow and
 logs one line with the workflow, the event and the reason. A `when` that does
-not give true or false fails. A `subject` that gives a value of the wrong type
-for the key also fails.
+not give true or false fails. An `actor` that gives a value that is no id and
+no list of ids fails: an id is a whole number or a text. A `subject` that gives
+a value of the wrong type for the key also fails.
 
 A workflow that does not start because a template in `inputs` fails, because
 a value does not fit an input, because a need is empty, or because Druks
@@ -3596,11 +3616,13 @@ Python subscribers still get the event, and the sender gets a 200. A false
 
 An event that gives inputs, values for inputs that are no field of the record,
 starts a run of its own, which waits its turn on its row. An event that gives no
-such input joins the run that waits on the row, as a change does. So a row can
-have more than one waiting run of a workflow, one for each event with inputs, in
-the order of the events. In the short time between two of them, the newest
-waiting run gives the status of that workflow on the row. A workflow with no
-record has no line: each event starts a run that goes at once.
+such input joins the run that waits on the row, as a change does. A start with
+`actor` joins only a waiting run of the same account, so two persons on one row
+get two runs. So a row can have more than one waiting run of a workflow, one for
+each event with inputs, in the order of the events. In the short time between
+two of them, the newest waiting run gives the status of that workflow on the
+row. A workflow with no record has no line: each event starts a run that goes at
+once.
 
 The starts happen in the delivery of the webhook, in its transaction, and the
 runs enter the queue when the delivery commits. When a subscriber fails, the
@@ -3610,8 +3632,9 @@ has no run above it.
 
 Know these things when you write `onEvent`:
 
-- Each event on a row is one run. Twenty pushes are twenty runs, one after the
-  other, and Druks has no limit for the line of a row.
+- Each event on a row is one run, or one run for each id that `actor` gives.
+  Twenty pushes are twenty runs, one after the other, and Druks has no limit for
+  the line of a row.
 - An event with no `author_is_bot`, no `author_can_write` and no `is_fork` is
   never dropped. `ticket.created` and `ticket.updated` of GitHub have none of
   them, so each person who can open or edit an issue on the repository starts

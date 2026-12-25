@@ -2064,8 +2064,13 @@ The operator App's webhook publishes `github.pr_opened`, `github.pr_synchronized
 `github.pr_edited`, `github.pr_ready_for_review`, and `github.pr_review_requested`, the App's
 own pull requests included.
 Each carries `repo`, `pr_number`, `branch`, `is_fork`, `base_branch`,
-`head_sha`, `title`, `body`, `draft`, `author`, and `author_can_write`. A fork
-can use any branch name. A subscriber that matches on `branch` then filters with
+`head_sha`, `title`, `body`, `draft`, `author`, and `author_can_write`.
+`requested_reviewers` and `requested_reviewer_ids` list the logins and numeric
+ids of the people GitHub asked to review, in GitHub order. Both lists are
+empty when GitHub asked nobody. On `github.pr_review_requested`,
+`requested_reviewer` and `requested_reviewer_id` give the login and numeric id
+of the person GitHub just asked. Both are `null` for a team.
+A fork can use any branch name. A subscriber that matches on `branch` then filters with
 `is_fork=False`.
 
 A comment on a pull request or on a line of its diff publishes `github.pr_commented`

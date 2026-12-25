@@ -1980,12 +1980,37 @@ class Workflow:
             await DBOS.send_async(run.id, message=message, topic=topic)
 
     @classmethod
-    async def _get_run_account(cls, session: AsyncSession, account_id: str | None) -> Account:
+    async def _get_run_account(
+        cls, session: AsyncSession, account_id: str | None, *, actor: str | None = None
+    ) -> Account:
         """The account that a new run starts as. It must be able to use the workflow.
         During a webhook delivery that names a person, the run starts as that person's account,
-        also when the caller passes another ``account_id``."""
+        also when the caller passes another ``account_id``. With ``actor``, the id that
+        the service of the delivery gives for a person, the run starts as the account of
+        that person, and it takes nothing from the sender."""
         delivery = current_delivery.get()
-        if delivery and delivery.actor_id:
+        if actor:
+            if not delivery:
+                raise PermissionDenied(
+                    f"No webhook delivered the event, so no service gives the id {actor} of "
+                    "'actor'."
+                )
+            service = service_registry.get(delivery.provider)
+            try:
+                authority = service.Authentication.get_authority()
+            except (NotImplementedError, TypeError) as error:
+                # The sign-ins of such a service have no authority, or one that needs a
+                # value of the delivery, such as its workspace.
+                raise PermissionDenied(
+                    f"Druks cannot find the account of an id of {service.title}, so an "
+                    "event of this service takes no 'actor'."
+                ) from error
+            account_id = await VaultSecret.get_owner_id(session, authority=authority, subject=actor)
+            if not account_id:
+                raise PermissionDenied(
+                    f"No account has a sign-in to {service.title} with the id {actor}."
+                )
+        elif delivery and delivery.actor_id:
             authority = service_registry.get(delivery.provider).Authentication.get_authority()
             if owner_id := await VaultSecret.get_owner_id(
                 session, authority=authority, subject=delivery.actor_id
@@ -2085,6 +2110,7 @@ class Workflow:
         subject: dict | None,
         subject_key: str | None,
         account_id: str | None,
+        actor: str | None = None,
     ) -> str:
         """What ``start`` does, from the identity and the key of the subject. It reads no
         row of the subject, so a replay takes the same path when the row is gone."""
@@ -2094,7 +2120,9 @@ class Workflow:
                 "workflow body. Call it there."
             )
         async with bound_session() as session:
-            account = await cls._get_run_account(session, account_id or current_account_id.get())
+            account = await cls._get_run_account(
+                session, account_id or current_account_id.get(), actor=actor
+            )
             account_id = account.id
             arguments = {}
             if cls._run_input_model:
@@ -2122,11 +2150,13 @@ class Workflow:
             if cls._runs_wait_in_line and key and not input_:
                 # A run that waits has not read its record yet. It reads it when it begins,
                 # so it takes this start too.
+                # Two persons that an event names with ``actor`` get a run each.
+                waiting_account = account if actor else None
                 if DBOS.workflow_id:
 
                     async def read_waiting_id() -> str | None:
                         async with step_session() as read_session:
-                            return await Run.get_waiting_id(read_session, key)
+                            return await Run.get_waiting_id(read_session, key, waiting_account)
 
                     # A replay joins the run that the first execution joined.
                     waiting_id = await DBOS.run_step_async(
@@ -2134,7 +2164,7 @@ class Workflow:
                         read_waiting_id,
                     )
                 else:
-                    waiting_id = await Run.get_waiting_id(session, key)
+                    waiting_id = await Run.get_waiting_id(session, key, waiting_account)
                 if waiting_id:
                     return waiting_id
             depth = 0
@@ -2152,7 +2182,7 @@ class Workflow:
                     )
                     or 0
                 )
-            elif delivery:
+            elif delivery and not actor:
                 started_by = "webhook"
             if cls._max_depth and depth > cls._max_depth:
                 raise FatalError(

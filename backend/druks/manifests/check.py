@@ -2355,6 +2355,11 @@ class Installation:
                 continue
             event_key = f"{place}runs.onEvent.{name}"
 
+            if run.actor and name not in self.webhook_events:
+                yield (
+                    f"{event_key}.actor",
+                    "Only an event from a webhook takes 'actor'. Remove 'actor'.",
+                )
             if run.subject and not record and name not in self.sign_in_events:
                 yield (
                     f"{event_key}.subject",
