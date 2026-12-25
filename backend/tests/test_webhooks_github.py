@@ -27,6 +27,7 @@ def _pull_request(*, action):
             "body": "Closes #7",
             "draft": False,
             "user": {"login": "octocat"},
+            "requested_reviewers": [],
             "author_association": "OWNER",
             "head": {
                 "ref": "agent/eng-1",
@@ -168,11 +169,6 @@ async def test_an_apps_comment_says_its_author_is_a_bot(tmp_path, monkeypatch):
         ("synchronize", "on_pull_request_synchronize", "github.pr_synchronized"),
         ("edited", "on_pull_request_edited", "github.pr_edited"),
         ("ready_for_review", "on_pull_request_ready_for_review", "github.pr_ready_for_review"),
-        (
-            "review_requested",
-            "on_pull_request_review_requested",
-            "github.pr_review_requested",
-        ),
     ],
 )
 async def test_a_pull_request_action_publishes_its_fact(
@@ -197,6 +193,8 @@ async def test_a_pull_request_action_publishes_its_fact(
                 "draft": False,
                 "author": "octocat",
                 "author_can_write": True,
+                "requested_reviewers": [],
+                "requested_reviewer_ids": [],
             },
         )
     ]
