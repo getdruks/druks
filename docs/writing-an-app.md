@@ -1705,15 +1705,20 @@ post the message a second time.
 
 ### Where the status goes
 
-- A workflow that a Slack chat started shows its status in the thread or the
-  direct message of that chat.
-- A workflow that a web chat started shows its status in that conversation on the
+A workflow has a chat when a chat started it. A workflow with `agent` and
+outputs that no chat started gets a
+[conversation with that agent](chat.md#start-a-workflow-from-a-chat), unless a
+`uses` step started it.
+
+- A workflow with a Slack chat shows its status in the thread or the direct
+  message of that chat.
+- A workflow with a web chat shows its status in that conversation on the
   Chat page, at the place where the workflow started. Each report replaces the
   status there. The status stays after the workflow ends or fails. The page
   reads the status again every two seconds. A workflow that does not report shows
   only a line below the messages while it is active. See
   [Read replies and tool calls](chat.md#read-replies-and-tool-calls).
-- A workflow that no chat started shows its status where its account's
+- A workflow with no chat shows its status where its account's
   notifications go. That is the Slack channel that its account chose, else the
   account's direct message. See [Notifications](configuration.md#notifications).
 - A web chat keeps the status in Druks. So does a chat on a channel that shows
@@ -1771,9 +1776,10 @@ In a chat that is in a thread, the status and the question are both in that thre
 An answer to the question, or its close, edits only the message of the question.
 
 The final status is in addition to what Druks already sends when a workflow
-ends. Druks still tells the chat that started the workflow its result, its
-failure, or its cancel. It still tells the account when a workflow that no chat
-started fails.
+ends. Druks still tells the chat of the workflow its result, its
+failure, or its cancel. It still tells the account when a workflow with no chat
+fails. It tells the account too when a workflow fails whose chat is a web chat
+that Druks made for it.
 
 ## Give runs a subject read-side
 

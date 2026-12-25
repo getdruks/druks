@@ -14,11 +14,28 @@ from druks.harnesses.config import get_config
 from druks.harnesses.exceptions import HarnessNotConnectedError
 from druks.signals import subscribe
 from druks.testing import seed_run
-from druks.workflows import Workflow, WorkflowError, WorkflowEvent, _emit_run_event, _execute_run
+from druks.workflows import (
+    Workflow,
+    WorkflowError,
+    WorkflowEvent,
+    _emit_run_event,
+    _execute_run,
+    current_workflow,
+)
 from druks_field_notes.models import Note
 from druks_field_notes.workflows import Summarize
 from sqlalchemy import select, update
 from uuid_utils import uuid7
+
+
+async def execute_run(*args):
+    """Call ``_execute_run`` as a workflow that runs does: it reads the conversation of
+    that workflow."""
+    token = current_workflow.set(Workflow())
+    try:
+        return await _execute_run(*args)
+    finally:
+        current_workflow.reset(token)
 
 
 async def _item_and_run(druks_db, state, **kwargs):
@@ -204,7 +221,7 @@ async def test_cancellation_passes_through_untouched(druks_db, _inline_steps):
         raise DBOSWorkflowCancelledError(f"workflow {run.id} cancelled")
 
     with pytest.raises(DBOSWorkflowCancelledError):
-        await _execute_run(
+        await execute_run(
             run.id, run.kind, {"type": "work_item", "id": item.id}, run.account_id, body
         )
 
@@ -236,7 +253,7 @@ async def test_failure_writes_the_reason_and_reraises(druks_db, _inline_steps):
         raise FatalError("closed at review")
 
     with pytest.raises(FatalError):
-        await _execute_run(
+        await execute_run(
             run.id, run.kind, {"type": "work_item", "id": item.id}, run.account_id, body
         )
 
@@ -267,7 +284,7 @@ async def test_gate_timeout_stamps_its_failure_code(druks_db, _inline_steps):
         raise GateTimeout("review_work")
 
     with pytest.raises(GateTimeout):
-        await _execute_run(
+        await execute_run(
             run.id, run.kind, {"type": "work_item", "id": item.id}, run.account_id, body
         )
 
@@ -284,7 +301,7 @@ async def test_unattended_execution_without_subscription_records_not_connected(
         await get_config(druks_db, CONFIG_PROBE.id, None)
 
     with pytest.raises(HarnessNotConnectedError, match="connect your Anthropic subscription"):
-        await _execute_run(run.id, run.kind, {"type": "note", "id": item.id}, run.account_id, body)
+        await execute_run(run.id, run.kind, {"type": "note", "id": item.id}, run.account_id, body)
 
     ambient_session().expunge_all()
     assert (await ambient_session().get(Run, run.id)).failure_code == "not_connected"
@@ -300,7 +317,7 @@ async def test_a_harness_failure_stamps_its_code(druks_db, _inline_steps):
         raise HarnessOverloadedError("claude exited with 1. API Error: 529 Overloaded.")
 
     with pytest.raises(HarnessOverloadedError):
-        await _execute_run(
+        await execute_run(
             run.id, run.kind, {"type": "work_item", "id": item.id}, run.account_id, body
         )
 
@@ -321,7 +338,7 @@ async def test_an_exhausted_provisioning_failure_stamps_its_code(druks_db, _inli
         raise HarnessSandboxProvisioningError("exe.dev VM creation timed out")
 
     with pytest.raises(HarnessSandboxProvisioningError):
-        await _execute_run(
+        await execute_run(
             run.id, run.kind, {"type": "work_item", "id": item.id}, run.account_id, body
         )
 
@@ -341,7 +358,7 @@ async def test_a_foreign_code_never_becomes_the_failure_code(druks_db, _inline_s
         raise asyncssh.PermissionDenied("denied")
 
     with pytest.raises(asyncssh.PermissionDenied):
-        await _execute_run(
+        await execute_run(
             run.id, run.kind, {"type": "work_item", "id": item.id}, run.account_id, body
         )
 
