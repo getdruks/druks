@@ -1170,40 +1170,47 @@ and then makes a profile of their own allows the agent again. In **Browsers**,
 each profile lists the chats that you allowed and the day that each permission
 ends. **Remove** takes one back.
 
-A chat has one browser for each site with a Ready profile. The first page of a site
-starts its browser. The browser stays open between messages, so the agent finds
-the page as it left it. The browser closes 15 minutes after its last use. When
-a browser crashes, the next page that the agent opens starts a new one. The
-tools act on the browser of the last page that the agent opened. The browser
-does not save its state back to the profile.
+A chat has one browser. The first page that the agent opens starts it, with the
+login of each Ready profile that the person allowed in this chat. The browser
+opens each public address, so the agent can follow a link from one site to
+another. The rules of its container block each private address of the network.
+When `browser.proxy_scope` is `all`, the browser uses the
+[egress proxy](configuration.md#egress-proxy). The browser stays open between
+messages, so the agent finds the page as it left it. It closes 15 minutes after
+its last use. When the browser crashes, the next page that the agent opens
+starts a new one. The browser does not save its state back to a profile.
+
+When the person clicks **Allow**, or signs in from a card, the open browser gets
+that login. The next page of that site that the agent opens is signed in, and
+the open pages of the other sites stay. A new sign-in to a profile that the
+browser already holds reaches the browser in the same way.
 
 A page of a site that has no profile for the person, their own or a shared
-one, opens in a browser with an empty profile. So does a page of a site whose
+one, opens with nobody signed in. So does a page of a site whose
 profile is Needs login or Stale. The answer of `browser_navigate` then tells the
 agent that nobody is signed in to the profile. Such a page is a public page, or
 a form that anyone can fill in. The agent needs no profile and no permission
-for it, so the reply shows no card. A chat has one such browser. It opens each
-public address, never holds a profile of a person, and closes 15 minutes after
-its last use. The rules of its container block each private address of the
-network, as for each browser: see
-[Browser profiles](configuration.md#browser-profiles). When the request needs a
+for it, so the reply shows no card. When the request needs a
 sign-in to such a site, the agent calls `browser_sign_in` with the address of
 the page that it needs. The reply then shows the card with **Sign in** for the
 site of that page.
 
-**Read only** on the profile makes the browser drop each request that is not a
-GET, so a form on the site does nothing. The answer of `browser_navigate` tells
-the agent that the profile is read only, and asks it to tell the person before it
-tries to act.
+**Read only** holds for each login by itself. The browser drops each request
+that is not a GET to a domain of a login with **Read only** on, so a form on
+that site does nothing. The domains of a login are the site of its profile and
+each domain that its saved state has cookies or storage for. The browser does
+not drop a request to another site. The answer of `browser_navigate` tells the
+agent that the profile for the site of the page is read only, and asks it to
+tell the person before it tries to act.
 
-A change of **Read only**, or the end of a permission, reaches an open browser
-at the agent's next tool call. Druks closes the browser
-then. The agent opens the page again with the profile as it stands, or it asks the
-person to allow it or to sign in.
+A change of **Read only**, or the end of a permission, reaches the open browser
+at the agent's next tool call. Druks closes the browser then. The next page that
+the agent opens starts a new browser, with the profiles as they stand, or the
+agent asks the person to allow it or to sign in.
 
 When the agent finds that the site signed the profile out, it calls
-`browser_sign_in` with the address of the page that it needs, and the browser
-closes. On the person's own profile, the profile becomes Stale. The reply then
+`browser_sign_in` with the address of the page that it needs. The browser stays
+open. On the person's own profile, the profile becomes Stale. The reply then
 shows the card with **Sign in**. A shared profile does not change. The admins
 get a notification, at most one a day for each profile. Its link opens the
 login window of the profile. The agent tells the person so. The person can also
@@ -1222,7 +1229,8 @@ Open **Browsers** and select **Recordings**. Choose **Watch** in a chat or a run
 to see an open browser. You can stop the agent. You cannot control the browser.
 For a browser without a screen, Druks shows the latest screenshot.
 
-Druks makes one recording for each browser that an agent uses. Each successful
+Druks makes one recording for each browser that an agent uses. The browser of a
+chat opens more than one site, so its recording names no site. Each successful
 browser tool call adds a step. Druks records the screen when the agent opens a page,
 acts on it, or runs a script. Before an action, Druks scrolls to the element and moves
 the mouse to it, so you can follow the agent. A long scroll stops after each screen, so
@@ -1239,9 +1247,10 @@ The steps omit typed text, scripts, and the query and fragment of an address. Th
 screen recordings omit the address bar. Screen recordings and screenshots can show
 sensitive information on the page, such as text that the agent types in a field.
 
-Only people who can see the chat or run can see its recordings.
-For a private profile, only its owner can see them, even if an admin can see
-the run. A deleted chat hides its recordings. If Druks removes the run, only
+Only the person of a chat can see the recordings of the chat, because its
+browser can hold each profile of that person. Only people who can see a run can
+see its recordings. For a private profile, only its owner can see them, even if
+an admin can see the run. A deleted chat hides its recordings. If Druks removes the run, only
 the owner of a private profile can still see its recordings.
 
 Druks deletes a recording 7 days after its last step. After the browser closes,

@@ -1,7 +1,8 @@
 #!/usr/bin/env node
 // Moves the logins of the browser that session-launch started:
 //   session-state convert <profile id>   reads the state out of a saved profile directory
-//   session-state add <profile id>       adds the state of a login to the browser
+//   session-state add <profile id> [site]   adds the state of a login to the browser.
+//                                        With its site, the login is read only.
 //   session-state export [profile id]    reads the state of one login, or of each site
 const { execFileSync } = require("node:child_process");
 const fs = require("node:fs");
@@ -94,19 +95,67 @@ async function convert(profileId, statePath) {
 
 const getCookieDomain = ({ domain }) => domain.replace(/^\./, "").toLowerCase();
 const getOriginDomain = ({ origin }) => new URL(origin).hostname;
+const getStatePath = (profileId) => path.join(SESSION_ROOT, `${profileId}.json`);
+// The browser of a chat holds more than one login. This file has one line for each
+// domain of a login with Read only on. The launcher drops each request to such a domain
+// that is not a GET, and it reads the file at each such request.
+const READ_ONLY_PATH = path.join(SESSION_ROOT, ".runtime", "read-only");
+
+function readLogin(profileId) {
+  // A state that a person imports can hold only cookies, or only storage.
+  return {
+    cookies: [],
+    origins: [],
+    ...JSON.parse(fs.readFileSync(getStatePath(profileId), "utf8")),
+  };
+}
+
+// The domains of the login that another login in the box also has. Two logins for
+// different sites can both hold the cookies of one sign-in service.
+function getSharedDomains(profileId, domains) {
+  const shared = new Set();
+  for (const name of fs.readdirSync(SESSION_ROOT)) {
+    const otherId = path.basename(name, ".json");
+    if (!name.endsWith(".json") || otherId === profileId) {
+      continue;
+    }
+    for (const domain of getDomains(readLogin(otherId))) {
+      if (domains.has(domain)) {
+        shared.add(domain);
+      }
+    }
+  }
+  return shared;
+}
+
+function getDomains(login) {
+  return new Set([
+    ...login.cookies.map(getCookieDomain),
+    ...login.origins.map(getOriginDomain),
+  ]);
+}
+
+// Call it before the browser gets the state of the login, so that no request acts with
+// its cookies. The state of a login can hold no cookie of its own site.
+function keepReadOnly(login, site) {
+  const lines = [site, ...getDomains(login)].map((domain) => `${domain}\n`);
+  fs.appendFileSync(READ_ONLY_PATH, lines.join(""));
+}
 
 async function main() {
-  const [action, profileId] = process.argv.slice(2);
-  const statePath = path.join(SESSION_ROOT, `${profileId}.json`);
+  const [action, profileId, readOnlySite] = process.argv.slice(2);
   if (action === "convert") {
-    await convert(profileId, statePath);
+    await convert(profileId, getStatePath(profileId));
     return;
   }
   const browser = await chromium.connectOverCDP(CDP_URL);
   try {
     const [context] = browser.contexts();
     if (action === "add") {
-      const login = JSON.parse(fs.readFileSync(statePath, "utf8"));
+      const login = readLogin(profileId);
+      if (readOnlySite) {
+        keepReadOnly(login, readOnlySite);
+      }
       // setStorageState puts the given cookies in place of all cookies, so the cookies
       // of the browser go in with those of the login. It writes the storage only of the
       // origins of the login: this connection saw no page open, so the storage of each
@@ -119,14 +168,22 @@ async function main() {
     }
     const state = await readState(context);
     if (profileId) {
-      // A login owns the domains that its state had when Druks put it in the box.
-      const login = JSON.parse(fs.readFileSync(statePath, "utf8"));
-      const domains = new Set([
-        ...login.cookies.map(getCookieDomain),
-        ...login.origins.map(getOriginDomain),
-      ]);
-      state.cookies = state.cookies.filter((cookie) => domains.has(getCookieDomain(cookie)));
-      state.origins = state.origins.filter((origin) => domains.has(getOriginDomain(origin)));
+      // A login owns the domains that its state had when Druks put it in the box. The
+      // browser holds one state for a domain that another login also has, and it does
+      // not say which login that state is from. For such a domain, the login keeps
+      // what it had, so that the sign-in of one person never goes into another profile.
+      const login = readLogin(profileId);
+      const domains = getDomains(login);
+      const shared = getSharedDomains(profileId, domains);
+      const isOwn = (domain) => domains.has(domain) && !shared.has(domain);
+      state.cookies = [
+        ...state.cookies.filter((cookie) => isOwn(getCookieDomain(cookie))),
+        ...login.cookies.filter((cookie) => shared.has(getCookieDomain(cookie))),
+      ];
+      state.origins = [
+        ...state.origins.filter((origin) => isOwn(getOriginDomain(origin))),
+        ...login.origins.filter((origin) => shared.has(getOriginDomain(origin))),
+      ];
     }
     const outputPath = path.join(SESSION_ROOT, "out");
     fs.mkdirSync(outputPath, { mode: 0o700, recursive: true });
@@ -138,7 +195,12 @@ async function main() {
   }
 }
 
-main().catch((error) => {
-  console.error(error.stack || error.message);
-  process.exitCode = 1;
-});
+// The launcher reads the logins that a browser starts with through this file.
+module.exports = { READ_ONLY_PATH, keepReadOnly, readLogin };
+
+if (require.main === module) {
+  main().catch((error) => {
+    console.error(error.stack || error.message);
+    process.exitCode = 1;
+  });
+}

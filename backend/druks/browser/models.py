@@ -70,7 +70,8 @@ class BrowserProfile(Base, Uuid7Pk, SoftDelete):
     site: Mapped[str] = mapped_column(sqlalchemy.String(constants.SITE_MAX_LENGTH))
     # The kinds of the workflows that the person lets use the profile.
     workflows: Mapped[list[str]] = mapped_column(JSONB, default=list, server_default="[]")
-    # The browser drops each request that is not a GET.
+    # The browser drops each request that is not a GET. The browser of a chat holds more
+    # than one login, so it drops only the requests to the domains of this login.
     is_read_only: Mapped[bool] = mapped_column(default=True)
     status: Mapped[str] = mapped_column(
         sqlalchemy.String(16), default=BrowserSessionStatus.NEEDS_LOGIN.value
@@ -164,6 +165,34 @@ class BrowserProfile(Base, Uuid7Pk, SoftDelete):
                 .order_by(cls.site, cls.created_at)
             )
         )
+
+    @classmethod
+    async def list_for_chat(
+        cls, session: AsyncSession, conversation: Conversation
+    ) -> dict[str, "BrowserProfile"]:
+        """The profiles that the agent of the chat can use now, by id: each profile of the
+        person of the chat that has a permission in this chat. A shared profile is not
+        one of them when the person now has a profile of their own for its site."""
+        account = conversation.account
+        profiles = await session.scalars(
+            select(cls)
+            .options(defer(cls.payload))
+            .join(BrowserPermission, BrowserPermission.profile_id == cls.id)
+            .where(
+                cls.is_active,
+                cls.is_visible_to(account),
+                BrowserPermission.conversation_id == conversation.id,
+                BrowserPermission.expires_at > Base.utc_now(),
+            )
+        )
+        allowed = {}
+        for profile in profiles:
+            if (
+                not profile.is_shared
+                or await cls.lookup(session, account=account, host=profile.site) == profile
+            ):
+                allowed[profile.id] = profile
+        return allowed
 
     @classmethod
     async def get_for_account(
@@ -347,7 +376,7 @@ class BrowserRecording(Base, Uuid7Pk):
         Index("browser_recordings_agent_call_id_idx", "agent_call_id"),
     )
 
-    # None for a browser with no site.
+    # None for a browser with no site, as the browser of a chat.
     site: Mapped[str | None]
     # The key of the browser's record in Redis. The browser is open while that record
     # names this recording.
@@ -401,12 +430,14 @@ class BrowserRecording(Base, Uuid7Pk):
     @classmethod
     async def _select_for_account(cls, account: Account) -> sqlalchemy.Select:
         """The recordings that the account can see. A private profile's recording shows
-        only to its person, and not to an admin. The person must also see the chat or the
-        run, until the run is gone. An anonymous browser has no profile."""
+        only to its person, and not to an admin. The person must also see the run, until
+        the run is gone. An anonymous browser has no profile. The browser of a chat has
+        none either, and it can hold each private profile of the person of the chat, so
+        its recording shows only to that person."""
         owns_profile = BrowserProfile.account_id == account.id
         can_see_chat = sqlalchemy.and_(
             Conversation.is_active,
-            Conversation.is_visible_to(account),
+            Conversation.account_id == account.id,
             Conversation.in_current_scope(),
         )
         can_see_run = sqlalchemy.and_(

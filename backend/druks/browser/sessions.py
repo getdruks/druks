@@ -247,7 +247,7 @@ class BrowserSession:
                 await launch(
                     browser,
                     self.site or self.name,
-                    profile,
+                    [profile] if profile else [],
                     headless=self.headless,
                     env=env,
                     proxy=proxy,
@@ -283,8 +283,10 @@ def get_launch_options(
 ) -> tuple[dict[str, str], str]:
     """The launcher's environment and proxy for a borrowed browser. ``client``
     starts beside Chrome and answers only ``token``. It opens only ``site``, or each
-    public address when there is none. A browser with no site uses no proxy. A
-    recorded browser records the screen while the agent works."""
+    public address when there is none. A browser with no site uses no proxy. The
+    browser of a chat names ``EACH_HOST`` as its site: it opens each public address,
+    and it uses the proxy as the browser of a site does. A recorded browser records
+    the screen while the agent works."""
     env: dict[str, str] = {}
     if client:
         env["DRUKS_BROWSER_CLIENT"] = client
@@ -297,7 +299,9 @@ def get_launch_options(
     settings = get_settings()
     proxy = ""
     # With no site, only the rules of the container keep the browser on public
-    # addresses, and they do not see what a proxy reaches.
+    # addresses, and they do not see what a proxy reaches. The browser of a chat holds
+    # logins, and a site must see a login from the IP of its sign-in. So it names
+    # EACH_HOST and uses the proxy.
     if site and settings.browser.proxy_scope == "all":
         env["TZ"] = settings.browser.timezone
         proxy = settings.browser.proxy.get_secret_value()
@@ -305,19 +309,19 @@ def get_launch_options(
 
 
 async def open_browser(
-    profile: BrowserProfile | None,
+    name: str | None,
+    profiles: list[BrowserProfile],
     *,
     env: dict[str, str],
     proxy: str,
     lease_seconds: int = SANDBOX_HOST_LEASE_SECONDS,
 ) -> str:
-    """Start a browser with the profile's state that no block holds, for a web request
-    or a tool call, and return its host id. With no profile, the browser has an empty
-    profile and no site. The caller releases the host, and Drukbox
+    """Start a browser with the state of each profile that no block holds, for a web
+    request or a tool call, and return its host id. ``name`` is the site of the browser.
+    The browser of a chat has none. The caller releases the host, and Drukbox
     reaps it after ``lease_seconds``. A request is not a run, so it does not wait for a
     template build. It runs headed, as the sign-in window that made the login does: a
     site that sees one login from a headed and a headless browser can sign it out."""
-    site = profile and profile.site
     try:
         template = await get_template_id(BrowserSession.sandbox, wait=False)
         browser = await sandbox_client.provision(
@@ -327,9 +331,9 @@ async def open_browser(
             lease_seconds=lease_seconds,
         )
     except Exception as error:
-        raise BrowserLaunchError(site, str(error)) from error
+        raise BrowserLaunchError(name, str(error)) from error
     try:
-        await launch(browser, site, profile, headless=False, env=env, proxy=proxy)
+        await launch(browser, name, profiles, headless=False, env=env, proxy=proxy)
     except BaseException:
         await sandbox_client.release(host_id=browser.id)
         raise
@@ -368,12 +372,13 @@ async def seed_state(browser, profile: BrowserProfile) -> None:
 
 async def add_login(browser, profile: BrowserProfile) -> None:
     """Add the profile's login to a browser that runs. The browser does not restart,
-    and its open pages and its other logins stay."""
+    and its open pages and its other logins stay. With Read only on, the browser of a
+    chat then drops each request to a domain of the login that is not a GET."""
     await seed_state(browser, profile)
-    added = await browser.exec(
-        [f"{SESSION_ROOT}/session-state", "add", profile.id],
-        timeout=SESSION_LAUNCH_TIMEOUT_SECONDS,
-    )
+    command = [f"{SESSION_ROOT}/session-state", "add", profile.id]
+    if profile.is_read_only:
+        command.append(profile.site)
+    added = await browser.exec(command, timeout=SESSION_LAUNCH_TIMEOUT_SECONDS)
     if added.returncode:
         raise BrowserLaunchError(profile.site, added.stderr.strip())
 
@@ -381,16 +386,16 @@ async def add_login(browser, profile: BrowserProfile) -> None:
 async def launch(
     browser,
     name: str | None,
-    profile: BrowserProfile | None,
+    profiles: list[BrowserProfile],
     *,
     headless: bool,
     env: dict[str, str],
     proxy: str,
 ) -> None:
     """Start the launcher and wait for Chrome to report ready. The browser starts with
-    the login of ``profile``. ``env`` reaches the launcher's process; an empty value is
-    left unset. An empty ``proxy`` leaves the browser on the box IP. ``name`` is what the
-    error names the browser by: its site, or else its session."""
+    the login of each profile of ``profiles``. ``env`` reaches the launcher's process; an
+    empty value is left unset. An empty ``proxy`` leaves the browser on the box IP.
+    ``name`` is what the error names the browser by: its site, or else its session."""
     # The scripts ship with this code, so a change to them needs no template build.
     for script in ("session-launch", "session-state"):
         await browser.upload_file(
@@ -402,9 +407,10 @@ async def launch(
         await browser.write_secret(remote=f"{SESSION_ROOT}/proxy", secret=proxy)
     command = f"{SESSION_ROOT}/session-launch {'--headless' if headless else '--headed'}"
     # A profile that nobody signed in to has no state, so its browser starts blank.
-    if profile and profile.status != BrowserSessionStatus.NEEDS_LOGIN:
-        await seed_state(browser, profile)
-        command += f" {profile.id}"
+    for profile in profiles:
+        if profile.status != BrowserSessionStatus.NEEDS_LOGIN:
+            await seed_state(browser, profile)
+            command += f" {profile.id}"
     assignments = " ".join(f"{key}={shlex.quote(value)}" for key, value in env.items() if value)
     env_prefix = f"env {assignments} " if assignments else ""
     ready = await browser.exec(
