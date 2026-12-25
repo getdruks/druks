@@ -414,7 +414,8 @@ function PageChrome({
             {title}
             {status && <SubjectStatus value={status} isInHeader />}
           </h1>
-          <WorkflowLine status={status?.status} description={description} />
+          {description && <p className="dui-description">{description}</p>}
+          <WorkflowLine status={status?.status} />
         </div>
         <div className="dui-page-actions">
           {editHref && <RouteLink href={editHref} className="dui-action druks-button druks-button--compact">Edit</RouteLink>}

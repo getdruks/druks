@@ -1,4 +1,6 @@
 import hashlib
+from datetime import timedelta
+from io import BytesIO
 
 import pytest
 from conftest import IDENTITY_HEADER, header_client
@@ -7,9 +9,10 @@ from druks.chat.models import Conversation
 from druks.core.models import uuid7_str
 from druks.files import File
 from druks.files.models import FileRecord
-from druks.files.storage import get_file_storage
+from druks.files.storage import get_file_storage, reap_deleted_file_bytes
 from druks.models import Base
 from druks.testing import asgi_client, configure_app_for_test, make_settings
+from PIL import Image
 
 pytestmark = pytest.mark.usefixtures("tmp_data_dir")
 
@@ -151,3 +154,79 @@ async def test_only_who_sees_a_chat_opens_its_files(druks_db, tmp_path, holder: 
         }
 
     assert opened == {owner.username: 200, admin.username: 404}
+
+
+@pytest.fixture
+def picture():
+    content = BytesIO()
+    Image.new("RGB", (440, 220), "blue").save(content, format="PNG")
+    return content.getvalue()
+
+
+async def test_a_picture_has_a_small_copy(druks_client, picture):
+    file = await File.create(
+        name="logo.png",
+        content_type="image/png",
+        content=picture,
+        app="field_notes",
+        uploaded_by=None,
+    )
+
+    response = await druks_client.get(f"{file.url}/thumbnail")
+
+    assert response.headers["content-type"] == "image/png"
+    with Image.open(BytesIO(response.content)) as thumbnail:
+        assert thumbnail.size == (88, 44)
+
+
+async def test_a_text_file_has_no_thumbnail(druks_client):
+    file = await File.create(
+        name="note.txt",
+        content_type="text/plain",
+        content=b"Notes",
+        app="field_notes",
+        uploaded_by=None,
+    )
+
+    assert not get_file_storage().thumbnail_path(file.id).exists()
+    assert (await druks_client.get(f"{file.url}/thumbnail")).status_code == 404
+
+
+async def test_only_the_owner_can_open_a_chat_thumbnail(druks_db, tmp_path, picture):
+    owner = await Account.get_or_create(druks_db, "owner@example.com")
+    other = await Account.get_or_create(druks_db, "other@example.com")
+    file = await File.create(
+        name="logo.png", content_type="image/png", content=picture, app="chat", uploaded_by=owner.id
+    )
+    conversation = await Conversation.create(druks_db, account_id=owner.id)
+    await conversation.set_session_file(druks_db, file)
+    await druks_db.flush()
+
+    with header_client(tmp_path) as client:
+        for account, status in [(owner, 200), (other, 404)]:
+            response = client.get(
+                f"{file.url}/thumbnail", headers={IDENTITY_HEADER: account.username}
+            )
+            assert response.status_code == status
+
+
+async def test_deletion_hides_the_thumbnail_until_the_reaper_removes_it(
+    druks_db, druks_client, picture
+):
+    file = await File.create(
+        name="logo.png",
+        content_type="image/png",
+        content=picture,
+        app="field_notes",
+        uploaded_by=None,
+    )
+    path = get_file_storage().thumbnail_path(file.id)
+    assert path.is_file()
+    await file.delete()
+
+    assert (await druks_client.get(f"{file.url}/thumbnail")).status_code == 404
+    record = await druks_db.get(FileRecord, file.id)
+    record.deleted_at = Base.utc_now() - timedelta(days=2)
+    await druks_db.flush()
+    await reap_deleted_file_bytes(druks_db)
+    assert not path.exists()

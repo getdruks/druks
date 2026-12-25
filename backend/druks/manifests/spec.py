@@ -292,7 +292,8 @@ class Entry(Part):
 class Field(Entry):
     """A field of a record. A field with ``choices`` or ``title: true`` needs no ``type``.
     It holds text. The field with ``status: true`` holds the word that a row shows as
-    its state while no workflow gives it one.
+    its state while no workflow gives it one. The file field with ``image: true`` holds
+    the picture that a list shows before the title of the row.
 
     A field with ``count``, ``sum``, ``max`` or ``median`` is a counted field: a number
     that Druks counts over rows when it reads, and that no table holds. The key gives the
@@ -303,6 +304,7 @@ class Field(Entry):
     key: bool = False
     title: bool = False
     is_status: bool = pydantic.Field(False, alias="status")
+    is_image: bool = pydantic.Field(False, alias="image")
     editable: bool = False
     covers: list[Slug] = pydantic.Field([], alias="of")
     count: str = pydantic.Field("", min_length=1)
@@ -568,13 +570,14 @@ class Saves(Part):
     on_event: dict[str, EventSave]
 
 
-class Metric(Part):
-    """One number of a strip: of the app, on top of Overview and of each list page, or
-    of a record, on top of the page of each row. An entry of ``metrics`` names a field
-    of the app or of the record, or it is a map with ``field``, ``label`` and
-    ``description``."""
+class Column(Part):
+    """One column of the list of a record. An entry of ``columns`` names a field or
+    ``status``, or a path through a list to a field of the listed rows, such as
+    ``copies.goes_out``. It can be a map with ``field``, ``label`` and ``description``,
+    the small line under the value. The description of the title field is the small
+    line of the row."""
 
-    field: Slug
+    field: str
     label: str = ""
     description: str = ""
 
@@ -586,16 +589,69 @@ class Metric(Part):
         return entry
 
 
+class Metric(Column):
+    """One number of a strip: of the app, on top of Overview and of each list page, or
+    of a record, on top of the page of each row. An entry of ``metrics`` names a field
+    of the app or of the record, or it is a map with ``field``, ``label`` and
+    ``description``."""
+
+    field: Slug
+
+
+class Table(Part):
+    """The list of a record as a table. ``group`` names the field whose value puts a
+    row in a group: a field with choices, or a time, which groups by the day. ``sort``
+    names the fields that order the rows of a group, each with ``-`` before it for the
+    largest or newest first."""
+
+    group: str = pydantic.Field("", min_length=1)
+    sort: list[str] = []
+
+
+class RecordView(Part):
+    """One way to show the list of a record. An entry of ``views`` has one key, the
+    kind of the view."""
+
+    table: Table
+
+
 class Record(Part):
     name: RecordName
     label: str | None = None
     description: str | None = None
     # A template of the address of the row on another site. The page of the row links it.
     url: str = pydantic.Field("", min_length=1)
-    columns: list[str] = []
+    columns: list[Column] = []
+    views: list[RecordView] = []
     metrics: list[Metric] = []
     fields: Annotated[list[Field], AfterValidator(refuse_a_name_twice)]
     saves: Saves | None = None
+
+    @property
+    def table(self) -> Table:
+        """The ``table`` view of the record. A record with no views has a table with no
+        group and no order of its own."""
+        if self.views:
+            return self.views[0].table
+        return Table()
+
+    @property
+    def fields_by_name(self) -> dict[str, Field]:
+        return {field.name: field for field in self.fields}
+
+    @property
+    def image_field(self) -> Field | None:
+        return next((field for field in self.fields if field.is_image), None)
+
+    @property
+    def title_description(self) -> str:
+        """The template of the small line of a row: the ``description`` of the entry of
+        ``columns`` that names the title field."""
+        title = self.title_field
+        for column in self.columns:
+            if title and column.field == title.name:
+                return column.description
+        return ""
 
     @property
     def stored_fields(self) -> list[Field]:

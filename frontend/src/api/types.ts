@@ -426,6 +426,7 @@ export interface ProgressStep {
 
 export interface TextValue {
   value: 'text'
+  image?: FileSummary
   text: string
   description: string
   link: Link | null
@@ -491,7 +492,8 @@ export interface TableColumn {
 }
 
 export interface TableRow {
-  cells: Value[]
+  cells: (Value | TextValue[])[]
+  group?: string | TextValue
   detail: string
   key: string
 }

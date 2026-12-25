@@ -343,7 +343,7 @@ def draw(
             return with_title(block.title, [cards.FactSet(facts=facts)])
         case ui.Divider():
             return [get_text_block("\u200b", separator=True)]
-        case ui.Table(columns=columns, rows=rows, actions=[]) if columns and rows:
+        case ui.Table(columns=columns, rows=rows, actions=[]) if block.is_flat and columns and rows:
             header = [
                 get_text_block(escape_markdown(column.label), weight="Bolder") for column in columns
             ]

@@ -43,3 +43,19 @@ async def get_file(session: SessionDep, file_id: str, request: Request) -> Respo
         content_disposition_type=disposition,
         headers=headers,
     )
+
+
+@router.get("/{file_id}/thumbnail", dependencies=[Depends(require_file_access)])
+async def get_thumbnail(session: SessionDep, file_id: str) -> FileResponse:
+    """The small copy of a picture, for a person who can open the file."""
+    record = await session.get(FileRecord, file_id)
+    if not record or record.deleted_at:
+        raise HTTPException(status.HTTP_404_NOT_FOUND, "file not found")
+    path = get_file_storage().thumbnail_path(record.id)
+    if not path.is_file():
+        raise HTTPException(status.HTTP_404_NOT_FOUND, "thumbnail not found")
+    return FileResponse(
+        path,
+        media_type="image/png",
+        headers={"Cache-Control": "private, no-cache", "X-Content-Type-Options": "nosniff"},
+    )

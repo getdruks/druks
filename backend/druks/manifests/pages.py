@@ -4,8 +4,9 @@ import dataclasses
 import re
 import sys
 from collections.abc import Iterator, Sequence
-from datetime import datetime
+from datetime import date, datetime
 from types import ModuleType
+from zoneinfo import ZoneInfo
 
 import pydantic
 import pydantic_core
@@ -23,7 +24,7 @@ from sqlalchemy import (
     union_all,
 )
 from sqlalchemy.ext.asyncio import AsyncSession
-from sqlalchemy.orm import load_only, raiseload, selectinload
+from sqlalchemy.orm import aliased, load_only, raiseload, selectinload
 from sqlalchemy.sql import ColumnElement
 
 from druks import models, registry, ui
@@ -135,15 +136,21 @@ async def get_metric_strip(
     metrics = []
     for entry in owner.metrics:
         field = fields[entry.field]
-        try:
-            description = await get_template_from_text(entry.description).render_async(**context)
-        except constants.TEMPLATE_ERRORS:
-            # A number over no rows is empty, and a line that divides by it has no text.
-            description = ""
+        description = await get_description(entry.description, **context)
         metrics.append(
             ui.Metric(entry.label or field.get_label(), cells[field.name], description=description)
         )
     return ui.Metrics(metrics)
+
+
+async def get_description(template: str, **context: dict) -> str:
+    """The small line that ``template`` gives under a value, from the fields in
+    ``context``. A template that fails gives no line."""
+    try:
+        return await get_template_from_text(template).render_async(**context)
+    except constants.TEMPLATE_ERRORS:
+        # A number over no rows is empty, and a line that divides by it has no text.
+        return ""
 
 
 def select_runs_needing_attention(
@@ -500,8 +507,7 @@ async def get_list_page(
     app: type[App], manifest: spec.App, record: spec.Record, *, is_home: bool = False
 ) -> ui.Page:
     """The list of ``record`` shows at most 100 rows that the caller sees.
-    Questions for the caller come first, then failures, then the other rows.
-    Each group shows the newest movement first.
+    The table sets the groups and the order inside each group.
     A table of a record that a workflow works on follows its rows
     and can have an add form. The ``columns`` of the record give the columns, as
     ``list_columns`` says, and ``get_cells`` gives the cells of a row.
@@ -516,10 +522,7 @@ async def get_list_page(
     session = db_session()
     account = await Account.get_caller(session)
     work = select_runs_needing_attention(app, [model.subject_type], account)
-    priority = case((work.c.needs_answer, 0), (work.c.run_id.is_not(None), 1), else_=2)
-    statement = model.select_board_rows(account, priority).outerjoin(
-        work, work.c.subject_id == cast(model.id, Text)
-    )
+    statement = model.select_list_rows(account, work)
     # An extra row means the board stream can miss a change to the list.
     rows = list(await session.scalars(statement.limit(models.BOARD_LIMIT + 1)))
     if is_home and len(rows) == 1:
@@ -531,12 +534,11 @@ async def get_list_page(
 
     if add_page := pages.get(f"/{models.snake_name(record.name)}/add"):
         controls.append(ui.Link(add_page.label, page=add_page.name, tone="primary"))
-    records = {each.name: each for each in manifest.records}
     subjects = manifest.subjects
     is_refreshed = manifest.get_listed_subjects(record) or len(rows) > models.BOARD_LIMIT
     page = RefreshedPage if is_refreshed else ui.Page
     rows = rows[: models.BOARD_LIMIT]
-    table = await get_table(module, record, records, manifest, list_columns(record, subjects), rows)
+    table = await get_table(model, manifest, rows, account)
     section = ui.Section(
         name=model.subject_type,
         follows=model if record.name in subjects else None,
@@ -801,7 +803,7 @@ def list_columns(record: spec.Record, subjects: set) -> list[str]:
     key = record.key_field
     title = record.title_field
     if record.columns:
-        columns = record.columns
+        columns = [column.field for column in record.columns]
         if title:
             columns = [name for name in columns if not (key and name == key.name)]
             if title.name not in columns:
@@ -825,42 +827,113 @@ def list_columns(record: spec.Record, subjects: set) -> list[str]:
 
 
 async def get_table(
-    module,
-    record: spec.Record,
-    records: dict,
+    model,
     manifest: spec.App,
-    columns: list[str],
     rows: list,
+    account: Account | None,
     list_field: spec.Field | None = None,
 ) -> ui.Table:
-    """A table of ``record``. On the page of an owner, ``list_field`` names the table
-    and each row shows the fields outside the columns in its detail. A row with
-    a title field omits the key field from the detail."""
-    model = getattr(module, record.name)
-    records_with_pages = manifest.records_with_pages
-    fields = {field.name: field for field in record.fields}
+    """A table of ``rows``, rows of the record of ``model``, in the columns that
+    ``list_columns`` gives. An entry of ``columns`` can give a column its label and the
+    small line under its value. A path through a list shows the values of the listed
+    rows as words. The record list shows the rows that a row lists as chips, and the
+    picture of the ``image`` field before the title. The ``table`` view of the record
+    gives each row its group: the value of a field with choices, or the day of a time in
+    the timezone of ``account``. Under its day, a time shows the hour only.
+
+    On the page of an owner, ``list_field`` names the table and each row shows the fields
+    outside the columns in its detail. A row with a title field omits the key field from
+    the detail. Such a table has no groups, no small lines and no pictures."""
+    record = model.record
+    fields = record.fields_by_name
+    columns = list_columns(record, manifest.subjects)
+    titles = {"status": "Status", "key": record.get_label()}
+    titles.update({name: field.get_label() for name, field in fields.items()})
+    descriptions = {}
+    paths = {}
+    for entry in record.columns:
+        name, dot, last = entry.field.partition(".")
+        if dot:
+            listed = model.records[fields[name].type]
+            paths[entry.field] = listed.fields_by_name[last]
+            titles[entry.field] = paths[entry.field].get_label()
+        if entry.label:
+            titles[entry.field] = entry.label
+        if entry.description and not list_field and entry.field in columns:
+            descriptions[entry.field] = entry.description
+
+    table = spec.Table() if list_field else record.table
+    zone = ZoneInfo(model.get_local_timezone(account))
+    today = datetime.now(zone).date()
     title = list_field.get_label() if list_field else ""
+    heading = record.title_field or record.key_field
+    heading_name = heading.name if heading else "key"
+    image_field = record.image_field
     detail_names = []
     if list_field:
-        title_field = record.title_field
-        heading = title_field or record.key_field
-        heading_name = heading.name if heading else "key"
+        image_field = None
         pages = registry.get_app(manifest.name).page_routes.all()
         detail_names = [
             name
             for name, field in fields.items()
-            if name not in columns and not (field.key and title_field)
+            if name not in columns and not (field.key and record.title_field)
         ]
     names = [*columns, *detail_names]
-    lookups = await get_lookups(module, record, records, records_with_pages, names, rows)
+    reads = list(names)
+    if descriptions:
+        reads.extend(field.name for field in record.fields if field.is_counted)
+    if image_field:
+        reads.append(image_field.name)
+    lookups = await get_lookups(model, reads, rows, account, is_record_list=not list_field)
+    prefixes = {-1: "Yesterday · ", 0: "Today · ", 1: "Tomorrow · "}
     table_rows = []
     for row in rows:
-        values = get_cells(model, record, records, records_with_pages, names, lookups, row)
+        group = ""
+        day = None
+        if table.group:
+            field = fields[table.group]
+            value = actions.read_value(model, field.name, row)
+            if not value:
+                group = f"No value for {field.get_label()}"
+            elif field.choices:
+                group = value
+            else:
+                day = value.astimezone(zone).date()
+                group = prefixes.get((day - today).days, "") + day.strftime("%a %-d %b")
+
+        cells = get_cells(model, names, lookups, row, is_record_list=not list_field)
+        for name, field in paths.items():
+            words = [
+                get_cell_text(get_value_cell(field, value), zone, day)
+                for value in lookups[name].get(row.id, [])
+            ]
+            if len(words) > 1:
+                text = f"{', '.join(words[:-1])} and {words[-1]}"
+            else:
+                text = "".join(words)
+            cells[name] = ui.TextValue(text)
+        if image_field:
+            image = actions.read_value(model, image_field.name, row)
+            if image and image.id not in lookups[image_field.name]:
+                cells[heading_name].image = ui.FileSummary.model_validate(image)
+        context = get_record_values(row, lookups) if descriptions else {}
+        for name in columns:
+            cell = cells[name]
+            description = ""
+            if name in descriptions:
+                description = await get_description(descriptions[name], record=context)
+            # Only a text shows an hour alone, and only a text has a line under it.
+            if type(cell) is ui.TimeValue and day:
+                cell = ui.TextValue(get_cell_text(cell, zone, day))
+            if description:
+                if type(cell) is not ui.TextValue:
+                    cell = ui.TextValue(get_cell_text(cell, zone, day))
+                cell = cell.model_copy(update={"description": description})
+            cells[name] = cell
         key = ""
         parts = []
         if list_field:
             key = str(row.id)
-            cells = dict(zip(names, values, strict=True))
             parts.append(f"## {escape_markdown(cells[heading_name].text)}")
             for name in detail_names:
                 field = fields[name]
@@ -880,19 +953,39 @@ async def get_table(
                         value = f"[{value}]({text})"
                 if value:
                     parts.extend([f"### {escape_markdown(field.get_label())}", value])
-            values = [cells[name] for name in columns]
-        table_rows.append(ui.TableRow(values, key=key, detail="\n\n".join(parts)))
+        values = [cells[name] for name in columns]
+        table_rows.append(ui.TableRow(values, group=group, key=key, detail="\n\n".join(parts)))
     label = record.get_label()
-    titles = {"status": "Status", "key": label}
     return ui.Table(
         title=title,
-        columns=[
-            ui.TableColumn(titles[name] if name in titles else fields[name].get_label())
-            for name in columns
-        ],
+        columns=[ui.TableColumn(titles[name]) for name in columns],
         rows=table_rows,
         empty=ui.EmptyState(f"No {title or label} yet."),
     )
+
+
+def get_cell_text(cell: ui.Value, zone: ZoneInfo, day: date | None) -> str:
+    """The words of ``cell``, for a place that shows a text: a value of a path through a
+    list, a value with a small line under it, and a time under its day. A time on
+    ``day`` is its hour in ``zone``, and another time has its day before the hour."""
+    if type(cell) is not ui.TimeValue:
+        return cell.to_markdown()
+    local = cell.when.astimezone(zone)
+    if local.date() == day:
+        return local.strftime("%H:%M")
+    return local.strftime("%a %-d %b, %H:%M")
+
+
+def get_record_values(row, lookups: dict) -> dict:
+    """The fields of ``row`` that a template reads as ``record.<name>``: each field
+    with one plain value, and each counted field with its number from ``lookups``."""
+    values = {}
+    for field in row.record.fields:
+        if field.is_counted:
+            values[field.name] = lookups[field.name][row.id]
+        elif field.holds_one_plain_value:
+            values[field.name] = actions.read_value(type(row), field.name, row)
+    return values
 
 
 def escape_markdown(text: str) -> str:
@@ -901,79 +994,123 @@ def escape_markdown(text: str) -> str:
     return text.translate(str.maketrans({mark: f"\\{mark}" for mark in marks}))
 
 
+async def get_counts(
+    model, fields: list[spec.Field], ids: list[int], account: Account | None
+) -> dict:
+    """The number of each counted field of ``fields`` for each row of ``ids``, over the
+    rows that ``account`` sees, by the name of the field and the id of the row. One
+    statement reads them all."""
+    counts = {}
+    if fields and ids:
+        table = model.__table__
+        numbers = [model.get_field_value(field, table, account) for field in fields]
+        statement = select(table.c.id, *numbers).where(table.c.id.in_(ids))
+        rows = (await db_session().execute(statement)).all()
+        for index, field in enumerate(fields, start=1):
+            counts[field.name] = {row.id: row[index] for row in rows}
+    return counts
+
+
 async def get_lookups(
-    module,
-    record: spec.Record,
-    records: dict,
-    records_with_pages: set[str],
-    columns: list[str],
-    rows: list,
-) -> dict[str, dict]:
+    model, columns: list[str], rows: list, account: Account | None, *, is_record_list: bool = False
+) -> dict:
     """For each column of ``rows`` that is typed with a record, with ``user`` or with
     ``file``, what each of its cells shows, by the id of a row, of an account or of a
-    file. A link holds the id of the linked row. Its cell needs the title or key and
-    the subject type when the row has a page. An edit needs the key. A ``many`` field
-    holds no column, so its cells show the number of rows that name the row in the column
-    ``_<record>_id``. A ``user`` field holds the id of an account, so its cells show the
+    file. A link holds the id of the linked row. It gives the key of that row, which an
+    edit needs, and the cell that names it. Outside the record list, that cell has the
+    small line of the linked row under it. A ``many`` field holds no column. In the
+    record list it gives the rows that name the row in the column ``_<record>_id`` and
+    that ``account`` sees, which the list shows as chips. Elsewhere it gives their
+    number. A path through a ``many`` field gives the different values of its last field,
+    in their order. A ``user`` field holds the id of an account, so its cells show the
     username. A ``file`` field gives the id of each file that is gone. A counted field
     holds no column either: it gives its number for each row, over the rows that the
     caller sees."""
-    lookups = {}
     session = db_session()
-    model = getattr(module, record.name)
+    module = sys.modules[model.__module__]
+    record = model.record
+    ids = [row.id for row in rows]
     counted = [field for field in record.fields if field.name in columns and field.is_counted]
-    if counted and rows:
-        account = await Account.get_caller(session)
-        table = model.__table__
-        ids = [row.id for row in rows]
-        numbers = [model.get_field_value(field, table, account) for field in counted]
-        statement = select(table.c.id, *numbers).where(table.c.id.in_(ids))
-        counts = (await session.execute(statement)).all()
-        for index, field in enumerate(counted, start=1):
-            lookups[field.name] = {each.id: each[index] for each in counts}
-    for field in record.fields:
-        if field.name in columns and field.type == "file":
-            ids = [file.id for row in rows if (file := actions.read_value(model, field.name, row))]
-            lookups[field.name] = set(
+    lookups = await get_counts(model, counted, ids, account)
+    fields = record.fields_by_name
+    for name in dict.fromkeys(columns):
+        first, dot, last = name.partition(".")
+        if first in ("key", "status"):
+            continue
+        field = fields[first]
+        if field.type == "file":
+            files = [file.id for row in rows if (file := actions.read_value(model, name, row))]
+            lookups[name] = set(
                 await session.scalars(
                     select(FileRecord.id).where(
-                        FileRecord.id.in_(ids), FileRecord.deleted_at.is_not(None)
+                        FileRecord.id.in_(files), FileRecord.deleted_at.is_not(None)
                     )
                 )
             )
             continue
-        if field.name in columns and field.type == "user":
-            ids = [actions.read_value(model, field.name, row) for row in rows]
+        if field.type == "user":
+            users = [actions.read_value(model, name, row) for row in rows]
             usernames = await session.execute(
-                select(Account.id, Account.username).where(Account.id.in_(ids))
+                select(Account.id, Account.username).where(Account.id.in_(users))
             )
-            lookups[field.name] = dict(usernames.all())
+            lookups[name] = dict(usernames.all())
             continue
-        if field.name not in columns or field.type not in records:
+        if field.type not in model.records:
             continue
         listed = getattr(module, field.type)
-        linked = listed.__table__
+        linked = listed.select_visible_rows(account)
         if field.many:
-            owner_link = linked.c[record.link_column]
-            counts = await session.execute(
-                select(owner_link, func.count())
-                .where(owner_link.in_([row.id for row in rows]))
-                .group_by(owner_link)
-            )
-            lookups[field.name] = dict(counts.all())
+            owner = linked.c[record.link_column]
+            if dot:
+                end = listed.record.fields_by_name[last]
+                value = listed.get_field_value(end, linked, account)
+                statement = (
+                    select(owner, value)
+                    .where(owner.in_(ids), value.is_not(None))
+                    .distinct()
+                    .order_by(owner, value)
+                )
+            elif is_record_list:
+                statement = (
+                    select(owner, aliased(listed, linked))
+                    .where(owner.in_(ids))
+                    .order_by(owner, linked.c.id)
+                )
+            else:
+                counts = await session.execute(
+                    select(owner, func.count()).where(owner.in_(ids)).group_by(owner)
+                )
+                lookups[name] = dict(counts.all())
+                continue
+            by_owner = {}
+            for owner_id, item in await session.execute(statement):
+                by_owner.setdefault(owner_id, []).append(item)
+            lookups[name] = by_owner
             continue
-        ids = [actions.read_value(model, field.name, row) for row in rows]
-        linked_key = records[field.type].key_field.name
-        title_column = null()
-        if title := records[field.type].title_field:
-            title_column = linked.c[title.name]
-        keys = await session.execute(
-            select(linked.c.id, linked.c[linked_key], title_column).where(linked.c.id.in_(ids))
+
+        linked_ids = [row_id for row in rows if (row_id := actions.read_value(model, name, row))]
+        linked_rows = list(
+            await session.scalars(
+                select(aliased(listed, linked)).where(linked.c.id.in_(linked_ids))
+            )
         )
-        subject_type = listed.subject_type if field.type in records_with_pages else None
-        lookups[field.name] = {
-            row_id: (str(key), subject_type, title) for row_id, key, title in keys
-        }
+        links = {}
+        template = ""
+        # Only Details shows the small line of a row under a link to it.
+        if not is_record_list and issubclass(listed, models.StoredSubject):
+            template = listed.record.title_description
+        if template:
+            counted = [each for each in listed.record.fields if each.is_counted]
+            numbers = await get_counts(listed, counted, [item.id for item in linked_rows], account)
+        for item in linked_rows:
+            key = actions.read_value(listed, listed.record.key_field.name, item)
+            cell = get_row_cell(item)
+            if template:
+                cell.description = await get_description(
+                    template, record=get_record_values(item, numbers)
+                )
+            links[item.id] = (str(key), cell)
+        lookups[name] = links
     return lookups
 
 
@@ -996,69 +1133,74 @@ def get_row_status(record: spec.Record, row: models.StoredSubject) -> ui.Subject
     return ui.SubjectStatus(row, default=actions.read_value(type(row), field.name, row) or "")
 
 
+def get_row_cell(row) -> ui.TextValue:
+    """The cell that names ``row``: its title or key. It opens the page of the row when
+    the row has one. A row with no page can have the address of a site as its name, and
+    the cell then opens that site."""
+    # The loader makes only a record with a page a subject.
+    # ast-grep-ignore: rule-3
+    if isinstance(row, models.StoredSubject):
+        return ui.TextValue(row.key, link=ui.Link(subject=row))
+    title = get_row_title(row.record, row)
+    address = get_web_address(title)
+    return ui.TextValue(title, link=address and ui.Link(url=title))
+
+
 def get_cells(
-    model,
-    record: spec.Record,
-    records: dict,
-    records_with_pages: set[str],
-    columns: list[str],
-    lookups: dict,
-    row,
-) -> list:
-    """The cells of ``row`` in ``columns``. A title or key opens the page of its row
-    when it has one. This also applies to the title or key of a linked row."""
-    fields = {field.name: field for field in record.fields}
-    cells = []
+    model, columns: list[str], lookups: dict, row, *, is_record_list: bool = False
+) -> dict:
+    """The cells of ``row`` in ``columns``, by the name of the column. A title or key
+    opens the page of its row when it has one. This also applies to the title or key of
+    a linked row. In the record list, a ``many`` field typed with a record gives one cell
+    for each row that it lists, with the picture of that row. A path through a list has
+    no cell here: the table writes it."""
+    fields = model.record.fields_by_name
+    cells = {}
     for name in columns:
+        if "." in name:
+            continue
         if name == "status":
-            cells.append(get_row_status(record, row))
+            cells[name] = get_row_status(model.record, row)
             continue
         if name == "key" or fields[name].key or fields[name].title:
-            if record.name in records_with_pages:
-                cells.append(ui.TextValue(row.key, link=ui.Link(subject=row)))
-            else:
-                # A row with no page of its own can have the address of a site as its name.
-                title = get_row_title(record, row)
-                address = get_web_address(title)
-                cells.append(ui.TextValue(title, link=address and ui.Link(url=title)))
+            cells[name] = get_row_cell(row)
             continue
         field = fields[name]
-        if field.many and field.type in records:
-            cells.append(ui.NumberValue(lookups[name].get(row.id, 0)))
-        elif field.type in records:
-            cells.append(get_link_cell(lookups[name], actions.read_value(model, name, row)))
+        if field.many and field.type in model.records:
+            if not is_record_list:
+                cells[name] = ui.NumberValue(lookups[name].get(row.id, 0))
+                continue
+            chips = []
+            image = model.records[field.type].image_field
+            for item in lookups[name].get(row.id, []):
+                chip = get_row_cell(item)
+                if image and (file := actions.read_value(type(item), image.name, item)):
+                    chip.image = ui.FileSummary.model_validate(file)
+                chips.append(chip)
+            cells[name] = chips
+        elif field.type in model.records:
+            linked = lookups[name].get(actions.read_value(model, name, row))
+            cells[name] = linked[1] if linked else ui.TextValue("")
         elif field.type == "user":
-            cells.append(ui.TextValue(lookups[name].get(actions.read_value(model, name, row), "")))
+            cells[name] = ui.TextValue(lookups[name].get(actions.read_value(model, name, row), ""))
         elif field.type == "approval":
             values = {
                 column: actions.read_value(model, column, row) for column in [name, *field.covers]
             }
-            cells.append(get_value_cell(field, record.get_approval(field, values)))
+            cells[name] = get_value_cell(field, model.record.get_approval(field, values))
         elif field.type == "file":
             file = actions.read_value(model, name, row)
             if not file:
-                cells.append(ui.TextValue(""))
+                cells[name] = ui.TextValue("")
             elif file.id in lookups[name]:
-                cells.append(ui.TextValue(FILE_GONE))
+                cells[name] = ui.TextValue(FILE_GONE)
             else:
-                cells.append(ui.TextValue(file.name, link=ui.Link(url=file.url)))
+                cells[name] = ui.TextValue(file.name, link=ui.Link(url=file.url))
         elif field.is_counted:
-            cells.append(get_value_cell(field, lookups[name][row.id]))
+            cells[name] = get_value_cell(field, lookups[name][row.id])
         else:
-            cells.append(get_value_cell(field, actions.read_value(model, name, row)))
+            cells[name] = get_value_cell(field, actions.read_value(model, name, row))
     return cells
-
-
-def get_link_cell(lookup: dict, row_id: int | None) -> ui.TextValue:
-    """The cell of a link to the row ``row_id``: the title or key of the row."""
-    if row_id not in lookup:
-        return ui.TextValue("")
-    key, subject_type, title = lookup[row_id]
-    text = title or key
-    if not subject_type:
-        return ui.TextValue(text)
-    linked = ui.Follows(subject_type=subject_type, subject_id=str(row_id))
-    return ui.TextValue(text, link=ui.Link(subject=linked))
 
 
 def get_file_block(file: ui.FileSummary) -> ui.Image | ui.Video | ui.Link:
@@ -1239,7 +1381,8 @@ async def get_record_page(
     """The page of the row ``row_id`` of ``record``, for the caller. A row with a sign-in
     of another person is a row that does not exist. Each tab shows the path and the
     count of each list. When a workflow works on the record, the page follows the
-    row and shows its status.
+    row and shows its status. The line under the title is the small line of the row:
+    the ``description`` of the entry of ``columns`` that names its title field.
 
     Overview shows the open question or failure first, then a card for each markdown
     and each file, and the fields of the row in Details at their side. A file shows as
@@ -1268,7 +1411,6 @@ async def get_record_page(
         raise ObjectNotFound(record.get_label(), {"id": row_id})
     records = {each.name: each for each in manifest.records}
     subjects = manifest.subjects
-    records_with_pages = manifest.records_with_pages
     parents = await list_parent_links(app, manifest, record, row)
     counts = {}
     for field in record.fields:
@@ -1282,9 +1424,15 @@ async def get_record_page(
         tab_counts = dict(zip(counts, totals, strict=True))
     status = get_row_status(record, row) if record.name in subjects else None
     is_refreshed_with_dock = bool(manifest.get_listed_subjects(record))
+    description = ""
+    if template := record.title_description:
+        counted = [field for field in record.fields if field.is_counted]
+        numbers = await get_counts(model, counted, [row.id], account)
+        description = await get_description(template, record=get_record_values(row, numbers))
     if is_activity:
         return RecordPage(
             str(row),
+            description=description,
             parents=parents,
             status=status,
             tab_counts=tab_counts,
@@ -1297,6 +1445,7 @@ async def get_record_page(
         tab_counts[f"{model.subject_type}.{list_field.name}"] = len(table.rows)
         return RecordPage(
             str(row),
+            description=description,
             parents=parents,
             status=status,
             tab_counts=tab_counts,
@@ -1347,11 +1496,8 @@ async def get_record_page(
     files = [field.name for field in record.fields if field.type == "file"]
     metric_names = [entry.field for entry in record.metrics]
     columns = list(dict.fromkeys([*shown, *metric_names]))
-    lookups = await get_lookups(
-        module, record, records, records_with_pages, [*columns, *files, *edited], [row]
-    )
-    values = get_cells(model, record, records, records_with_pages, columns, lookups, row)
-    cells = dict(zip(columns, values, strict=True))
+    lookups = await get_lookups(model, [*columns, *files, *edited], [row], account)
+    cells = get_cells(model, columns, lookups, row)
     fields = await list_edit_fields(module, entries, records, services, lookups, row)
     inputs = dict(zip(edited, fields, strict=True))
     details = []
@@ -1427,12 +1573,7 @@ async def get_record_page(
             blocks = [*question, side]
     strip = []
     if record.metrics or record.url:
-        row_values = {}
-        for field in record.fields:
-            if field.is_counted:
-                row_values[field.name] = lookups[field.name][row.id]
-            elif field.holds_one_plain_value:
-                row_values[field.name] = actions.read_value(model, field.name, row)
+        row_values = get_record_values(row, lookups)
     if record.metrics:
         strip.append(await get_metric_strip(record, cells, record=row_values))
     if record.url:
@@ -1446,6 +1587,7 @@ async def get_record_page(
             controls.append(ui.Link(f"Open on {site}", url=text))
     return RecordPage(
         str(row),
+        description=description,
         parents=parents,
         status=status,
         tab_counts=tab_counts,
@@ -1466,7 +1608,7 @@ async def get_listed_section(
     module = sys.modules[f"{app.package}.manifest"]
     records = {each.name: each for each in manifest.records}
     listed = records[field.type]
-    blocks = [await get_listed_table(module, record, field, records, manifest, row)]
+    blocks = [await get_listed_table(module, record, field, manifest, row)]
     follows = None
     if listed.name in manifest.subjects:
         follows = getattr(module, listed.name)
@@ -1479,18 +1621,17 @@ async def get_listed_section(
 
 
 async def get_listed_table(
-    module, record: spec.Record, field: spec.Field, records: dict, manifest: spec.App, row
+    module, record: spec.Record, field: spec.Field, manifest: spec.App, row
 ) -> ui.Table:
     """The table of the rows that the ``many`` field ``field`` of ``row`` lists, by id,
     in the columns of their record. The check refuses a field typed with a record whose
     key is a sign-in, so each listed row is for all."""
-    listed_record = records[field.type]
     listed = getattr(module, field.type)
     table = listed.__table__
     statement = select(listed).where(table.c[record.link_column] == row.id).order_by(table.c.id)
     rows = list(await db_session().scalars(statement))
-    columns = list_columns(listed_record, manifest.subjects)
-    return await get_table(module, listed_record, records, manifest, columns, rows, field)
+    account = await Account.get_caller(db_session())
+    return await get_table(listed, manifest, rows, account, field)
 
 
 async def list_edit_fields(
@@ -1523,9 +1664,10 @@ async def list_edit_fields(
         if entry.declaration.type == "file" and held and held.id not in lookups[entry.name]:
             field.value = ui.FileSummary.model_validate(held)
         elif entry.declaration.type in records and held in lookups[entry.name]:
+            _, linked = lookups[entry.name][held]
             for option in field.options:
                 if option.value == value:
-                    option.link = get_link_cell(lookups[entry.name], held).link
+                    option.link = linked.link
         fields.append(field)
     return fields
 

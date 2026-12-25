@@ -78,7 +78,7 @@ First the check decides what one file can decide by itself:
   [A run in its repository](#a-run-in-its-repository).
 - A record has at most one field with `key: true`. A `key` field has no
   `many`, because a key holds one value.
-- Each entry of `columns` is a field of the record or `status`, once. No
+- Give each field, path or `status` only once in `columns`. No
   column is a `markdown` field. If the rows have a page, and the record has a
   key and no title field, `columns` must include the key field. See
   [The home page of an App file](#the-home-page-of-an-app-file).
@@ -1713,7 +1713,7 @@ hides zero counts. Home in the dock counts every question for the person,
 even on a row the person cannot see. The Dashboard shows how many questions
 wait and lists the first four.
 
-Each list shows the rows of its record, at most 100. Rows that need an
+Each list shows the rows of its record, at most 100. By default, rows that need an
 answer from the person who reads the list come first, then rows that failed,
 then the other rows. Each group shows the newest movement first. The higher
 row id comes first when two rows changed at the same time.
@@ -1723,18 +1723,73 @@ When a `many` field of another record lists the record, its rows are on
 [the page of the row](#the-page-of-a-row) that lists them and on the list
 page of their record if it has one.
 
-`columns` gives the columns of the list and their order. Each is the name of a
-field, or `status`, which shows where the work on the row stands:
+`views` on a record gives the ways to show its list page. Each entry has
+one key. Druks takes `table` once. With no `views`, the list keeps the
+default order.
 
 ```yaml
 records:
-  - name: Peer
-    columns: [repo, status, compared_at]
+  - name: Lead
+    views:
+      - table: {group: stage, sort: [-follow_up_at]}
+    columns:
+      - {field: company, description: "{{ record.note }}"}
+      - contacts
+      - {field: contacts.called_at, label: Calls}
     fields:
-      - {name: repo, type: repository, key: true}
-      - {name: comparison, type: markdown}
-      - {name: compared_at, type: time}
+      - {name: code, type: slug, key: true}
+      - {name: company, title: true}
+      - {name: note, type: text, editable: true}
+      - {name: logo, type: file, image: true}
+      - {name: stage, choices: [new, answered]}
+      - {name: follow_up_at, type: time}
+      - {name: contacts, type: Contact, many: true}
+  - name: Contact
+    fields:
+      - {name: name, type: text, key: true}
+      - {name: called_at, type: time}
 ```
+
+`group` names one field. With `choices`, each value heads a group in the
+order of the choices. A `time` field gives one group per day in the time
+zone of the person who reads the list. The oldest day comes first. Put
+that field first in `sort` with a minus sign to show the newest day first.
+A heading reads "Wed 30 Dec". Druks adds "Today · ", "Tomorrow · " or
+"Yesterday · " for those days. Rows with no value come last in a group
+such as "No value for Stage".
+
+`sort` lists the fields that order the rows in each group or in the whole
+list. Druks uses the next field when two values are equal. A minus sign
+puts the largest value first. Give a counted field or a field that holds
+one text, number, true or false, or time. With no `sort`, each group keeps
+the default order.
+
+`columns` gives the columns of the list and their order. Each entry takes
+one of three forms.
+
+- Name a field or give `status` to show where the work on the row stands.
+- Give a path such as `contacts.called_at`. Start with a `many` field that
+  lists rows. End at a field of those rows that holds one text, number,
+  true or false, or time. The column takes the label of the last field.
+  Druks shows each different value once, in order, as in "a, b and c".
+  It shows times in the time zone of the reader. A time on the day of its
+  group shows only the hour and minute, as in "09:00 and 12:00".
+- Give a map with `field` and an optional `label` and `description`. Give
+  the name, `status` or path in `field`. The label replaces the column
+  heading. The description reads the row as `record.<name>` with the
+  [same rules as a metric](#a-number-that-druks-counts). Druks shows one
+  line under the value and cuts it to fit. If the template cannot give
+  text, the line stays empty. `status` and a `many` field that lists rows
+  take no `description`.
+
+The description of the title field is the small line of the row. It also
+appears under the title on the page of the row, and under a link to that row
+in **Details** when nobody edits the link.
+
+Put `image: true` on at most one `file` field per record. Druks shows a small copy
+before the title in the list and in chips. If the file has no small
+copy, Druks shows a mark for its kind. An empty square keeps titles in
+line when only some rows have pictures.
 
 A title field replaces the key. It keeps its place in `columns`, and comes
 first when `columns` leaves it out. With no `columns`,
@@ -1755,7 +1810,7 @@ of the row, such as "peer 3". Each cell shows its field:
 | `approval` | The username and the time while the approved values match the row. |
 | The title or key | The name of the row, which opens [the page of the row](#the-page-of-a-row). |
 | A record | The title or key of the linked row. It opens the page of that row if it has one. |
-| `many` with a record | The number of rows that the field lists. |
+| `many` with a record | One chip for each row the reader can see. Each chip shows the title or key and links to the page of the row if it has one. A count such as `+2` opens the other chips. To show only a count, use a [counted field](#a-number-that-druks-counts) with `count: contacts`. |
 | `many` with a plain type | The values, joined by commas. |
 
 An empty value is an empty cell. The title of a column is the `label` of its

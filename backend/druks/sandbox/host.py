@@ -184,7 +184,7 @@ class Host:
             session.add_all([record for _, record, _ in staged])
             await session.flush()
             for file, record, temp in staged:
-                storage.save(temp, record.id)
+                await asyncio.to_thread(storage.save, temp, record)
                 file._hydrate(record)
         except BaseException:
             for _, record, temp in staged:

@@ -10,6 +10,8 @@ from sqlalchemy import (
     Numeric,
     Select,
     Subquery,
+    Text,
+    case,
     cast,
     func,
     select,
@@ -22,6 +24,7 @@ from druks.accounts.models import Account
 from druks.core.utils.time import ensure_utc
 from druks.models import Base, StoredSubject
 from druks.services import Connection
+from druks.settings import get_settings
 
 from . import spec
 
@@ -79,6 +82,51 @@ class RecordRows:
 
     record: ClassVar[spec.Record]
     records: ClassVar[dict[str, spec.Record]]
+
+    @staticmethod
+    def get_local_timezone(account: Account | None) -> str:
+        """The timezone in which a list reads the day of a time: the timezone of
+        ``account``, or of the installation for a caller with no account."""
+        if account:
+            return account.local_timezone
+        return get_settings().timezone
+
+    @classmethod
+    def select_list_rows(cls, account: Account | None, work: Subquery) -> Select:
+        """The first ``BOARD_LIMIT`` rows of the list of the record that ``account``
+        sees, in the order of its ``table`` view. The rows of one group come together: the
+        groups of a field with choices in the order of the choices, and the days of a time
+        oldest first, or newest first when ``sort`` starts with that time and ``-``. A row
+        with no value comes last. Inside a group, ``sort`` gives the order. With no
+        ``sort``, the questions for the caller in ``work`` come first, then the failures,
+        then the other rows, each in the order of the board."""
+        table = cls.record.table
+        fields = cls.record.fields_by_name
+        order = []
+        if table.group:
+            group = fields[table.group]
+            column = cls.__table__.c[group.name]
+            if group.choices:
+                positions = {choice: index for index, choice in enumerate(group.choices)}
+                order.append(case(positions, value=column).nulls_last())
+            else:
+                day = func.date(func.timezone(cls.get_local_timezone(account), column))
+                if table.sort and table.sort[0] == f"-{group.name}":
+                    day = day.desc()
+                order.append(day.nulls_last())
+        if table.sort:
+            for name in table.sort:
+                field = fields[name.removeprefix("-")]
+                value = cls.get_field_value(field, cls.__table__, account)
+                if name.startswith("-"):
+                    value = value.desc()
+                order.append(value.nulls_last())
+            return cls.select_board_rows(account).order_by(None).order_by(*order, cls.id)
+
+        priority = case((work.c.needs_answer, 0), (work.c.run_id.is_not(None), 1), else_=2)
+        return cls.select_board_rows(account, *order, priority).outerjoin(
+            work, work.c.subject_id == cast(cls.id, Text)
+        )
 
     @classmethod
     def select_visible_rows(cls, account: Account | None) -> Subquery:

@@ -86,7 +86,7 @@ class File:
             )
             db_session().add(record)
             await db_session().flush()
-            storage.save(temporary_file, file_id)
+            await asyncio.to_thread(storage.save, temporary_file, record)
         except BaseException:
             storage.discard(temporary_file)
             storage.delete(file_id)

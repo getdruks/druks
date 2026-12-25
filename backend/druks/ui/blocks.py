@@ -109,19 +109,18 @@ def _check_field_names(*, owner: str, fields: list[FormField], arguments: dict) 
         )
 
 
-def iter_parts(parts: Iterable[Schema], *kinds: type[Part]) -> Iterator[Part]:
+def iter_parts(parts: Iterable[Schema | list], *kinds: type[Part]) -> Iterator[Part]:
     """Every block, value, and control of ``kinds`` among ``parts`` and inside them at
     any depth, in the order that they hold them."""
     for part in parts:
-        if isinstance(part, kinds):
-            yield part
-        for _, value in part:
-            children = [value]
-            if isinstance(value, list):
-                children = value
-            yield from iter_parts(
-                [child for child in children if isinstance(child, Schema)], *kinds
-            )
+        if type(part) is list:
+            yield from iter_parts(part, *kinds)
+        elif isinstance(part, Schema):
+            if isinstance(part, kinds):
+                yield part
+            for _, value in part:
+                if isinstance(value, Schema | list):
+                    yield from iter_parts([value], *kinds)
 
 
 def _join(parts: Iterable[str]) -> str:
@@ -601,9 +600,28 @@ class PageValue(Schema):
         )
 
 
+class FileSummary(Schema):
+    """One file, as the shell shows it. Druks builds the download address from
+    the id. A download then always uses the platform's own route and its
+    identity check."""
+
+    model_config = ConfigDict(from_attributes=True)
+
+    id: str
+    name: str
+    content_type: str
+    size: int
+
+    @computed_field
+    @property
+    def url(self) -> str:
+        return f"/api/files/{self.id}"
+
+
 class TextValue(PageValue):
     """Words. ``link`` opens another page from a table cell, a fact, or a list
-    item."""
+    item. ``image`` is a file that the shell shows before the words, as a small
+    picture or as the mark of its kind."""
 
     def __init__(self, text, **data):
         super().__init__(text=text, **data)
@@ -612,6 +630,7 @@ class TextValue(PageValue):
     text: str
     description: str = ""
     link: Link | None = None
+    image: FileSummary | None = Field(default=None, exclude_if=lambda image: not image)
 
     def to_markdown(self) -> str:
         return _linked(self.text, self.link)
@@ -908,24 +927,6 @@ class Video(PageBlock):
         return _link(self.title, self.url)
 
 
-class FileSummary(Schema):
-    """One file, as the shell shows it. Druks builds the download address from
-    the id. A download then always uses the platform's own route and its
-    identity check."""
-
-    model_config = ConfigDict(from_attributes=True)
-
-    id: str
-    name: str
-    content_type: str
-    size: int
-
-    @computed_field
-    @property
-    def url(self) -> str:
-        return f"/api/files/{self.id}"
-
-
 class Files(PageBlock):
     """Files that an operator can preview or download. ``files`` takes
     ``druks.files.File`` objects."""
@@ -1076,13 +1077,25 @@ class TableColumn(Schema):
 
 
 class TableRow(Schema):
-    cells: list[Value] = Field(default_factory=list)
+    """One row of a table. A cell holds one value, or a list of ``TextValue`` that the
+    shell draws as chips. It shows the chips that fit and counts the rest. ``group`` is
+    the head that the shell shows once above the rows that follow each other with the
+    same group: a string, or a ``TextValue`` with a link."""
+
+    cells: list[Value | list[TextValue]] = Field(default_factory=list)
+    group: str | TextValue = Field(default="", exclude_if=lambda group: not group)
     detail: str = ""
     # The identity that the shell sends when the operator selects this row.
     key: str = ""
 
     def __init__(self, cells=(), **data):
         super().__init__(cells=cells, **data)
+
+    @model_validator(mode="after")
+    def _group_is_a_string_or_a_link(self) -> "TableRow":
+        if type(self.group) is TextValue and not self.group.link:
+            raise ValueError("The group has no link. Give a string or a TextValue with a link.")
+        return self
 
 
 class Table(PageBlock):
@@ -1097,6 +1110,14 @@ class Table(PageBlock):
     empty: EmptyState | None = None
     select: str = ""
     actions: list[Action] = Field(default_factory=list)
+
+    @property
+    def is_flat(self) -> bool:
+        """Whether each cell holds one value and no row has a group. A channel draws only
+        such a table as a table."""
+        return all(
+            not row.group and all(type(cell) is not list for cell in row.cells) for row in self.rows
+        )
 
     @model_validator(mode="after")
     def _rows_match_the_columns(self) -> "Table":
@@ -1152,7 +1173,9 @@ class Table(PageBlock):
             action.check_placement(followed=followed, regions=regions, region=region)
         for row in self.rows:
             for cell in row.cells:
-                cell.check_placement(followed=followed, regions=regions, region=region)
+                values = cell if type(cell) is list else [cell]
+                for value in values:
+                    value.check_placement(followed=followed, regions=regions, region=region)
         if self.empty:
             self.empty.check_placement(followed=followed, regions=regions, region=region)
 
@@ -1164,8 +1187,20 @@ class Table(PageBlock):
         details = []
         if self.rows:
             cells = []
+            group = ""
             for number, row in enumerate(self.rows, start=1):
-                values = [cell.to_markdown() for cell in row.cells]
+                if row.group and row.group != group:
+                    heading = row.group
+                    if type(heading) is TextValue:
+                        heading = heading.to_markdown()
+                    cells.append([heading, *([""] * (len(self.columns) - 1))])
+                group = row.group
+                values = []
+                for cell in row.cells:
+                    if type(cell) is list:
+                        values.append(", ".join(chip.to_markdown() for chip in cell))
+                    else:
+                        values.append(cell.to_markdown())
                 cells.append(values)
                 if not row.detail:
                     continue
