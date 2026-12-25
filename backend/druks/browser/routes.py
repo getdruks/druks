@@ -21,6 +21,7 @@ from druks.browser.constants import (
     HAS_PROFILE_MESSAGE,
     MAX_PAYLOAD_BYTES,
     NO_PROFILE_MESSAGE,
+    NOT_SIGNED_IN_MESSAGE,
     PAYLOAD_WARNING_BYTES,
     READ_ONLY_MESSAGE,
     SIGNED_OUT_NOTICE_KEY_PREFIX,
@@ -321,18 +322,22 @@ async def browser_navigate(
 ) -> dict:
     """Open a page in the browser's tab. A browser with a profile is signed in. Returns
     the tab and its URL. In a chat, give only the address. When the person who asks has a
-    browser profile for the site of the page, the page opens with that profile, in the
-    chat's browser of that site. When the person has not allowed you on that profile, or
-    nobody is signed in to it, the answer says what to tell the person, and you end your
-    turn. A page of a site with no profile opens in the chat's one browser with no
-    profile, with nobody signed in. When such a page asks for a sign-in that the task
+    signed-in browser profile for the site of the page, the page opens with that profile,
+    in the chat's browser of that site. When the person has not allowed you on that
+    profile, the answer says what to tell the person, and you end your turn. A page of a
+    site with no profile opens in the chat's one browser with no profile, with nobody
+    signed in. So does a page of a site whose profile nobody is signed in to, and the
+    answer says so in notSignedIn. When such a page asks for a sign-in that the task
     needs, call browser_sign_in. The chat keeps each browser until 15 minutes after its
     last use. The other browser tools act on the browser of the last page that this tool
     opened. In a chat, when the profile is read only, the answer says so in readOnly: tell
     the person before you try to act. The answer's screenshot is a picture for the
     person. Do not open it."""
+    profile = None
     if conversation:
-        browser = await AgentBrowser.navigate_in_chat(session, conversation=conversation, url=url)
+        browser, profile = await AgentBrowser.navigate_in_chat(
+            session, conversation=conversation, url=url
+        )
     else:
         browser = await AgentBrowser.get_for_key(request.state.pat.token_prefix)
     async with browser.pinchtab() as pinchtab:
@@ -343,6 +348,8 @@ async def browser_navigate(
         )
     if browser.is_read_only:
         page["readOnly"] = READ_ONLY_MESSAGE
+    if profile and not profile.is_ready:
+        page["notSignedIn"] = NOT_SIGNED_IN_MESSAGE.format(site=profile.site)
     return page
 
 

@@ -214,34 +214,32 @@ class AgentBrowser:
     @classmethod
     async def navigate_in_chat(
         cls, session: AsyncSession, *, conversation: "Conversation", url: str
-    ) -> "AgentBrowser":
-        """The chat's browser for the page at ``url``. Makes it the browser of the chat's
-        next tools. When the person who asks has a profile for the site of the page, it
-        is the browser of that site, opened with the profile when the chat has none.
-        Raises when that profile is not Ready, or when the person has not allowed the
-        agent on it in this chat. The answer names the card of the reply. With no profile
-        for the site, it is the chat's one browser with no profile, which needs no
-        permission."""
+    ) -> tuple["AgentBrowser", BrowserProfile | None]:
+        """The chat's browser for the page at ``url``, and the profile that the person who
+        asks has for the site of the page. Makes it the browser of the chat's next tools.
+        With a Ready profile, it is the browser of that site, opened with the profile when
+        the chat has none. Raises when the person has not allowed the agent on that
+        profile in this chat. The answer names the card of the reply. With no profile for
+        the site, or with one that is not Ready, it is the chat's one browser with no
+        profile, which needs no permission."""
         host = get_page_host(url)
         profile = await BrowserProfile.lookup(session, account=conversation.account, host=host)
-        if profile and not profile.is_ready:
-            ending = get_card_message(conversation, button="Sign in", action="signs in")
-            raise exceptions.BrowserProfileNotReadyError(profile.site, profile.status, ending)
-        if profile and not await BrowserPermission.exists(
-            session, conversation_id=conversation.id, profile_id=profile.id
+        ready_profile = profile if profile and profile.is_ready else None
+        if ready_profile and not await BrowserPermission.exists(
+            session, conversation_id=conversation.id, profile_id=ready_profile.id
         ):
             ending = get_card_message(conversation, button="Allow", action="allows it")
-            raise exceptions.BrowserNotAllowedError(profile.site, ending)
-        # A chat has one browser for each site with a profile, and one with no profile.
-        name = f"site:{profile.site}" if profile else "no-profile"
+            raise exceptions.BrowserNotAllowedError(ready_profile.site, ending)
+        # A chat has one browser for each site with a Ready profile, and one with no profile.
+        name = f"site:{ready_profile.site}" if ready_profile else "no-profile"
         record_key = f"{constants.AGENT_BROWSER_KEY_PREFIX}chat:{conversation.id}:{name}"
         browser = await cls._load_in_chat(session, conversation, record_key)
         if not browser:
-            browser = await cls._open_in_chat(conversation, profile, record_key)
+            browser = await cls._open_in_chat(conversation, ready_profile, record_key)
         await get_client().set(
             _last_key(conversation.id), record_key, ex=constants.CHAT_BROWSER_IDLE_SECONDS
         )
-        return browser
+        return browser, profile
 
     @classmethod
     async def _load_in_chat(

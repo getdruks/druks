@@ -538,6 +538,11 @@ the site "is signed out". The person clicks **Sign in** on the card under the
 reply. In a channel, the person opens the link to the chat first. The entries
 above give each cause for a run.
 
+When the answer of `browser_navigate` has `notSignedIn`, the page opened with
+nobody signed in, because the profile for the site is not Ready. The reply shows
+no card. The agent calls `browser_sign_in` when the request needs a sign-in, and
+the reply then shows the card.
+
 ### The browser card has no buttons
 
 A message came after the reply, so the card is answered. Ask the agent again.
