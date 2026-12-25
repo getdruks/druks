@@ -66,6 +66,13 @@ SESSION_ONLY_API_ROUTES = {
     ("PUT", "/api/agents/{agent_id}"),
     ("DELETE", "/api/agents/{agent_id}"),
     ("GET", "/api/agents/{agent_id}/conversations"),
+    ("GET", "/api/agents/{agent_id}/lessons"),
+    ("POST", "/api/agents/{agent_id}/lessons/{lesson_id}/accept"),
+    ("POST", "/api/agents/{agent_id}/lessons/{lesson_id}/decline"),
+    ("POST", "/api/agents/{agent_id}/lessons/{lesson_id}/edit"),
+    ("POST", "/api/agents/{agent_id}/lessons/{lesson_id}/retire"),
+    ("POST", "/api/agents/{agent_id}/lessons/{lesson_id}/move"),
+    ("POST", "/api/agents/{agent_id}/lessons/{lesson_id}/roll-back"),
     ("GET", "/api/schedules/rooms"),
     ("POST", "/api/agents/{agent_id}/schedules"),
     ("GET", "/api/schedules/{schedule_id}/runs"),
@@ -209,6 +216,7 @@ READS_WITH_THEIR_OWN_CHECK = {
     "/api/agents/previews/{agent_id}",  # Agent.get_preview
     "/api/agents/{agent_id}",  # Agent.get_for_account
     "/api/agents/{agent_id}/conversations",  # Agent.get_for_account
+    "/api/agents/{agent_id}/lessons",  # Agent.get_for_account
     "/api/agents/{agent_id}/schedules",  # Agent.get_for_account
     "/api/agents/{agent_id}/waiting",  # Agent.get_for_account
     "/api/browsers/recordings/{recording_id}",  # BrowserRecording.get_for_account

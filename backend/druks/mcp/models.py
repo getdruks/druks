@@ -62,7 +62,9 @@ class McpServer(Base, Uuid7Pk):
         return (await session.execute(select(cls).where(cls.name == name))).scalar_one_or_none()
 
     @classmethod
-    async def _merged(cls, session: AsyncSession) -> dict[str, dict]:
+    async def list_merged(cls, session: AsyncSession) -> dict[str, dict]:
+        """The installation's servers by name: each built-in server with the operator's row
+        of the same name over it, then the operator's other servers."""
         # A secret is the vault row itself. Druks reads its value where it enters a run.
         rows = {server.name: server for server in await cls.list_all(session)}
         secret_headers: dict[str, dict[str, VaultSecret]] = {}
@@ -107,7 +109,7 @@ class McpServer(Base, Uuid7Pk):
             service.mcp_host: service for service in service_registry.all() if service.mcp_host
         }
         accesses = []
-        for server in (await cls._merged(session)).values():
+        for server in (await cls.list_merged(session)).values():
             service = owners.get(urlsplit(server["url"]).hostname)
             secret = None
             secret_headers = server["secret_headers"]
@@ -187,7 +189,7 @@ class McpServer(Base, Uuid7Pk):
     async def remove_login(cls, session: AsyncSession, mcp_host: str) -> None:
         """Remove the header rows ``store_login`` wrote at the servers of ``mcp_host``."""
         default_account = await Account.get_default(session)
-        for server in (await cls._merged(session)).values():
+        for server in (await cls.list_merged(session)).values():
             if server["is_oauth"] and urlsplit(server["url"]).hostname == mcp_host:
                 rows = await VaultSecret.list_secret_headers(
                     session, Audience.mcp(server["name"]), default_account.id
@@ -197,7 +199,9 @@ class McpServer(Base, Uuid7Pk):
 
     @classmethod
     async def list_enabled(cls, session: AsyncSession) -> list[dict]:
-        return [server for server in (await cls._merged(session)).values() if server["is_enabled"]]
+        return [
+            server for server in (await cls.list_merged(session)).values() if server["is_enabled"]
+        ]
 
     @classmethod
     async def get_or_create(cls, session: AsyncSession, name: str) -> "McpServer":

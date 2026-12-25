@@ -1,4 +1,4 @@
-from collections.abc import AsyncIterator
+from collections.abc import AsyncIterator, Sequence
 from contextlib import suppress
 from datetime import UTC, datetime, timedelta
 from typing import TYPE_CHECKING
@@ -12,7 +12,15 @@ from sqlalchemy import ForeignKey, Index, func, select, text, tuple_, update
 from sqlalchemy.dialects.postgresql import JSONB, insert
 from sqlalchemy.ext.asyncio import AsyncSession
 from sqlalchemy.ext.hybrid import hybrid_property
-from sqlalchemy.orm import Mapped, aliased, column_property, load_only, mapped_column, relationship
+from sqlalchemy.orm import (
+    Mapped,
+    QueryableAttribute,
+    aliased,
+    column_property,
+    load_only,
+    mapped_column,
+    relationship,
+)
 
 from druks import ui
 from druks.accounts.context import current_account_id, current_key_scope
@@ -27,6 +35,7 @@ from druks.files import FileField
 from druks.files.datastructures import File
 from druks.files.models import FileRecord
 from druks.mcp.constants import DRUKS_SERVER_NAME
+from druks.mcp.models import McpServer
 from druks.models import Base, Model
 from druks.notifications.models import Notification
 from druks.redis import get_client
@@ -34,9 +43,15 @@ from druks.registry import channel_registry, get_app, service_registry
 from druks.secrets.models import VaultSecret
 from druks.user_settings.models import InstallationSettings
 
+from .bots.constants import THREAD_TOOLS
 from .constants import (
     CANCEL_TURNS_WORKFLOW,
     CONNECT_TOOL,
+    LESSON_QUESTIONS,
+    LESSON_REVIEW_CUT_MARKER,
+    LESSON_REVIEW_EARLIER_MESSAGES,
+    LESSON_REVIEW_MESSAGE_CHARS,
+    LESSON_REVIEW_NEW_MESSAGES,
     MODEL_CARD_PAGE,
     ONBOARDING_STEPS,
     ONBOARDING_TITLE,
@@ -52,7 +67,7 @@ from .exceptions import ReminderError
 from .schemas import TASK_SERVICES, TASK_SETTINGS, TaskService, TaskSetting
 
 if TYPE_CHECKING:
-    from druks.agents.models import Agent
+    from druks.agents.models import Agent, Lesson
 
     from .channels.base import Channel
 
@@ -73,6 +88,9 @@ class Message(Base, Uuid7Pk):
             "turn_finished_at",
             postgresql_where=text("turn_finished_at IS NOT NULL"),
         ),
+        Index(
+            "chat_messages_lesson_idx", "lesson_id", postgresql_where=text("lesson_id IS NOT NULL")
+        ),
     )
 
     conversation_id: Mapped[str] = mapped_column(
@@ -87,10 +105,17 @@ class Message(Base, Uuid7Pk):
     # The harness that wrote a reply, whose ACP adapter gave the tool calls their shape, or
     # that ran the turn that answered the message.
     harness: Mapped[str | None]
-    # The question that a web reply asks: its prompt, and its choices or its fields.
+    # The question that a reply asks: its prompt, and its choices or its fields. The web
+    # chat draws it for a web conversation. A channel draws its own.
     question: Mapped[dict | None] = mapped_column(JSONB, default=None)
     # What the reply asks the person to start: each tool, with its arguments.
     unconfirmed_starts: Mapped[list[dict] | None] = mapped_column(JSONB(none_as_null=True))
+    # The saved agent's lesson that the reply asks the person about, or tells the agent's
+    # owner of. The person's answer to the reply decides the lesson. A notice shows each
+    # lesson to the owner once.
+    lesson_id: Mapped[str | None] = mapped_column(
+        ForeignKey("agent_lessons.id", ondelete="SET NULL"), default=None
+    )
     # The druks.ui blocks that a reply shows after its text, as JSON.
     blocks: Mapped[list[dict] | None] = mapped_column(JSONB, default=None)
     # The address of the app page that the message shows after its text, such as
@@ -115,6 +140,11 @@ class Message(Base, Uuid7Pk):
     # A turn with a model and no subscription ran on an API key. A pending message has none.
     model: Mapped[str | None]
     subscription_id: Mapped[str | None] = mapped_column(ForeignKey("vault.id", ondelete="RESTRICT"))
+    # The ids of the saved agent's lessons that the turn which answered the message read
+    # after the agent's instructions. The conversation's read returns them.
+    lessons: Mapped[list[str]] = mapped_column(
+        JSONB, default=list, server_default=text("'[]'::jsonb")
+    )
     created_at: Mapped[datetime] = mapped_column(default=Base.utc_now)
     # A turn starts when Druks delivers its messages, and finishes when the agent settles.
     delivered_at: Mapped[datetime | None]
@@ -149,11 +179,11 @@ class Message(Base, Uuid7Pk):
             .order_by(cls.created_at.desc(), cls.id.desc())
         )
 
-    async def get_unconfirmed_starts(self, session: AsyncSession) -> list[dict]:
-        """What this message can confirm: the starts of the reply right before it. A note
-        that Druks wrote for the agent does not come between them."""
-        starts = await session.scalar(
-            select(Message.unconfirmed_starts)
+    async def get_reply_before(self, session: AsyncSession) -> "Message | None":
+        """The message right before this one, which this one answers. A note that Druks
+        wrote for the agent does not come between them."""
+        return await session.scalar(
+            select(Message)
             .where(
                 Message.conversation_id == self.conversation_id,
                 Message.is_internal.is_(False),
@@ -162,7 +192,17 @@ class Message(Base, Uuid7Pk):
             .order_by(Message.created_at.desc(), Message.id.desc())
             .limit(1)
         )
-        return starts or []
+
+    @property
+    def asks(self) -> bool:
+        """Whether the reply asks the person something, so that their next message answers
+        it: a question, or a yes to start."""
+        return bool(self.question or self.unconfirmed_starts)
+
+    async def get_unconfirmed_starts(self, session: AsyncSession) -> list[dict]:
+        """What this message can confirm: the starts of the reply right before it."""
+        reply = await self.get_reply_before(session)
+        return (reply and reply.unconfirmed_starts) or []
 
     @property
     def answer(self) -> str:
@@ -182,6 +222,74 @@ class Message(Base, Uuid7Pk):
             yield self.answer[start : start + size]
             await redis.set(key, start // size + 1, ex=SENT_PIECES_SECONDS)
 
+    def get_choice(self, question: dict) -> dict | None:
+        """The question's choice that the person's message picks, by the choice's label or
+        its number."""
+        answer = self.body.strip().casefold().removesuffix(".")
+        for number, choice in enumerate(question["choices"], start=1):
+            if answer in (choice["label"].casefold(), str(number)):
+                return choice
+
+    async def list_asked_lessons(self, session: AsyncSession, account_id: str) -> list["Lesson"]:
+        """The lessons of ``account_id``'s corrections that the agent's replies since the
+        person's message before this one ask about, newest first. A reply of the agent that
+        asks nothing can come after the question, so the reply right before this message
+        need not ask. A newer reply that asks the person something takes the answer, so the
+        questions before it stay out. A notice to the owner about another person's proposal
+        asks the owner nothing, so its lesson stays out."""
+        # The agents package loads this module.
+        from druks.agents.models import Lesson  # noqa: PLC0415
+
+        position = tuple_(Message.created_at, Message.id)
+        written = select(Message.created_at, Message.id).where(
+            Message.conversation_id == self.conversation_id,
+            Message.role == MessageRole.USER,
+            ~Message.is_internal,
+            position < (self.created_at, self.id),
+        )
+        before = (
+            await session.execute(
+                written.order_by(Message.created_at.desc(), Message.id.desc()).limit(1)
+            )
+        ).first()
+        replies = select(Message).where(
+            Message.conversation_id == self.conversation_id,
+            Message.role == MessageRole.ASSISTANT,
+            ~Message.is_internal,
+            position < (self.created_at, self.id),
+        )
+        if before:
+            replies = replies.where(position > tuple(before))
+        lessons = []
+        for reply in await session.scalars(
+            replies.order_by(Message.created_at.desc(), Message.id.desc())
+        ):
+            if not reply.lesson_id and reply.asks:
+                break
+            lesson = reply.lesson_id and await session.get(Lesson, reply.lesson_id)
+            if lesson and lesson.corrected_by == account_id:
+                lessons.append(lesson)
+        return lessons
+
+    def answers_lesson_question(self, lessons: Sequence["Lesson"]) -> bool:
+        """Whether the person's message picks a choice of a question about a lesson, when
+        the agent's replies before it asked about ``lessons``."""
+        return bool(lessons) and any(self.get_choice(question) for question in LESSON_QUESTIONS)
+
+    @property
+    def review_text(self) -> str:
+        """What a review of the agent's lessons reads of the message: the person's text with
+        the words of its voice note, or the agent's answer. A longer text gives its head and
+        its tail around a marker, so that a correction after a pasted log stays, and the
+        model sees the cut."""
+        text = self.answer
+        if self.role == MessageRole.USER:
+            text = "\n\n".join(filter(None, (self.body, self.transcript)))
+        if len(text) > LESSON_REVIEW_MESSAGE_CHARS:
+            kept = (LESSON_REVIEW_MESSAGE_CHARS - len(LESSON_REVIEW_CUT_MARKER)) // 2
+            return f"{text[:kept]}{LESSON_REVIEW_CUT_MARKER}{text[-kept:]}"
+        return text
+
     def get_tool_arguments(self, tool: str) -> dict:
         """The arguments of the reply's last call to the Druks tool ``tool``, also of a call
         that Druks refused. Empty when the reply made no such call."""
@@ -194,6 +302,28 @@ class Message(Base, Uuid7Pk):
                 self.tool_calls, DRUKS_SERVER_NAME, tool
             )
         return calls[-1] if calls else {}
+
+    def get_outside_read(self, servers: list[str]) -> dict | None:
+        """The reply's first tool call that read outside content, as
+        ``Conversation.get_outside_read`` describes it, or None. ``servers`` names the MCP
+        servers other than Druks' own."""
+        # The browser package loads the agents, which load this module.
+        from druks.browser.constants import NAVIGATE_TOOL  # noqa: PLC0415
+
+        # The harnesses load this module through the notification outbox.
+        from druks.harnesses.registry import get_harness  # noqa: PLC0415
+
+        harness = get_harness(self.harness)
+        for call in self.tool_calls:
+            read = {"title": call.get("title") or "", "input": call.get("rawInput")}
+            for server in servers:
+                for tool, _ in harness.list_mcp_calls([call], server):
+                    return {"server": server, "tool": tool, **read}
+            for tool, _ in harness.list_mcp_calls([call], DRUKS_SERVER_NAME):
+                if tool == NAVIGATE_TOOL or tool in THREAD_TOOLS:
+                    return {"server": DRUKS_SERVER_NAME, "tool": tool, **read}
+            if tool := harness.get_web_tool(call):
+                return {"server": None, "tool": tool, **read}
 
     @property
     def task_services(self) -> list[TaskService]:
@@ -344,9 +474,23 @@ class Conversation(Base, Uuid7Pk, SoftDelete):
     # The saved agent that answers instead of the Bot.
     agent_id: Mapped[str | None] = mapped_column(ForeignKey("agents.id", ondelete="CASCADE"))
     agent: Mapped["Agent | None"] = relationship(lazy="joined")
+    # The newest message that the last review of the agent's lessons read. The next review
+    # proposes a lesson only from the messages after it. This key closes a cycle with the
+    # messages. create_all adds it after the tables.
+    reviewed_message_id: Mapped[str | None] = mapped_column(
+        ForeignKey(
+            "chat_messages.id",
+            ondelete="SET NULL",
+            use_alter=True,
+            name="chat_conversations_reviewed_message_id_fkey",
+        ),
+        default=None,
+    )
     created_at: Mapped[datetime] = mapped_column(default=Base.utc_now)
     messages: Mapped[list[Message]] = relationship(
-        order_by=(Message.created_at, Message.id), viewonly=True
+        order_by=(Message.created_at, Message.id),
+        viewonly=True,
+        foreign_keys=[Message.conversation_id],
     )
 
     @property
@@ -361,6 +505,20 @@ class Conversation(Base, Uuid7Pk, SoftDelete):
         channel = self.channel
         return self.account.kind == AccountKind.OPERATOR and (
             not channel or (channel.has_turns and channel.workflows_need_confirmation)
+        )
+
+    @property
+    def has_lesson_reviews(self) -> bool:
+        """Whether Druks reviews the conversation for lessons of its saved agent: an
+        operator's active conversation with an agent that the operator can still see. On a
+        public number, every outside person writes under the number's bot account. "Try it"
+        in the agent editor talks to a draft."""
+        return bool(
+            self.is_active
+            and self.agent
+            and self.kind != ConversationKind.PREVIEW
+            and self.account.kind == AccountKind.OPERATOR
+            and self.agent.is_visible_to(self.account)
         )
 
     @property
@@ -750,6 +908,7 @@ class Conversation(Base, Uuid7Pk, SoftDelete):
         question: dict | None = None,
         blocks: list[dict] | None = None,
         shown_page: str | None = None,
+        lesson_id: str | None = None,
         is_internal: bool = False,
         source_id: str | None = None,
         file: File | None = None,
@@ -778,6 +937,7 @@ class Conversation(Base, Uuid7Pk, SoftDelete):
             question=question,
             blocks=blocks,
             shown_page=shown_page,
+            lesson_id=lesson_id,
             is_internal=is_internal,
             source_id=source_id,
             file=file,
@@ -982,6 +1142,100 @@ class Conversation(Base, Uuid7Pk, SoftDelete):
             .order_by(Message.created_at.desc(), Message.id.desc())
             .limit(1)
         )
+
+    async def get_review_until(self, session: AsyncSession) -> str | None:
+        """The newest message that the person or the agent wrote, when a review of the
+        agent's lessons is due: the person replied to the agent after the last review. A
+        reply is a message of the person after an answer of the agent, other than an answer
+        to a question about a lesson. A question and its answer alone cost no review. The
+        next review reads up to the newest message. None while the newest message is a
+        reply that asks the person something: the review's question would take the answer."""
+        columns = (
+            Message.conversation_id,
+            Message.role,
+            Message.body,
+            Message.question,
+            Message.unconfirmed_starts,
+            Message.created_at,
+        )
+        newest = await self.get_newest_written_message(session, *columns)
+        if newest and not newest.asks:
+            reviewed_messages, new_messages = await self.list_messages_for_review(
+                session, newest, *columns
+            )
+            is_answered = any(
+                message.role == MessageRole.ASSISTANT for message in reviewed_messages
+            )
+            for message in new_messages:
+                if (
+                    message.role == MessageRole.USER
+                    and is_answered
+                    and not message.answers_lesson_question(
+                        await message.list_asked_lessons(session, self.account_id)
+                    )
+                ):
+                    return newest.id
+                is_answered = is_answered or message.role == MessageRole.ASSISTANT
+
+    async def get_newest_written_message(
+        self, session: AsyncSession, *columns: QueryableAttribute
+    ) -> Message | None:
+        """The newest message that the person or the agent wrote. A note that Druks wrote
+        for the agent stays out. Given ``columns``, only those load."""
+        newest = (
+            select(Message)
+            .where(Message.conversation_id == self.id, ~Message.is_internal)
+            .order_by(Message.created_at.desc(), Message.id.desc())
+            .limit(1)
+        )
+        if columns:
+            newest = newest.options(load_only(*columns))
+        return await session.scalar(newest)
+
+    async def list_messages_for_review(
+        self, session: AsyncSession, until: Message, *columns: QueryableAttribute
+    ) -> tuple[list[Message], list[Message]]:
+        """What the person and the agent wrote up to ``until``, oldest first, in two parts:
+        the last messages that the last review of the agent's lessons read, and the newest
+        messages after them. Older new messages beyond the bound stay unread. The messages
+        that Druks wrote for the agent stay out. Given ``columns``, only those load."""
+        written = select(Message).where(
+            Message.conversation_id == self.id,
+            ~Message.is_internal,
+            tuple_(Message.created_at, Message.id) <= (until.created_at, until.id),
+        )
+        if columns:
+            written = written.options(load_only(*columns))
+        newest_first = (Message.created_at.desc(), Message.id.desc())
+        earlier_messages = []
+        if self.reviewed_message_id:
+            reviewed = await session.get(Message, self.reviewed_message_id)
+            position = (reviewed.created_at, reviewed.id)
+            earlier_messages = await session.scalars(
+                written.where(tuple_(Message.created_at, Message.id) <= position)
+                .order_by(*newest_first)
+                .limit(LESSON_REVIEW_EARLIER_MESSAGES)
+            )
+            written = written.where(tuple_(Message.created_at, Message.id) > position)
+        new_messages = await session.scalars(
+            written.order_by(*newest_first).limit(LESSON_REVIEW_NEW_MESSAGES)
+        )
+        return list(earlier_messages)[::-1], list(new_messages)[::-1]
+
+    @staticmethod
+    async def get_outside_read(session: AsyncSession, messages: Sequence[Message]) -> dict | None:
+        """The first tool call in ``messages`` that read outside content: a call of a tool of
+        an MCP server other than Druks' own, of the Druks browser or of the thread of a
+        group, or of a web tool of the harness. It is the call's MCP server, None for a web
+        tool, its tool, its title and its input. Only the replies of the agent count, and
+        only those that the harness that wrote them can read."""
+        servers = [
+            name for name in await McpServer.list_merged(session) if name != DRUKS_SERVER_NAME
+        ]
+        for message in messages:
+            is_read = message.role == MessageRole.ASSISTANT and message.harness
+            if is_read and (outside_read := message.get_outside_read(servers)):
+                return outside_read
 
     async def get_first_internal_message(self, session: AsyncSession) -> Message | None:
         """The first message that Druks wrote for the agent."""

@@ -2404,7 +2404,8 @@ workflows:
 
 Each step that an agent answers then works as that agent: an `instruction`
 step, and a `uses` step on a Step file with a `prompt`. The agent reads its
-name, its description and its instructions before the prompt of the step. The
+name, its description, its instructions and its [lessons](chat.md#lessons)
+before the prompt of the step. The
 call uses the harness and the model of the agent, and not those that Settings
 gives the instruction. Its box holds only the skills of the agent, so no
 instruction and no Step file of the workflow has `skills`. The box also holds
@@ -2413,7 +2414,7 @@ that the agent lists. The call gets the MCP servers of these services too. A
 step of a workflow with no `agent` gets no MCP server.
 [Talk to an agent](chat.md#talk-to-an-agent) says who pays for a public agent.
 `druks check manifest --step` prints the prompt of the step without the name,
-the description and the instructions of the agent.
+the description, the instructions and the lessons of the agent.
 
 A step that the agent answers takes `services`, which keeps fewer of the
 services of the agent. Use it on a step that reads untrusted content, such as

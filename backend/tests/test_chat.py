@@ -31,7 +31,8 @@ from druks.accounts.context import current_conversation_id
 from druks.accounts.enums import AccountKind, Role
 from druks.accounts.models import Account, PersonalAccessToken
 from druks.agents.constants import PRIVATE_AGENT_MESSAGE
-from druks.agents.models import Agent
+from druks.agents.enums import LessonState
+from druks.agents.models import Agent, Lesson
 from druks.browser.models import BrowserProfile
 from druks.chat import service, sockets
 from druks.chat.app import Chat
@@ -1384,8 +1385,8 @@ async def test_a_reply_where_no_inputs_show_ends_with_the_numbered_fields(
         "Let me check.I read both.\n\nWhere does it ship?\n1. Title\n2. Where\n"
         "    - Staging\n    - Production"
     )
-    # Only a web reply keeps its question for the web chat's controls.
-    assert not saved.question
+    # The reply keeps its question on every channel, so Druks knows that it asks.
+    assert saved.question == {**FORM, "fields": fields}
     assert not list(await druks_db.scalars(select(Notification)))
     assert await list_queued_replies(druks_db) == [saved]
 
@@ -4461,6 +4462,75 @@ async def test_each_agent_turn_answers_by_the_agents_instructions_at_that_turn(
     assert "Answer as a security engineer." not in second
 
 
+async def test_an_agent_turn_reads_the_accepted_lessons_after_the_instructions_and_records_them(
+    druks_db, monkeypatch
+):
+    subscription = await connect_anthropic_subscription("owner@example.com")
+    owner = await Account.get(druks_db, id=subscription.account_id)
+    agent = await Agent.create(druks_db, owner=owner, **AGENT)
+    accepted = Lesson(
+        agent_id=agent.id,
+        text="Name the file of each risk.",
+        state=LessonState.ACCEPTED,
+        corrected_by=owner.id,
+    )
+    retired = Lesson(
+        agent_id=agent.id,
+        text="Answer in French.",
+        state=LessonState.RETIRED,
+        corrected_by=owner.id,
+    )
+    druks_db.add_all([accepted, retired])
+    conversation = await Conversation.create(
+        druks_db, account_id=owner.id, body="Review this", agent_id=agent.id
+    )
+    await druks_db.commit()
+    prompts = []
+
+    send = service.send_turn
+
+    async def send_turn(*args, prompt, **values):
+        prompts.append(prompt)
+        return await send(*args, prompt=prompt, **values)
+
+    host = SimpleNamespace(
+        id="agent-sandbox",
+        ssh_username="druks",
+        aclose=AsyncMock(),
+        exec=AsyncMock(return_value=SimpleNamespace(stdout="", returncode=0)),
+    )
+    sandbox = AsyncMock(return_value=(host, SimpleNamespace()))
+    monkeypatch.setattr(service, "get_sandbox", sandbox)
+    monkeypatch.setattr(service, "send_turn", send_turn)
+    monkeypatch.setattr(service, "sandbox_client", SimpleNamespace(set_expiry=AsyncMock()))
+    monkeypatch.setattr(
+        Bridge, "request", AsyncMock(return_value={"status": "idle", "sessionId": ""})
+    )
+    monkeypatch.setattr(
+        "druks.mcp.inbound.get_settings",
+        lambda: SimpleNamespace(
+            sandbox=Sandbox(), urls=Urls(webhook_host="hooks.example.com", endpoint="")
+        ),
+    )
+    # The turn ends before its reply, so the record is the one that the turn's start wrote.
+    monkeypatch.setattr(service, "follow_turn", AsyncMock(side_effect=ChatBridgeError("stop")))
+    monkeypatch.setattr(service, "step_session", session_scope)
+
+    with pytest.raises(ChatBridgeError):
+        await service.deliver_turns(conversation.id)
+
+    [prompt] = prompts
+    assert prompt.index("Answer as a security engineer.") < prompt.index(
+        "- Name the file of each risk."
+    )
+    assert "Answer in French." not in prompt
+    [message] = await druks_db.scalars(
+        select(Message).where(Message.conversation_id == conversation.id)
+    )
+    await druks_db.refresh(message)
+    assert message.lessons == [accepted.id]
+
+
 async def test_an_agent_turn_runs_on_the_agents_harness_in_the_agents_box(druks_db, monkeypatch):
     subscription = await connect_anthropic_subscription("owner@example.com")
     owner = await Account.get(druks_db, id=subscription.account_id)
@@ -4604,6 +4674,7 @@ async def get_start_request(session, conversation, host, monkeypatch):
             config=config,
             prompt="Be kind.",
             mcp_servers=(),
+            lesson_ids=[],
         )
     [start] = starts
     return start

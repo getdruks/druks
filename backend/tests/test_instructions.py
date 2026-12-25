@@ -12,7 +12,8 @@ from drukbox_sdk import Secret
 from drukbox_sdk.exceptions import SandboxConflictError, SandboxValidationError
 from druks import workflows
 from druks.accounts.models import Account
-from druks.agents.models import Agent
+from druks.agents.enums import LessonState
+from druks.agents.models import Agent, Lesson
 from druks.apps import App
 from druks.browser import BrowserClient, BrowserSession
 from druks.browser.agent_browsers import AgentBrowser
@@ -61,7 +62,7 @@ from druks.skills.datastructures import InstalledSkill
 from druks.skills.models import Skill, SkillCollection
 from druks.testing import make_settings, seed_run
 from druks.usage.models import UsageScrape
-from druks.user_settings.models import SettingsOverride
+from druks.user_settings.models import InstallationSettings, SettingsOverride
 from druks.workspaces import Workspace
 from druks_field_notes.workflows import Summarize
 from pydantic import BaseModel, SecretStr
@@ -416,6 +417,38 @@ async def test_a_call_as_an_agent_runs_its_prompt_model_and_skills(
     assert prompt.startswith("You are Price watcher.\n\nWatches prices.\n\nReport prices in euros.")
 
 
+async def test_a_call_as_an_agent_reads_its_accepted_lessons_after_its_prompt_and_records_them(
+    druks_db, tmp_path, monkeypatch, current_run
+):
+    sandbox = _patch_runtime(monkeypatch, tmp_path, {"ok": True})
+    _patch_ephemeral(monkeypatch, sandbox)
+    agent = await _create_agent(skills=[])
+    accepted = Lesson(
+        agent_id=agent.id,
+        text="Round each price to the cent.",
+        state=LessonState.ACCEPTED,
+        corrected_by=agent.owner_id,
+    )
+    retired = Lesson(
+        agent_id=agent.id,
+        text="Report prices in dollars.",
+        state=LessonState.RETIRED,
+        corrected_by=agent.owner_id,
+    )
+    db_session().add_all([accepted, retired])
+    await db_session().flush()
+
+    await DUMMY_INSTRUCTION._run(workflow_id="wf-9", agent_id=agent.id)
+
+    prompt = sandbox.run_agent.await_args.kwargs["prompt"]
+    assert prompt.startswith(
+        "You are Price watcher.\n\nWatches prices.\n\nReport prices in euros.\n\n"
+        "The people who work with you taught you these rules. Follow each one:\n"
+        "- Round each price to the cent.\n\n"
+    )
+    assert "Report prices in dollars." not in prompt
+
+
 async def test_a_call_as_an_agent_holds_the_sign_in_at_the_services_that_it_lists(
     druks_db, tmp_path, monkeypatch, current_run
 ):
@@ -443,7 +476,8 @@ async def test_a_call_as_an_agent_holds_the_sign_in_at_the_services_that_it_list
     [(host, connection)] = [args for args, _ in prepare_sandbox.await_args_list]
     assert (host, connection.id) == (sandbox, sign_in.id)
     assert (
-        "GitHub is connected as the person's own account (login: octocat)."
+        "The person's sign-ins:\n"
+        "- GitHub is connected as the person's own account (login: octocat)."
         in (sandbox.run_agent.await_args.kwargs["prompt"])
     )
 
@@ -619,6 +653,21 @@ async def test_an_instruction_without_mcp_resolves_no_server(
 
     resolve.assert_not_awaited()
     assert sandbox.run_agent.await_args.kwargs["mcp_servers"] == ()
+
+
+@pytest.mark.parametrize(("include_mcp", "include_apps"), [(False, False), (True, True)])
+async def test_only_an_instruction_with_mcp_loads_the_apps_of_the_subscription(
+    druks_db, tmp_path, monkeypatch, current_run, include_mcp, include_apps
+):
+    agent = declare(prompt="dummy/agent.md", contract=DummyOutput, include_mcp=include_mcp)
+    sandbox = _patch_runtime(monkeypatch, tmp_path, {"ok": True})
+    _patch_ephemeral(monkeypatch, sandbox)
+    monkeypatch.setattr(Workspace, "get_all_mcp_servers", AsyncMock(return_value=((), [])))
+    await (await InstallationSettings.get_or_create(druks_db)).update(include_apps=True)
+
+    await agent._run(workflow_id="wf-9")
+
+    assert sandbox.run_agent.await_args.kwargs["include_apps"] is include_apps
 
 
 TRACKER_SERVER = McpServer(name="tracker", url="https://tracker.example/mcp")

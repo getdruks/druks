@@ -21,6 +21,7 @@ import type {
   AgentService,
   AgentUsage,
   AgentChat,
+  AgentLesson,
   ScheduleCalls,
   ScheduleResult,
   App,
@@ -395,6 +396,13 @@ export const api = {
     getJSON<RunSummary[]>(`/api/agents/${encodeURIComponent(agentId)}/waiting`),
   agentConversations: (agentId: string) =>
     getJSON<AgentChat[]>(`/api/agents/${encodeURIComponent(agentId)}/conversations`),
+  agentLessons: (agentId: string) =>
+    getJSON<AgentLesson[]>(`/api/agents/${encodeURIComponent(agentId)}/lessons`),
+  // The owner or an admin acts on a lesson: accept or decline a proposal, and edit, retire,
+  // roll back or move an accepted lesson to the end of the instructions. Accept takes the
+  // edited text of a proposal.
+  changeLesson: (agentId: string, lessonId: string, action: 'accept' | 'decline' | 'edit' | 'retire' | 'roll-back' | 'move', text?: string) =>
+    postNoContent(`/api/agents/${encodeURIComponent(agentId)}/lessons/${encodeURIComponent(lessonId)}/${action}`, text === undefined ? undefined : { text }),
   scheduleRooms: () => getJSON<NotificationChannel[]>('/api/schedules/rooms'),
   createAgentSchedule: (agentId: string, schedule: { task: string; for_each: string[]; cron: string; room: string | null }) =>
     postJSON<{ id: string }>(`/api/agents/${encodeURIComponent(agentId)}/schedules`, schedule),

@@ -26,7 +26,7 @@ class Socket {
   receive(action: ConversationAction) { act(() => this.onmessage?.({ data: JSON.stringify(action) })) }
 }
 
-const message: Message = { id: '10', role: 'user', body: 'Check the active runs', blocks: [], shownPage: null, state: 'delivered', replyTo: null, toolCalls: [], question: null, isInternal: false, file: null, transcript: '', createdAt: '2026-09-18T10:24:00Z', deliveredAt: '2026-09-18T10:24:01Z' }
+const message: Message = { id: '10', role: 'user', body: 'Check the active runs', blocks: [], shownPage: null, state: 'delivered', replyTo: null, toolCalls: [], question: null, lessonId: null, lessons: [], isInternal: false, file: null, transcript: '', createdAt: '2026-09-18T10:24:00Z', deliveredAt: '2026-09-18T10:24:01Z' }
 const conversation: Conversation = {
   deletedAt: null,
   costUsd: 0,
@@ -763,6 +763,22 @@ describe('Chat questions', () => {
     await waitFor(() => expect(chatApi.send).toHaveBeenCalledExactlyOnceWith(conversation.id, 'MySQL'))
   })
 
+  it('leaves the keys where they are when a question about a lesson shows', async () => {
+    vi.mocked(chatApi.get).mockResolvedValue(asked({ lessonId: 'lesson-1' }))
+    mount()
+    await connected()
+    expect(screen.getByRole('button', { name: 'Postgres' })).toBeTruthy()
+    expect(document.activeElement).not.toBe(screen.getByRole('button', { name: 'Postgres' }))
+  })
+
+  it('draws no question in the chat of a channel, which draws its own', async () => {
+    vi.mocked(chatApi.get).mockResolvedValue({ ...asked({}), source: 'slack' })
+    mount()
+    await connected()
+    expect(await screen.findByText('I read both.')).toBeTruthy()
+    expect(screen.queryByRole('button', { name: 'Postgres' })).toBeNull()
+  })
+
   it('sends what the person writes in Other, and keeps their typing, IME composition, and browser shortcuts out of the choices', async () => {
     vi.mocked(chatApi.get).mockResolvedValue(asked({}))
     vi.mocked(chatApi.send).mockResolvedValue(answer('SQLite, 2 of them'))
@@ -815,6 +831,18 @@ describe('Chat questions', () => {
     await connected()
     expect((screen.getByRole('button', { name: 'Postgres' }) as HTMLButtonElement).disabled).toBe(true)
     expect((screen.getByRole('button', { name: 'Build 7' }) as HTMLButtonElement).disabled).toBe(false)
+  })
+
+  it('asks the question of an agent message that answers no message, and shows the answer after it', async () => {
+    const standalone = asked({ replyTo: null, body: 'The agent proposes a rule for itself.' })
+    vi.mocked(chatApi.get).mockResolvedValue(standalone)
+    vi.mocked(chatApi.send).mockResolvedValue(answer('Postgres'))
+    mount()
+    await connected()
+    const turn = within(screen.getAllByRole('article', { name: 'Agent message' })[0]!)
+    fireEvent.click(turn.getByRole('button', { name: 'Postgres', description: 'The database the team runs.' }))
+    await waitFor(() => expect(chatApi.send).toHaveBeenCalledExactlyOnceWith(conversation.id, 'Postgres'))
+    await waitFor(() => expect(turn.getByText('Your answer').nextElementSibling!.textContent).toBe('Postgres'))
   })
 
   it('submits a form of three fields as a message with a line for each field', async () => {

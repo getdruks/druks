@@ -71,7 +71,7 @@ async def test_stored_secrets_are_ciphertext_and_reads_restore_them(druks_db):
     assert (await _get_token()).secrets["value"] == _TOKEN
     # The merged view every consumer reads carries the vault row itself, so
     # the plaintext exists only where the value is read.
-    merged = (await McpServer._merged(druks_db))["linear"]
+    merged = (await McpServer.list_merged(druks_db))["linear"]
     assert merged["secret_headers"][BEARER_HEADER].secrets["value"] == _TOKEN
 
 

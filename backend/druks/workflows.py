@@ -2914,7 +2914,7 @@ class Instruction:
                     if service and row.audience == Audience.service(service.slug):
                         connections.append(Connection(service, row))
                 if agent:
-                    agent_prompt = agent.prompt
+                    agent_prompt = await agent.get_prompt(await agent.list_lessons(session))
                     account = await session.get(Account, workflow.account_id)
                     # Only an operator holds sign-ins of their own.
                     if account.kind == AccountKind.OPERATOR:
@@ -2937,7 +2937,11 @@ class Instruction:
                         sign_ins = await list_sign_ins(session, account.id, services)
                         if sign_ins:
                             facts = await render_prompt("chat/_sign_ins.md", sign_ins=sign_ins)
-                            agent_prompt = f"{agent_prompt}\n\n{facts.rstrip()}"
+                            # The facts follow the list of the lessons, so a heading
+                            # keeps them apart.
+                            agent_prompt = (
+                                f"{agent_prompt}\n\nThe person's sign-ins:\n{facts.strip()}"
+                            )
                 # A File argument that someone deleted, or that does not exist, stops the call
                 # before the box exists. The workspace ships the rest when the box runs. The
                 # template reads each file as its path in the VM.
@@ -3103,7 +3107,9 @@ class Instruction:
                         manifest=manifest,
                         timeout=config.timeout,
                         identity=config.identity,
-                        include_apps=config.include_apps,
+                        # The subscription's connectors are MCP servers too, and an
+                        # instruction without MCP reads untrusted content.
+                        include_apps=config.include_apps and self.include_mcp is not False,
                         agent=self.id,
                         prompt=prompt,
                         schema=contract.model_json_schema(),

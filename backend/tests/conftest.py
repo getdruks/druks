@@ -376,6 +376,7 @@ def manifests(tmp_path, tmp_data_dir, registered_apps):
 # durable unit tests that use the fixtures here included.
 _OWN_DATABASE_MODULES = {
     "test_durable_sdk",
+    "test_lesson_review_durable",
     "test_notifications_durable",
     "test_provider_subscription_persistence",
     "test_sandbox_refresh_durable",

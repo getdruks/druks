@@ -89,13 +89,23 @@ class OpenCodeHarness(Harness):
     }
 
     @classmethod
-    def list_mcp_arguments(cls, tool_calls: list[dict], server: str, tool: str) -> list[dict]:
+    def list_mcp_calls(cls, tool_calls: list[dict], server: str) -> list[tuple[str, dict]]:
         """The adapter reports no name. Its title is the name that OpenCode gives the tool."""
+        prefix = f"{server}_"
         return [
-            call.get("rawInput", {})
+            (title.removeprefix(prefix), call.get("rawInput", {}))
             for call in tool_calls
-            if call.get("title") == f"{server}_{tool}"
+            if (title := call.get("title") or "").startswith(prefix)
         ]
+
+    @classmethod
+    def get_web_tool(cls, tool_call: dict) -> str | None:
+        """The adapter gives webfetch the kind fetch. websearch keeps its name as its
+        title."""
+        if tool_call.get("kind") == "fetch":
+            return "webfetch"
+        if tool_call.get("title") == "websearch":
+            return "websearch"
 
     @classmethod
     def get_acp_session(

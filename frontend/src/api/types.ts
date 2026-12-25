@@ -292,6 +292,29 @@ export interface AgentChat {
   reply: string | null
 }
 
+// A lesson of a saved agent. ``conversationId`` is null when the reader cannot open the
+// conversation that the lesson came from.
+export interface AgentLesson {
+  id: string
+  text: string
+  state: 'proposed' | 'accepted' | 'declined' | 'retired' | 'moved'
+  replaces: string[]
+  conversationId: string | null
+  correctedBy: Account
+  decidedBy: Account | null
+  decidedAt: string | null
+  // Who retired the lesson, rolled it back, or moved it to the instructions. Null for a lesson
+  // that a newer one replaced.
+  retiredBy: Account | null
+  retiredAt: string | null
+  isEdited: boolean
+  isFlagged: boolean
+  // The tool call that flagged the lesson: its MCP server, or null for a web tool of the
+  // harness, its tool, its title and its input. Null when the reader can neither edit the agent
+  // nor open the conversation.
+  outsideRead: { server: string | null; tool: string; title: string; input: unknown } | null
+}
+
 // One run with its app and its subject. ``subject`` is null for a run about no subject.
 export interface RunDetail {
   subject: { type: string; id: string } | null
