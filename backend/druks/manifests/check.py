@@ -805,17 +805,24 @@ class Installation:
                 "key links a row of the list to its page. Add the key to 'columns'.",
             )
 
-    def check_views(self, record, key):
-        """Refuse a second ``table`` among the ``views`` of ``record``, a ``group`` that
-        is no field with choices and no time, and each name of ``sort`` that is no field
-        with one plain value. A ``-`` before a name of ``sort`` turns its order."""
+    def check_views(self, record, key, subjects):
+        """Refuse a second ``table`` among the ``views`` of ``record``. A group needs a
+        field with choices, a time, or ``status`` on a record with a workflow. Each name
+        of ``sort`` needs a field with one plain value. A ``-`` reverses its order."""
         if len(record.views) > 1:
             yield key, "The record has more than one table. Give 'table' once."
         fields = record.fields_by_name
         for index, view in enumerate(record.views):
             table = view.table
             place = f"{key}.{index}.table"
-            if table.group:
+            if table.group == "status":
+                if record.name not in subjects:
+                    yield (
+                        f"{place}.group",
+                        f"No workflow works on '{record.name}'. Remove 'group: status' or "
+                        "give the record a workflow.",
+                    )
+            elif table.group:
                 group = fields.get(table.group)
                 if (
                     not group
@@ -969,7 +976,7 @@ class Installation:
             yield from self.check_columns(
                 record, f"records.{number}.columns", records_with_pages, records
             )
-            yield from self.check_views(record, f"records.{number}.views")
+            yield from self.check_views(record, f"records.{number}.views", subjects)
         circle = find_circle(owners)
         if circle:
             # Each record of the circle lists the next one, and the last is the first.

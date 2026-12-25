@@ -99,11 +99,21 @@ class RecordRows:
         oldest first, or newest first when ``sort`` starts with that time and ``-``. A row
         with no value comes last. Inside a group, ``sort`` gives the order. With no
         ``sort``, the questions for the caller in ``work`` come first, then the failures,
-        then the other rows, each in the order of the board."""
+        then the other rows, each in the order of the board.
+
+        The page puts the rows of ``group: status`` in their groups, because a row can
+        take its state from a row that it lists. Here the questions for the caller come
+        first, longest wait first, and then the failures, also with ``sort``, so that
+        the limit keeps them."""
         table = cls.record.table
         fields = cls.record.fields_by_name
+        priority = case((work.c.needs_answer, 0), (work.c.run_id.is_not(None), 1), else_=2)
+        is_by_status = table.group == "status"
         order = []
-        if table.group:
+        if is_by_status:
+            asked_at = case((work.c.needs_answer, work.c.input_requested_at))
+            order.extend([priority, asked_at])
+        elif table.group:
             group = fields[table.group]
             column = cls.__table__.c[group.name]
             if group.choices:
@@ -121,12 +131,14 @@ class RecordRows:
                 if name.startswith("-"):
                     value = value.desc()
                 order.append(value.nulls_last())
-            return cls.select_board_rows(account).order_by(None).order_by(*order, cls.id)
-
-        priority = case((work.c.needs_answer, 0), (work.c.run_id.is_not(None), 1), else_=2)
-        return cls.select_board_rows(account, *order, priority).outerjoin(
-            work, work.c.subject_id == cast(cls.id, Text)
-        )
+            statement = cls.select_board_rows(account).order_by(None).order_by(*order, cls.id)
+            if not is_by_status:
+                return statement
+        elif is_by_status:
+            statement = cls.select_board_rows(account, *order)
+        else:
+            statement = cls.select_board_rows(account, *order, priority)
+        return statement.outerjoin(work, work.c.subject_id == cast(cls.id, Text))
 
     @classmethod
     def select_visible_rows(cls, account: Account | None) -> Subquery:
