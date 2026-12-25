@@ -562,11 +562,13 @@ class Run(Base):
         return {run.kind: run for run in runs}
 
     @classmethod
-    async def get_waiting_id(cls, session: AsyncSession, queue_partition_key: str) -> str | None:
+    async def get_waiting_id(
+        cls, session: AsyncSession, queue_partition_key: str, account: Account | None
+    ) -> str | None:
         """The newest run that waits in the line ``queue_partition_key`` and has recorded no
         step, so it has not read its record yet. A run that recovery or a retry put back
-        in the line has recorded steps."""
-        return await session.scalar(
+        in the line has recorded steps. With ``account``, only a run of that account."""
+        waiting = (
             select(workflow_status.c.workflow_uuid)
             .where(
                 workflow_status.c.queue_partition_key == queue_partition_key,
@@ -579,6 +581,11 @@ class Run(Base):
             .order_by(workflow_status.c.created_at.desc(), workflow_status.c.workflow_uuid.desc())
             .limit(1)
         )
+        if account:
+            waiting = waiting.join(cls, cls.id == workflow_status.c.workflow_uuid).where(
+                cls.account_id == account.id
+            )
+        return await session.scalar(waiting)
 
     @classmethod
     async def list_changed(cls, session: AsyncSession) -> list["Run"]:

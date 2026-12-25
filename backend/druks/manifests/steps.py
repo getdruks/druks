@@ -2100,6 +2100,7 @@ async def start_listed(listed: list[dict]) -> list[dict]:
                 subject=subject,
                 subject_key=entry["key"],
                 account_id=entry["account"],
+                actor=entry.get("actor"),
             )
         except (PermissionDenied, FatalError) as error:
             entries.append(entry | {"reason": str(error)})
@@ -2327,8 +2328,8 @@ async def take_event(session: AsyncSession, name: str, published: dict) -> list[
     """Save the rows of the event ``name`` with the values ``published``, and list what
     the event starts, each start as ``start_listed`` takes it. A workflow takes the
     event when it has no ``when`` or its ``when`` gives true, and the event of a bot only
-    with ``includeBots``. A ``when`` or a ``subject`` that fails skips the workflow and
-    gives one log line.
+    with ``includeBots``. A ``when``, an ``actor`` or a ``subject`` that fails skips the
+    workflow and gives one log line.
 
     Each record with ``saves``, in the order of the records of its file, saves one row
     as ``save_row`` says. The event of a watcher names its sign-in in ``sign_in``. Such an
@@ -2337,8 +2338,9 @@ async def take_event(session: AsyncSession, name: str, published: dict) -> list[
     each row whose key ``subject`` gives or, without ``subject``, whose key equals the value
     of the event with the name of the key. Druks reads the rows in the order of the ids,
     so a workflow finds the row that the same event saved. A value that does not fit the
-    key names no row. Each run of ``onEvent`` waits on its row, as the person of the
-    delivery.
+    key names no row. Each run of ``onEvent`` waits on its row. It starts as the person
+    of the delivery or, with ``actor``, one time as each person whose id ``actor`` gives,
+    in the order of the list. An ``actor`` that gives no id starts nothing.
 
     A workflow on a sign-in takes the event of a watcher, which names its sign-in in
     ``sign_in``. It starts as the person who signed in, when the sign-in lists the app of
@@ -2397,6 +2399,20 @@ async def take_event(session: AsyncSession, name: str, published: dict) -> list[
         try:
             if not await event_matches(run, given):
                 continue
+            if run.actor:
+                template = get_template_from_text(run.actor, is_typed=True)
+                ids = await template.render_async(**given)
+                if jinja2.is_undefined(ids) or is_empty(ids):
+                    continue
+                try:
+                    ids = pydantic.TypeAdapter(list[int | str]).validate_python(
+                        ids if type(ids) is list else [ids], strict=True
+                    )
+                except pydantic.ValidationError as error:
+                    raise jinja2.TemplateRuntimeError(
+                        "'actor' did not give an id or a list of ids."
+                    ) from error
+                actors = [str(actor) for actor in ids]
             if run.subject and key:
                 value = await fill_template(run.subject, key, given)
             elif run.subject:
@@ -2457,7 +2473,11 @@ async def take_event(session: AsyncSession, name: str, published: dict) -> list[
             listed.append(start | {"account": connection.owner_id} | shown)
         else:
             for row in rows:
-                listed.append(await get_event_start(session, listener, values, row))
+                start = await get_event_start(session, listener, values, row)
+                if run.actor:
+                    listed.extend(start | {"actor": actor} for actor in actors)
+                else:
+                    listed.append(start)
     return listed
 
 

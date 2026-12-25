@@ -28,6 +28,8 @@ class PullRequestEvent(WebhookEvent):
     draft: bool
     author: str
     author_can_write: bool
+    requested_reviewers: list[str]
+    requested_reviewer_ids: list[int]
 
 
 class PullRequestOpened(PullRequestEvent):
@@ -53,6 +55,8 @@ class PullRequestReadyForReview(PullRequestEvent):
 class PullRequestReviewRequested(PullRequestEvent):
     name = "github.pr_review_requested"
     event_label = "Somebody asks for a review of a pull request in GitHub"
+    requested_reviewer: str | None
+    requested_reviewer_id: int | None
 
 
 class PullRequestReviewSubmitted(WebhookEvent):
@@ -356,6 +360,14 @@ class GitHubEvents(Webhook):
 
     async def _publish_pull_request(self, event: type[PullRequestEvent]) -> Response:
         pull_request = self.data["pull_request"]
+        reviewers = pull_request["requested_reviewers"]
+        review_request = {}
+        if event is PullRequestReviewRequested:
+            reviewer = self.data.get("requested_reviewer") or {}
+            review_request = {
+                "requested_reviewer": reviewer.get("login"),
+                "requested_reviewer_id": reviewer.get("id"),
+            }
         repo = _repo_name(self.data)
         head_repo = pull_request["head"]["repo"]
         # GitHub nulls the head repo after the fork is deleted.
@@ -374,6 +386,9 @@ class GitHubEvents(Webhook):
             author_can_write=await self._can_write(
                 pull_request["user"], pull_request["author_association"]
             ),
+            requested_reviewers=[person["login"] for person in reviewers],
+            requested_reviewer_ids=[person["id"] for person in reviewers],
+            **review_request,
         ).publish()
         return _accepted()
 

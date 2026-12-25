@@ -3,6 +3,18 @@
 All notable changes to Druks. Versions follow [semantic versioning](https://semver.org);
 while Druks is pre-1.0, a minor bump may break compatibility.
 
+## [Unreleased]
+
+### Added
+
+- An event in `runs.onEvent` of a manifest file takes `actor`. The workflow
+  starts as the person whose id `actor` gives, or one time for each id of a
+  list, in place of the sender of the event.
+- The pull request events of GitHub name the persons who are asked for a
+  review, in `requested_reviewers` and `requested_reviewer_ids`.
+  `github.pr_review_requested` also has `requested_reviewer` and
+  `requested_reviewer_id`.
+
 ## [0.16.0] — 2026-12-24
 
 ### Breaking changes

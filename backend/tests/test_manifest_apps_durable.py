@@ -88,6 +88,7 @@ from druks.secrets.enums import IdentityStatus
 from druks.secrets.models import VaultSecret
 from druks.services import Connection, Service, auth
 from druks.services.github.client import GitHubAppClient, GitHubClient
+from druks.services.github.webhooks import GitHubEvents
 from druks.services.oauth import OauthClient
 from druks.services.postiz.client import PostizClient
 from druks.services.routes import set_connection_apps
@@ -106,6 +107,7 @@ from fastapi.responses import JSONResponse
 from sqlalchemy import NullPool, create_engine, delete, func, insert, select, update
 from sqlalchemy.ext.asyncio import create_async_engine
 from sqlalchemy.orm import Session
+from test_webhooks_github import _pull_request
 
 # A run of a workflow of an App file needs a launched engine: DBOS takes a workflow
 # only before it starts, and only a real run writes its failure.
@@ -820,6 +822,8 @@ workflows:
     record: Site
     runs:
       onEvent:
+        github.pr_ready_for_review:
+          actor: "{{ event.requested_reviewer_ids }}"
         site.pushed:
           when: "{{ event.to_default_branch }}"
         site.forked: {includeBots: true}
@@ -836,6 +840,7 @@ workflows:
   - name: note_push
     runs:
       onEvent:
+        github.pr_ready_for_review: {}
         site.pushed:
           when: "{{ event.branch == 'main' }}"
         site.forked: {}
@@ -844,6 +849,19 @@ workflows:
       - {name: paths, type: text, many: true, optional: true}
     steps:
       - {name: note, run: note}
+  - name: review
+    runs:
+      onEvent:
+        github.pr_review_requested:
+          when: "{{ not event.draft }}"
+          actor: "{{ event.requested_reviewer_id }}"
+        github.pr_ready_for_review:
+          actor: "{{ event.requested_reviewer_ids }}"
+    inputs:
+      - {name: repo, type: text}
+      - {name: pr_number, type: number}
+    steps:
+      - {name: review, run: review}
   - name: read_link
     runs:
       onEvent:
@@ -4299,6 +4317,7 @@ async def test_a_start_of_a_file_workflow_with_more_than_10_runs_above_it_starts
 
 PUBLISH = "hear_pushes.publish_site"
 NOTE = "hear_pushes.note_push"
+REVIEW = "hear_pushes.review"
 
 
 async def add_site(runtime, repo, **fields):
@@ -4358,6 +4377,128 @@ async def link_github_user(runtime, username, user_id):
             identity_status=IdentityStatus.RESOLVED,
         )
     return account
+
+
+async def deliver_pull_request(monkeypatch, payload):
+    monkeypatch.setattr(GitHubEvents, "request_is_authentic", AsyncMock(return_value=True))
+    api = FastAPI()
+    api.include_router(webhooks_router)
+    published = AsyncMock()
+    event = signal(f"github.pr_{payload['action']}")
+    with event.connected_to(published):
+        async with asgi_client(api) as client:
+            response = await client.post(
+                "/_external/github/events/",
+                headers={"x-github-event": "pull_request", "x-github-delivery": str(uuid4())},
+                json=payload,
+            )
+    assert response.status_code == 200
+    published.assert_awaited_once()
+    return published.await_args.kwargs
+
+
+async def test_a_review_request_starts_the_workflow_as_the_reviewer(runtime, box, monkeypatch):
+    answering_scripts(box)
+    reviewer = await link_github_user(runtime, "lee@example.com", "42")
+    await link_github_user(runtime, "sam@example.com", "17")
+    before = await list_run_ids(runtime, REVIEW)
+    payload = _pull_request(action="review_requested")
+    payload["sender"] = {"id": 17}
+    payload["requested_reviewer"] = {"login": "lee", "id": 42}
+    payload["pull_request"]["requested_reviewers"] = [
+        {"login": "jo", "id": 23},
+        payload["requested_reviewer"],
+    ]
+
+    facts = await deliver_pull_request(monkeypatch, payload)
+
+    assert (facts["requested_reviewer"], facts["requested_reviewer_id"]) == ("lee", 42)
+    [run] = await list_new_runs(runtime, REVIEW, before)
+    assert (run.account_id, run.state, run.started_by) == (reviewer.id, RunState.FINISHED, None)
+
+
+async def test_a_ready_pull_request_starts_one_run_per_reviewer_and_one_as_the_sender(
+    runtime, box, monkeypatch
+):
+    answering_scripts(box)
+    sender = await link_github_user(runtime, "sam@example.com", "17")
+    lee = await link_github_user(runtime, "lee@example.com", "42")
+    jo = await link_github_user(runtime, "jo@example.com", "23")
+    reviews = await list_run_ids(runtime, REVIEW)
+    notes = await list_run_ids(runtime, NOTE)
+    payload = _pull_request(action="ready_for_review")
+    payload["sender"] = {"id": 17}
+    payload["pull_request"]["requested_reviewers"] = [
+        {"login": "lee", "id": 42},
+        {"login": "jo", "id": 23},
+    ]
+
+    facts = await deliver_pull_request(monkeypatch, payload)
+
+    assert facts["requested_reviewers"] == ["lee", "jo"]
+    assert facts["requested_reviewer_ids"] == [42, 23]
+    runs = await list_new_runs(runtime, REVIEW, reviews)
+    assert [run.account_id for run in runs] == [lee.id, jo.id]
+    [note] = await list_new_runs(runtime, NOTE, notes)
+    assert note.account_id == sender.id
+
+
+async def test_two_reviewers_wait_on_the_same_row_in_separate_runs(runtime, box):
+    answering_scripts(box)
+    lee = await link_github_user(runtime, "lee@example.com", "42")
+    jo = await link_github_user(runtime, "jo@example.com", "23")
+    site = await add_site(runtime, "acme/reviews", note="ready")
+
+    await deliver(
+        "github.pr_ready_for_review",
+        repo="acme/reviews",
+        pr_number=12,
+        requested_reviewer_ids=[42, 23],
+    )
+
+    runs = await list_ended_runs(runtime, PUBLISH, site)
+    assert [run.account_id for run in reversed(runs)] == [lee.id, jo.id]
+    first, second = list_stdins(box, "publish")
+    assert second["workflow"]["since"] == first["workflow"]["started_at"]
+
+
+async def test_a_request_for_a_team_starts_no_review(runtime, monkeypatch):
+    before = await list_run_ids(runtime, REVIEW)
+    payload = _pull_request(action="review_requested")
+    payload["sender"] = {"id": 17}
+    payload["requested_team"] = {"slug": "reviewers", "id": 42}
+
+    facts = await deliver_pull_request(monkeypatch, payload)
+
+    assert (facts["requested_reviewer"], facts["requested_reviewer_id"]) == (None, None)
+    assert await list_run_ids(runtime, REVIEW) == before
+
+
+async def test_an_unknown_reviewer_and_sender_do_not_stop_a_team_member(runtime, box, caplog):
+    answering_scripts(box)
+    caplog.set_level(logging.INFO, logger=steps.__name__)
+    reviewer = await link_github_user(runtime, "lee@example.com", "42")
+    before = await list_run_ids(runtime, REVIEW)
+    async with session_scope(runtime.engine) as session:
+        team = await Team.create(
+            session, name="Reviewers", member_ids=[reviewer.id], apps=["hear_pushes"]
+        )
+    try:
+        delivered = await deliver(
+            "github.pr_ready_for_review",
+            person="unknown",
+            repo="acme/team",
+            pr_number=12,
+            requested_reviewer_ids=[99, 42],
+        )
+
+        assert delivered.status_code == 200
+        [run] = await list_new_runs(runtime, REVIEW, before)
+        assert run.account_id == reviewer.id
+        assert "No account has a sign-in to GitHub with the id 99." in caplog.text
+    finally:
+        async with session_scope(runtime.engine) as session:
+            await (await Team.get(session, id=team.id)).delete()
 
 
 async def test_a_push_starts_the_workflow_on_the_row_of_its_key_and_one_with_no_row_as_the_person(
