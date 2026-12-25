@@ -19,6 +19,7 @@ from druks.browser.exceptions import (
     BrowserClientMissingError,
     BrowserExportError,
     BrowserLaunchError,
+    BrowserProfileNeededError,
     BrowserSessionNoAccountError,
     BrowserSessionNotReadyError,
     BrowserSessionSignedOutError,
@@ -193,19 +194,36 @@ class BrowserSession:
             finally:
                 await connection.close()
 
-    async def _ready_profile(self) -> BrowserProfile:
+    async def _ready_profile(self, workflow: str | None) -> BrowserProfile:
         profile = await self._get_profile()
+        # The shared profile belongs to no person, so it needs no Allow.
+        if workflow and not (profile and profile.is_shared and profile.is_ready):
+            if not profile or profile.is_shared:
+                # The person signs in to a profile of their own, as from the card of a chat.
+                account = await db_session().get(Account, current_account_id.get())
+                profile = await BrowserProfile.create(
+                    db_session(), account=account, site=self.site, is_read_only=True
+                )
+            if not profile.is_ready or workflow not in profile.workflows:
+                raise BrowserProfileNeededError(profile.id, profile.site, is_ready=profile.is_ready)
         if profile and profile.is_ready:
             return profile
         raise BrowserSessionNotReadyError(self.site, profile and profile.status)
 
     @asynccontextmanager
     async def _borrow(
-        self, *, client: BrowserClient | None = None, token: str = "", is_recorded: bool = False
+        self,
+        *,
+        client: BrowserClient | None = None,
+        token: str = "",
+        is_recorded: bool = False,
+        workflow: str | None = None,
     ):
         """The launched browser container and its profile, which an anonymous session has
-        not. ``client`` starts beside Chrome and answers only ``token``."""
-        profile = None if self.anonymous else await self._ready_profile()
+        not. ``client`` starts beside Chrome and answers only ``token``. ``workflow`` is
+        the kind of a workflow that a person started, when its agent borrows: a profile of
+        that person then needs the Allow of the person for the workflow."""
+        profile = None if self.anonymous else await self._ready_profile(workflow)
         writer_lock = AsyncExitStack()
         if self.persist:
             try:
@@ -239,6 +257,13 @@ class BrowserSession:
                 try:
                     yield browser, profile
                 except BrowserSessionSignedOutError as error:
+                    if workflow and profile and not profile.is_shared:
+                        # The person of the workflow signs in again, and then the step
+                        # runs again.
+                        await profile.mark_stale()
+                        raise BrowserProfileNeededError(
+                            profile.id, profile.site, is_ready=False
+                        ) from error
                     # The app says the login bounced; only the door knows
                     # which profile that was. The run machinery does the rest.
                     if profile:

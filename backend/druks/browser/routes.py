@@ -4,7 +4,7 @@ from typing import Annotated, Literal
 from urllib.parse import urlsplit
 
 from fastapi import APIRouter, Body, Depends, HTTPException, Query, Request, WebSocket
-from sqlalchemy import Row
+from sqlalchemy import Row, select
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from druks.accounts.context import current_schedule_id
@@ -40,6 +40,8 @@ from druks.chat.enums import MessageState
 from druks.chat.models import Conversation
 from druks.chat.service import accept_browser_card
 from druks.database import session_scope
+from druks.durable.enums import RunState
+from druks.durable.models import Run
 from druks.exceptions import ObjectNotFound, PermissionDenied
 from druks.notifications.outbox import notify_account
 from druks.redis import get_client
@@ -244,14 +246,30 @@ async def save_login_window(
     session: SessionDep,
     profile_id: str,
     message_id: str | None = Body(None, alias="messageId", embed=True),
+    run_id: str | None = Body(None, alias="runId", embed=True),
     account: Account = Depends(current_session_account),
 ) -> None:
     """Store the window's state in the profile. ``messageId`` names the reply whose card
     opened the window: the person then accepts that card again, now with a Ready
-    profile, so its agent goes on."""
+    profile, so its agent goes on. ``runId`` names the workflow whose question opened
+    the window: the save is the answer, so the workflow goes on."""
     profile = await BrowserProfile.get_for_account(session, profile_id, account)
     window = await LoginWindow.get_for_profile(profile.id)
     await window.save(profile)
+    if run_id:
+        # The workflow reads the profile as soon as it has the answer, so the commit
+        # comes first.
+        await session.commit()
+        # A run that waits for another profile, or for another person, gets no answer.
+        run = await session.scalar(
+            select(Run).where(
+                Run.id == run_id,
+                Run.state == RunState.PARKED.value,
+                Run.input_request["allows"].as_string() == profile.id,
+            )
+        )
+        if run and run.is_answerable_by(account):
+            await run.resume(action="continue", answered_by=account.username)
     if message_id:
         # The save holds the row of the profile, and a card takes the lock of its chat
         # before it reads the row. The commit lets the row go, so a save and a click at

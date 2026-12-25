@@ -63,6 +63,8 @@ from druks.apps.settings import (
 )
 from druks.browser.agent_browsers import AgentBrowser
 from druks.browser.enums import BrowserClient
+from druks.browser.exceptions import BrowserProfileNeededError
+from druks.browser.models import BrowserProfile
 from druks.chat.bots.service import ask_for_answer, request_approval
 from druks.chat.constants import REFUSED_FIELDS
 from druks.chat.models import Conversation
@@ -1594,6 +1596,38 @@ class Workflow:
         self.journal.add(reply)
         return reply
 
+    async def _wait_for_browser(self, error: BrowserProfileNeededError) -> None:
+        """Ask the person of the workflow for the browser profile that an agent step
+        needs, and wait for the answer. For a Ready profile, the person selects Allow.
+        For another profile, the question links to its sign-in window, and the save of
+        that window is the answer. The workflow can then use the profile."""
+        label = self.get_label()
+        request = {
+            "presentation": "in_app",
+            "approver": self.account.username,
+            # Run.get_ask gives the last document of the run to an ask that names none.
+            "artifact_id": None,
+            # The profile that the answer lets the workflow use.
+            "allows": error.profile_id,
+        }
+        if error.is_ready:
+            request["label"] = f"Allow {label} to use your browser profile for {error.site}?"
+            request["controls"] = ["continue"]
+        else:
+            window = f"/browsers/profiles/{error.profile_id}/login?run={self.workflow_id}"
+            request["label"] = (
+                f"Sign in to {error.site}, so that {label} can use your browser profile."
+            )
+            request["context"] = [ui.Link("Sign in", url=window)]
+            request["controls"] = []
+        await AskReply.wait(input_request=request)
+
+        async def allow() -> None:
+            async with step_session() as session:
+                await (await session.get(BrowserProfile, error.profile_id)).allow(self.kind)
+
+        await DBOS.run_step_async(StepOptions(name="browser.allow", **_IO_RETRIES), allow)
+
     async def _get_approver(self, username: str) -> str:
         """The approver of an ask: the username, as the account spells it. The account must
         be able to use the workflow, because no other account can answer."""
@@ -2364,7 +2398,13 @@ def _make_step(kind: str, name: str, method: Callable, retries: int) -> Callable
             options["retries_allowed"] = True
             options["max_attempts"] = retries + 1
             options["should_retry"] = lambda error: not isinstance(error, FatalError)
-        return await DBOS.run_step_async(options, _do)
+        while True:
+            try:
+                return await DBOS.run_step_async(options, _do)
+            except BrowserProfileNeededError as error:
+                # A step cannot wait for a person. The body waits, and then the step
+                # runs again from its start.
+                await self._wait_for_browser(error)
 
     _step.__name__ = name
     _step.__wrapped__ = method  # A test calls the method through it, without DBOS.
@@ -2683,6 +2723,9 @@ class Instruction:
                     _invoke,
                     last_failure,
                 )
+            except BrowserProfileNeededError as error:
+                await workflow._wait_for_browser(error)
+                continue
             except HarnessError as error:
                 last_failure = str(error)
                 if error.retry is Retry.TRANSIENT:
@@ -2852,6 +2895,16 @@ class Instruction:
             running_call = await AgentCall.lookup_running(
                 session, run_id=workflow_id, agent=self.id
             )
+            # The workflow that asks its person for a browser profile. Only a run that a
+            # person started has one: Run.started_by names what else starts a run, and
+            # only an operator is a person.
+            borrower = None
+            if self.browser and workflow.account.kind == AccountKind.OPERATOR:
+                started_by = await session.scalar(
+                    select(Run.started_by).where(Run.id == workflow_id)
+                )
+                if not started_by:
+                    borrower = workflow.kind
             # A later call of the instruction in a run is the next round of the same task.
             # It continues the session of the last call that succeeded, when the harness can
             # continue that session with the credential of this call. A browser call runs on
@@ -2912,6 +2965,7 @@ class Instruction:
                 self.browser,
                 self.browser_client,
                 account_id=workflow.account_id,
+                workflow=borrower,
                 call_id=call_id,
             )
         rig_loan = nullcontext()

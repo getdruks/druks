@@ -818,7 +818,10 @@ class Run(Base):
     @staticmethod
     def get_control_label(ask: dict, control: str) -> str:
         """The words on the button of ``control`` in the question ``ask``. The question
-        of an approval reads Approve and Reject."""
+        of an approval reads Approve and Reject. A question that lets a workflow use
+        something of the person reads Allow."""
+        if ask.get("allows") and control == "continue":
+            return "Allow"
         if ask.get("approves"):
             if control == "continue":
                 return "Approve"

@@ -19,6 +19,7 @@ from druks.browser.exceptions import (
     BrowserClientMissingError,
     BrowserCommandError,
     BrowserLaunchError,
+    BrowserProfileNeededError,
     BrowserSessionNoAccountError,
     BrowserSessionNotReadyError,
     BrowserSessionSignedOutError,
@@ -453,6 +454,81 @@ async def test_signed_out_borrow_stamps_the_session_and_stores_nothing(borrow, n
     assert (await db_session().get(BrowserProfile, row.id)).payload.decrypt() == b"live-state"
     assert len(browser.commands) == 1
     assert not await writer_locks()  # the writer lock released on the way out
+
+
+async def test_the_agent_of_a_person_s_workflow_needs_an_allow_for_each_workflow(borrow, notebook):
+    browser = borrow
+    profile = await stored_profile(notebook.journal)
+
+    with pytest.raises(BrowserProfileNeededError) as caught:
+        async with notebook.journal._borrow(workflow="notebook.read"):
+            pass
+
+    needed = caught.value
+    assert (needed.profile_id, needed.site, needed.is_ready) == (
+        profile.id,
+        "journal.example",
+        True,
+    )
+    assert browser.commands == []
+
+    await profile.allow("notebook.read")
+    # Each later start of the workflow borrows with no question.
+    for _ in range(2):
+        async with notebook.journal._borrow(workflow="notebook.read"):
+            pass
+    assert browser.files[f"/work/session/{profile.id}.json"] == b"stored-state"
+
+    with pytest.raises(BrowserProfileNeededError):
+        async with notebook.journal._borrow(workflow="notebook.send"):
+            pass
+    await profile.allow("notebook.send")
+    assert profile.workflows == ["notebook.read", "notebook.send"]
+
+
+@pytest.mark.parametrize("has_shared_profile", [False, True])
+async def test_the_agent_of_a_person_s_workflow_gets_a_profile_to_sign_in_to(
+    borrow, person, notebook, has_shared_profile
+):
+    """With no Ready profile for the site, the person gets a profile of their own. The
+    shared profile that nobody signed in to stays as it is."""
+    if has_shared_profile:
+        await BrowserProfile.create(
+            db_session(), account=None, site="journal.example", is_read_only=True
+        )
+
+    with pytest.raises(BrowserProfileNeededError) as caught:
+        async with notebook.journal._borrow(workflow="notebook.read"):
+            pass
+
+    own = await BrowserProfile.lookup(db_session(), account=person, host="journal.example")
+    assert (own.account_id, own.site, own.is_ready) == (person.id, "journal.example", False)
+    assert (caught.value.profile_id, caught.value.is_ready) == (own.id, False)
+    assert borrow.commands == []
+
+
+async def test_the_agent_of_a_person_s_workflow_borrows_the_shared_profile_with_no_allow(
+    borrow, notebook
+):
+    profile = await stored_profile(notebook.journal, b"shared-state", is_shared=True)
+
+    async with notebook.journal._borrow(workflow="notebook.read"):
+        pass
+
+    assert borrow.files[f"/work/session/{profile.id}.json"] == b"shared-state"
+    assert await list_profiles() == [profile]
+
+
+async def test_a_sign_out_in_a_person_s_workflow_asks_for_a_new_sign_in(borrow, notebook):
+    profile = await stored_profile(notebook.journal)
+    await profile.allow("notebook.read")
+
+    with pytest.raises(BrowserProfileNeededError) as caught:
+        async with notebook.journal._borrow(workflow="notebook.read"):
+            raise BrowserSessionSignedOutError("the site bounced the login")
+
+    assert (caught.value.profile_id, caught.value.is_ready) == (profile.id, False)
+    assert profile.status == BrowserSessionStatus.STALE.value
 
 
 async def test_anonymous_borrow_needs_no_login(borrow, notebook):
