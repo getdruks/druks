@@ -1825,6 +1825,8 @@ one of three forms.
 The description of the title field is the small line of the row. It also
 appears under the title on the page of the row, and under a link to that row
 in **Details** when nobody edits the link.
+When the row itself fails, Druks shows the reason in place of the small
+line under its title in lists.
 
 Put `image: true` on at most one `file` field per record. Druks shows a small copy
 before the title in the list and in chips. If the file has no small

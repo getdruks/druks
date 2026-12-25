@@ -75,10 +75,16 @@ export function Datum({ value }: { value: Value }) {
 
 /** The state of the work on one subject. It shows "Needs you" for an open question.
  * The phase or the app's working word appears above the workflow name and start time.
- * It shows "Failed" with the reason when work stops. Otherwise it shows the default. */
-export function SubjectStatus({ value: { status, working, default: fallback }, isInHeader = false }: {
+ * It shows "Failed" when work stops. It gives the reason unless the title of the
+ * same row already shows it. Otherwise it shows the default. */
+export function SubjectStatus({
+  value: { subject, status, working, default: fallback },
+  isInHeader = false,
+  cells,
+}: {
   value: SubjectStatusValue
   isInHeader?: boolean
+  cells?: TableRow['cells']
 }) {
   const { timezone } = useFormatters()
   const state = workState(status)
@@ -99,10 +105,15 @@ export function SubjectStatus({ value: { status, working, default: fallback }, i
   }
   if (state === 'waiting') return <span className="dui-subject-status dui-status-warning">{label}</span>
   if (state === 'stopped') {
+    const hasFailureLine = cells?.some((cell) =>
+      !Array.isArray(cell) && cell.value === 'text' && cell.description === failure &&
+      cell.link?.subject?.subjectType === subject.subjectType &&
+      cell.link.subject.subjectId === subject.subjectId
+    )
     return (
       <span className="dui-value">
         <span className="dui-subject-status dui-status-danger">{label}</span>
-        {!row && failure && <span className="dui-value-desc">{failure}</span>}
+        {!row && failure && !hasFailureLine && <span className="dui-value-desc">{failure}</span>}
       </span>
     )
   }
@@ -747,7 +758,10 @@ function Row({
       )}
       {row.cells.map((cell, place) => {
         const Tag = place === 0 ? 'th' : 'td'
-        let content = Array.isArray(cell) ? <Chips values={cell} /> : <Datum value={cell} />
+        let content
+        if (Array.isArray(cell)) content = <Chips values={cell} />
+        else if (cell.value === 'subject_status') content = <SubjectStatus value={cell} cells={row.cells} />
+        else content = <Datum value={cell} />
         if (imageColumns[place] && (Array.isArray(cell) || cell.value !== 'text' || !cell.image)) {
           content = (
             <span className="dui-illustrated">
