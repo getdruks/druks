@@ -171,6 +171,39 @@ def parse_template(text, key):
     return template, undeclared
 
 
+def check_plain_field_template(text: str, key: str, root: str, fields: dict[str, spec.Field]):
+    """Yield a refusal for each read of the template ``text`` at ``key`` that is no
+    field of ``fields`` with one plain value, read by name as ``root.<name>``. The line
+    under a number of a strip and the ``url`` of a record read only such fields."""
+    parsed = yield from parse_template(text, key)
+
+    if parsed:
+        template, roots = parsed
+        for other in template.find_all(
+            (nodes.Include, nodes.Import, nodes.FromImport, nodes.Extends)
+        ):
+            yield key, f"Line {other.lineno} reads another template. Remove the line."
+        for name in sorted(roots - {root}):
+            yield key, f"'{name}' names nothing here. Read a field as {root}.<name>."
+        field_roots = {
+            id(read.node)
+            for read in template.find_all((nodes.Getattr, nodes.Getitem))
+            if spec.split_read(read)[0] == root
+        }
+        for read in template.find_all(nodes.Name):
+            if read.name == root and read.ctx == "load" and id(read) not in field_roots:
+                yield key, f"Read each field by name as {root}.<name>."
+        for name in sorted(get_field_reads(template, root)):
+            if name not in fields:
+                yield key, f"The {root} has no field '{name}'. Read a field as {root}.<name>."
+            elif not fields[name].holds_one_plain_value:
+                yield (
+                    key,
+                    f"This text cannot read '{root}.{name}'. Read a field that holds one "
+                    "text, number, true or false, or time.",
+                )
+
+
 def check_event_template(text, key, name, event_fields):
     """Yield a refusal for each name or field that a template of ``onEvent`` cannot read."""
     parsed = yield from parse_template(text, key)
@@ -842,6 +875,17 @@ class Installation:
         subjects = app.subjects
         for number, record in enumerate(app.records):
             yield from self.check_record_name(path, app, number, record)
+            if record.url:
+                fields = {field.name: field for field in record.fields}
+                yield from check_plain_field_template(
+                    record.url, f"records.{number}.url", "record", fields
+                )
+            if record.status_field and record.name not in subjects:
+                yield (
+                    f"records.{number}.fields",
+                    f"No workflow works on '{record.name}'. Remove 'status' or give the "
+                    "record a workflow.",
+                )
             for index, field in enumerate(record.fields):
                 yield from self.check_field(
                     record, field, f"records.{number}.fields.{index}", records
@@ -915,6 +959,8 @@ class Installation:
             )
         for index, field in enumerate(app.fields):
             key = f"fields.{index}"
+            if field.is_status:
+                yield f"{key}.status", "The app has no row. Remove 'status' from this field."
             if field.is_counted:
                 yield from self.check_counted_field(field, key, None, records)
             else:
@@ -944,34 +990,7 @@ class Installation:
                     f"'{metric.field}' holds markdown. Name a field that a list column can show.",
                 )
             key = f"{place}.{index}.description"
-            parsed = yield from parse_template(metric.description, key)
-
-            if not parsed:
-                continue
-            template, roots = parsed
-            for other in template.find_all(
-                (nodes.Include, nodes.Import, nodes.FromImport, nodes.Extends)
-            ):
-                yield key, f"Line {other.lineno} reads another template. Remove the line."
-            for name in sorted(roots - {root}):
-                yield key, f"'{name}' names nothing here. Read a field as {root}.<name>."
-            field_roots = {
-                id(read.node)
-                for read in template.find_all((nodes.Getattr, nodes.Getitem))
-                if spec.split_read(read)[0] == root
-            }
-            for read in template.find_all(nodes.Name):
-                if read.name == root and read.ctx == "load" and id(read) not in field_roots:
-                    yield key, f"Read each field by name as {root}.<name>."
-            for name in sorted(get_field_reads(template, root)):
-                if name not in fields:
-                    yield key, f"The {root} has no field '{name}'. Read a field as {root}.<name>."
-                elif not fields[name].holds_one_plain_value:
-                    yield (
-                        key,
-                        f"The line cannot read '{root}.{name}'. Read a field that holds one "
-                        "text, number, true or false, or time.",
-                    )
+            yield from check_plain_field_template(metric.description, key, root, fields)
 
     def check_counted_field(self, field, key, owner, records):
         """Check the path and the filters of the counted ``field`` of ``owner``, which is
@@ -1183,6 +1202,30 @@ class Installation:
     def check_field(self, record, field, key, records):
         """Check one field of ``record``: its type, its sign-in, its key and its list."""
         yield from self.check_type(field, key, records)
+        if field.is_status:
+            if field is not record.status_field:
+                yield (
+                    f"{key}.status",
+                    f"'{record.status_field.name}' already has 'status'. Keep 'status' on "
+                    "one field.",
+                )
+            if field.is_counted:
+                yield (
+                    f"{key}.status",
+                    "A counted field holds a number. Put 'status' on a text field.",
+                )
+            elif field.many:
+                yield f"{key}.status", "A status holds one text. Remove 'many'."
+            elif field.key or field.title:
+                yield (
+                    f"{key}.status",
+                    "A key or title names the row. Put 'status' on a separate text field.",
+                )
+            elif (field.type or "text") != "text":
+                yield (
+                    f"{key}.status",
+                    f"'{field.name}' has type '{field.type}'. Give the status field type 'text'.",
+                )
         if field.title and (field.many or field.type not in ("text", "slug", "repository")):
             yield (
                 f"{key}.title",

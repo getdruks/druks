@@ -291,7 +291,8 @@ class Entry(Part):
 
 class Field(Entry):
     """A field of a record. A field with ``choices`` or ``title: true`` needs no ``type``.
-    It holds text.
+    It holds text. The field with ``status: true`` holds the word that a row shows as
+    its state while no workflow gives it one.
 
     A field with ``count``, ``sum``, ``max`` or ``median`` is a counted field: a number
     that Druks counts over rows when it reads, and that no table holds. The key gives the
@@ -301,6 +302,7 @@ class Field(Entry):
 
     key: bool = False
     title: bool = False
+    is_status: bool = pydantic.Field(False, alias="status")
     editable: bool = False
     covers: list[Slug] = pydantic.Field([], alias="of")
     count: str = pydantic.Field("", min_length=1)
@@ -588,6 +590,8 @@ class Record(Part):
     name: RecordName
     label: str | None = None
     description: str | None = None
+    # A template of the address of the row on another site. The page of the row links it.
+    url: str = pydantic.Field("", min_length=1)
     columns: list[str] = []
     metrics: list[Metric] = []
     fields: Annotated[list[Field], AfterValidator(refuse_a_name_twice)]
@@ -611,6 +615,10 @@ class Record(Part):
     @property
     def title_field(self) -> Field | None:
         return next((field for field in self.fields if field.title), None)
+
+    @property
+    def status_field(self) -> Field | None:
+        return next((field for field in self.fields if field.is_status), None)
 
     @property
     def link_column(self) -> str:
@@ -1293,6 +1301,16 @@ class App(Manifest):
     @property
     def subjects(self) -> set[str]:
         return {workflow.record for workflow in self.workflows if workflow.record}
+
+    def get_listed_subjects(self, record: Record) -> list[str]:
+        """The records that a row of ``record`` lists and that a workflow works on, in
+        the order of their tabs. A row of ``record`` shows the state of the first of its
+        listed rows while it has none of its own. A record that no workflow works on
+        shows no state, so it has none."""
+        subjects = self.subjects
+        if record.name not in subjects:
+            return []
+        return [field.type for field in record.fields if field.many and field.type in subjects]
 
     def has_activity(self, record: Record) -> bool:
         """Whether the page of a row of ``record`` has the Activity tab: a workflow of the

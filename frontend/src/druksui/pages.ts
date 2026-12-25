@@ -274,7 +274,7 @@ function replaceRegions(blocks: Block[], replacements: Map<string, Region>): Blo
 export function gateRuns(blocks: Block[]): string[] {
   return blocks.flatMap((block) => {
     if (block.block === 'gate_controls') {
-      return block.status.gate && block.status.run ? [block.status.run] : []
+      return !block.status.row && block.status.gate && block.status.run ? [block.status.run] : []
     }
     if (block.block === 'cards') return gateRuns(block.cards)
     const nested = inside(block)

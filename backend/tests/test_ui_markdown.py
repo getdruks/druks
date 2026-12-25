@@ -234,6 +234,11 @@ def test_a_subject_status_read_without_a_status_writes_nothing():
     assert text(ui.SubjectStatus(ui.Follows(subject_type="note", subject_id="7"))) == ""
 
 
+def test_a_subject_status_writes_its_default_without_a_status():
+    lead = ui.Follows(subject_type="lead", subject_id="7")
+    assert text(ui.SubjectStatus(lead, default="Won")) == "Won"
+
+
 @pytest.mark.parametrize(
     "block, written",
     [

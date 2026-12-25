@@ -103,6 +103,7 @@ from fastapi import FastAPI
 from fastapi.responses import JSONResponse
 from sqlalchemy import NullPool, create_engine, delete, func, insert, select, update
 from sqlalchemy.ext.asyncio import create_async_engine
+from sqlalchemy.ext.hybrid import hybrid_method
 from sqlalchemy.orm import Session
 
 # A run of a workflow of an App file needs a launched engine: DBOS takes a workflow
@@ -3306,7 +3307,9 @@ async def test_activity_hides_the_line_of_a_row_the_caller_cannot_see(runtime, m
                 type="step.announced",
                 facts={"summary": row.key},
             )
-    monkeypatch.setattr(peers, "is_visible_to", lambda row, account: row.id != private.id)
+    # The page asks the rule for one row, and for the rows of a query.
+    is_visible_to = hybrid_method(lambda row, account: row.id != private.id)
+    monkeypatch.setattr(peers, "is_visible_to", is_visible_to)
 
     assert [line["text"] for line in await list_activity(product)] == ["shared"]
 

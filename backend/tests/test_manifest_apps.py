@@ -5510,18 +5510,22 @@ async def read_waiting_counts(account):
         return (await client.get("/api/dashboard/waiting")).json()
 
 
-async def test_the_dock_refreshes_overview_but_not_the_page_of_a_row(
+async def test_the_dock_refreshes_overview_and_only_the_page_of_a_row_that_shows_listed_states(
     manifests, declared_services, druks_db
 ):
     records = await load_records(manifests, druks_db, "shelf_refresh", SHELVES)
     shelf = await add_row(druks_db, records.Shelf, {"code": "first"})
+    book = await add_row(druks_db, records.Book, {"title": "one"})
 
     async with asgi_client(mount_app_files()) as client:
         overview = (await client.get("/api/shelf_refresh/pages")).json()
-        row = (await client.get(f"/api/shelf_refresh/pages/shelf/{shelf}")).json()
+        shelf_page = (await client.get(f"/api/shelf_refresh/pages/shelf/{shelf}")).json()
+        book_page = (await client.get(f"/api/shelf_refresh/pages/book/{book}")).json()
 
     assert overview["isRefreshedWithDock"] is True
-    assert "isRefreshedWithDock" not in row
+    # A shelf shows the state of its books, and no stream of the shelf reports it.
+    assert shelf_page["isRefreshedWithDock"] is True
+    assert "isRefreshedWithDock" not in book_page
 
 
 async def test_overview_shows_each_question_without_a_record_that_the_dock_counts(

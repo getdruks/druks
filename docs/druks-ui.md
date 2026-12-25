@@ -478,10 +478,17 @@ Druks uses the one that finished last. The newer start breaks ties.
   The next line gives the reason when one is available.
   When a workflow finishes successfully, it clears only its own failure.
 
-Otherwise the value is empty.
+Otherwise Druks shows `default` in a neutral style, in a cell or beside the
+page title. For example, `ui.SubjectStatus(lead, default="Won")` shows
+"Won" when the work finishes. Without `default`, the value is empty.
 
 `finishedAt` gives the time of the last update for work that finished, failed,
 or stopped after a cancellation. Otherwise it is `null`.
+
+A status can hold `row`, the link to another row. The facts are then of the work
+on that row, and the words name it: "Quote needs you", "Quote failed". The page
+shows no question card and no failure card for such a status. The app of an App
+file gives it to [a row that lists rows](manifest-files.md#the-page-of-a-row).
 
 `subjects()` on a block or a page gives the `(subject_type, subject_id)` of every
 `SubjectStatus` and `GateControls` inside it, at any depth. Druks gets the status
@@ -2289,6 +2296,7 @@ class SubjectStatus:
     value: Literal["subject_status"] = "subject_status"
     subject: Follows
     working: str = "Working"
+    default: str = ""
     status: dict | None = None
 ```
 

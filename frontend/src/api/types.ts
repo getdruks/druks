@@ -189,6 +189,8 @@ export interface SubjectStatus {
   // ``phaseEndsAt`` holds the end of a timed phase.
   phase: string | null
   phaseEndsAt: string | null
+  // The link to another row, when these facts are of the work on that row.
+  row?: Link
 }
 
 export interface TokenUsage {
@@ -449,6 +451,7 @@ export interface SubjectStatusValue {
   value: 'subject_status'
   subject: Follows
   working: string
+  default?: string
   status?: SubjectStatus
 }
 

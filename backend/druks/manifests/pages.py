@@ -9,7 +9,19 @@ from types import ModuleType
 
 import pydantic
 import pydantic_core
-from sqlalchemy import CTE, Select, Subquery, Text, case, cast, func, literal, null, select
+from sqlalchemy import (
+    CTE,
+    Select,
+    Subquery,
+    Text,
+    case,
+    cast,
+    func,
+    literal,
+    null,
+    select,
+    union_all,
+)
 from sqlalchemy.ext.asyncio import AsyncSession
 from sqlalchemy.orm import load_only, raiseload, selectinload
 from sqlalchemy.sql import ColumnElement
@@ -20,6 +32,7 @@ from druks.apps import App
 from druks.db import db_session
 from druks.durable.enums import STOPPED_STATES, RunState
 from druks.durable.models import AgentCall, Run
+from druks.durable.schemas import SubjectStatus
 from druks.exceptions import ObjectNotFound
 from druks.files.constants import INLINE_CONTENT_TYPES
 from druks.files.models import FileRecord
@@ -166,6 +179,89 @@ def get_records_by_model(
     return {
         getattr(module, record.name): record for record in manifest.records if record.name in names
     }
+
+
+async def get_statuses_for_subjects(
+    app: type[App],
+    session: AsyncSession,
+    identities: list[tuple[str, str]],
+    account: Account | None,
+) -> dict[tuple[str, str], SubjectStatus]:
+    """Where the work on each ``(subject_type, subject_id)`` stands. A row that shows no
+    word of its own, with no work or only a success, takes the state of the first row
+    that it lists and that ``account`` sees: a question for the caller, then a failure,
+    then work in progress, and the order of the lists inside one of these. Only the rows
+    that the row lists itself count, not the rows that these list. Such a status names
+    the listed row in ``row``, as a line of activity names another row."""
+    statuses = await super(app, app).get_statuses_for_subjects(session, identities, account)
+    manifest = app.manifest
+    module = sys.modules[f"{app.package}.manifest"]
+    records = get_records_by_model(module, manifest)
+    lists = []
+    for model, record in records.items():
+        ids = [
+            int(subject_id)
+            for (subject_type, subject_id), status in statuses.items()
+            if subject_type == model.subject_type
+            and (not status.state or status.state == RunState.FINISHED)
+        ]
+        if not ids:
+            continue
+        for position, name in enumerate(manifest.get_listed_subjects(record)):
+            listed = getattr(module, name)
+            owner_link = listed.__table__.c[record.link_column]
+            lists.append(
+                select(
+                    literal(model.subject_type).label("owner_type"),
+                    owner_link.label("owner_id"),
+                    literal(position).label("position"),
+                    literal(listed.subject_type).label("subject_type"),
+                    listed.id,
+                ).where(owner_link.in_(ids), listed.is_visible_to(account))
+            )
+    if not lists:
+        return statuses
+
+    rows = union_all(*lists).subquery()
+    work = Run.get_status_runs([workflow.kind for workflow in app.workflows.all()], account)
+    is_stopped = work.c.state.in_(STOPPED_STATES)
+    is_working = work.c.state.in_((RunState.SCHEDULED, RunState.RUNNING))
+    owner = rows.c.owner_type, rows.c.owner_id
+    statement = (
+        select(*owner, rows.c.subject_type, rows.c.id)
+        .join(
+            work,
+            (work.c.subject_type == rows.c.subject_type)
+            & (work.c.subject_id == cast(rows.c.id, Text)),
+        )
+        # A question for another person is no state for the caller.
+        .where(work.c.needs_answer | is_stopped | is_working)
+        .distinct(*owner)
+        .order_by(
+            *owner,
+            case((work.c.needs_answer, 0), (is_stopped, 1), else_=2),
+            rows.c.position,
+            rows.c.id,
+        )
+    )
+    first_rows = (await session.execute(statement)).all()
+    if not first_rows:
+        return statuses
+    listed_statuses = await super(app, app).get_statuses_for_subjects(
+        session, [(each.subject_type, str(each.id)) for each in first_rows], account
+    )
+    listed_rows = {}
+    for model in records:
+        ids = [each.id for each in first_rows if each.subject_type == model.subject_type]
+        if ids:
+            for row in await session.scalars(select(model).where(model.id.in_(ids))):
+                listed_rows[model.subject_type, row.id] = row
+    for owner_type, owner_id, subject_type, row_id in first_rows:
+        row = listed_rows[subject_type, row_id]
+        link = ui.Link(row.key, subject=row).model_dump(mode="json", by_alias=True)
+        status = listed_statuses[subject_type, str(row_id)]
+        statuses[owner_type, str(owner_id)] = status.model_copy(update={"row": link})
+    return statuses
 
 
 async def list_rows_above_and_below(
@@ -412,7 +508,9 @@ async def get_list_page(
 
     The page of a row shows the rows that it lists. The list page includes those
     rows too. The header links to the add page if it exists. Only the home page
-    opens the row when the caller sees exactly one."""
+    opens the row when the caller sees exactly one. The shell reads the list again
+    with the dock when it has more rows than it shows, or when a row can show the
+    state of a row that it lists."""
     module = sys.modules[f"{app.package}.manifest"]
     model = getattr(module, record.name)
     session = db_session()
@@ -435,7 +533,8 @@ async def get_list_page(
         controls.append(ui.Link(add_page.label, page=add_page.name, tone="primary"))
     records = {each.name: each for each in manifest.records}
     subjects = manifest.subjects
-    page = RefreshedPage if len(rows) > models.BOARD_LIMIT else ui.Page
+    is_refreshed = manifest.get_listed_subjects(record) or len(rows) > models.BOARD_LIMIT
+    page = RefreshedPage if is_refreshed else ui.Page
     rows = rows[: models.BOARD_LIMIT]
     table = await get_table(module, record, records, manifest, list_columns(record, subjects), rows)
     section = ui.Section(
@@ -694,7 +793,8 @@ def list_columns(record: spec.Record, subjects: set) -> list[str]:
     or else its title or key, each other field that a list cell can show, in the order
     of the file, and ``status``. A title field replaces the key, and comes first when
     ``columns`` leaves it out.
-    A markdown field has no cell, because a list cell holds one line. A record with
+    A markdown field has no cell, because a list cell holds one line. The field with
+    ``status: true`` has none either, because ``status`` shows it. A record with
     no key or title field starts with ``key``, a name that no field takes. The row
     shows itself by its record and its id, and that cell links the row to its page.
     A record outside ``subjects`` has no runs, so it has no ``status``."""
@@ -713,7 +813,10 @@ def list_columns(record: spec.Record, subjects: set) -> list[str]:
         shown = [
             field.name
             for field in record.fields
-            if field is not first and not field.key and field.type != "markdown"
+            if field is not first
+            and not field.key
+            and not field.is_status
+            and field.type != "markdown"
         ]
         columns = [first.name if first else "key", *shown, "status"]
     if record.name in subjects:
@@ -884,6 +987,15 @@ def get_row_title(record: spec.Record, row) -> str:
     return value or f"{label} {row.id}"
 
 
+def get_row_status(record: spec.Record, row: models.StoredSubject) -> ui.SubjectStatus:
+    """The state of ``row``. While no workflow gives it one, it shows the value of the
+    ``status`` field of the record."""
+    field = record.status_field
+    if not field:
+        return ui.SubjectStatus(row)
+    return ui.SubjectStatus(row, default=actions.read_value(type(row), field.name, row) or "")
+
+
 def get_cells(
     model,
     record: spec.Record,
@@ -899,13 +1011,16 @@ def get_cells(
     cells = []
     for name in columns:
         if name == "status":
-            cells.append(ui.SubjectStatus(row))
+            cells.append(get_row_status(record, row))
             continue
         if name == "key" or fields[name].key or fields[name].title:
             if record.name in records_with_pages:
                 cells.append(ui.TextValue(row.key, link=ui.Link(subject=row)))
             else:
-                cells.append(ui.TextValue(get_row_title(record, row)))
+                # A row with no page of its own can have the address of a site as its name.
+                title = get_row_title(record, row)
+                address = get_web_address(title)
+                cells.append(ui.TextValue(title, link=address and ui.Link(url=title)))
             continue
         field = fields[name]
         if field.many and field.type in records:
@@ -957,8 +1072,20 @@ def get_file_block(file: ui.FileSummary) -> ui.Image | ui.Video | ui.Link:
     return ui.Link(file.name, url=file.url)
 
 
+def get_web_address(text: str) -> pydantic.AnyHttpUrl | None:
+    """``text`` as an address, when it is one ``http`` or ``https`` address."""
+    if not WEB_ADDRESS.fullmatch(text):
+        return
+    try:
+        return pydantic.AnyHttpUrl(text)
+    except pydantic.ValidationError:
+        # The pattern takes a text with no host, such as "http://[".
+        return
+
+
 def get_value_cell(field: spec.Field, value):
-    """The cell of a field that holds its own value."""
+    """The cell of a field that holds its own value. A text that is one web address
+    opens that address."""
     # False and 0 are values.
     # ast-grep-ignore: rule-2
     if value is None:
@@ -974,6 +1101,8 @@ def get_value_cell(field: spec.Field, value):
             return ui.NumberValue(value)
         case "time":
             return ui.TimeValue(value)
+        case "text" | None if get_web_address(value):
+            return ui.TextValue(value, link=ui.Link(url=value))
     return ui.TextValue(value)
 
 
@@ -1115,7 +1244,8 @@ async def get_record_page(
     Overview shows the open question or failure first, then a card for each markdown
     and each file, and the fields of the row in Details at their side. A file shows as
     ``get_file_block`` says, or as ``FILE_GONE``. The header offers the starts from
-    ``list_start_actions``. A record with ``metrics`` shows their strip above all of it.
+    ``list_start_actions``, and "Open on" with the site of the ``url`` of the record when
+    it gives one web address. A record with ``metrics`` shows their strip above all of it.
 
     A row with editable fields shows them in one in-place form, which is Details and
     the card of each editable markdown and file. A field that nobody edits is a fact of
@@ -1150,13 +1280,15 @@ async def get_record_page(
     if counts:
         totals = (await session.execute(select(*counts.values()))).one()
         tab_counts = dict(zip(counts, totals, strict=True))
-    status = ui.SubjectStatus(row) if record.name in subjects else None
+    status = get_row_status(record, row) if record.name in subjects else None
+    is_refreshed_with_dock = bool(manifest.get_listed_subjects(record))
     if is_activity:
         return RecordPage(
             str(row),
             parents=parents,
             status=status,
             tab_counts=tab_counts,
+            is_refreshed_with_dock=is_refreshed_with_dock,
             blocks=[ui.Card(blocks=[ui.SubjectActivity(row)])],
         )
     if list_field:
@@ -1164,7 +1296,12 @@ async def get_record_page(
         [table, *_] = section.blocks
         tab_counts[f"{model.subject_type}.{list_field.name}"] = len(table.rows)
         return RecordPage(
-            str(row), parents=parents, status=status, tab_counts=tab_counts, blocks=[section]
+            str(row),
+            parents=parents,
+            status=status,
+            tab_counts=tab_counts,
+            is_refreshed_with_dock=is_refreshed_with_dock,
+            blocks=[section],
         )
 
     entries = actions.list_edit_entries(record, records)
@@ -1289,19 +1426,30 @@ async def get_record_page(
         else:
             blocks = [*question, side]
     strip = []
-    if record.metrics:
+    if record.metrics or record.url:
         row_values = {}
         for field in record.fields:
             if field.is_counted:
                 row_values[field.name] = lookups[field.name][row.id]
             elif field.holds_one_plain_value:
                 row_values[field.name] = actions.read_value(model, field.name, row)
+    if record.metrics:
         strip.append(await get_metric_strip(record, cells, record=row_values))
+    if record.url:
+        try:
+            text = await get_template_from_text(record.url).render_async(record=row_values)
+        except constants.TEMPLATE_ERRORS:
+            # A template that cannot give a text gives no link, as it gives no line of a strip.
+            text = ""
+        if address := get_web_address(text):
+            site = address.host.removeprefix("www.")
+            controls.append(ui.Link(f"Open on {site}", url=text))
     return RecordPage(
         str(row),
         parents=parents,
         status=status,
         tab_counts=tab_counts,
+        is_refreshed_with_dock=is_refreshed_with_dock,
         question_links=question_links,
         blocks=[*strip, ui.Section(name="row", blocks=blocks), *links],
         controls=controls,

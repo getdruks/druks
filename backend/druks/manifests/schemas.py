@@ -17,17 +17,20 @@ class RedirectPage(Page):
 class RefreshedPage(Page):
     """The shell reads this page again each time it reads the dock.
     No stream reports changes to Overview. On a long list, the board stream
-    misses changes to rows beyond its limit."""
+    misses changes to rows beyond its limit. No stream reports a change of a listed
+    row to the list of the rows that list it."""
 
     is_refreshed_with_dock: bool = True
 
 
 class RecordPage(Page):
     """The counts on the tabs, and a link to each row with a question for the caller, in
-    the order of Needs you."""
+    the order of Needs you. The shell reads the page of a row that shows the state of
+    the rows it lists again with the dock, as it reads a ``RefreshedPage``."""
 
     tab_counts: dict[str, int]
     question_links: list[Link] = []
+    is_refreshed_with_dock: bool = pydantic.Field(False, exclude_if=lambda value: not value)
 
 
 class ManifestInput(pydantic.BaseModel):

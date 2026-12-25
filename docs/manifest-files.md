@@ -1697,8 +1697,9 @@ person can open. A row that waits for someone else appears in neither table.
 Druks hides an empty table. When both tables are empty, Overview says
 "Nothing waits for you."
 Druks updates some pages with the dock every 30 seconds while the window is
-active. These are Overview, a row page with a question card, and a list with
-more than 100 rows.
+active. These are Overview, a row page with a question card, a list with
+more than 100 rows, and a list or a row page whose rows show the state of rows
+that they list.
 
 The number on the app tile in the dock is the sum of the page counts.
 Each visible row with a question for the person who opens the app counts
@@ -1745,7 +1746,7 @@ of the row, such as "peer 3". Each cell shows its field:
 
 | Field | Cell |
 | --- | --- |
-| `text`, `slug`, `repository`, `choices` | The text. |
+| `text`, `slug`, `repository`, `choices` | The text. A text field with one HTTP or HTTPS address shows the address as a link here and in **Details**. |
 | `number` | The number. |
 | `boolean` | "Yes" or "No". |
 | `time` | The time. |
@@ -1859,13 +1860,48 @@ first, as in "Peer Tracker / Products".
 When no workflow works on the record, the page shows the fields on Overview
 and the listed rows on their tabs. It has no status or question.
 
+On a record with a workflow, give one text field `status: true` to show its
+value while no workflow gives the row a state. The field can have `choices`.
+It cannot be a key, a title, a list or a counted field. The default columns
+leave the field out, because `status` shows it. **Details** keeps the field.
+
+```yaml
+records:
+  - name: Lead
+    url: "{{ record.address }}"
+    fields:
+      - {name: company, type: text, key: true}
+      - {name: stage, choices: [New, Won], status: true}
+      - {name: address, type: text}
+workflows:
+  - name: review_lead
+    record: Lead
+    runs: {onDemand: true}
+    steps:
+      - {name: review, ask: [company, stage]}
+```
+
+`url` adds the link **Open on example.com** to the heading of Overview for
+an address such as `https://www.example.com/leads/3`. Druks writes the host
+without a leading `www.`. The template reads the fields that the description
+of a [record metric](#a-number-that-druks-counts) reads. If the result is not
+one HTTP or HTTPS address, the page has no link.
+
 The page updates when the [state](druks-ui.md#where-the-work-stands) of the
 row changes. An open question shows "Needs you". A failure shows "Failed".
 Neither has a workflow line. While a workflow works on the row, the badge
 says "Working" and the line names the workflow and shows how long ago it
-started. The page shows no badge when nothing needs an answer, nothing
-works and no failure is left. After success, the line names the last
-workflow to finish and shows when it finished.
+started. After success, the line names the last workflow to finish and
+shows when it finished.
+
+When the row has no state of its own, the heading and the `status` cell
+show the state of a row it lists. Only rows you can see one list deep
+count. A question for you comes first, then a failure, then work in
+progress. List order breaks ties. For example, a lead can show "Quote
+needs you" or "Quote failed" for a reply named Quote. Work in progress
+shows "Working" with the workflow name below it. Only the page of the
+reply shows its question or failure card. If no listed row gives a state,
+Druks shows the value of the status field or leaves the badge out.
 
 If the row is in **Needs you** for the person, Overview starts with a
 [question card](druks-ui.md#gates) above the facts. The card has a warning
