@@ -3,9 +3,11 @@
 import dataclasses
 import re
 import sys
+from calendar import monthrange
 from collections.abc import Iterator, Sequence
-from datetime import date, datetime
+from datetime import date, datetime, timedelta
 from types import ModuleType
+from typing import Annotated, Literal
 from zoneinfo import ZoneInfo
 
 import pydantic
@@ -47,6 +49,8 @@ from .schemas import RecordPage, RedirectPage, RefreshedPage
 # What a cell and the page of a row show for a file that someone deleted.
 FILE_GONE = "The file is gone."
 WEB_ADDRESS = re.compile(r"https?://\S+")
+
+Month = Annotated[date, pydantic.BeforeValidator(lambda value: date.fromisoformat(f"{value}-01"))]
 
 
 async def get_home_page(app: type[App], manifest: spec.App) -> ui.Page:
@@ -512,12 +516,17 @@ async def get_list_page(
     record: spec.Record,
     *,
     view: spec.AppView | None = None,
+    kind: str = "",
+    month: date | None = None,
     is_home: bool = False,
 ) -> ui.Page:
-    """The list of ``record`` or an app ``view`` of it shows at most 100 rows that
-    the caller sees. The table sets the groups and the order inside each group.
-    An app view gives its own title and description and has no add control.
-    Its grouped table has a heading that names the field.
+    """The list of ``record``, or a ``view`` of the app over its rows. The list opens
+    the first of the ``views`` of the record unless ``kind`` names another, and a switch
+    selects the view when the record has more than one. The calendar shows the visible
+    rows in the weeks of ``month``, by default the month of today for the caller. The
+    table shows at most 100 rows that the caller sees and sets the groups and the order
+    inside each group. A view of the app gives its own title and description and has
+    no add control. Its grouped table has a heading that names the field.
     A table of a record that a workflow works on follows its rows
     and can have an add form. The ``columns`` of the record give the columns, as
     ``list_columns`` says, and ``get_cells`` gives the cells of a row.
@@ -525,21 +534,53 @@ async def get_list_page(
     The page of a row shows the rows that it lists. The list page includes those
     rows too. The record list links to the add page if it exists. Only the home page
     opens the row when the caller sees exactly one. The shell reads the list again
-    with the dock when it has more rows than it shows, or when a row can show the
-    state of a row that it lists."""
+    with the dock for a calendar, a long table or a row that can show the state
+    of a row that it lists."""
     module = sys.modules[f"{app.package}.manifest"]
     model = getattr(module, record.name)
     session = db_session()
     account = await Account.get_caller(session)
     name = models.snake_name(record.name)
     work = select_runs_needing_attention(app, [name], account)
-    table = view.table if view else record.table
-    statement = model.select_list_rows(account, work, table)
-    # An extra row means the board stream can miss a change to the list.
-    rows = list(await session.scalars(statement.limit(models.BOARD_LIMIT + 1)))
-    if is_home and len(rows) == 1:
-        [row] = rows
-        return RedirectPage(row.key, redirect=ui.Link(subject=row))
+    filters = []
+    table = record.table
+    calendar = None
+    if view:
+        table = view.table
+    elif record.views:
+        views = {entry.kind: entry for entry in record.views}
+        shown = views.get(kind, record.views[0])
+        calendar = shown.calendar
+        if len(views) > 1:
+            labels = {"table": "List", "calendar": "Calendar"}
+            # The first view opens with no value in the address.
+            values = {each: each for each in views} | {record.views[0].kind: ""}
+            options = [ui.Option(labels[each], value=values[each]) for each in views]
+            filters.append(
+                ui.RadioField(name="view", label="View", options=options, value=values[shown.kind])
+            )
+
+    if calendar:
+        if is_home:
+            # The home page counts rows across all months, including rows with no time.
+            visible = select(model).where(model.is_visible_to(account)).limit(2)
+            rows = list(await session.scalars(visible))
+            if len(rows) == 1:
+                [row] = rows
+                return RedirectPage(row.key, redirect=ui.Link(subject=row))
+        month = month or datetime.now(ZoneInfo(model.get_local_timezone(account))).date()
+        block = await get_calendar(app, model, calendar, month, account)
+        page = RefreshedPage
+    else:
+        statement = model.select_list_rows(account, work, table)
+        # An extra row means the board stream can miss a change to the list.
+        rows = list(await session.scalars(statement.limit(models.BOARD_LIMIT + 1)))
+        if is_home and len(rows) == 1:
+            [row] = rows
+            return RedirectPage(row.key, redirect=ui.Link(subject=row))
+        is_refreshed = manifest.get_listed_subjects(record) or len(rows) > models.BOARD_LIMIT
+        page = RefreshedPage if is_refreshed else ui.Page
+        block = await get_table(model, manifest, rows[: models.BOARD_LIMIT], account, table)
 
     controls = []
     if view:
@@ -552,24 +593,21 @@ async def get_list_page(
         if add_page := pages.get(f"/{name}/add"):
             controls.append(ui.Link(add_page.label, page=add_page.name, tone="primary"))
     subjects = manifest.subjects
-    is_refreshed = manifest.get_listed_subjects(record) or len(rows) > models.BOARD_LIMIT
-    page = RefreshedPage if is_refreshed else ui.Page
-    rows = rows[: models.BOARD_LIMIT]
     heading = ""
     group_field = record.fields_by_name.get(table.group)
     if view and group_field:
         heading = f"By {group_field.get_label().lower()}"
-    listing = await get_table(model, manifest, rows, account, table)
     section = ui.Section(
         name=name,
         title=heading,
         follows=model if record.name in subjects else None,
-        blocks=[listing],
+        blocks=[block],
     )
     return page(
         title,
         description=description,
         controls=controls,
+        filters=filters,
         blocks=[*await list_strip_blocks(app, account), section],
     )
 
@@ -1001,6 +1039,40 @@ async def get_table(
     )
 
 
+async def get_calendar(
+    app: type[App], model, calendar: spec.Calendar, month: date, account: Account | None
+) -> ui.Calendar:
+    """The weeks of ``month`` with one entry for each row of ``model`` that ``account``
+    sees and each time that ``calendar`` gives it. The title of an entry is the title of
+    its row and opens the page of the row. An entry of a row that waits for the caller
+    says "Needs you", and one of a failed row says "Failed"."""
+    session = db_session()
+    work = select_runs_needing_attention(app, [model.subject_type], account)
+    zone = ZoneInfo(model.get_local_timezone(account))
+    # The block shows whole weeks from Monday, with the days around the month.
+    first = month.replace(day=1)
+    last = month.replace(day=monthrange(month.year, month.month)[1])
+    days = [first - timedelta(days=first.weekday()), last + timedelta(days=7 - last.weekday())]
+    start, end = (datetime(day.year, day.month, day.day, tzinfo=zone) for day in days)
+    statement = model.select_calendar_rows(account, work, start, end, calendar)
+    entries = (await session.execute(statement)).all()
+    identities = {(model.subject_type, str(row.id)) for row, _, _ in entries}
+    statuses = await app.get_statuses_for_subjects(session, list(identities), account)
+    items = []
+    for row, when, is_waiting_for_caller in entries:
+        status = statuses[model.subject_type, str(row.id)]
+        word = None
+        # The state of a listed row is of a question for the caller. A question on the
+        # row itself can be for another person.
+        if status.gate and (is_waiting_for_caller or status.row):
+            word = ui.StatusValue("Needs you", tone="warning")
+        elif status.state in STOPPED_STATES:
+            word = ui.StatusValue("Failed", tone="danger")
+        cell = get_row_cell(row)
+        items.append(ui.TimelineItem(when=when, title=cell.text, link=cell.link, status=word))
+    return ui.Calendar(month, items)
+
+
 async def get_status_groups(
     model, manifest: spec.App, rows: list, account: Account | None
 ) -> dict[int, str]:
@@ -1325,7 +1397,8 @@ def discover(app: type[App], manifest: spec.App) -> list[ModuleType]:
 
     Declare Overview when the column has several entries or a person can start a
     workflow without a row. Declare each app view, each record list and its add page
-    if the record has an add form. Put the lists and views in column order. Keep
+    if the record has an add form. Put the lists and views in column order. A list
+    and the home page that shows it take the same view and month parameters. Keep
     each page that the package declares at the same path and the navigation that
     the package gives the app."""
     modules = super(app, app).discover()
@@ -1355,9 +1428,25 @@ def discover(app: type[App], manifest: spec.App) -> list[ModuleType]:
     def declare_list(record: spec.Record) -> PageRoute:
         name = models.snake_name(record.name)
         title = f"Add {record.get_label().lower()}"
+        kinds = tuple(view.kind for view in record.views) or ("table",)
 
-        async def read_list() -> ui.Page:
-            return await get_list_page(app, manifest, record)
+        def make_list_page(*, is_home: bool) -> PageFunction:
+            """The page function of the list. Its address takes one of the kinds of
+            view of this record, and the month of a calendar."""
+
+            async def read_list(
+                view: Literal[kinds] | None = None, month: Month | None = None
+            ) -> ui.Page:
+                return await get_list_page(
+                    app,
+                    manifest,
+                    record,
+                    kind=view or "",
+                    month=month,
+                    is_home=is_home and not view and not month,
+                )
+
+            return read_list
 
         async def read_add() -> ui.Page:
             link = get_list_link(app, record)
@@ -1370,7 +1459,13 @@ def discover(app: type[App], manifest: spec.App) -> list[ModuleType]:
                 ),
             )
 
-        listing = declare_page(f"/{name}", f"list:{name}", record.get_list_label(), read_list)
+        if not manifest.has_overview and record.views:
+            # The home page of an app with one list is that list. The switch and the
+            # month controls change its address, so it takes the same parameters.
+            app._get_home_page = staticmethod(make_list_page(is_home=True))
+        listing = declare_page(
+            f"/{name}", f"list:{name}", record.get_list_label(), make_list_page(is_home=False)
+        )
         if record.name in manifest.subjects and not record.saves:
             entries = actions.list_add_entries(record, manifest, records)
             if not holds_rows_in_a_row(entries):

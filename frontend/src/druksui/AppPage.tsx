@@ -264,8 +264,16 @@ export function AppPage({ app, page }: { app: string; page: string }) {
     }
   }
 
-  const split = hasSplit(snapshot.data.blocks)
-  const heading = <PageChrome {...chrome} snapshot={snapshot.data} setFormActionsElement={setFormActionsElement} />
+  const { blocks, filters: pageFilters } = snapshot.data
+  const split = hasSplit(blocks)
+  const hasStrip = blocks[0]?.block === 'metrics' && pageFilters?.some((field) => field.field === 'radio')
+  const heading = (
+    <>
+      <PageChrome {...chrome} snapshot={snapshot.data} setFormActionsElement={setFormActionsElement} />
+      {hasStrip && <Blocks blocks={blocks.slice(0, 1)} />}
+      {pageFilters?.length ? <PageFilters fields={pageFilters} /> : null}
+    </>
+  )
   const { questionLinks = [], status } = snapshot.data
   const currentSubject = status?.subject
   const questionIndex = questionLinks.findIndex(({ subject }) =>
@@ -341,7 +349,7 @@ export function AppPage({ app, page }: { app: string; page: string }) {
           {target && !gateRuns(snapshot.data.blocks).includes(target.run) && (
             <p role="alert">This input request is unavailable. Return to the Dashboard to open the current request.</p>
           )}
-          <Blocks blocks={snapshot.data.blocks} />
+          <Blocks blocks={hasStrip ? blocks.slice(1) : blocks} />
           {snapshot.data.follows?.subjectId && <TimelineLink subject={snapshot.data.follows} />}
         </Page>
       </PagesContext.Provider>
@@ -397,7 +405,7 @@ function PageChrome({
 }) {
   // The title is the app's to compute, so it is held rather than
   // guessed: a page label would show the wrong words first.
-  const { title = '…', description, controls, filters, status, parents, tabCounts } = snapshot ?? {}
+  const { title = '…', description, controls, status, parents, tabCounts } = snapshot ?? {}
   const { editHref, cancelHref } = useContext(PagesContext)
   return (
     <>
@@ -439,11 +447,11 @@ function PageChrome({
           ))}
         </nav>
       )}
-      {filters?.length ? <PageFilters fields={filters} /> : null}
     </>
   )
 }
 
+/** Page filters keep their values in the address. Radio groups form switches. */
 function PageFilters({ fields }: { fields: Field[] }) {
   const { path: rawPath, search, base } = useRawLocation()
   const location = rawPath.slice(base.length)
@@ -451,8 +459,9 @@ function PageFilters({ fields }: { fields: Field[] }) {
   const values = Object.fromEntries(
     fields.map((field) => [field.name, 'value' in field ? (field.value ?? '') : '']),
   )
+  const hasOnlySwitches = fields.every((field) => field.field === 'radio')
   return (
-    <div className="dui-filters" aria-label="Filters">
+    <div className={hasOnlySwitches ? 'dui-filters dui-switches' : 'dui-filters'} aria-label="Filters">
       <Fields
         fields={fields}
         values={values}

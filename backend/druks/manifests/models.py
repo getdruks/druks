@@ -78,7 +78,7 @@ class Times(TypeDecorator):
 
 class RecordRows:
     """What the table class of a record of an App file adds to its base: the record,
-    and the SQL of a counted field."""
+    and the SQL of a list, a calendar and a counted field."""
 
     record: ClassVar[spec.Record]
     records: ClassVar[dict[str, spec.Record]]
@@ -157,6 +157,41 @@ class RecordRows:
         for target, condition in joins:
             statement = statement.outerjoin(target, condition)
         return statement
+
+    @classmethod
+    def select_calendar_rows(
+        cls,
+        account: Account | None,
+        work: Subquery,
+        start: datetime,
+        end: datetime,
+        calendar: spec.Calendar,
+    ) -> Select:
+        """Each row that ``account`` sees with each different time that ``calendar``
+        gives it from ``start`` until ``end``, and whether the row needs an answer from
+        ``account``. A path reads only the listed rows that ``account`` sees."""
+        first, dot, last = calendar.time.partition(".")
+        if dot:
+            field = cls.record.fields_by_name[first]
+            listed = getattr(sys.modules[cls.__module__], field.type)
+            rows = listed.select_visible_rows(account)
+            owner = rows.c[cls.record.link_column]
+            value = rows.c[last]
+            times = (
+                select(owner.label("owner"), value.label("moment"))
+                .where(value >= start, value < end)
+                .distinct()
+                .subquery()
+            )
+            statement = select(cls, times.c.moment).join(times, times.c.owner == cls.id)
+        else:
+            value = cls.__table__.c[first]
+            statement = select(cls, value).where(value >= start, value < end)
+        return (
+            statement.where(cls.is_visible_to(account))
+            .outerjoin(work, work.c.subject_id == cast(cls.id, Text))
+            .add_columns(work.c.needs_answer)
+        )
 
     @classmethod
     def select_visible_rows(cls, account: Account | None) -> Subquery:

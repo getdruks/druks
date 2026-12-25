@@ -607,11 +607,24 @@ class Table(Part):
     sort: list[str] = []
 
 
+class Calendar(Part):
+    """The list of a record as a month. ``time`` names the field that gives each row
+    its time: a time of the row, or a path to a time of the rows that it lists."""
+
+    time: str = pydantic.Field(min_length=1)
+
+
 class RecordView(Part):
     """One way to show the list of a record. An entry of ``views`` has one key, the
     kind of the view."""
 
-    table: Table
+    table: Table | None = None
+    calendar: Calendar | None = None
+
+    @property
+    def kind(self) -> str:
+        """The key that selects this view in the address of the list."""
+        return next(iter(self.model_fields_set))
 
 
 class AppTable(Table):
@@ -643,10 +656,11 @@ class Record(Part):
 
     @property
     def table(self) -> Table:
-        """The ``table`` view of the record. A record with no views has a table with no
+        """The ``table`` view of the record. A record without one has a table with no
         group and no order of its own."""
-        if self.views:
-            return self.views[0].table
+        for view in self.views:
+            if view.table:
+                return view.table
         return Table()
 
     @property

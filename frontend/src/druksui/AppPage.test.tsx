@@ -551,6 +551,24 @@ describe('the parent link', () => {
     await waitFor(() => expect(readPage).toHaveBeenCalledWith('field_notes', '', 'status=todo'))
   })
 
+  it('shows a radio filter as a segment and changes the view in the address', async () => {
+    const view = {
+      field: 'radio' as const, name: 'view', label: 'View', helpText: '', isRequired: false,
+      options: [{ value: '', label: 'List' }, { value: 'calendar', label: 'Calendar' }],
+      value: '',
+    }
+    renderAt('/field_notes?month=2026-12', 'notes', { ...NOTES, filters: [view] })
+    const group = await screen.findByRole('radiogroup', { name: 'View' })
+    expect(group.closest('.dui-switches')).toBeTruthy()
+    readPage.mockResolvedValue({ ...NOTES, filters: [{ ...view, value: 'calendar' }] })
+    fireEvent.click(within(group).getByRole('radio', { name: 'Calendar' }))
+    await waitFor(() => expect(readPage).toHaveBeenCalledWith('field_notes', '', 'month=2026-12&view=calendar'))
+    await screen.findByRole('radio', { name: 'Calendar', checked: true })
+    readPage.mockClear().mockResolvedValue({ ...NOTES, filters: [view] })
+    fireEvent.click(screen.getByRole('radio', { name: 'List' }))
+    await waitFor(() => expect(readPage).toHaveBeenCalledWith('field_notes', '', 'month=2026-12'))
+  })
+
   it('pins the chrome and fills the body when the page is a split', async () => {
     const { container } = renderAt('/field_notes', 'notes', {
       ...NOTES,

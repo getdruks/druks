@@ -627,7 +627,9 @@ async def test_chips_and_a_path_each_read_the_listed_rows_once(
 @pytest.mark.parametrize(
     ("change", "reason"),
     [
-        ({"views": [{"calendar": {}}]}, "views.0.calendar: The format has no key"),
+        ({"views": [{"calendar": {}}]}, "views.0.calendar.time: Field required"),
+        ({"views": [{"calendar": {"time": "name"}}]}, "'name' gives no single time"),
+        ({"views": [{"calendar": {"time": "first.day"}}]}, "'first' in 'first.day' lists no rows"),
         ({"views": [{"table": {}}, {"table": {}}]}, "Give 'table' once"),
         ({"views": [{"table": {"group": "team"}}]}, "'team' cannot group"),
         ({"views": [{"table": {"group": "status"}}]}, "No workflow works on 'Product'"),
@@ -654,6 +656,7 @@ async def test_chips_and_a_path_each_read_the_listed_rows_once(
     ],
 )
 def test_the_check_refuses_an_invalid_table(tmp_path, change, reason):
+    """The check names the field or view that the list cannot show."""
     tracker = yaml.safe_load(TRACKER)
     product, item, _ = tracker["records"]
     product["fields"].append({"name": "first", "type": "Item"})
