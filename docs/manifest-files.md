@@ -1705,14 +1705,29 @@ person who opens the app. It also lists each question for that person
 that has no row page. The longest wait comes first. The table shows the
 workflow label and the age of the question. **Review** opens the row.
 If the question has no row page, **Review** opens the question.
+Only the page of the row with the question shows the question card.
+If another row lists that row, Druks does not add the other row to
+**Needs you** for the same question.
+
 **Failed** lists the rows whose
-[status](druks-ui.md#where-the-work-stands) is **Failed**. It shows how long
-ago work stopped. The **Reason** cell stays empty if Druks has no recorded
-reason. **Open** opens the row. If another row lists this row, its title
-comes first, as in "Launch video / News". Both tables show only rows the
-person can open. A row that waits for someone else appears in neither table.
-Druks hides an empty table. When both tables are empty, Overview says
-"Nothing waits for you."
+[status](druks-ui.md#where-the-work-stands) is **Failed**. It shows the state
+of each row and how long ago work stopped. **Open** opens the row. A row
+that waits for someone else appears in neither table.
+
+Both tables show only rows the person can open, and each row as its list
+shows it: its picture, its title as a link to its page and its small line.
+The text of a failure replaces the small line. Druks hides an empty table.
+When both tables are empty, Overview says "Nothing waits for you."
+
+Below these tables, each record in the column with a `calendar` view gets
+a table of what comes next, in column order. Its title is the label of the
+time field and "next", for example **Follow up next**. It shows the next
+five times from now, soonest first, under their day: the hour, the row as
+its list shows it, and the state of a row that a workflow works on. With a
+path, a row with two times from now is there two times. **Calendar** in
+the head opens the calendar view of the list. A record with no time from
+now gets no table.
+
 Druks updates some pages with the dock every 30 seconds while the window is
 active. These are Overview, a row page with a question card, a list with
 more than 100 rows, and a list or a row page whose rows show the state of rows

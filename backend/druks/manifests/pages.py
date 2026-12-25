@@ -26,7 +26,7 @@ from sqlalchemy import (
     union_all,
 )
 from sqlalchemy.ext.asyncio import AsyncSession
-from sqlalchemy.orm import aliased, load_only, raiseload, selectinload
+from sqlalchemy.orm import aliased, load_only, raiseload
 from sqlalchemy.sql import ColumnElement
 
 from druks import models, registry, ui
@@ -34,7 +34,7 @@ from druks.accounts.models import Account
 from druks.apps import App
 from druks.db import db_session
 from druks.durable.enums import STOPPED_STATES, RunState
-from druks.durable.models import AgentCall, Run
+from druks.durable.models import Run
 from druks.durable.schemas import SubjectStatus
 from druks.exceptions import ObjectNotFound
 from druks.files.constants import INLINE_CONTENT_TYPES
@@ -56,7 +56,8 @@ Month = Annotated[date, pydantic.BeforeValidator(lambda value: date.fromisoforma
 async def get_home_page(app: type[App], manifest: spec.App) -> ui.Page:
     """The home page of the App file of ``app``. Overview holds the workflows that
     a person starts without a row. Above them it shows questions for the
-    caller and the rows whose work failed. With one entry and no such workflow,
+    caller, the rows whose work failed, and the rows that come next in each list
+    with a calendar. With one entry and no such workflow,
     the home page shows that view or list. A record list opens the only row when
     the caller sees exactly one."""
     records = {record.name: record for record in manifest.records}
@@ -75,7 +76,7 @@ async def get_home_page(app: type[App], manifest: spec.App) -> ui.Page:
     blocks = []
     for title, detail, rows in (
         ("Needs you", "Question", questions),
-        ("Failed", "Reason", failures),
+        ("Failed", "State", failures),
     ):
         if rows:
             blocks.append(
@@ -91,6 +92,7 @@ async def get_home_page(app: type[App], manifest: spec.App) -> ui.Page:
                 )
             )
     sections = [ui.Section(name="attention", blocks=blocks or [ui.Text("Nothing waits for you.")])]
+    sections.extend(await list_next_sections(app, manifest, account))
 
     workflows = manifest.overview_workflows
     if workflows:
@@ -320,9 +322,8 @@ def has_no_row_page(work: CTE | Subquery, subject_types: Sequence[str]) -> Colum
 
 async def list_rows_needing_attention(
     app: type[App], manifest: spec.App, account: Account | None
-) -> list[tuple[models.StoredSubject, str, bool, datetime, Run]]:
+) -> list[tuple[models.StoredSubject, bool, datetime, Run]]:
     """The rows that need the caller, longest wait first, and the rows that failed.
-    Each title starts with the title of the row that lists it, if one does.
     Only the work that gives a row its status counts. Skip a row whose
     question waits for someone else. Work can outlive a row, so include
     only rows that the caller can still open."""
@@ -334,11 +335,7 @@ async def list_rows_needing_attention(
     statement = (
         select(work.c.subject_type, work.c.subject_id, work.c.needs_answer, since, Run)
         .join_from(work, Run, Run.id == work.c.run_id)
-        .options(
-            raiseload("*"),
-            load_only(Run.kind, Run.state, Run.failure),
-            selectinload(Run.agent_calls).load_only(AgentCall.last_error),
-        )
+        .options(raiseload("*"), load_only(Run.kind, Run.state))
         .order_by(since, work.c.run_id)
     )
     runs = (await session.execute(statement)).all()
@@ -347,32 +344,20 @@ async def list_rows_needing_attention(
         row_ids.setdefault(subject_type, []).append(int(subject_id))
 
     visible_rows = {}
-    for model, record in records.items():
+    for model in records:
         if model.subject_type not in row_ids:
             continue
         statement = select(model).where(
             model.is_visible_to(account),
             model.id.in_(row_ids[model.subject_type]),
         )
-        owners = list(list_owners(manifest, record))
-        for owner, column in owners:
-            parent = getattr(module, owner.name)
-            statement = statement.add_columns(parent).outerjoin_from(
-                model, parent, parent.id == getattr(model, column)
-            )
-        for row, *parents in await session.execute(statement):
-            labels = [
-                get_row_title(owner, parent)
-                for (owner, _), parent in zip(owners, parents, strict=True)
-                if parent
-            ]
-            visible_rows[model.subject_type, str(row.id)] = row, " / ".join([*labels, row.key])
+        for row in await session.scalars(statement):
+            visible_rows[model.subject_type, str(row.id)] = row
 
     rows = []
     for subject_type, subject_id, needs_answer, since, run in runs:
-        if visible := visible_rows.get((subject_type, subject_id)):
-            row, title = visible
-            rows.append((row, title, needs_answer, since, run))
+        if row := visible_rows.get((subject_type, subject_id)):
+            rows.append((row, needs_answer, since, run))
     return rows
 
 
@@ -383,22 +368,31 @@ async def get_overview_rows(
     Review opens the row. Each question without a row page links to its run.
     A question with no row has the label of its workflow as its title, so its
     Question cell is empty.
-    The "Failed" table shows when work stopped on each row and the reason, if known."""
+    The "Failed" table shows the state of each row and when its work stopped. Both
+    tables show a row as its list shows it, and a failed row has the text of its
+    failure as its small line."""
     questions = []
     failures = []
     session = db_session()
-    rows = await list_rows_needing_attention(app, manifest, account)
+    attention = await list_rows_needing_attention(app, manifest, account)
+    rows_by_model = {}
+    for row, *_ in attention:
+        rows_by_model.setdefault(type(row), []).append(row)
+    cells = {}
+    for model, rows in rows_by_model.items():
+        cells[model] = await get_list_row_cells(app, model, rows, account)
 
-    for row, title, needs_answer, since, run in rows:
+    for row, needs_answer, since, run in attention:
         link = ui.Link(subject=row)
+        cell = cells[type(row)][row.id]
         if needs_answer:
-            questions.append((since, run.id, title, run.workflow.get_label(), link))
+            questions.append((since, run.id, cell, run.workflow.get_label(), link))
         else:
             failures.append(
                 ui.TableRow(
                     [
-                        ui.TextValue(title),
-                        ui.TextValue(run.failure_message or ""),
+                        cell,
+                        get_row_status(row.record, row),
                         ui.TimeValue(since),
                         ui.TextValue("Open", link=link),
                     ]
@@ -429,14 +423,14 @@ async def get_overview_rows(
         label = app.workflows.get(kind).get_label()
         link = ui.Link(url=f"/runs/{run_id}")
         if key:
-            questions.append((moment, run_id, key, label, link))
+            questions.append((moment, run_id, ui.TextValue(key), label, link))
         else:
-            questions.append((moment, run_id, label, "", link))
+            questions.append((moment, run_id, ui.TextValue(label), "", link))
 
     question_rows = [
         ui.TableRow(
             [
-                ui.TextValue(title),
+                title,
                 ui.TextValue(question),
                 ui.TimeValue(moment),
                 ui.TextValue("Review", link=link),
@@ -445,6 +439,61 @@ async def get_overview_rows(
         for moment, _, title, question, link in sorted(questions)
     ]
     return question_rows, failures
+
+
+async def list_next_sections(
+    app: type[App], manifest: spec.App, account: Account | None
+) -> list[ui.Section]:
+    """What comes next in each list of the column that has a calendar: one section for
+    each such record with a time from now, in the order of the column. Its table shows
+    the next five times, soonest first, each with its row as the list shows it: the
+    hour under its day, the row, and the state of a row that a workflow works on. A row
+    with two times from now is there two times. The title is the label of the time
+    field and "next", and "Calendar" in the head opens the calendar of the list."""
+    session = db_session()
+    module = sys.modules[f"{app.package}.manifest"]
+    sections = []
+    for record_name in manifest.navigation_record_names:
+        model = getattr(module, record_name)
+        record = model.record
+        calendar = next((view.calendar for view in record.views if view.calendar), None)
+        if not calendar:
+            continue
+        name = models.snake_name(record.name)
+        now = datetime.now(ZoneInfo(model.get_local_timezone(account)))
+        work = select_runs_needing_attention(app, [name], account)
+        statement = model.select_calendar_rows(account, work, now, None, calendar).limit(5)
+        entries = (await session.execute(statement)).all()
+        if not entries:
+            continue
+        rows = {row.id: row for row, *_ in entries}
+        cells = await get_list_row_cells(app, model, list(rows.values()), account)
+        first, dot, last = calendar.time.partition(".")
+        field = record.fields_by_name[first]
+        if dot:
+            field = model.records[field.type].fields_by_name[last]
+        columns = [ui.TableColumn("Time"), ui.TableColumn(record.get_label())]
+        has_state = record.name in manifest.subjects
+        if has_state:
+            columns.append(ui.TableColumn("State", align="end"))
+        table_rows = []
+        for row, moment, _ in entries:
+            day = moment.astimezone(now.tzinfo).date()
+            hour = get_cell_text(ui.TimeValue(moment), now.tzinfo, day)
+            values = [ui.TextValue(hour), cells[row.id]]
+            if has_state:
+                values.append(get_row_status(record, row))
+            table_rows.append(ui.TableRow(values, group=get_day_group(day, now.date())))
+        link = get_list_link(app, record)
+        sections.append(
+            ui.Section(
+                name=f"next_{name}",
+                title=f"{field.get_label()} next",
+                controls=[ui.Link("Calendar", page=link.page, arguments={"view": "calendar"})],
+                blocks=[ui.Table(columns=columns, rows=table_rows)],
+            )
+        )
+    return sections
 
 
 def get_pages_by_path(pages: Sequence[PageRoute]) -> dict[str, PageRoute]:
@@ -1003,17 +1052,20 @@ async def get_table(
     if image_field:
         reads.append(image_field.name)
     lookups = await get_lookups(model, reads, rows, account, is_record_list=not list_field)
-    prefixes = {-1: "Yesterday · ", 0: "Today · ", 1: "Tomorrow · "}
+    has_list_title = not list_field and heading_name in columns
+    if has_list_title:
+        cell_names.remove(heading_name)
+        template = descriptions.pop(heading_name, "")
     table_rows = []
     for row in rows:
         group = ""
         day = None
         cells = get_cells(model, cell_names, lookups, row, is_record_list=not list_field)
-        failure = ""
-        if statuses and not list_field:
-            status = statuses[model.subject_type, str(row.id)]
-            if status.state in STOPPED_STATES and not status.row:
-                failure = status.failure or ""
+        if has_list_title:
+            status = None
+            if statuses:
+                status = statuses[model.subject_type, str(row.id)]
+            cells[heading_name] = await get_list_row_cell(row, lookups, template, status)
         if table.group == "status":
             group = states[row.id] or "No value for Status"
         elif group_field and group_field.type in model.records:
@@ -1027,7 +1079,7 @@ async def get_table(
                 group = value
             elif value:
                 day = value.astimezone(zone).date()
-                group = prefixes.get((day - today).days, "") + day.strftime("%a %-d %b")
+                group = get_day_group(day, today)
         if group_field and not group:
             group = f"No value for {group_field.get_label()}"
 
@@ -1041,17 +1093,11 @@ async def get_table(
             else:
                 text = "".join(words)
             cells[name] = ui.TextValue(text)
-        if image_field:
-            image = actions.read_value(model, image_field.name, row)
-            if image and image.id not in lookups[image_field.name]:
-                cells[heading_name].image = ui.FileSummary.model_validate(image)
         context = get_record_values(row, lookups) if descriptions else {}
         for name in columns:
             cell = cells[name]
             description = ""
-            if name == heading_name and failure:
-                description = failure
-            elif name in descriptions:
+            if name in descriptions:
                 description = await get_description(descriptions[name], record=context)
             # Only a text shows an hour alone, and only a text has a line under it.
             if type(cell) is ui.TimeValue and day:
@@ -1210,6 +1256,12 @@ def get_status_groups(
         else:
             order[row_id] = (len(heads) + (not word), word)
     return {row_id: words[row_id] for row_id in sorted(words, key=order.get)}
+
+
+def get_day_group(day: date, today: date) -> str:
+    """The local day above a group of rows on a list or on Overview."""
+    prefixes = {-1: "Yesterday · ", 0: "Today · ", 1: "Tomorrow · "}
+    return prefixes.get((day - today).days, "") + day.strftime("%a %-d %b")
 
 
 def get_cell_text(cell: ui.Value, zone: ZoneInfo, day: date | None) -> str:
@@ -1380,6 +1432,55 @@ def get_row_status(record: spec.Record, row: models.StoredSubject) -> ui.Subject
     if not field:
         return ui.SubjectStatus(row)
     return ui.SubjectStatus(row, default=actions.read_value(type(row), field.name, row) or "")
+
+
+async def get_list_row_cells(
+    app: type[App], model, rows: list, account: Account | None
+) -> dict[int, ui.TextValue]:
+    """The cell that names each of ``rows`` as the list of its record shows the row, by
+    the id of the row, for a place outside the table of that list. One read gives the
+    pictures and the numbers of all rows, and one the states."""
+    record = model.record
+    template = record.title_description
+    names = []
+    if template:
+        names.extend(field.name for field in record.fields if field.is_counted)
+    if image := record.image_field:
+        names.append(image.name)
+    lookups = await get_lookups(model, names, rows, account)
+    statuses = {}
+    if record.name in app.manifest.subjects:
+        identities = [(model.subject_type, str(row.id)) for row in rows]
+        statuses = await app.get_statuses_for_subjects(db_session(), identities, account)
+    cells = {}
+    for row in rows:
+        status = None
+        if statuses:
+            status = statuses[model.subject_type, str(row.id)]
+        cells[row.id] = await get_list_row_cell(row, lookups, template, status)
+    return cells
+
+
+async def get_list_row_cell(
+    row, lookups: dict, template: str, status: SubjectStatus | None
+) -> ui.TextValue:
+    """The cell that names ``row`` as the list of its record shows the row: its title
+    as the link to its page, its picture, and its small line from ``template``. When the
+    work on the row itself failed, the text of the failure in ``status`` takes the place
+    of the small line."""
+    cell = get_row_cell(row)
+    if field := row.record.image_field:
+        image = actions.read_value(type(row), field.name, row)
+        if image and image.id not in lookups[field.name]:
+            cell.image = ui.FileSummary.model_validate(image)
+    failure = ""
+    if status and status.state in STOPPED_STATES and not status.row:
+        failure = status.failure
+    if failure:
+        cell.description = failure
+    elif template:
+        cell.description = await get_description(template, record=get_record_values(row, lookups))
+    return cell
 
 
 def get_row_cell(row) -> ui.TextValue:
@@ -1851,7 +1952,7 @@ async def get_record_page(
         current = (await session.execute(select(work.c.needs_answer, work.c.state))).first()
         if current and current.needs_answer:
             attention = await list_rows_needing_attention(app, manifest, account)
-            questions = [subject for subject, _, needs_answer, *_ in attention if needs_answer]
+            questions = [subject for subject, needs_answer, *_ in attention if needs_answer]
             # Another person can answer between the two reads.
             if row in questions:
                 question_links = [ui.Link(subject=each) for each in questions]

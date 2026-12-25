@@ -5580,7 +5580,7 @@ async def test_overview_orders_questions_with_and_without_row_pages_by_wait(
         page = (await client.get("/api/shelf_review/pages")).json()
 
     [table] = page["blocks"][0]["blocks"]
-    assert [row[0] for row in read_cells(table)] == ["ana", "Notes"]
+    assert [row[0] for row in read_cells(table)] == ["ana", ("Notes", str(book))]
 
 
 async def test_overview_opens_the_row_of_each_question_longest_wait_first(
@@ -5607,21 +5607,22 @@ async def test_overview_opens_the_row_of_each_question_longest_wait_first(
         columns, rows = read_table(page, "attention")
         assert columns == ["", "Question", "Since", ""]
         assert rows[0] == [
-            "Launch video / News",
+            ("News", "copy", str(copy)),
             "Approve the post",
             "2026-01-01T00:00:00Z",
             ("Review", "copy", str(copy)),
         ]
-        assert rows[1][:2] == ["Price", "Answer"]
+        assert rows[1][:2] == [("Price", "conversation", str(topic)), "Answer"]
         _, subject_type, subject_id = rows[0][-1]
         opened = (await client.get(f"/api/post_review/pages/{subject_type}/{subject_id}")).json()
 
     assert opened["status"]["status"]["run"] == question.id
 
 
-async def test_overview_names_a_keyless_owner_in_both_tables(
+async def test_overview_uses_the_listed_rows_own_titles_in_both_tables(
     manifests, declared_services, druks_db
 ):
+    """Each title opens the listed row that needs attention."""
     app_file = POST_LISTS.replace(
         "records:",
         """records:
@@ -5651,8 +5652,8 @@ async def test_overview_names_a_keyless_owner_in_both_tables(
         page = (await client.get("/api/topic_folders/pages")).json()
 
     questions, failures = page["blocks"][0]["blocks"]
-    assert read_cells(questions)[0][0] == f"folder {folder} / Price"
-    assert read_cells(failures)[0][:2] == [f"folder {folder} / Launch", "No reply."]
+    assert read_cells(questions)[0][0] == ("Price", str(topics[0].id))
+    assert read_cells(failures)[0][0] == ("Launch", str(topics[1].id))
 
 
 async def test_overview_shows_only_the_failure_that_gives_the_row_its_status(
@@ -5679,14 +5680,17 @@ async def test_overview_shows_only_the_failure_that_gives_the_row_its_status(
     [table] = page["blocks"][0]["blocks"]
     assert table["title"] == "Failed"
     columns, [row] = read_table(page, "attention")
-    assert columns == ["", "Reason", "Since", ""]
-    assert row[:2] == ["acme/two", "The file is missing."]
+    assert columns == ["", "State", "Since", ""]
+    assert row[0] == ("acme/two", "peer", str(failed_id))
+    title, status, *_ = table["rows"][0]["cells"]
+    assert title["description"] == "The file is missing."
+    assert status["status"]["state"] == "failed"
     assert datetime.fromisoformat(row[2]) == failure.updated_at
     assert row[3] == ("Open", "peer", str(failed_id))
 
 
 @pytest.mark.parametrize("state", ["failed", "cancelled"])
-async def test_overview_leaves_the_reason_empty_when_work_stops_without_one(
+async def test_overview_shows_no_line_under_the_title_when_work_stops_without_a_reason(
     manifests, declared_services, druks_db, state
 ):
     name = f"peer_{state}"
@@ -5699,8 +5703,10 @@ async def test_overview_leaves_the_reason_empty_when_work_stops_without_one(
     async with call_as(ana) as client:
         overview = (await client.get(f"/api/{name}/pages")).json()
 
-    _, [row] = read_table(overview, "attention")
-    assert row[1] == ""
+    [table] = overview["blocks"][0]["blocks"]
+    title, status, *_ = table["rows"][0]["cells"]
+    assert title["description"] == ""
+    assert status["status"]["state"] == state
 
 
 async def add_failed_mailbox(manifests, session, name):
@@ -5747,7 +5753,8 @@ async def test_overview_and_the_list_show_a_failure_that_the_row_owner_cannot_re
 
     [table] = overview["blocks"][0]["blocks"]
     assert table["title"] == "Failed"
-    assert read_cells(table)[0][:2] == ["bo@example.com", "The folder is missing."]
+    assert read_cells(table)[0][0] == ("bo@example.com", str(failed_id))
+    assert table["rows"][0]["cells"][0]["description"] == "The folder is missing."
     first = listing["blocks"][0]["blocks"][0]["rows"][0]
     for status in (first["cells"][-1]["status"], read_question_card(row)["status"]):
         assert (status["state"], status["failure"], status["canRetry"]) == (
