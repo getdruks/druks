@@ -7,6 +7,7 @@ export type StartKind = 'onEvent' | 'onSchedule' | 'onWorkflowFinished' | 'onDem
 type Instruction = { name: string, prompt?: string, outputs?: WorkflowValue[], skills?: string[] }
 export type FileStep = WorkflowManifest['steps'][number] & {
   with?: Record<string, unknown>
+  forEach?: Record<string, string>
   outputs?: WorkflowValue[]
   needs?: string[]
   access?: string[]
@@ -470,6 +471,7 @@ export function renameValue(text: string, path: FilePath, name: string, { giver,
     updateReads([...path, 'ask'], step.ask)
     updateText([...path, 'run'], step.run)
     listTexts(step.with, [...path, 'with']).forEach(([place, value]) => updateText(place, value))
+    listTexts(step.forEach, [...path, 'forEach']).forEach(([place, value]) => updateText(place, value))
     updateOutputs(path, step.outputs)
     const instruction = instructions.findIndex((item) => item.name === step.instruction)
     if (instruction >= 0) {

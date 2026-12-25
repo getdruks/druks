@@ -2835,6 +2835,28 @@ def test_the_check_refuses_a_workflow_file_that_calls_the_workflow_that_starts_i
     assert "'osv-report-findings' starts 'osv-scan-dependencies'" in refusal
 
 
+def test_the_check_refuses_a_for_each_that_names_no_input_of_the_workflow_file(tmp_path):
+    paths = write_installation(
+        tmp_path,
+        "peer-tracker.yaml",
+        lambda manifest: manifest["workflows"][0]["steps"].append(
+            {
+                "name": "scan",
+                "uses": "osv-scan-dependencies",
+                "forEach": {"lockfile": "{{ ['uv.lock'] }}"},
+            }
+        ),
+    )
+
+    with pytest.raises(ManifestError) as refused:
+        check_manifests(paths)
+
+    assert (
+        "workflows.0.steps.5.forEach: The Workflow file 'osv-scan-dependencies' has no "
+        "input 'lockfile'. Name one of its inputs."
+    ) in str(refused.value)
+
+
 def test_the_check_refuses_a_call_of_a_workflow_file_when_nothing_gives_a_required_input(
     tmp_path,
 ):

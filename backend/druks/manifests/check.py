@@ -494,10 +494,13 @@ class Installation:
                             )
                         ),
                     }
+        # Each input of a Workflow file that a ``forEach`` gives, with the name of the file.
+        self.item_inputs = set()
         for kind, workflow in callers.items():
             for step in workflow.steps:
                 if step.uses in self.workflows:
                     starters[step.uses].add(kind)
+                    self.item_inputs.update((step.uses, name) for name in step.for_each)
         # The check sorts the starts of the installation once, and the first workflow of
         # a circle takes its refusal.
         self.circle = find_circle(starters)
@@ -2640,7 +2643,11 @@ class Installation:
                     )
             if step.run:
                 yield from self.check_script(step.run, step.shell, f"{key}.run")
-            for answer in self.list_answers(step, instructions):
+            if step.for_each and step.uses in self.workflows:
+                answers = self.workflows[step.uses].list_typed_outputs(self.steps, self.workflows)
+            else:
+                answers = self.list_answers(step, instructions)
+            for answer in answers:
                 yield from check_stored_field(record, records, answer.name, key)
                 yield from self.check_sign_in_answer(answer, key, sign_ins)
                 field = fields.get(answer.name)
@@ -2675,10 +2682,18 @@ class Installation:
                             f"The output '{answer.name}' is a file, but {step.call} gives no "
                             "file. Remove the output or call a method that gives a file.",
                         )
-                if (
+                if field and step.for_each and (answer.many or answer.fields):
+                    items = "lists" if answer.many else "objects"
+                    yield (
+                        key,
+                        f"The output '{answer.name}' gives a list of {items}. No field holds "
+                        f"a list of {items}. Give the output another name.",
+                    )
+                elif (
                     field
-                    and (answer.type or answer.choices or answer.fields)
-                    and (answer.type or "text", answer.many) != (field.type or "text", field.many)
+                    and (step.for_each or answer.type or answer.choices or answer.fields)
+                    and (answer.type or "text", answer.many or bool(step.for_each))
+                    != (field.type or "text", field.many)
                 ):
                     yield (
                         key,
@@ -2892,6 +2907,20 @@ class Installation:
         gives each input that the file needs."""
         step_file = self.steps.get(step.uses)
         used = step_file or self.workflows.get(step.uses)
+        if step.for_each:
+            [(name, text)] = step.for_each.items()
+            if step_file:
+                yield (
+                    f"{key}.forEach",
+                    "Only a 'uses' step on a Workflow file takes 'forEach'. Remove 'forEach'.",
+                )
+            elif used and name not in {entry.name for entry in used.inputs}:
+                yield (
+                    f"{key}.forEach",
+                    f"The Workflow file '{step.uses}' has no input '{name}'. Name one of "
+                    "its inputs.",
+                )
+            yield from check_template(text, f"{key}.forEach.{name}", records, [(record, values)])
         if step_file:
             for entry in step_file.inputs:
                 # The check of the Step file refuses an ``access`` with no such input.
@@ -2907,6 +2936,8 @@ class Installation:
                     )
         if used:
             for entry in used.inputs:
+                if entry.name in step.for_each:
+                    continue
                 yield from check_stored_field(record, records, entry.name, f"{key}.uses")
                 if (
                     entry.is_required
@@ -2980,7 +3011,10 @@ class Installation:
                 records.get(workflow.record), records, output.name, f"{place}outputs.{index}"
             )
             yield from self.check_sign_in_answer(output, f"{place}outputs.{index}", sign_ins)
-            if output.name in inputs:
+            # The caller gives the input of ``forEach`` in a template, and not by name,
+            # so the list of the output takes the place of no value that the file read.
+            is_item = not place and (workflow.name, output.name) in self.item_inputs
+            if output.name in inputs and not is_item:
                 yield (
                     f"{place}outputs.{index}.name",
                     f"The workflow has an input and an output with the name '{output.name}'. "
