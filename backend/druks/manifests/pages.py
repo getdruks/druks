@@ -574,8 +574,9 @@ async def get_list_page(
     selects the view when the record has more than one. The calendar shows the visible
     rows in the weeks of ``month``, by default the month of today for the caller. A
     chart shows up to 100 points in category order, one for each visible row with
-    all its numbers. A pie needs positive numbers. The table shows at most 100 rows
-    that the caller sees and sets the groups and the order inside each group.
+    all its numbers. A pie needs positive numbers. A timeline shows the last 100
+    visible rows with a time, oldest first. The table shows at most 100 rows that
+    the caller sees and sets the groups and the order inside each group.
     A view of the app gives its own title and description and has
     no add control. Its grouped table has a heading that names the field.
     A table of a record that a workflow works on follows its rows
@@ -585,15 +586,15 @@ async def get_list_page(
     The page of a row shows the rows that it lists. The list page includes those
     rows too. The record list links to the add page if it exists. Only the home page
     opens the row when the caller sees exactly one. The shell reads the list again
-    with the dock for a calendar, a chart, a long table or a row that can show the state
-    of a row that it lists."""
+    with the dock for a calendar, a chart, a timeline, a long table or a row that can
+    show the state of a row that it lists."""
     module = sys.modules[f"{app.package}.manifest"]
     model = getattr(module, record.name)
     session = db_session()
     account = await Account.get_caller(session)
     name = models.snake_name(record.name)
     if is_home:
-        # A chart or a calendar can leave out rows that have no number or time.
+        # A view can leave out rows that have no number or time.
         visible = select(model).where(model.is_visible_to(account)).limit(2)
         rows = list(await session.scalars(visible))
         if len(rows) == 1:
@@ -637,9 +638,10 @@ async def get_list_section(
     owner: models.StoredSubject | None = None,
 ) -> tuple[ui.Section, list[ui.RadioField], bool]:
     """The selected view of a list, its switch and whether the view needs a refresh
-    with the dock. A view of the app has its own table. A tab shows only the visible rows
-    that ``owner`` lists. It keeps the row detail in the table and the add form below
-    the view when a new row can link to its owner."""
+    with the dock. A record can show a table, calendar, chart or timeline. A view of
+    the app has its own table. A tab shows only the visible rows that ``owner`` lists.
+    It keeps the row detail in the table and the add form below the view when a new
+    row can link to its owner."""
     manifest = app.manifest
     record = model.record
     name = models.snake_name(record.name)
@@ -649,14 +651,21 @@ async def get_list_section(
     table = view.table if view else record.table
     calendar = None
     chart = None
+    timeline = None
 
     if record.views and not view:
         views = {entry.kind: entry for entry in record.views}
         shown = views.get(kind, record.views[0])
         calendar = shown.calendar
         chart = shown.chart
+        timeline = shown.timeline
         if len(views) > 1:
-            labels = {"table": "List", "calendar": "Calendar", "chart": "Chart"}
+            labels = {
+                "table": "List",
+                "calendar": "Calendar",
+                "chart": "Chart",
+                "timeline": "Timeline",
+            }
             # The first view opens with no value in the address.
             values = {each: each for each in views} | {record.views[0].kind: ""}
             options = [ui.Option(labels[each], value=values[each]) for each in views]
@@ -670,6 +679,9 @@ async def get_list_section(
         is_refreshed = True
     elif chart:
         block = await get_chart(model, chart, account, owner)
+        is_refreshed = True
+    elif timeline:
+        block = await get_timeline(app, model, timeline, account, owner)
         is_refreshed = True
     else:
         work = select_runs_needing_attention(app, [name], account)
@@ -1139,6 +1151,37 @@ async def get_table(
         rows=table_rows,
         empty=ui.EmptyState(f"No {title or label} yet."),
     )
+
+
+async def get_timeline(
+    app: type[App],
+    model,
+    timeline: spec.Timeline,
+    account: Account | None,
+    owner: models.StoredSubject | None = None,
+) -> ui.Timeline:
+    """The rows of ``model`` that ``account`` sees and that have the time of
+    ``timeline``, oldest first. Each entry is the title of its row in full, its small
+    line and its time, and the title opens the page of the row when it has one. A tab
+    shows each row that ``owner`` lists, and a list its last 100 rows."""
+    visible = model.select_visible_rows(account, owner)
+    moment = visible.c[timeline.time]
+    statement = select(aliased(model, visible), moment).where(moment.is_not(None))
+    if not owner:
+        newest = [moment.desc(), visible.c.id.desc()]
+        statement = statement.order_by(*newest).limit(models.BOARD_LIMIT)
+    entries = (await db_session().execute(statement)).all()
+    cells = await get_list_row_cells(app, model, [row for row, _ in entries], account)
+    items = []
+    # Two rows with the same time keep the order of their ids.
+    for row, when in sorted(entries, key=lambda entry: (entry[1], entry[0].id)):
+        cell = cells[row.id]
+        items.append(
+            ui.TimelineItem(
+                when=when, title=cell.text, description=cell.description, link=cell.link
+            )
+        )
+    return ui.Timeline(items)
 
 
 async def get_chart(

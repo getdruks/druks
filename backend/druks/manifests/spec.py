@@ -624,6 +624,13 @@ class Chart(Part):
     series: list[str] = pydantic.Field(min_length=1)
 
 
+class Timeline(Part):
+    """The list of a record as one entry for each row, oldest first. ``time`` names the
+    time field of the record that gives the time of a row."""
+
+    time: str = pydantic.Field(min_length=1)
+
+
 class RecordView(Part):
     """One way to show the list of a record. An entry of ``views`` has one key, the
     kind of the view."""
@@ -631,6 +638,7 @@ class RecordView(Part):
     table: Table | None = None
     calendar: Calendar | None = None
     chart: Chart | None = None
+    timeline: Timeline | None = None
 
     @property
     def kind(self) -> str:
