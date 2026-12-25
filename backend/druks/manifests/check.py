@@ -808,6 +808,8 @@ class Installation:
     def check_views(self, app, records, subjects):
         """Each entry of ``views`` on a record needs one kind, and a record takes each
         kind once. A calendar needs a time on the row or on the rows that it lists.
+        A chart needs one category field and one or more number fields. A pie takes
+        one number field.
         Refuse a view of the app whose ``name`` a record or the address of a list has,
         and one whose ``rows`` names no record. A group needs a field with choices, a
         time, a link to one row, or ``status`` on a record with a workflow. Each name of
@@ -818,8 +820,13 @@ class Installation:
             fields = record.fields_by_name
             seen = set()
             for index, view in enumerate(record.views):
-                if len(view.model_fields_set) != 1 or not (view.table or view.calendar):
-                    yield f"{key}.{index}", "A view needs one kind. Give 'table' or 'calendar'."
+                if len(view.model_fields_set) != 1 or not (
+                    view.table or view.calendar or view.chart
+                ):
+                    yield (
+                        f"{key}.{index}",
+                        "A view needs one kind. Give 'table', 'calendar' or 'chart'.",
+                    )
                     continue
                 if view.kind in seen:
                     yield key, f"The record has more than one {view.kind}. Give '{view.kind}' once."
@@ -827,6 +834,29 @@ class Installation:
                 seen.add(view.kind)
                 if view.table:
                     tables.append((record, view.table, f"{key}.{index}.table"))
+                    continue
+                if chart := view.chart:
+                    place = f"{key}.{index}.chart"
+                    category = fields.get(chart.categories)
+                    if (
+                        not category
+                        or not category.holds_one_plain_value
+                        or category.type == "boolean"
+                    ):
+                        yield (
+                            f"{place}.categories",
+                            f"'{chart.categories}' gives no single category. Name a field "
+                            "that holds one text, number or time.",
+                        )
+                    if chart.kind == "pie" and len(chart.series) != 1:
+                        yield f"{place}.series", "A pie takes one series. Name one number field."
+                    for position, name in enumerate(chart.series):
+                        field = fields.get(name)
+                        if not field or field.many or field.type != "number":
+                            yield (
+                                f"{place}.series.{position}",
+                                f"'{name}' gives no single number. Name a field of type 'number'.",
+                            )
                     continue
                 place = f"{key}.{index}.calendar.time"
                 name = view.calendar.time

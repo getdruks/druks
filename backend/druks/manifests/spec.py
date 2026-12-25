@@ -614,12 +614,23 @@ class Calendar(Part):
     time: str = pydantic.Field(min_length=1)
 
 
+class Chart(Part):
+    """The list of a record as a chart, with the parameters of ``ui.Chart``. Each row
+    is one point: ``categories`` names the field that gives its category, and each name
+    of ``series`` a number field that gives one of its numbers."""
+
+    kind: Literal["line", "bar", "area", "pie"]
+    categories: str = pydantic.Field(min_length=1)
+    series: list[str] = pydantic.Field(min_length=1)
+
+
 class RecordView(Part):
     """One way to show the list of a record. An entry of ``views`` has one key, the
     kind of the view."""
 
     table: Table | None = None
     calendar: Calendar | None = None
+    chart: Chart | None = None
 
     @property
     def kind(self) -> str:

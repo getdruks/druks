@@ -78,7 +78,7 @@ class Times(TypeDecorator):
 
 class RecordRows:
     """What the table class of a record of an App file adds to its base: the record,
-    and the SQL of a list, a calendar and a counted field."""
+    and the SQL of a list, a calendar, a chart and a counted field."""
 
     record: ClassVar[spec.Record]
     records: ClassVar[dict[str, spec.Record]]
@@ -92,7 +92,13 @@ class RecordRows:
         return get_settings().timezone
 
     @classmethod
-    def select_list_rows(cls, account: Account | None, work: Subquery, table: spec.Table) -> Select:
+    def select_list_rows(
+        cls,
+        account: Account | None,
+        work: Subquery,
+        table: spec.Table,
+        owner: StoredSubject | None = None,
+    ) -> Select:
         """The first ``BOARD_LIMIT`` rows of the record that ``account`` sees, in the
         order of ``table``: the ``table`` view of the record, or of a view of the app.
         The rows of one group come together: the groups of a field with choices in the
@@ -102,14 +108,16 @@ class RecordRows:
         comes last. Inside a group, ``sort`` gives the order. With no ``sort``, the
         questions for the caller in ``work`` come first, then the failures, then the
         other rows, each in the order of the board. The rows of a record with no page
-        have no work and no board, and they follow their ids.
+        have no work and no board, and they follow their ids. A tab shows only the
+        rows that ``owner`` lists. It keeps id order inside each group unless the
+        table gives a sort order.
 
         The page puts the rows of ``group: status`` in their groups, because a row can
         take its state from a row that it lists. Here the questions for the caller come
         first, longest wait first, and then the failures, also with ``sort``, so that
         the limit keeps them."""
-        has_page = issubclass(cls, StoredSubject)
-        rows = cls.__table__ if has_page else cls.select_visible_rows(account)
+        has_board_order = not owner and issubclass(cls, StoredSubject)
+        rows = cls.__table__ if has_board_order else cls.select_visible_rows(account, owner)
         fields = cls.record.fields_by_name
         priority = case((work.c.needs_answer, 0), (work.c.run_id.is_not(None), 1), else_=2)
         is_by_status = table.group == "status"
@@ -118,7 +126,7 @@ class RecordRows:
         if is_by_status:
             asked_at = case((work.c.needs_answer, work.c.input_requested_at))
             order.extend([priority, asked_at])
-            joins.append((work, work.c.subject_id == cast(cls.id, Text)))
+            joins.append((work, work.c.subject_id == cast(rows.c.id, Text)))
         elif table.group:
             group = fields[table.group]
             column = rows.c[group.name]
@@ -145,7 +153,7 @@ class RecordRows:
                 value = value.desc()
             order.append(value.nulls_last())
 
-        if not has_page:
+        if not has_board_order:
             statement = select(aliased(cls, rows)).order_by(*order, rows.c.id)
         elif table.sort:
             statement = cls.select_board_rows(account).order_by(None).order_by(*order, cls.id)
@@ -166,38 +174,45 @@ class RecordRows:
         start: datetime,
         end: datetime,
         calendar: spec.Calendar,
+        owner: StoredSubject | None = None,
     ) -> Select:
         """Each row that ``account`` sees with each different time that ``calendar``
         gives it from ``start`` until ``end``, and whether the row needs an answer from
-        ``account``. A path reads only the listed rows that ``account`` sees."""
+        ``account``. A tab shows only the rows that ``owner`` lists. A path reads only
+        the listed rows that ``account`` sees."""
+        visible = cls.select_visible_rows(account, owner)
+        row = aliased(cls, visible)
         first, dot, last = calendar.time.partition(".")
         if dot:
             field = cls.record.fields_by_name[first]
             listed = getattr(sys.modules[cls.__module__], field.type)
             rows = listed.select_visible_rows(account)
-            owner = rows.c[cls.record.link_column]
+            link = rows.c[cls.record.link_column]
             value = rows.c[last]
             times = (
-                select(owner.label("owner"), value.label("moment"))
+                select(link.label("owner"), value.label("moment"))
                 .where(value >= start, value < end)
                 .distinct()
                 .subquery()
             )
-            statement = select(cls, times.c.moment).join(times, times.c.owner == cls.id)
+            value = times.c.moment
+            statement = select(row, value).join(times, times.c.owner == visible.c.id)
         else:
-            value = cls.__table__.c[first]
-            statement = select(cls, value).where(value >= start, value < end)
-        return (
-            statement.where(cls.is_visible_to(account))
-            .outerjoin(work, work.c.subject_id == cast(cls.id, Text))
-            .add_columns(work.c.needs_answer)
+            value = visible.c[first]
+            statement = select(row, value).where(value >= start, value < end)
+        return statement.outerjoin(work, work.c.subject_id == cast(visible.c.id, Text)).add_columns(
+            work.c.needs_answer
         )
 
     @classmethod
-    def select_visible_rows(cls, account: Account | None) -> Subquery:
-        """The rows of the record that ``account`` sees, under a name of their own. A
-        record can count its own rows, so each read of the table needs its own name."""
+    def select_visible_rows(
+        cls, account: Account | None, owner: StoredSubject | None = None
+    ) -> Subquery:
+        """The rows that ``account`` sees, limited to those that ``owner`` lists when
+        given. A record can count its own rows, so each read needs its own name."""
         rows = select(cls.__table__)
+        if owner:
+            rows = rows.where(cls.__table__.c[owner.record.link_column] == owner.id)
         if issubclass(cls, StoredSubject):
             rows = rows.where(cls.is_visible_to(account))
         elif spec.holds_a_sign_in(cls.record, cls.records):

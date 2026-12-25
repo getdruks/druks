@@ -1740,11 +1740,12 @@ When a `many` field of another record lists the record, its rows are on
 [the page of the row](#the-page-of-a-row) that lists them and on the list
 page of their record if it has one.
 
-`views` on a record gives the ways to show its list page. Give each kind
-once, with one key per entry. With no `views`, Druks shows the default table.
-With both kinds, the page has a switch between **List** (`table`) and
-**Calendar** (`calendar`) in the order you give them. The first view opens
-by default. Use `?view=<kind>` to open a view, for example `?view=calendar`.
+`views` on a record gives the ways to show its list, on the list page and
+on each tab that lists its rows. Give each kind once, with one key per entry.
+With no `views`, Druks shows the default table. With two or more views, a
+switch shows **List** (`table`), **Calendar** (`calendar`) or **Chart** (`chart`)
+in the order you give them. The first view opens by default. Use
+`?view=<kind>` to open a view, for example `?view=chart`.
 
 ```yaml
 records:
@@ -1776,6 +1777,33 @@ on the calls the person can see. The calendar shows all entries in
 the weeks of the month, in that person's time zone. An entry of a row with a
 question for that person says "Needs you", and an entry of a failed row says
 "Failed".
+
+For `chart`, give a `kind` of `line`, `bar`, `area` or `pie`. In `categories`,
+name one field that holds a text, number or time. In `series`, list one or
+more number fields, stored or counted. A pie takes one series.
+
+```yaml
+records:
+  - name: Product
+    fields:
+      - {name: name, type: text, key: true, editable: true}
+      - {name: readings, type: Reading, many: true}
+  - name: Reading
+    views:
+      - chart: {kind: line, categories: read_at, series: [stars, forks]}
+      - table: {sort: [read_at]}
+    fields:
+      - {name: code, type: text, key: true}
+      - {name: read_at, type: time}
+      - {name: stars, type: number}
+      - {name: forks, type: number}
+```
+
+A chart shows its rows in category order, smallest or oldest first. With
+more than 100 rows, it shows the last 100.
+Each row gives one point per series, even when two rows have the same category.
+A time shows the day and time in the reader's time zone. Druks skips a row
+if a series has no number for it. A pie skips values of zero or less.
 
 `group` names one field or `status`. With `choices`, each value heads a group in the
 order of the choices. A `time` field gives one group per day in the time
@@ -2028,12 +2056,14 @@ else a link that opens the file. A file that someone deleted shows "The
 file is gone."
 
 Each `many` field that lists a record adds a tab in file order. The tab
-shows the field label and the row count. The field label is the table title.
+shows the field label and the number of rows the reader can see in this
+list. The tab uses the `views` of the listed record, with the same switch,
+and shows only the rows that the row lists. The field label is the table title.
 Druks shows the row count beside each table title. The table uses the
 `columns` of that record. Only a record that a workflow works on has
 `status`. A list follows work on its rows. Select a row to read its other
 fields at the side of the table. If the add form takes a link to
-the owner, it appears below the table. The form has no field for the link
+the owner, it appears below the view. The form has no field for the link
 to this row, because it always sends this row.
 
 If a workflow of this record has a step with `ask` or a step with
