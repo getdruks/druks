@@ -1,6 +1,6 @@
 import logging
 from contextlib import suppress
-from typing import Annotated
+from typing import Annotated, Literal
 from urllib.parse import urlsplit
 
 from fastapi import APIRouter, Body, Depends, HTTPException, Query, Request, WebSocket
@@ -167,7 +167,9 @@ async def remove_browser_permission(
 async def upload_state(
     session: SessionDep,
     profile_id: str,
-    payload_format: Annotated[BrowserProfilePayloadFormat, Query(alias="payloadFormat")],
+    payload_format: Annotated[
+        Literal[BrowserProfilePayloadFormat.STORAGE_STATE], Query(alias="payloadFormat")
+    ],
     request: Request,
     account: Account = Depends(current_session_account),
 ) -> None:
@@ -182,7 +184,7 @@ async def upload_state(
             )
     if len(payload) >= PAYLOAD_WARNING_BYTES:
         logger.warning("Browser profile %s received a %d-byte payload.", profile.id, len(payload))
-    await profile.store_payload(bytes(payload), payload_format=payload_format)
+    await profile.store_payload(bytes(payload))
 
 
 @router.post("/{profile_id}/login-window", status_code=204)

@@ -166,9 +166,7 @@ a change to the saved state. A web-process restart also deletes open login
 windows. After Druks returns, open the window again.
 
 To examine the complete path, save the profile. Then run an app workflow that
-borrows it. Make sure that its browser opens the authenticated site. A saved
-login window always stores `profile_dir`. This rule also applies to a profile
-that came from Playwright `storage_state`.
+borrows it. Make sure that its browser opens the authenticated site.
 
 ## 5. Exercise an app
 

@@ -29,7 +29,7 @@ from druks.browser.constants import (
     SIGN_IN_TOOL,
     SIGNED_OUT_OWN_MESSAGE,
 )
-from druks.browser.enums import BrowserClient, BrowserProfilePayloadFormat, BrowserSessionStatus
+from druks.browser.enums import BrowserClient, BrowserSessionStatus
 from druks.browser.exceptions import (
     AgentBrowserGoneError,
     BrowserNotAllowedError,
@@ -430,7 +430,7 @@ async def make_profile(druks_db, account, site="atlas.example", *, is_read_only=
     profile = await BrowserProfile.create(
         druks_db, account=account, site=site, is_read_only=is_read_only
     )
-    await profile.store_payload(b"login", payload_format=BrowserProfilePayloadFormat.PROFILE_DIR)
+    await profile.store_payload(b"login")
     await druks_db.commit()
     return profile
 
@@ -1308,9 +1308,7 @@ def saved_window(monkeypatch):
     """A sign-in window whose save stores a login. No browser runs."""
 
     async def save(profile):
-        await profile.store_payload(
-            b"login", payload_format=BrowserProfilePayloadFormat.PROFILE_DIR
-        )
+        await profile.store_payload(b"login")
 
     monkeypatch.setattr(
         LoginWindow, "get_for_profile", AsyncMock(return_value=SimpleNamespace(save=save))

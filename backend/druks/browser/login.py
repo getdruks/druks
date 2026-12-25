@@ -12,7 +12,6 @@ from druks.browser.constants import (
     SCREEN_CHUNK_BYTES,
     VNC_PORT,
 )
-from druks.browser.enums import BrowserProfilePayloadFormat
 from druks.browser.models import BrowserProfile
 from druks.browser.sessions import export_state, open_browser
 from druks.exceptions import DruksError
@@ -68,14 +67,13 @@ class LoginWindow:
 
     async def save(self, profile: BrowserProfile) -> None:
         """Store what the person logged into as the profile's payload, then tear
-        the window down. A login always captures a profile directory, so a
-        profile imported as storage_state becomes one here."""
+        the window down. The payload is the state of each site that the window
+        holds, so a sign-in that goes through a second domain keeps the cookies of
+        that domain."""
         try:
             async with sandbox_client.attach(host_id=self.host_id) as browser:
                 payload = await export_state(browser, profile.site)
-            await profile.store_payload(
-                payload, payload_format=BrowserProfilePayloadFormat.PROFILE_DIR
-            )
+            await profile.store_payload(payload)
         finally:
             await self._close()
 
