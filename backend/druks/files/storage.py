@@ -33,22 +33,27 @@ class LocalFileStorage:
         os.close(descriptor)
         return Path(name)
 
-    def save(self, source: Path, record: FileRecord) -> None:
-        """Store the bytes of ``record``. A picture also gets a small copy, which a list
-        shows in place of the whole file."""
-        destination = self.path(record.id)
+    def save(self, source: Path, file_id: str) -> Path:
+        destination = self.path(file_id)
         source.replace(destination)
-        if record.content_type.startswith("image/"):
-            try:
-                with Image.open(destination) as picture:
-                    picture.thumbnail(_THUMBNAIL_SIZE)
-                    thumbnail = ImageOps.exif_transpose(picture).convert("RGBA")
-                # The small copy keeps no metadata of the picture.
-                thumbnail.info.clear()
-                thumbnail.save(self.thumbnail_path(record.id), format="PNG")
-            except Exception:  # noqa: BLE001 — Pillow has many errors for a file it cannot read
-                # The file then has no small copy, and no part of one.
-                self.thumbnail_path(record.id).unlink(missing_ok=True)
+        return destination
+
+    def save_thumbnail(self, file_id: str) -> None:
+        """Make the small copy of the picture ``file_id``, which a list shows in place of
+        the whole file. A picture that Pillow cannot read gets none."""
+        temporary_file = self.new_temp(file_id)
+        try:
+            with Image.open(self.path(file_id)) as picture:
+                picture.thumbnail(_THUMBNAIL_SIZE)
+                thumbnail = ImageOps.exif_transpose(picture).convert("RGBA")
+            # The small copy keeps no metadata of the picture.
+            thumbnail.info.clear()
+            thumbnail.save(temporary_file, format="PNG")
+            # Two requests can make one small copy at the same time. The rename gives each
+            # reader a whole file.
+            temporary_file.replace(self.thumbnail_path(file_id))
+        except Exception:  # noqa: BLE001 — Pillow has many errors for a file it cannot read
+            self.discard(temporary_file)
 
     def open(self, file_id: str) -> bytes:
         return self.path(file_id).read_bytes()
@@ -58,8 +63,8 @@ class LocalFileStorage:
         self.thumbnail_path(file_id).unlink(missing_ok=True)
 
     def thumbnail_path(self, file_id: str) -> Path:
-        """Where the small copy of the picture ``file_id`` is. A file that is no picture
-        has none."""
+        """Where the small copy of the picture ``file_id`` is, after the first request for
+        it. A file that is no picture has none."""
         return self.root / f"{file_id}.png"
 
     def discard(self, path: Path) -> None:

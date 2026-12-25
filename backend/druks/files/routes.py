@@ -1,3 +1,5 @@
+import asyncio
+
 from fastapi import APIRouter, Depends, HTTPException, Request, Response, status
 from fastapi.responses import FileResponse
 
@@ -51,11 +53,16 @@ async def get_thumbnail(session: SessionDep, file_id: str) -> FileResponse:
     record = await session.get(FileRecord, file_id)
     if not record or record.deleted_at:
         raise HTTPException(status.HTTP_404_NOT_FOUND, "file not found")
-    path = get_file_storage().thumbnail_path(record.id)
-    if not path.is_file():
-        raise HTTPException(status.HTTP_404_NOT_FOUND, "thumbnail not found")
-    return FileResponse(
-        path,
-        media_type="image/png",
-        headers={"Cache-Control": "private, no-cache", "X-Content-Type-Options": "nosniff"},
-    )
+    storage = get_file_storage()
+    path = storage.thumbnail_path(record.id)
+    # Druks makes the small copy at the first request, so that a picture that no list
+    # shows gets none.
+    if not path.is_file() and record.content_type.startswith("image/"):
+        await asyncio.to_thread(storage.save_thumbnail, record.id)
+    if path.is_file():
+        return FileResponse(
+            path,
+            media_type="image/png",
+            headers={"Cache-Control": "private, no-cache", "X-Content-Type-Options": "nosniff"},
+        )
+    raise HTTPException(status.HTTP_404_NOT_FOUND, "thumbnail not found")

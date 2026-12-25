@@ -98,12 +98,12 @@ async def answer_gate(
     except InvalidChoiceError as error:
         raise exceptions.InvalidGateAnswer(str(error)) from error
     message = await _get_answer_message(run, control)
+    if await run.resume(**payload):
+        return schemas.GateAnswerResponse(
+            run=run.id, parked_at=parked_at, result="answered", message=message
+        )
     # Another answer can take the round before the run records its receipt.
-    if not await run.resume(**payload):
-        return already_answered
-    return schemas.GateAnswerResponse(
-        run=run.id, parked_at=parked_at, result="answered", message=message
-    )
+    return already_answered
 
 
 async def _get_answer_message(run: Run, control: str) -> str:

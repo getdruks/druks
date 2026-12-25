@@ -1245,7 +1245,7 @@ async def get_lookups(
     """What the cells of ``rows`` in ``names`` read from another table, by the name of the
     column. A link gives the linked rows that ``account`` sees by their ids, a ``user``
     field the usernames by the ids of the accounts, and a ``file`` field the ids of the
-    files that are gone. A field that lists rows holds no column. It gives the cell of
+    files that someone deleted. A field that lists rows holds no column. It gives the cell of
     each row by its id: the number of the listed rows that ``account`` sees, or with
     ``has_chips`` a chip for each of them. A path through such a field gives the different
     values of its last field, in their order, by the id of the row."""
@@ -1261,7 +1261,7 @@ async def get_lookups(
         field = fields[first]
         if field.type == "file":
             file_ids = [file.id for row in rows if (file := row.read_value(name))]
-            lookups[name] = await FileRecord.list_gone_ids(session, file_ids)
+            lookups[name] = await FileRecord.list_deleted_ids(session, file_ids)
             continue
         if field.type == "user":
             users = [row.read_value(name) for row in rows]
@@ -2016,7 +2016,7 @@ async def list_edit_fields(
     ``get_form_field`` says. Each starts with the value of the row. A link starts with the key
     of the linked row and a user with the username. The edit gets both from
     ``lookups`` by id. A sign-in starts with the name of the row. An upload holds
-    the file of the row, unless the file is gone. The option of a linked row links to the
+    the file of the row, unless someone deleted the file. The option of a linked row links to the
     page of that row, when it has one."""
     fields = []
     for entry in entries:
