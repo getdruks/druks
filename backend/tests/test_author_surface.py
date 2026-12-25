@@ -59,6 +59,7 @@ AUTHOR_SURFACE = {
     "druks.ui": {
         "Action",
         "Block",
+        "Calendar",
         "Callout",
         "Card",
         "Cards",

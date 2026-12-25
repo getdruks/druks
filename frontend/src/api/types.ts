@@ -417,6 +417,7 @@ export interface TimelineItem {
   title: string
   description: string
   status: StatusValue | null
+  link?: Link
 }
 
 export interface ProgressStep {
@@ -638,6 +639,7 @@ export type Block =
   | { block: 'gate_controls'; subject: Follows; status: SubjectStatus }
   | { block: 'subject_activity'; subject: Follows; limit: number; lines?: ActivityLine[] }
   | { block: 'timeline'; title: string; items: TimelineItem[] }
+  | { block: 'calendar'; month: string; items: TimelineItem[] }
   | {
       block: 'progress'
       label: string

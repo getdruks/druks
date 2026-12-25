@@ -53,7 +53,7 @@ Text  Markdown  Quote  Section  Card       display and layout blocks
 Cards  Callout  Divider  EmptyState
 Stack  Columns
 Link  Action  Menu  Form                   controls
-Timeline  TimelineItem  Progress           run and artifact blocks
+Timeline  TimelineItem  Calendar  Progress  events and progress
 ProgressStep  Image  Video  Files
 FileSummary  GateControls  SubjectActivity
 Chart  ChartSeries  ImageGallery           rich data blocks
@@ -187,7 +187,8 @@ page declares. A `Link` without one of its arguments is broken.
 A page function can take extra parameters with defaults. Those are query
 filters. The shell keeps their values in the URL and sends them on every page
 read. The shell keeps `run` and `parkedAt` for itself. They name a parked
-decision, not a filter.
+decision, not a filter. A `RadioField` in `filters` shows its options in
+one segmented control. In a form it shows radio buttons.
 
 ```python
 @ui.page("/peers")
@@ -523,7 +524,7 @@ channel that draws no blocks sends the text. See how [Slack](#approvals-in-slack
 | `Table` | A Markdown table. The details follow in row order. Each detail names its row. |
 | `Chart` | A markdown table of its numbers: a row for each category and a column for each series. |
 | `Progress` | A list of its steps with the status of each. Without steps: the share as text, or that it still runs. |
-| `Timeline` | A list of its items, oldest first, with the time of each. |
+| `Timeline`, `Calendar` | A list of the items, oldest first, with the time of each. |
 | `Link` | A link to the page on the dashboard, or to the outside address. |
 | `Image`, `Video`, `ImageGallery`, `Files` | A link to each image, video or file. |
 | `EmptyState` | The title and the description. |
@@ -1240,7 +1241,7 @@ refuses a `bool`, because Python counts it as a number and a reader does not.
 Block = Annotated[
     Text | Markdown | Quote | Section | Card | Cards | Callout | Divider
     | EmptyState
-    | Link | Action | Form | Timeline | Progress | SubjectActivity | Image | Video | Files
+    | Link | Action | Form | Timeline | Calendar | Progress | SubjectActivity | Image | Video | Files
     | GateControls | Chart | ImageGallery | Metrics | Facts | Table | List
     | Stack | Columns,
     Discriminator("block"),
@@ -1797,6 +1798,7 @@ class TimelineItem:
     title: str
     description: str = ""
     status: StatusValue | None = None
+    link: Link | None = None
 
 
 class Timeline:
@@ -1823,7 +1825,20 @@ class Timeline:
 `when` must name an offset. Druks can then order items from different
 sources. Druks orders the items oldest first. It compares the stamps at their
 full precision. Items that share a moment keep their declared order. A snapshot
-arrives in the order that the shell shows it.
+arrives in the order that the shell shows it. Give an item a `link` to
+open a page from its title.
+
+### Calendar
+
+`ui.Calendar(month, items)` shows one month. Give any `datetime.date` in
+that month and a list of `ui.TimelineItem` entries. The week starts on
+Monday. Include the days of the next and previous months that complete
+the weeks. Each day shows the time, title and status of each entry in
+time order. The shell uses the person's time zone.
+
+The month controls change only `month` in the address, for example
+`?month=2026-12`. Take `month` as an optional page parameter. With no
+value, show the current month in the person's time zone.
 
 ### Progress
 

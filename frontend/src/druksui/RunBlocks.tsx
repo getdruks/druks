@@ -57,7 +57,9 @@ export function Timeline({ title, items }: { title: string; items: TimelineItem[
             <span className="dui-timeline-at mono dim">
               <RelTime iso={item.when} />
             </span>
-            <span className="dui-timeline-title">{item.title}</span>
+            <span className="dui-timeline-title">
+              {item.link ? <LinkControl link={item.link} label={item.title} /> : item.title}
+            </span>
             {item.status && <Status status={item.status} />}
             {item.description && <span className="dui-timeline-desc dim">{item.description}</span>}
           </li>

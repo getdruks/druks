@@ -1,6 +1,6 @@
 import re
 from collections.abc import Iterable, Iterator, Sequence
-from datetime import UTC, datetime
+from datetime import UTC, date, datetime
 from decimal import Decimal
 from typing import TYPE_CHECKING, Annotated, Literal, TypeVar
 from urllib.parse import quote, urlencode
@@ -828,11 +828,18 @@ Value = Annotated[
 
 
 class TimelineItem(Schema):
+    """One event in a timeline or calendar. Its title can open a page."""
+
     # An aware time lets Druks order items from different sources.
     when: AwareDatetime
     title: str
     description: str = ""
     status: StatusValue | None = None
+    link: Link | None = Field(default=None, exclude_if=lambda link: not link)
+
+    def to_markdown(self) -> str:
+        """The time and title of the event, with a link when it has an address."""
+        return f"{_time(self.when)}: {_linked(self.title, self.link)}"
 
 
 class Timeline(PageBlock):
@@ -854,9 +861,25 @@ class Timeline(PageBlock):
         super().__init__(items=items, **data)
 
     def to_markdown(self) -> str:
-        return _titled(
-            self.title, _bullets(f"{_time(item.when)}: {item.title}" for item in self.items)
-        )
+        """The timeline title and each event with its time and linked title."""
+        return _titled(self.title, _bullets(item.to_markdown() for item in self.items))
+
+
+class Calendar(PageBlock):
+    """The weeks of the month that contains ``month``, with events in time order."""
+
+    block: Literal["calendar"] = "calendar"
+    month: date
+    items: list[TimelineItem]
+
+    def __init__(self, month: date, items: Sequence[TimelineItem], **data):
+        """Show one month with the oldest event first."""
+        super().__init__(month=month, items=items, **data)
+        self.items.sort(key=lambda item: item.when.astimezone(UTC))
+
+    def to_markdown(self) -> str:
+        """The events in time order, as in a timeline."""
+        return _bullets(item.to_markdown() for item in self.items)
 
 
 class ProgressStep(Schema):
@@ -1424,6 +1447,7 @@ Block = Annotated[
     | GateControls
     | SubjectActivity
     | Timeline
+    | Calendar
     | Progress
     | Image
     | Video

@@ -1,6 +1,7 @@
 from .blocks import (
     Action,
     Block,
+    Calendar,
     Callout,
     Card,
     Cards,
@@ -67,6 +68,7 @@ from .schemas import Page
 __all__ = [
     "Action",
     "Block",
+    "Calendar",
     "Callout",
     "Card",
     "Cards",

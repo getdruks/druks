@@ -7,6 +7,7 @@ import { Link as RouteLink } from 'wouter'
 import type { Action, Block, CardBlock } from '../api/types'
 import { Markdown } from '../components/Markdown'
 import { workState } from '../lib/states'
+import { Calendar } from './Calendar'
 import { GateControls, WorkflowFailure } from './GateControls'
 import { Chart, Controls, Facts, ImageGallery, List, Metrics, Table } from './DataBlocks'
 import { FoldedText } from './FoldedText'
@@ -137,6 +138,8 @@ function BlockContent({ block }: { block: Block }) {
       return <SubjectActivity lines={block.lines} />
     case 'timeline':
       return <Timeline title={block.title} items={block.items} />
+    case 'calendar':
+      return <Calendar month={block.month} items={block.items} />
     case 'progress':
       return (
         <Progress

@@ -806,18 +806,43 @@ class Installation:
             )
 
     def check_views(self, app, records, subjects):
-        """Refuse a second ``table`` among the ``views`` of a record, a view of the app
-        whose ``name`` a record or the address of a list has, and one whose ``rows``
-        names no record. A group needs a field with choices, a time, a link to one row,
-        or ``status`` on a record with a workflow. Each name of ``sort`` needs a field
-        with one plain value. A ``-`` reverses its order."""
+        """Each entry of ``views`` on a record needs one kind, and a record takes each
+        kind once. A calendar needs a time on the row or on the rows that it lists.
+        Refuse a view of the app whose ``name`` a record or the address of a list has,
+        and one whose ``rows`` names no record. A group needs a field with choices, a
+        time, a link to one row, or ``status`` on a record with a workflow. Each name of
+        ``sort`` needs a field with one plain value. A ``-`` reverses its order."""
         tables = []
         for number, record in enumerate(app.records):
             key = f"records.{number}.views"
-            if len(record.views) > 1:
-                yield key, "The record has more than one table. Give 'table' once."
+            fields = record.fields_by_name
+            seen = set()
             for index, view in enumerate(record.views):
-                tables.append((record, view.table, f"{key}.{index}.table"))
+                if len(view.model_fields_set) != 1 or not (view.table or view.calendar):
+                    yield f"{key}.{index}", "A view needs one kind. Give 'table' or 'calendar'."
+                    continue
+                if view.kind in seen:
+                    yield key, f"The record has more than one {view.kind}. Give '{view.kind}' once."
+                    continue
+                seen.add(view.kind)
+                if view.table:
+                    tables.append((record, view.table, f"{key}.{index}.table"))
+                    continue
+                place = f"{key}.{index}.calendar.time"
+                name = view.calendar.time
+                first, dot, last = name.partition(".")
+                field = fields.get(first)
+                if dot:
+                    if not field or not field.many or field.type not in records:
+                        yield (
+                            place,
+                            f"'{first}' in '{name}' lists no rows. Start with a 'many' field "
+                            "of a record type.",
+                        )
+                        continue
+                    field = records[field.type].fields_by_name.get(last)
+                if not field or field.many or field.type != "time":
+                    yield place, f"'{name}' gives no single time. Name one field of type 'time'."
 
         record_paths = {snake_name(name) for name in records}
         for index, view in enumerate(app.views):

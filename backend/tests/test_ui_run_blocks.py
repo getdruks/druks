@@ -1,11 +1,13 @@
-from datetime import UTC, datetime
+from datetime import UTC, date, datetime
 
 import pytest
 from druks.files import File
 from druks.ui import (
+    Calendar,
     Files,
     FileSummary,
     Image,
+    Link,
     Page,
     Progress,
     ProgressStep,
@@ -165,3 +167,40 @@ def test_a_timeline_keeps_microseconds_apart():
     )
 
     assert [item.title for item in timeline.items] == ["earlier", "later"]
+
+
+def test_a_calendar_validates_the_month_and_orders_the_entries():
+    """A date inside the month selects it. The earliest entry comes first."""
+    calendar = Calendar(
+        date(2026, 8, 21),
+        [
+            TimelineItem(when=AT, title="Acme"),
+            TimelineItem(when=AT.replace(hour=8), title="Shop"),
+        ],
+    )
+
+    [block] = wire(calendar)
+    assert block["month"] == "2026-08-21"
+    assert [item["title"] for item in block["items"]] == ["Shop", "Acme"]
+    with pytest.raises(ValueError):
+        Calendar("2026-08", [])
+
+
+def test_a_timeline_item_links_its_title_to_a_page():
+    """The entry carries the page and its arguments."""
+    link = Link(page="lead", arguments={"row_id": "7"})
+    [block] = wire(Timeline([TimelineItem(when=AT, title="Acme", link=link)]))
+
+    [item] = block["items"]
+    assert (item["link"]["page"], item["link"]["arguments"]) == ("lead", {"row_id": "7"})
+
+
+def test_a_calendar_writes_the_time_and_title_of_each_entry():
+    """The text form uses the same UTC time and list as a timeline."""
+    items = [
+        TimelineItem(when=AT, title="Acme"),
+        TimelineItem(when=AT.replace(hour=10), title="Shop"),
+    ]
+    calendar = Calendar(AT.date(), items)
+
+    assert calendar.to_markdown() == "- 2026-08-29 09:14 UTC: Acme\n- 2026-08-29 10:14 UTC: Shop"

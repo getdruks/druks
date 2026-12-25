@@ -1730,7 +1730,7 @@ hides zero counts. Home in the dock counts every question for the person,
 even on a row the person cannot see. The Dashboard shows how many questions
 wait and lists the first four.
 
-Each list shows the rows of its record, at most 100. By default, rows that need an
+Each table shows the rows of its record, at most 100. By default, rows that need an
 answer from the person who reads the list come first, then rows that failed,
 then the other rows. Each group shows the newest movement first. The higher
 row id comes first when two rows changed at the same time.
@@ -1740,19 +1740,22 @@ When a `many` field of another record lists the record, its rows are on
 [the page of the row](#the-page-of-a-row) that lists them and on the list
 page of their record if it has one.
 
-`views` on a record gives the ways to show its list page. Each entry has
-one key. Druks takes `table` once. With no `views`, the list keeps the
-default order.
+`views` on a record gives the ways to show its list page. Give each kind
+once, with one key per entry. With no `views`, Druks shows the default table.
+With both kinds, the page has a switch between **List** (`table`) and
+**Calendar** (`calendar`) in the order you give them. The first view opens
+by default. Use `?view=<kind>` to open a view, for example `?view=calendar`.
 
 ```yaml
 records:
   - name: Lead
     views:
       - table: {group: stage, sort: [-follow_up_at]}
+      - calendar: {time: follow_up_at}
     columns:
       - {field: company, description: "{{ record.note }}"}
-      - contacts
-      - {field: contacts.called_at, label: Calls}
+      - calls
+      - {field: calls.called_at, label: Call times}
     fields:
       - {name: code, type: slug, key: true}
       - {name: company, title: true}
@@ -1760,12 +1763,19 @@ records:
       - {name: logo, type: file, image: true}
       - {name: stage, choices: [new, answered]}
       - {name: follow_up_at, type: time}
-      - {name: contacts, type: Contact, many: true}
-  - name: Contact
+      - {name: calls, type: Call, many: true}
+  - name: Call
     fields:
       - {name: name, type: text, key: true}
       - {name: called_at, type: time}
 ```
+
+For `calendar`, name a single `time` field in `time`. A path such as
+`calls.called_at` gives the lead one entry for each different time
+on the calls the person can see. The calendar shows all entries in
+the weeks of the month, in that person's time zone. An entry of a row with a
+question for that person says "Needs you", and an entry of a failed row says
+"Failed".
 
 `group` names one field or `status`. With `choices`, each value heads a group in the
 order of the choices. A `time` field gives one group per day in the time
@@ -1798,7 +1808,7 @@ after the choices. Rows with no word come last.
 one of three forms.
 
 - Name a field or give `status` to show where the work on the row stands.
-- Give a path such as `contacts.called_at`. Start with a `many` field that
+- Give a path such as `calls.called_at`. Start with a `many` field that
   lists rows. End at a field of those rows that holds one text, number,
   true or false, or time. The column takes the label of the last field.
   Druks shows each different value once, in order, as in "a, b and c".
