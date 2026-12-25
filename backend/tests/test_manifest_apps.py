@@ -4091,7 +4091,7 @@ def test_check_manifest_refuses_navigation_without_a_row_page(manifests, monkeyp
     with pytest.raises(SystemExit) as refused:
         cli.main()
 
-    assert f"navigation.1: '{name}' names no record with a page." in str(refused.value)
+    assert f"navigation.1: '{name}' names no view and no record with a page." in str(refused.value)
 
 
 def test_navigation_refuses_a_second_link_to_the_same_list(manifests):

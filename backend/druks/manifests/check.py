@@ -805,16 +805,39 @@ class Installation:
                 "key links a row of the list to its page. Add the key to 'columns'.",
             )
 
-    def check_views(self, record, key, subjects):
-        """Refuse a second ``table`` among the ``views`` of ``record``. A group needs a
-        field with choices, a time, or ``status`` on a record with a workflow. Each name
-        of ``sort`` needs a field with one plain value. A ``-`` reverses its order."""
-        if len(record.views) > 1:
-            yield key, "The record has more than one table. Give 'table' once."
-        fields = record.fields_by_name
-        for index, view in enumerate(record.views):
-            table = view.table
-            place = f"{key}.{index}.table"
+    def check_views(self, app, records, subjects):
+        """Refuse a second ``table`` among the ``views`` of a record, a view of the app
+        whose ``name`` a record or the address of a list has, and one whose ``rows``
+        names no record. A group needs a field with choices, a time, a link to one row,
+        or ``status`` on a record with a workflow. Each name of ``sort`` needs a field
+        with one plain value. A ``-`` reverses its order."""
+        tables = []
+        for number, record in enumerate(app.records):
+            key = f"records.{number}.views"
+            if len(record.views) > 1:
+                yield key, "The record has more than one table. Give 'table' once."
+            for index, view in enumerate(record.views):
+                tables.append((record, view.table, f"{key}.{index}.table"))
+
+        record_paths = {snake_name(name) for name in records}
+        for index, view in enumerate(app.views):
+            key = f"views.{index}"
+            if view.name in records or view.name in record_paths:
+                yield (
+                    f"{key}.name",
+                    f"'{view.name}' names a record or the address of its pages. Give the "
+                    "view another name.",
+                )
+            if view.table.rows not in records:
+                yield (
+                    f"{key}.table.rows",
+                    f"'{view.table.rows}' names no record of the app. Name one of its records.",
+                )
+            else:
+                tables.append((records[view.table.rows], view.table, f"{key}.table"))
+
+        for record, table, place in tables:
+            fields = record.fields_by_name
             if table.group == "status":
                 if record.name not in subjects:
                     yield (
@@ -826,13 +849,17 @@ class Installation:
                 group = fields.get(table.group)
                 if (
                     not group
-                    or not group.holds_one_plain_value
-                    or not (group.choices or group.type == "time")
+                    or group.many
+                    or not (
+                        group.type in records
+                        or group.type == "time"
+                        or (group.choices and group.holds_one_plain_value)
+                    )
                 ):
                     yield (
                         f"{place}.group",
                         f"'{table.group}' cannot group rows. Name a single field with "
-                        "'choices' or the type 'time'.",
+                        "'choices', a time or a link to one row.",
                     )
             for position, name in enumerate(table.sort):
                 field = fields.get(name.removeprefix("-"))
@@ -922,8 +949,8 @@ class Installation:
                 yield key, f"Line {line}: {tool} {code}: {finding['message']}"
 
     def check_app(self, path, app):
-        """Check one App file: its name, its package, its records, its workflows and its
-        instructions."""
+        """Check one App file, including its name, package, records, views, navigation,
+        workflows and instructions."""
         records = {record.name: record for record in app.records}
         records_with_pages = app.records_with_pages
         # Each listed record, with the field of each owner that lists it.
@@ -935,14 +962,15 @@ class Installation:
         yield from self.check_app_name(app)
         yield from self.check_package(path, app)
         yield from self.check_counts(app, records)
-        navigable_records = records.keys() & records_with_pages
+        yield from self.check_views(app, records, app.subjects)
+        navigable_names = app.navigable_names
         seen = set()
         for index, name in enumerate(app.navigation):
-            if name not in navigable_records:
+            if name not in navigable_names:
                 yield (
                     f"navigation.{index}",
-                    f"'{name}' names no record with a page. Name a record with a workflow "
-                    "or an editable field.",
+                    f"'{name}' names no view and no record with a page. Name a view of the "
+                    "app, or a record with a workflow or an editable field.",
                 )
             elif name in seen:
                 yield f"navigation.{index}", f"'{name}' occurs twice in navigation. Name it once."
@@ -976,7 +1004,6 @@ class Installation:
             yield from self.check_columns(
                 record, f"records.{number}.columns", records_with_pages, records
             )
-            yield from self.check_views(record, f"records.{number}.views", subjects)
         circle = find_circle(owners)
         if circle:
             # Each record of the circle lists the next one, and the last is the first.
