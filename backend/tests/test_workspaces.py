@@ -25,6 +25,8 @@ from druks.services.github import Github
 from druks.services.github.client import GitHubAppClient
 from druks.workflows import current_workflow
 from druks.workspaces import RepoWorkspace, Workspace
+from githubkit.utils import UNSET
+from githubkit_schemas.latest.models import AppPermissions
 
 _CONFIG = SimpleNamespace(
     harness_class=ClaudeHarness,
@@ -226,7 +228,11 @@ async def test_repo_workspace_names_its_github_secret_and_repo_before_the_box_ex
     [secret] = await RepoWorkspace.get_secrets(subject)
 
     assert secret == SandboxSecret(
-        name="github", secret_id=row.id, resources=("acme/widgets",), host="github.com"
+        name="github",
+        secret_id=row.id,
+        resources=("acme/widgets",),
+        host="github.com",
+        access="read",
     )
     assert await Workspace.get_secrets(subject) == []
 
@@ -242,29 +248,37 @@ async def test_a_workspace_selects_its_github_identity_by_service(druks_db):
     assert (secret.secret_id, secret.resources) == (row.id, ("o/r",))
 
 
-async def test_the_github_service_issues_its_installation_token(
-    druks_db, monkeypatch: pytest.MonkeyPatch
-):
+async def test_a_repo_workspace_only_reads_unless_it_names_write(druks_db, monkeypatch):
     expiry = datetime.now(UTC) + timedelta(hours=1)
-    asked: list[tuple] = []
-
-    async def get_installation(self, owner_or_repo: str) -> SimpleNamespace:
-        return SimpleNamespace(id=7)
-
-    async def create_installation_token(self, installation_id, repositories=()):
-        asked.append((self._app_id, installation_id, *repositories))
-        return "ghs_operator", expiry
-
-    monkeypatch.setattr(GitHubAppClient, "get_installation", get_installation)
-    monkeypatch.setattr(GitHubAppClient, "create_installation_token", create_installation_token)
-    await connect_service(
-        "github",
-        identity={"app_id": "1", "slug": "druks-operator"},
-        secrets={"private_key": "operator-pem"},
+    row = await _connect()
+    subject = SimpleNamespace(repo="acme/widgets")
+    installation = SimpleNamespace(
+        id=7, permissions=AppPermissions(contents="write", checks="write", workflows="write")
+    )
+    minted = SimpleNamespace(token="ghs_operator", expires_at=expiry)
+    mint = AsyncMock(return_value=SimpleNamespace(parsed_data=minted))
+    apps = SimpleNamespace(
+        async_get_repo_installation=AsyncMock(
+            return_value=SimpleNamespace(parsed_data=installation)
+        ),
+        async_create_installation_access_token=mint,
+    )
+    monkeypatch.setattr(
+        "druks.services.github.client.GitHub",
+        lambda *args, **kwargs: SimpleNamespace(rest=SimpleNamespace(apps=apps)),
     )
 
-    assert await Github.issue_token(("acme/widgets",)) == ("ghs_operator", expiry)
-    assert asked == [("1", 7, "widgets")]
+    [reader] = await RepoWorkspace.get_secrets(subject)
+    monkeypatch.setattr(RepoWorkspace, "github_access", "write")
+    [writer] = await RepoWorkspace.get_secrets(subject)
+    for secret in (reader, writer):
+        issued = await row.issue_token(secret.resources, access=secret.access)
+        assert issued == (minted.token, expiry)
+
+    assert mint.await_args_list == [
+        call(7, repositories=["widgets"], permissions={"contents": "read", "checks": "read"}),
+        call(7, repositories=["widgets"], permissions=UNSET),
+    ]
 
 
 def _mint_tokens(monkeypatch: pytest.MonkeyPatch, *, contents: str = "write") -> list[str]:
@@ -272,10 +286,14 @@ def _mint_tokens(monkeypatch: pytest.MonkeyPatch, *, contents: str = "write") ->
 
     async def get_installation(self, owner_or_repo: str) -> SimpleNamespace:
         return SimpleNamespace(
-            id=7, app_slug="druks-operator", permissions=SimpleNamespace(contents=contents)
+            id=7,
+            app_slug="druks-operator",
+            permissions=AppPermissions(contents=contents) if contents else AppPermissions(),
         )
 
-    async def create_installation_token(self, installation_id, repositories=()):
+    async def create_installation_token(
+        self, installation_id, repositories=(), *, permissions=None
+    ):
         minted.append(f"ghs_{len(minted)}")
         return minted[-1], datetime.now(UTC) + timedelta(hours=1)
 
@@ -441,7 +459,9 @@ async def test_a_clone_at_a_commit_moves_the_default_branch_there(tmp_path: Path
 
 async def test_a_pinned_commit_that_is_gone_fails_the_step_in_plain_words(tmp_path: Path):
     origin, _ = _origin(tmp_path)
-    run = SimpleNamespace(pin={"repo": "acme/site", "commit": "0" * 40, "covered": False})
+    run = SimpleNamespace(
+        pin={"repo": "acme/site", "commit": "0" * 40, "covered": False}, github_sign_in=None
+    )
     token = current_workflow.set(run)  # type: ignore[arg-type]
     workspace = PinnedWorkspace(None)
     workspace.host = _LocalHost(origin, tmp_path / "box")  # type: ignore[assignment]

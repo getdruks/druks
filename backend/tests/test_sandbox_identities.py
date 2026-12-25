@@ -2,6 +2,7 @@ import base64
 import hashlib
 import logging
 from datetime import UTC, datetime, timedelta
+from types import SimpleNamespace
 from unittest.mock import AsyncMock
 
 import httpx
@@ -33,6 +34,7 @@ from druks.services.github.exceptions import GitHubAppNotInstalledError
 from druks.testing import asgi_client, configure_app_for_test, make_settings, seed_run
 from druks.workspaces import Workspace
 from druks_field_notes.workflows import Summarize
+from githubkit_schemas.latest.models import AppPermissions
 from sqlalchemy import select
 from sqlalchemy.exc import IntegrityError
 
@@ -112,7 +114,7 @@ async def test_an_identity_keeps_the_hash_and_puts_the_bearer_in_the_issuer_entr
         seconds=SANDBOX_HOST_LEASE_SECONDS
     )
     [secret] = identity.secret_refs
-    assert secret.key == ("anthropic", subscription.id, (), "")
+    assert secret.key == ("anthropic", subscription.id, (), "", "")
     rows = [identity, secret]
     columns = {
         column.name: getattr(row, column.name) for row in rows for column in row.__table__.columns
@@ -493,7 +495,7 @@ async def test_the_issuer_answers_github_through_the_stored_service_and_repo(
     asked: list[tuple[str, ...]] = []
     values = iter(("ghs_one", "ghs_two"))
 
-    async def issue_token(resources, *, name):
+    async def issue_token(resources, *, name, access):
         asked.append(resources)
         return next(values), expiry
 
@@ -526,9 +528,9 @@ async def test_the_issuer_records_each_token_that_a_box_gets_and_never_its_value
     minted: list[str] = []
 
     async def get_installation(self, owner_or_repo: str):
-        return type("Installation", (), {"id": 77, "repository_selection": "all"})
+        return SimpleNamespace(id=77, permissions=AppPermissions(contents="write"))
 
-    async def create_installation_token(self, installation_id, names):
+    async def create_installation_token(self, installation_id, names, *, permissions):
         minted.append(f"ghs_{len(minted)}")
         return minted[-1], expiry + timedelta(hours=len(minted))
 
@@ -536,7 +538,7 @@ async def test_the_issuer_records_each_token_that_a_box_gets_and_never_its_value
     monkeypatch.setattr(GitHubAppClient, "create_installation_token", create_installation_token)
     await _connect_github()
     identity, bearer = await _github_identity()
-    audience = Audience.resource("github", "installation", 77, "widgets")
+    audience = Audience.resource("github", "installation", 77, "read", "widgets")
 
     await _fetch(tmp_path, identity.id, bearer, "github")
     # The vault serves the kept token again, so the second answer adds no row.
@@ -563,7 +565,7 @@ async def test_the_issuer_records_a_value_with_no_expiry_again_only_when_it_chan
 ):
     pasted = iter(["pasted", "pasted", "pasted again"])
 
-    async def issue_token(resources, *, name):
+    async def issue_token(resources, *, name, access):
         return next(pasted), None
 
     monkeypatch.setattr(Github, "issue_token", issue_token)
@@ -592,7 +594,7 @@ async def test_a_disconnected_service_ends_its_secrets(druks_db, tmp_path):
 
 
 async def test_the_issuer_answers_503_when_github_refuses(druks_db, tmp_path, monkeypatch):
-    async def issue_token(resources, *, name):
+    async def issue_token(resources, *, name, access):
         raise RuntimeError("app not installed on acme/widgets")
 
     monkeypatch.setattr(Github, "issue_token", issue_token)

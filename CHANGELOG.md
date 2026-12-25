@@ -10,6 +10,12 @@ while Druks is pre-1.0, a minor bump may break compatibility.
 - **An App file with a record named `agent` does not load.** `agent` is now a
   type of a field and of an input, and a type is a reserved name for a record.
   Give the record another name.
+- **A step of a manifest file that writes to its repository names
+  `github.write`.** The GitHub token in the box of each other step only reads.
+- **`access: [github]` is now `access: [github.write]`.** GitHub gives the
+  names `read` and `write`, and the check refuses `github` alone.
+- **A `RepoWorkspace` whose box writes to GitHub says
+  `github_access = "write"`.** Its token only reads without it.
 
 ### Added
 

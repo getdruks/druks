@@ -89,6 +89,7 @@ from druks.sandbox.exceptions import SandboxDownloadError
 from druks.sandbox.host import Host
 from druks.sandbox.layout import get_files_root, get_repo_root, get_work_root
 from druks.sandbox.models import SandboxIdentity, SecretRef
+from druks.sandbox.routes import router as secrets_router
 from druks.schedules.constants import TASK_TOOL
 from druks.schedules.models import Schedule
 from druks.secrets.datastructures import Audience
@@ -114,6 +115,7 @@ from druks.workflows import Workflow
 from druks.workspaces import Workspace
 from fastapi import FastAPI
 from fastapi.responses import JSONResponse
+from githubkit_schemas.latest.models import AppPermissions
 from sqlalchemy import NullPool, create_engine, delete, func, insert, select, update
 from sqlalchemy.ext.asyncio import create_async_engine
 from sqlalchemy.orm import Session
@@ -593,7 +595,7 @@ inputs:
   - {name: repo, type: repository, optional: true}
 steps:
   - {name: read, run: cat}
-  - {name: count, run: cat}
+  - {name: push, run: git push origin HEAD, access: [github.write]}
 """
 SITE_APP_FILE = """
 apiVersion: druks/v1
@@ -604,6 +606,9 @@ records:
     fields:
       - {name: repo, type: repository, key: true}
       - {name: summary, type: text}
+  - name: GithubAccount
+    fields:
+      - {name: account, type: github, key: true}
 instructions:
   - name: write
     prompt: "Read the code in {{ workspace.repo_path }}."
@@ -620,6 +625,19 @@ workflows:
       - {name: count, run: cat}
       - {name: clarify, ask: [questions]}
       - {name: write, instruction: write}
+  - name: approve
+    record: Codebase
+    runs: {onDemand: true}
+    inputs:
+      - {name: owner, type: user}
+    steps:
+      - {name: approve, run: gh pr review --approve, actor: owner, access: [github.write]}
+      - {name: read, run: cat}
+  - name: list_repos
+    record: GithubAccount
+    runs: {onDemand: true}
+    steps:
+      - {name: list, run: gh repo list, access: [github.read]}
 """
 # The tick of review_site starts a run on each row of Website, so only its own tests add one.
 REPO_SCHEDULE_APP_FILE = """
@@ -3381,14 +3399,50 @@ async def test_a_run_pins_the_head_of_its_repository_once_and_each_box_clones_it
 
 
 @pytest_asyncio.fixture(loop_scope="module")
-async def github_app(runtime, monkeypatch):
+async def github_app(runtime, box, monkeypatch):
     """A GitHub App connected for one test, which covers each repository."""
+    app = SimpleNamespace(permissions=[], requests=[], tokens=[], hooks=[])
+    api = FastAPI()
+    api.include_router(secrets_router)
 
     async def get_installation(self, owner_or_repo):
-        return SimpleNamespace(id=7, app_slug="acme-druks", permissions=SimpleNamespace())
+        return SimpleNamespace(
+            id=7,
+            app_slug="acme-druks",
+            permissions=AppPermissions(contents="write", metadata="read", workflows="write"),
+        )
 
-    async def create_installation_token(self, installation_id, repositories=()):
+    async def create_installation_token(
+        self, installation_id, repositories=(), *, permissions=None
+    ):
+        if repositories:
+            app.permissions.append((repositories, permissions))
+            return f"ghs_box_{len(app.permissions)}", datetime.now(UTC) + timedelta(hours=1)
         return "ghs_run", datetime.now(UTC) + timedelta(hours=1)
+
+    def handle(request):
+        if request.url.path == "/login/oauth/access_token":
+            return httpx.Response(200, json={"access_token": "ghu_person", "expires_in": 3600})
+        app.requests.append(request)
+        expiry = datetime.now(UTC) + timedelta(hours=1)
+        return httpx.Response(200, json={"token": "ghu_scoped", "expires_at": expiry.isoformat()})
+
+    async def script(command, **kwargs):
+        if "git config --global" in command[-1]:
+            app.hooks.append(command[-1])
+            return printing({})
+        entry = box.secrets[-1]["github"]
+        async with asgi_client(api) as client:
+            response = await client.get(entry.url, headers=entry.headers)
+        response.raise_for_status()
+        app.tokens.append(response.json()["value"])
+        return printing({})
+
+    box.script = script
+    monkeypatch.setattr(
+        "druks.services.oauth._http",
+        lambda: httpx.AsyncClient(transport=httpx.MockTransport(handle)),
+    )
 
     async def get_head_commit(self, repo):
         return PINNED
@@ -3403,19 +3457,20 @@ async def github_app(runtime, monkeypatch):
         "druks.services.github.client.get_public_head_commit", get_public_head_commit
     )
     async with session_scope(runtime.engine):
-        await connect_service(
-            "github", identity={"app_id": "1", "slug": "acme-druks"}, secrets={"private_key": "pem"}
+        card = await connect_service(
+            "github",
+            identity={"app_id": "1", "slug": "acme-druks", "client_id": "id", "bot_user_id": 8},
+            secrets={"private_key": "pem", "client_secret": "secret"},
         )
-    yield
+    app.id = card.id
+    yield app
     async with session_scope(runtime.engine) as session:
         await service_registry.get("github").disconnect(session)
 
 
-async def test_each_box_of_a_run_on_a_covered_repository_gets_a_token_for_it(
+async def test_read_and_write_steps_get_separate_boxes_and_installation_tokens(
     runtime, box, github_app
 ):
-    box.script = AsyncMock(return_value=printing({}))
-
     run_id = await get_workflow("read-a-repo").start({"repo": "acme/site"}, subject=None)
 
     run = await wait_for_the_end(runtime.engine, run_id)
@@ -3423,12 +3478,102 @@ async def test_each_box_of_a_run_on_a_covered_repository_gets_a_token_for_it(
     assert get_pins(box) == [("host-1", PINNED), ("host-2", PINNED)]
     assert [secrets["github"].host for secrets in box.secrets] == ["github.com"] * 2
     async with get_session(runtime.engine) as session:
-        resources = await session.scalars(
-            select(SecretRef.resources)
+        read, write = await session.scalars(
+            select(SecretRef)
             .join(SandboxIdentity)
             .where(SandboxIdentity.run_id == run_id, SecretRef.name == "github")
+            .order_by(SecretRef.identity_id)
         )
-        assert resources.all() == [["acme/site"]] * 2
+        assert read.key != write.key
+        for ref, token in zip((read, write), github_app.tokens, strict=True):
+            assert ref.resources == ["acme/site"]
+            audience = Audience.resource("github", "installation", 7, ref.access, "site")
+            assert (await VaultSecret.get_token(session, audience))[0] == token
+    assert github_app.permissions == [
+        (["site"], {"contents": "read", "metadata": "read"}),
+        (["site"], None),
+    ]
+
+
+async def test_only_the_step_with_a_github_actor_gets_their_token_for_the_repository(
+    runtime, box, github_app
+):
+    owner, sign_in = await sign_in_to(runtime, "github", "ann-review@example.com")
+    async with session_scope(runtime.engine) as session:
+        connection = await session.get(VaultSecret, sign_in)
+        connection.apps = ["sum_sites"]
+        connection.identity = {"login": "ann", "subject": "42"}
+    workflow = get_workflow("sum_sites.approve")
+    site = await add_row(runtime.engine, workflow.subject, repo="acme/cli")
+    run_id = await workflow.start({"owner": owner.username}, subject=site)
+
+    run = await wait_for_the_end(runtime.engine, run_id)
+    assert (run.state, run.failure) == (RunState.FINISHED, None)
+    async with get_session(runtime.engine) as session:
+        refs = await session.scalars(
+            select(SecretRef.secret_id)
+            .join(SandboxIdentity)
+            .where(SandboxIdentity.run_id == run_id, SecretRef.name == "github")
+            .order_by(SecretRef.identity_id)
+        )
+        assert refs.all() == [sign_in, github_app.id]
+    assert github_app.tokens == ["ghu_scoped", "ghs_box_1"]
+    [hook] = github_app.hooks
+    assert "acme-druks[bot]" in hook
+    assert "Co-Authored-By: ann <42+ann@users.noreply.github.com>" in hook
+    [request] = github_app.requests
+    assert request.method == "POST"
+    assert str(request.url) == "https://api.github.com/applications/id/token/scoped"
+    assert request.headers["Authorization"] == "Basic aWQ6c2VjcmV0"
+    assert json.loads(request.content) == {
+        "access_token": "ghu_person",
+        "target": "acme",
+        "repositories": ["cli"],
+        "permissions": {"contents": "write", "metadata": "read", "workflows": "write"},
+    }
+
+
+async def test_a_read_only_github_sign_in_without_a_repository_needs_one_owner(
+    runtime, box, github_app, monkeypatch
+):
+    owner, sign_in = await sign_in_to(runtime, "github", "ben-list@example.com")
+    workflow = get_workflow("sum_sites.list_repos")
+    row = await add_row(runtime.engine, workflow.subject, account=sign_in)
+    accounts = AsyncMock(side_effect=[(), ("acme", "tools"), ("acme",)])
+    monkeypatch.setattr(GitHubAppClient, "list_installation_accounts", accounts)
+    for names in ("no account", "acme, tools"):
+        run_id = await workflow.start({}, subject=row, account_id=owner.id)
+        run = await wait_for_the_end(runtime.engine, run_id)
+        assert run.state == RunState.FAILED
+        assert "one owner" in run.failure and names in run.failure
+        assert not box.log
+
+    run_id = await workflow.start({}, subject=row, account_id=owner.id)
+    run = await wait_for_the_end(runtime.engine, run_id)
+    assert (run.state, run.failure) == (RunState.FINISHED, None)
+    assert github_app.tokens == ["ghu_scoped"]
+    [request] = github_app.requests
+    assert json.loads(request.content) == {
+        "access_token": "ghu_person",
+        "target": "acme",
+        "permissions": {"contents": "read", "metadata": "read"},
+    }
+
+
+async def test_a_push_stops_before_its_box_when_the_app_does_not_cover_the_repository(
+    runtime, box, monkeypatch
+):
+    monkeypatch.setattr(
+        "druks.services.github.client.get_public_head_commit", AsyncMock(return_value=PINNED)
+    )
+    box.script = AsyncMock(return_value=printing({}))
+    run_id = await get_workflow("read-a-repo").start({"repo": "other/site"}, subject=None)
+
+    run = await wait_for_the_end(runtime.engine, run_id)
+    assert run.state == RunState.FAILED
+    assert "The GitHub App does not cover the repository 'other/site'" in run.failure
+    assert box.log == [("start", "host-1"), ("release", "host-1")]
+    assert "github" not in box.secrets[0]
 
 
 async def wait_for_the_ask(engine, run_id, after=None):

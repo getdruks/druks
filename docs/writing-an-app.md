@@ -1047,9 +1047,11 @@ repository in the secret's `resources`. The token also gives access to each one
 that the same App installation covers.
 
 The sandbox's GitHub token comes from a connected service of the appliance.
-`RepoWorkspace` names the operator App, `Github`. An app that acts as another
-identity declares its own service in its `services` module. That service is a
-subclass with its own connect card. The app names it on its workspace:
+`RepoWorkspace` names the operator App, `Github`. Its token only reads.
+Set `github_access = "write"` on a workspace whose box writes to GitHub.
+An app that acts as another identity declares its own service in its
+`services` module. That service is a subclass with its own connect card.
+The app names it on its workspace:
 
 ```python
 from pydantic import BaseModel, Field, SecretStr
@@ -2752,7 +2754,7 @@ the provider behind the name in a tuple, such as
 can hold more than one scope. A step of an App file writes the name after the
 slug, such as `gmail.read`, and its box gets a token for only the scopes of
 its names, unless the client cannot narrow. A service with no `access` is
-written alone, such as `github`.
+written alone, such as `zoom`.
 See [The access of a step](manifest-files.md#the-access-of-a-step).
 
 `supports_narrow_tokens=False` says that the provider puts each scope of the
