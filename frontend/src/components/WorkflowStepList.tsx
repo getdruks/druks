@@ -5,7 +5,7 @@ import type { AgentListEntry, WorkflowEvents } from '../api/types'
 import { cronWords } from '../lib/cron'
 import { VALUE_TEMPLATE } from '../lib/workflowFile'
 import { condition, firstSentence, STEP_KINDS, type Panel, type Problem, type StepRow, type WorkflowSteps } from '../lib/workflowSteps'
-import { eventWords, workflowLabel } from '../lib/workflows'
+import { eventWords, uncapitalize, workflowAgent, workflowLabel } from '../lib/workflows'
 
 function summary({ step, kind, prompt, used }: StepRow) {
   switch (kind) {
@@ -33,6 +33,11 @@ export function WorkflowStepList({ workflow, agents, events, panel, problems, ti
 }) {
   const { file, steps, eventNames, previousNames, startKind } = workflow
   const { runs } = file
+  let setup = 'Name, description and agent'
+  if (file.agent) {
+    const agent = workflowAgent(file.agent, agents)
+    setup = file.agent.startsWith('{{') ? `Agent ${uncapitalize(agent)}` : `${agent} does the agent steps`
+  }
   const starts = [
     ...(eventNames.length ? [eventWords(eventNames, events)] : []),
     ...(runs.onSchedule !== undefined ? [cronWords(runs.onSchedule, timezone)] : []),
@@ -63,7 +68,7 @@ export function WorkflowStepList({ workflow, agents, events, panel, problems, ti
   }
 
   return <section className="druks-panel wf-list" aria-label="Steps">
-    {row('setup', FileText, 'Setup', file.agent ? `${agents.find((agent) => agent.slug === file.agent)?.name ?? workflowLabel(file.agent)} does the agent steps` : 'Name, description and agent')}
+    {row('setup', FileText, 'Setup', setup)}
     <div className="wf-rule" />
     {row('start', startKind ? START_ICONS[startKind] : CircleSlash, starts.join(' · ') || 'Does not run', startDetail(workflow))}
     {steps.map((item) => {

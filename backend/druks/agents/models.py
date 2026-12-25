@@ -4,7 +4,7 @@ from datetime import datetime
 from typing import TYPE_CHECKING, Self
 
 import sqlalchemy
-from sqlalchemy import ColumnElement, ForeignKey, Select, case, func, null, select, text, union_all
+from sqlalchemy import ColumnElement, ForeignKey, Select, case, func, select, text, union_all
 from sqlalchemy.dialects.postgresql import JSONB
 from sqlalchemy.ext.asyncio import AsyncSession
 from sqlalchemy.ext.hybrid import hybrid_method
@@ -12,11 +12,12 @@ from sqlalchemy.orm import Mapped, mapped_column
 
 from druks.accounts.enums import AccountKind
 from druks.accounts.models import Account
-from druks.agents.constants import PICTURE_CONTENT_TYPES, PRIVATE_AGENT_MESSAGE
+from druks.agents.constants import AGENT_EVENT, PICTURE_CONTENT_TYPES, PRIVATE_AGENT_MESSAGE
 from druks.agents.enums import AgentKind
 from druks.chat.enums import ConversationKind, MessageRole
 from druks.chat.models import Conversation, Message
 from druks.core.models import SoftDelete, Uuid7Pk
+from druks.durable.dbos_state import event_expression
 from druks.durable.enums import ACTIVE_STATES, RunState
 from druks.durable.models import AgentCall, Run
 from druks.exceptions import ObjectNotFound, PermissionDenied, ValidationError
@@ -97,6 +98,17 @@ class Agent(Model, Uuid7Pk, SoftDelete):
     @classmethod
     def _is_visible_to(cls, account: Account) -> ColumnElement[bool]:
         return sqlalchemy.or_(cls.is_private.is_(False), cls.owner_id == account.id)
+
+    @classmethod
+    async def list_public(cls, session: AsyncSession) -> list["Agent"]:
+        """The agents that a workflow can work as, by name."""
+        return list(
+            await session.scalars(
+                select(cls)
+                .where(cls.is_active, cls.kind == AgentKind.PUBLISHED, cls.is_private.is_(False))
+                .order_by(cls.name)
+            )
+        )
 
     @classmethod
     async def list_for_account(cls, session: AsyncSession, account: Account) -> list["Agent"]:
@@ -537,6 +549,22 @@ class Agent(Model, Uuid7Pk, SoftDelete):
             "runs": counts,
         }
 
+    @classmethod
+    async def list_worked_kinds(
+        cls, session: AsyncSession, agents: Sequence["Agent"], kinds: Sequence[str]
+    ) -> list[tuple[str, str]]:
+        """Each of ``kinds`` with the id of each of ``agents`` that a run of the kind
+        recorded as its agent, at any time. ``kinds`` are the workflows whose ``agent``
+        reads a value: such a workflow is a workflow of each agent that it worked as."""
+        agent_id = event_expression(Run.id, AGENT_EVENT)
+        rows = await session.execute(
+            select(Run.kind, agent_id)
+            .where(Run.kind.in_(kinds), agent_id.in_([agent.id for agent in agents]))
+            .distinct()
+            .order_by(Run.kind)
+        )
+        return [tuple(row) for row in rows]
+
     @staticmethod
     def _select_agent_workflow_runs(
         agents: Sequence["Agent"],
@@ -545,22 +573,29 @@ class Agent(Model, Uuid7Pk, SoftDelete):
         *columns: ColumnElement,
     ) -> Select:
         """The id of the agent, then ``columns``, of each run since ``since`` of a workflow
-        whose file names one of ``agents``."""
+        that worked as one of ``agents``: its file names the agent, or its ``agent`` reads a
+        value, and the run recorded the agent that the value named."""
         agent_ids = {agent.slug: agent.id for agent in agents}
+        # Only the workflow of a manifest file names an agent.
         workflow_agents = {
-            workflow.kind: agent_ids[workflow.manifest.agent]
+            workflow.kind: workflow.manifest.agent
             for workflow in workflows
-            # Only the workflow of a manifest file names an agent.
-            if workflow.manifest and workflow.manifest.agent in agent_ids
+            if workflow.manifest and workflow.manifest.agent
         }
+        fixed_agents = {
+            kind: agent_ids[slug] for kind, slug in workflow_agents.items() if slug in agent_ids
+        }
+        agent_id = event_expression(Run.id, AGENT_EVENT)
         # PostgreSQL refuses a CASE with no WHEN.
-        agent_id = case(workflow_agents, value=Run.kind) if workflow_agents else null()
+        if fixed_agents:
+            agent_id = func.coalesce(agent_id, case(fixed_agents, value=Run.kind))
         return (
-            select(agent_id, *columns)
+            select(agent_id.label("workflow_agent_id"), *columns)
             .select_from(Run)
             .outerjoin(Conversation, Conversation.id == Run.conversation_id)
             .where(
                 Run.kind.in_(workflow_agents),
+                agent_id.in_(agent_ids.values()),
                 # A chat with an agent counts the runs that it starts for that agent.
                 Conversation.agent_id.is_(None),
                 Run.created_at >= since,
@@ -578,7 +613,7 @@ class Agent(Model, Uuid7Pk, SoftDelete):
     ) -> dict[str, float]:
         """The chat and run cost of each of ``agents`` since ``since``, by the id of the agent.
         A run counts when it is of one of ``workflows``. A run of a workflow whose file names
-        an agent costs that agent."""
+        an agent, or reads one from a value, costs that agent."""
         agent_ids = [agent.id for agent in agents]
         kinds = [workflow.kind for workflow in workflows]
         runs = (
@@ -608,7 +643,7 @@ class Agent(Model, Uuid7Pk, SoftDelete):
                 agents, workflows, since, func.coalesce(func.sum(AgentCall.cost_usd), 0.0)
             )
             .join(AgentCall, AgentCall.run_id == Run.id)
-            .group_by(Run.kind)
+            .group_by("workflow_agent_id")
         )
         costs = dict.fromkeys(agent_ids, 0.0)
         for statement in (runs, turns, agent_workflow_runs):

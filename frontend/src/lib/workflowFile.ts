@@ -427,8 +427,7 @@ export function renameValue(text: string, path: FilePath, name: string, { giver,
   const old = documentOf(text).getIn([...path, 'name']) as string
   if (old === name) return text
   let next = writeValue(text, [...path, 'name'], name)
-  if (isShared) return next
-  const { steps, instructions, outputs, needs } = readWorkflow(text)!
+  const { steps, instructions, outputs, needs, agent } = readWorkflow(text)!
   function replace(value: string) {
     const [first, ...fields] = value.split('.')
     return first === old ? [name, ...fields].join('.') : value
@@ -457,6 +456,8 @@ export function renameValue(text: string, path: FilePath, name: string, { giver,
     values.forEach((value, index) => updateText([...path, 'outputs', index, 'value'], value.value))
   }
 
+  if (giver === undefined) updateText(['agent'], agent)
+  if (isShared) return next
   if (giver === undefined) updateReads(['needs'], needs)
   if (path[0] === 'instructions') {
     const index = Number(path[1])

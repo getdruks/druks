@@ -1077,8 +1077,9 @@ export interface AgentListEntry extends Agent {
   billing: AgentBilling | null
   channelName: string | null
   number: string | null
-  // The kind of each workflow whose file names the agent.
-  workflows: string[]
+  // Each workflow that works as the agent. ``agent`` is the slug, or the read of the
+  // input or the field that named the agent.
+  workflows: { kind: string; agent: string }[]
 }
 
 export interface ScheduleResult {

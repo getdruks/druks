@@ -7,7 +7,7 @@ import {
   changeStart, fileName, insertItem, moveStep, removeStep, renameStep, renameValue, writeValue, type FilePath, type StartKind,
 } from '../lib/workflowFile'
 import { addIndex, canAsk, condition, possibleReaders, STEP_KINDS, valueField, type Panel, type Problem, type StepRow, type WorkflowSteps } from '../lib/workflowSteps'
-import { eventWords, uncapitalize, workflowLabel } from '../lib/workflows'
+import { eventWords, uncapitalize, workflowAgent, workflowLabel } from '../lib/workflows'
 import { Button, Select, Textarea } from './Control'
 import { CronField } from './CronField'
 import { WorkflowPrompt } from './WorkflowPrompt'
@@ -72,7 +72,7 @@ function Values({ text, workflow, problems, onEdit, path, entries, giver }: Pane
   const { runs } = workflow.file
   // An agent answers with one long text at most.
   const hasLongText = path[0] === 'instructions' && entries.some((entry) => entry.type === 'markdown')
-  const types = isForm ? { text: 'Text', number: 'Number', boolean: 'Yes or no' }
+  const types = isForm ? { text: 'Text', number: 'Number', boolean: 'Yes or no', agent: 'Agent' }
     : { markdown: 'Text', list: 'List of texts', number: 'Number', boolean: 'Yes or no' }
 
   function add() {
@@ -125,6 +125,9 @@ function Values({ text, workflow, problems, onEdit, path, entries, giver }: Pane
 
 function Setup({ text, workflow, agents, saved, problems, onEdit, onYaml }: PanelProps & { agents: AgentListEntry[], saved: boolean }) {
   const { file } = workflow
+  const inputs = file.inputs.filter((input) => input.type === 'agent' && !input.many)
+    .map((input) => `{{ workflow.${input.name} }}`)
+  const selected = file.agent?.startsWith('{{') ? `{{ ${file.agent.slice(2, -2).trim()} }}` : file.agent
   const kept = extraKeys(file, ['apiVersion', 'kind', 'name', 'description', 'agent', 'runs', 'inputs', 'steps', 'instructions', 'outputs'])
   if (file.outputs.length) kept.push('outputs')
   if (file.instructions.some((item) => !file.steps.some((step) => step.instruction === item.name))) kept.push('instructions')
@@ -141,10 +144,11 @@ function Setup({ text, workflow, agents, saved, problems, onEdit, onYaml }: Pane
       <Errors problems={problems} field="description" />
     </label>
     <label className="druks-field-group"><span className="druks-control-label">Agent</span>
-      <Select aria-label="Agent" value={file.agent ?? ''} {...invalid(problems, 'agent')}
+      <Select aria-label="Agent" value={selected ?? ''} {...invalid(problems, 'agent')}
         onChange={(event) => onEdit(writeValue(text, ['agent'], event.target.value || null))}>
         <option value="">No saved agent</option>
-        {file.agent && !agents.some((agent) => agent.slug === file.agent) && <option value={file.agent}>{workflowLabel(file.agent)}</option>}
+        {selected && !inputs.includes(selected) && !agents.some((agent) => agent.slug === selected) && <option value={selected}>{workflowAgent(selected, agents)}</option>}
+        {inputs.map((value) => <option key={value} value={value}>{workflowAgent(value, agents)}</option>)}
         {agents.filter((agent) => !agent.isPrivate || agent.slug === file.agent).map((agent) => <option key={agent.slug} value={agent.slug}>{agent.name}</option>)}
       </Select>
       <span className="druks-field-help">It does each Agent step, with its own instructions, skills and model.</span>

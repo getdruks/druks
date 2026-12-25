@@ -58,6 +58,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 import druks.workflows
 from druks import models, registry, ui
 from druks.accounts.models import Account
+from druks.agents.constants import AGENT_EVENT
 from druks.agents.models import Agent
 from druks.apps import App
 from druks.core.models import uuid7_str
@@ -356,16 +357,33 @@ def declare_steps(
             repo = values[repository_input.name]
         return await get_pin(repo)
 
-    async def find_agent(self: Workflow) -> str:
-        """The id of the saved agent that the workflow names. A private agent works only
-        for its owner, and a schedule or an event starts a workflow for the default
-        account."""
-        failure = f"The workflow '{self.kind}' names the agent '{workflow.agent}', and"
+    async def find_agent(self: Workflow, values: dict) -> str:
+        """The id of the saved agent that the workflow names, or that the input or the
+        field that ``agent`` reads names. ``values`` are the values of the start. A private
+        agent works only for its owner, and a schedule or an event starts a workflow for
+        the default account."""
+        slug = workflow.agent
+        source = workflow.agent_source
+        holder = f"the {source}" if source else "'agent'"
         async with step_session() as session:
-            agent = await Agent.get_for_slug(session, workflow.agent)
+            if read := workflow.agent_read:
+                root, name = read
+                if root == "workflow":
+                    slug = values[name]
+                else:
+                    slug = (await self.subject).read_value(name)
+                if not slug:
+                    raise FatalError(
+                        f"The workflow '{self.kind}' takes its agent from the {source}, "
+                        f"and the {source} is empty. Give it the slug of an agent, then "
+                        "start the workflow again."
+                    )
+            agent = await Agent.get_for_slug(session, slug)
+        named = f" in the {source}" if source else ""
+        failure = f"The workflow '{self.kind}' names the agent '{slug}'{named}, and"
         if not agent:
             raise FatalError(
-                f"{failure} no agent has that slug. Give 'agent' the slug of an agent, "
+                f"{failure} no agent has that slug. Give {holder} the slug of an agent, "
                 "which its page in Agents shows, then start the workflow again."
             )
         if agent.is_private:
@@ -478,7 +496,15 @@ def declare_steps(
         # Each agent step of the run reads the agent, on each replay too.
         self.agent_id = None
         if workflow.agent:
-            self.agent_id = await getattr(self, "run.agent")()
+            self.agent_id = await getattr(self, "run.agent")(values)
+            if workflow.agent_read:
+                # The page of an agent counts the workflows that worked as the agent. The
+                # file of this workflow does not say which agent that is.
+                await DBOS.set_event_async(
+                    AGENT_EVENT,
+                    self.agent_id,
+                    serialization_type=WorkflowSerializationFormat.PORTABLE,
+                )
         pin = None
         if repository_field or repository_input:
             try:
@@ -2320,7 +2346,7 @@ async def fill_event_values(
             # The check refuses a read of a field that the event does not have.
             if get_field_reads(jinja2.Environment().parse(text), "event") <= event.keys():
                 values[entry.name] = await fill_template(text, entry, given)
-        elif entry.name in event:
+        elif entry.type != "agent" and entry.name in event:
             values[entry.name] = event[entry.name]
     return values
 
@@ -2595,6 +2621,7 @@ async def save_row(
     changed = {}
     try:
         values = body_model.model_validate(values).model_dump()
+        await actions.check_agents(session, record, values)
         identity = {key.name: values[key.name]}
 
         if owner:
@@ -2638,7 +2665,7 @@ async def save_row(
             await get_event_start(
                 session,
                 app.workflows.get(f"{app.name}.{workflow.name}"),
-                published,
+                await fill_event_values(workflow.inputs, {}, {"event": published}),
                 added,
             )
             for workflow in manifest.workflows
@@ -2986,6 +3013,7 @@ async def save_rows(
                         f"A step cannot write an approval to '{name}'. "
                         "Leave out the field or give null to empty it."
                     )
+            await actions.check_agents(session, listed, changes)
             new_rows.append(
                 {name: value for name, value in changes.items() if name in table.c}
                 | await actions.get_link_columns(session, module, table, links, records, changes)
