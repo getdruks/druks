@@ -1,4 +1,5 @@
 import logging
+from collections.abc import AsyncIterator
 from contextlib import suppress
 from typing import Annotated, Literal
 from urllib.parse import urlsplit
@@ -18,8 +19,10 @@ from druks.api.dependencies import SessionDep
 from druks.browser import exceptions
 from druks.browser.agent_browsers import AgentBrowser, get_card_message, get_page_host
 from druks.browser.constants import (
+    AGENT_BROWSER_KEY_PREFIX,
     HAS_PROFILE_MESSAGE,
     MAX_PAYLOAD_BYTES,
+    NO_PERSON_MESSAGE,
     NO_PROFILE_MESSAGE,
     NOT_SIGNED_IN_MESSAGE,
     PAYLOAD_WARNING_BYTES,
@@ -30,6 +33,7 @@ from druks.browser.constants import (
     SIGNED_OUT_OWN_MESSAGE,
     SIGNED_OUT_REASON,
     SIGNED_OUT_SHARED_MESSAGE,
+    SIGNED_OUT_SHARED_STEP_MESSAGE,
 )
 from druks.browser.enums import BrowserProfilePayloadFormat
 from druks.browser.login import LoginWindow, is_same_origin, stream_screen
@@ -43,6 +47,7 @@ from druks.database import session_scope
 from druks.durable.enums import RunState
 from druks.durable.models import Run
 from druks.exceptions import ObjectNotFound, PermissionDenied
+from druks.locks import lock
 from druks.notifications.outbox import notify_account
 from druks.redis import get_client
 from druks.registry import iter_browser_sessions
@@ -294,22 +299,26 @@ async def current_turn(
     request: Request,
     session: SessionDep,
     conversation: Conversation | None = Depends(current_conversation),
-) -> Conversation | None:
+) -> AsyncIterator[Conversation | None]:
     """The conversation of the Chat turn that a key with no tool list calls in. The key
-    of an agent call has none: it drives the browser of its call. A call with no key is
-    refused."""
+    of an agent call has none: it drives the browser of its call, and its request holds
+    the lock of the record of that browser. A call with no key is refused."""
     pat = request.state.pat
     if not pat:
         raise exceptions.AgentBrowserGoneError
     # No list is the person's toolkit, and an empty list allows no tool.
     if pat.allowed_tools is not None:  # ast-grep-ignore: rule-2
-        return None
+        # A harness can call two tools at once. The second one reads the record after
+        # the first one wrote the box and the logins to it.
+        async with lock(f"lock:{AGENT_BROWSER_KEY_PREFIX}{pat.token_prefix}"):
+            yield None
+        return
     if current_schedule_id.get():
         raise exceptions.BrowserScheduleError
     message = conversation and await conversation.get_unanswered_message(session)
     if not message or message.state != MessageState.DELIVERED:
         raise exceptions.BrowserOutsideTurnError
-    return conversation
+    yield conversation
 
 
 TurnDep = Annotated[Conversation | None, Depends(current_turn)]
@@ -322,7 +331,11 @@ async def current_agent_browser(
     turn the browser of the chat."""
     if conversation:
         return await AgentBrowser.get_for_chat(session, conversation)
-    return await AgentBrowser.get_for_key(request.state.pat.token_prefix)
+    browser = await AgentBrowser.get_for_key(request.state.pat.token_prefix)
+    # The browser of a step starts at its first browser_navigate.
+    if not browser.host_id:
+        raise exceptions.AgentBrowserGoneError
+    return browser
 
 
 AgentBrowserDep = Annotated[AgentBrowser, Depends(current_agent_browser)]
@@ -350,15 +363,34 @@ async def browser_navigate(
     notSignedIn. When such a page asks for a sign-in that the task needs, call
     browser_sign_in. The chat keeps its browser until 15 minutes after its last use. In
     a chat, when the profile for the site of the page is read only, the answer says so
-    in readOnly: tell the person before you try to act on that site. The answer's
-    screenshot is a picture for the person. Do not open it."""
+    in readOnly: tell the person before you try to act on that site. Outside a chat,
+    when you have the tool browser_sign_in, you do a step of a workflow. The step has
+    one browser too, with the login of each signed-in browser profile that the workflow
+    can use, and readOnly and notSignedIn mean the same. When the answer there tells
+    you to end your turn, end it: Druks asks the person of the workflow, and the step
+    starts again after the answer. The answer's screenshot is a picture for the person.
+    Do not open it."""
     profile = None
     if conversation:
         browser, profile = await AgentBrowser.navigate_in_chat(
             session, conversation=conversation, url=url
         )
     else:
-        browser = await AgentBrowser.get_for_key(request.state.pat.token_prefix)
+        key = request.state.pat
+        browser = await AgentBrowser.get_for_key(key.token_prefix)
+        # The browser of a step of a manifest file opens each site, as that of a chat.
+        if not browser.site:
+            # Only a run that a person started gets a login of a person.
+            account = key.account if browser.workflow else None
+            profiles = await BrowserProfile.list_allowed(
+                session, account=account, workflow=browser.workflow
+            )
+            profile = await BrowserProfile.lookup(session, account=account, host=get_page_host(url))
+            login = profile if profile and profile.is_ready else None
+            if login and login.id not in profiles:
+                return await browser.request_profile(login)
+            await browser.open(profiles, login)
+            await browser.save()
     async with browser.pinchtab() as pinchtab:
         page = await pinchtab.navigate(url)
         address = urlsplit(page["url"])
@@ -375,10 +407,11 @@ async def browser_navigate(
 @agent_browser_router.post(
     "/sign-in",
     operation_id="browser_sign_in",
-    tags=["agent"],
+    tags=BROWSER_TOOL_TAGS,
     openapi_extra={"x-destructive": False},
 )
 async def browser_sign_in(
+    browser: AgentBrowserDep,
     session: SessionDep,
     conversation: TurnDep,
     url: Annotated[
@@ -389,23 +422,42 @@ async def browser_sign_in(
             "address of a sign-in page that the site sent you to.",
         ),
     ],
+    account: Account = Depends(current_account),
 ) -> dict:
     """Ask the person to sign in to the site of a page. Call it when the page that
-    browser_navigate opened last in this chat needs a sign-in for the task: nobody is
-    signed in to the site, or the site signed the profile out. The browser stays open.
-    The answer says what to tell the person, and you end your turn."""
+    browser_navigate opened last needs a sign-in for the task: nobody is signed in to
+    the site, or the site signed the profile out. The browser stays open. In a chat, the
+    answer says what to tell the person, and you end your turn. In a step of a workflow,
+    the answer tells you to end your turn when Druks can ask the person of the workflow:
+    the step then starts again after the sign-in. For a shared profile, and when no
+    person started the workflow, Druks asks nobody, and the answer says so."""
     host = get_page_host(url)
-    browser = await AgentBrowser.get_for_chat(session, conversation)
-    profile = await BrowserProfile.lookup(session, account=conversation.account, host=host)
-    ending = get_card_message(conversation, button="Sign in", action="signs in")
+    if conversation:
+        person = conversation.account
+        ending = get_card_message(conversation, button="Sign in", action="signs in")
+    else:
+        # Only a run that a person started has a person to ask.
+        person = account if browser.workflow else None
+    profile = await BrowserProfile.lookup(session, account=person, host=host)
     if not browser.login_site:
-        if not profile:
+        if profile and profile.is_ready:
+            # A click can lead from a page with no profile to a site that has one.
+            return {"result": HAS_PROFILE_MESSAGE.format(site=profile.site)}
+        if conversation:
+            if profile:
+                raise exceptions.BrowserProfileNotReadyError(profile.site, profile.status, ending)
             site = BrowserProfile.get_site(host)
             return {"result": NO_PROFILE_MESSAGE.format(site=site, ending=ending)}
-        if not profile.is_ready:
-            raise exceptions.BrowserProfileNotReadyError(profile.site, profile.status, ending)
-        # A click can lead from a page with no profile to a site that has one.
-        return {"result": HAS_PROFILE_MESSAGE.format(site=profile.site)}
+        if not person:
+            return {"result": NO_PERSON_MESSAGE}
+        if not profile or profile.is_shared:
+            # The person signs in to a profile of their own, as from the card of a chat.
+            # The same site as the shared profile, so that the new one serves the same hosts.
+            site = profile.site if profile else BrowserProfile.get_site(host)
+            profile = await BrowserProfile.create(
+                session, account=person, site=site, is_read_only=True
+            )
+        return await browser.request_profile(profile)
     # A site can send its page to the sign-in page of another site. The profile and the
     # card are those of the site that the agent opened.
     if not profile or profile.site != browser.login_site:
@@ -417,7 +469,14 @@ async def browser_sign_in(
     # signs in again.
     if not profile.is_shared:
         await profile.mark_stale()
-        return {"result": SIGNED_OUT_OWN_MESSAGE.format(site=profile.site, ending=ending)}
+        if conversation:
+            return {"result": SIGNED_OUT_OWN_MESSAGE.format(site=profile.site, ending=ending)}
+        return await browser.request_profile(profile)
+    if not conversation:
+        # The browser of a step saves its logins when the step ends. It must not save
+        # the signed-out state over this login.
+        del browser.logins[profile.id]
+        await browser.save()
     # The agent of one person does not mark the profile that everyone uses. The admins
     # check it, and they hear of it once in SIGNED_OUT_NOTICE_SECONDS.
     notice_key = f"{SIGNED_OUT_NOTICE_KEY_PREFIX}{profile.id}"
@@ -430,7 +489,8 @@ async def browser_sign_in(
                 body=SIGNED_OUT_NOTIFICATION.format(site=profile.site),
                 path=f"/browsers/profiles/{profile.id}/login",
             )
-    return {"result": SIGNED_OUT_SHARED_MESSAGE.format(site=profile.site)}
+    message = SIGNED_OUT_SHARED_MESSAGE if conversation else SIGNED_OUT_SHARED_STEP_MESSAGE
+    return {"result": message.format(site=profile.site)}
 
 
 @agent_browser_router.post(

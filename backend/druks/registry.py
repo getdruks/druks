@@ -121,11 +121,9 @@ webhook_registry = Registry("webhooks", key=lambda cls: f"{cls.__module__}.{cls.
 # The ways people reach a Bot. A channel's name is the source of its conversations.
 channel_registry = Registry("channels", key=lambda cls: cls.name)
 # The workflow of each Workflow file, and its instructions. No app owns them, and
-# every account can use them. The browser sessions of the instructions of Workflow
-# files and Step files, which the Browsers pane lists.
+# every account can use them.
 workflow_registry = Registry("workflows", key=lambda cls: cls.kind)
 instruction_registry = Registry("instructions", key=lambda instruction: instruction.id)
-browser_session_registry = Registry("browser_sessions", key=lambda session: session.name)
 
 # The class of each event that a manifest file can listen to, by the name of the event.
 # A ``WebhookEvent`` adds its own class. The loader of a Watcher file adds a model of
@@ -244,5 +242,4 @@ def iter_bots() -> "list[Bot]":
 
 
 def iter_browser_sessions() -> "list[BrowserSession]":
-    sessions = [*_list("browser_sessions"), *browser_session_registry.all()]
-    return sorted(sessions, key=lambda session: session.name)
+    return _list("browser_sessions")

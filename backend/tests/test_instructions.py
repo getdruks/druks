@@ -21,7 +21,6 @@ from druks.browser.models import BrowserProfile
 from druks.chat.service import report_quota_resume, report_quota_wait
 from druks.db import db_session
 from druks.durable import AgentCall, FatalError, WorkflowError
-from druks.durable.dbos_state import workflow_status
 from druks.durable.engine import _step_engine
 from druks.durable.models import Run
 from druks.exceptions import ObjectNotFound
@@ -272,24 +271,6 @@ async def test_an_agent_browser_gets_its_own_box_and_the_browser_server(
     assert "mcp_browser_token" in secrets
     kwargs = sandbox.run_agent.await_args.kwargs
     assert kwargs["mcp_servers"] == (other, BROWSER_SERVER)
-
-
-async def test_the_agent_of_a_workflow_that_no_person_started_borrows_as_no_workflow(
-    druks_db, tmp_path, monkeypatch, current_run, lent_browser
-):
-    sandbox = _patch_runtime(monkeypatch, tmp_path, {"ok": True})
-    _patch_ephemeral(monkeypatch, sandbox)
-    monkeypatch.setattr(Workspace, "get_all_mcp_servers", AsyncMock(return_value=((), [])))
-    await druks_db.execute(
-        workflow_status.update()
-        .where(workflow_status.c.workflow_uuid == "wf-9")
-        .values(attributes={"started_by": "watcher"})
-    )
-
-    await BROWSER_INSTRUCTION._run(workflow_id="wf-9")
-
-    [(_, _, _, workflow, _)] = lent_browser
-    assert not workflow
 
 
 @pytest.fixture

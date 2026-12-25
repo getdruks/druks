@@ -102,8 +102,8 @@ class BrowserLaunchError(BrowserApiError):
 
     def __init__(self, name: str | None, detail: str) -> None:
         """``name`` is the site of the browser, or else its session. The browser of a chat
-        has neither."""
-        browser = f"The browser for {name!r}" if name else "The browser of the chat"
+        and the browser of a step of a manifest file have neither."""
+        browser = f"The browser for {name!r}" if name else "The browser"
         super().__init__(f"{browser} did not open: {detail}")
 
 

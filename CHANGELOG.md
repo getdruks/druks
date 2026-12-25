@@ -16,6 +16,13 @@ while Druks is pre-1.0, a minor bump may break compatibility.
   names `read` and `write`, and the check refuses `github` alone.
 - **A `RepoWorkspace` whose box writes to GitHub says
   `github_access = "write"`.** Its token only reads without it.
+- **The `browser` of an instruction of a manifest file has no `site`, no
+  `anonymous` and no `persist`.** The browser opens each address, with the
+  login of each browser profile that the workflow can use, and Druks saves
+  each login after the step. Remove the three keys.
+- **A reply in a thread of a Slack direct message reaches the conversation of
+  that thread** when Druks started the thread for a workflow. Each other reply
+  in a direct message reaches the direct conversation, as before.
 
 ### Added
 
@@ -26,6 +33,17 @@ while Druks is pre-1.0, a minor bump may break compatibility.
   review, in `requested_reviewers` and `requested_reviewer_ids`.
   `github.pr_review_requested` also has `requested_reviewer` and
   `requested_reviewer_id`.
+- A workflow of a manifest file takes its agent from an input or from its row,
+  and a field or an input has the type `agent`.
+- A `uses` step on a Workflow file takes `forEach`, and starts the workflow one
+  time for each item of a list.
+- A workflow of a manifest file that no chat started tells its result in a
+  conversation with its agent, in a Slack thread when the person signed in to
+  Slack, or else in the web chat.
+- A chat has one browser, which holds each login that the person allowed in the
+  chat. The agent of an instruction of a manifest file gets the same browser
+  and the tool `browser_sign_in`, and the workflow waits while its person
+  selects Allow or signs in.
 
 ## [0.16.0] — 2026-12-24
 
