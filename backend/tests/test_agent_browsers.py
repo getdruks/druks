@@ -45,6 +45,7 @@ from druks.chat.constants import BROWSER_ALLOWED_MESSAGE, CONVERSATION_HEADER
 from druks.chat.enums import ConversationKind, MessageState
 from druks.chat.models import Conversation, Message
 from druks.db import AutocommitSession, db_session
+from druks.durable.models import Run
 from druks.mcp.exceptions import MissingEndpointError
 from druks.notifications.models import Notification
 from druks.redis import get_client
@@ -84,7 +85,7 @@ def record_borrows(session: BrowserSession) -> BrowserSession:
     session.borrows = []
 
     @asynccontextmanager
-    async def borrow(*, client, token, is_recorded):
+    async def borrow(*, client, token, is_recorded, workflow):
         assert is_recorded
         session.borrows.append(
             {"client": client, "token": token, "is_open": True, "session": db_session()}
@@ -1344,6 +1345,47 @@ async def test_the_save_of_a_card_s_sign_in_lets_the_agent_go_on(
     assert await BrowserPermission.exists(
         druks_db, conversation_id=turn.conversation.id, profile_id=own.id
     )
+
+
+async def test_the_save_of_a_question_s_sign_in_answers_only_the_workflow_that_asked(
+    druks_db, account, chat, monkeypatch, saved_window
+):
+    """The save answers the run whose question names the profile. A run that waits for
+    another profile, or for another person, gets no answer."""
+    profile = await make_profile(druks_db, account)
+    other = await Account.get_or_create(druks_db, "other@example.com")
+    ask = {"presentation": "in_app", "allows": profile.id, "approver": account.username}
+    run_ids = [
+        (
+            await seed_run(
+                druks_db,
+                kind="chat.run_task",
+                account_id=account.id,
+                state="parked",
+                input_gate="ask",
+                input_request=request,
+            )
+        ).id
+        for request in (ask, {**ask, "allows": "another"}, {**ask, "approver": other.username})
+    ]
+    await druks_db.commit()
+    answered = []
+
+    async def resume(self, **fields):
+        answered.append((self.id, fields))
+        return True
+
+    monkeypatch.setattr(Run, "resume", resume)
+
+    for run_id in run_ids:
+        saved = await chat.post(
+            f"/api/browsers/profiles/{profile.id}/login-window/save",
+            headers={"X-User": account.username},
+            json={"runId": run_id},
+        )
+        assert saved.status_code == 204
+
+    assert answered == [(run_ids[0], {"action": "continue", "answered_by": account.username})]
 
 
 async def test_a_page_opens_with_the_profile_after_the_sign_in_of_its_card(

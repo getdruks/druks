@@ -131,11 +131,14 @@ class AgentBrowser:
         client: BrowserClient,
         *,
         account_id: str | None,
+        workflow: str | None = None,
         call_id: str,
     ):
         """Borrow ``session`` for the call under a key that allows the browser
         tools. Yields the server and the secret that the call's box gets. After
-        the block, the key is revoked and the browser is released."""
+        the block, the key is revoked and the browser is released. ``workflow`` is
+        the kind of a workflow that a person started: its agent needs the Allow of
+        that person for a profile of that person."""
         variable = get_bearer_token_env_var(BROWSER_SERVER_NAME)
         server = McpServer(
             name=BROWSER_SERVER_NAME,
@@ -159,10 +162,9 @@ class AgentBrowser:
             # profile as app code in a @step does, so it gets the session of a step.
             async with (
                 autocommit_session(),
-                session._borrow(client=client, token=token, is_recorded=True) as (
-                    browser,
-                    profile,
-                ),
+                session._borrow(
+                    client=client, token=token, is_recorded=True, workflow=workflow
+                ) as (browser, profile),
             ):
                 lent = cls(
                     f"{constants.AGENT_BROWSER_KEY_PREFIX}{key_prefix}",
