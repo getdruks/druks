@@ -82,6 +82,21 @@ class BrowserSessionSignedOutError(FatalError):
         return {"profile_id": self.profile_id}
 
 
+class BrowserProfileNeededError(FatalError):
+    """The agent of a workflow that a person started needs a profile of that person. The
+    person has not allowed the workflow to use it, or it is not Ready. The workflow waits
+    for the person, and then the step runs again."""
+
+    def __init__(self, profile_id: str, site: str, *, is_ready: bool) -> None:
+        self.profile_id = profile_id
+        self.site = site
+        self.is_ready = is_ready
+        super().__init__(
+            f"The workflow needs your browser profile for {site}. Allow the workflow to "
+            "use the profile, or sign in to the profile."
+        )
+
+
 class BrowserLaunchError(BrowserApiError):
     status_code = 502
 

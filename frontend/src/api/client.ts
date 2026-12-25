@@ -537,11 +537,9 @@ export const api = {
   openBrowserProfileLoginWindow: (id: string) =>
     postNoContent(`/api/browsers/profiles/${encodeURIComponent(id)}/login-window`, undefined),
   // messageId names the reply whose browser card opened the window: its agent goes on.
-  saveBrowserProfileLoginWindow: (id: string, messageId: string | null) =>
-    postNoContent(
-      `/api/browsers/profiles/${encodeURIComponent(id)}/login-window/save`,
-      messageId ? { messageId } : undefined,
-    ),
+  // runId names the workflow whose question opened it: the workflow goes on.
+  saveBrowserProfileLoginWindow: (id: string, opener: { messageId?: string; runId?: string }) =>
+    postNoContent(`/api/browsers/profiles/${encodeURIComponent(id)}/login-window/save`, opener),
   cancelBrowserProfileLoginWindow: (id: string) =>
     postNoContent(`/api/browsers/profiles/${encodeURIComponent(id)}/login-window/cancel`, undefined),
   getAppSettings: () => getJSON<AppsSettingsResponse>('/api/settings/apps'),
