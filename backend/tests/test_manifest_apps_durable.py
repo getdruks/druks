@@ -684,6 +684,9 @@ records:
   - name: Squad
     fields:
       - {name: name, type: text, key: true}
+      - {name: reviewers, type: text, many: true}
+      - {name: findings, type: text, many: true}
+      - {name: reviewed_at, type: time, many: true}
 workflows:
   - name: score_team
     record: Squad
@@ -717,6 +720,38 @@ workflows:
     steps:
       - {name: rate, uses: rate-a-team}
       - {name: tell, run: tell}
+  - name: review_team
+    record: Squad
+    inputs:
+      - {name: confirm, type: boolean, optional: true}
+    steps:
+      - name: review
+        uses: review-a-team
+        forEach:
+          reviewer: "{{ record.reviewers }}"
+      - {name: report, run: report}
+      - {name: approve, needs: [confirm], ask: [name], requestChanges: review}
+"""
+REVIEW_TEAM_FILE = """
+apiVersion: druks/v1
+kind: Workflow
+name: review-a-team
+inputs:
+  - {name: reviewer, type: text}
+  - {name: name, type: text}
+outputs:
+  - {name: reviewer, type: text}
+  - {name: findings, optional: true}
+  - {name: reviewed_at, optional: true}
+  - name: sources
+steps:
+  - name: assess
+    run: assess
+    outputs:
+      - {name: reviewer, value: "{{ workflow.reviewer }}"}
+      - {name: findings, type: text, optional: true}
+      - {name: reviewed_at, type: time, optional: true}
+      - {name: sources, type: text, many: true, value: "{{ [workflow.name, workflow.reviewer] }}"}
 """
 RATE_WORKFLOW_FILE = """
 apiVersion: druks/v1
@@ -1567,6 +1602,7 @@ async def runtime(tmp_path_factory):
     (data_dir / "manifests" / "sort-inboxes.yaml").write_text(SIGN_IN_SCHEDULE_APP_FILE)
     (data_dir / "manifests" / "follow-teams.yaml").write_text(FINISH_APP_FILE)
     (data_dir / "manifests" / "rate-a-team.yaml").write_text(RATE_WORKFLOW_FILE)
+    (data_dir / "manifests" / "review-a-team.yaml").write_text(REVIEW_TEAM_FILE)
     (data_dir / "manifests" / "scan-all-teams.yaml").write_text(SCAN_WORKFLOW_FILE)
     (data_dir / "manifests" / "file-scan-report.yaml").write_text(FILE_REPORT_WORKFLOW_FILE)
     (data_dir / "manifests" / "hear-pushes.yaml").write_text(EVENT_APP_FILE)
@@ -4443,6 +4479,146 @@ async def test_a_called_workflow_that_fails_fails_its_caller_and_a_retry_calls_i
     retry = await wait_for_the_end(runtime.engine, retry_id)
     [again] = await list_new_runs(runtime, "rate-a-team", rated | {called.id})
     assert (retry.state, again.state) == (RunState.FINISHED, RunState.FINISHED)
+
+
+async def start_reviews(runtime, name, reviewers, **inputs):
+    review = get_workflow("follow_teams.review_team")
+    team = await add_row(runtime.engine, review.subject, name=name, reviewers=reviewers)
+    return team, await review.start(subject=team, **inputs)
+
+
+async def test_for_each_starts_all_runs_before_it_waits_and_keeps_the_order(runtime, box):
+    together = asyncio.Barrier(3)
+    runs = {}
+
+    async def script(command, **kwargs):
+        if command[2] == "assess":
+            reviewer = json.loads(kwargs["stdin"])["workflow"]["reviewer"]
+            runs[reviewer] = DBOS.workflow_id
+            async with asyncio.timeout(10):
+                await together.wait()
+            if reviewer == "design":
+                await wait_for_the_end(runtime.engine, runs["behavior"])
+            if reviewer == "security":
+                return printing({})
+            return printing({"findings": reviewer.upper(), "reviewed_at": "2026-03-01T10:00:00Z"})
+        return printing({})
+
+    box.script = AsyncMock(side_effect=script)
+    reviewers = ["design", "security", "behavior"]
+    team, run_id = await start_reviews(runtime, "parallel", reviewers)
+
+    assert (await wait_for_the_end(runtime.engine, run_id)).state == RunState.FINISHED
+    [report] = list_stdins(box, "report")
+    assert report["workflow"]["findings"] == ["DESIGN", None, "BEHAVIOR"]
+    assert report["workflow"]["sources"] == [["parallel", name] for name in reviewers]
+    time = datetime(2026, 3, 1, 10, tzinfo=UTC)
+    assert await list_rows(runtime.engine, type(team), "reviewed_at", id=team.id) == [
+        ([time, None, time],)
+    ]
+
+
+@pytest.mark.parametrize("reviewers", [["design", "security"], []])
+async def test_for_each_saves_a_many_field_and_can_return_its_input(runtime, box, reviewers):
+    answering_scripts(box, assess={"findings": "OK"})
+    team, run_id = await start_reviews(runtime, f"saved-{len(reviewers)}", reviewers)
+
+    assert (await wait_for_the_end(runtime.engine, run_id)).state == RunState.FINISHED
+    assert len(list_stdins(box, "assess")) == len(reviewers)
+    [report] = list_stdins(box, "report")
+    assert report["workflow"]["reviewer"] == reviewers
+    assert await list_rows(runtime.engine, type(team), "findings", id=team.id) == [
+        (["OK"] * len(reviewers),)
+    ]
+
+
+async def retry_reviews(runtime, box, run_id):
+    answering_scripts(box, assess={"findings": "retried"})
+    async with session_scope(runtime.engine) as session:
+        retry_id = await (await session.get(Run, run_id)).retry()
+    retry = await wait_for_the_end(runtime.engine, retry_id)
+    assert (retry.state, retry.failure) == (RunState.FINISHED, None)
+    return sorted(read["workflow"]["reviewer"] for read in list_stdins(box, "assess"))
+
+
+async def test_for_each_waits_for_the_last_run_and_retries_only_the_second(runtime, box):
+    release = asyncio.Event()
+
+    async def script(command, **kwargs):
+        reviewer = json.loads(kwargs["stdin"])["workflow"]["reviewer"]
+        if reviewer == "security":
+            return subprocess.CompletedProcess([], 1, stdout="", stderr="no access")
+        if reviewer == "behavior":
+            await release.wait()
+        return printing({"findings": reviewer})
+
+    box.script = AsyncMock(side_effect=script)
+    _, run_id = await start_reviews(runtime, "one-failure", ["design", "security", "behavior"])
+    try:
+        async with asyncio.timeout(10):
+            while not any(step["error"] for step in await DBOS.list_workflow_steps_async(run_id)):
+                await asyncio.sleep(0.05)
+        async with get_session(runtime.engine) as session:
+            assert (await session.get(Run, run_id)).state == RunState.RUNNING
+    finally:
+        release.set()
+
+    failed = await wait_for_the_end(runtime.engine, run_id)
+    assert failed.state == RunState.FAILED
+    assert "step 'review'" in failed.failure
+    assert "workflow 'review-a-team'" in failed.failure
+    assert "security" in failed.failure and "no access" in failed.failure
+    assert not list_stdins(box, "report")
+    assert await retry_reviews(runtime, box, run_id) == ["security"]
+    [report] = list_stdins(box, "report")
+    assert report["workflow"]["findings"] == ["design", "retried", "behavior"]
+
+
+async def test_for_each_retries_both_failed_runs_and_keeps_the_finished_one(runtime, box):
+    async def script(command, **kwargs):
+        reviewer = json.loads(kwargs["stdin"])["workflow"]["reviewer"]
+        if reviewer == "security":
+            return printing({"findings": "kept"})
+        return subprocess.CompletedProcess([], 1, stdout="", stderr="offline")
+
+    box.script = AsyncMock(side_effect=script)
+    _, run_id = await start_reviews(runtime, "two-failures", ["design", "security", "behavior"])
+
+    failed = await wait_for_the_end(runtime.engine, run_id)
+    assert failed.state == RunState.FAILED
+    assert "design" in failed.failure and "behavior" in failed.failure
+    assert await retry_reviews(runtime, box, run_id) == ["behavior", "design"]
+    [report] = list_stdins(box, "report")
+    assert report["workflow"]["findings"] == ["retried", "kept", "retried"]
+
+
+async def test_a_request_for_changes_starts_each_review_again_with_the_current_list(runtime, box):
+    async def script(command, **kwargs):
+        if command[2] == "assess":
+            reviewer = json.loads(kwargs["stdin"])["workflow"]["reviewer"]
+            return printing({"findings": f"second {reviewer}"})
+        return printing({})
+
+    answering_scripts(box, assess={"findings": "first"})
+    team, run_id = await start_reviews(runtime, "revised", ["design", "security"], confirm=True)
+    run, _ = await wait_for_the_ask(runtime.engine, run_id)
+    table = type(team).__table__
+    async with session_scope(runtime.engine) as session:
+        await session.execute(
+            update(table).where(table.c.id == team.id).values(reviewers=["security", "behavior"])
+        )
+
+    box.script = AsyncMock(side_effect=script)
+    await answer_the_ask(runtime.engine, run_id, "request_changes", {}, note="Check again.")
+    await wait_for_the_ask(runtime.engine, run_id, after=run.input_requested_at)
+    await answer_the_ask(runtime.engine, run_id, "continue", {})
+
+    assert (await wait_for_the_end(runtime.engine, run_id)).state == RunState.FINISHED
+    assert len(list_stdins(box, "assess")) == 2
+    [report] = list_stdins(box, "report")
+    assert report["workflow"]["reviewer"] == ["security", "behavior"]
+    assert report["workflow"]["findings"] == ["second security", "second behavior"]
+    assert report["record"]["findings"] == ["second security", "second behavior"]
 
 
 async def test_a_value_that_does_not_fit_the_listener_starts_nothing_and_gives_one_feed_line(

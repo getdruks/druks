@@ -74,11 +74,13 @@ class Times(TypeDecorator):
     impl = JSONB
     cache_ok = True
 
-    def process_bind_param(self, value: list[datetime] | None, dialect: object) -> list | None:
-        return value and [ensure_utc(time).astimezone(UTC).isoformat() for time in value]
+    def process_bind_param(
+        self, value: list[datetime | None] | None, dialect: object
+    ) -> list | None:
+        return value and [time and ensure_utc(time).astimezone(UTC).isoformat() for time in value]
 
-    def process_result_value(self, value: list[str] | None, dialect: object) -> list | None:
-        return value and [datetime.fromisoformat(time) for time in value]
+    def process_result_value(self, value: list[str | None] | None, dialect: object) -> list | None:
+        return value and [time and datetime.fromisoformat(time) for time in value]
 
 
 async def get_rendered_text(template: str, **context: dict) -> str:

@@ -1174,6 +1174,51 @@ workflow, and the failure names the called workflow and its run. A retry
 starts the called workflow again. A stop of the caller does not stop the run
 that it started.
 
+A `uses` step on a Workflow file takes `forEach`. It names one input of the
+Workflow file, and gives a template that gives a list. The step starts the
+workflow of the file one time for each item of the list:
+
+```yaml
+steps:
+  - name: review
+    uses: review-a-change
+    forEach:
+      reviewer: "{{ record.reviewers }}"
+  - name: report
+    instruction: write_report
+```
+
+The step starts all the workflows at the same time, each with one item as the
+input `reviewer`. Each other input comes by name, as without `forEach`. The step
+has no key that limits how many workflows work at the same time. An empty list
+starts no workflow.
+
+Each output of the Workflow file gives one list under its name: the value of
+that output from each called workflow, in the order of the list, and not in the
+order in which the workflows finish. So `workflow.findings` holds one value for
+each reviewer, and the value at a place belongs to the item at the same place. A
+workflow that gave no value for an optional output has a null at its place. With
+an empty list, each output is an empty list.
+
+The list is a value of the workflow as each other value, and its type is the
+type of the output with `many`. Druks saves it to a field of the record with the
+same name, which must be a `many` field of the type of the output. An output
+that has `many` itself gives a list of lists. A template reads it, and no field
+holds it. The Workflow file can give an output with the name of the input that
+`forEach` names, so that the caller gets the items as a list.
+
+When a called workflow fails, a person stops it, or Druks refuses its start, the
+step waits until each other called workflow has ended. Then the step fails its
+workflow, and the next step does not run. The failure names the step, the
+Workflow file, and each item whose workflow did not finish, with its reason.
+**Retry** of the calling workflow starts again only the called workflows that
+did not finish. It keeps the result of each one that finished.
+
+When the `requestChanges` of an `ask` step runs the step again, the step reads
+the list as the list is then. It starts one workflow for each item, also for an
+item whose workflow finished before the request. The new list of each output
+takes the place of the earlier list, in the workflow and in the row.
+
 An `ask` step asks a person and waits:
 
 ```yaml

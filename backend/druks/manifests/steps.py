@@ -15,7 +15,9 @@ the checkpoint ``<kind>.step.<name>.read``, and then the run waits on the gate
 after Approve, with each text that the person changed in the question. A ``uses`` step
 on a Workflow file is two: ``<kind>.step.<name>.read``, which lists the start of the
 workflow of that file, and ``<kind>.step.<name>.write``, which saves its outputs.
-Between them the body starts that workflow and waits for it. A step
+Between them the body starts that workflow and waits for it. With ``forEach``, the read
+lists one start for each item, ``<kind>.step.<name>.for_each`` checks the starts of one
+pass, and the body starts each workflow and then waits for all of them. A step
 with an ``actor`` starts with one more checkpoint, ``<kind>.step.<name>.actor``, which
 finds the sign-ins of that user, as ``find_user_sign_ins`` says. While the user has none
 that allows the app, the run waits on the gate ``ask`` and then reads them again. A
@@ -61,6 +63,7 @@ from druks.agents.models import Agent
 from druks.apps import App
 from druks.core.models import uuid7_str
 from druks.durable import FatalError, Run, RunState
+from druks.durable.constants import FOR_EACH_STEP
 from druks.durable.engine import autocommit_session, bound_session, step_session
 from druks.events.models import Event
 from druks.exceptions import PermissionDenied
@@ -449,6 +452,9 @@ def declare_steps(
         # file from here.
         step_file = step_files.get(workflow_step.uses)
         workflow_file = workflow_files.get(workflow_step.uses)
+        step_givers = givers
+        if workflow_step.for_each:
+            step_givers = workflow_file.list_typed_outputs(step_files, workflow_files)
         holder = step_file or workflow_step
         outputs = [
             *workflow_step.outputs,
@@ -471,7 +477,7 @@ def declare_steps(
             holders={field.name: field.type for field in columns}
             or {entry.name: entry.type for entry in workflow.inputs},
             outputs=outputs,
-            givers=givers,
+            givers=step_givers,
         )
         # Workflow makes each @step of the class a checkpoint named after its attribute.
         # A name with a dot is no Python name, so it never hides a method of Workflow.
@@ -823,10 +829,18 @@ def declare_step(
     A step with ``uses`` can also name ``workflow_file``, a Workflow file. It is two
     methods, and the body starts the workflow of the file between them, as a run of its
     own for the account of the caller, and waits for it. ``step.<name>.read`` shapes the
-    inputs of the file as those of a Step file, and returns the start, as
+    inputs of the file as those of a Step file, and returns the start in a list, as
     ``get_listed_start`` gives it, after ``check_listed``. ``step.<name>.write`` takes
     the outputs that the run of the file returned. The step fails the run when the
     workflow of the file does not start, fails or is stopped.
+
+    With ``forEach``, ``step.<name>.read`` returns one start for each item of the list,
+    with the item as the input that ``forEach`` names. ``step.<name>.for_each`` checks
+    the starts of one pass, and the body starts them all before it waits for the first.
+    ``step.<name>.write`` takes one list for each output of the file, in the order of
+    the items. The step fails the run after each called run has ended, when one of them
+    did not start, failed or was stopped. A retry starts only those again, as
+    ``Run.retry`` says.
 
     A step with an ``actor`` acts as the user that the field or the input of that name
     holds. It does nothing, and answers None, when the value is empty. Else the method
@@ -876,9 +890,14 @@ def declare_step(
     file_outputs = set()
     # The file that ``uses`` names. The step gives it its inputs.
     used = step_file or workflow_file
+    for_each = workflow_step.for_each
+    if for_each:
+        [(item_name, expression)] = for_each.items()
     if used:
         input_types = {}
         for entry in used.inputs:
+            if entry.name in for_each:
+                continue
             input_type = python_types.value_type(entry, {})
             if entry.is_required and "default" not in entry.model_fields_set:
                 input_types[entry.name] = (input_type, ...)
@@ -890,7 +909,11 @@ def declare_step(
     for output in outputs:
         declaration = spec.find_declaration(output, givers)
         python_type = python_types.value_type(declaration, records, is_answer=True, is_partial=True)
-        typed = (python_type | None, None) if output.optional else (python_type, ...)
+        if output.optional:
+            python_type = python_type | None
+        if for_each:
+            python_type = list[python_type]
+        typed = (python_type, None if output.optional and not for_each else ...)
         if declaration.type == "file":
             file_outputs.add(output.name)
         if output.value:
@@ -1043,9 +1066,7 @@ def declare_step(
 
     async def shape(self: Workflow, given: dict, acting: dict | None = None) -> dict:
         if used:
-            inputs = {
-                entry.name: read_value(entry.name, given, link_names) for entry in used.inputs
-            }
+            inputs = {name: read_value(name, given, link_names) for name in input_types}
             try:
                 checked = inputs_model.model_validate(
                     # False and 0 are values.
@@ -1582,19 +1603,40 @@ def declare_step(
             )
             return await save_answer(self, given, agent_answer, fallbacks)
 
-    async def read_call(self: Workflow, values: dict) -> dict | None:
-        given = await read(self, values)
-        if given:
-            start = get_listed_start(
-                registry.get_workflow(workflow_file.name),
-                None,
-                inputs={
-                    entry.name: given["workflow"][entry.name] for entry in workflow_file.inputs
-                },
-                account_id=None,
-            )
-            async with step_session() as session:
-                return await check_listed(session, start, None)
+    async def read_call(self: Workflow, values: dict) -> list[dict] | None:
+        given = await read_given(self, values)
+        if await get_skip_reason(given):
+            return None
+        if for_each:
+            try:
+                template = get_template_from_text(expression, is_typed=True)
+                value = await template.render_async(**given)
+                items = pydantic.TypeAdapter(list).validate_python(value, strict=True)
+            except constants.TEMPLATE_ERRORS as error:
+                reason = " ".join(str(error).splitlines())
+                raise FatalError(
+                    f"The step '{workflow_step.name}' of the workflow '{self.kind}' cannot "
+                    f"read the '{item_name}' of 'forEach' as a list: {reason}. Write a "
+                    "template that gives a list."
+                ) from error
+            if not items:
+                return []
+        shaped = await shape(self, given)
+        inputs = {name: shaped["workflow"][name] for name in input_types}
+        listener = registry.get_workflow(workflow_file.name)
+        if for_each:
+            return [
+                get_listed_start(listener, None, inputs=inputs | {item_name: item}, account_id=None)
+                for item in items
+            ]
+        start = get_listed_start(listener, None, inputs=inputs, account_id=None)
+        _, checked = await check_calls(self, [start])
+        return checked
+
+    async def check_calls(self: Workflow, listed: list[dict]) -> tuple[str, list[dict]]:
+        """The id of this run, and each start of ``listed`` after ``check_listed``."""
+        async with step_session() as session:
+            return self.workflow_id, [await check_listed(session, start, None) for start in listed]
 
     async def write_called_outputs(self: Workflow, called_outputs: dict, fallbacks: dict) -> dict:
         try:
@@ -1609,37 +1651,72 @@ def declare_step(
             ) from error
         return await write(self, [checked], fallbacks=fallbacks)
 
-    async def run_called(self: Workflow, values: dict, fallbacks: dict) -> dict | None:
-        start = await getattr(self, f"{attribute}.read")(values)
-        if start:
-            failure = f"The step '{workflow_step.name}' of the workflow '{self.kind}'"
-            [started] = await start_listed([start])
-            if "reason" in started:
-                raise FatalError(
-                    f"{failure} did not start the workflow '{workflow_file.name}': "
-                    f"{started['reason']}"
-                )
-            called_run = f"the workflow '{workflow_file.name}'"
-            # A wait through a handle records the called run, so that a retry goes back
-            # to the start of that run and starts it again.
-            called = await DBOS.retrieve_workflow_async(started["run"], existing_workflow=False)
-            try:
-                called_outputs = await called.get_result()
-            except dbos_error.DBOSUnexpectedStepError:
-                # The run records a mismatch of the called run. A task records the mismatch of
-                # this run.
+    async def get_called_result(self: Workflow, started: dict) -> dict:
+        failure = f"The step '{workflow_step.name}' of the workflow '{self.kind}'"
+        called_run = f"the workflow '{workflow_file.name}'"
+        if "reason" in started:
+            raise FatalError(f"{failure} did not start {called_run}: {started['reason']}")
+        called = await DBOS.retrieve_workflow_async(started["run"], existing_workflow=False)
+        try:
+            return await called.get_result()
+        except dbos_error.DBOSUnexpectedStepError as error:
+            if not for_each or error.inputs[0] == self.workflow_id:
                 raise
-            except dbos_error.DBOSAwaitedWorkflowCancelledError as error:
-                raise FatalError(
-                    f"{failure} did not finish, because {called_run} was stopped before it "
-                    "finished. Retry this workflow to start that workflow again."
-                ) from error
-            except Exception as error:
-                # The wait raises the error of the called run, of any class.
-                raise FatalError(
-                    f"{failure} did not finish, because {called_run} failed: {error}"
-                ) from error
-            return await save_answer(self, called_outputs, fallbacks)
+            raise FatalError(f"{failure} met a changed step in {called_run}. {error}") from error
+        except dbos_error.DBOSAwaitedWorkflowCancelledError as error:
+            raise FatalError(
+                f"{failure} did not finish, because {called_run} was stopped before it "
+                "finished. Retry this workflow to start that workflow again."
+            ) from error
+        except Exception as error:
+            # The wait raises the error of the called run, of any class.
+            raise FatalError(
+                f"{failure} did not finish, because {called_run} failed: {error}"
+            ) from error
+
+    async def run_called(self: Workflow, values: dict, fallbacks: dict) -> dict | None:
+        listed = await getattr(self, f"{attribute}.read")(values)
+        # An empty list gives an empty list for each output. A skipped step gives nothing.
+        # ast-grep-ignore: rule-2
+        if listed is None:
+            return
+        if not for_each:
+            [started] = await start_listed(listed)
+            result = await get_called_result(self, started)
+            return await save_answer(self, result, fallbacks)
+
+        # One pass checks and starts each item that has no run. The first pass takes all
+        # the items. A retry forks this run after the starts, and the fork repeats them
+        # from their checkpoints: ``Run.retry`` gave a run that did not finish a new run,
+        # and a start that Druks refused is refused again, because it has no run to
+        # replace. The checkpoint of the pass holds the id of the run that made it, so the
+        # fork knows that the pass is not its own, and it makes one more pass for the
+        # refused starts.
+        entries = list(listed)
+        pending = list(range(len(listed)))
+        while pending:
+            caller, checked = await getattr(self, f"{attribute}{FOR_EACH_STEP}")(
+                [listed[index] for index in pending]
+            )
+            for index, entry in zip(pending, await start_listed(checked), strict=True):
+                entries[index] = entry
+            if caller == self.workflow_id:
+                break
+            pending = [index for index in pending if "reason" in entries[index]]
+
+        # The waits go in the order of the list, also after a failure, so the step fails
+        # only after each called run has ended.
+        failures = []
+        results = []
+        for entry in entries:
+            try:
+                results.append(await get_called_result(self, entry))
+            except FatalError as error:
+                failures.append(f"{item_name} {entry['inputs'][item_name]!r}: {error}")
+        if failures:
+            raise FatalError("\n".join(failures))
+        called_outputs = {name: [result.get(name) for result in results] for name in printed_types}
+        return await save_answer(self, called_outputs, fallbacks)
 
     async def try_called(self: Workflow, given: dict) -> dict:
         raise StepCheckError(
@@ -1683,6 +1760,8 @@ def declare_step(
         return methods, None, get_skip_reason, shape, None
     if workflow_file:
         methods |= {f"{attribute}.read": read_call, f"{attribute}.write": write_called_outputs}
+        if for_each:
+            methods[f"{attribute}{FOR_EACH_STEP}"] = check_calls
         run, try_answer = run_called, try_called
     elif instruction or (step_file and step_file.prompt):
         methods |= {f"{attribute}.read": read, f"{attribute}.write": write_agent_answer}
