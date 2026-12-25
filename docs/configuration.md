@@ -1680,6 +1680,18 @@ profile is Stale or Needs login, the run stops with an error. It does not use th
 shared profile. The unattended account follows the same rule. Its scheduled runs
 use its own profile first, then the shared one.
 
+The agent of a workflow that a person started uses a profile of that person only
+after the person allows that workflow. The first time, the workflow waits with a
+question that names the workflow and the site. When the profile is Ready, the
+person selects **Allow**. When it is not, the question links to the sign-in
+window, and the sign-in is also the Allow. When the person has no profile for the
+site and no shared profile is Ready, Druks first makes a profile for the person.
+After the answer, the step runs again from its start. Druks keeps the Allow on
+the profile for that workflow, so a later start by the same person does not ask.
+Each other workflow asks for its own Allow. A shared profile that is Ready needs
+no Allow. A workflow that a schedule, a watcher, a webhook, or another workflow
+started asks nothing. App code that borrows a browser itself asks nothing too.
+
 A profile has one of three states:
 
 - **Needs login.** Nobody has signed in yet.

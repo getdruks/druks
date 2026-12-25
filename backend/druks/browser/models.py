@@ -68,6 +68,8 @@ class BrowserProfile(Base, Uuid7Pk, SoftDelete):
     # site uses it.
     account_id: Mapped[str | None] = mapped_column(ForeignKey("accounts.id", ondelete="RESTRICT"))
     site: Mapped[str] = mapped_column(sqlalchemy.String(constants.SITE_MAX_LENGTH))
+    # The kinds of the workflows that the person lets use the profile.
+    workflows: Mapped[list[str]] = mapped_column(JSONB, default=list, server_default="[]")
     # The browser drops each request that is not a GET.
     is_read_only: Mapped[bool] = mapped_column(default=True)
     status: Mapped[str] = mapped_column(
@@ -190,6 +192,17 @@ class BrowserProfile(Base, Uuid7Pk, SoftDelete):
     async def mark_stale(self) -> None:
         self.status = BrowserSessionStatus.STALE.value
         await self.session.flush()
+
+    async def allow(self, workflow: str) -> None:
+        """Let the workflow of the kind ``workflow`` use the profile."""
+        # Two workflows can get their Allow at the same moment. The one statement keeps
+        # both.
+        await self.session.execute(
+            sqlalchemy.update(BrowserProfile)
+            .where(BrowserProfile.id == self.id, ~BrowserProfile.workflows.contains([workflow]))
+            .values(workflows=BrowserProfile.workflows + [workflow])
+        )
+        await self.session.refresh(self, ["workflows"])
 
     async def mark_used(self) -> None:
         self.last_used_at = Base.utc_now()

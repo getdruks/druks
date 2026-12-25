@@ -16,10 +16,14 @@ from druks.agents.models import Agent
 from druks.apps import App
 from druks.browser import BrowserClient, BrowserSession
 from druks.browser.agent_browsers import AgentBrowser
+from druks.browser.exceptions import BrowserProfileNeededError
+from druks.browser.models import BrowserProfile
 from druks.chat.service import report_quota_resume, report_quota_wait
 from druks.db import db_session
 from druks.durable import AgentCall, FatalError, WorkflowError
+from druks.durable.dbos_state import workflow_status
 from druks.durable.engine import _step_engine
+from druks.durable.models import Run
 from druks.exceptions import ObjectNotFound
 from druks.files import File
 from druks.harnesses.artifacts import write_cost
@@ -173,7 +177,8 @@ async def current_run():
     # An agent call reads its workflow from current_workflow. The fixture sets it as the
     # run engine does.
     workflow = workflows.Workflow()
-    workflow.account_id = (await Account.get_default(db_session())).id
+    workflow.account = await Account.get_default(db_session())
+    workflow.account_id = workflow.account.id
     workflow._workflow_id = "wf-9"
     workflow.kind = "test"
     token = workflows.current_workflow.set(workflow)
@@ -215,8 +220,8 @@ async def lent_browser(druks_db, monkeypatch):
     lent = []
 
     @asynccontextmanager
-    async def lend(session, client, *, account_id, call_id):
-        lent.append((session, client, account_id, call_id))
+    async def lend(session, client, *, account_id, workflow, call_id):
+        lent.append((session, client, account_id, workflow, call_id))
         yield BROWSER_SERVER, SecretRef(name="mcp_browser_token", secret_id=key.id)
 
     monkeypatch.setattr(AgentBrowser, "lend", lend)
@@ -258,13 +263,102 @@ async def test_an_agent_browser_gets_its_own_box_and_the_browser_server(
 
     assert await BROWSER_INSTRUCTION._run(workflow_id="wf-9") == DummyOutput(ok=True)
 
-    [(session, client, account_id, call_id)] = lent_browser
+    [(session, client, account_id, workflow, call_id)] = lent_browser
     assert (session, client, account_id) == (ATLAS, BrowserClient.PINCHTAB, current_run.account_id)
+    # A person started the run, so its agent borrows as the workflow.
+    assert workflow == current_run.kind
     [(key, secrets)] = boxes
     assert key.startswith(f"wf-9:{call_id}:")
     assert "mcp_browser_token" in secrets
     kwargs = sandbox.run_agent.await_args.kwargs
     assert kwargs["mcp_servers"] == (other, BROWSER_SERVER)
+
+
+async def test_the_agent_of_a_workflow_that_no_person_started_borrows_as_no_workflow(
+    druks_db, tmp_path, monkeypatch, current_run, lent_browser
+):
+    sandbox = _patch_runtime(monkeypatch, tmp_path, {"ok": True})
+    _patch_ephemeral(monkeypatch, sandbox)
+    monkeypatch.setattr(Workspace, "get_all_mcp_servers", AsyncMock(return_value=((), [])))
+    await druks_db.execute(
+        workflow_status.update()
+        .where(workflow_status.c.workflow_uuid == "wf-9")
+        .values(attributes={"started_by": "watcher"})
+    )
+
+    await BROWSER_INSTRUCTION._run(workflow_id="wf-9")
+
+    [(_, _, _, workflow, _)] = lent_browser
+    assert not workflow
+
+
+@pytest.fixture
+async def person_s_workflow(druks_db, summarize, monkeypatch):
+    """A workflow that a person started. Its agent call needs a browser profile one
+    time. The fixture returns the questions that the workflow asks, each as the
+    parked run keeps it."""
+    summarize.account = await Account.get_or_create(druks_db, "op@example.com")
+    summarize.account_id = summarize.account.id
+    asks = []
+
+    async def answer(*_args, **_kwargs):
+        parked = await druks_db.get(Run, summarize.workflow_id, populate_existing=True)
+        asks.append(parked.input_request)
+        return {"action": "continue"}
+
+    monkeypatch.setattr(workflows.DBOS, "recv_async", answer)
+    return asks
+
+
+async def test_a_workflow_waits_for_the_allow_of_its_person_and_then_runs_the_step_again(
+    druks_db, monkeypatch, summarize, person_s_workflow
+):
+    """The agent of the step needs a Ready profile of the person. The workflow asks
+    with one Allow button, keeps the answer on the profile, and calls the agent again."""
+    profile = await BrowserProfile.create(
+        druks_db, account=summarize.account, site="atlas.example", is_read_only=True
+    )
+    await profile.store_payload(b"login")
+    needed = BrowserProfileNeededError(profile.id, profile.site, is_ready=profile.is_ready)
+    run = AsyncMock(side_effect=[needed, DummyOutput(ok=True)])
+    monkeypatch.setattr(workflows.Instruction, "_run", run)
+
+    assert await BROWSER_INSTRUCTION() == DummyOutput(ok=True)
+
+    [ask] = person_s_workflow
+    assert ask["label"] == "Allow Summarize to use your browser profile for atlas.example?"
+    assert ask["controls"] == [{"id": "continue", "label": "Allow", "note_required": False}]
+    assert (ask["approver"], ask["allows"]) == (summarize.account.username, profile.id)
+    await druks_db.refresh(profile)
+    assert profile.workflows == [Summarize.kind]
+
+
+async def test_a_workflow_asks_its_person_to_sign_in_when_the_profile_is_not_ready(
+    druks_db, monkeypatch, summarize, person_s_workflow
+):
+    """The question has no button. It links to the sign-in window of the profile, and
+    the save of that window is the answer."""
+    profile = await BrowserProfile.create(
+        druks_db, account=summarize.account, site="atlas.example", is_read_only=True
+    )
+    needed = BrowserProfileNeededError(profile.id, profile.site, is_ready=profile.is_ready)
+    run = AsyncMock(side_effect=[needed, DummyOutput(ok=True)])
+    monkeypatch.setattr(workflows.Instruction, "_run", run)
+
+    assert await BROWSER_INSTRUCTION() == DummyOutput(ok=True)
+
+    [ask] = person_s_workflow
+    assert ask["label"] == (
+        "Sign in to atlas.example, so that Summarize can use your browser profile."
+    )
+    assert ask["controls"] == []
+    [link] = ask["context"]
+    assert (link["label"], link["url"]) == (
+        "Sign in",
+        f"/browsers/profiles/{profile.id}/login?run={summarize.workflow_id}",
+    )
+    await druks_db.refresh(profile)
+    assert profile.workflows == [Summarize.kind]
 
 
 async def test_every_call_holds_the_rig_key_of_the_run_and_only_allow_rig_gets_the_tool(

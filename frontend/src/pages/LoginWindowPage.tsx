@@ -34,7 +34,12 @@ export function LoginWindowPage({ id }: Props) {
   const [action, setAction] = useState<'save' | 'cancel' | null>(null)
   const [error, setError] = useState<string | null>(null)
   const [closeReason, setCloseReason] = useState('')
-  const messageId = new URLSearchParams(useSearch()).get('message')
+  // The reply of a chat or the workflow whose question opened the window.
+  const search = new URLSearchParams(useSearch())
+  const opener = {
+    messageId: search.get('message') ?? undefined,
+    runId: search.get('run') ?? undefined,
+  }
   const profiles = useQuery({ queryKey: ['browserProfiles'], queryFn: () => api.browserProfiles() })
   const site = profiles.data?.find((profile) => profile.id === id)?.site
 
@@ -87,7 +92,7 @@ export function LoginWindowPage({ id }: Props) {
     setAction('save')
     setError(null)
     try {
-      await api.saveBrowserProfileLoginWindow(id, messageId)
+      await api.saveBrowserProfileLoginWindow(id, opener)
       window.history.back()
     } catch (caught) {
       setError(caught instanceof Error ? caught.message : String(caught))

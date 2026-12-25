@@ -2965,6 +2965,12 @@ is a person who makes a [schedule](chat.md#schedules) in a chat with
 `create_schedule` that calls that tool. Each run of the schedule then borrows
 the profile of that person.
 
+When a person starts the workflow, the call uses a profile of that person only
+after the person allows the workflow. The workflow waits with a question: an
+**Allow** button, or a link to the sign-in window when the profile is not Ready.
+The step then runs again from its start. See
+[Browser profiles](configuration.md#browser-profiles).
+
 ### A run in its repository
 
 A run works in a checkout of its repository, at the commit that it reads when

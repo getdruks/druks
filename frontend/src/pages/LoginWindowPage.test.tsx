@@ -125,6 +125,31 @@ describe('LoginWindowPage', () => {
     window.history.pushState({}, '', '/')
   })
 
+  it('sends the workflow whose question opened it with Save', async () => {
+    window.history.pushState({}, '', '/browsers/profiles/profile-1/login?run=run-1')
+    const fetchMock = vi.fn<(url: string, init?: RequestInit) => Promise<Response>>(
+      async (url) => {
+        if (url === '/api/browsers/profiles') {
+          return new Response(JSON.stringify([{ id: 'profile-1', site: 'acme.example' }]), {
+            status: 200,
+          })
+        }
+        return new Response(null, { status: 204 })
+      },
+    )
+    vi.stubGlobal('fetch', fetchMock)
+    const back = vi.spyOn(window.history, 'back').mockImplementation(() => undefined)
+
+    renderPage()
+    await waitFor(() => expect(rfbState.instances).toHaveLength(1))
+    fireEvent.click(screen.getByRole('button', { name: 'Save' }))
+
+    await waitFor(() => expect(back).toHaveBeenCalledOnce())
+    const save = fetchMock.mock.calls.find(([url]) => url.endsWith('/login-window/save'))
+    expect(save?.[1]?.body).toBe(JSON.stringify({ runId: 'run-1' }))
+    window.history.pushState({}, '', '/')
+  })
+
   it('shows why Druks closed the window, and offers a reload', async () => {
     vi.stubGlobal('fetch', vi.fn(async () => new Response(null, { status: 204 })))
     const reload = vi.fn()
