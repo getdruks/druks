@@ -422,7 +422,9 @@ async def test_run_retry_forks_from_the_failed_step(druks_db, monkeypatch):
     list_steps = mock.AsyncMock(return_value=steps)
     events = []
 
-    async def _fork(workflow_id, start_step, *, queue_name, queue_partition_key):
+    async def _fork(
+        workflow_id, start_step, *, queue_name, queue_partition_key, replacement_children
+    ):
         await seed_dbos_status(
             druks_db,
             retried_run_id,
@@ -446,7 +448,9 @@ async def test_run_retry_forks_from_the_failed_step(druks_db, monkeypatch):
 
     assert result == retried_run_id
     list_steps.assert_awaited_once_with(run.id)
-    fork.assert_awaited_once_with(run.id, 8, queue_name=RUN_QUEUE, queue_partition_key=None)
+    fork.assert_awaited_once_with(
+        run.id, 8, queue_name=RUN_QUEUE, queue_partition_key=None, replacement_children={}
+    )
     druks_db.expunge_all()
     retried = await druks_db.get(Run, retried_run_id)
     assert retried.kind == run.kind

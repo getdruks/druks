@@ -789,7 +789,7 @@ class Record(Part):
             elif field.type == "time" and value:
                 # The run and the row can give the same time with different offsets.
                 times = [
-                    datetime.fromisoformat(str(time)).astimezone(UTC).isoformat()
+                    time and datetime.fromisoformat(str(time)).astimezone(UTC).isoformat()
                     for time in (value if field.many else [value])
                 ]
                 value = times if field.many else times[0]
@@ -1021,6 +1021,9 @@ class WorkflowStep(Part):
     # The step above this one that the run goes back to when the person asks for changes.
     request_changes: Slug | None = None
     uses: str | None = None
+    # One input of the Workflow file of ``uses``, and a template that gives a list. The
+    # step starts the workflow of the file one time for each item.
+    for_each: dict[ValueName, str] = pydantic.Field({}, min_length=1, max_length=1)
     # A call of the client of a service, ``<service>.<call>``, and its arguments by name in
     # ``with``.
     call: ServiceCall | None = None
@@ -1144,6 +1147,11 @@ class WorkflowStep(Part):
                 "The step has 'ask' and 'outputs'. An 'ask' step gives only the answers "
                 "of the person, as workflow.answers. Remove 'outputs', or move them to "
                 "another step.",
+            )
+        if self.for_each and not self.uses:
+            raise PydanticCustomError(
+                "for_each_without_uses",
+                "Only a 'uses' step on a Workflow file takes 'forEach'. Remove 'forEach'.",
             )
         if self.uses and self.outputs:
             raise PydanticCustomError(
@@ -1364,7 +1372,10 @@ def list_typed_values(workflow, records, instructions, step_files, workflow_file
         if step.uses in step_files:
             givers += step_files[step.uses].outputs
         if step.uses in workflow_files:
-            givers += workflow_files[step.uses].list_typed_outputs(step_files, workflow_files)
+            outputs = workflow_files[step.uses].list_typed_outputs(step_files, workflow_files)
+            if step.for_each:
+                outputs = [output.model_copy(update={"many": True}) for output in outputs]
+            givers += outputs
     return [giver for giver in givers if giver.is_typed]
 
 

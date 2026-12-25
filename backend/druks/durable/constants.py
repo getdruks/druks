@@ -5,6 +5,9 @@ TASK_QUEUE = "druks_tasks"
 # The runs of a workflow whose runs on a subject wait in line. The queue runs one run of
 # each workflow and subject at a time: its partition key is the workflow and the subject.
 SUBJECT_RUN_QUEUE = "druks_subject_runs"
+# The end of the name of the checkpoint that checks the starts of one pass of a step
+# that starts one workflow for each item of a list. A retry keeps the starts after it.
+FOR_EACH_STEP = ".for_each"
 # A pause holds a chat for hours, so it has its own queue, apart from runs.
 PAUSE_QUEUE = "druks_chat_pauses"
 # Delivery retries on its own schedule, fully decoupled from run lifecycles.

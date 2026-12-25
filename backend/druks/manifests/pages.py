@@ -1567,13 +1567,17 @@ def get_value_cell(
         return ui.TextValue("")
     if field.type == "time":
         if field.many:
-            return ui.TextValue(", ".join(get_time_text(time, zone, day) for time in value))
+            times = [get_time_text(time, zone, day) if time else "" for time in value]
+            return ui.TextValue(", ".join(times))
         description = ""
         if now:
             description = get_time_away(value, now)
         return ui.TextValue(get_time_text(value, zone, day), description=description)
     if field.many:
-        return ui.TextValue(", ".join(str(each) for each in value))
+        # A step with ``forEach`` saves a null for an item with no value. False and 0 are
+        # values.
+        # ast-grep-ignore: rule-2
+        return ui.TextValue(", ".join("" if each is None else str(each) for each in value))
     match field.type:
         case "approval":
             approved_at = get_time_text(datetime.fromisoformat(value["at"]), zone, day)

@@ -30,6 +30,7 @@ from druks.database import get_session
 from druks.durable.constants import (
     ANSWER_CLAIM_KEY,
     ANSWER_CLAIM_SECONDS,
+    FOR_EACH_STEP,
     NOTIFICATIONS_QUEUE,
     RUN_QUEUE,
     STEP_CHANGED_WORKFLOW,
@@ -1050,10 +1051,29 @@ class Run(Base):
             ),
             default=1,
         )
+        replacement_children = {}
         # A replay that met a changed step goes on from that step, on the new code. The
         # steps before it keep their results.
         if step_change := await self.get_step_change():
             start_step = step_change.inputs[1]
+        elif own_steps and own_steps[-1]["function_name"].endswith(FOR_EACH_STEP):
+            # The run stopped in a step that waits for more than one called run. The fork
+            # goes to the first wait and keeps each start, so a called run that finished
+            # keeps its result. DBOS gives a kept start the id of another run only at the
+            # fork, so each called run that did not finish starts again before it.
+            waits = [
+                step
+                for step in steps
+                if step["function_id"] > own_steps[-1]["function_id"]
+                and step["function_name"] == "DBOS.getResult"
+            ]
+            if waits:
+                start_step = waits[0]["function_id"]
+            for wait in waits:
+                if wait["error"]:
+                    child = wait["child_workflow_id"]
+                    replacement = await DBOS.fork_workflow_async(child, 1, queue_name=RUN_QUEUE)
+                    replacement_children[child] = replacement.workflow_id
         # A run in a line retries in its line, so that a start during the retry waits.
         partition_key = await self.session.scalar(
             select(workflow_status.c.queue_partition_key).where(
@@ -1065,6 +1085,7 @@ class Run(Base):
             start_step,
             queue_name=SUBJECT_RUN_QUEUE if partition_key else RUN_QUEUE,
             queue_partition_key=partition_key,
+            replacement_children=replacement_children,
         )
         workflow_id = handle.workflow_id
         async with get_session(_step_engine()) as session:
