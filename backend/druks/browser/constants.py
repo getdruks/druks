@@ -97,6 +97,11 @@ PERMISSION_DAYS = 30
 # A Chat turn's answers of browser_sign_in, and the notification to the admins about a
 # shared profile that an agent found signed out.
 NO_PROFILE_MESSAGE = "The person has no browser profile for {site}. {ending}"
+# The answer in a step of a workflow that no person started.
+NO_PERSON_MESSAGE = (
+    "No person started this workflow, so Druks can ask nobody to sign in. Do the task "
+    "without the sign-in, or say in your answer that the site needs one."
+)
 HAS_PROFILE_MESSAGE = (
     "The person has a browser profile for {site}, and the page did not open with it. Open "
     "the page again with browser_navigate."
@@ -106,6 +111,12 @@ SIGNED_OUT_SHARED_MESSAGE = (
     "The shared browser profile for {site} is signed out. The admins get a notification. "
     "Tell the person that an admin signs in to it again, or that "
     "the person makes a profile of their own for {site} in Browsers. Then end your turn."
+)
+# The same in a step of a workflow. Druks asks no person there, so the agent goes on.
+SIGNED_OUT_SHARED_STEP_MESSAGE = (
+    "The shared browser profile for {site} is signed out. The admins get a notification. "
+    "Druks asks no person now, and the step does not start again. Do the task without the "
+    "sign-in, or say in your answer that the site needs one."
 )
 SIGNED_OUT_REASON = "browser.shared_profile_signed_out"
 SIGNED_OUT_NOTIFICATION = (

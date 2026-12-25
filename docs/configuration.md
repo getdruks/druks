@@ -1709,8 +1709,8 @@ permissions and recordings.
 **Delete** removes the stored state and closes an open sign-in window. Druks
 keeps the row with a deleted mark. You can make a new profile for the same site.
 
-An upgrade to this version deletes each browser profile from before. Each person
-signs in again. An admin makes each shared profile again.
+The upgrade to profiles that belong to one person deleted each browser profile
+from before. Each person signs in again. An admin makes each shared profile again.
 
 An installation whose [egress proxy](#egress-proxy) is on a private address, such
 as `172.17.0.1:8080`, also sets `DRUKS_BROWSER_PROXY_ADDRESS` in `.env` at the
@@ -1735,9 +1735,10 @@ selects the launches that use the proxy. There are three modes:
   the box IP. The box IP is sufficient after Druks saves the profile.
 - **`all`.** The login window and every borrow use the proxy. Use it for a site
   that must see one IP for the login and for each later visit. The browser of a
-  chat uses the proxy too. It opens each address, and the rules of its container
-  do not see what the proxy reaches. Thus, use an exit that reaches no private
-  network. A borrow with no site keeps the box IP.
+  chat uses the proxy too, and so does the browser of a step of a manifest file.
+  Each opens each address, and the rules of its container do not see what the
+  proxy reaches. Thus, use an exit that reaches no private network. A borrow
+  with no site keeps the box IP.
 
 If you set the proxy and the exit is not available, the browser fails. It does
 not use the box IP in its place.

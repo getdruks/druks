@@ -1370,7 +1370,9 @@ when a person cancels the call. It then releases the browser.
 The five tools also work for an agent in a chat. There a page opens with the
 profile of the person who asks, when the person has one for its site. A sixth
 tool, `browser_sign_in`, asks the person to sign in to the site of a page. See
-[Browser](chat.md#browser).
+[Browser](chat.md#browser). An instruction of a manifest file gets the six tools
+with no session: see
+[An instruction that drives a browser](manifest-files.md#an-instruction-that-drives-a-browser).
 
 The `browser` server comes beside the plugins and MCP servers that the
 instruction declares. A site that the operator does not run can try to control the

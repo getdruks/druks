@@ -896,24 +896,8 @@ def fields(manifest):
             "call of its client.",
         ),
         (
-            "peer-tracker.yaml",
-            lambda manifest: manifest["instructions"][0].update(
-                browser={"site": "https://linkedin.com"}
-            ),
-            "instructions.0.browser.site",
-            "'https://linkedin.com' is not a site",
-        ),
-        (
-            "peer-tracker.yaml",
-            lambda manifest: manifest["instructions"][0].update(
-                browser={"site": "linkedin.com", "anonymous": True, "persist": True}
-            ),
-            "instructions.0.browser",
-            "The browser has 'anonymous' and 'persist'",
-        ),
-        (
             "wrangler-deploy-repo.yaml",
-            lambda manifest: manifest.update(browser={"site": "dash.cloudflare.com"}),
+            lambda manifest: manifest.update(browser={"headless": True}),
             "",
             "The step has 'browser' and 'run'",
         ),
@@ -3496,7 +3480,7 @@ def check_each_product_at_nine(manifest):
 
 
 def drive_a_browser(manifest):
-    manifest["instructions"][0]["browser"] = {"site": "linkedin.com", "readOnly": True}
+    manifest["instructions"][0]["browser"] = {"readOnly": True}
 
 
 def check_each_inbox_at_nine(manifest):

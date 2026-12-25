@@ -3,7 +3,7 @@ import logging
 import re
 import secrets
 from base64 import b64decode
-from contextlib import asynccontextmanager
+from contextlib import AsyncExitStack, asynccontextmanager, nullcontext
 from datetime import UTC, datetime, timedelta
 from typing import TYPE_CHECKING
 from urllib.parse import urlsplit
@@ -22,6 +22,7 @@ from druks.browser.pinchtab import PinchTab
 from druks.core.models import uuid7_str
 from druks.database import session_scope
 from druks.durable.engine import autocommit_session
+from druks.harnesses.exceptions import HarnessSandboxProvisioningError
 from druks.locks import lock
 from druks.mcp.constants import BROWSER_SERVER_NAME
 from druks.mcp.helpers import get_bearer_token_env_var
@@ -74,9 +75,9 @@ def _chat_key(conversation_id: str) -> str:
 
 
 def _get_login(profile: BrowserProfile) -> dict:
-    """What the browser of a chat keeps of a login that it holds. A change of Read only
-    closes the browser at the agent's next call. A new sign-in to the profile puts the new
-    state in the browser at the next browser_navigate to its site."""
+    """What a browser that opens each site keeps of a login that it holds. In a chat, a
+    change of Read only closes the browser at the agent's next call. A new sign-in to the
+    profile puts the new state in the browser at the next browser_navigate to its site."""
     refreshed_at = profile.last_refreshed_at
     return {
         "is_read_only": profile.is_read_only,
@@ -99,13 +100,13 @@ def _get_screen_recording_fields(
 
 class AgentBrowser:
     """A browser that an agent drives through the browser tools: the borrowed
-    browser of one agent call, or the one browser of a chat. Its record in Redis is all
-    that ties the tools to it."""
+    browser of one agent call, the one browser of a step of a manifest file, or the one
+    browser of a chat. Its record in Redis is all that ties the tools to it."""
 
     def __init__(
         self,
         record_key: str,
-        host_id: str,
+        host_id: str | None,
         token: str,
         *,
         site: str | None,
@@ -114,14 +115,19 @@ class AgentBrowser:
         conversation_id: str | None = None,
         agent_call_id: str | None = None,
         is_headless: bool = False,
+        is_read_only: bool = False,
+        workflow: str | None = None,
+        needed_profile_id: str | None = None,
         logins: dict[str, dict] | None = None,
         login_site: str | None = None,
         names: dict[str, str] | None = None,
     ) -> None:
         self.record_key = record_key
+        # The browser of a step has no box before its agent opens the first page.
         self.host_id = host_id
         self.token = token
-        # The browser of a chat opens each public address, so it has no site.
+        # A browser that opens each public address has no site: the browser of a chat,
+        # and the browser of a step of a manifest file.
         self.site = site
         # The recording gets its row at the first step.
         self.recording_id = recording_id
@@ -130,11 +136,18 @@ class AgentBrowser:
         self.conversation_id = conversation_id
         self.agent_call_id = agent_call_id
         self.is_headless = is_headless
-        # The logins that the browser of a chat holds, by the id of their profile, each as
-        # ``_get_login`` gave it when the login went in.
+        # The browser of a step drops each request that is not a GET, to each site.
+        self.is_read_only = is_read_only
+        # For the browser of a step, the kind of its workflow when a person started it.
+        self.workflow = workflow
+        # The profile that the agent of a step needs from its person before the step can
+        # run again: an Allow, or a sign-in.
+        self.needed_profile_id = needed_profile_id
+        # The logins that a browser with no site holds, by the id of their profile, each
+        # as ``_get_login`` gave it when the login went in.
         self.logins = logins or {}
-        # In a chat, the site of the login for the page that browser_navigate opened last.
-        # None when the browser holds no login for that page.
+        # In a browser with no site, the site of the login for the page that
+        # browser_navigate opened last. None when the browser holds no login for that page.
         self.login_site = login_site
         # The names of the page's elements by ref, from the last browser_snapshot.
         self.names = names or {}
@@ -154,11 +167,19 @@ class AgentBrowser:
         tools. Yields the server and the secret that the call's box gets. After
         the block, the key is revoked and the browser is released. ``workflow`` is
         the kind of a workflow that a person started: its agent needs the Allow of
-        that person for a profile of that person."""
+        that person for a profile of that person. The session of an instruction of a
+        manifest file names each host as its site. Its browser starts at the first
+        browser_navigate, and its key also allows browser_sign_in. After the block,
+        Druks saves the logins of that browser, and raises when the agent asked its
+        person for a profile."""
+        is_multi_site = session.is_multi_site
+        tools = constants.BROWSER_TOOLS
+        if is_multi_site:
+            tools = (*tools, constants.SIGN_IN_TOOL)
         variable = get_bearer_token_env_var(BROWSER_SERVER_NAME)
         server = McpServer(
             name=BROWSER_SERVER_NAME,
-            url=get_druks_mcp_server(allowed_tools=constants.BROWSER_TOOLS).url,
+            url=get_druks_mcp_server(allowed_tools=tools).url,
             bearer_token_env_var=variable,
         )
         # The key is committed on its own: the box's entry issues from the row
@@ -166,37 +187,59 @@ class AgentBrowser:
         async with session_scope() as db:
             account = await Account.get_for_run(db, account_id)
             key = await get_druks_account_token(
-                db, account.id, constants.BROWSER_TOOLS, name=f"{BROWSER_SERVER_NAME} {call_id}"
+                db, account.id, tools, name=f"{BROWSER_SERVER_NAME} {call_id}"
             )
             key_id, key_prefix = key.id, key.identity["token_prefix"]
         secret = SecretRef(
             name=variable.lower(), secret_id=key_id, host=urlsplit(server.url).hostname
         )
-        token = secrets.token_urlsafe(32)
+        record_key = f"{constants.AGENT_BROWSER_KEY_PREFIX}{key_prefix}"
+        # The call that a stopped process left has its record still, and its browser runs.
+        browser = await cls._load(record_key) or cls(
+            record_key,
+            None,
+            secrets.token_urlsafe(32),
+            site=None if is_multi_site else session.site,
+            recording_id=uuid7_str(),
+            agent_call_id=call_id,
+            is_headless=session.headless,
+            is_read_only=is_multi_site and session.read_only,
+            workflow=workflow,
+        )
         try:
-            # A call in a workflow body has no session. The borrow reads and writes the
-            # profile as app code in a @step does, so it gets the session of a step.
-            async with (
-                autocommit_session(),
-                session._borrow(
-                    client=client, token=token, is_recorded=True, workflow=workflow
-                ) as (browser, profile),
-            ):
-                lent = cls(
-                    f"{constants.AGENT_BROWSER_KEY_PREFIX}{key_prefix}",
-                    browser.id,
-                    token,
-                    site=session.site,
-                    recording_id=uuid7_str(),
-                    profile_id=profile and profile.id,
-                    agent_call_id=call_id,
-                    is_headless=session.headless,
-                )
-                await lent.save(SANDBOX_HOST_LEASE_SECONDS)
+            async with AsyncExitStack() as stack:
+                if not is_multi_site:
+                    # A call in a workflow body has no session. The borrow reads and
+                    # writes the profile as app code in a @step does, so it gets the
+                    # session of a step.
+                    await stack.enter_async_context(autocommit_session())
+                    box, profile = await stack.enter_async_context(
+                        session._borrow(
+                            client=client, token=browser.token, is_recorded=True, workflow=workflow
+                        )
+                    )
+                    browser.host_id = box.id
+                    browser.profile_id = profile and profile.id
+                await browser.save(SANDBOX_HOST_LEASE_SECONDS)
                 try:
                     yield server, secret
                 finally:
-                    await get_client().delete(lent.record_key)
+                    # A tool call that runs now ends first.
+                    async with lock(f"lock:{record_key}"):
+                        if is_multi_site:
+                            # The tools wrote the box and the logins to the record.
+                            browser = await cls._load(record_key) or browser
+                            await browser.close()
+                        else:
+                            await get_client().delete(record_key)
+                if browser.needed_profile_id:
+                    # A step cannot wait for a person. The workflow waits, and then the
+                    # step runs again.
+                    async with session_scope() as db:
+                        profile = await db.get(BrowserProfile, browser.needed_profile_id)
+                        raise exceptions.BrowserProfileNeededError(
+                            profile.id, profile.site, is_ready=profile.is_ready
+                        )
         finally:
             async with session_scope() as db:
                 await (await PersonalAccessToken.get_for_prefix(db, key_prefix)).revoke()
@@ -220,7 +263,9 @@ class AgentBrowser:
         cls, session: AsyncSession, conversation: "Conversation"
     ) -> "AgentBrowser":
         """The open browser of the chat."""
-        profiles = await BrowserProfile.list_for_chat(session, conversation)
+        profiles = await BrowserProfile.list_allowed(
+            session, account=conversation.account, conversation=conversation
+        )
         if browser := await cls._load_in_chat(_chat_key(conversation.id), profiles):
             return browser
         raise exceptions.AgentBrowserGoneError
@@ -239,7 +284,9 @@ class AgentBrowser:
         page of a site with no profile, or with one that is not Ready, needs no
         permission."""
         host = get_page_host(url)
-        profiles = await BrowserProfile.list_for_chat(session, conversation)
+        profiles = await BrowserProfile.list_allowed(
+            session, account=conversation.account, conversation=conversation
+        )
         profile = await BrowserProfile.lookup(session, account=conversation.account, host=host)
         login = profile if profile and profile.is_ready else None
         if login and login.id not in profiles:
@@ -251,24 +298,16 @@ class AgentBrowser:
         # own for a moment, so no tool uses the browser at that time.
         async with lock(f"lock:{record_key}"):
             browser = await cls._load_in_chat(record_key, profiles)
-            if browser and login and not browser.holds(login):
-                try:
-                    async with sandbox_client.attach(host_id=browser.host_id) as box:
-                        await sessions.add_login(box, login)
-                except (exceptions.BrowserLaunchError, asyncssh.Error, OSError, HostGone) as error:
-                    # A browser that cannot take the login is dead. The new one starts
-                    # with the login.
-                    logger.warning(
-                        "the browser in sandbox host %s took no login: %r", browser.host_id, error
-                    )
-                    await browser.close()
-                    browser = None
-                else:
-                    browser.logins[login.id] = _get_login(login)
-                    await login.mark_used()
             if not browser:
-                browser = await cls._open_in_chat(conversation, profiles, record_key)
-            browser.login_site = login and login.site
+                browser = cls(
+                    record_key,
+                    None,
+                    secrets.token_urlsafe(32),
+                    site=None,
+                    recording_id=uuid7_str(),
+                    conversation_id=conversation.id,
+                )
+            await browser.open(profiles, login)
             await browser.save(constants.CHAT_BROWSER_IDLE_SECONDS)
         return browser, profile
 
@@ -296,51 +335,138 @@ class AgentBrowser:
             return
         return browser
 
-    @classmethod
-    async def _open_in_chat(
-        cls, conversation: "Conversation", profiles: dict[str, BrowserProfile], record_key: str
-    ) -> "AgentBrowser":
-        """Start the browser of the chat with the login of each Ready profile of
-        ``profiles``. No block holds it, because each tool call is its own request. Its
-        state is never saved back to a profile. The caller saves its record."""
-        logins = [profile for profile in profiles.values() if profile.is_ready]
-        token = secrets.token_urlsafe(32)
-        env, proxy = sessions.get_launch_options(
-            sessions.EACH_HOST,
-            client=BrowserClient.PINCHTAB,
-            token=token,
-            read_only=False,
-            is_recorded=True,
-        )
-        # The browser holds more than one login, so Read only holds for each login by
-        # itself: the launcher drops only the requests to the domains of these logins.
-        env["DRUKS_BROWSER_READ_ONLY_LOGINS"] = json.dumps(
-            {profile.id: profile.site for profile in logins if profile.is_read_only}
-        )
-        host_id = await sessions.open_browser(
-            None, logins, env=env, proxy=proxy, lease_seconds=constants.CHAT_BROWSER_LEASE_SECONDS
-        )
-        for profile in logins:
+    async def open(self, profiles: dict[str, BrowserProfile], login: BrowserProfile | None) -> None:
+        """Make the browser ready for a page whose site has ``login``, or has none. A
+        browser with no box starts here, with the login of each Ready profile of
+        ``profiles``. No block holds the box, because each tool call is its own request.
+        A login that the person allowed after the start, or signed in to again, goes
+        into the open browser here, and its open pages and its other logins stay. The
+        caller holds the lock of the record: the add of a login opens a tab of its own
+        for a moment, so no tool uses the browser at that time. The caller saves the
+        record."""
+        new_logins = []
+        if self.host_id and login and not self.holds(login):
+            try:
+                async with sandbox_client.attach(host_id=self.host_id) as box:
+                    await sessions.add_login(box, login)
+            except (exceptions.BrowserLaunchError, asyncssh.Error, OSError, HostGone) as error:
+                # The browser of a step fails its step, as a borrowed browser does.
+                if not self.conversation_id:
+                    raise
+                # A browser of a chat that cannot take the login is dead. The new one
+                # starts with the login.
+                logger.warning(
+                    "the browser in sandbox host %s took no login: %r", self.host_id, error
+                )
+                await self.close()
+                self.host_id = None
+                self.recording_id = uuid7_str()
+                self.names = {}
+            else:
+                new_logins = [login]
+        if not self.host_id:
+            new_logins = [profile for profile in profiles.values() if profile.is_ready]
+            env, proxy = sessions.get_launch_options(
+                sessions.EACH_HOST,
+                client=BrowserClient.PINCHTAB,
+                token=self.token,
+                read_only=self.is_read_only,
+                is_recorded=True,
+            )
+            # The browser holds more than one login, so Read only holds for each login by
+            # itself: the launcher drops only the requests to the domains of these logins.
+            env["DRUKS_BROWSER_READ_ONLY_LOGINS"] = json.dumps(
+                {profile.id: profile.site for profile in new_logins if profile.is_read_only}
+            )
+            self.host_id = await sessions.open_browser(
+                None,
+                new_logins,
+                env=env,
+                proxy=proxy,
+                headless=self.is_headless,
+                lease_seconds=(
+                    constants.CHAT_BROWSER_LEASE_SECONDS
+                    if self.conversation_id
+                    else SANDBOX_HOST_LEASE_SECONDS
+                ),
+            )
+            self.logins = {}
+        for profile in new_logins:
+            self.logins[profile.id] = _get_login(profile)
             await profile.mark_used()
-        return cls(
-            record_key,
-            host_id,
-            token,
-            site=None,
-            recording_id=uuid7_str(),
-            conversation_id=conversation.id,
-            logins={profile.id: _get_login(profile) for profile in logins},
-        )
+            # Only the person of a profile sees the recording of a step that used it.
+            if self.agent_call_id and not profile.is_shared:
+                self.profile_id = profile.id
+        self.login_site = login and login.site
+
+    async def request_profile(self, profile: BrowserProfile) -> dict[str, str]:
+        """Note that the agent of a step needs ``profile`` from its person, and return the
+        answer of the tool. A tool call cannot wait for a person. The workflow asks
+        when the step ends: for an Allow when the profile is Ready, else for a sign-in."""
+        self.needed_profile_id = profile.id
+        await self.save()
+        action = "allow the workflow to use the profile for" if profile.is_ready else "sign in to"
+        return {
+            "result": f"End your turn. Druks will ask the person to {action} {profile.site}. "
+            "The step will start again after the answer."
+        }
 
     def holds(self, profile: BrowserProfile) -> bool:
-        """Whether the browser of a chat holds the login of the profile, with the state
-        that the profile has now."""
+        """Whether the browser holds the login of the profile, with the state that the
+        profile has now."""
         return self.logins.get(profile.id) == _get_login(profile)
 
     async def close(self) -> None:
-        """Release the box of the browser and drop its record."""
-        await sandbox_client.release(host_id=self.host_id)
+        """Release the box of the browser and drop its record. The browser of a step
+        first saves the state of each login that it holds back to its profile, but not
+        to a profile with Read only on. No lock holds a profile: when two steps end at
+        the same time, the later one wins. A login that Druks cannot save keeps the
+        state of its profile, because the agent has finished its work. The state of the
+        browser of a chat is never saved back."""
         await get_client().delete(self.record_key)
+        if not self.host_id:
+            return
+        try:
+            if self.logins and not self.conversation_id:
+                async with (
+                    sandbox_client.attach(host_id=self.host_id) as box,
+                    session_scope() as session,
+                ):
+                    for profile_id in self.logins:
+                        profile = await session.get(BrowserProfile, profile_id)
+                        # A profile that another step found signed out keeps that status.
+                        # A profile that the person signed in to again keeps the new state.
+                        if profile.is_ready and not profile.is_read_only and self.holds(profile):
+                            try:
+                                state = await sessions.export_state(box, profile.site, profile)
+                            except (
+                                exceptions.BrowserExportError,
+                                asyncssh.Error,
+                                OSError,
+                            ) as error:
+                                # The logins that Druks saved before this one stay saved.
+                                logger.warning(
+                                    "Druks did not save the login for %s from sandbox host %s: %r",
+                                    profile.site,
+                                    self.host_id,
+                                    error,
+                                )
+                                continue
+                            await profile.store_payload(state, is_sign_in=False)
+        # The sandbox service and the host raise a RuntimeError when the box has no
+        # address or the service refuses the request.
+        except (
+            HarnessSandboxProvisioningError,
+            HostGone,
+            RuntimeError,
+            asyncssh.Error,
+            OSError,
+        ) as error:
+            logger.warning(
+                "Druks saved no login of the browser in sandbox host %s: %r", self.host_id, error
+            )
+        finally:
+            await sandbox_client.release(host_id=self.host_id)
 
     async def save(self, seconds: int | None = None) -> None:
         """Write the record, which lasts ``seconds``. Without them, a record that is still
@@ -354,6 +480,9 @@ class AgentBrowser:
             "conversation_id": self.conversation_id,
             "agent_call_id": self.agent_call_id,
             "is_headless": self.is_headless,
+            "is_read_only": self.is_read_only,
+            "workflow": self.workflow,
+            "needed_profile_id": self.needed_profile_id,
             "logins": self.logins,
             "login_site": self.login_site,
             "names": self.names,
@@ -369,11 +498,12 @@ class AgentBrowser:
     @asynccontextmanager
     async def pinchtab(self):
         """The bridge in the browser's box. One tool at a time: a harness can call two at
-        once, and both would open a tab. When Chrome or its box dies, a chat's
+        once, and both would open a tab. The request of a key of an agent call holds the
+        lock of its record already. When Chrome or its box dies, a chat's
         browser closes, and the next browser_navigate starts a new one."""
         try:
             async with (
-                lock(f"lock:{self.record_key}"),
+                lock(f"lock:{self.record_key}") if self.conversation_id else nullcontext(),
                 sandbox_client.attach(host_id=self.host_id) as browser,
                 PinchTab.connect(browser, self.token) as pinchtab,
             ):

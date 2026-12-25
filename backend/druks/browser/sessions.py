@@ -30,7 +30,6 @@ from druks.browser.pinchtab import PinchTab
 from druks.db import db_session
 from druks.exceptions import LockHeldError
 from druks.locks import lock
-from druks.registry import Registry
 from druks.sandbox.client import sandbox_client
 from druks.sandbox.constants import SANDBOX_HOST_LEASE_SECONDS
 from druks.sandbox.datastructures import Sandbox
@@ -87,9 +86,7 @@ class BrowserSession:
     # profile with Read only on does. The login window is unaffected.
     read_only: bool = False
     # ``name`` is ``<app>.<attribute>``; ``app`` is the name of that App.
-    # __set_name__ reads both from the class. The loader names the session of an
-    # instruction of a manifest file by the id of the instruction. Its ``app`` is the
-    # app of an App file, or the name of a Workflow file or a Step file.
+    # __set_name__ reads both from the class.
     name: str = field(init=False, default="")
     app: str = field(init=False, default="")
 
@@ -106,14 +103,15 @@ class BrowserSession:
             )
 
     def __set_name__(self, owner: type, attr: str) -> None:
-        self.register(owner.browser_sessions, f"{owner.name}.{attr}", app=owner.name)
+        self.name = f"{owner.name}.{attr}"
+        self.app = owner.name
+        owner.browser_sessions.register(self)
 
-    def register(self, registry: Registry, name: str, *, app: str) -> None:
-        """File the session in ``registry`` under ``name``. ``app`` is the name of the App
-        or of the manifest file that holds it. The Browsers pane lists the site for it."""
-        self.name = name
-        self.app = app
-        registry.register(self)
+    @property
+    def is_multi_site(self) -> bool:
+        """Whether the browser opens each site, with the logins of its person, as the
+        browser of an instruction of a manifest file does."""
+        return self.site == EACH_HOST
 
     @property
     def initial_status(self) -> BrowserSessionStatus:
@@ -270,7 +268,9 @@ class BrowserSession:
                         error.profile_id = profile.id
                     raise
                 if self.persist:
-                    await profile.store_payload(await export_state(browser, self.site, profile))
+                    await profile.store_payload(
+                        await export_state(browser, self.site, profile), is_sign_in=False
+                    )
 
 
 def get_launch_options(
@@ -299,9 +299,9 @@ def get_launch_options(
     settings = get_settings()
     proxy = ""
     # With no site, only the rules of the container keep the browser on public
-    # addresses, and they do not see what a proxy reaches. The browser of a chat holds
-    # logins, and a site must see a login from the IP of its sign-in. So it names
-    # EACH_HOST and uses the proxy.
+    # addresses, and they do not see what a proxy reaches. The browser of a chat and
+    # that of a step of a manifest file hold logins, and a site must see a login from
+    # the IP of its sign-in. So each names EACH_HOST and uses the proxy.
     if site and settings.browser.proxy_scope == "all":
         env["TZ"] = settings.browser.timezone
         proxy = settings.browser.proxy.get_secret_value()
@@ -314,13 +314,14 @@ async def open_browser(
     *,
     env: dict[str, str],
     proxy: str,
+    headless: bool = False,
     lease_seconds: int = SANDBOX_HOST_LEASE_SECONDS,
 ) -> str:
     """Start a browser with the state of each profile that no block holds, for a web
     request or a tool call, and return its host id. ``name`` is the site of the browser.
-    The browser of a chat has none. The caller releases the host, and Drukbox
+    An agent can open each site. The caller releases the host, and Drukbox
     reaps it after ``lease_seconds``. A request is not a run, so it does not wait for a
-    template build. It runs headed, as the sign-in window that made the login does: a
+    template build. By default it runs headed, as the sign-in window does. A
     site that sees one login from a headed and a headless browser can sign it out."""
     try:
         template = await get_template_id(BrowserSession.sandbox, wait=False)
@@ -333,7 +334,7 @@ async def open_browser(
     except Exception as error:
         raise BrowserLaunchError(name, str(error)) from error
     try:
-        await launch(browser, name, profiles, headless=False, env=env, proxy=proxy)
+        await launch(browser, name, profiles, headless=headless, env=env, proxy=proxy)
     except BaseException:
         await sandbox_client.release(host_id=browser.id)
         raise

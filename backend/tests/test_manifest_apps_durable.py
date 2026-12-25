@@ -103,7 +103,7 @@ from druks.services.postiz.client import PostizClient
 from druks.services.routes import set_connection_apps
 from druks.services.slack import Slack
 from druks.services.slack.client import SlackClient
-from druks.settings import Settings, configure_settings, get_settings
+from druks.settings import Settings, Urls, configure_settings, get_settings
 from druks.signals import publish
 from druks.skills.datastructures import InstalledSkill
 from druks.skills.models import SkillCollection
@@ -1835,7 +1835,11 @@ async def runtime(tmp_path_factory):
     service_registry.register(import_module("druks.services.postiz").Postiz)
     service_registry.register(import_module("druks.services.instagram").Instagram)
     service_registry.register(import_module("druks.services.facebook_pages").FacebookPages)
-    configure_settings(Settings(database_url=URL, data_dir=data_dir))  # pyright: ignore[reportCallIssue]
+    configure_settings(
+        Settings(  # pyright: ignore[reportCallIssue]
+            database_url=URL, data_dir=data_dir, urls=Urls(mcp_url="https://druks.example/mcp")
+        )
+    )
     loader.load_installed_apps()
     workflow = get_workflow("run_peers.score_peer")
 
@@ -3058,7 +3062,7 @@ async def test_each_agent_step_gets_the_mcp_servers_of_the_services_that_it_keep
     assert [
         [server.name for server in call.kwargs["mcp_servers"]]
         for call in box.run_agent.await_args_list
-    ] == [["tracker", "notes"], ["notes"]]
+    ] == [["tracker", "notes", "browser"], ["notes", "browser"]]
 
 
 async def test_a_workflow_whose_agent_is_private_fails_before_a_box(runtime, box, scout):
