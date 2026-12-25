@@ -6,7 +6,7 @@ import yaml
 from druks.accounts.models import Account
 from druks.manifests.check import check_manifests
 from druks.manifests.exceptions import ManifestError
-from druks.testing import asgi_client
+from druks.testing import asgi_client, seed_run
 from sqlalchemy import event
 from test_manifest_apps import (
     add_row,
@@ -19,6 +19,8 @@ from test_manifest_apps import (
     store_file,
 )
 from test_manifest_counts import TRACKER
+from test_manifest_row_status import DESK as REPLY_DESK
+from test_manifest_row_status import add_lead, add_reply
 
 DESK = """
 records:
@@ -52,9 +54,138 @@ workflows:
 """
 
 
+GROUPED_DESK = REPLY_DESK.replace(
+    "  - name: Lead",
+    "  - name: Lead\n    views: [{table: {group: status, sort: [company]}}]",
+).replace("[New, Won]", "[Won, New]")
+
+
 async def get_lead_table(client, name):
     page = (await client.get(f"/api/{name}/pages/lead")).json()
     return page["blocks"][0]["blocks"][0]
+
+
+async def test_status_groups_put_work_before_choices_then_other_words_in_order(
+    manifests, declared_services, druks_db
+):
+    """The list uses the state of each lead even without a status column."""
+    desk = GROUPED_DESK.replace("    views:", "    columns: [company]\n    views:")
+    records = await load_records(manifests, druks_db, "by_status", desk)
+    ana = await Account.get_or_create(druks_db, "ana@example.com")
+    for company, stage in [
+        ("Acme", "New"),
+        ("Beta", "Trial"),
+        ("Cove", "Won"),
+        ("Dune", "Won"),
+        ("Bay", "Won"),
+        ("Echo", "Cold"),
+    ]:
+        await add_row(druks_db, records.Lead, {"company": company, "stage": stage})
+    for company, state in [("Fox", "running"), ("Hill", "failed"), ("Lake", "parked")]:
+        lead_id = await add_row(druks_db, records.Lead, {"company": company, "stage": "New"})
+        lead = await druks_db.get(records.Lead, lead_id)
+        if state == "parked":
+            await seed_question(druks_db, "by_status.follow_up", lead, ana)
+        else:
+            await seed_run(druks_db, kind="by_status.follow_up", subject=lead, state=state)
+
+    async with call_as(ana) as client:
+        table = await get_lead_table(client, "by_status")
+
+    assert [(row["group"], row["cells"][0]["text"]) for row in table["rows"]] == [
+        ("Needs you", "Lake"),
+        ("Failed", "Hill"),
+        ("Working", "Fox"),
+        ("Won", "Bay"),
+        ("Won", "Cove"),
+        ("Won", "Dune"),
+        ("New", "Acme"),
+        ("Cold", "Echo"),
+        ("Trial", "Beta"),
+    ]
+
+
+async def test_needs_you_shows_the_longest_wait_first(manifests, declared_services, druks_db):
+    """The time of the question comes before ``sort`` in "Needs you"."""
+    records = await load_records(manifests, druks_db, "by_wait", GROUPED_DESK)
+    ana = await Account.get_or_create(druks_db, "ana@example.com")
+    for company, hour in [("Beta", 11), ("Zed", 9), ("Acme", 10)]:
+        lead_id = await add_row(druks_db, records.Lead, {"company": company})
+        lead = await druks_db.get(records.Lead, lead_id)
+        question = await seed_question(druks_db, "by_wait.follow_up", lead, ana)
+        question.input_requested_at = datetime(2026, 1, 1, hour, tzinfo=UTC)
+    await druks_db.flush()
+
+    async with call_as(ana) as client:
+        table = await get_lead_table(client, "by_wait")
+
+    assert [(row["group"], row["cells"][0]["text"]) for row in table["rows"]] == [
+        ("Needs you", "Zed"),
+        ("Needs you", "Acme"),
+        ("Needs you", "Beta"),
+    ]
+
+
+async def test_a_lead_moves_to_needs_you_when_a_reply_waits(manifests, declared_services, druks_db):
+    """A fresh read puts the lead under the state of its reply."""
+    records, lead = await add_lead(manifests, druks_db, "reply_group", GROUPED_DESK)
+    reply = await add_reply(druks_db, records, lead)
+    ana = await Account.get_or_create(druks_db, "ana@example.com")
+    async with call_as(ana) as client:
+        before = await get_lead_table(client, "reply_group")
+        await seed_question(druks_db, "reply_group.review_reply", reply, ana)
+        after = await get_lead_table(client, "reply_group")
+
+    assert before["rows"][0]["group"] == "Won"
+    [row] = after["rows"]
+    assert row["group"] == "Needs you"
+    assert row["cells"][-1]["status"]["row"]["label"] == "Quote"
+
+
+async def test_leads_with_no_status_come_last(manifests, declared_services, druks_db):
+    """A lead with no word follows the words of a field without choices."""
+    desk = GROUPED_DESK.replace("choices: [Won, New]", "type: text")
+    records = await load_records(manifests, druks_db, "empty_status", desk)
+    await add_row(druks_db, records.Lead, {"company": "Acme"})
+    await add_row(druks_db, records.Lead, {"company": "Beta", "stage": "Won"})
+    await add_row(druks_db, records.Lead, {"company": "Cove", "stage": "New"})
+
+    async with asgi_client(mount_app_files()) as client:
+        table = await get_lead_table(client, "empty_status")
+
+    assert [row["group"] for row in table["rows"]] == ["New", "Won", "No value for Status"]
+
+
+async def test_status_groups_use_the_same_number_of_queries_for_one_lead_and_many(
+    manifests, declared_services, druks_db
+):
+    """A read gets the state of the listed replies in batches."""
+    records = await load_records(manifests, druks_db, "group_reads", GROUPED_DESK)
+    queries = []
+
+    def record_query(connection, cursor, statement, parameters, context, executemany):
+        """Record each statement that the page sends to the database."""
+        queries.append(statement)
+
+    connection = druks_db.bind.sync_connection
+    counts = []
+    async with asgi_client(mount_app_files()) as client:
+        for companies in (["Acme"], ["Beta", "Cove", "Dune"]):
+            for company in companies:
+                lead_id = await add_row(druks_db, records.Lead, {"company": company})
+                lead = await druks_db.get(records.Lead, lead_id)
+                reply = await add_reply(druks_db, records, lead)
+                await seed_run(druks_db, kind="group_reads.review_reply", subject=reply)
+            queries.clear()
+            event.listen(connection, "before_cursor_execute", record_query)
+            try:
+                table = await get_lead_table(client, "group_reads")
+            finally:
+                event.remove(connection, "before_cursor_execute", record_query)
+            counts.append(len(queries))
+
+    assert [row["group"] for row in table["rows"]] == ["Working"] * 4
+    assert 0 < counts[0] == counts[1]
 
 
 async def test_groups_follow_the_choices_and_keep_priority_inside_each_group(
@@ -318,7 +449,7 @@ async def test_chips_and_a_path_each_read_the_listed_rows_once(
         ({"views": [{"calendar": {}}]}, "views.0.calendar: The format has no key"),
         ({"views": [{"table": {}}, {"table": {}}]}, "Give 'table' once"),
         ({"views": [{"table": {"group": "team"}}]}, "'team' cannot group"),
-        ({"views": [{"table": {"group": "status"}}]}, "'status' cannot group"),
+        ({"views": [{"table": {"group": "status"}}]}, "No workflow works on 'Product'"),
         ({"views": [{"table": {"group": "first"}}]}, "'first' cannot group"),
         ({"views": [{"table": {"sort": ["-roadmap"]}}]}, "'-roadmap' cannot order"),
         ({"views": [{"table": {"sort": ["missing"]}}]}, "'missing' cannot order"),

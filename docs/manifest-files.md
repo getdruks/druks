@@ -1750,7 +1750,7 @@ records:
       - {name: called_at, type: time}
 ```
 
-`group` names one field. With `choices`, each value heads a group in the
+`group` names one field or `status`. With `choices`, each value heads a group in the
 order of the choices. A `time` field gives one group per day in the time
 zone of the person who reads the list. The oldest day comes first. Put
 that field first in `sort` with a minus sign to show the newest day first.
@@ -1763,6 +1763,14 @@ list. Druks uses the next field when two values are equal. A minus sign
 puts the largest value first. Give a counted field or a field that holds
 one text, number, true or false, or time. With no `sort`, each group keeps
 the default order.
+
+On a record with a workflow, use `group: status` to group rows by the state
+they show. A row can take its state from a row it lists. **Needs you** comes
+first, then **Failed**, then **Working**. In **Needs you**, the questions
+for the person who reads the list come first, the longest wait first, and
+`sort` orders the rest. The words of the field with `status: true` follow in
+the order of its `choices`. Druks puts all other words in alphabetical order
+after the choices. Rows with no word come last.
 
 `columns` gives the columns of the list and their order. Each entry takes
 one of three forms.

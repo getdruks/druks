@@ -838,8 +838,9 @@ async def get_table(
     small line under its value. A path through a list shows the values of the listed
     rows as words. The record list shows the rows that a row lists as chips, and the
     picture of the ``image`` field before the title. The ``table`` view of the record
-    gives each row its group: the value of a field with choices, or the day of a time in
-    the timezone of ``account``. Under its day, a time shows the hour only.
+    gives each row its group: the value of a field with choices, the day of a time in
+    the timezone of ``account``, or the state of the row, in the order of
+    ``get_status_groups``. Under its day, a time shows the hour only.
 
     On the page of an owner, ``list_field`` names the table and each row shows the fields
     outside the columns in its detail. A row with a title field omits the key field from
@@ -865,6 +866,10 @@ async def get_table(
     table = spec.Table() if list_field else record.table
     zone = ZoneInfo(model.get_local_timezone(account))
     today = datetime.now(zone).date()
+    if table.group == "status":
+        states = await get_status_groups(model, manifest, rows, account)
+        rows_by_id = {row.id: row for row in rows}
+        rows = [rows_by_id[row_id] for row_id in states]
     title = list_field.get_label() if list_field else ""
     heading = record.title_field or record.key_field
     heading_name = heading.name if heading else "key"
@@ -890,7 +895,9 @@ async def get_table(
     for row in rows:
         group = ""
         day = None
-        if table.group:
+        if table.group == "status":
+            group = states[row.id] or "No value for Status"
+        elif table.group:
             field = fields[table.group]
             value = actions.read_value(model, field.name, row)
             if not value:
@@ -962,6 +969,37 @@ async def get_table(
         rows=table_rows,
         empty=ui.EmptyState(f"No {title or label} yet."),
     )
+
+
+async def get_status_groups(
+    model, manifest: spec.App, rows: list, account: Account | None
+) -> dict[int, str]:
+    """The word of the state that each row of ``rows`` shows, by the id of the row, in
+    the order of the groups of ``group: status``: "Needs you", "Failed", the word for
+    work in progress, then the words of the ``status`` field in the order of its
+    choices, then its other words in their order, and the rows with no word last. A row
+    with no state of its own is in the group of the state that it takes from a row that
+    it lists. The rows of one group keep the order of ``rows``."""
+    app = registry.get_app(manifest.name)
+    identities = [(model.subject_type, str(row.id)) for row in rows]
+    statuses = await app.get_statuses_for_subjects(db_session(), identities, account)
+    words = {}
+    for row, identity in zip(rows, identities, strict=True):
+        # The head of a group is the word alone, with no name of a listed row.
+        status = statuses[identity].model_dump(mode="json", exclude={"row"})
+        value = get_row_status(model.record, row).model_copy(update={"status": status})
+        words[row.id] = value.to_markdown()
+    heads = ["Needs you", "Failed", "Working"]
+    field = model.record.status_field
+    if field:
+        heads.extend(field.choices)
+    order = {}
+    for row_id, word in words.items():
+        if word in heads:
+            order[row_id] = (heads.index(word), "")
+        else:
+            order[row_id] = (len(heads) + (not word), word)
+    return {row_id: words[row_id] for row_id in sorted(words, key=order.get)}
 
 
 def get_cell_text(cell: ui.Value, zone: ZoneInfo, day: date | None) -> str:
