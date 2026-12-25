@@ -66,6 +66,13 @@ READ_ONLY_MESSAGE = (
     "Before you try to act, tell the person. Read only is a switch of the profile in "
     "Browsers. The person turns it off on a profile of their own, and an admin on a shared one."
 )
+# Added to the answer of browser_navigate in a chat when nobody is signed in to the
+# profile that the person has for the site. The page then opens with no profile.
+NOT_SIGNED_IN_MESSAGE = (
+    "Nobody is signed in to the browser profile for {site}, so the page opened with nobody "
+    "signed in. When the task needs a sign-in, call browser_sign_in. It asks the person to "
+    "sign in."
+)
 # What the agent does when its reply shows the browser card, with the card's button and
 # what the person does with it.
 CARD_MESSAGE = (
