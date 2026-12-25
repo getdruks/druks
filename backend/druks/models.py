@@ -328,7 +328,7 @@ class StoredSubject(Model):
             self.subject_type,
             str(self.id),
             workflows=workflows,
-            account=await Account.get_caller(session),
+            account=await Account.get_current(session),
         )
 
     @classmethod
@@ -345,7 +345,7 @@ class StoredSubject(Model):
             cls.subject_type,
             [str(subject_id) for subject_id in subject_ids],
             workflows=cls._list_app_workflows(),
-            account=await Account.get_caller(session),
+            account=await Account.get_current(session),
         )
 
     @classmethod

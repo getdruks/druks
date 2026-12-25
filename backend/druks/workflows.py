@@ -2253,7 +2253,7 @@ class Workflow:
                     and not is_following_event.get()
                     and not DBOS.workflow_id
                     and not current_schedule_id.get()
-                    and (caller := await Account.get_caller(session))
+                    and (caller := await Account.get_current(session))
                 ):
                     facts["person"] = caller.username
                 await Event.emit(

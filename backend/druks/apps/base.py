@@ -323,17 +323,24 @@ class App:
         )
 
     @classmethod
-    async def _get_dump_context(
+    async def _get_serialization_context(
         cls, session: AsyncSession, shown: "Page | Stack", account: "Account | None"
     ) -> dict:
         """What the blocks of ``shown`` read when Druks serves them: where the work on
         each subject stands, from the runs of this app, and what happened to the subject
         of each ``SubjectActivity``, from the facts of this app."""
-        from druks.durable import reads
+        from druks import ui
+        from druks.events.reads import get_activity_for_subjects
+        from druks.ui.blocks import iter_parts
 
+        # Two blocks can show one subject with two limits. One read serves the longer one.
+        limits = {}
+        for block in iter_parts(shown.blocks, ui.SubjectActivity):
+            identity = (block.subject.subject_type, block.subject.subject_id)
+            limits[identity] = max(limits.get(identity, 0), block.limit)
         return {
             "statuses": await cls.get_statuses_for_subjects(session, shown.subjects(), account),
-            "activity": await reads.get_activity_for_blocks(session, cls, shown.blocks, account),
+            "activity": await get_activity_for_subjects(session, cls, limits, account),
         }
 
     @classmethod
@@ -349,8 +356,8 @@ class App:
         if ask.get("presentation") == "in_app" and (
             stack := ui.Stack.from_context(ask.get("context", ""))
         ):
-            account = await Account.get_caller(session)
-            context = await cls._get_dump_context(session, stack, account)
+            account = await Account.get_current(session)
+            context = await cls._get_serialization_context(session, stack, account)
             ask["context"] = [
                 block.model_dump(mode="json", by_alias=True, context=context)
                 for block in stack.blocks
@@ -627,7 +634,7 @@ class App:
                     return ui.TextValue(value)
             return ui.TextValue("")
 
-        account = await Account.get_caller(db_session())
+        account = await Account.get_current(db_session())
         sections = []
         for subject_class in cls.subjects():
             subject_type = subject_class.subject_type
@@ -719,8 +726,8 @@ class App:
             except ValueError as error:
                 raise PageContractError(cls.name, declaration.name, str(error)) from error
             session = db_session()
-            account = await Account.get_caller(session)
-            context = await cls._get_dump_context(session, page, account)
+            account = await Account.get_current(session)
+            context = await cls._get_serialization_context(session, page, account)
             return JSONResponse(page.model_dump(mode="json", by_alias=True, context=context))
 
         return read_page

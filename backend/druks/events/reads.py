@@ -5,9 +5,10 @@ from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from druks.durable.models import Artifact, Run
+from druks.durable.schemas import get_display_label
 from druks.events.feed import FeedDestinations
 from druks.events.models import Event
-from druks.registry import get_app
+from druks.registry import get_app, get_workflow
 
 if TYPE_CHECKING:
     from druks.accounts.models import Account
@@ -46,3 +47,51 @@ async def get_destinations(session: AsyncSession, event: Event) -> FeedDestinati
         is_run_available=bool(run_id),
         is_artifact_available=bool(artifact_id),
     )
+
+
+async def get_activity_for_subjects(
+    session: AsyncSession,
+    app: "type[App]",
+    limits: dict[tuple[str, str], int],
+    account: "Account | None",
+) -> dict[tuple[str, str], list[dict]]:
+    """What happened to each subject in ``limits``, newest first: at most as many entries
+    as its limit, and none for a subject that ``account`` cannot see. An entry of a related
+    subject, as ``list_related_subjects`` gives them, has its key and identity in ``row``."""
+    subject_classes = {subject.subject_type: subject for subject in app.subjects()}
+    activity = {}
+    for identity, limit in limits.items():
+        subject_type, subject_id = identity
+        entries = activity[identity] = []
+        # A page can name a subject of another app. This app has no facts about it.
+        subject_class = subject_classes.get(subject_type)
+        if not subject_class:
+            continue
+        subject = await subject_class.get_or_none(id=subject_id)
+        if not subject or not subject.is_visible_to(account):
+            continue
+        related = {
+            (row.subject_type, str(row.id)): row
+            for row in await subject.list_related_subjects(account)
+        }
+        statement = Event.select_activity(app.name, [identity, *related], limit)
+        for event in await session.scalars(statement):
+            kind = event.payload["kind"]
+            entry = {
+                "when": event.created_at.isoformat(),
+                "topic": event.type,
+                "facts": event.payload,
+                "workflow_label": get_display_label(kind),
+                "subject_label": get_display_label(event.subject_type),
+            }
+            # An old fact can outlive its workflow, or what its workflow was about.
+            if workflow := get_workflow(kind):
+                entry["workflow_label"] = workflow.get_label()
+                entry["subject_label"] = workflow.get_subject_label() or entry["subject_label"]
+            if row := related.get((event.subject_type, event.subject_id)):
+                entry["row"] = {
+                    "key": row.key,
+                    "subject": {"subject_type": event.subject_type, "subject_id": event.subject_id},
+                }
+            entries.append(entry)
+    return activity

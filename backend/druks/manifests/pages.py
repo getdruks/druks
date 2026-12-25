@@ -52,7 +52,7 @@ async def get_overview_page(app: type[App]) -> ui.Page:
     rows whose work failed, the rows that come next in each list with a calendar, and
     those workflows. The numbers of the app stand above them."""
     manifest = app.manifest
-    account = await Account.get_caller(db_session())
+    account = await Account.get_current(db_session())
     questions, failures = await get_overview_rows(app, account)
     blocks = []
     for title, detail, rows in (
@@ -439,7 +439,7 @@ async def get_list_page(
     module = sys.modules[f"{app.package}.manifest"]
     model = getattr(module, record.name)
     session = db_session()
-    account = await Account.get_caller(session)
+    account = await Account.get_current(session)
     if is_home:
         # A view can leave out rows that have no number or time.
         visible = select(model).where(model.is_visible_to(account)).limit(2)
@@ -785,7 +785,7 @@ async def get_sign_in_field(service, shared: dict, value: str) -> ui.SelectField
     """A select of the live sign-ins of the caller to ``service``, on the sign-in named
     ``value``. A body takes the login of a sign-in, so a sign-in with no login is no
     option. ``shared`` holds what each field of the form takes."""
-    account = await Account.get_caller(db_session())
+    account = await Account.get_current(db_session())
     connections = await service.list_for_account(account)
     options = [
         ui.Option(connection.login, value=connection.login)
@@ -1804,7 +1804,7 @@ async def get_row_and_head(
 
 async def get_activity_tab(app: type[App], record: spec.Record, row_id: int) -> ui.Page:
     """The activity of the row ``row_id`` of ``record``."""
-    account = await Account.get_caller(db_session())
+    account = await Account.get_current(db_session())
     row, _, _, head = await get_row_and_head(app, record, row_id, account)
     return schemas.RecordPage(**head, blocks=[ui.Card(blocks=[ui.SubjectActivity(row)])])
 
@@ -1821,7 +1821,7 @@ async def get_list_tab(
     """The rows that the row ``row_id`` of ``record`` lists in ``list_field``, with the
     views of the listed record. The address of the tab selects the ``view_kind`` and the
     calendar ``month``."""
-    account = await Account.get_caller(db_session())
+    account = await Account.get_current(db_session())
     row, _, _, head = await get_row_and_head(app, record, row_id, account)
     listed = row.get_model(list_field.type)
     shown = listed.record.get_view(view_kind)
@@ -1856,7 +1856,7 @@ async def get_record_page(app: type[App], record: spec.Record, row_id: int) -> u
     question or failure, while Druks works on the row or after the work stopped."""
     manifest = app.manifest
     module = sys.modules[f"{app.package}.manifest"]
-    account = await Account.get_caller(db_session())
+    account = await Account.get_current(db_session())
     row, work, values, head = await get_row_and_head(app, record, row_id, account)
     records = row.records
     entries = actions.list_edit_entries(record, records)

@@ -10,8 +10,8 @@ PAUSE_QUEUE = "druks_chat_pauses"
 # Delivery retries on its own schedule, fully decoupled from run lifecycles.
 NOTIFICATIONS_QUEUE = "druks_notifications"
 # The claim in Redis of the one answer that a round of a question takes, and how long it
-# lasts. A run takes its answer and leaves the question well inside that time. A process
-# that dies with the claim blocks the round no longer than that.
+# lasts. A run takes its answer and leaves the question well inside that time. A send
+# that fails, or a process that dies with the claim, blocks the round no longer than that.
 ANSWER_CLAIM_KEY = "run:{run}:answer:{parked_at}"
 ANSWER_CLAIM_SECONDS = 60
 # The failure a run records when a newer run replaces it.

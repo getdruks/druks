@@ -1,7 +1,6 @@
 from unittest.mock import AsyncMock
 
 import pytest
-from dbos import DBOS
 from druks.accounts.models import Account
 from druks.api.runs import resume_run
 from druks.api.schemas import ResumeRequest
@@ -175,15 +174,3 @@ async def test_the_route_refuses_an_answer_to_a_round_that_took_another(druks_db
         await resume_run(druks_db, "r1", ResumeRequest(control="approve"))
 
     assert refused.value.status_code == 409
-
-
-async def test_a_send_that_fails_leaves_the_round_open_to_the_next_answer(druks_db, monkeypatch):
-    send = AsyncMock(side_effect=[ConnectionError("The database is away."), None])
-    monkeypatch.setattr(DBOS, "send_async", send)
-    await _park(druks_db)
-    run = await druks_db.get(Run, "r1")
-
-    with pytest.raises(ConnectionError):
-        await run.resume(action="approve")
-
-    assert await run.resume(action="approve")

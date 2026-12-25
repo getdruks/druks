@@ -392,7 +392,7 @@ class RepoWorkspace(Workspace):
         sign-in, gets no hook and credits nobody."""
         author = await self.github.get_bot_git_author()
         dispatcher = None
-        if account := await Account.get_caller(db_session()):
+        if account := await Account.get_current(db_session()):
             sign_ins = await Github.list_for_account(account)
             if sign_ins:
                 dispatcher = Github.get_user_git_author(sign_ins[0])

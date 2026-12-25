@@ -125,7 +125,7 @@ class Subject:
             self.subject_type,
             self.id,
             workflows=workflows,
-            account=await Account.get_caller(session),
+            account=await Account.get_current(session),
         )
 
     @classmethod
@@ -138,7 +138,7 @@ class Subject:
             cls.subject_type,
             list(subject_ids),
             workflows=cls._list_app_workflows(),
-            account=await Account.get_caller(session),
+            account=await Account.get_current(session),
         )
 
     @classmethod

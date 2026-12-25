@@ -909,18 +909,12 @@ class Run(Base):
         # reply. DBOS keeps a consumed notification under its key. A duplicate —
         # concurrent or late — collapses against it instead of buffering FIFO on
         # the topic and ghost-resuming the gate's next round with a stale answer.
-        try:
-            await DBOS.send_async(
-                self.id,
-                fields,
-                topic=self.input_gate,
-                idempotency_key=f"{self.input_gate}:{self.input_requested_at}",
-            )
-        except Exception:
-            # No reply went out, so the round is still open to the next resumer. A
-            # cancelled request keeps the claim: DBOS sends in a thread, which goes on.
-            await get_client().delete(claim)
-            raise
+        await DBOS.send_async(
+            self.id,
+            fields,
+            topic=self.input_gate,
+            idempotency_key=f"{self.input_gate}:{self.input_requested_at}",
+        )
         return True
 
     async def get_subject(self) -> dict[str, str] | None:
@@ -1092,7 +1086,7 @@ class Run(Base):
                 await session.commit()
         subject = await self.get_subject()
         if subject:
-            if caller := await Account.get_caller(self.session):
+            if caller := await Account.get_current(self.session):
                 await Event.emit(
                     self.session,
                     type=WorkflowEvent.RETRIED,

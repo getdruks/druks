@@ -364,7 +364,7 @@ async def test_a_system_call_has_no_caller_even_with_a_default_account(druks_db)
     await Account.get_or_create(druks_db, "operator@example.com")
     token = current_account_id.set(None)
     try:
-        assert not await Account.get_caller(druks_db)
+        assert not await Account.get_current(druks_db)
     finally:
         current_account_id.reset(token)
 
