@@ -1,0 +1,108 @@
+.dui-table-block .dui-table tbody th[scope="rowgroup"] {
+  height: auto;
+  padding: 7px 20px;
+  background: var(--druks-color-surface-subtle);
+  color: var(--druks-color-text-tertiary);
+  font-size: 12.5px;
+  font-weight: 500;
+}
+
+.dui-table-block .dui-table tbody:not(:last-child) tr:last-child > * {
+  border-bottom: 1px solid var(--druks-color-border-default);
+}
+
+.dui-table-block .dui-table:has(th[scope="rowgroup"]) tbody :is(td, th[scope="row"]) {
+  height: 60px;
+}
+
+.dui-table-block .dui-table:has(.dui-illustrated) thead th:not(.dui-table-select):first-of-type,
+.dui-table-block .dui-table:has(.dui-illustrated) thead .dui-table-select + th {
+  width: 43%;
+}
+
+.dui-illustrated {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  padding-block: 12px;
+  min-width: 0;
+}
+
+.dui-illustrated > :last-child {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.dui-illustrated > .dui-link,
+.dui-illustrated .dui-value > :first-child {
+  color: var(--druks-color-text-primary);
+  font-size: 14px;
+  font-weight: 500;
+}
+
+.dui-thumbnail {
+  display: inline-grid;
+  place-items: center;
+  flex: none;
+  width: 44px;
+  height: 44px;
+  object-fit: cover;
+  border-radius: 6px;
+  color: var(--druks-color-text-tertiary);
+  background: var(--druks-color-surface-subtle);
+}
+
+.dui-fact-value .dui-value {
+  min-width: 0;
+  max-width: 100%;
+}
+
+:is(.dui-table, .dui-fact-value) .dui-value .dui-value-desc.dim {
+  display: block;
+  overflow: hidden;
+  color: var(--druks-color-text-tertiary);
+  font-size: 13px;
+  font-weight: 400;
+  line-height: 18px;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.dui-table .dui-chips {
+  position: relative;
+  display: flex;
+  align-items: center;
+  gap: 4px;
+  overflow: clip;
+}
+
+.dui-chips[data-open] { flex-wrap: wrap; }
+.dui-chips [inert] { position: absolute; visibility: hidden; width: max-content; }
+
+.dui-chip {
+  flex: none;
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  min-height: 22px;
+  padding-inline: 6px;
+  border-radius: 6px;
+  background: var(--druks-color-text-primary);
+  color: var(--druks-color-surface);
+  font-size: 12.5px;
+  font-weight: 500;
+  line-height: 18px;
+}
+
+.dui-chips[data-open] .dui-chip {
+  max-width: 100%;
+  white-space: normal;
+  overflow-wrap: anywhere;
+}
+
+.dui-chip .dui-thumbnail { width: 18px; height: 18px; border-radius: 4px; }
+.dui-chip-link { color: inherit; text-decoration: none; }
+.dui-chip-link:hover { text-decoration: underline; }
+.dui-chip:focus-within { outline: 2px solid currentColor; outline-offset: -2px; }
+.dui-chips .dui-chip-count { flex: none; font-size: 13px; font-variant-numeric: tabular-nums; }

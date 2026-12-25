@@ -1,10 +1,11 @@
-import { PanelRightOpen } from 'lucide-react'
-import { useContext, useEffect, useId, useRef, useState, type ReactNode } from 'react'
+import { File, ImageIcon, PanelRightOpen, Play } from 'lucide-react'
+import { useContext, useEffect, useId, useLayoutEffect, useRef, useState, type ReactNode } from 'react'
 
 import type {
   Action,
   ChartSeries,
   Fact,
+  FileSummary,
   ImageBlock,
   Link,
   Menu,
@@ -12,6 +13,7 @@ import type {
   SubjectStatusValue,
   TableColumn,
   TableRow,
+  TextValue,
   Value,
 } from '../api/types'
 import { Markdown } from '../components/Markdown'
@@ -23,6 +25,7 @@ import { ActionButton, ActionMenu } from './Form'
 import { LinkControl } from './LinkControl'
 import { HasTextFormContext } from './pages'
 import { Image, Status } from './RunBlocks'
+import './DataBlocks.css'
 
 // The plot's own coordinates. CSS gives it its real size.
 const PLOT_WIDTH = 300
@@ -35,7 +38,7 @@ export function Datum({ value }: { value: Value }) {
 
   switch (value.value) {
     case 'text':
-      return <TextDatum text={value.text} description={value.description} link={value.link} />
+      return <TextDatum {...value} />
     case 'number':
       return (
         <span className={`dui-number mono dui-number-${value.tone}`}>
@@ -111,15 +114,14 @@ export function SubjectStatus({ value: { status, working, default: fallback }, i
   )
 }
 
-export function WorkflowLine({ status, description, isInCell = false }: {
+export function WorkflowLine({ status, isInCell = false }: {
   status?: SubjectStatusValue['status']
-  description?: string
   isInCell?: boolean
 }) {
   const { absDay, absTime, clockTime } = useFormatters()
   const state = workState(status)
   const { label, triggeredAt, finishedAt } = status ?? {}
-  let line: ReactNode = description
+  let line: ReactNode = null
   if (label && state === 'working' && triggeredAt) {
     line = (
       <>
@@ -142,25 +144,101 @@ export function WorkflowLine({ status, description, isInCell = false }: {
   return <p className="dui-description">{line}</p>
 }
 
-function TextDatum({
-  text,
-  description,
-  link,
-}: {
-  text: string
-  description: string
-  link: Link | null
-}) {
-  const name = link ? <LinkControl link={link} label={text} /> : <span>{text}</span>
-  if (description) {
+/** The small copy of a picture. A file with no small copy shows the mark of its kind. */
+function Thumbnail({ file }: { file: FileSummary }) {
+  const [hasFailed, setHasFailed] = useState(false)
+  const isImage = file.contentType.startsWith('image/')
+  const isVideo = file.contentType.startsWith('video/')
+  if (isImage && !hasFailed) {
     return (
-      <span className="dui-value">
-        {name}
-        <span className="dui-value-desc dim">{description}</span>
-      </span>
+      <img className="dui-thumbnail" src={`${file.url}/thumbnail`} alt="" onError={() => setHasFailed(true)} />
     )
   }
-  return name
+  const Mark = isVideo ? Play : isImage ? ImageIcon : File
+  return (
+    <span className="dui-thumbnail" role="img" aria-label={file.name}>
+      <Mark size={16} aria-hidden="true" fill={isVideo ? 'currentColor' : 'none'} />
+    </span>
+  )
+}
+
+function TextDatum({ text, description, link, image }: TextValue) {
+  const name = link ? <LinkControl link={link} label={text} /> : <span>{text}</span>
+  if (!description && !image) return name
+  const words = (
+    <span className="dui-value">
+      {name}
+      {description && <span className="dui-value-desc dim">{description}</span>}
+    </span>
+  )
+  if (!image) return words
+  return (
+    <span className="dui-illustrated">
+      <Thumbnail key={image.id} file={image} />
+      {words}
+    </span>
+  )
+}
+
+/** One chip for each value of a cell. The cell shows the chips that fit and counts the
+ * rest. The count opens them. */
+function Chips({ values }: { values: TextValue[] }) {
+  const list = useRef<HTMLSpanElement>(null)
+  const count = useRef<HTMLButtonElement>(null)
+  const [visibleCount, setVisibleCount] = useState(values.length)
+  const [isOpen, setIsOpen] = useState(false)
+  const rest = values.slice(visibleCount)
+
+  useLayoutEffect(() => {
+    if (isOpen || !values.length) return
+    const row = list.current!
+    const more = count.current!
+    const chips = Array.from(row.querySelectorAll<HTMLElement>('.dui-chip'))
+    function measure() {
+      const gap = parseFloat(getComputedStyle(row).columnGap) || 0
+      const widths = chips.map((chip) => chip.offsetWidth)
+      let width = widths.reduce((total, item) => total + item + gap, -gap)
+      if (width > row.clientWidth) {
+        width += more.offsetWidth + gap
+        while (widths.length && width > row.clientWidth) width -= widths.pop()! + gap
+      }
+      setVisibleCount(widths.length)
+    }
+    measure()
+    const observer = new ResizeObserver(measure)
+    observer.observe(row)
+    observer.observe(more)
+    for (const chip of chips) observer.observe(chip)
+    return () => observer.disconnect()
+  }, [values, isOpen])
+
+  if (!values.length) return null
+  const chips = values.map(({ text, link, image }, index) => (
+    <span className="dui-chip" key={index} inert={!isOpen && index >= visibleCount}>
+      {image && <Thumbnail key={image.id} file={image} />}
+      {link ? <LinkControl link={link} label={text} className="dui-chip-link" /> : text}
+    </span>
+  ))
+  chips.splice(visibleCount, 0,
+    <button
+      key="more"
+      type="button"
+      className="dui-chip-count druks-action-link"
+      ref={count}
+      inert={!rest.length}
+      aria-hidden={!rest.length}
+      aria-expanded={isOpen}
+      title={rest.map((chip) => chip.text).join(', ')}
+      onClick={() => setIsOpen(!isOpen)}
+    >
+      {isOpen ? 'Less' : `+${rest.length}`}
+    </button>,
+  )
+  return (
+    <span className="dui-chips" ref={list} data-open={isOpen || undefined}>
+      {chips}
+    </span>
+  )
 }
 
 export function Controls({ controls, isInHeader = false }: { controls: (Action | Link | Menu)[]; isInHeader?: boolean }) {
@@ -453,6 +531,16 @@ export function Table({
   const page = Math.min(askedPage, lastPage)
   const start = (page - 1) * TABLE_PAGE_SIZE
   const pageRows = rows.slice(start, start + TABLE_PAGE_SIZE)
+  const imageColumns = columns.map((_, index) => rows.some((row) => {
+    const cell = row.cells[index]
+    return !Array.isArray(cell) && cell?.value === 'text' && cell.image
+  }))
+  const groups: { group: TableRow['group']; rows: TableRow[]; start: number }[] = []
+  pageRows.forEach((row, index) => {
+    const last = groups.at(-1)
+    if (last && JSON.stringify(last.group) === JSON.stringify(row.group)) last.rows.push(row)
+    else groups.push({ group: row.group, rows: [row], start: start + index })
+  })
   const keys = rows.map((row) => row.key)
   const pageKeys = pageRows.map((row) => row.key)
   const [picked, setPicked] = useState<string[]>([])
@@ -561,21 +649,31 @@ export function Table({
               ))}
             </tr>
           </thead>
-          <tbody>
-            {pageRows.map((row, index) => (
-              <Row
-                key={rowKey(row, start + index)}
-                row={row}
-                columns={columns}
-                selectable={selectable}
-                selected={chosen.includes(row.key)}
-                onSelect={toggle}
-                isCurrent={row === currentRow}
-                detailId={detailId}
-                onShowDetail={() => setDetailKey(rowKey(row, start + index))}
-              />
-            ))}
-          </tbody>
+          {groups.map(({ group, rows, start }) => (
+            <tbody key={start}>
+              {group && (
+                <tr>
+                  <th scope="rowgroup" colSpan={columns.length + Number(selectable)}>
+                    {typeof group === 'string' ? group : <Datum value={group} />}
+                  </th>
+                </tr>
+              )}
+              {rows.map((row, index) => (
+                <Row
+                  key={rowKey(row, start + index)}
+                  row={row}
+                  columns={columns}
+                  imageColumns={imageColumns}
+                  selectable={selectable}
+                  selected={chosen.includes(row.key)}
+                  onSelect={toggle}
+                  isCurrent={row === currentRow}
+                  detailId={detailId}
+                  onShowDetail={() => setDetailKey(rowKey(row, start + index))}
+                />
+              ))}
+            </tbody>
+          ))}
         </table>
       </div>
     </div>
@@ -598,6 +696,7 @@ function rowKey(row: TableRow, index: number): string {
 
 function rowName(row: TableRow): string {
   const first = row.cells[0]
+  if (Array.isArray(first)) return first.map((chip) => chip.text).join(', ')
   if (first?.value === 'text') return first.text
   if (first?.value === 'status') return first.label
   return row.key
@@ -606,6 +705,7 @@ function rowName(row: TableRow): string {
 function Row({
   row,
   columns,
+  imageColumns,
   selectable,
   selected,
   onSelect,
@@ -615,6 +715,7 @@ function Row({
 }: {
   row: TableRow
   columns: TableColumn[]
+  imageColumns: boolean[]
   selectable: boolean
   selected: boolean
   onSelect: (key: string, on: boolean) => void
@@ -644,12 +745,21 @@ function Row({
           />
         </td>
       )}
-      {row.cells.map((cell, place) =>
-        // The first cell names its row, the way a column header names its column.
-        place === 0 ? (
-          <th key={place} scope="row" data-align={columns[place]?.align}>
-            <Datum value={cell} />
-            {row.detail && (
+      {row.cells.map((cell, place) => {
+        const Tag = place === 0 ? 'th' : 'td'
+        let content = Array.isArray(cell) ? <Chips values={cell} /> : <Datum value={cell} />
+        if (imageColumns[place] && (Array.isArray(cell) || cell.value !== 'text' || !cell.image)) {
+          content = (
+            <span className="dui-illustrated">
+              <span className="dui-thumbnail" aria-hidden="true" />
+              {content}
+            </span>
+          )
+        }
+        return (
+          <Tag key={place} scope={place === 0 ? 'row' : undefined} data-align={columns[place]?.align}>
+            {content}
+            {place === 0 && row.detail && (
               <button
                 type="button"
                 className="dui-show-detail druks-button druks-button--compact druks-button--icon-only"
@@ -660,13 +770,9 @@ function Row({
                 <PanelRightOpen aria-hidden="true" />
               </button>
             )}
-          </th>
-        ) : (
-          <td key={place} data-align={columns[place]?.align}>
-            <Datum value={cell} />
-          </td>
-        ),
-      )}
+          </Tag>
+        )
+      })}
     </tr>
   )
 }

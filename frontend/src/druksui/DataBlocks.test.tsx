@@ -1,11 +1,11 @@
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query'
-import { cleanup, fireEvent, render, screen, waitFor, within } from '@testing-library/react'
+import { act, cleanup, fireEvent, render, screen, waitFor, within } from '@testing-library/react'
 import { afterEach, describe, expect, it, vi } from 'vitest'
 import { Router } from 'wouter'
 import { memoryLocation } from 'wouter/memory-location'
 
 import { api } from '../api/client'
-import type { Action, Block, Operation, PageEntry, SubjectStatus, SubjectStatusValue, TableRow, Value } from '../api/types'
+import type { Action, Block, Operation, PageEntry, SubjectStatus, SubjectStatusValue, TableRow, TextValue, Value } from '../api/types'
 import { ActionMessageProvider } from '../components/MessageBar'
 import { Blocks } from './Blocks'
 import { PagesContext } from './pages'
@@ -501,6 +501,94 @@ describe('Table', () => {
     select: '',
     actions: [],
   }
+
+  const logo = { id: 'logo', name: 'shop.png', contentType: 'image/png', size: 32, url: '/api/files/logo' }
+  const shop: TextValue = {
+    ...TEXT,
+    text: 'Shop',
+    link: { block: 'link', label: '', page: 'note', arguments: { note_id: '9' }, url: '', subject: null },
+  }
+
+  it('starts each group of adjacent rows with a header across all columns', () => {
+    const row = { cells: [TEXT, NUMBER], detail: '', key: '' }
+    renderBlocks([{
+      ...peers,
+      columns: [...peers.columns, { label: 'Count', align: 'end' }],
+      rows: ['New', 'New', shop, { ...shop }, 'New'].map((group) => ({ ...row, group })),
+    }])
+
+    const heads = screen.getAllByRole('rowheader').filter((head) => head.getAttribute('scope') === 'rowgroup')
+    expect(heads.map((head) => head.textContent)).toEqual(['New', 'Shop', 'New'])
+    expect(heads[0]?.getAttribute('colspan')).toBe('2')
+    expect(screen.getByRole('link', { name: 'Shop' }).getAttribute('href')).toBe('/field_notes/notes/9')
+  })
+
+  it('loads the small copy before the title and keeps the line below it', () => {
+    const value = { ...shop, image: logo, description: 'Stage: Ready' }
+    renderBlocks([{ ...peers, rows: [{ cells: [value], detail: '', key: '' }] }])
+
+    const name = screen.getByRole('link', { name: 'Shop' })
+    expect(name.parentElement?.previousElementSibling?.getAttribute('src')).toBe('/api/files/logo/thumbnail')
+    expect(name.nextElementSibling?.textContent).toBe('Stage: Ready')
+  })
+
+  it('shows the picture mark when the small copy is missing', () => {
+    const { container } = renderBlocks([{ ...peers, rows: [{ cells: [{ ...shop, image: logo }], detail: '', key: '' }] }])
+    fireEvent.error(container.querySelector('img')!)
+    expect(screen.getByRole('img', { name: logo.name }).querySelector('svg')).toBeTruthy()
+    expect(container.querySelector('img')).toBeNull()
+  })
+
+  it('shows a play mark for a video', () => {
+    const video = { ...logo, name: 'intro.mp4', contentType: 'video/mp4' }
+    renderBlocks([{ ...peers, rows: [{ cells: [{ ...shop, image: video }], detail: '', key: '' }] }])
+    expect(screen.getByRole('img', { name: video.name }).querySelector('.lucide-play')).toBeTruthy()
+  })
+
+  it('reserves an empty square only in the column with pictures', () => {
+    const { container } = renderBlocks([{
+      ...peers,
+      columns: [...peers.columns, { label: 'City', align: 'start' }],
+      rows: [shop, { ...shop, image: logo }].map((value) => ({ cells: [value, TEXT], detail: '', key: '' })),
+    }])
+    expect(container.querySelectorAll('th .dui-thumbnail[aria-hidden]')).toHaveLength(1)
+    expect(container.querySelector('td .dui-thumbnail')).toBeNull()
+  })
+
+  it('counts hidden chips, names them and opens their links to the keyboard', () => {
+    let resize: () => void
+    vi.stubGlobal('ResizeObserver', class {
+      constructor(measure: () => void) { resize = measure }
+      observe() {}
+      disconnect() {}
+    })
+    const width = vi.spyOn(Element.prototype, 'clientWidth', 'get').mockReturnValue(100)
+    const item = vi.spyOn(HTMLElement.prototype, 'offsetWidth', 'get').mockImplementation(function (this: HTMLElement) {
+      return this.tagName === 'BUTTON' ? 20 : 60
+    })
+    try {
+      const chips = [{ ...shop, image: logo }, { ...shop, text: 'Desk' }, { ...shop, text: 'Store' }]
+      renderBlocks([{ ...peers, rows: [{ cells: [chips], detail: '', key: '' }] }])
+      width.mockReturnValue(200)
+      act(() => resize())
+      expect(screen.queryByRole('button', { name: /^\+/ })).toBeNull()
+      width.mockReturnValue(100)
+      act(() => resize())
+      const more = screen.getByRole('button', { name: '+2' })
+      expect(more.title).toBe('Desk, Store')
+      expect(screen.getByRole('link', { name: 'Shop' }).previousElementSibling?.getAttribute('src'))
+        .toBe('/api/files/logo/thumbnail')
+      fireEvent.click(more)
+      const store = screen.getByRole('link', { name: 'Store' })
+      store.focus()
+      expect(document.activeElement).toBe(store)
+      expect(store.getAttribute('href')).toBe('/field_notes/notes/9')
+    } finally {
+      width.mockRestore()
+      item.mockRestore()
+      vi.unstubAllGlobals()
+    }
+  })
 
   it('shows the app words when it has no rows, and none of its own', () => {
     renderBlocks([

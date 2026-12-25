@@ -322,12 +322,19 @@ describe('a row header', () => {
     renderPage(page)
     await screen.findByText('Working')
     expect(sse.mock.calls.map(([url]) => url)).toContain('/api/field_notes/note/9/stream')
-    expect(screen.queryByText('Ready to review')).toBeNull()
 
     readPage.mockResolvedValue({ ...page, status: row({ state: 'failed' }).status })
     await fireSnapshot()
 
-    expect(await screen.findByText('Ready to review')).toBeTruthy()
+    expect(await screen.findByText('Failed')).toBeTruthy()
+  })
+
+  it('keeps the description under the title while the workflow line shows', async () => {
+    renderPage(row({}, 'Ready to review'))
+
+    const description = await screen.findByText('Ready to review')
+    expect(description.previousElementSibling?.tagName).toBe('H1')
+    expect(description.nextElementSibling?.textContent).toBe('Make roadmap · started just now')
   })
 
   it('keeps the start time in the header and table while work is parked without a question', async () => {

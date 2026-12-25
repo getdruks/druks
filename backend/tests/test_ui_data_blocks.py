@@ -15,6 +15,7 @@ from druks.ui import (
     EmptyState,
     Fact,
     Facts,
+    FileSummary,
     Follows,
     GateControls,
     Image,
@@ -142,6 +143,50 @@ def test_a_table_cell_can_reach_another_page():
     assert block["rows"][0]["cells"][0]["link"]["page"] == "peer"
     assert block["rows"][0]["cells"][0]["link"]["arguments"] == {"peer_id": "7"}
     assert block["empty"]["title"] == "No peers yet."
+
+
+def test_a_cell_keeps_the_links_and_images_of_its_text_values():
+    logo = FileSummary(id="logo", name="shop.png", content_type="image/png", size=125)
+    shop = TextValue("Shop", link=Link(url="https://shop.example"), image=logo)
+    table = Table(columns=[TableColumn("Stores")], rows=[TableRow([[shop, TextValue("Desk")]])])
+
+    [block] = wire(table)
+    [chips] = block["rows"][0]["cells"]
+    assert chips[0]["image"]["url"] == "/api/files/logo"
+    assert "[Shop](https://shop.example), Desk" in table.to_markdown()
+
+
+def test_a_cell_refuses_a_number_among_chips():
+    number = NumberValue(2)
+    with pytest.raises(ValidationError) as refused:
+        Table(columns=[TableColumn("Stores")], rows=[TableRow([[TextValue("Shop"), number]])])
+
+    assert any(error["loc"][-1] == 1 for error in refused.value.errors())
+
+
+def test_a_table_writes_each_group_once_and_keeps_its_link():
+    later = TextValue("Later", link=Link(url="https://desk.example/later"))
+    table = Table(
+        columns=[TableColumn("Lead")],
+        rows=[
+            TableRow(["A"], group="New"),
+            TableRow(["B"], group="New"),
+            TableRow(["C"], group=later),
+        ],
+    )
+
+    assert table.to_markdown().splitlines()[2:] == [
+        "| New |",
+        "| A |",
+        "| B |",
+        "| [Later](https://desk.example/later) |",
+        "| C |",
+    ]
+
+
+def test_a_group_in_a_text_value_needs_a_link():
+    with pytest.raises(ValidationError, match="with a link"):
+        TableRow(["Desk"], group=TextValue("New"))
 
 
 def test_a_table_can_select_rows_for_its_actions():

@@ -2113,7 +2113,8 @@ class TableColumn:
 
 
 class TableRow:
-    cells: list[Value] = []
+    cells: list[Value | list[TextValue]] = []
+    group: str | TextValue = ""
     detail: str = ""
     key: str = ""
 
@@ -2158,6 +2159,14 @@ Every row must have one cell for each column. With no rows the shell shows
 A wide table scrolls inside its own
 container, on a narrow screen as well. A stacked row loses the header that each
 cell belongs to.
+
+Give `group` on each row of a group, as in `ui.TableRow(cells, group="New")`.
+The shell puts one heading above consecutive rows with the same group.
+For a heading that opens a page, give a `TextValue` with a `link`.
+
+A cell takes one value or a list of `TextValue` objects. The shell shows
+each item as a chip with its text, link and image. Select the count,
+such as **+2**, to show the chips that do not fit.
 
 A cell keeps a description below its value. The shell cuts each long line
 with an ellipsis.
@@ -2244,6 +2253,7 @@ class TextValue:
     text: str
     description: str = ""
     link: Link | None = None
+    image: FileSummary | None = None
 ```
 
 ```json
@@ -2253,6 +2263,11 @@ class TextValue:
 `link` is how a table cell, a fact, or a list item opens another page.
 `description` says what the thing is, on a quieter second line under its name.
 A name then needs no column of its own to explain it.
+
+Give a [`FileSummary`](#files) in `image`, as in
+`ui.TextValue("Acme", image=logo)`. The shell shows a small copy before
+the text or a mark for the file type if the file has no small copy. In
+a table, the shell leaves a square for each missing image in that column.
 
 ### NumberValue
 

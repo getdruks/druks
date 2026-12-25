@@ -1950,6 +1950,9 @@ def read_table(page, record):
     for row in table["rows"]:
         cells = []
         for cell in row["cells"]:
+            if type(cell) is list:
+                cells.append([chip["text"] for chip in cell])
+                continue
             shown = cell.get("text", cell.get("number", cell.get("when", cell["value"])))
             if cell.get("link"):
                 subject = cell["link"]["subject"]
@@ -1995,7 +1998,7 @@ async def test_the_list_page_shows_each_field_of_a_row_in_its_cell(
         ("Compared at", "2026-12-07T00:00:00Z"),
         ("Product", ("druks", "product", str(product))),
         ("Tags", "fast, small"),
-        ("Features", 1),
+        ("Features", ["Pages"]),
         ("Status", "subject_status"),
     ]
 
@@ -4761,6 +4764,9 @@ def read_cells(table):
     for row in table["rows"]:
         cells = []
         for cell in row["cells"]:
+            if type(cell) is list:
+                cells.append([chip["text"] for chip in cell])
+                continue
             shown = cell.get("text", cell.get("number", cell.get("when", cell["value"])))
             if cell.get("link"):
                 shown = (shown, cell["link"]["url"] or cell["link"]["subject"]["subjectId"])
@@ -4933,7 +4939,7 @@ async def test_a_list_page_shows_editable_rows_without_a_workflow(
     assert not page["blocks"][0]["follows"]
     assert read_table(page, "peer") == (
         ["Repo", "Title", "Features"],
-        [[("acme/site", "peer", str(peer)), "Site", 0]],
+        [[("acme/site", "peer", str(peer)), "Site", []]],
     )
 
 

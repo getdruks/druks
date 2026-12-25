@@ -3,6 +3,7 @@ import tempfile
 import time
 from pathlib import Path
 
+from PIL import Image, ImageOps
 from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 
@@ -29,16 +30,33 @@ class LocalFileStorage:
         os.close(descriptor)
         return Path(name)
 
-    def save(self, source: Path, file_id: str) -> Path:
-        destination = self.path(file_id)
+    def save(self, source: Path, record: FileRecord) -> None:
+        """Store the bytes of ``record``. A picture also gets a small copy, which a list
+        shows in place of the whole file."""
+        destination = self.path(record.id)
         source.replace(destination)
-        return destination
+        if record.content_type.startswith("image/"):
+            try:
+                with Image.open(destination) as picture:
+                    picture.thumbnail((88, 88))
+                    thumbnail = ImageOps.exif_transpose(picture).convert("RGBA")
+            except (OSError, ValueError, SyntaxError, Image.DecompressionBombError):
+                # The file can hold an image that Pillow cannot read.
+                return
+            thumbnail.info.clear()
+            thumbnail.save(self.thumbnail_path(record.id), format="PNG")
 
     def open(self, file_id: str) -> bytes:
         return self.path(file_id).read_bytes()
 
     def delete(self, file_id: str) -> None:
         self.path(file_id).unlink(missing_ok=True)
+        self.thumbnail_path(file_id).unlink(missing_ok=True)
+
+    def thumbnail_path(self, file_id: str) -> Path:
+        """Where the small copy of the picture ``file_id`` is. A file that is no picture
+        has none."""
+        return self.root / f"{file_id}.png"
 
     def discard(self, path: Path) -> None:
         path.unlink(missing_ok=True)

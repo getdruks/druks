@@ -548,7 +548,9 @@ def get_parts(
                 sections.insert(0, {"type": "rich_text_section", "elements": [heading]})
             parts = [{"type": "rich_text", "elements": sections}]
         case ui.Table(title=title, columns=columns, rows=rows, actions=[]) if (
-            parent != "container" and 0 < len(columns) <= slack.TABLE_COLUMNS_LIMIT
+            block.is_flat
+            and parent != "container"
+            and 0 < len(columns) <= slack.TABLE_COLUMNS_LIMIT
         ):
             labels = [column.label or slack.EMPTY_CELL_TEXT for column in columns]
             size = len("".join(labels))

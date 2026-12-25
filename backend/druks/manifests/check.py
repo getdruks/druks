@@ -729,22 +729,59 @@ class Installation:
                 "tokens. Name such a service.",
             )
 
-    def check_columns(self, record, key, records_with_pages):
-        """Refuse each name of the ``columns`` of ``record`` that a list cannot show, and
+    def check_columns(self, record, key, records_with_pages, records):
+        """Refuse each entry of the ``columns`` of ``record`` that a list cannot show, and
         ``columns`` that leave out the key of a record with a page for each row and no
-        title."""
-        fields = {field.name: field for field in record.fields}
-        for name in dict.fromkeys(record.columns):
-            if name != "status" and name not in fields:
+        title. An entry names a field or ``status``, or it is a path through a ``many``
+        field typed with a record to one plain value of the listed rows. Its
+        ``description`` is the small line under the value, and reads the fields that the
+        line under a number of a strip reads. ``status`` and a list of rows have none."""
+        fields = record.fields_by_name
+        names = [column.field for column in record.columns]
+        for index, column in enumerate(record.columns):
+            name = column.field
+            if column.description:
+                place = f"{key}.{index}.description"
+                if name == "status":
+                    yield place, "Status has its own line. Remove 'description' from 'status'."
+                elif name in fields and fields[name].many and fields[name].type in records:
+                    yield (
+                        place,
+                        f"'{name}' shows one chip for each row. Remove 'description', or "
+                        "name one value of the rows as a path.",
+                    )
+                else:
+                    yield from check_plain_field_template(
+                        column.description, place, "record", fields
+                    )
+            if name in names[:index]:
+                yield (
+                    key,
+                    f"The column '{name}' of '{record.name}' is here twice. Name it once.",
+                )
+                continue
+            if "." in name:
+                first, _, last = name.partition(".")
+                field = fields.get(first)
+                if not field or not field.many or field.type not in records:
+                    yield (
+                        key,
+                        f"'{first}' in '{name}' lists no rows. Start with a 'many' field "
+                        "of a record type.",
+                    )
+                    continue
+                listed = records[field.type].fields_by_name
+                if last not in listed or not listed[last].holds_one_plain_value:
+                    yield (
+                        key,
+                        f"'{last}' in '{name}' gives no single value. End at a field of "
+                        f"'{field.type}' that holds one text, number, true or false, or time.",
+                    )
+            elif name != "status" and name not in fields:
                 yield (
                     key,
                     f"The column '{name}' of '{record.name}' is no field of the record. Name "
                     "a field of the record, or 'status'.",
-                )
-            elif record.columns.count(name) > 1:
-                yield (
-                    key,
-                    f"The column '{name}' of '{record.name}' is here twice. Name it once.",
                 )
             elif name in fields and fields[name].type == "markdown":
                 yield (
@@ -758,7 +795,7 @@ class Installation:
             record.columns
             and record.name in records_with_pages
             and record_key
-            and record_key.name not in record.columns
+            and record_key.name not in names
             # Druks puts a title first when ``columns`` leaves it out, and it links the row.
             and not record.title_field
         ):
@@ -767,6 +804,37 @@ class Installation:
                 f"The columns of '{record.name}' leave out its key '{record_key.name}'. The "
                 "key links a row of the list to its page. Add the key to 'columns'.",
             )
+
+    def check_views(self, record, key):
+        """Refuse a second ``table`` among the ``views`` of ``record``, a ``group`` that
+        is no field with choices and no time, and each name of ``sort`` that is no field
+        with one plain value. A ``-`` before a name of ``sort`` turns its order."""
+        if len(record.views) > 1:
+            yield key, "The record has more than one table. Give 'table' once."
+        fields = record.fields_by_name
+        for index, view in enumerate(record.views):
+            table = view.table
+            place = f"{key}.{index}.table"
+            if table.group:
+                group = fields.get(table.group)
+                if (
+                    not group
+                    or not group.holds_one_plain_value
+                    or not (group.choices or group.type == "time")
+                ):
+                    yield (
+                        f"{place}.group",
+                        f"'{table.group}' cannot group rows. Name a single field with "
+                        "'choices' or the type 'time'.",
+                    )
+            for position, name in enumerate(table.sort):
+                field = fields.get(name.removeprefix("-"))
+                if not field or not field.holds_one_plain_value:
+                    yield (
+                        f"{place}.sort.{position}",
+                        f"'{name}' cannot order rows. Name a counted field or a field that "
+                        "holds one text, number, true or false, or time.",
+                    )
 
     def check_events(self, on_event, key):
         """Check each event and its templates."""
@@ -898,7 +966,10 @@ class Installation:
                         "Druks makes the key from the title. Give the record a separate "
                         "text or slug key without choices.",
                     )
-            yield from self.check_columns(record, f"records.{number}.columns", records_with_pages)
+            yield from self.check_columns(
+                record, f"records.{number}.columns", records_with_pages, records
+            )
+            yield from self.check_views(record, f"records.{number}.views")
         circle = find_circle(owners)
         if circle:
             # Each record of the circle lists the next one, and the last is the first.
@@ -961,6 +1032,11 @@ class Installation:
             key = f"fields.{index}"
             if field.is_status:
                 yield f"{key}.status", "The app has no row. Remove 'status' from this field."
+            if field.is_image:
+                yield (
+                    f"{key}.image",
+                    "An app has no picture field. Put 'image' on a file of a record.",
+                )
             if field.is_counted:
                 yield from self.check_counted_field(field, key, None, records)
             else:
@@ -1226,6 +1302,16 @@ class Installation:
                     f"{key}.status",
                     f"'{field.name}' has type '{field.type}'. Give the status field type 'text'.",
                 )
+        if field.is_image and field.type != "file":
+            yield (
+                f"{key}.image",
+                f"'{field.name}' holds no file. Put 'image' on a field of type 'file'.",
+            )
+        elif field.is_image and field is not record.image_field:
+            yield (
+                f"{key}.image",
+                f"'{record.name}' has two pictures. Keep 'image: true' on one file field.",
+            )
         if field.title and (field.many or field.type not in ("text", "slug", "repository")):
             yield (
                 f"{key}.title",
