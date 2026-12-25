@@ -151,7 +151,7 @@ class Account(Model, Uuid7Pk, ordering=("created_at", "id")):
         return [workflow.kind for workflow in await self.list_usable_workflows()]
 
     @classmethod
-    async def get_caller(cls, session: AsyncSession) -> "Account | None":
+    async def get_current(cls, session: AsyncSession) -> "Account | None":
         """The account of the request or workflow. A system call can have no account."""
         if account_id := current_account_id.get():
             return await session.get(cls, account_id)

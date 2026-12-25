@@ -568,7 +568,7 @@ def declare_list(
 
     async def list_rows(query: Annotated[query_model, Query()], session: SessionDep) -> dict:
         given = query.model_fields_set
-        visible = model.get_visible_rows(await Account.get_caller(session))
+        visible = model.get_visible_rows(await Account.get_current(session))
         newest = select_rows(record, visible).order_by(visible.c.id.desc())
         statement = newest.limit(query.limit + 1)
         if query.before:
@@ -1145,7 +1145,7 @@ async def check_sign_ins(
         # The edit leaves out the fields that it does not change.
         if not (service and values.get(name)):
             continue
-        account = await Account.get_caller(session)
+        account = await Account.get_current(session)
         connections = await service.list_for_account(account)
         given = values[name].casefold()
         matched = [connection for connection in connections if connection.login.casefold() == given]
@@ -1169,7 +1169,7 @@ async def get_row(
     """The row of ``model`` with the id ``row_id``. An id that names no row is a 404. A
     row that the caller does not see is a 404 too, so the answer does not tell that
     the row exists."""
-    account = await Account.get_caller(session)
+    account = await Account.get_current(session)
     row = await session.scalar(
         select(model).where(model.id == row_id, model.is_visible_to(account))
     )
