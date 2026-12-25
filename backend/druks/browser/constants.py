@@ -25,7 +25,7 @@ MAX_PLAYED_GAP_SECONDS = 3
 # An agent call's browser keeps only this Redis record, under the call's key:
 # the box and the bridge's token. The tools refuse the key once the record is gone.
 AGENT_BROWSER_KEY_PREFIX = "agent_browser:"
-# A Chat browser ends this long after its last tool call: its Redis keys lapse.
+# The browser of a chat ends this long after its last tool call: its Redis key lapses.
 CHAT_BROWSER_IDLE_SECONDS = 15 * 60
 # The lease of its box is one minute longer, so a record never names a reaped box.
 CHAT_BROWSER_LEASE_SECONDS = CHAT_BROWSER_IDLE_SECONDS + 60
@@ -59,10 +59,12 @@ SCREEN_CHUNK_BYTES = 64 * 1024
 # The fatal a bounced borrow announces; a subscriber marks the profile it used stale.
 SESSION_SIGNED_OUT_SIGNAL = "browser.session_signed_out"
 
-# Added to the answer of browser_navigate when the chat's browser for the site is read only.
+# Added to the answer of browser_navigate when the profile for the site of the page is
+# read only.
 READ_ONLY_MESSAGE = (
-    "This browser profile is read only: the browser drops every request that is not a GET, "
-    "so a form, a submit or a post does nothing. You can read the site but not act on it. "
+    "This browser profile is read only: the browser drops every request to this site that "
+    "is not a GET, so a form, a submit or a post does nothing. You can read the site but "
+    "not act on it. "
     "Before you try to act, tell the person. Read only is a switch of the profile in "
     "Browsers. The person turns it off on a profile of their own, and an admin on a shared one."
 )
@@ -99,12 +101,10 @@ HAS_PROFILE_MESSAGE = (
     "The person has a browser profile for {site}, and the page did not open with it. Open "
     "the page again with browser_navigate."
 )
-SIGNED_OUT_OWN_MESSAGE = (
-    "The browser profile for {site} is now marked signed out, and its browser is closed. {ending}"
-)
+SIGNED_OUT_OWN_MESSAGE = "The browser profile for {site} is now marked signed out. {ending}"
 SIGNED_OUT_SHARED_MESSAGE = (
-    "The shared browser profile for {site} is signed out, and its browser is closed. The "
-    "admins get a notification. Tell the person that an admin signs in to it again, or that "
+    "The shared browser profile for {site} is signed out. The admins get a notification. "
+    "Tell the person that an admin signs in to it again, or that "
     "the person makes a profile of their own for {site} in Browsers. Then end your turn."
 )
 SIGNED_OUT_REASON = "browser.shared_profile_signed_out"

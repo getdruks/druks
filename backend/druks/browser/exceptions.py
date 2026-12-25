@@ -101,9 +101,9 @@ class BrowserLaunchError(BrowserApiError):
     status_code = 502
 
     def __init__(self, name: str | None, detail: str) -> None:
-        """``name`` is the site of the browser, or else its session. The browser with no
-        profile of a chat has neither."""
-        browser = f"The browser for {name!r}" if name else "The browser with no profile"
+        """``name`` is the site of the browser, or else its session. The browser of a chat
+        has neither."""
+        browser = f"The browser for {name!r}" if name else "The browser of the chat"
         super().__init__(f"{browser} did not open: {detail}")
 
 
@@ -171,7 +171,7 @@ class BrowserAddressInvalidError(ValidationError):
 class BrowserPageOutsideSiteError(ValidationError):
     def __init__(self, url: str, site: str) -> None:
         super().__init__(
-            f"{url!r} is not a page of {site}, the site of the open browser. Give the address "
+            f"{url!r} is not a page of {site}, the site of the open page. Give the address "
             f"of the page of {site} that you need, not of a sign-in page that it sent you to."
         )
 
