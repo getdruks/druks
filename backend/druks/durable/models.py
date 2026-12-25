@@ -28,6 +28,8 @@ from druks.chat.constants import POST_CANCEL_WORKFLOW
 from druks.core.models import Uuid7Pk
 from druks.database import get_session
 from druks.durable.constants import (
+    ANSWER_CLAIM_KEY,
+    ANSWER_CLAIM_SECONDS,
     NOTIFICATIONS_QUEUE,
     RUN_QUEUE,
     STEP_CHANGED_WORKFLOW,
@@ -62,6 +64,7 @@ from druks.events.models import Event
 from druks.harnesses.artifacts import normalize_token_usage
 from druks.models import Base
 from druks.notifications.constants import CLOSE_WORKFLOW, REFRESH_STATUS_WORKFLOW
+from druks.redis import get_client
 from druks.registry import get_workflow, iter_workflows
 from druks.secrets.models import VaultSecret
 from druks.settings import get_settings
@@ -789,6 +792,13 @@ class Run(Base):
         ask = self.input_request
         if not ask:
             raise ValueError(f"run {self.id} is not parked on an ask")
+        if "controls" in ask:
+            # A question that parked before a control kept its label shows the same words.
+            controls = [
+                {"label": self.get_control_label(ask, control["id"]), **control}
+                for control in ask["controls"]
+            ]
+            ask = ask | {"controls": controls}
         if ask.get("presentation") != "in_app":
             return ask
         artifact = await Artifact.get_latest_for_run(self.session, self.id)
@@ -797,6 +807,17 @@ class Run(Base):
             "artifact_id": artifact.id if artifact else None,
             **ask,
         }
+
+    @staticmethod
+    def get_control_label(ask: dict, control: str) -> str:
+        """The words on the button of ``control`` in the question ``ask``. The question
+        of an approval reads Approve and Reject."""
+        if ask.get("approves"):
+            if control == "continue":
+                return "Approve"
+            if control == "stop":
+                return "Reject"
+        return control.replace("_", " ").capitalize()
 
     @staticmethod
     def _list_owned_kinds() -> list[str]:
@@ -860,20 +881,22 @@ class Run(Base):
     async def get_answer_message(self, control: str) -> str:
         """The sentence that a person reads after the answer ``control`` to the question
         that this run waits on. It names the subject of the run in bold, or the workflow
-        of a run with no subject. Only the question of an approval says approved and
-        rejected."""
+        of a run with no subject. It says what the person chose in the words of the
+        button of the control."""
         # A person can rename the row while the question is open.
         subject = await self.get_subject()
         row = subject and await self.workflow.subject.get_or_none(id=subject["id"])
         name = row.key if row else self.label
 
-        if self.input_request.get("approves"):
-            if control == "continue":
+        ask = await self.get_ask()
+        [label] = [offered["label"] for offered in ask["controls"] if offered["id"] == control]
+        match label:
+            case "Approve":
                 return f"**{name}** approved."
-            if control == "stop":
+            case "Reject":
                 return f"**{name}** rejected."
-        if control == "request_changes":
-            return f"Changes requested for **{name}**."
+            case "Request changes":
+                return f"Changes requested for **{name}**."
         return f"Answer sent for **{name}**."
 
     async def close_park_notifications(self) -> None:
@@ -888,24 +911,37 @@ class Run(Base):
         }
         await enqueue_in_transaction(self.session, options, self.id, parked_at)
 
-    async def resume(self, **fields) -> None:
-        # Answer the gate this run is parked on. Send the reply to its recv topic
-        # so that the workflow's Gate.wait() wakes and validates it. The run binds
-        # (id, gate). A resumer needs neither. It also cannot target a gate that the
-        # run is not on. A None topic silently sends the reply into the void.
+    async def resume(self, **fields) -> bool:
+        """Answer the gate that this run is parked on, and say whether the round took
+        the answer. A round takes one answer. A second resumer of the round gets False
+        and sends nothing."""
+        # Send the reply to its recv topic so that the workflow's Gate.wait() wakes and
+        # validates it. The run binds (id, gate). A resumer needs neither. It also cannot
+        # target a gate that the run is not on. A None topic silently sends the reply
+        # into the void.
         if not self.input_gate:
             raise ValueError(f"run {self.id} is not parked on a gate")
+        # DBOS drops a second reply and does not say so. The claim tells the resumer.
+        claim = ANSWER_CLAIM_KEY.format(run=self.id, parked_at=self.input_requested_at.isoformat())
+        if not await get_client().set(claim, "1", nx=True, ex=ANSWER_CLAIM_SECONDS):
+            return False
         # The idempotency key names the parked round the resumer read (each park
         # stamps a fresh input_requested_at beside the gate). One round admits one
         # reply. DBOS keeps a consumed notification under its key. A duplicate —
         # concurrent or late — collapses against it instead of buffering FIFO on
         # the topic and ghost-resuming the gate's next round with a stale answer.
-        await DBOS.send_async(
-            self.id,
-            fields,
-            topic=self.input_gate,
-            idempotency_key=f"{self.input_gate}:{self.input_requested_at}",
-        )
+        try:
+            await DBOS.send_async(
+                self.id,
+                fields,
+                topic=self.input_gate,
+                idempotency_key=f"{self.input_gate}:{self.input_requested_at}",
+            )
+        except BaseException:
+            # No reply went out, so the round is still open to the next resumer.
+            await get_client().delete(claim)
+            raise
+        return True
 
     async def get_subject(self) -> dict[str, str] | None:
         # Workflow.start() stamps it. A run with no subject has none, and its attributes

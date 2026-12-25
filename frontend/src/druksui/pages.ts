@@ -12,6 +12,8 @@ export const PagesContext = createContext<{
   pages: PageEntry[]
   operations: Operation[]
   formActionsElement?: HTMLDivElement | null
+  /** Where the header shows the other actions of an in-place form: before Cancel. */
+  extraActionsElement?: HTMLDivElement | null
   editHref?: string
   cancelHref?: string
   question?: {
@@ -122,12 +124,15 @@ export function hrefUnder(location: string, ancestor: PageEntry): string {
   return location.split('/').slice(0, ancestor.path.split('/').length).join('/')
 }
 
-const DECISION_QUERY = new Set(['run', 'parkedAt'])
+// The names in the query of an address that the shell keeps for itself. `run` and
+// `parkedAt` name a parked decision, and `edit` opens the inputs of an in-place form.
+const SHELL_QUERY_NAMES = new Set(['run', 'parkedAt', 'edit'])
 
-/** Query string a page read carries: filters, not the decision the shell parked. */
+/** The query string that a page read carries: the filters, without the names that the
+ * shell keeps for itself. */
 export function pageFilterSearch(search: string): string {
   const query = new URLSearchParams(search.startsWith('?') ? search.slice(1) : search)
-  for (const name of DECISION_QUERY) query.delete(name)
+  for (const name of SHELL_QUERY_NAMES) query.delete(name)
   const names: string[] = []
   query.forEach((_value, key) => names.push(key))
   const next = new URLSearchParams()
@@ -274,7 +279,7 @@ function replaceRegions(blocks: Block[], replacements: Map<string, Region>): Blo
 export function gateRuns(blocks: Block[]): string[] {
   return blocks.flatMap((block) => {
     if (block.block === 'gate_controls') {
-      return !block.status.row && block.status.gate && block.status.run ? [block.status.run] : []
+      return block.status.gate && block.status.run ? [block.status.run] : []
     }
     if (block.block === 'cards') return gateRuns(block.cards)
     const nested = childBlocks(block)

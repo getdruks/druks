@@ -23,26 +23,29 @@ export function ActionMessageProvider({ children }: { children: ReactNode }) {
   )
 }
 
+/** The words that Druks says about an action, with the name between two asterisks in bold. */
+export function MessageText({ text }: { text: string }) {
+  const parts = text.split('**')
+  return parts.map((part, index) => {
+    if (index % 2 === 0) return part
+    if (index === parts.length - 1) return `**${part}`
+    return <strong key={index}>{part}</strong>
+  })
+}
+
 export function MessageBar({ message, onClose }: {
   message: ActionMessage
   onClose: () => void
 }) {
   const bar = useRef<HTMLDivElement>(null)
   const Icon = message.role === 'alert' ? CircleAlert : CircleCheck
-  const parts = message.text.split('**')
   useEffect(() => {
     bar.current?.scrollIntoView({ block: 'nearest' })
   }, [message])
   return (
     <div ref={bar} className="message-bar" role={message.role}>
       <Icon size={18} aria-hidden="true" />
-      <span>
-        {parts.map((part, index) => {
-          if (index % 2 === 0) return part
-          if (index === parts.length - 1) return `**${part}`
-          return <strong key={index}>{part}</strong>
-        })}
-      </span>
+      <span><MessageText text={message.text} /></span>
       <button type="button" aria-label="Close the message" onClick={onClose}>
         <X size={16} aria-hidden="true" />
       </button>

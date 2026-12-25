@@ -25,7 +25,7 @@ const DECEMBER: Block = {
 }
 
 function renderCalendar() {
-  const memory = memoryLocation({ path: '/desk/lead?view=calendar&team=a%26b&month=2026-12', record: true })
+  const memory = memoryLocation({ path: '/desk/lead?view=calendar&team=a%26b&month=2026-12-01', record: true })
   render(
     <Router hook={memory.hook} searchHook={memory.searchHook}>
       <PagesContext.Provider value={{ app: 'desk', pages: [], operations: [] }}>
@@ -66,8 +66,8 @@ describe('Calendar', () => {
     expect(link.getAttribute('href')).toBe('/desk/lead/4')
   })
 
-  it.each([['Previous month', '2026-11'], ['Next month', '2027-01']])(
-    '%s takes the keyboard focus and changes only the month in the address',
+  it.each([['Previous month', '2026-11-01'], ['Next month', '2027-01-01']])(
+    '%s takes the keyboard focus and changes only the month in the address, to the first day of its month',
     (name, month) => {
       const memory = renderCalendar()
       const control = screen.getByRole('link', { name })

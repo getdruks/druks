@@ -10,7 +10,7 @@ import {
 import { useQuery } from '@tanstack/react-query'
 
 import { api } from '../api/client'
-import { absDay, absTime, absTimeCompact, clockTime } from './format'
+import { absDay, absTime, absTimeCompact, clockTime, dayAndTime } from './format'
 import type { PersonalSettings } from '../api/types'
 
 interface PreferencesContextValue {
@@ -98,6 +98,7 @@ export function useFormatters() {
       absTimeCompact: (iso: string) => absTimeCompact(iso, timezone),
       absDay: (iso: string) => absDay(iso, timezone),
       clockTime: (iso: string) => clockTime(iso, timezone),
+      dayAndTime: (iso: string) => dayAndTime(iso, timezone),
     }),
     [timezone],
   )

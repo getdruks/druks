@@ -26,6 +26,7 @@ from druks.prompts.filters import add_regex_filters, compile_pattern
 from druks.secrets.enums import SecretKind
 from druks.services.github import Github
 from druks.settings import list_disabled_services
+from druks.ui.blocks import ABSOLUTE_URL
 from druks.webhooks import WebhookEvent
 
 # The check refuses a record that makes a table of Druks, and the table of this package
@@ -151,7 +152,8 @@ def get_field_reads(template: nodes.Template, root: str) -> set[str]:
 
 def parse_template(text, key):
     """The template and the names it reads that Jinja does not give. Yield a refusal
-    if Jinja cannot read the template or Python cannot compile a literal pattern."""
+    if Jinja cannot read the template or Python cannot compile a literal pattern, and
+    one for each line that reads another template."""
     environment = jinja2.Environment()
     add_regex_filters(environment)
     try:
@@ -170,6 +172,8 @@ def parse_template(text, key):
                     compile_pattern(pattern)
                 except jinja2.TemplateRuntimeError as error:
                     yield key, f"Line {call.lineno}: {error}. Correct the pattern."
+    for other in template.find_all((nodes.Include, nodes.Import, nodes.FromImport, nodes.Extends)):
+        yield key, f"Line {other.lineno} reads another template. Remove the line."
     return template, undeclared
 
 
@@ -181,10 +185,6 @@ def check_plain_field_template(text: str, key: str, root: str, fields: dict[str,
 
     if parsed:
         template, roots = parsed
-        for other in template.find_all(
-            (nodes.Include, nodes.Import, nodes.FromImport, nodes.Extends)
-        ):
-            yield key, f"Line {other.lineno} reads another template. Remove the line."
         for name in sorted(roots - {root}):
             yield key, f"'{name}' names nothing here. Read a field as {root}.<name>."
         field_roots = {
@@ -212,10 +212,6 @@ def check_event_template(text, key, name, event_fields):
 
     if parsed:
         template, undeclared = parsed
-        for other in template.find_all(
-            (nodes.Include, nodes.Import, nodes.FromImport, nodes.Extends)
-        ):
-            yield key, f"Line {other.lineno} reads another template. Remove the line."
         for root in sorted(undeclared - constants.EVENT_ROOTS):
             yield (
                 key,
@@ -242,14 +238,6 @@ def check_template(text, key, records, uses, *, listed: spec.Record | None = Non
 
     if parsed:
         template, undeclared = parsed
-        for other in template.find_all(
-            (nodes.Include, nodes.Import, nodes.FromImport, nodes.Extends)
-        ):
-            yield (
-                key,
-                f"Line {other.lineno} reads another template. A prompt or a value reads only "
-                "record, workflow, workspace, now, duration and time. Remove the line.",
-            )
         if listed:
             undeclared.discard("row")
             fields = {field.name for field in listed.fields}
@@ -733,24 +721,37 @@ class Installation:
         title. An entry names a field or ``status``, or it is a path through a ``many``
         field typed with a record to one plain value of the listed rows. Its
         ``description`` is the small line under the value, and reads the fields that the
-        line under a number of a strip reads. ``status`` and a list of rows have none."""
+        line under a number of a strip reads. ``status`` and a list of rows have none.
+        The list shows the title in place of the key, so the entry of that key takes no
+        ``label`` and no ``description``."""
         fields = record.fields_by_name
         names = [column.field for column in record.columns]
+        title = record.title_field
+        record_key = record.key_field
+        has_title_for_key = bool(title and record_key and not record_key.title)
         for index, column in enumerate(record.columns):
             name = column.field
-            if column.description:
-                place = f"{key}.{index}.description"
+            if has_title_for_key and name == record_key.name:
+                for option, value in (("label", column.label), ("description", column.description)):
+                    if value:
+                        yield (
+                            f"{key}.{index}.{option}",
+                            f"The list shows the title '{title.name}' in place of the key "
+                            f"'{name}'. Remove '{option}' from '{name}'.",
+                        )
+            elif column.description:
+                option = f"{key}.{index}.description"
                 if name == "status":
-                    yield place, "Status has its own line. Remove 'description' from 'status'."
+                    yield option, "Status has its own line. Remove 'description' from 'status'."
                 elif name in fields and fields[name].many and fields[name].type in records:
                     yield (
-                        place,
+                        option,
                         f"'{name}' shows one chip for each row. Remove 'description', or "
                         "name one value of the rows as a path.",
                     )
                 else:
                     yield from check_plain_field_template(
-                        column.description, place, "record", fields
+                        column.description, option, "record", fields
                     )
             if name in names[:index]:
                 yield (
@@ -758,6 +759,7 @@ class Installation:
                     f"The column '{name}' of '{record.name}' is here twice. Name it once.",
                 )
                 continue
+            shown = fields.get(name)
             if "." in name:
                 first, _, last = name.partition(".")
                 field = fields.get(first)
@@ -768,34 +770,34 @@ class Installation:
                         "of a record type.",
                     )
                     continue
-                listed = records[field.type].fields_by_name
-                if last not in listed or not listed[last].holds_one_plain_value:
+                shown = records[field.type].fields_by_name.get(last)
+                if not shown or not shown.holds_one_plain_value:
                     yield (
                         key,
                         f"'{last}' in '{name}' gives no single value. End at a field of "
                         f"'{field.type}' that holds one text, number, true or false, or time.",
                     )
-            elif name != "status" and name not in fields:
+                    continue
+            elif name != "status" and not shown:
                 yield (
                     key,
                     f"The column '{name}' of '{record.name}' is no field of the record. Name "
                     "a field of the record, or 'status'.",
                 )
-            elif name in fields and fields[name].type == "markdown":
+            if shown and shown.type == "markdown":
                 yield (
                     key,
                     f"The column '{name}' of '{record.name}' is a markdown field, and a cell "
                     "of a list holds one line. Remove the column, or give the field the type "
                     "'text'.",
                 )
-        record_key = record.key_field
         if (
             record.columns
             and record.name in records_with_pages
             and record_key
             and record_key.name not in names
             # Druks puts a title first when ``columns`` leaves it out, and it links the row.
-            and not record.title_field
+            and not title
         ):
             yield (
                 key,
@@ -804,35 +806,26 @@ class Installation:
             )
 
     def check_views(self, app, records):
-        """Each entry of ``views`` on a record needs one kind, and a record takes each
-        kind once. Refuse a view of the app whose ``name`` a record or the address of a
-        list has, and one whose ``rows`` names no record."""
+        """A record takes each kind of view once. Refuse a view of the app whose ``name``
+        a record or the address of a list has, and one whose ``rows`` names no record."""
         tables = []
         for number, record in enumerate(app.records):
             key = f"records.{number}.views"
             seen = set()
             for index, view in enumerate(record.views):
-                if len(view.model_fields_set) != 1 or not (
-                    view.table or view.calendar or view.chart or view.timeline
-                ):
-                    yield (
-                        f"{key}.{index}",
-                        "A view needs one kind. Give 'table', 'calendar', 'chart' or 'timeline'.",
-                    )
-                    continue
                 if view.kind in seen:
                     yield key, f"The record has more than one {view.kind}. Give '{view.kind}' once."
                     continue
                 seen.add(view.kind)
-                place = f"{key}.{index}.{view.kind}"
+                view_key = f"{key}.{index}.{view.kind}"
                 if view.table:
-                    tables.append((record, view.table, place))
+                    tables.append((record, view.table, view_key))
                 elif view.chart:
-                    yield from self.check_chart(record, view.chart, place)
+                    yield from self.check_chart(record, view.chart, view_key)
                 elif view.timeline:
-                    yield from self.check_timeline(record, view.timeline, place)
+                    yield from self.check_timeline(record, view.timeline, view_key)
                 else:
-                    yield from self.check_calendar(record, view.calendar, place, records)
+                    yield from self.check_calendar(record, view.calendar, view_key, records)
 
         record_paths = {snake_name(name) for name in records}
         for index, view in enumerate(app.views):
@@ -852,41 +845,46 @@ class Installation:
                 )
 
         subjects = app.subjects
-        for record, table, place in tables:
-            yield from self.check_table(record, table, place, records, subjects)
+        for record, table, key in tables:
+            yield from self.check_table(record, table, key, records, subjects)
 
-    def check_chart(self, record, chart, place):
-        """A chart needs one category field and one or more number fields. A pie takes
-        one number field."""
+    def check_chart(self, record, chart, key):
+        """A chart needs one category field and one or more number fields, each named
+        once. A pie takes one number field."""
         fields = record.fields_by_name
         category = fields.get(chart.categories)
         if not category or not category.holds_one_plain_value or category.type == "boolean":
             yield (
-                f"{place}.categories",
+                f"{key}.categories",
                 f"'{chart.categories}' gives no single category. Name a field "
                 "that holds one text, number or time.",
             )
         if chart.kind == "pie" and len(chart.series) != 1:
-            yield f"{place}.series", "A pie takes one series. Name one number field."
+            yield f"{key}.series", "A pie takes one series. Name one number field."
         for position, name in enumerate(chart.series):
             field = fields.get(name)
             if not field or field.many or field.type != "number":
                 yield (
-                    f"{place}.series.{position}",
+                    f"{key}.series.{position}",
                     f"'{name}' gives no single number. Name a field of type 'number'.",
                 )
+            elif name in chart.series[:position]:
+                yield (
+                    f"{key}.series.{position}",
+                    f"'{name}' occurs twice in series. Name it once.",
+                )
 
-    def check_timeline(self, record, timeline, place):
+    def check_timeline(self, record, timeline, key):
         """A timeline needs one time field on the row itself."""
         field = record.fields_by_name.get(timeline.time)
         if not field or field.many or field.type != "time":
             yield (
-                f"{place}.time",
+                f"{key}.time",
                 f"'{timeline.time}' gives no single time. Name one field of type "
                 "'time' of the record.",
             )
 
-    def check_calendar(self, record, calendar, place, records):
+    def check_calendar(self, record, calendar, key, records):
         """A calendar needs a time on the row or on the rows that it lists."""
         name = calendar.time
         first, dot, last = name.partition(".")
@@ -894,7 +892,7 @@ class Installation:
         if dot:
             if not field or not field.many or field.type not in records:
                 yield (
-                    f"{place}.time",
+                    f"{key}.time",
                     f"'{first}' in '{name}' lists no rows. Start with a 'many' field "
                     "of a record type.",
                 )
@@ -902,19 +900,19 @@ class Installation:
             field = records[field.type].fields_by_name.get(last)
         if not field or field.many or field.type != "time":
             yield (
-                f"{place}.time",
+                f"{key}.time",
                 f"'{name}' gives no single time. Name one field of type 'time'.",
             )
 
-    def check_table(self, record, table, place, records, subjects):
+    def check_table(self, record, table, key, records, subjects):
         """A group needs a field with choices, a time, a link to one row, or ``status``
         on a record with a workflow. Each name of ``sort`` needs a field with one plain
-        value. A ``-`` reverses its order."""
+        value, and ``sort`` names a field once. A ``-`` reverses its order."""
         fields = record.fields_by_name
         if table.group == "status":
             if record.name not in subjects:
                 yield (
-                    f"{place}.group",
+                    f"{key}.group",
                     f"No workflow works on '{record.name}'. Remove 'group: status' or "
                     "give the record a workflow.",
                 )
@@ -930,18 +928,21 @@ class Installation:
                 )
             ):
                 yield (
-                    f"{place}.group",
+                    f"{key}.group",
                     f"'{table.group}' cannot group rows. Name a single field with "
                     "'choices', a time or a link to one row.",
                 )
-        for position, name in enumerate(table.sort):
-            field = fields.get(name.removeprefix("-"))
+        names = [entry.removeprefix("-") for entry in table.sort]
+        for position, name in enumerate(names):
+            field = fields.get(name)
             if not field or not field.holds_one_plain_value:
                 yield (
-                    f"{place}.sort.{position}",
-                    f"'{name}' cannot order rows. Name a counted field or a field that "
-                    "holds one text, number, true or false, or time.",
+                    f"{key}.sort.{position}",
+                    f"'{table.sort[position]}' cannot order rows. Name a counted field or a "
+                    "field that holds one text, number, true or false, or time.",
                 )
+            elif name in names[:position]:
+                yield f"{key}.sort.{position}", f"'{name}' occurs twice in sort. Name it once."
 
     def check_events(self, on_event, key):
         """Check each event and its templates."""
@@ -1034,7 +1035,8 @@ class Installation:
                     owners.setdefault(field.type, {})[record.name] = field.name
         yield from self.check_app_name(app)
         yield from self.check_package(path, app)
-        yield from self.check_counts(app, records)
+        yield from self.check_counted_fields(app, records)
+        yield from self.check_metrics(app, "app", "metrics")
         yield from self.check_views(app, records)
         navigable_names = app.navigable_names
         seen = set()
@@ -1051,10 +1053,26 @@ class Installation:
         subjects = app.subjects
         for number, record in enumerate(app.records):
             yield from self.check_record_name(path, app, number, record)
+            yield from self.check_metrics(record, "record", f"records.{number}.metrics")
             if record.url:
                 yield from check_plain_field_template(
                     record.url, f"records.{number}.url", "record", record.fields_by_name
                 )
+                # The check reads only the text before the first expression of the template.
+                start = record.url.partition("{")[0]
+                if start and not ABSOLUTE_URL.match(start):
+                    yield (
+                        f"records.{number}.url",
+                        f"'{start}' starts no web address. Start 'url' with http:// or https://.",
+                    )
+            for option, value in (("url", record.url), ("metrics", record.metrics)):
+                if value and record.name not in records_with_pages:
+                    yield (
+                        f"records.{number}.{option}",
+                        f"A row of '{record.name}' has no page, and only the page of a row "
+                        f"shows '{option}'. Remove '{option}', or give the record a workflow "
+                        "or an editable field.",
+                    )
             if record.status_field and record.name not in subjects:
                 yield (
                     f"records.{number}.fields",
@@ -1114,19 +1132,17 @@ class Installation:
         yield from self.check_instructions(app.instructions, app.workflows, records)
         yield from self.check_keyless_lists(app, records)
 
-    def check_counts(self, app, records):
-        """Check each counted field of a record and of the app, and the ``metrics`` of
-        each record and of the app. Refuse counted fields that count each other in a
-        circle."""
+    def check_counted_fields(self, app, records):
+        """Check each counted field of a record and of the app. Refuse counted fields
+        that count each other in a circle."""
         counts = {}
         keys = {}
         for number, record in enumerate(app.records):
-            yield from self.check_metrics(record, "record", f"records.{number}.metrics")
             for index, field in enumerate(record.fields):
                 if field.is_counted:
                     name = f"{record.name}.{field.name}"
                     key = f"records.{number}.fields.{index}"
-                    keys[name] = f"{key}.{field.operation}"
+                    keys[name] = f"{key}.{field.count_key}"
                     counts[name] = yield from self.check_counted_field(field, key, record, records)
         if circle := find_circle(counts):
             yield (
@@ -1150,55 +1166,67 @@ class Installation:
                     key,
                     "The app has no row. Give a number with 'count', 'sum', 'max' or 'median'.",
                 )
-        yield from self.check_metrics(app, "app", "metrics")
 
-    def check_metrics(self, owner: spec.App | spec.Record, root: str, place: str):
-        """Check the ``metrics`` of ``owner``, the app or a record, at the key ``place``.
-        An entry names a field of the owner that a list shows in a cell. Its description
-        reads only ``root``, ``app`` or ``record``, and through it each field that holds
-        one plain value."""
-        fields = {field.name: field for field in owner.fields}
+    def check_metrics(self, holder: spec.App | spec.Record, root: str, key: str):
+        """Check the ``metrics`` of ``holder``, the app or a record. An entry names a
+        field of the holder that a list shows in a cell, and ``metrics`` names a field
+        once. Its description reads only ``root``, ``app`` or ``record``, and through it
+        each field that holds one plain value."""
+        fields = {field.name: field for field in holder.fields}
+        names = [metric.field for metric in holder.metrics]
 
-        for index, metric in enumerate(owner.metrics):
-            key = f"{place}.{index}.field"
+        for index, metric in enumerate(holder.metrics):
+            field_key = f"{key}.{index}.field"
             if metric.field not in fields:
                 yield (
-                    key,
+                    field_key,
                     f"The {root} has no field '{metric.field}'. Name a field of the {root}.",
                 )
             elif fields[metric.field].type == "markdown":
                 yield (
-                    key,
+                    field_key,
                     f"'{metric.field}' holds markdown. Name a field that a list column can show.",
                 )
-            key = f"{place}.{index}.description"
-            yield from check_plain_field_template(metric.description, key, root, fields)
+            elif metric.field in names[:index]:
+                yield field_key, f"'{metric.field}' occurs twice in metrics. Name it once."
+            yield from check_plain_field_template(
+                metric.description, f"{key}.{index}.description", root, fields
+            )
 
-    def check_counted_field(self, field, key, owner, records):
-        """Check the path and the filters of the counted ``field`` of ``owner``, which is
-        None for a field of the app. Give the counted fields that it reads, as
-        ``<record>.<field>``."""
+    def check_counted_field(self, field, key, holder, records):
+        """Check the path, the filters and the ``days`` of the counted ``field`` of
+        ``holder``, which is None for a field of the app. ``days`` reads when Druks added
+        a row, and an answer adds each row of a list with no key again. Give the counted
+        fields that it reads, as ``<record>.<field>``."""
         dependencies = set()
         try:
-            path, value = field.get_count_path(owner, records)
+            visited, last_field = field.find_count_path(holder, records)
         except ManifestError as error:
-            yield f"{key}.{field.operation}", str(error)
+            yield f"{key}.{field.count_key}", str(error)
             return dependencies
 
-        target = path[-1]
-        if value and value.is_counted:
-            dependencies.add(f"{target.name}.{value.name}")
+        target = visited[-1]
+        is_listed = any(record.find_list_of(target) for record in records.values())
+        if field.days and is_listed and not target.key_field:
+            yield (
+                f"{key}.days",
+                f"The record '{target.name}' has no key, so an answer replaces all the rows "
+                f"of its list, and 'days' counts each of them as new. Give '{target.name}' a "
+                "field with 'key: true'.",
+            )
+        if last_field and last_field.is_counted:
+            dependencies.add(f"{target.name}.{last_field.name}")
         fields = target.fields_by_name
         # A filter compares a text, a number, true or false, or a link to a row.
         kinds = dict.fromkeys(("text", "markdown", "slug", "repository"), "text")
         kinds |= {"number": "number", "boolean": "boolean"} | {name: name for name in records}
         for name in field.where:
-            place = f"{key}.where.{name}"
+            filter_key = f"{key}.where.{name}"
             column = fields.get(name)
 
             if not column or column.many or (column.type or "text") not in kinds:
                 yield (
-                    place,
+                    filter_key,
                     f"'{name}' names no value of '{target.name}' that a filter compares. Name "
                     f"a field of '{target.name}' that holds a text, a number, true or false, "
                     "or a link to a row.",
@@ -1208,19 +1236,19 @@ class Installation:
                 dependencies.add(f"{target.name}.{name}")
             kind = kinds[column.type or "text"]
             try:
-                expected = field.get_where_value(name, owner)
+                expected = field.get_where_value(name, holder)
             except ManifestError as error:
-                yield place, str(error)
+                yield filter_key, str(error)
                 continue
             if type(expected) is spec.Field:
                 if expected.is_counted:
-                    dependencies.add(f"{owner.name}.{expected.name}")
+                    dependencies.add(f"{holder.name}.{expected.name}")
                 # A list of rows matches a link to one of them.
                 is_list = expected.many and expected.type in records
                 if kinds.get(expected.type or "text") != kind or (expected.many and not is_list):
                     yield (
-                        place,
-                        f"'{name}' of '{target.name}' and '{expected.name}' of '{owner.name}' "
+                        filter_key,
+                        f"'{name}' of '{target.name}' and '{expected.name}' of '{holder.name}' "
                         "do not compare. Compare a text with a text, a number with a number, "
                         "and a link with a link to the same record or with a list of it.",
                     )
@@ -1231,7 +1259,7 @@ class Installation:
                 )
             except pydantic.ValidationError:
                 yield (
-                    place,
+                    filter_key,
                     f"The value {json.dumps(expected)} does not fit the field '{name}' of "
                     f"'{target.name}'. Give a value of its type and its choices.",
                 )
@@ -1382,12 +1410,6 @@ class Installation:
         """Check one field of ``record``: its type, its sign-in, its key and its list."""
         yield from self.check_type(field, key, records)
         if field.is_status:
-            if field is not record.status_field:
-                yield (
-                    f"{key}.status",
-                    f"'{record.status_field.name}' already has 'status'. Keep 'status' on "
-                    "one field.",
-                )
             if field.is_counted:
                 yield (
                     f"{key}.status",
@@ -1409,11 +1431,6 @@ class Installation:
             yield (
                 f"{key}.image",
                 f"'{field.name}' holds no file. Put 'image' on a field of type 'file'.",
-            )
-        elif field.is_image and field is not record.image_field:
-            yield (
-                f"{key}.image",
-                f"'{record.name}' has two pictures. Keep 'image: true' on one file field.",
             )
         if field.title and (field.many or field.type not in ("text", "slug", "repository")):
             yield (
@@ -2452,10 +2469,14 @@ class Installation:
             if step.fail:
                 yield from check_template(step.fail, f"{key}.fail", records, [(record, values)])
             if step.announce:
-                if step.fail:
-                    yield f"{key}.announce", "A 'fail' step ends the work. Remove 'announce'."
-                elif not place:
+                if not place:
                     yield f"{key}.announce", "Only an App file takes 'announce'. Remove 'announce'."
+                elif not record:
+                    yield (
+                        f"{key}.announce",
+                        f"The workflow '{workflow.name}' has no record, so no row shows the "
+                        "sentence. Use 'announce' in a workflow with a record.",
+                    )
                 else:
                     template = yield from check_template(
                         step.announce, f"{key}.announce", records, [(record, reads[number + 1])]
@@ -2862,7 +2883,12 @@ class Installation:
         """Check each output of the workflow and of its steps, and the names that the
         workflow gives its values."""
         if workflow.can_request_changes:
-            named = {"inputs": workflow.inputs, "outputs": workflow.outputs}
+            # A value of the workflow hides the field of the record with its name.
+            named = {
+                "inputs": workflow.inputs,
+                "outputs": workflow.outputs,
+                "record": fields.values(),
+            }
             for number, step in enumerate(workflow.steps):
                 named[f"steps.{number}"] = self.list_answers(step, instructions)
             for key, entries in named.items():

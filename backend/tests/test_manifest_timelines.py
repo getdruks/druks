@@ -1,15 +1,15 @@
-from datetime import UTC, datetime
+from datetime import UTC, datetime, timedelta
 
 import pytest
+from conftest import hide_row
 from druks.accounts.models import Account
 from druks.manifests.check import check_manifests
 from druks.manifests.exceptions import ManifestError
 from druks.testing import asgi_client
-from sqlalchemy.ext.hybrid import hybrid_method
 from test_manifest_apps import APP_FILE, add_row, call_as, load_records, mount_app_files
 from test_manifest_counts import TRACKER
 
-DESK = """
+NOTE_TIMELINE = """
 navigation: [Lead, LeadNote]
 records:
   - name: Lead
@@ -35,7 +35,7 @@ async def test_the_timeline_shows_each_note_in_full_oldest_first(
     manifests, declared_services, druks_db
 ):
     """Each entry has the text, author, time and link of its note."""
-    records = await load_records(manifests, druks_db, "note_timeline", DESK)
+    records = await load_records(manifests, druks_db, "note_timeline", NOTE_TIMELINE)
     text = "Send the list of parts and the price of each part. " * 10 + "Include delivery."
     reply_id = await add_row(
         druks_db,
@@ -74,22 +74,23 @@ async def test_the_timeline_shows_each_note_in_full_oldest_first(
 
 
 async def test_a_note_without_a_time_has_no_entry(manifests, declared_services, druks_db):
-    """A note needs a value in ``written_at`` to appear on the timeline."""
-    records = await load_records(manifests, druks_db, "note_times", DESK)
+    """A note needs a value in ``written_at`` to appear on the timeline. With no entry,
+    the page shows the empty state of the table."""
+    records = await load_records(manifests, druks_db, "note_times", NOTE_TIMELINE)
     await add_row(druks_db, records.LeadNote, {"code": "A", "text": "Call back."})
 
     async with asgi_client(mount_app_files()) as client:
         page = (await client.get("/api/note_times/pages/lead_note")).json()
 
-    [timeline] = page["blocks"][0]["blocks"]
-    assert timeline["items"] == []
+    [empty] = page["blocks"][0]["blocks"]
+    assert (empty["block"], empty["title"]) == ("empty_state", "No LeadNote yet.")
 
 
 async def test_the_notes_tab_shows_only_the_notes_of_its_lead(
     manifests, declared_services, druks_db
 ):
     """The notes of another lead stay off the tab."""
-    records = await load_records(manifests, druks_db, "lead_notes", DESK)
+    records = await load_records(manifests, druks_db, "lead_notes", NOTE_TIMELINE)
     lead = await add_row(druks_db, records.Lead, {"company": "Shop"})
     other_lead = await add_row(druks_db, records.Lead, {"company": "Mill"})
 
@@ -105,17 +106,37 @@ async def test_the_notes_tab_shows_only_the_notes_of_its_lead(
     assert [item["title"] for item in timeline["items"]] == ["Call back.", "Send prices."]
 
 
+async def test_a_list_shows_its_last_100_notes_and_a_tab_shows_each_note(
+    manifests, declared_services, druks_db
+):
+    """The oldest note leaves the list first."""
+    records = await load_records(manifests, druks_db, "note_limit", NOTE_TIMELINE)
+    lead = await add_row(druks_db, records.Lead, {"company": "Shop"})
+    codes = [str(number) for number in range(101)]
+    for number, code in enumerate(codes):
+        written_at = WRITTEN_AT + timedelta(minutes=number)
+        values = {"_lead_id": lead, "code": code, "written_at": written_at}
+        await add_row(druks_db, records.LeadNote, values)
+
+    async with asgi_client(mount_app_files()) as client:
+        page = (await client.get("/api/note_limit/pages/lead_note")).json()
+        tab = (await client.get(f"/api/note_limit/pages/lead/{lead}/notes")).json()
+
+    [timeline] = page["blocks"][0]["blocks"]
+    assert [item["title"] for item in timeline["items"]] == codes[1:]
+    [timeline] = tab["blocks"][0]["blocks"]
+    assert [item["title"] for item in timeline["items"]] == codes
+
+
 async def test_a_hidden_note_has_no_entry(manifests, declared_services, druks_db, monkeypatch):
     """The timeline applies the access rule of the note for the caller."""
-    records = await load_records(manifests, druks_db, "note_access", DESK)
+    records = await load_records(manifests, druks_db, "note_access", NOTE_TIMELINE)
     ana = await Account.get_or_create(druks_db, "ana@example.com")
 
     for text in ("Call back.", "Visit."):
         values = {"code": text, "text": text, "written_at": WRITTEN_AT}
         hidden = await add_row(druks_db, records.LeadNote, values)
-    monkeypatch.setattr(
-        records.LeadNote, "is_visible_to", hybrid_method(lambda row, account: row.id != hidden)
-    )
+    hide_row(monkeypatch, records.LeadNote, hidden)
 
     async with call_as(ana) as client:
         page = (await client.get("/api/note_access/pages/lead_note")).json()
@@ -126,8 +147,10 @@ async def test_a_hidden_note_has_no_entry(manifests, declared_services, druks_db
 
 async def test_the_switch_opens_the_timeline_by_address(manifests, declared_services, druks_db):
     """Timeline follows List when the table comes first in the file."""
-    desk = DESK.replace("    views:", "    views:\n      - table: {}")
-    await load_records(manifests, druks_db, "note_views", desk)
+    app_file = NOTE_TIMELINE.replace("    views:", "    views:\n      - table: {}")
+    records = await load_records(manifests, druks_db, "note_views", app_file)
+    values = {"code": "A", "text": "Call back.", "written_at": WRITTEN_AT}
+    await add_row(druks_db, records.LeadNote, values)
 
     async with asgi_client(mount_app_files()) as client:
         page = (await client.get("/api/note_views/pages/lead_note?view=timeline")).json()

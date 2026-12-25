@@ -102,17 +102,6 @@ description: Follows what each peer ships.
 """
 
 
-@pytest.fixture(autouse=True)
-def _no_listener_start(monkeypatch):
-    # An add, an edit and a remove of a row start the workflows that listen to the row.
-    # No engine runs here, so each of those starts is a no-op, as the start that a person
-    # asks for is.
-    async def start(*args, **kwargs):
-        return ""
-
-    monkeypatch.setattr("druks.workflows.Workflow._start", classmethod(start))
-
-
 def test_an_app_file_in_the_manifests_folder_is_an_app(manifests):
     (manifests / "peer-tracker.yaml").write_text(APP_FILE)
 
@@ -1728,7 +1717,7 @@ async def test_only_the_person_who_signed_in_sees_and_changes_a_row_with_a_sign_
 
     async with call_as(bo) as client:
         board = await client.get("/api/mail_owners/mailbox")
-        edit = await client.post(
+        edit = await client.patch(
             f"/api/mail_owners/actions/records/mailbox/{row_id}/edit", json={"label": "x"}
         )
         start = await client.post(
@@ -1737,7 +1726,7 @@ async def test_only_the_person_who_signed_in_sees_and_changes_a_row_with_a_sign_
         remove = await client.delete(f"/api/mail_owners/actions/records/mailbox/{row_id}")
     async with call_as(ana) as client:
         own_board = await client.get("/api/mail_owners/mailbox")
-        own_edit = await client.post(
+        own_edit = await client.patch(
             f"/api/mail_owners/actions/records/mailbox/{row_id}/edit", json={"label": "work"}
         )
 
@@ -2354,14 +2343,11 @@ async def test_a_form_and_a_start_take_a_user_by_username_and_refuse_one_who_can
     await Team.create(druks_db, name="Desk", member_ids=[ana.id], apps=["user_desk"])
     started = []
 
-    async def start(inputs, **kwargs):
+    async def start(inputs, subject=None):
         started.append(inputs)
         return "run-1"
 
-    assign = get_workflow("user_desk.assign")
-    # The add starts the workflow that listens, and the person starts it after that.
-    monkeypatch.setattr(assign, "_start", start)
-    monkeypatch.setattr(assign, "start", start)
+    monkeypatch.setattr(get_workflow("user_desk.assign"), "start", start)
     tickets = "/api/user_desk/actions/records/ticket"
     refusal = (
         "'owner' gives the user 'bo@example.com', who cannot use the app 'user_desk'. Ask an "
@@ -2482,11 +2468,11 @@ async def test_the_add_form_uploads_a_file_and_an_edit_keeps_it_unless_it_gives_
     await Team.create(druks_db, name="Desk", member_ids=[ana.id], apps=["file_desk"])
     started = []
 
-    async def start(inputs, **kwargs):
+    async def start(inputs, subject=None):
         started.append(inputs)
         return "run-1"
 
-    monkeypatch.setattr(get_workflow("file_desk.review"), "_start", start)
+    monkeypatch.setattr(get_workflow("file_desk.review"), "start", start)
     creatives = "/api/file_desk/actions/records/creative"
 
     def read_asset():
@@ -2501,15 +2487,15 @@ async def test_the_add_form_uploads_a_file_and_an_edit_keeps_it_unless_it_gives_
         added = await client.post(f"{creatives}/add", json={"title": "Launch", "asset": file_id})
         creative = added.json()["id"]
         page = (await client.get(f"/api/file_desk/pages/creative/{creative}")).json()
-        await client.post(f"{creatives}/{creative}/edit", json={"note": "Brighter."})
+        await client.patch(f"{creatives}/{creative}/edit", json={"note": "Brighter."})
         kept = await read_asset()
         listed = (await client.get(creatives)).json()
         another = await client.post(
             "/api/file_desk/uploads", files={"file": ("launch.mp4", b"mp4", "video/mp4")}
         )
-        await client.post(f"{creatives}/{creative}/edit", json={"asset": another.json()["id"]})
+        await client.patch(f"{creatives}/{creative}/edit", json={"asset": another.json()["id"]})
         replaced = await read_asset()
-        await client.post(f"{creatives}/{creative}/edit", json={"asset": None})
+        await client.patch(f"{creatives}/{creative}/edit", json={"asset": None})
 
     [form] = add_page["blocks"]
     _, edit_fields = read_row_form(page)
@@ -2554,7 +2540,7 @@ async def test_an_add_an_edit_and_a_start_refuse_a_file_that_another_app_holds(
 ):
     records = await load_records(manifests, druks_db, "file_owner", FILE_FIELD)
     stamp = AsyncMock(return_value="run-1")
-    monkeypatch.setattr(get_workflow("file_owner.review"), "_start", AsyncMock())
+    monkeypatch.setattr(get_workflow("file_owner.review"), "start", AsyncMock())
     monkeypatch.setattr(get_workflow("file_owner.stamp"), "start", stamp)
     own = await store_file("file_owner", "own.png", "image/png")
     other = await store_file("peer_tracker", "other.png", "image/png")
@@ -2568,9 +2554,9 @@ async def test_an_add_an_edit_and_a_start_refuse_a_file_that_another_app_holds(
 
     async with asgi_client(mount_app_files()) as client:
         added = await client.post(f"{creatives}/add", json={"title": "Teaser", "asset": other.id})
-        edited = await client.post(f"{creatives}/{creative}/edit", json={"asset": other.id})
-        unknown = await client.post(f"{creatives}/{creative}/edit", json={"asset": "no-file"})
-        gone = await client.post(f"{creatives}/{creative}/edit", json={"asset": deleted.id})
+        edited = await client.patch(f"{creatives}/{creative}/edit", json={"asset": other.id})
+        unknown = await client.patch(f"{creatives}/{creative}/edit", json={"asset": "no-file"})
+        gone = await client.patch(f"{creatives}/{creative}/edit", json={"asset": deleted.id})
         named = await client.post(f"{starts}/stamp/start", json={"asset": other.id})
         typed = await client.post(f"{starts}/stamp/start", json={"proof": other.id})
         taken = await client.post(f"{starts}/stamp/start", json={"proof": own.id})
@@ -2816,11 +2802,11 @@ async def test_only_the_owner_answers_a_run_on_a_row_with_a_sign_in(
 
     with pytest.raises(AnswerNotAllowedError) as refused:
         await validate_in_app_answer(
-            druks_db, run, account_id=bo.id, control="approve", answers={}, note=""
+            druks_db, run, account_id=bo.id, control="approve", answers={}, edits={}, note=""
         )
     with pytest.raises(AnswerNotAllowedError) as nobody:
         await validate_in_app_answer(
-            druks_db, run, account_id=None, control="approve", answers={}, note=""
+            druks_db, run, account_id=None, control="approve", answers={}, edits={}, note=""
         )
 
     owner_only = "Only the person who owns Ana@Example.com can answer this run."
@@ -3126,7 +3112,7 @@ async def test_an_edit_writes_only_the_fields_that_it_gives_and_moves_updated_at
         )
         # Druks keeps whole seconds, so the row takes an older time first.
         await druks_db.execute(update(table).values(updated_at=datetime(2026, 1, 1, tzinfo=UTC)))
-        edited = await client.post(
+        edited = await client.patch(
             f"/api/edit_given/actions/records/book/{book.json()['id']}/edit",
             json={"stage": "read"},
         )
@@ -3164,16 +3150,16 @@ async def test_only_a_change_of_the_named_field_starts_the_workflow(
     book = await add_row(druks_db, records.Book, {"title": "Dune", "stage": "new"})
     await add_row(druks_db, records.Loan, {"reader": "ana", "book": book})
     notify = AsyncMock(return_value="run-1")
-    monkeypatch.setattr(get_workflow(f"{app}.notify"), "_start", notify)
+    monkeypatch.setattr(get_workflow(f"{app}.notify"), "start", notify)
     edit = f"/api/{app}/actions/records/book/{book}/edit"
 
     async with asgi_client(mount_app_files()) as client:
-        moved = await client.post(edit, json={"stage": "new", "shelf": "a1"})
-        read = await client.post(edit, json={"stage": "read"})
+        moved = await client.patch(edit, json={"stage": "new", "shelf": "a1"})
+        read = await client.patch(edit, json={"stage": "read"})
 
     assert moved.json()["started"] == []
     assert read.json()["started"] == [{"workflow": "notify", "run": "run-1"}]
-    assert notify.await_args.kwargs["subject_key"] == key
+    assert str(notify.await_args.kwargs["subject"]) == key
 
 
 async def test_a_list_starts_the_workflow_when_a_row_joins_or_leaves(
@@ -3194,7 +3180,7 @@ async def test_a_list_starts_the_workflow_when_a_row_joins_or_leaves(
     async with asgi_client(mount_app_files()) as client:
         added = await client.post(f"{books}/add", json={"title": "Dune", "shelf": "a1"})
         book = f"{books}/{added.json()['id']}"
-        edited = await client.post(f"{book}/edit", json={"stage": "read"})
+        edited = await client.patch(f"{book}/edit", json={"stage": "read"})
         removed = await client.delete(book)
 
     for answer in (added, removed):
@@ -3215,9 +3201,9 @@ async def test_an_edit_moves_a_row_to_the_list_that_its_link_names_and_null_empt
             "/api/edit_links/actions/records/book/add", json={"title": "Dune", "shelf": "a1"}
         )
         edit = f"/api/edit_links/actions/records/book/{book.json()['id']}/edit"
-        await client.post(edit, json={"shelf": "b2"})
+        await client.patch(edit, json={"shelf": "b2"})
         moved = (await druks_db.execute(select(table.c.shelf, table.c["_shelf_id"]))).one()
-        await client.post(edit, json={"shelf": None})
+        await client.patch(edit, json={"shelf": None})
 
     emptied = (await druks_db.execute(select(table.c.shelf, table.c["_shelf_id"]))).one()
     assert tuple(moved) == (other.json()["id"], other.json()["id"])
@@ -3236,7 +3222,7 @@ async def test_an_edit_that_moves_a_row_to_a_list_that_has_its_key_is_refused(
             book = await client.post(
                 "/api/edit_taken/actions/records/book/add", json={"title": "Dune", "shelf": code}
             )
-        refused = await client.post(
+        refused = await client.patch(
             f"/api/edit_taken/actions/records/book/{book.json()['id']}/edit", json={"shelf": "a1"}
         )
 
@@ -3255,7 +3241,7 @@ async def test_an_edit_refuses_a_field_that_is_not_editable(manifests, declared_
         book = await client.post(
             "/api/edit_refused/actions/records/book/add", json={"title": "Dune"}
         )
-        refused = await client.post(
+        refused = await client.patch(
             f"/api/edit_refused/actions/records/book/{book.json()['id']}/edit",
             json={"title": "Emma"},
         )
@@ -3271,7 +3257,7 @@ async def test_an_edit_a_remove_and_a_start_refuse_an_id_that_names_no_row(
     await load_records(manifests, druks_db, "unknown_row", SHELVES)
 
     async with asgi_client(mount_app_files()) as client:
-        edited = await client.post(
+        edited = await client.patch(
             "/api/unknown_row/actions/records/book/7/edit", json={"stage": "read"}
         )
         removed = await client.delete("/api/unknown_row/actions/records/book/7")
@@ -3631,10 +3617,10 @@ async def test_an_edit_reads_a_repository_that_it_gives_and_writes_the_name_that
             "/api/edit_repos/actions/records/site/add", json={"repo": "acme/site"}
         )
         edit = f"/api/edit_repos/actions/records/site/{site.json()['id']}/edit"
-        secret = await client.post(edit, json={"repo": "acme/secret"})
-        renamed = await client.post(edit, json={"repo": "PyThOn/CPython"})
+        secret = await client.patch(edit, json={"repo": "acme/secret"})
+        renamed = await client.patch(edit, json={"repo": "PyThOn/CPython"})
         reads = len(github)
-        notes = await client.post(edit, json={"notes": "Read it."})
+        notes = await client.patch(edit, json={"notes": "Read it."})
 
     assert secret.status_code == 422
     assert (renamed.status_code, notes.status_code) == (200, 200)
@@ -4287,7 +4273,7 @@ async def test_an_edit_names_the_row_by_its_new_title(manifests, declared_servic
     post = await add_row(druks_db, records.Article, {"code": "launch", "name": "Launch video"})
 
     async with asgi_client(mount_app_files()) as client:
-        saved = await client.post(
+        saved = await client.patch(
             f"/api/post_edit/actions/records/article/{post}/edit", json={"name": "Launch day"}
         )
         overview = (await client.get(f"/api/post_edit/pages/article/{post}")).json()
@@ -4310,8 +4296,8 @@ async def test_an_edit_from_an_older_page_keeps_the_new_title(
     path = f"/api/post_partial_edit/actions/records/article/{post}/edit"
 
     async with asgi_client(mount_app_files()) as client:
-        await client.post(path, json={"name": "Launch day"})
-        await client.post(path, json={"direction": "Show the product"})
+        await client.patch(path, json={"name": "Launch day"})
+        await client.patch(path, json={"direction": "Show the product"})
 
     table = records.Article.__table__
     assert (await druks_db.execute(select(table.c.name, table.c.direction))).one() == (
@@ -4327,19 +4313,6 @@ async def test_a_missing_row_page_uses_the_record_label(manifests, declared_serv
         page = (await client.get("/api/missing_post/pages/article/42")).json()
 
     assert page["title"] == "No Post with id 42"
-
-
-async def test_chat_asks_to_start_a_workflow_of_an_app_file_by_its_label(
-    manifests, declared_services, druks_db
-):
-    labelled = POSTS.replace(
-        "  - name: write_post\n", "  - name: write_post\n    label: Draft a post\n"
-    )
-    await load_records(manifests, druks_db, "post_start", labelled)
-
-    write_post = get_app("post_start").workflows.get("post_start.write_post")
-
-    assert write_post._get_start_question() == "Start **Draft a post**?"
 
 
 async def test_a_remove_names_the_row_by_title(manifests, declared_services, druks_db):
@@ -4451,7 +4424,7 @@ async def test_an_edit_reports_only_a_repeated_key_as_a_duplicate(
 
     async with asgi_client(mount_app_files()) as client:
         with pytest.raises(IntegrityError):
-            await client.post(
+            await client.patch(
                 f"/api/post_edit_refusal/actions/records/article/{post}/edit",
                 json={"name": "Pricing page"},
             )
@@ -4583,7 +4556,7 @@ async def test_a_move_that_would_duplicate_a_name_does_not_report_the_hidden_key
 
     async with asgi_client(mount_app_files()) as client:
         reply = replies["second"]
-        refused = await client.post(
+        refused = await client.patch(
             f"/api/post_move/actions/records/reply/{reply}/edit", json={"article": "first"}
         )
 
@@ -5135,14 +5108,14 @@ async def test_a_form_of_the_page_of_a_row_sends_an_empty_value_as_no_value(
     peer = await add_row(druks_db, records.Peer, {"repo": "getdruks/druks", "score": 12})
 
     async with asgi_client(mount_app_files()) as client:
-        edited = await client.post(
+        edited = await client.patch(
             f"/api/row_empty/actions/records/peer/{peer}/edit", json={"score": ""}
         )
         started = await client.post(
             f"/api/row_empty/actions/records/peer/{peer}/workflows/compare_peer/start",
             json={"score": "", "depth": ""},
         )
-        keyless = await client.post(
+        keyless = await client.patch(
             f"/api/row_empty/actions/records/peer/{peer}/edit", json={"repo": ""}
         )
 

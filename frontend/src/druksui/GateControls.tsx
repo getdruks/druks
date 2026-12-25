@@ -7,6 +7,7 @@ import { api, ApiError } from '../api/client'
 import type { SubjectStatus } from '../api/types'
 import { Button } from '../components/Control'
 import { EmptyState } from '../components/EmptyState'
+import { MessageText } from '../components/MessageBar'
 import { RelTime } from '../components/RelTime'
 import { InAppReview } from '../components/RunControls'
 import { refreshDashboard } from '../lib/dashboard'
@@ -81,13 +82,14 @@ export function GateControls({ run, expected, onAnswer }: { run: string; expecte
   const queryClient = useQueryClient()
   const { path, base } = useRawLocation()
   const [, navigate] = useLocation()
-  const [answeredAt, setAnsweredAt] = useState<string | null>(null)
+  // The round that Druks has the answer of, and what Druks said about the answer.
+  const [answered, setAnswered] = useState<{ parkedAt: string; message: string } | null>(null)
   const gateQuery = { queryKey: ['gate', run], queryFn: () => api.getGate(run) }
   const gate = useQuery({ ...gateQuery, retry: false, refetchOnMount: 'always' })
 
   // The read after an answer finds the run resumed and reports a closed gate.
-  if (answeredAt && (!gate.data || gate.data.parkedAt === answeredAt))
-    return <p role="status">Answer sent.</p>
+  if (answered && (!gate.data || gate.data.parkedAt === answered.parkedAt))
+    return <p role="status"><MessageText text={answered.message} /></p>
   if (!gate.isFetchedAfterMount || gate.isPending)
     return <EmptyState glyph="…" msg="Reading the input request…" />
   if (!gate.data || isGateClosedError(gate.error)) {
@@ -136,7 +138,7 @@ export function GateControls({ run, expected, onAnswer }: { run: string; expecte
             if (!isGateClosedError(error) || ask.presentation !== 'in_app') throw error
           }
           if (response?.result === 'answered') {
-            setAnsweredAt(parkedAt)
+            setAnswered({ parkedAt, message: response.message })
             // The address must not name an answered round, because a reload asks for it again.
             // This reads the live address, because the person can be on another page by now.
             const query = new URLSearchParams(window.location.search)

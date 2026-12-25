@@ -43,8 +43,8 @@ class LocalFileStorage:
                 with Image.open(destination) as picture:
                     picture.thumbnail(_THUMBNAIL_SIZE)
                     thumbnail = ImageOps.exif_transpose(picture).convert("RGBA")
-            except (OSError, ValueError, SyntaxError, Image.DecompressionBombError):
-                # The file can hold an image that Pillow cannot read.
+            except Exception:  # noqa: BLE001 — Pillow has many errors for a file it cannot read
+                # The file then has no small copy.
                 return
             # The small copy keeps no metadata of the picture.
             thumbnail.info.clear()

@@ -24,9 +24,9 @@ const APPROVAL: InputRequest = {
   approves: 'approval',
   editable_texts: [{ name: 'body', label: 'Reply', type: 'text', max_length: 2000, value: 'Dear Sam' }],
   controls: [
-    { id: 'continue', note_required: false },
-    { id: 'request_changes', note_required: true },
-    { id: 'stop', note_required: false },
+    { id: 'continue', label: 'Approve', note_required: false },
+    { id: 'request_changes', label: 'Request changes', note_required: true },
+    { id: 'stop', label: 'Reject', note_required: false },
   ],
   reply_fields: ['action', 'answers', 'edits', 'note'],
 }
@@ -42,7 +42,7 @@ describe('InAppReview', () => {
       kind: 'markdown', title: 'Reply with the date',
       content: '## Proposed action\n\nReply with the date\n\n## Draft reply\n\nTuesday works.',
     })))
-    renderReview({ presentation: 'in_app', controls: [{ id: 'approve', note_required: false }], artifact_id: 'artifact' })
+    renderReview({ presentation: 'in_app', controls: [{ id: 'approve', label: 'Approve', note_required: false }], artifact_id: 'artifact' })
     expect(await screen.findAllByText('Reply with the date')).toHaveLength(2)
     expect(screen.getByText('Tuesday works.')).toBeTruthy()
   })
@@ -51,7 +51,7 @@ describe('InAppReview', () => {
     const fetchMock = stubFetch()
     const ask: InputRequest = {
       presentation: 'in_app',
-      controls: [{ id: 'approve', note_required: false }, { id: 'request_changes', note_required: false }],
+      controls: [{ id: 'approve', label: 'Approve', note_required: false }, { id: 'request_changes', label: 'Request changes', note_required: false }],
       questions: [],
       context: '  name the rollback boundary  ',
     }
@@ -75,7 +75,7 @@ describe('InAppReview', () => {
     stubFetch()
     const ask: InputRequest = {
       presentation: 'in_app',
-      controls: [{ id: 'request_changes', note_required: true }],
+      controls: [{ id: 'request_changes', label: 'Request changes', note_required: true }],
       questions: [
         {
           id: 'q1',
@@ -105,7 +105,7 @@ describe('InAppReview', () => {
     stubFetch()
     renderReview({
       presentation: 'in_app',
-      controls: [{ id: 'approve', note_required: false }],
+      controls: [{ id: 'approve', label: 'Approve', note_required: false }],
       context: 'Name the **rollback** boundary.',
     })
 
@@ -180,7 +180,7 @@ describe('InAppReview', () => {
       >
         <InAppReview
           runId="run-123"
-          ask={{ presentation: 'in_app', controls: [{ id: 'approve', note_required: false }], context }}
+          ask={{ presentation: 'in_app', controls: [{ id: 'approve', label: 'Approve', note_required: false }], context }}
         />
       </PagesContext.Provider>,
     )
@@ -197,7 +197,7 @@ describe('InAppReview', () => {
     renderReview({
       presentation: 'in_app',
       label: 'Clarify',
-      controls: [{ id: 'continue', note_required: false }, { id: 'stop', note_required: false }],
+      controls: [{ id: 'continue', label: 'Continue', note_required: false }, { id: 'stop', label: 'Stop', note_required: false }],
       questions: [
         { id: '0', prompt: 'Which plan?', options: [] },
         { id: '1', prompt: 'Which tier?', options: [{ id: 'team', label: 'Team', recommended: false }] },
@@ -226,7 +226,7 @@ describe('InAppReview', () => {
         ask={{
           presentation: 'in_app',
           label: 'Clarify',
-          controls: [{ id: 'continue', note_required: false }, { id: 'stop', note_required: false }],
+          controls: [{ id: 'continue', label: 'Continue', note_required: false }, { id: 'stop', label: 'Stop', note_required: false }],
           questions: [
             { id: '0', prompt: 'Which plan?', options: [] },
             { id: '1', prompt: 'Why?', options: [] },
@@ -270,7 +270,7 @@ describe('InAppReview', () => {
         gate="ask"
         ask={{
           presentation: 'in_app',
-          controls: [{ id: 'continue', note_required: false }, { id: 'stop', note_required: false }],
+          controls: [{ id: 'continue', label: 'Continue', note_required: false }, { id: 'stop', label: 'Stop', note_required: false }],
           reply_fields: ['action', 'answers'],
         }}
       />,
@@ -280,7 +280,7 @@ describe('InAppReview', () => {
     expect(screen.getByText('Stop').className).not.toContain('druks-button--quiet')
   })
 
-  it('reads Approve and Reject on an approval, with Reject as quiet text', async () => {
+  it('shows the answer of an approval as the primary button and the control that stops as quiet text', async () => {
     const send = vi.fn(async () => {})
     render(
       <InAppReview
@@ -290,7 +290,7 @@ describe('InAppReview', () => {
         ask={{
           presentation: 'in_app',
           approves: 'approval',
-          controls: [{ id: 'continue', note_required: false }, { id: 'stop', note_required: false }],
+          controls: [{ id: 'continue', label: 'Approve', note_required: false }, { id: 'stop', label: 'Reject', note_required: false }],
           reply_fields: ['action', 'answers'],
         }}
       />,
@@ -379,9 +379,9 @@ describe('InAppReview', () => {
           label: 'Check the date',
           context: [{ block: 'text', text: 'Dear Sam' }],
           controls: [
-            { id: 'continue', note_required: false },
-            { id: 'request_changes', note_required: true },
-            { id: 'stop', note_required: false },
+            { id: 'continue', label: 'Continue', note_required: false },
+            { id: 'request_changes', label: 'Request changes', note_required: true },
+            { id: 'stop', label: 'Stop', note_required: false },
           ],
           questions: [{ id: '0', prompt: 'Which day?', options: [] }],
           reply_fields: ['action', 'answers', 'note'],
@@ -417,17 +417,16 @@ describe('InAppReview', () => {
     expect(send).toHaveBeenCalledWith({ control: 'request_changes', answers: { '0': 'Monday' }, note: 'Another week.' })
   })
 
-  it('shows the app-declared label with its controls', () => {
+  it('shows the app-declared label with the label of each control', () => {
     stubFetch()
     renderReview({
       presentation: 'in_app',
       label: 'Keep this quote?',
-      controls: [{ id: 'keep', note_required: false }, { id: 'skip', note_required: false }],
+      controls: [{ id: 'continue', label: 'Keep', note_required: false }, { id: 'stop', label: 'Skip', note_required: false }],
     })
 
     expect(screen.getByText('Keep this quote?')).toBeTruthy()
-    expect(screen.getByText('keep')).toBeTruthy()
-    expect(screen.getByText('skip')).toBeTruthy()
+    expect(screen.getAllByRole('button').map((button) => button.textContent)).toEqual(['Keep', 'Skip'])
     expect(screen.queryByLabelText('Your note')).toBeNull()
   })
 
@@ -435,7 +434,7 @@ describe('InAppReview', () => {
     stubFetch()
     renderReview({
       presentation: 'in_app',
-      controls: [{ id: 'approve', note_required: false }],
+      controls: [{ id: 'approve', label: 'Approve', note_required: false }],
       questions: [],
       reply_fields: ['action', 'answers', 'note'],
     })
@@ -451,7 +450,7 @@ describe('the lent run controls', () => {
       <>
         <CancelRun runId="run-123" />
         <RetryRun runId="run-123" />
-        <InAppReview runId="run-123" ask={{ presentation: 'in_app', controls: [{ id: 'approve', note_required: false }] }} />
+        <InAppReview runId="run-123" ask={{ presentation: 'in_app', controls: [{ id: 'approve', label: 'Approve', note_required: false }] }} />
       </>,
     )
     expect(screen.getByText('cancel run')).toBeTruthy()
@@ -472,7 +471,7 @@ describe('the lent run controls', () => {
     render(
       <InAppReview
         runId="run-123"
-        ask={{ presentation: 'in_app', controls: [{ id: 'approve', note_required: false }], artifact_id: 'art-1' }}
+        ask={{ presentation: 'in_app', controls: [{ id: 'approve', label: 'Approve', note_required: false }], artifact_id: 'art-1' }}
       />,
     )
 
@@ -489,7 +488,7 @@ describe('the lent run controls', () => {
     render(
       <InAppReview
         runId="run-123"
-        ask={{ presentation: 'in_app', controls: [{ id: 'approve', note_required: false }], artifact_id: 'gone' }}
+        ask={{ presentation: 'in_app', controls: [{ id: 'approve', label: 'Approve', note_required: false }], artifact_id: 'gone' }}
       />,
     )
     expect((await screen.findByRole('alert')).textContent).toContain(

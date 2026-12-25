@@ -61,20 +61,21 @@ async def answer_gate(
     parked_at: datetime,
     control: str,
     answers: dict[str, str],
+    edits: dict[str, str],
     note: str,
-    edits: dict[str, str] | None = None,
 ) -> schemas.GateAnswerResponse:
     # Read past the identity map: the receipt/park comparison must see the row as it is.
     run = await session.get(Run, run_id, populate_existing=True)
     if not run:
         raise RunNotFound(run_id)
+    already_answered = schemas.GateAnswerResponse(
+        run=run.id,
+        parked_at=parked_at,
+        result="already_answered",
+        message="This question has an answer already.",
+    )
     if run.answer_parked_at == parked_at:
-        return schemas.GateAnswerResponse(
-            run=run.id,
-            parked_at=parked_at,
-            result="already_answered",
-            message="This question has an answer already.",
-        )
+        return already_answered
     if run.state != RunState.PARKED.value:
         raise exceptions.GateNotOpen(run_id)
     if run.input_requested_at != parked_at:
@@ -97,7 +98,9 @@ async def answer_gate(
     except InvalidChoiceError as error:
         raise exceptions.InvalidGateAnswer(str(error)) from error
     message = await run.get_answer_message(control)
-    await run.resume(**payload)
+    # Another answer can take the round before the run records its receipt.
+    if not await run.resume(**payload):
+        return already_answered
     return schemas.GateAnswerResponse(
         run=run.id, parked_at=parked_at, result="answered", message=message
     )

@@ -9,7 +9,7 @@ from druks.durable.reads import get_subject_status, get_subject_statuses
 from druks.durable.schemas import SubjectSummary
 from druks.events.models import Event
 from druks.exceptions import ObjectNotFound
-from druks.models import snake_name
+from druks.models import StoredSubject, snake_name
 from druks.registry import get_app_by_module
 
 if TYPE_CHECKING:
@@ -52,13 +52,21 @@ class Subject:
     def key(self) -> str:
         return str(self)
 
-    def is_visible_to(self, account: Account) -> bool:
+    def is_visible_to(self, account: Account | None) -> bool:
         """Whether ``account`` sees this subject. A class with no ``owner_id`` shows each
-        subject to every account. A class with one shows a subject only to its owner, so
-        nobody sees a subject with an empty owner, such as the sign-in of a service itself."""
+        subject to every account. A class with one shows a subject only to its owner, and
+        a subject with an empty owner, such as the sign-in of a service itself, only to a
+        caller with no account."""
         # The class decides, and a class gives its ``owner_id`` as a property.
         # ast-grep-ignore: rule-2
-        return type(self).owner_id is None or self.owner_id == account.id
+        return type(self).owner_id is None or self.owner_id == (account and account.id)
+
+    async def list_related_subjects(
+        self, account: Account | None
+    ) -> "Sequence[Subject | StoredSubject]":
+        """The other subjects that ``account`` sees and whose facts ``SubjectActivity``
+        shows with the facts of this one. A subject has none by default."""
+        return []
 
     async def announce(self, topic: str, **facts: Any) -> None:
         """Record and deliver a domain fact. The event and every subscriber's writes

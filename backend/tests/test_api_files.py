@@ -1,4 +1,5 @@
 import hashlib
+import struct
 from datetime import timedelta
 from io import BytesIO
 
@@ -177,6 +178,27 @@ async def test_a_picture_has_a_small_copy(druks_client, picture):
     assert response.headers["content-type"] == "image/png"
     with Image.open(BytesIO(response.content)) as thumbnail:
         assert thumbnail.size == (88, 44)
+
+
+async def test_a_picture_that_pillow_cannot_read_stays_with_no_small_copy(
+    druks_client, picture, monkeypatch
+):
+    def read_exif(image):
+        raise struct.error("unpack requires a buffer of 2 bytes")
+
+    monkeypatch.setattr("druks.files.storage.ImageOps.exif_transpose", read_exif)
+
+    file = await File.create(
+        name="logo.png",
+        content_type="image/png",
+        content=picture,
+        app="field_notes",
+        uploaded_by=None,
+    )
+
+    storage = get_file_storage()
+    assert storage.open(file.id) == picture
+    assert not storage.thumbnail_path(file.id).exists()
 
 
 async def test_a_text_file_has_no_thumbnail(druks_client):

@@ -194,10 +194,6 @@ class SubjectStatus(Schema):
     # when it ends separately.
     phase: str | None = None
     phase_ends_at: datetime | None = None
-    # The link to another row, when the facts above are of the work on that row. The
-    # app of an App file gives a row with no state of its own the state of a row that
-    # it lists.
-    row: dict | None = Field(default=None, exclude_if=lambda row: not row)
 
     @property
     def is_active(self) -> bool:

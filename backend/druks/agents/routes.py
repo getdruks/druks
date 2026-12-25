@@ -275,7 +275,7 @@ async def list_agent_services(
     session: SessionDep, account: Account = Depends(current_session_account)
 ) -> list[dict]:
     """Each service and MCP server that an agent can list, with the caller's sign-in."""
-    return await list_sign_ins(session, account.id)
+    return await list_sign_ins(session, account)
 
 
 @router.get(

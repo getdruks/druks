@@ -853,6 +853,29 @@ async def test_only_the_owner_can_open_a_connection(
     assert response.status_code == status_code
 
 
+@pytest.mark.parametrize(
+    ("owner_username", "is_visible"), [("ana@example.com", False), (None, True)]
+)
+async def test_a_caller_with_no_account_sees_only_the_sign_in_of_the_service_itself(
+    acme, druks_db, owner_username, is_visible
+):
+    owner_id = None
+    if owner_username:
+        owner_id = (await Account.get_or_create(druks_db, owner_username)).id
+    row = await VaultSecret.connect(
+        druks_db,
+        Audience.service(acme.slug),
+        account_id=owner_id,
+        refresh_token="token",
+        scopes=[],
+    )
+
+    assert Connection(acme, row).is_visible_to(None) is is_visible
+    assert (
+        await druks_db.scalar(select(Connection.is_owned_by(literal(row.id), None))) is is_visible
+    )
+
+
 @pytest.fixture
 def keyed_acme(acme, monkeypatch):
     async def get_identity(authentication, access_token):

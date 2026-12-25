@@ -586,8 +586,10 @@ function MultiSelect({
             value={option.value}
             checked={chosen.includes(option.value)}
             onChange={(event) => {
-              const others = chosen.filter((one) => one !== option.value)
-              onChange(field.name, event.target.checked ? [...others, option.value] : others)
+              // In the order of the options, so that a check taken back leaves the value as it was.
+              const isChosen = (value: string) =>
+                value === option.value ? event.target.checked : chosen.includes(value)
+              onChange(field.name, field.options.map((one) => one.value).filter(isChosen))
             }}
           />
           {option.label}

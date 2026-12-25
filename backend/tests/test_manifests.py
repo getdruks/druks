@@ -1267,7 +1267,7 @@ def call(manifest, name, **arguments):
             lambda manifest: manifest["workflows"][0]["steps"].append(
                 {"name": "stop", "fail": "Stop.", "announce": "Stopped."}
             ),
-            "workflows.0.steps.5.announce",
+            "workflows.0.steps.5",
             "A 'fail' step ends the work. Remove 'announce'.",
         ),
         (
@@ -1322,8 +1322,7 @@ def call(manifest, name, **arguments):
             "peer-tracker.yaml",
             lambda manifest: manifest["instructions"][0].update(prompt='{% include "other.md" %}'),
             "instructions.0.prompt",
-            "Line 1 reads another template. A prompt or a value reads only record, workflow, "
-            "workspace, now, duration and time. Remove the line.",
+            "Line 1 reads another template. Remove the line.",
         ),
         (
             "peer-tracker.yaml",
@@ -2350,6 +2349,19 @@ def test_a_workflow_with_request_changes_takes_no_input_and_no_output_named_note
         check_manifests([path])
 
 
+def test_a_workflow_with_request_changes_takes_no_record_with_a_field_named_note(tmp_path):
+    def use_note(app):
+        step(app, "review").update(requestChanges="draft")
+        fields(app).append({"name": "note", "type": "text"})
+
+    path = write_manifest(tmp_path, "lead-desk.yaml", use_note)
+
+    with pytest.raises(
+        ManifestError, match=r"workflows\.0\.record: An input or an output cannot take the name"
+    ):
+        check_manifests([path])
+
+
 def test_each_step_reads_the_note_only_in_the_workflow_with_request_changes(tmp_path):
     def use_note(app):
         app["instructions"][0]["prompt"] = "Read {{ workflow.note }}."
@@ -3005,6 +3017,21 @@ def test_the_check_refuses_remove_in_a_workflow_with_no_record(tmp_path):
     assert str(refused.value) == (
         f"{path}: steps.0.remove: The workflow 'osv-scan-dependencies' has no "
         "record. Use 'remove' in a workflow with a record."
+    )
+
+
+def test_the_check_refuses_announce_in_a_workflow_with_no_record(tmp_path):
+    sweep = {"name": "sweep", "steps": [{"name": "read", "run": "true", "announce": "Swept."}]}
+    path = write_manifest(
+        tmp_path, "lead-desk.yaml", lambda manifest: manifest["workflows"].append(sweep)
+    )
+
+    with pytest.raises(ManifestError) as refused:
+        check_manifests([path])
+
+    assert str(refused.value) == (
+        f"{path}: workflows.1.steps.0.announce: The workflow 'sweep' has no record, so no "
+        "row shows the sentence. Use 'announce' in a workflow with a record."
     )
 
 

@@ -5,7 +5,7 @@
   gap: 8px;
   max-width: 100%;
 }
-.dui-page-actions:has(> .dui-form-actions:only-child:empty), .dui-form-actions:empty { display: none; }
+.dui-page-actions:not(:has(> :not(.dui-form-actions:empty))), .dui-form-actions:empty { display: none; }
 .dui-form-actions .dui-form-submit { margin: 0; }
 .dui-form.dui-form-inplace { max-width: none; }
 

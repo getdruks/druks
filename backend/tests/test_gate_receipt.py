@@ -25,8 +25,8 @@ _ASK = {"presentation": "in_app", "controls": ["approve", "request_changes"], "q
 _STORED_ASK = {
     **_ASK,
     "controls": [
-        {"id": "approve", "note_required": False},
-        {"id": "request_changes", "note_required": True},
+        {"id": "approve", "label": "Approve", "note_required": False},
+        {"id": "request_changes", "label": "Request changes", "note_required": True},
     ],
     "reply_fields": ["action", "answers", "note"],
 }
@@ -101,8 +101,8 @@ async def test_yes_no_parks_with_its_own_controls(druks_db, direct_steps, monkey
         "label": "Keep it?",
         "questions": [],
         "controls": [
-            {"id": "yes", "note_required": False},
-            {"id": "no", "note_required": False},
+            {"id": "yes", "label": "Yes", "note_required": False},
+            {"id": "no", "label": "No", "note_required": False},
         ],
         "reply_fields": ["action", "note"],
     }
@@ -192,8 +192,12 @@ async def test_the_ask_keeps_its_context_and_a_guiding_one_spares_request_change
     for ask in [*asks, parked.payload["input_request"]]:
         assert ask.get("context") == stored
         assert ask["controls"] == [
-            {"id": "approve", "note_required": False},
-            {"id": "request_changes", "note_required": note_required},
+            {"id": "approve", "label": "Approve", "note_required": False},
+            {
+                "id": "request_changes",
+                "label": "Request changes",
+                "note_required": note_required,
+            },
         ]
 
 

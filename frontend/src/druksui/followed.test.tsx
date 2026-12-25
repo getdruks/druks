@@ -6,7 +6,7 @@ import { memoryLocation } from 'wouter/memory-location'
 
 import { api, ApiError } from '../api/client'
 import { useSSE } from '../api/sse'
-import type { App, Block, PageSnapshot, SubjectStatus } from '../api/types'
+import type { App, Block, Link, PageSnapshot, SubjectStatus } from '../api/types'
 import { registerInstalledApps } from '../apps/installed'
 import { getAppUI } from '../apps/registry'
 import { dashboardWaitingQuery } from '../lib/dashboard'
@@ -42,6 +42,7 @@ const ROSTER = [
     builtin: false,
     subjectTypes: ['note'],
     hasFrontend: false,
+    hasAppFile: false,
     navigation: [],
     operations: [],
     pages: [{
@@ -188,18 +189,13 @@ describe('a row header', () => {
     }
   }
 
-  const reply = {
-    block: 'link', label: 'Quote', page: '', url: '', arguments: {},
-    subject: { subjectType: 'reply', subjectId: '4' },
-  } as const
-
   it.each([
     [null, null, 'Won'],
     ['finished', null, 'Won'],
-    ['parked', 'review', 'Quote needs you'],
-    ['failed', null, 'Quote failed'],
+    ['parked', 'review', 'Needs you'],
+    ['failed', null, 'Failed'],
   ] as const)('for the state %s and the gate %s, shows "%s" in the header and the cell', async (state, gate, words) => {
-    const page = row({ state, gate, row: gate || state === 'failed' ? reply : undefined })
+    const page = row({ state, gate })
     const status = { ...page.status, default: 'Won' }
     renderPage({
       ...page,
@@ -221,15 +217,33 @@ describe('a row header', () => {
     expect(screen.getByRole('cell').textContent).toBe(words)
   })
 
-  it.each([
-    ['parked', 'review'],
-    ['failed', null],
-  ] as const)('keeps the card for a %s reply off the page that lists it', async (state, gate) => {
-    renderPage(overview({ state, gate, row: reply }))
+  it('links the line under the title and the line of a cell to the row that each one names', async () => {
+    const descriptionLink: Link = {
+      block: 'link', label: '', page: '', url: '', arguments: {}, tone: 'default',
+      subject: { subjectType: 'reply', subjectId: '4' },
+    }
+    const page = row({ state: 'finished' }, 'Quote needs you')
+    renderPage({
+      ...page,
+      status: { ...page.status, default: 'Won' },
+      descriptionLink,
+      blocks: [{
+        block: 'table', title: '',
+        columns: [{ label: 'Lead', align: 'start' }],
+        rows: [{
+          cells: [{ value: 'text', text: 'One', description: 'Quote failed', descriptionLink, link: null }],
+          detail: '', key: '',
+        }],
+        empty: null, select: '', actions: [],
+      }],
+    })
 
-    await screen.findByRole('heading', { name: /Note 7/ })
-    expect(api.getGate).not.toHaveBeenCalled()
-    expect(screen.queryByText('Make roadmap failed')).toBeNull()
+    const line = await screen.findByRole('link', { name: 'Quote needs you' })
+    expect(line.getAttribute('href')).toBe('/field_notes/reply/4')
+    expect(line.parentElement?.previousElementSibling?.tagName).toBe('H1')
+    expect(within(screen.getByRole('heading', { name: /Note 7/ })).getByText('Won')).toBeTruthy()
+    const cell = within(screen.getByRole('rowheader'))
+    expect(cell.getByRole('link', { name: 'Quote failed' }).getAttribute('href')).toBe('/field_notes/reply/4')
   })
 
   it('links the address of an editable field while the form shows its values', async () => {

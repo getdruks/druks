@@ -32,26 +32,5 @@
 .dui-question:has(.review-changes) > header { float: right; margin: 0; }
 .dui-question:has(.review-changes) > header h2,
 .dui-question:has(.review-changes) > time { display: none; }
-.dui-question .review-changes > label {
-  display: block;
-  margin: 0 0 14px;
-  font-size: var(--druks-typography-section-size);
-  font-weight: 600;
-  color: var(--druks-color-text-primary);
-}
-.review-changes .review-artifact { margin: 16px 0 0; }
-.review-text { margin-bottom: 16px; overflow-wrap: anywhere; }
-.review-text-label {
-  display: flex;
-  justify-content: space-between;
-  gap: 8px;
-  margin-bottom: 8px;
-  font-size: 12.5px;
-  color: var(--druks-color-text-tertiary);
-}
-.review-text > p { margin: 0; font-size: 14px; line-height: 1.5; white-space: pre-wrap; }
-.review-text > .review-note { margin-top: 0; }
-.review-changes .review-text { margin: 16px 0 0; }
-.review-btn-stop.druks-button--quiet { margin-left: auto; }
 .dui-workflow-failure p { margin: 0; font-size: 14px; line-height: 1.55; }
 .dui-workflow-failure button { margin-top: 16px; }

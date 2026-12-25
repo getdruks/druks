@@ -23,6 +23,7 @@ class AppResponse(Schema):
     builtin: bool
     subject_types: list[str]
     has_frontend: bool
+    has_app_file: bool
     # (url, label) pairs, one for each page the app's navigation names.
     navigation: list[tuple[str, str]]
     # In route-match order.

@@ -5,6 +5,7 @@ from collections.abc import Sequence
 
 from sqlalchemy.ext.asyncio import AsyncSession
 
+from druks.accounts.models import Account
 from druks.mcp import models as mcp_models
 from druks.mcp.enums import Credential
 from druks.registry import service_registry
@@ -15,13 +16,13 @@ from .base import Connection
 
 
 async def list_sign_ins(
-    session: AsyncSession, account_id: str, services: Sequence[str] | None = None
+    session: AsyncSession, account: Account, services: Sequence[str] | None = None
 ) -> list[dict]:
     """What an operator's agent reaches, as prompt facts: each enabled MCP server and
     each service whose sign-in rides into the sandbox. A saved agent lists its
     ``services`` by the name of a fact here, and reaches only those."""
     sign_ins = {}
-    for access in await mcp_models.McpServer.list_access(session, account_id):
+    for access in await mcp_models.McpServer.list_access(session, account.id):
         if access.is_enabled:
             if access.service:
                 title = service_registry.get(access.service).title
@@ -38,7 +39,7 @@ async def list_sign_ins(
     for service in service_registry.all():
         if service.host and service.Authentication.has_sign_in():
             rows = await VaultSecret.list_account_connections(
-                session, Audience.service(service.slug), account_id
+                session, Audience.service(service.slug), account.id
             )
             sign_ins[service.slug] = {
                 "name": service.slug,
@@ -58,7 +59,7 @@ async def list_sign_ins(
 
 
 async def list_connections(
-    session: AsyncSession, account_id: str, services: Sequence[str] | None = None
+    session: AsyncSession, account: Account, services: Sequence[str] | None = None
 ) -> list[Connection]:
     """The account's sign-in at each service whose sign-in rides into a sandbox. For a
     saved agent, only at the ``services`` that it lists."""
@@ -68,7 +69,7 @@ async def list_connections(
         is_listed = services is None or service.slug in services
         if service.host and service.Authentication.has_sign_in() and is_listed:
             rows = await VaultSecret.list_account_connections(
-                session, Audience.service(service.slug), account_id
+                session, Audience.service(service.slug), account.id
             )
             # A sandbox has one variable per service, so it holds one sign-in.
             connections.extend(Connection(service, row) for row in rows[:1])

@@ -1,5 +1,6 @@
 import { File, ImageIcon, PanelRightOpen, Play } from 'lucide-react'
 import { useContext, useEffect, useId, useLayoutEffect, useRef, useState, type ReactNode } from 'react'
+import { useParams } from 'wouter'
 
 import type {
   Action,
@@ -21,9 +22,10 @@ import { RelTime } from '../components/RelTime'
 import { phaseLine } from '../lib/phase'
 import { useFormatters } from '../lib/preferences'
 import { workState } from '../lib/states'
+import { useRawLocation } from '../lib/useRawLocation'
 import { ActionButton, ActionMenu } from './Form'
 import { LinkControl } from './LinkControl'
-import { HasTextFormContext } from './pages'
+import { HasTextFormContext, pageFilterSearch } from './pages'
 import { Image, Status } from './RunBlocks'
 import './DataBlocks.css'
 
@@ -96,10 +98,10 @@ export function SubjectStatus({
     return null
   }
 
-  const { failure, phase, phaseEndsAt, row } = status
+  const { failure, phase, phaseEndsAt } = status
   const { label, tone } = {
-    waiting: { label: row ? `${row.label} needs you` : 'Needs you', tone: 'warning' },
-    stopped: { label: row ? `${row.label} failed` : 'Failed', tone: 'danger' },
+    waiting: { label: 'Needs you', tone: 'warning' },
+    stopped: { label: 'Failed', tone: 'danger' },
     working: { label: working, tone: 'info' },
   }[state]
   if (isInHeader) {
@@ -115,7 +117,7 @@ export function SubjectStatus({
     return (
       <span className="dui-value">
         <span className="dui-subject-status dui-status-danger">{label}</span>
-        {!row && failure && !hasFailureLine && <span className="dui-value-desc">{failure}</span>}
+        {failure && !hasFailureLine && <span className="dui-value-desc">{failure}</span>}
       </span>
     )
   }
@@ -177,13 +179,17 @@ function Thumbnail({ file }: { file: FileSummary }) {
   )
 }
 
-function TextDatum({ text, description, link, image }: TextValue) {
+function TextDatum({ text, description, descriptionLink, link, image }: TextValue) {
   const name = link ? <LinkControl link={link} label={text} /> : <span>{text}</span>
   if (!description && !image) return name
   const words = (
     <span className="dui-value">
       {name}
-      {description && <span className="dui-value-desc dim">{description}</span>}
+      {description && (
+        <span className="dui-value-desc dim">
+          {descriptionLink ? <LinkControl link={descriptionLink} label={description} /> : description}
+        </span>
+      )}
     </span>
   )
   if (!image) return words
@@ -196,7 +202,7 @@ function TextDatum({ text, description, link, image }: TextValue) {
 }
 
 /** One chip for each value of a cell. The cell shows the chips that fit and counts the
- * rest. The count opens them. */
+ * rest. The count opens them. The first chip always shows. */
 function Chips({ values }: { values: TextValue[] }) {
   const list = useRef<HTMLSpanElement>(null)
   const count = useRef<HTMLButtonElement>(null)
@@ -211,11 +217,16 @@ function Chips({ values }: { values: TextValue[] }) {
     const chips = Array.from(row.querySelectorAll<HTMLElement>('.dui-chip'))
     function measure() {
       const gap = parseFloat(getComputedStyle(row).columnGap) || 0
-      const widths = chips.map((chip) => chip.offsetWidth)
+      // CSS cuts the name of a chip that stands alone in a cell too narrow for it.
+      // The chip still counts with the full width of its name.
+      const widths = chips.map((chip) => {
+        const name = chip.lastElementChild!
+        return chip.offsetWidth + name.scrollWidth - name.clientWidth
+      })
       let width = widths.reduce((total, item) => total + item + gap, -gap)
       if (width > row.clientWidth) {
         width += more.offsetWidth + gap
-        while (widths.length && width > row.clientWidth) width -= widths.pop()! + gap
+        while (widths.length > 1 && width > row.clientWidth) width -= widths.pop()! + gap
       }
       setVisibleCount(widths.length)
     }
@@ -231,7 +242,7 @@ function Chips({ values }: { values: TextValue[] }) {
   const chips = values.map(({ text, link, image }, index) => (
     <span className="dui-chip" key={index} inert={!isOpen && index >= visibleCount}>
       {image && <Thumbnail key={image.id} file={image} />}
-      {link ? <LinkControl link={link} label={text} className="dui-chip-link" /> : text}
+      {link ? <LinkControl link={link} label={text} className="dui-chip-link" /> : <span>{text}</span>}
     </span>
   ))
   chips.splice(visibleCount, 0,
@@ -256,7 +267,11 @@ function Chips({ values }: { values: TextValue[] }) {
   )
 }
 
-export function Controls({ controls, isInHeader = false }: { controls: (Action | Link | Menu)[]; isInHeader?: boolean }) {
+export function Controls({ controls, isInHeader = false, isInSectionHead = false }: {
+  controls: (Action | Link | Menu)[]
+  isInHeader?: boolean
+  isInSectionHead?: boolean
+}) {
   const linkClass = isInHeader ? 'dui-action druks-button druks-button--compact' : 'dui-action druks-button'
   if (controls.length === 0) return null
   return (
@@ -275,7 +290,9 @@ export function Controls({ controls, isInHeader = false }: { controls: (Action |
               />
             )
           case 'link': {
-            const className = control.tone === 'primary' ? `${linkClass} druks-button--primary` : linkClass
+            let className = linkClass
+            if (control.tone === 'primary') className = `${linkClass} druks-button--primary`
+            else if (isInSectionHead) className = 'druks-action-link'
             return <LinkControl key={index} link={control} className={className} />
           }
         }
@@ -316,7 +333,7 @@ export function Chart({
       </thead>
       <tbody>
         {categories.map((category, index) => (
-          <tr key={category}>
+          <tr key={index}>
             <th scope="row">{category}</th>
             {series.map((one) => (
               <td key={one.label}>{one.points[index] ?? ''}</td>
@@ -356,7 +373,7 @@ export function Chart({
         </svg>
         <div className="dui-chart-legend" aria-hidden="true">
           {categories.map((category, index) => (
-            <span key={category} className="dui-chart-key">
+            <span key={index} className="dui-chart-key">
               <span className={`dui-chart-swatch dui-chart-bar-${index % 4}`} />
               {category}
               <span className="dui-chart-value">
@@ -379,65 +396,85 @@ export function Chart({
   const place = (value: number) => ((highest - value) / span) * PLOT_HEIGHT
   const across = (index: number) => ((index + 0.5) / wide) * PLOT_WIDTH
   const baseline = place(0)
+  // The bars of more than one series are too narrow for a number each.
+  const barValues = kind === 'bar' && series.length === 1 ? series[0]!.points : []
   return (
     <figure className="dui-chart" data-kind={kind}>
       {caption}
-      <svg
-        className="dui-chart-plot"
-        viewBox={`0 0 ${PLOT_WIDTH} ${PLOT_HEIGHT}`}
-        preserveAspectRatio="none"
-        aria-hidden="true"
-      >
-        <line x1={0} x2={PLOT_WIDTH} y1={baseline} y2={baseline} className="dui-chart-zero" />
-        {series.map((one, rank) => {
-          const shape = `dui-chart-bar-${rank % 4}`
-          if (kind === 'bar') {
-            const width = PLOT_WIDTH / wide / (series.length || 1) - BAR_GAP
-            return one.points.map((value, index) => (
-              <rect
+      <div className="dui-chart-plot-box">
+        {barValues.length > 0 && (
+          <div className="dui-chart-bar-values" aria-hidden="true">
+            {barValues.map((value, index) => (
+              <span
+                key={index}
+                style={{
+                  left: `${(index / wide) * 100}%`,
+                  width: `${100 / wide}%`,
+                  bottom: `${(1 - Math.min(place(value), baseline) / PLOT_HEIGHT) * 100}%`,
+                }}
+              >
+                {value.toLocaleString(undefined, { maximumFractionDigits: 20 })}
+              </span>
+            ))}
+          </div>
+        )}
+        <svg
+          className="dui-chart-plot"
+          viewBox={`0 0 ${PLOT_WIDTH} ${PLOT_HEIGHT}`}
+          preserveAspectRatio="none"
+          aria-hidden="true"
+        >
+          <line x1={0} x2={PLOT_WIDTH} y1={baseline} y2={baseline} className="dui-chart-zero" />
+          {series.map((one, rank) => {
+            const shape = `dui-chart-bar-${rank % 4}`
+            if (kind === 'bar') {
+              const width = PLOT_WIDTH / wide / (series.length || 1) - BAR_GAP
+              return one.points.map((value, index) => (
+                <rect
+                  key={`${one.label}:${index}`}
+                  className={`dui-chart-bar ${shape}`}
+                  x={across(index) - (series.length * (width + BAR_GAP)) / 2 + rank * (width + BAR_GAP)}
+                  y={Math.min(place(value), baseline)}
+                  width={Math.max(1, width)}
+                  height={Math.max(1, Math.abs(baseline - place(value)))}
+                />
+              ))
+            }
+            const line = one.points.map((value, index) => `${across(index)},${place(value)}`).join(' ')
+            // Markers as well as the line. A line of one point draws no segment
+            // and shows nothing.
+            const marks = one.points.map((value, index) => (
+              <circle
                 key={`${one.label}:${index}`}
-                className={`dui-chart-bar ${shape}`}
-                x={across(index) - (series.length * (width + BAR_GAP)) / 2 + rank * (width + BAR_GAP)}
-                y={Math.min(place(value), baseline)}
-                width={Math.max(1, width)}
-                height={Math.max(1, Math.abs(baseline - place(value)))}
+                className={`dui-chart-mark ${shape}`}
+                cx={across(index)}
+                cy={place(value)}
+                r={2.5}
               />
             ))
-          }
-          const line = one.points.map((value, index) => `${across(index)},${place(value)}`).join(' ')
-          // Markers as well as the line. A line of one point draws no segment
-          // and shows nothing.
-          const marks = one.points.map((value, index) => (
-            <circle
-              key={`${one.label}:${index}`}
-              className={`dui-chart-mark ${shape}`}
-              cx={across(index)}
-              cy={place(value)}
-              r={2.5}
-            />
-          ))
-          if (kind === 'area') {
+            if (kind === 'area') {
+              return (
+                <g key={one.label}>
+                  <polygon
+                    className={`dui-chart-area ${shape}`}
+                    points={`${across(0)},${baseline} ${line} ${across(one.points.length - 1)},${baseline}`}
+                  />
+                  {marks}
+                </g>
+              )
+            }
             return (
               <g key={one.label}>
-                <polygon
-                  className={`dui-chart-area ${shape}`}
-                  points={`${across(0)},${baseline} ${line} ${across(one.points.length - 1)},${baseline}`}
-                />
+                <polyline className={`dui-chart-line ${shape}`} points={line} />
                 {marks}
               </g>
             )
-          }
-          return (
-            <g key={one.label}>
-              <polyline className={`dui-chart-line ${shape}`} points={line} />
-              {marks}
-            </g>
-          )
-        })}
-      </svg>
+          })}
+        </svg>
+      </div>
       <div className="dui-chart-categories" aria-hidden="true">
-        {categories.map((category) => (
-          <span key={category} className="dui-chart-label mono dim">
+        {categories.map((category, index) => (
+          <span key={index} className="dui-chart-label mono dim">
             {category}
           </span>
         ))}
@@ -482,9 +519,11 @@ export function ImageGallery({ title, images }: { title: string; images: ImageBl
 }
 
 export function Metrics({ title, metrics }: { title: string; metrics: Metric[] }) {
+  // Only the page of one row has a parameter in its address.
+  const isOnRowPage = Object.keys(useParams()).length > 0
   if (!metrics.length) return null
   return (
-    <div className="dui-metrics">
+    <div className={isOnRowPage ? 'dui-metrics dui-metrics-row-page' : 'dui-metrics'}>
       {title && <h3 className="dui-block-title">{title}</h3>}
       <dl className="dui-metric-row">
         {metrics.map((metric) => (
@@ -540,7 +579,11 @@ export function Table({
   const titleId = useId()
   const detailId = useId()
   const isSelectable = Boolean(select)
-  const [askedPage, setAskedPage] = useState(1)
+  const filters = pageFilterSearch(useRawLocation().search)
+  const [asked, setAsked] = useState({ page: 1, filters })
+  // Other filters give other rows, so the page number counts only for the filters it
+  // was asked with.
+  const askedPage = asked.filters === filters ? asked.page : 1
   const lastPage = Math.max(1, Math.ceil(rows.length / TABLE_PAGE_SIZE))
   // A fresh read can hold fewer rows than the page that the person is on.
   const page = Math.min(askedPage, lastPage)
@@ -584,12 +627,12 @@ export function Table({
         {start + 1} to {start + pageRows.length} of {rows.length}
       </span>
       {page > 1 && (
-        <button type="button" className="druks-action-link" onClick={() => setAskedPage(page - 1)}>
+        <button type="button" className="druks-action-link" onClick={() => setAsked({ page: page - 1, filters })}>
           Previous
         </button>
       )}
       {page < lastPage && (
-        <button type="button" className="druks-action-link" onClick={() => setAskedPage(page + 1)}>
+        <button type="button" className="druks-action-link" onClick={() => setAsked({ page: page + 1, filters })}>
           Next
         </button>
       )}
@@ -658,7 +701,12 @@ export function Table({
                 </th>
               )}
               {columns.map((column, index) => (
-                <th key={index} scope="col" data-align={column.align}>
+                <th
+                  key={index}
+                  scope="col"
+                  data-align={column.align}
+                  data-illustrated={imageColumns[index] || undefined}
+                >
                   {column.label}
                 </th>
               ))}

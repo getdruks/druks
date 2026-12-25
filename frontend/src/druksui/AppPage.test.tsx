@@ -29,6 +29,7 @@ const ROSTER = [
     builtin: false,
     subjectTypes: ['note'],
     hasFrontend: false,
+    hasAppFile: false,
     navigation: [['/field_notes', 'notes']],
     operations: [{ id: 'write_note', method: 'POST', path: '/api/field_notes/notes' }],
     pages: [
@@ -551,22 +552,40 @@ describe('the parent link', () => {
     await waitFor(() => expect(readPage).toHaveBeenCalledWith('field_notes', '', 'status=todo'))
   })
 
+  it('keeps the calendar and the focus on its arrow while the next month loads', async () => {
+    const calendar = (month: string): PageSnapshot => ({ ...NOTES, blocks: [{ block: 'calendar', month, items: [] }] })
+    renderAt('/field_notes', 'notes', calendar('2026-12-01'))
+    const next = await screen.findByRole('link', { name: 'Next month' })
+    let finishRead!: (page: PageSnapshot) => void
+    readPage.mockReturnValueOnce(new Promise((resolve) => {
+      finishRead = resolve
+    }))
+    next.focus()
+    fireEvent.click(next)
+
+    await waitFor(() => expect(readPage).toHaveBeenLastCalledWith('field_notes', '', 'month=2027-01-01'))
+    expect(screen.getByRole('heading', { name: 'December 2026' })).toBeTruthy()
+    await act(async () => finishRead(calendar('2027-01-01')))
+    expect(await screen.findByRole('heading', { name: 'January 2027' })).toBeTruthy()
+    expect(document.activeElement).toBe(next)
+  })
+
   it('shows a radio filter as a segment and changes only its own value in the address', async () => {
     const view = {
       field: 'radio' as const, name: 'view', label: 'View', helpText: '', isRequired: false,
       options: [{ value: '', label: 'List' }, { value: 'calendar', label: 'Calendar' }],
       value: '',
     }
-    renderAt('/field_notes?month=2026-12', 'notes', { ...NOTES, filters: [view] })
+    renderAt('/field_notes?month=2026-12-01', 'notes', { ...NOTES, filters: [view] })
     const group = await screen.findByRole('radiogroup', { name: 'View' })
     expect(group.closest('.dui-switches')).toBeTruthy()
     readPage.mockResolvedValue({ ...NOTES, filters: [{ ...view, value: 'calendar' }] })
     fireEvent.click(within(group).getByRole('radio', { name: 'Calendar' }))
-    await waitFor(() => expect(readPage).toHaveBeenCalledWith('field_notes', '', 'month=2026-12&view=calendar'))
+    await waitFor(() => expect(readPage).toHaveBeenCalledWith('field_notes', '', 'month=2026-12-01&view=calendar'))
     await screen.findByRole('radio', { name: 'Calendar', checked: true })
     readPage.mockClear().mockResolvedValue({ ...NOTES, filters: [view] })
     fireEvent.click(screen.getByRole('radio', { name: 'List' }))
-    await waitFor(() => expect(readPage).toHaveBeenCalledWith('field_notes', '', 'month=2026-12'))
+    await waitFor(() => expect(readPage).toHaveBeenCalledWith('field_notes', '', 'month=2026-12-01'))
   })
 
   it('pins the chrome and fills the body when the page is a split', async () => {

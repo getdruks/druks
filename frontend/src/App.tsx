@@ -30,7 +30,6 @@ import { hrefForLink, pageFilterSearch, pageQueryKey } from './druksui/pages'
 import { dashboardPoll, dashboardWaitingQuery } from './lib/dashboard'
 import { type ActionMessage, ActionMessageContext, AppPathContext } from './lib/shell'
 import { useRawLocation } from './lib/useRawLocation'
-import { workflowMapQuery } from './lib/workflows'
 import { EventsPage } from './pages/EventsPage'
 import { RunPage } from './pages/RunPage'
 import { DashboardPage } from './pages/DashboardPage'
@@ -350,18 +349,14 @@ function AppShell({
   const canOpenAppSettings = account.role === 'admin' && Boolean(
     openApp && settingsQuery.data?.apps.some((entry) => entry.name === openApp.name),
   )
-  // Only the map of workflows says that an app is an App file, and a file changes only
-  // with a restart of Druks.
-  const workflowMap = useQuery({ ...workflowMapQuery, enabled: canOpenAppSettings, staleTime: Infinity })
   let settingsLink
-  if (canOpenAppSettings && !workflowMap.isPending) {
+  if (openApp && canOpenAppSettings) {
     const appSettingsPath = `/apps/${openAppName}/settings`
     const isAppSettings = location === appSettingsPath || location.startsWith(`${appSettingsPath}/`)
-    const hasAppFile = Boolean(workflowMap.data?.[`App:${openAppName}`]?.file)
     // The gear of an App file opens a page of the app, so it stays a gear there.
-    const isBackLink = isAppSettings && !hasAppFile
+    const isBackLink = isAppSettings && !openApp.hasAppFile
     const label = isBackLink ? `Back to ${title}` : `${title} app settings`
-    const settingsHome = hasAppFile ? `${appSettingsPath}/details` : appSettingsPath
+    const settingsHome = openApp.hasAppFile ? `${appSettingsPath}/details` : appSettingsPath
     settingsLink = (
       <Link
         href={isBackLink ? appHome(openAppName) : settingsHome}

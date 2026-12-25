@@ -22,7 +22,9 @@ that allows the app, the run waits on the gate ``ask`` and then reads them again
 ``call`` step is two checkpoints, as a step with a script: ``<kind>.step.<name>`` calls
 the client of the service and holds its answer. With ``repeat``, each try has its own
 checkpoints. The write also keeps the answer of ``until``. Each wait has its own
-checkpoint.
+checkpoint. After a request for changes, the run does the steps again. A step that it then
+skips has the checkpoint ``<kind>.step.<name>.empty``, which empties what the step gave
+before.
 
 No checkpoint starts a run. A checkpoint lists what its work starts, as
 ``get_listed_start`` says, and the body starts it, as ``start_listed`` says."""
@@ -32,7 +34,7 @@ import inspect
 import logging
 import posixpath
 import sys
-from collections.abc import Awaitable, Callable
+from collections.abc import Awaitable, Callable, Sequence
 from datetime import UTC, datetime
 from pathlib import Path
 from types import ModuleType, NoneType
@@ -399,10 +401,10 @@ def declare_steps(
     # that a run has before it, by the name of the step.
     trials = {}
     known = constants.FACTS | {entry.name for entry in workflow.inputs}
-    # A workflow with ``requestChanges`` has the note of the person, empty until a request.
+    # A workflow with ``requestChanges`` has the note of the person, null until a request.
     empty_note = {}
     if workflow.can_request_changes:
-        empty_note["note"] = ""
+        empty_note["note"] = None
         known.add("note")
     step_names = [workflow_step.name for workflow_step in workflow.steps]
     if workflow.agent:
@@ -411,24 +413,17 @@ def declare_steps(
         attributes["run.repository"] = step(pin_repository, retries=4)
     if workflow.runs.skip_unchanged:
         attributes["run.version"] = step(save_version)
-    # A box takes any text, so a field with ``choices`` shows as context.
-    text_fields = {
-        field.name: field
-        for field in columns
-        if field.editable
-        and field.type in ("text", "markdown")
-        and not (field.many or field.choices)
-    }
     asked = {}
     for workflow_step in workflow.steps:
-        approval = approvals.get(workflow_step.approves)
         editable_fields = {}
-        other_values = []
-        for name in workflow_step.ask:
-            if approval and name in approval.covers and name in text_fields:
-                editable_fields[name] = text_fields[name]
-            else:
-                other_values.append((name, spec.find_asked(name, workflow, records, givers)))
+        if workflow_step.approves:
+            texts = record.get_editable_texts(approvals[workflow_step.approves])
+            editable_fields = {name: texts[name] for name in workflow_step.ask if name in texts}
+        other_values = [
+            (name, spec.find_asked(name, workflow, records, givers))
+            for name in workflow_step.ask
+            if name not in editable_fields
+        ]
         asked[workflow_step.name] = other_values, editable_fields
         instruction = instructions.get(workflow_step.instruction)
         # The one read of ``uses``: each other place takes the Step file or the Workflow
@@ -471,7 +466,11 @@ def declare_steps(
         read = await getattr(self, "run.values")()
         values = empty_note | read["values"]
         if read["written"]:
-            await self.announce("fields.written", summary=f"inputs: {', '.join(read['written'])}")
+            await self.announce(
+                "fields.written",
+                summary=f"inputs: {', '.join(read['written'])}",
+                is_feed_only=True,
+            )
         await start_from_run(self, read["starts"])
         # Each agent step of the run reads the agent, on each replay too.
         self.agent_id = None
@@ -491,12 +490,15 @@ def declare_steps(
                 self.workspace_class = PinnedWorkspace
         # A step answer joins ``values``, so the inputs of the run are kept before.
         held = {entry.name: values[entry.name] for entry in workflow.inputs}
-        written = {}
+        # The step that gave each value last, by the name of the value.
+        given_by = {}
         is_stopped = False
         position = 0
         while position < len(workflow.steps):
             workflow_step = workflow.steps[position]
             position += 1
+            # What the step gave before a request for changes. Its new answer replaces it.
+            earlier = [name for name, giver in given_by.items() if giver == workflow_step.name]
             if workflow_step.ask:
                 result = None
                 given = await getattr(self, f"step.{workflow_step.name}.read")(values)
@@ -521,7 +523,7 @@ def declare_steps(
                         break
                     request = {
                         "presentation": "in_app",
-                        "label": workflow_step.name.replace("_", " ").capitalize(),
+                        "label": workflow_step.get_label(),
                         # The question of an approval reads Approve and Reject.
                         "approves": workflow_step.approves,
                         # Run.get_ask gives the last document of the run to an ask that names none.
@@ -554,10 +556,10 @@ def declare_steps(
                     answers = [
                         reply.answers.get(str(number), "") for number in range(len(questions))
                     ]
-                    result = {"answer": {}}
+                    result = {"answer": {"answers": answers}}
                     if workflow_step.approves:
                         field = approvals[workflow_step.approves]
-                        result = await runs[workflow_step.name](
+                        approved = await runs[workflow_step.name](
                             self,
                             {
                                 "by": reply.answered_by,
@@ -566,31 +568,35 @@ def declare_steps(
                             reply.edits,
                         )
                         # Only an input or an earlier output also has a value in the workflow.
-                        result["answer"] = {
-                            name: text for name, text in result["answer"].items() if name in values
+                        # An edited text stays the answer of the step that wrote it.
+                        values |= {
+                            name: text
+                            for name, text in approved["answer"].items()
+                            if name in values
                         }
-                    result["answer"]["answers"] = answers
             else:
                 try:
-                    result = await runs[workflow_step.name](self, values)
+                    result = await runs[workflow_step.name](self, values, earlier)
                 except StepStoppedError as stopped:
                     await announce_stop(self, workflow_step.name, stopped.answered_by)
                     is_stopped = True
                     break
-            if result:
-                values |= result["answer"]
-                written |= result["answer"]
-                if workflow_step.announce:
-                    summary = await getattr(self, f"step.{workflow_step.name}.announce")(values)
-                    await self.announce("step.announced", step=workflow_step.name, summary=summary)
-            else:
-                await self.announce("step.skipped", summary=workflow_step.name)
+            answer = result["answer"] if result else {}
+            values |= dict.fromkeys(earlier) | answer
+            given_by = {
+                name: giver for name, giver in given_by.items() if name not in earlier
+            } | dict.fromkeys(answer, workflow_step.name)
+            if not result:
+                await self.announce("step.skipped", summary=workflow_step.name, is_feed_only=True)
+            elif workflow_step.announce:
+                summary = await getattr(self, f"step.{workflow_step.name}.announce")(values)
+                await self.announce("step.announced", step=workflow_step.name, summary=summary)
         if workflow.runs.skip_unchanged and pin:
             await getattr(self, "run.version")(pin["repo"], pin["commit"])
         outputs = {
-            output.name: written[output.name]
+            output.name: values[output.name]
             for output in workflow.outputs
-            if output.name in written
+            if output.name in given_by
         }
         # A person who stops the run says "do not go on", so the stop starts nothing.
         if not is_stopped and list_finish_listeners(type(self)):
@@ -810,8 +816,13 @@ def declare_step(
     line of the step names as ``written``, and what ``list_change_starts`` gives for its
     change of the row as ``starts``.
 
-    Beside the methods, ``declare_step`` returns four functions. ``run(values)`` is
-    what the body does for the step: it calls the methods, and the instruction between
+    After a request for changes, a step gets ``earlier``, the names of the values that it
+    gave before. The write of its new answer empties the field of each name that the
+    answer leaves out. A step that the run then skips empties each field in the method
+    ``step.<name>.empty``.
+
+    Beside the methods, ``declare_step`` returns four functions. ``run(values, earlier)``
+    is what the body does for the step: it calls the methods, and the instruction between
     them, and answers what ``write`` answers, or None for a skipped step.
     ``get_skip_reason(given)`` says why ``needs``, ``when`` or ``actor`` skip the step, and
     gives an empty text for a step that runs. ``shape(given)`` is what ``read`` gives of
@@ -908,10 +919,15 @@ def declare_step(
         try:
             return await template.render_async(**given)
         except constants.TEMPLATE_ERRORS as error:
-            raise FatalError(
-                f"The step '{workflow_step.name}' cannot fill 'announce': {error}. "
-                "Correct the template."
-            ) from error
+            # The step did its work, so a sentence that Druks cannot fill stops nothing.
+            logger.warning(
+                "The step '%s' of the workflow '%s' cannot fill 'announce': %s. Correct the "
+                "template.",
+                workflow_step.name,
+                self.kind,
+                error,
+            )
+            return workflow_step.get_label()
 
     async def read(
         self: Workflow, values: dict, acting: dict | None = None, *, is_first_try: bool = True
@@ -964,17 +980,17 @@ def declare_step(
                 )
 
     def run_as_user(run: Callable) -> Callable:
-        async def wait_and_run(self: Workflow, values: dict) -> dict | None:
+        async def wait_and_run(self: Workflow, values: dict, earlier: list[str]) -> dict | None:
             while True:
                 acting = await getattr(self, f"{attribute}.actor")(values)
                 if not acting:
                     return
                 if "sign_ins" in acting:
-                    return await run(self, values, acting)
+                    return await run(self, values, earlier, acting)
                 reply = await AskReply.wait(
                     input_request={
                         "presentation": "in_app",
-                        "label": workflow_step.name.replace("_", " ").capitalize(),
+                        "label": workflow_step.get_label(),
                         # Run.get_ask gives the last document of the run to an ask that
                         # names none.
                         "artifact_id": None,
@@ -1092,6 +1108,7 @@ def declare_step(
         *,
         original: dict | None = None,
         approval: dict | None = None,
+        earlier: Sequence[str] = (),
     ) -> dict:
         failure = f"The step '{workflow_step.name}' of the workflow '{self.kind}'"
         answer = {}
@@ -1113,6 +1130,10 @@ def declare_step(
                 # ast-grep-ignore: rule-2
                 if name in lists and rows is not None:
                     listed_rows[name] = rows
+        # The answer after a request for changes replaces the earlier one in full.
+        left_out = [name for name in earlier if name not in answer]
+        fields |= {name: None for name in left_out if name in column_names}
+        listed_rows |= {name: [] for name in left_out if name in lists}
         if original:
             # A link gives the key of a row, and the step read the fields of that row.
             as_read = original | {
@@ -1404,17 +1425,17 @@ def declare_step(
                 ],
             }
 
-    async def write_answers(self: Workflow, ran: dict, values: dict) -> dict:
+    async def write_answers(self: Workflow, ran: dict, values: dict, earlier: list[str]) -> dict:
         if workflow_step.remove:
             return await remove_rows(self, ran["keys"])
         checked_answers = [
             model.model_validate(dumped)
             for model, dumped in zip(answer_models, ran["answers"], strict=True)
         ]
-        result = await write(self, checked_answers, original=ran["record"])
+        result = await write(self, checked_answers, original=ran["record"], earlier=earlier)
 
         if repeat := workflow_step.repeat:
-            given = await read_given(self, values | result["answer"])
+            given = await read_given(self, values | dict.fromkeys(earlier) | result["answer"])
             result["is_ready"] = await is_true("until", repeat.until, given)
         return result
 
@@ -1425,7 +1446,9 @@ def declare_step(
             result["by"] = approval["by"]
         return result
 
-    async def write_agent_answer(self: Workflow, given: dict, agent_answer: dict) -> dict:
+    async def write_agent_answer(
+        self: Workflow, given: dict, agent_answer: dict, earlier: list[str]
+    ) -> dict:
         # The contract of an agent has no default, so the agent answers an optional
         # output that it leaves out with a null. False, 0 and an empty list are answers.
         # A null of a file empties the field.
@@ -1435,9 +1458,14 @@ def declare_step(
             # ast-grep-ignore: rule-2
             if value is not None or name in file_outputs
         }
-        given = {**given, "workflow": given["workflow"] | answered}
+        # The template of a ``value`` output reads the new answer in place of the earlier one.
+        left_out = {name: None for name in earlier if name in agent_answer}
+        given = {**given, "workflow": given["workflow"] | left_out | answered}
         checked = [printed_model.model_validate(answered), *await fill(self, given)]
-        return await write(self, checked, original=given["record"])
+        return await write(self, checked, original=given["record"], earlier=earlier)
+
+    async def empty(self: Workflow, earlier: list[str]) -> dict:
+        return await write(self, [], earlier=earlier)
 
     def get_agent(self: Workflow) -> druks.workflows.Instruction:
         # The instruction of a Step file has the name of the file. A Workflow file has no
@@ -1446,18 +1474,29 @@ def declare_step(
             step_file.name if step_file else f"{self.app or self.kind}.{workflow_step.instruction}"
         )
 
-    async def save_answer(self: Workflow, *args) -> dict:
-        result = await getattr(self, f"{attribute}.write")(*args)
+    async def save_answer(self: Workflow, *args, method: str = "write") -> dict:
+        result = await getattr(self, f"{attribute}.{method}")(*args)
 
         if result["written"]:
             summary = f"{workflow_step.name}: {', '.join(result['written'])}"
             if person := result.get("by"):
                 summary += f" by {person}"
-            await self.announce("fields.written", summary=summary)
+            await self.announce("fields.written", summary=summary, is_feed_only=True)
         await start_from_run(self, result["starts"])
         return result
 
-    async def run_script(self: Workflow, values: dict, acting: dict | None = None) -> dict | None:
+    def empty_when_skipped(run: Callable) -> Callable:
+        async def run_and_empty(self: Workflow, values: dict, earlier: list[str]) -> dict | None:
+            result = await run(self, values, earlier)
+            if not result and earlier:
+                await save_answer(self, earlier, method="empty")
+            return result
+
+        return run_and_empty
+
+    async def run_script(
+        self: Workflow, values: dict, earlier: list[str], acting: dict | None = None
+    ) -> dict | None:
         repeat = workflow_step.repeat
         tries = repeat.times if repeat else 1
         answer = {}
@@ -1467,7 +1506,7 @@ def declare_step(
 
             if not ran:
                 return
-            result = await save_answer(self, ran, values)
+            result = await save_answer(self, ran, values, earlier)
             answer |= result["answer"]
 
             if not repeat or result["is_ready"]:
@@ -1477,12 +1516,16 @@ def declare_step(
                     f"The step '{workflow_step.name}' did not meet its condition after "
                     f"{attempt} tries. Check '{repeat.until}'."
                 )
-            values = values | result["answer"]
+            values = values | dict.fromkeys(earlier) | result["answer"]
+            # The first try replaced the earlier answer.
+            earlier = []
             await self.sleep(
                 repeat.every, label=f"Waiting for try {attempt + 1} of {workflow_step.name}"
             )
 
-    async def run_agent(self: Workflow, values: dict, acting: dict | None = None) -> dict | None:
+    async def run_agent(
+        self: Workflow, values: dict, earlier: list[str], acting: dict | None = None
+    ) -> dict | None:
         given = await getattr(self, f"{attribute}.read")(values, acting)
         if given:
             # The body calls the agent between two steps, because a call inside a
@@ -1494,7 +1537,7 @@ def declare_step(
                 agent_services=workflow_step.services,
                 **given,
             )
-            return await save_answer(self, given, agent_answer)
+            return await save_answer(self, given, agent_answer, earlier)
 
     async def read_call(self: Workflow, values: dict) -> dict | None:
         given = await read(self, values)
@@ -1510,7 +1553,9 @@ def declare_step(
             async with step_session() as session:
                 return await check_listed(session, start, None)
 
-    async def write_called_outputs(self: Workflow, called_outputs: dict) -> dict:
+    async def write_called_outputs(
+        self: Workflow, called_outputs: dict, earlier: list[str]
+    ) -> dict:
         try:
             checked = printed_model.model_validate(called_outputs)
         except pydantic.ValidationError as error:
@@ -1521,9 +1566,9 @@ def declare_step(
                 f"{get_reasons(error)}. Make each of these outputs optional in the Workflow "
                 "file, or give it a value in a step that neither 'needs' nor 'when' skips."
             ) from error
-        return await write(self, [checked])
+        return await write(self, [checked], earlier=earlier)
 
-    async def run_called(self: Workflow, values: dict) -> dict | None:
+    async def run_called(self: Workflow, values: dict, earlier: list[str]) -> dict | None:
         start = await getattr(self, f"{attribute}.read")(values)
         if start:
             failure = f"The step '{workflow_step.name}' of the workflow '{self.kind}'"
@@ -1553,7 +1598,7 @@ def declare_step(
                 raise FatalError(
                     f"{failure} did not finish, because {called_run} failed: {error}"
                 ) from error
-            return await save_answer(self, called_outputs)
+            return await save_answer(self, called_outputs, earlier)
 
     async def try_called(self: Workflow, given: dict) -> dict:
         raise StepCheckError(
@@ -1589,16 +1634,16 @@ def declare_step(
     methods = {}
     if workflow_step.announce:
         methods[f"{attribute}.announce"] = get_announcement
-    if workflow_file:
-        methods |= {f"{attribute}.read": read_call, f"{attribute}.write": write_called_outputs}
-        return methods, run_called, get_skip_reason, shape, try_called
     if workflow_step.ask:
         methods[f"{attribute}.read"] = read
         if workflow_step.approves:
             methods[f"{attribute}.write"] = write_approval
             return methods, save_answer, get_skip_reason, shape, None
         return methods, None, get_skip_reason, shape, None
-    if instruction or (step_file and step_file.prompt):
+    if workflow_file:
+        methods |= {f"{attribute}.read": read_call, f"{attribute}.write": write_called_outputs}
+        run, try_answer = run_called, try_called
+    elif instruction or (step_file and step_file.prompt):
         methods |= {f"{attribute}.read": read, f"{attribute}.write": write_agent_answer}
         run, try_answer = run_agent, try_agent
     else:
@@ -1607,7 +1652,8 @@ def declare_step(
     if actor:
         methods[f"{attribute}.actor"] = read_actor
         run = run_as_user(run)
-    return methods, run, get_skip_reason, shape, try_answer
+    methods[f"{attribute}.empty"] = empty
+    return methods, empty_when_skipped(run), get_skip_reason, shape, try_answer
 
 
 async def get_pin(repo: str | None) -> dict | None:
@@ -1764,6 +1810,7 @@ async def continue_waiting_runs(name: str, /, **published) -> None:
         )
         for run in runs:
             if run.workflow and run.app in published["apps"]:
+                # A round that the person answered at the same moment goes on already.
                 await run.resume(action="continue", answered_by=account.username)
 
 
@@ -1771,7 +1818,7 @@ async def announce_stop(run: Workflow, step_name: str, answered_by: str) -> None
     """Record on the feed of ``run`` that a person stopped it at the step ``step_name``.
     ``answered_by`` is the username of that person, or empty."""
     person = f" by {answered_by}" if answered_by else ""
-    await run.announce("run.stopped", summary=f"{step_name}: stopped{person}")
+    await run.announce("run.stopped", summary=f"{step_name}: stopped{person}", is_feed_only=True)
 
 
 async def announce_request_for_changes(
@@ -1781,7 +1828,9 @@ async def announce_request_for_changes(
     ``step_name``, with ``note``. ``answered_by`` is the username of that person, or empty."""
     person = f" by {answered_by}" if answered_by else ""
     await run.announce(
-        "changes.requested", summary=f"{step_name}: changes requested{person}: {note}"
+        "changes.requested",
+        summary=f"{step_name}: changes requested{person}: {note}",
+        is_feed_only=True,
     )
 
 
@@ -2045,7 +2094,9 @@ async def start_from_run(run: Workflow, listed: list[dict]) -> None:
     for entry in await start_listed(listed):
         if "reason" in entry:
             await run.announce(
-                "workflow.not_started", summary=f"{entry['label']}: {entry['reason']}"
+                "workflow.not_started",
+                summary=f"{entry['label']}: {entry['reason']}",
+                is_feed_only=True,
             )
 
 
@@ -2849,7 +2900,7 @@ async def save_rows(
     table = getattr(module, listed.name).__table__
     app = registry.get_app_by_module(module.__name__)
     owner_link = table.c[owner.link_column]
-    key = ""
+    key = None
     if listed.key_field:
         key = listed.key_field.name
     links = [each for each in listed.fields if each.type in records and not each.many]

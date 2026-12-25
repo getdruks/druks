@@ -304,6 +304,7 @@ function stubFetch(
               builtin: false,
               subjectTypes: [],
               hasFrontend: false,
+              hasAppFile: false,
               navigation: [],
               pages: [],
               operations: [],
@@ -552,6 +553,8 @@ describe('SettingsPages app fields', () => {
 
   it('gives the gear and Details of an App file to an admin only, and reads no map for a member', async () => {
     stubFetch()
+    const roster = await api.listApps()
+    vi.spyOn(api, 'listApps').mockResolvedValue(roster.map((app) => ({ ...app, hasAppFile: true })))
     const readWorkflowMap = vi.spyOn(api, 'readWorkflowMap').mockResolvedValue({ 'App:field_notes': fieldNotes })
     renderSettings('/field_notes', 'member')
 
@@ -1244,7 +1247,7 @@ describe('App file settings', () => {
   it('names the app over the title, with no gear, when the app has a column', async () => {
     stubFetch()
     vi.spyOn(api, 'listApps').mockResolvedValue([{
-      name: 'field_notes', description: '', icon: 'notebook', builtin: false, subjectTypes: [], hasFrontend: false,
+      name: 'field_notes', description: '', icon: 'notebook', builtin: false, subjectTypes: [], hasFrontend: false, hasAppFile: false,
       navigation: [['/field_notes', 'Overview'], ['/field_notes/authors', 'Authors']], pages: [], operations: [],
     }])
     vi.spyOn(api, 'readWorkflowMap').mockResolvedValue({ 'App:field_notes': fieldNotes })

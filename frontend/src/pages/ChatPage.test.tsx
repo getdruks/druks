@@ -994,7 +994,7 @@ describe('Run statuses', () => {
   })
 
   it('resolves a link of a status through the pages of its app, and leaves it unresolved with no app', async () => {
-    const roster = [{ name: 'field_notes', icon: 'notebook', description: '', builtin: false, subjectTypes: ['note'], hasFrontend: false, navigation: [], operations: [], pages: [
+    const roster = [{ name: 'field_notes', icon: 'notebook', description: '', builtin: false, subjectTypes: ['note'], hasFrontend: false, hasAppFile: false, navigation: [], operations: [], pages: [
       { name: 'note', label: 'Note', path: '/field_notes/notes/{note_id}', parent: '', subjectType: '', order: 0 },
     ] }] as App[]
     const link = (label: string): Block => ({ block: 'link', label, page: 'note', arguments: { note_id: '7' }, url: '', subject: null })
@@ -1057,7 +1057,7 @@ describe('Chat blocks', () => {
     const archive: Action = { block: 'action', label: 'Archive', operation: 'archive_note', arguments: { note_id: 7 }, fields: [], tone: 'default', confirm: '', refresh, link: null }
     const note = (text: string, controls: Action[]): Block => ({ block: 'section', title: 'Note 7', name: 'note', controls, follows: null, blocks: [{ block: 'text', text }] })
     vi.spyOn(api, 'listApps').mockResolvedValue([{
-      name: 'field_notes', icon: 'notebook', description: '', builtin: false, subjectTypes: ['note'], hasFrontend: false, navigation: [], pages: [],
+      name: 'field_notes', icon: 'notebook', description: '', builtin: false, subjectTypes: ['note'], hasFrontend: false, hasAppFile: false, navigation: [], pages: [],
       operations: [{ id: 'archive_note', method: 'POST', path: '/api/field_notes/notes/{note_id}/archive' }],
     }] as App[])
     const readPage = vi.spyOn(api, 'readPage').mockImplementation(async () => ({

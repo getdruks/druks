@@ -46,6 +46,7 @@ def resume_spy(monkeypatch):
 
     async def _spy(self, **fields):
         calls.append({"id": self.id, **fields})
+        return True
 
     monkeypatch.setattr(Run, "resume", _spy)
     return calls
@@ -55,8 +56,8 @@ def _in_app_ask(questions=()):
     return {
         "presentation": "in_app",
         "controls": [
-            {"id": "approve", "note_required": False},
-            {"id": "request_changes", "note_required": True},
+            {"id": "approve", "label": "Approve", "note_required": False},
+            {"id": "request_changes", "label": "Request changes", "note_required": True},
         ],
         "questions": list(questions),
     }
@@ -233,6 +234,7 @@ async def test_answer_gate_error_taxonomy(druks_db, resume_spy, account):
             parked_at=datetime.now(UTC),
             control="approve",
             answers={},
+            edits={},
             note="",
         )
 
@@ -246,6 +248,7 @@ async def test_answer_gate_error_taxonomy(druks_db, resume_spy, account):
             parked_at=datetime.now(UTC),
             control="approve",
             answers={},
+            edits={},
             note="",
         )
 
@@ -259,6 +262,7 @@ async def test_answer_gate_error_taxonomy(druks_db, resume_spy, account):
             parked_at=run.input_requested_at - timedelta(seconds=5),
             control="approve",
             answers={},
+            edits={},
             note="",
         )
     with pytest.raises(exceptions.InvalidGateAnswer):
@@ -269,6 +273,7 @@ async def test_answer_gate_error_taxonomy(druks_db, resume_spy, account):
             parked_at=run.input_requested_at,
             control="merge",
             answers={},
+            edits={},
             note="",
         )
 
@@ -286,9 +291,31 @@ async def test_answer_gate_error_taxonomy(druks_db, resume_spy, account):
             parked_at=external.input_requested_at,
             control="approve",
             answers={},
+            edits={},
             note="",
         )
     assert resume_spy == []
+
+
+async def test_answer_gate_reports_the_answer_that_took_the_round(druks_db, monkeypatch, account):
+    monkeypatch.setattr(Run, "resume", mock.AsyncMock(return_value=False))
+    run = await _park(druks_db, await make_test_note())
+
+    answer = await services.answer_gate(
+        druks_db,
+        run.id,
+        account.id,
+        parked_at=run.input_requested_at,
+        control="approve",
+        answers={},
+        edits={},
+        note="",
+    )
+
+    assert (answer.result, answer.message) == (
+        "already_answered",
+        "This question has an answer already.",
+    )
 
 
 # ---- agent calls ----------------------------------------------------------

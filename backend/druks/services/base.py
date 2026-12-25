@@ -17,7 +17,6 @@ from druks.db import db_session
 from druks.durable.datastructures import Subject
 from druks.durable.schemas import SubjectSummary
 from druks.mcp.models import McpServer
-from druks.models import get_account_id
 from druks.registry import iter_apps, service_registry, workflow_registry
 from druks.secrets.constants import TOKEN_MIN_TTL_SECONDS
 from druks.secrets.datastructures import Audience
@@ -89,7 +88,7 @@ class Connection(Subject):
         """The live sign-ins of the caller, which are the only ones that the caller sees."""
         return [
             cls(service, row).get_summary()
-            for row in await VaultSecret.list_owned_by(db_session(), get_account_id(account))
+            for row in await VaultSecret.list_owned_by(db_session(), account and account.id)
             if row.is_live and (service := service_registry.get(row.audience_name))
         ]
 
@@ -98,7 +97,7 @@ class Connection(Subject):
         cls, subject_id: ColumnElement[str], account: Account | None
     ) -> ColumnElement[bool]:
         """Whether ``subject_id`` names a sign-in of ``account`` or an item of that sign-in."""
-        owned = select(VaultSecret.id).where(VaultSecret.account_id == get_account_id(account))
+        owned = select(VaultSecret.id).where(VaultSecret.account_id == (account and account.id))
         return func.split_part(subject_id, "/", 1).in_(owned)
 
     @property

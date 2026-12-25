@@ -1,8 +1,8 @@
 import base64
 import json
 import sys
-from collections.abc import Callable, Iterator
-from contextlib import contextmanager
+from collections.abc import AsyncIterator, Callable, Iterator
+from contextlib import asynccontextmanager, contextmanager
 from datetime import UTC, datetime
 from pathlib import Path
 from types import SimpleNamespace
@@ -63,7 +63,9 @@ from opentelemetry.propagate import get_global_textmap, set_global_textmap
 from opentelemetry.sdk.trace import ReadableSpan
 from opentelemetry.sdk.trace.export.in_memory_span_exporter import InMemorySpanExporter
 from opentelemetry.test.globals_test import reset_trace_globals
-from sqlalchemy import update
+from sqlalchemy import event, update
+from sqlalchemy.ext.asyncio import AsyncSession
+from sqlalchemy.ext.hybrid import hybrid_method
 
 # DBOS looks at a queue once a second by default, and each run that a test starts waits for
 # the next look.
@@ -491,6 +493,30 @@ def tiktok_api(monkeypatch):
 
 def bind_ambient_session(session) -> None:
     db_session.registry.set(session)
+
+
+@asynccontextmanager
+async def record_queries(session: AsyncSession) -> AsyncIterator[list[str]]:
+    """The text of each query that ``session`` sends in the block. The session is bound to
+    one connection, as ``druks_db`` is."""
+    queries = []
+
+    def record_query(connection, cursor, statement, parameters, context, executemany):
+        queries.append(statement)
+
+    connection = session.bind.sync_connection
+    event.listen(connection, "before_cursor_execute", record_query)
+    try:
+        yield queries
+    finally:
+        event.remove(connection, "before_cursor_execute", record_query)
+
+
+def hide_row(monkeypatch: pytest.MonkeyPatch, model: type[Base], row_id: int) -> None:
+    """Hide the row ``row_id`` of ``model`` from each caller. A page asks the rule for one
+    row, and for the rows of a query."""
+    is_visible_to = hybrid_method(lambda row, account: row.id != row_id)
+    monkeypatch.setattr(model, "is_visible_to", is_visible_to)
 
 
 def set_endpoint(endpoint: str) -> None:

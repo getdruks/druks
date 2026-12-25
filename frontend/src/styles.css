@@ -1216,6 +1216,13 @@ textarea.set-textarea { background-image: none; height: auto; min-height: 96px; 
 .review-helper { margin-top: 5px; color: var(--druks-color-text-tertiary); font-size: 11px; line-height: 1.4; }
 .review-controls { display: flex; flex-wrap: wrap; gap: 8px; margin-top: 12px; }
 .review-error { margin-top: 8px; font-size: 12px; color: var(--druks-color-status-danger); }
+.review-changes .review-artifact { margin: 16px 0 0; }
+.review-text { margin-bottom: 16px; overflow-wrap: anywhere; }
+.review-text-label { display: flex; justify-content: space-between; gap: 8px; margin-bottom: 8px; font-size: 12.5px; color: var(--druks-color-text-tertiary); }
+.review-text > p { margin: 0; font-size: 14px; line-height: 1.5; white-space: pre-wrap; }
+.review-text > .review-note { margin-top: 0; }
+.review-changes .review-text { margin: 16px 0 0; }
+.review-btn-stop.druks-button--quiet { margin-left: auto; }
 
 .ins .wic-op-sub { display: inline-flex; align-items: flex-start; gap: 7px; }
 .ins .wic-op-sub-dot { width: 5px; height: 5px; margin-top: calc(0.5lh - 2.5px); border-radius: 50%; background: var(--druks-color-text-tertiary); box-shadow: none; flex-shrink: 0; }
@@ -1267,6 +1274,48 @@ textarea.set-textarea { background-image: none; height: auto; min-height: 96px; 
 }
 .dui-filters .dui-field { margin: 0; min-width: 148px; }
 .dui-filters .dui-field-label { margin-bottom: 4px; }
+.dui-filters .dui-field:has(> [role="radiogroup"]) {
+  min-width: 0;
+  align-self: center;
+}
+.dui-filters .dui-field:has(> [role="radiogroup"]) .dui-field-label,
+.dui-filters [role="radiogroup"] input {
+  position: absolute;
+  width: 1px;
+  height: 1px;
+  overflow: hidden;
+  clip-path: inset(50%);
+}
+.dui-filters [role="radiogroup"] {
+  display: inline-flex;
+  gap: 0;
+  border: 1px solid var(--druks-color-border-default);
+  border-radius: var(--dui-radius-surface);
+  overflow: hidden;
+  vertical-align: middle;
+}
+.dui-filters [role="radiogroup"] .dui-choice {
+  min-height: 0;
+  padding: 5px 12px;
+  font-size: 13.5px;
+  line-height: 15px;
+  color: var(--druks-color-text-secondary);
+  cursor: pointer;
+}
+.dui-filters [role="radiogroup"] .dui-choice:has(:checked) {
+  background: var(--druks-color-surface-subtle);
+  color: var(--druks-color-text-primary);
+  font-weight: 500;
+}
+.dui-filters [role="radiogroup"] .dui-choice:has(:focus-visible) {
+  outline: 2px solid var(--druks-color-accent);
+  outline-offset: -2px;
+}
+.dui-page > .page-shell-body > .dui-switches {
+  justify-content: flex-end;
+  margin-top: 26px;
+}
+.dui-page > .page-shell-body > .dui-switches + * { margin-top: 12px; }
 
 .dui-tabs .druks-tab span, .dui-table-head h3 span + span { margin-left: 4px; color: var(--druks-color-text-tertiary); font-weight: 400; }
 
@@ -1289,6 +1338,7 @@ textarea.set-textarea { background-image: none; height: auto; min-height: 96px; 
 .dui-decision .review-note { min-height: 88px; margin-top: 0; padding: 9px 12px; border-color: var(--druks-color-border-control); border-radius: var(--dui-radius-control); font-size: 14px; line-height: 20px; }
 .dui-decision .review-helper { margin-top: 6px; font-size: 12px; line-height: 16px; }
 .dui-decision .review-controls { gap: 8px; margin-top: 16px; }
+.dui-question .review-changes > label { display: block; margin: 0 0 14px; font-size: var(--druks-typography-section-size); font-weight: 600; color: var(--druks-color-text-primary); }
 .dui-text { font-size: 14px; line-height: 20px; color: var(--druks-color-text-secondary); max-width: 68ch; }
 .dui-markdown { font-size: 14px; line-height: 1.6; color: var(--druks-color-text-secondary); max-width: 68ch; }
 .dui-markdown :is(h1, h2, h3, h4), .dui-markdown strong { color: var(--druks-color-text-primary); }
@@ -1360,7 +1410,7 @@ a.dui-status:hover { text-decoration: underline; }
 .dui-timeline-items { list-style: none; margin: 0; padding: 0; border-left: 1px solid var(--druks-color-border-default); }
 .dui-timeline-item { display: flex; align-items: baseline; gap: 10px; flex-wrap: wrap; padding: 8px 0 8px 16px; position: relative; font-size: 14px; line-height: 20px; }
 .dui-timeline-item::before { content: ''; position: absolute; left: -4px; top: 13px; width: 7px; height: 7px; border-radius: 50%; background: var(--druks-color-text-tertiary); }
-.dui-timeline-at { font-size: 12px; min-width: 72px; font-variant-numeric: tabular-nums; }
+.dui-timeline-at { font-size: 12px; min-width: 112px; font-variant-numeric: tabular-nums; }
 .dui-timeline-desc { font-size: 13px; line-height: 18px; flex-basis: 100%; }
 
 .dui-progress { margin: 14px 0; max-width: var(--dui-measure); }
@@ -1456,6 +1506,58 @@ a.dui-status:hover { text-decoration: underline; }
 .dui-metric-value { margin: 4px 0 0; font-size: 24px; line-height: 32px; font-weight: 600; color: var(--druks-color-text-primary); font-variant-numeric: tabular-nums; }
 .dui-metric-value .dui-number { font-size: inherit; }
 .dui-metric-desc { margin: 4px 0 0; font-size: 13px; line-height: 18px; }
+/* On top of a page, the numbers are the cells of one card. On top of the page of a row,
+   each number is a card. Inside another block they have no card. */
+.dui-page > .page-shell-body > .dui-metrics { margin-top: 18px; }
+.dui-page > .page-shell-body > .dui-metrics + * { margin-top: 26px; }
+.dui-page > .page-shell-body > .dui-metrics-row-page + * { margin-top: 20px; }
+.page-shell-body > .dui-metrics > .dui-metric-row { margin: 0; }
+.page-shell-body > .dui-metrics .dui-metric-label { font-weight: 400; }
+.page-shell-body > .dui-metrics .dui-metric-value { font-weight: 500; }
+.page-shell-body > .dui-metrics .dui-metric-desc { margin: 0; color: var(--druks-color-text-secondary); }
+/* The gaps between the cells show the colour of the border, so a line parts two cells
+   beside each other and two rows of cells on a narrow page. */
+.page-shell-body > .dui-metrics:not(.dui-metrics-row-page) > .dui-metric-row {
+  gap: 1px;
+  overflow: hidden;
+  border: 1px solid var(--druks-color-border-default);
+  border-radius: var(--dui-radius-large);
+  background: var(--druks-color-border-default);
+}
+.page-shell-body > .dui-metrics:not(.dui-metrics-row-page) .dui-metric {
+  display: flex;
+  flex: 1 1 180px;
+  flex-wrap: wrap;
+  align-items: baseline;
+  column-gap: 8px;
+  min-width: 0;
+  padding: 12px 18px;
+  background: var(--druks-color-surface);
+}
+.page-shell-body > .dui-metrics:not(.dui-metrics-row-page) .dui-metric-label { flex: 0 0 100%; font-size: 12.5px; }
+.page-shell-body > .dui-metrics:not(.dui-metrics-row-page) .dui-metric-value { margin-top: 2px; font-size: 20px; line-height: 28px; }
+.page-shell-body > .dui-metrics:not(.dui-metrics-row-page) .dui-metric-desc {
+  flex: 1 1 0;
+  min-width: 0;
+  overflow: hidden;
+  font-size: 12.5px;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.page-shell-body > .dui-metrics-row-page > .dui-metric-row {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(150px, 1fr));
+  gap: 12px;
+}
+.page-shell-body > .dui-metrics-row-page .dui-metric {
+  min-width: 0;
+  padding: 14px 16px;
+  border: 1px solid var(--druks-color-border-default);
+  border-radius: var(--dui-radius-surface);
+  background: var(--druks-color-surface);
+}
+.page-shell-body > .dui-metrics-row-page .dui-metric-label { font-size: 13px; }
+.page-shell-body > .dui-metrics-row-page .dui-metric-value { margin-bottom: 2px; }
 
 .dui-fact-list { margin: 12px 0; display: grid; grid-template-columns: minmax(90px, max-content) minmax(0, max-content); gap: 8px 20px; }
 .dui-fact { display: contents; }
@@ -1473,6 +1575,8 @@ a.dui-status:hover { text-decoration: underline; }
 .dui-table-head { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 12px; min-height: 28px; }
 .dui-table-head .dui-block-title { margin: 0; font-size: var(--druks-typography-section-size); font-weight: 500; }
 .dui-table-head .dui-links { margin-top: 0; }
+/* The title of a section right above a table with no title reads as the title of the table. */
+.dui-section-head:has(+ .dui-table-block):not(:has(+ .dui-table-block .dui-block-title)) .dui-section-title { font-size: var(--druks-typography-section-size); font-weight: 500; }
 .dui-table-pager { display: flex; gap: 12px; margin-left: auto; color: var(--druks-color-text-secondary); font-size: 13px; line-height: 20px; white-space: nowrap; }
 .dui-table-block { min-width: 0; }
 .dui-table-block:has(.dui-table-head) { display: flex; flex-direction: column; gap: 10px; }
@@ -1754,6 +1858,8 @@ a.dui-status:hover { text-decoration: underline; }
 
 .dui-value { display: inline-flex; flex-direction: column; gap: 2px; }
 .dui-value-desc { font-size: 12px; line-height: 16px; }
+/* A line that opens the row it names reads as the text around it. */
+:is(.dui-value-desc, .dui-description, .dui-timeline-desc) > .dui-link { display: inline; min-height: 0; color: inherit; font: inherit; }
 
 .dui-number-active { color: var(--druks-color-status-info); }
 .dui-number-success { color: var(--druks-color-status-success); }

@@ -4,7 +4,7 @@ import { Fragment, useEffect, useRef, useState } from 'react'
 import { Link } from 'wouter'
 
 import type { WorkflowMap as Parts, WorkflowMapPart } from '../api/types'
-import { changeReaches, liveWords, partPath, whenItRuns, workflowEventsQuery } from '../lib/workflows'
+import { changeReaches, liveWords, partPath, whenItStarts, workflowEventsQuery } from '../lib/workflows'
 import { Button } from './Control'
 
 const icons = { Agent: Bot, App: Package, Workflow, Service: Plug, Step: Puzzle, Watcher: Radar }
@@ -94,7 +94,7 @@ export function WorkflowMap({ parts, search }: { parts: Parts, search: string })
       case 'Watcher': return part.isIdle ? 'Starts nothing' : part.event
       case 'Service': return part.file ? 'Service file' : 'Service of Druks'
       case 'Step': return `Used by ${users}`
-      case 'Workflow': return whenItRuns(part.workflows[0]!, events.data)
+      case 'Workflow': return whenItStarts(part.workflows[0]!, events.data)
       case 'App': return part.file ? `App · ${part.workflows.length} workflow${part.workflows.length === 1 ? '' : 's'} inside` : 'App · Python package'
     }
   }

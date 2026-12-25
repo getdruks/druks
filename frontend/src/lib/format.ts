@@ -66,6 +66,13 @@ export function clockTime(iso: string, timeZone: string = 'UTC'): string {
   return _formatter('en-GB', { timeZone, hour: '2-digit', minute: '2-digit', hourCycle: 'h23' }).format(new Date(iso))
 }
 
+/** The short day and the minute of an instant in a zone, as "Thu 17 Dec, 09:03". */
+export function dayAndTime(iso: string, timeZone: string = 'UTC'): string {
+  // en-GB writes "Thu, 17 Dec".
+  const day = _formatter('en-GB', { timeZone, weekday: 'short', day: 'numeric', month: 'short' }).format(new Date(iso))
+  return `${day.replace(',', '')}, ${clockTime(iso, timeZone)}`
+}
+
 const _MONTHS = ['Jan', 'Feb', 'Mar', 'Apr', 'May', 'Jun', 'Jul', 'Aug', 'Sep', 'Oct', 'Nov', 'Dec']
 
 interface _DateParts {

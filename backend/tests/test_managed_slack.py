@@ -144,6 +144,7 @@ def resume_spy(monkeypatch):
 
     async def resume(self, **fields):
         calls.append({"id": self.id, **fields})
+        return True
 
     monkeypatch.setattr(Run, "resume", resume)
     return calls

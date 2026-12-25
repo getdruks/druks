@@ -2,6 +2,8 @@ import re
 from datetime import UTC, datetime
 
 import pytest
+from druks.chat.channels.msteams import delivery as msteams_delivery
+from druks.chat.channels.slack import delivery as slack_delivery
 from druks.ui import (
     Action,
     Callout,
@@ -161,7 +163,8 @@ def test_a_cell_refuses_a_number_among_chips():
     with pytest.raises(ValidationError) as refused:
         Table(columns=[TableColumn("Stores")], rows=[TableRow([[TextValue("Shop"), number]])])
 
-    assert any(error["loc"][-1] == 1 for error in refused.value.errors())
+    [error] = refused.value.errors()
+    assert error["loc"] == ("cells", 0, "chips", 1)
 
 
 def test_a_table_writes_each_group_once_and_keeps_its_link():
@@ -182,6 +185,23 @@ def test_a_table_writes_each_group_once_and_keeps_its_link():
         "| [Later](https://desk.example/later) |",
         "| C |",
     ]
+
+
+@pytest.mark.parametrize(
+    ("row", "lines"),
+    [
+        (TableRow(["Acme"], group="New"), ["New", "Acme"]),
+        (TableRow([[TextValue("Shop"), TextValue("Desk")]]), ["Shop, Desk"]),
+    ],
+)
+def test_slack_and_teams_send_a_group_and_chips_as_text(row, lines):
+    """The table of a channel has one value for each cell, and no head for a group."""
+    table = Table(columns=[TableColumn("Lead")], rows=[row])
+
+    text = "\n".join(f"| {line} |" for line in ["Lead", "---", *lines])
+    assert slack_delivery.get_blocks("", blocks=[table]) == [{"type": "markdown", "text": text}]
+    [grid] = msteams_delivery.draw(table, {})
+    assert [drawn.cells[0].items[0].text for drawn in grid.rows] == ["Lead", *lines]
 
 
 def test_a_group_in_a_text_value_needs_a_link():

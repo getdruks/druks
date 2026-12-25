@@ -211,7 +211,7 @@ class Agent(Model, Uuid7Pk, SoftDelete):
             description=description,
             instructions=instructions,
             skills=await cls.get_skills(session, skills),
-            services=await cls.get_services(session, owner.id, services),
+            services=await cls.get_services(session, owner, services),
             harness=harness,
             model=model,
             owner_id=owner.id,
@@ -270,7 +270,7 @@ class Agent(Model, Uuid7Pk, SoftDelete):
         self.description = description
         self.instructions = instructions
         self.skills = await self.get_skills(session, skills)
-        self.services = await self.get_services(session, editor.id, services)
+        self.services = await self.get_services(session, editor, services)
         self.harness = harness
         self.model = model
         self.is_private = is_private
@@ -385,7 +385,7 @@ class Agent(Model, Uuid7Pk, SoftDelete):
         if not start_over:
             await cls.check_harness(session, harness, model)
             draft.skills = await cls.get_skills(session, skills)
-            draft.services = await cls.get_services(session, editor.id, services)
+            draft.services = await cls.get_services(session, editor, services)
         session.add(draft)
         await session.flush()
         if start_over and conversation:
@@ -757,10 +757,10 @@ class Agent(Model, Uuid7Pk, SoftDelete):
         return list(dict.fromkeys(names))
 
     @staticmethod
-    async def get_services(session: AsyncSession, account_id: str, names: list[str]) -> list[str]:
+    async def get_services(session: AsyncSession, account: Account, names: list[str]) -> list[str]:
         """The names, each one time. An agent lists only what ``list_sign_ins`` names: a
         service with a sign-in, or an enabled MCP server."""
-        known = {sign_in["name"] for sign_in in await list_sign_ins(session, account_id)}
+        known = {sign_in["name"] for sign_in in await list_sign_ins(session, account)}
         for name in names:
             if name not in known:
                 raise ValidationError(

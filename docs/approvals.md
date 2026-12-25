@@ -14,8 +14,8 @@ and asks you. Nothing changes until you answer.
 - **Why,** with the facts: what it fixes and whether the tests pass.
 - **The plan,** when you want the details: the diff or the list of changes.
 - **The cost so far.**
-- **Your choices.** Usually Approve, Change or Stop. Some apps ask a short
-  question instead.
+- **Your choices.** Usually Approve, Request changes or Reject. Some apps ask
+  a short question instead.
 
 ## While the run waits
 
@@ -43,9 +43,9 @@ first.
 
 - **Approve:** the run continues and makes the change, for example it opens a
   pull request.
-- **Change:** you write what to change. The agent tries again and asks you
-  again.
-- **Stop:** the run ends. Nothing changes.
+- **Request changes:** you write what to change. The agent tries again and
+  asks you again.
+- **Reject:** the run ends. Nothing changes.
 
 Each question, answer and cost stays in the run history, with who answered and
 when.

@@ -44,6 +44,7 @@ const roster = (name: string): App => ({
   builtin: false,
   subjectTypes: ['note'],
   hasFrontend: false,
+  hasAppFile: false,
   navigation: [],
   operations: [],
   pages: [
@@ -58,7 +59,7 @@ const run = (app: string): RunSummary => ({
   retryFrom: null,
   state: 'parked',
   gate: 'review',
-  inputRequest: { presentation: 'in_app', controls: [{ id: 'approve', note_required: false }] },
+  inputRequest: { presentation: 'in_app', controls: [{ id: 'approve', label: 'Approve', note_required: false }] },
   createdAt: '2026-09-01T00:00:00Z',
   updatedAt: '2026-09-01T00:00:00Z',
   accountUsername: 'operator',
@@ -99,7 +100,7 @@ beforeEach(() => {
     parkedAt: '2026-09-01T00:00:00Z',
     ask: {
       presentation: 'in_app',
-      controls: [{ id: 'approve', note_required: false }],
+      controls: [{ id: 'approve', label: 'Approve', note_required: false }],
       questions: [],
       context,
     },

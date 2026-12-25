@@ -1,7 +1,7 @@
 from pathlib import Path
 
 import pytest
-from conftest import installation_key
+from conftest import installation_key, record_queries
 from druks.accounts.context import current_account_id
 from druks.accounts.models import Account
 from druks.apps.base import App
@@ -372,22 +372,13 @@ async def test_a_system_call_has_no_caller_even_with_a_default_account(druks_db)
 async def test_a_status_read_uses_the_given_account_without_loading_it_again(druks_db):
     account = await Account.get_or_create(druks_db, "reader@example.com")
     druks_db.expunge(account)
-    queries = []
 
-    def record_select(connection, cursor, statement, parameters, context, executemany):
-        if statement.lstrip().upper().startswith("SELECT"):
-            queries.append(statement)
-
-    connection = druks_db.bind.sync_connection
-    event.listen(connection, "before_cursor_execute", record_select)
-    try:
+    async with record_queries(druks_db) as queries:
         await get_statuses_for_subjects(
             druks_db, [("thing", "1")], workflows=[Flow], account=account
         )
-    finally:
-        event.remove(connection, "before_cursor_execute", record_select)
 
-    assert len(queries) == 1
+    assert len([query for query in queries if query.startswith("SELECT")]) == 1
 
 
 async def test_a_page_reads_a_whole_board_through_the_subject_class(druks_db):

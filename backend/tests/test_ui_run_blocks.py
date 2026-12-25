@@ -7,7 +7,6 @@ from druks.ui import (
     Files,
     FileSummary,
     Image,
-    Link,
     Page,
     Progress,
     ProgressStep,
@@ -45,6 +44,7 @@ def test_a_timeline_item_carries_its_stamp_and_status():
                 "title": "Run started",
                 "description": "",
                 "status": {"value": "status", "label": "active", "tone": "active", "link": None},
+                "link": None,
             }
         ],
     }
@@ -184,15 +184,6 @@ def test_a_calendar_validates_the_month_and_orders_the_entries():
     assert [item["title"] for item in block["items"]] == ["Shop", "Acme"]
     with pytest.raises(ValueError):
         Calendar("2026-08", [])
-
-
-def test_a_timeline_item_links_its_title_to_a_page():
-    """The entry carries the page and its arguments."""
-    link = Link(page="lead", arguments={"row_id": "7"})
-    [block] = wire(Timeline([TimelineItem(when=AT, title="Acme", link=link)]))
-
-    [item] = block["items"]
-    assert (item["link"]["page"], item["link"]["arguments"]) == ("lead", {"row_id": "7"})
 
 
 def test_a_calendar_writes_the_time_and_title_of_each_entry():

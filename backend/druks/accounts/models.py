@@ -94,6 +94,14 @@ class Account(Model, Uuid7Pk, ordering=("created_at", "id")):
         choose one, so a Bot's accounts follow the installation timezone."""
         return self.timezone if self.kind == AccountKind.OPERATOR else get_settings().timezone
 
+    @staticmethod
+    def get_local_timezone(account: "Account | None") -> str:
+        """The timezone of local time for ``account``, or of the installation for a
+        caller with no account."""
+        if account:
+            return account.local_timezone
+        return get_settings().timezone
+
     async def can_use_app(self, app: "type[App]") -> bool:
         """Whether this account can use the app. An admin can use every app, and
         every account can use a built-in app or an app that no team lists."""

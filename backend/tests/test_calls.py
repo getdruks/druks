@@ -391,7 +391,7 @@ async def test_an_operator_answers_a_run_that_a_call_parked(druks_db, twilio):
     operator = await Account.get_or_create(druks_db, "op@example.com")
 
     answer = await validate_in_app_answer(
-        druks_db, run, account_id=operator.id, control="approve", answers={}, note=""
+        druks_db, run, account_id=operator.id, control="approve", answers={}, edits={}, note=""
     )
 
     assert answer["action"] == "approve"

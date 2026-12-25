@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest'
-import { CircleDot, CircleX, FileCheck2 } from 'lucide-react'
+import { CircleDot, CircleX, FileCheck2, RefreshCw } from 'lucide-react'
 
 import { activityDay, activityTypeLabel, eventLine } from './feed'
 // Software Factory's own registration, not a stand-in: its subjectPath is what makes a row navigate.
@@ -35,6 +35,13 @@ describe('eventLine', () => {
     expect(eventLine(event({ topic: 'workflow.finished', payload: { kind: 'software_factory.profile' } })).label).toBe(
       'Profile finished',
     )
+  })
+
+  it('names a run that a person started again', () => {
+    const line = eventLine(event({ topic: 'workflow.retried', payload: { kind: 'software_factory.build' } }))
+
+    expect(line.label).toBe('Build started again')
+    expect(line.icon).toBe(RefreshCw)
   })
 
   it("words an app's milestone through the app", () => {

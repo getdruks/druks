@@ -189,8 +189,6 @@ export interface SubjectStatus {
   // ``phaseEndsAt`` holds the end of a timed phase.
   phase: string | null
   phaseEndsAt: string | null
-  // The link to another row, when these facts are of the work on that row.
-  row?: Link
 }
 
 export interface TokenUsage {
@@ -224,10 +222,11 @@ export interface AskQuestion {
   options: { id: string; label: string; recommended: boolean }[]
 }
 
-// A choice that the ask offers. An answer with a control that requires a note must carry
-// a note or an answer to a question.
+// A choice that the ask offers, with the words on its button. An answer with a control
+// that requires a note must carry a note or an answer to a question.
 export interface AskControl {
   id: string
+  label: string
   note_required: boolean
 }
 
@@ -360,8 +359,9 @@ export interface TranscriptChunk {
 
 // One installed app, from the backend registry. The shell builds its navigation and
 // generic pages from it. ``hasFrontend`` tells that the package ships its own built
-// UI, an ESM module that the shell mounts from /app/<name>. ``navigation`` holds the
-// links of the column that the app declares, as (url, name) pairs.
+// UI, an ESM module that the shell mounts from /app/<name>. ``hasAppFile`` tells that
+// Druks made the app from an App file. ``navigation`` holds the links of the column
+// that the app declares, as (url, name) pairs.
 export interface App {
   name: string
   icon: string
@@ -369,6 +369,7 @@ export interface App {
   builtin: boolean
   subjectTypes: string[]
   hasFrontend: boolean
+  hasAppFile: boolean
   navigation: [string, string][]
   pages: PageEntry[]
   operations: Operation[]
@@ -416,8 +417,10 @@ export interface TimelineItem {
   when: string
   title: string
   description: string
+  // Druks sets it when the description names another row.
+  descriptionLink?: Link
   status: StatusValue | null
-  link?: Link
+  link: Link | null
 }
 
 export interface ProgressStep {
@@ -430,6 +433,8 @@ export interface TextValue {
   image?: FileSummary
   text: string
   description: string
+  // Druks sets it when the description names another row.
+  descriptionLink?: Link
   link: Link | null
 }
 
@@ -724,6 +729,8 @@ export interface PageSnapshot {
   tabCounts?: Record<string, number>
   questionLinks?: Link[]
   description: string
+  // Druks sets it when the description names another row.
+  descriptionLink?: Link
   controls: (Action | Link | Menu)[]
   filters?: Field[]
   blocks: Block[]

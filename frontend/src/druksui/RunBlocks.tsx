@@ -2,7 +2,6 @@ import { useState } from 'react'
 
 import type { ActivityLine, FileSummary, ProgressStep, StatusValue, TimelineItem } from '../api/types'
 import { Markdown } from '../components/Markdown'
-import { RelTime } from '../components/RelTime'
 import { useFormatters } from '../lib/preferences'
 import { LinkControl } from './LinkControl'
 import './SubjectActivity.css'
@@ -17,12 +16,8 @@ export function Status({ status }: { status: StatusValue }) {
 
 /** What happened to a subject, newest first, as Druks ordered it. */
 export function SubjectActivity({ lines }: { lines?: ActivityLine[] }) {
-  const { timezone, clockTime } = useFormatters()
-  if (!lines?.length) return null
-  // en-GB writes "Thu, 17 Dec". The line shows "Thu 17 Dec, 09:03".
-  const day = new Intl.DateTimeFormat('en-GB', {
-    timeZone: timezone, weekday: 'short', day: 'numeric', month: 'short',
-  })
+  const { dayAndTime } = useFormatters()
+  if (!lines?.length) return <p className="dui-activity dui-text dim">Nothing happened yet.</p>
   return (
     <ul className="dui-activity">
       {lines.map((line, index) => (
@@ -31,7 +26,7 @@ export function SubjectActivity({ lines }: { lines?: ActivityLine[] }) {
           {line.workflow ? <Markdown source={line.text} /> : line.text}
           {line.note && <blockquote>{line.note}</blockquote>}
           <div className="dui-activity-detail">
-            <time dateTime={line.when}>{day.format(new Date(line.when)).replace(',', '')}, {clockTime(line.when)}</time>
+            <time dateTime={line.when}>{dayAndTime(line.when)}</time>
             {line.workflow && ` · ${line.workflow}`}
             {line.row && <> · <LinkControl link={line.row} /></>}
           </div>
@@ -43,6 +38,7 @@ export function SubjectActivity({ lines }: { lines?: ActivityLine[] }) {
 
 /** The items, oldest first, as Druks ordered them. */
 export function Timeline({ title, items }: { title: string; items: TimelineItem[] }) {
+  const { absTime, dayAndTime } = useFormatters()
   if (!items.length) return null
   return (
     <div className="dui-timeline">
@@ -50,14 +46,20 @@ export function Timeline({ title, items }: { title: string; items: TimelineItem[
       <ol className="dui-timeline-items">
         {items.map((item, index) => (
           <li key={index} className="dui-timeline-item">
-            <span className="dui-timeline-at mono dim">
-              <RelTime iso={item.when} />
-            </span>
+            <time className="dui-timeline-at dim" dateTime={item.when} title={absTime(item.when)}>
+              {dayAndTime(item.when)}
+            </time>
             <span className="dui-timeline-title">
               {item.link ? <LinkControl link={item.link} label={item.title} /> : item.title}
             </span>
             {item.status && <Status status={item.status} />}
-            {item.description && <span className="dui-timeline-desc dim">{item.description}</span>}
+            {item.description && (
+              <span className="dui-timeline-desc dim">
+                {item.descriptionLink ? (
+                  <LinkControl link={item.descriptionLink} label={item.description} />
+                ) : item.description}
+              </span>
+            )}
           </li>
         ))}
       </ol>

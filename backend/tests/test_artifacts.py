@@ -137,7 +137,7 @@ async def test_get_latest_for_run_reads_the_runs_it_was_forked_from(druks_db, tm
         run_id="run-3",
         state="parked",
         input_gate="review_plan",
-        input_request={"presentation": "in_app", "controls": ["approve"]},
+        input_request={"presentation": "in_app"},
     )
     for run_id, forked_from in (("run-2", "run-1"), ("run-3", "run-2")):
         await druks_db.execute(
@@ -184,7 +184,10 @@ async def test_get_ask_resolves_the_review_artifact(druks_db, tmp_path):
         id="run-1",
         kind=Summarize.kind,
         state=RunState.PARKED.value,
-        input_request={"presentation": "in_app", "controls": ["approve"]},
+        input_request={
+            "presentation": "in_app",
+            "controls": [{"id": "approve", "note_required": False}],
+        },
     )
     druks_db.add(run)
     druks_db.add(
@@ -213,7 +216,7 @@ async def test_get_ask_resolves_the_review_artifact(druks_db, tmp_path):
     ask = (await get_run_response(run)).input_request
     assert ask == {
         "presentation": "in_app",
-        "controls": ["approve"],
+        "controls": [{"id": "approve", "label": "Approve", "note_required": False}],
         "label": "Review: Plan",
         "artifact_id": (await Artifact.get_for_call(druks_db, "call-1")).id,
     }
