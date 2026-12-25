@@ -14,7 +14,7 @@ import { WorkflowPanels } from '../components/WorkflowPanels'
 import { WorkflowStepList } from '../components/WorkflowStepList'
 import { readWorkflow, type WorkflowDraft } from '../lib/workflowFile'
 import { declareInputs, firstSentence, stepProblems, workflowSteps, type Panel } from '../lib/workflowSteps'
-import { EXAMPLES, STATE_NOTES, workflowEventsQuery, workflowLabel, workflowMapQuery } from '../lib/workflows'
+import { EXAMPLES, STATE_NOTES, workflowAgent, workflowEventsQuery, workflowLabel, workflowMapQuery } from '../lib/workflows'
 import { initials } from '../lib/format'
 import '../agents.css'
 import '../workflows.css'
@@ -122,9 +122,9 @@ function Editor({ file, watcher }: { file?: string, watcher?: string }) {
   // The preview keeps the last valid file while a person types.
   const [valid, setValid] = useState<WorkflowCheck | null>(null)
   const preview = valid?.manifest
-  const slug = preview?.kind === 'Workflow' ? preview.agent : null
-  const agents = useQuery({ queryKey: ['agents'], queryFn: api.agents, enabled: !saved.data?.kind || saved.data.kind === 'Workflow' || Boolean(example || slug) })
-  const agent = slug && (agents.data?.find((one) => one.slug === slug)?.name ?? workflowLabel(slug))
+  const choice = preview?.kind === 'Workflow' ? preview.agent : null
+  const agents = useQuery({ queryKey: ['agents'], queryFn: api.agents, enabled: !saved.data?.kind || saved.data.kind === 'Workflow' || Boolean(example || choice) })
+  const agent = choice && workflowAgent(choice, agents.data ?? [])
   const isReady = file || duplicate || watcherName ? Boolean(saved.data) : !example || !agents.isPending
   const publicAgent = agents.data?.find((one) => !one.isPrivate)
   const exampleText = example?.file.replace(/^agent: .*\n/m, publicAgent ? `agent: ${publicAgent.slug}\n` : '')
@@ -206,7 +206,7 @@ function Editor({ file, watcher }: { file?: string, watcher?: string }) {
     if (options.focusName) focus.current = 'name'
   }
 
-  const starts = preview?.kind === 'Workflow' ? Object.keys(preview.runs?.onEvent ?? {}) : []
+  const starts = preview?.kind === 'Workflow' ? Object.entries(preview.runs?.onEvent ?? {}) : []
 
   useEffect(() => {
     if (!isReady || readOnly) return
@@ -318,8 +318,11 @@ function Editor({ file, watcher }: { file?: string, watcher?: string }) {
             </section>}
             {preview?.kind === 'Workflow' && <>
               {preview.inputs?.length ? <section><h3>Inputs</h3><ul>{preview.inputs.map((input) => {
-                const name = starts.find((event) => events.data?.[event]?.inputs.some((entry) => entry.name === input.name))
-                return <li key={input.name}>{input.label ?? workflowLabel(input.name)}{name && ` (from ${events.data![name]!.service})`}</li>
+                const start = starts.find(([event, run]) => input.type === 'agent'
+                  ? Object.hasOwn(run.inputs ?? {}, input.name)
+                  : events.data?.[event]?.inputs.some((entry) => entry.name === input.name))
+                const service = start && events.data?.[start[0]]?.service
+                return <li key={input.name}>{input.label ?? workflowLabel(input.name)}{service && ` (from ${service})`}</li>
               })}</ul></section> : null}
               <section><h3>What it does</h3><StepList manifest={preview} stepFiles={valid!.stepFiles} /></section>
             </>}

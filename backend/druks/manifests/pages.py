@@ -29,6 +29,7 @@ from sqlalchemy.sql import ColumnElement
 
 from druks import models, registry, ui
 from druks.accounts.models import Account
+from druks.agents.models import Agent
 from druks.apps import App
 from druks.db import db_session
 from druks.durable.enums import STOPPED_STATES, RunState
@@ -683,6 +684,12 @@ async def get_form_field(
         return await get_rows_field(module, entry, records, services, shared)
     if declaration.type in services:
         return await get_sign_in_field(services[declaration.type], shared, default or "")
+    if declaration.type == "agent":
+        agents = await Agent.list_public(db_session())
+        options = [ui.Option(agent.name, value=agent.slug) for agent in agents]
+        if declaration.many:
+            return ui.MultiSelectField(**shared, options=options, value=default or [])
+        return ui.SelectField(**shared, options=options, value=default or "")
     if declaration.type == "user":
         app = None
         # The Workflows page has no module, because a Workflow file has no app.
