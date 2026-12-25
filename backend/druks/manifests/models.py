@@ -172,14 +172,14 @@ class RecordRows:
         account: Account | None,
         work: Subquery,
         start: datetime,
-        end: datetime,
+        end: datetime | None,
         calendar: spec.Calendar,
         owner: StoredSubject | None = None,
     ) -> Select:
         """Each row that ``account`` sees with each different time that ``calendar``
-        gives it from ``start`` until ``end``, and whether the row needs an answer from
-        ``account``. A tab shows only the rows that ``owner`` lists. A path reads only
-        the listed rows that ``account`` sees."""
+        gives it from ``start``, soonest first, and whether the row needs an answer from
+        ``account``. With ``end``, only the times before it. A tab shows only the rows
+        that ``owner`` lists. A path reads only the listed rows that ``account`` sees."""
         visible = cls.select_visible_rows(account, owner)
         row = aliased(cls, visible)
         first, dot, last = calendar.time.partition(".")
@@ -189,19 +189,19 @@ class RecordRows:
             rows = listed.select_visible_rows(account)
             link = rows.c[cls.record.link_column]
             value = rows.c[last]
-            times = (
-                select(link.label("owner"), value.label("moment"))
-                .where(value >= start, value < end)
-                .distinct()
-                .subquery()
-            )
+            times = select(link.label("owner"), value.label("moment")).distinct().subquery()
             value = times.c.moment
             statement = select(row, value).join(times, times.c.owner == visible.c.id)
         else:
             value = visible.c[first]
-            statement = select(row, value).where(value >= start, value < end)
-        return statement.outerjoin(work, work.c.subject_id == cast(visible.c.id, Text)).add_columns(
-            work.c.needs_answer
+            statement = select(row, value)
+        statement = statement.where(value >= start)
+        if end:
+            statement = statement.where(value < end)
+        return (
+            statement.outerjoin(work, work.c.subject_id == cast(visible.c.id, Text))
+            .add_columns(work.c.needs_answer)
+            .order_by(value, visible.c.id)
         )
 
     @classmethod
