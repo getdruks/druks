@@ -5,6 +5,12 @@ while Druks is pre-1.0, a minor bump may break compatibility.
 
 ## [Unreleased]
 
+### Breaking changes
+
+- **An App file with a record named `agent` does not load.** `agent` is now a
+  type of a field and of an input, and a type is a reserved name for a record.
+  Give the record another name.
+
 ### Added
 
 - An event in `runs.onEvent` of a manifest file takes `actor`. The workflow

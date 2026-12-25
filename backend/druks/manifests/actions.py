@@ -23,6 +23,7 @@ from druks import models, registry
 from druks.accounts.context import current_account_id
 from druks.accounts.enums import AccountKind
 from druks.accounts.models import Account
+from druks.agents.models import Agent
 from druks.api.dependencies import SessionDep
 from druks.apps import App
 from druks.durable.constants import TASK_QUEUE
@@ -280,6 +281,7 @@ def declare_add(
             given[key.name] = make_key(given[title.name], key, title.name)
         # An input that is no field goes to the runs and is not kept.
         row = {name: value for name, value in given.items() if name in fields}
+        await check_agents(session, record, row)
         row |= await get_link_columns(session, module, table, links, records, row)
         row |= await get_user_columns(session, app, record, row)
         row |= await get_file_columns(session, app, record, row)
@@ -901,6 +903,7 @@ async def update_row(
     between lists also changes both owner rows."""
     table = getattr(module, record.name).__table__
     links = [field for field in record.fields if field.type in records and not field.many]
+    await check_agents(session, record, values)
     columns = values | await get_link_columns(session, module, table, links, records, values)
     app = registry.get_app_by_module(module.__name__)
     columns |= await get_user_columns(session, app, record, values)
@@ -1180,6 +1183,26 @@ async def get_row(
             "Give the id of a row.",
         )
     return row
+
+
+async def check_agents(session: AsyncSession, record: spec.Record, row: dict) -> None:
+    """Refuse ``row``, the values that a save gives a row of ``record``, when a field of
+    the type ``agent`` holds a slug that is not the slug of a public agent."""
+    named = {}
+    for field in record.fields:
+        # Null empties the field, and an empty text is the slug of no agent.
+        # ast-grep-ignore: rule-2
+        if field.type == "agent" and (value := row.get(field.name)) is not None:
+            named |= dict.fromkeys(value if field.many else [value], field.name)
+    if named:
+        public = {agent.slug for agent in await Agent.list_public(session)}
+        for slug, name in named.items():
+            if slug not in public:
+                raise HTTPException(
+                    status.HTTP_422_UNPROCESSABLE_CONTENT,
+                    f"'{name}' names '{slug}', which is not the slug of a public agent. "
+                    "Choose a public agent.",
+                )
 
 
 async def get_link_columns(

@@ -1,3 +1,5 @@
+# The event of a run that keeps the id of the agent that the run worked as.
+AGENT_EVENT = "agent"
 PRIVATE_AGENT_MESSAGE = "Only the agent's owner, {owner}, can talk to a private agent."
 
 # A channel shows only these types as a reply's icon.

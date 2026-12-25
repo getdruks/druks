@@ -1657,7 +1657,14 @@ class Installation:
                         f"The event '{name}' has no field '{owner_key.name}'. Use 'lookup' "
                         f"to give the key '{owner.name}.{owner_key.name}' of the owner row.",
                     )
-                if key.name not in save.fields and key.name not in event_fields:
+                if key.name not in save.fields and key.type == "agent":
+                    yield (
+                        event_key,
+                        f"The key '{key.name}' has the type 'agent', and an event gives an "
+                        "agent only through a line of 'fields'. Give the key a line in "
+                        "'fields'.",
+                    )
+                elif key.name not in save.fields and key.name not in event_fields:
                     yield (
                         event_key,
                         f"The event '{name}' has no field with the name of the key of "
@@ -2214,9 +2221,11 @@ class Installation:
                 for event in record.saves.on_event
                 if event in self.events
             ]
+        # An event gives an agent only through a line of ``inputs``, never by name.
+        agent_inputs = {entry.name for entry in workflow.inputs if entry.type == "agent"}
         # The event of a watcher on a sign-in also gives the input typed with its service.
         given = {
-            event: self.events[event]
+            event: (self.events[event] - agent_inputs)
             | {
                 entry.name
                 for entry in workflow.inputs
@@ -2240,21 +2249,28 @@ class Installation:
                 on_event if entry.name in rows else [*on_event, *saved]
             ):
                 if entry.name not in given[event] and entry.name not in inputs:
+                    reason = f"The event has no field '{entry.name}'"
+                    fix = "Make the input optional"
+                    if entry.name in agent_inputs:
+                        reason = "An event gives an agent only through a line of 'inputs'"
+                        fix = f"Give '{entry.name}' a line in the 'inputs' of the event"
                     yield (
                         key,
                         f"{the_workflow} {how} and requires the input '{entry.name}'"
-                        f"{no_field}. The event has no field '{entry.name}', so no "
-                        f"'{event}' can start the workflow. Make the input optional, or "
-                        f"{removal}.",
+                        f"{no_field}. {reason}, so no '{event}' can start the workflow. "
+                        f"{fix}, or {removal}.",
                     )
         for how, _, event, inputs in [*on_event, *saved]:
             for need, first in needed:
                 if first not in given[event] and first not in inputs:
+                    reason = f"The event has no field '{first}'"
+                    if first in agent_inputs:
+                        reason = "An event gives an agent only through a line of 'inputs'"
                     yield (
                         f"{place}needs",
                         f"{the_workflow} {how} and needs '{need}' from the input '{first}'"
-                        f"{no_field}. The event has no field '{first}', so the need is "
-                        f"always empty, and no '{event}' starts the workflow. Need a field "
+                        f"{no_field}. {reason}, so the need is always empty, and no "
+                        f"'{event}' starts the workflow. Need a field "
                         "of the record or of the event, or remove the need.",
                     )
 
@@ -2450,6 +2466,16 @@ class Installation:
         named = {instruction.name: instruction for instruction in instructions}
         fields = record.fields_by_name if record else {}
         declarations = {entry.name: fields.get(entry.name, entry) for entry in workflow.inputs}
+        if read := workflow.agent_read:
+            root, name = read
+            entry = declarations.get(name) if root == "workflow" else fields.get(name)
+            if not entry or entry.type != "agent" or entry.many:
+                yield (
+                    f"{place}agent",
+                    f"The {workflow.agent_source} does not give one agent. Read an input "
+                    "of the workflow or a field of its record that has the type 'agent' and "
+                    "no 'many'.",
+                )
         reads = self.list_values(workflow, instructions)
         # No person wrote a note before the start, so a start reads none.
         values = reads[0] - {"note"}
@@ -2692,9 +2718,12 @@ class Installation:
                 else:
                     holder = f"the instruction '{step.instruction}'"
                     holder_key = f"{key}.instruction"
+                agent = f"'{workflow.agent}'"
+                if source := workflow.agent_source:
+                    agent = f"from {source}"
                 yield (
                     holder_key,
-                    f"The workflow has the agent '{workflow.agent}', and {holder} has "
+                    f"The workflow has the agent {agent}, and {holder} has "
                     "'skills'. The agent brings the skills: each step of the workflow gets "
                     f"the skills of the agent, and no other. Remove 'skills' from {holder}, "
                     "or remove 'agent' from the workflow.",

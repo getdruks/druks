@@ -107,6 +107,7 @@ from fastapi.responses import JSONResponse
 from sqlalchemy import NullPool, create_engine, delete, func, insert, select, update
 from sqlalchemy.ext.asyncio import create_async_engine
 from sqlalchemy.orm import Session
+from test_manifest_apps import read_row_form
 from test_webhooks_github import _pull_request
 
 # A run of a workflow of an App file needs a launched engine: DBOS takes a workflow
@@ -121,6 +122,10 @@ apiVersion: druks/v1
 kind: App
 name: run_peers
 instructions:
+  - name: summarize_project
+    prompt: "Summarize {{ record.repo }}."
+    outputs:
+      - {name: summary, type: text}
   - name: review
     prompt: >-
       Review {{ record.repo }} for {{ workflow.title }}.{% if workflow.questions %}
@@ -141,6 +146,11 @@ instructions:
       - {name: message}
       - {name: warning, optional: true}
 records:
+  - name: Project
+    fields:
+      - {name: repo, type: text, key: true}
+      - {name: coordinator, type: agent, editable: true}
+      - {name: reviewers, type: agent, many: true, editable: true}
   - name: Memo
     fields:
       - {name: title, type: text, key: true}
@@ -177,6 +187,11 @@ records:
       - {name: peers, type: Peer, many: true}
       - {name: sightings, type: Sighting, many: true}
 workflows:
+  - name: summarize
+    record: Project
+    agent: "{{ record.coordinator }}"
+    steps:
+      - {name: summarize, instruction: summarize_project}
   - name: review_memo
     record: Memo
     inputs:
@@ -451,6 +466,27 @@ instructions:
 steps:
   - {name: pick, instruction: suggest}
   - {name: describe, uses: describe-a-peer, services: [notes]}
+"""
+REVIEW_CHANGE_FILE = """
+apiVersion: druks/v1
+kind: Workflow
+name: review-a-change
+agent: "{{ workflow.reviewer }}"
+inputs:
+  - {name: reviewer, type: agent, optional: true}
+runs:
+  onDemand: true
+  onEvent:
+    github.pr_review_submitted: {}
+    github.issue_labeled:
+      inputs: {reviewer: "{{ event.label }}"}
+instructions:
+  - name: review_change
+    prompt: "Review as {{ workflow.reviewer }}."
+    outputs:
+      - {name: review, type: text}
+steps:
+  - {name: judge, instruction: review_change}
 """
 AGENT_STEP_FILE = """
 apiVersion: druks/v1
@@ -1516,6 +1552,7 @@ async def runtime(tmp_path_factory):
     (data_dir / "manifests" / "run-peers.yaml").write_text(APP_FILE)
     (data_dir / "manifests" / "count-open-peers.yaml").write_text(WORKFLOW_FILE)
     (data_dir / "manifests" / "scout-a-peer.yaml").write_text(AGENT_WORKFLOW_FILE)
+    (data_dir / "manifests" / "review-a-change.yaml").write_text(REVIEW_CHANGE_FILE)
     (data_dir / "manifests" / "describe-a-peer.yaml").write_text(AGENT_STEP_FILE)
     (data_dir / "manifests" / "check-a-peer.yaml").write_text(STEP_FILE)
     (data_dir / "manifests" / "sum-up-a-peer.yaml").write_text(PROMPT_STEP_FILE)
@@ -2737,6 +2774,131 @@ async def scout(runtime):
     async with get_session(runtime.engine) as session:
         await session.execute(delete(Agent).where(Agent.id == agent.id))
         await session.commit()
+
+
+@pytest.fixture
+async def reviewer(runtime, scout):
+    agent = Agent(
+        name="Code reviewer",
+        slug="code-reviewer",
+        description="Reviews changes.",
+        instructions="Check the tests.",
+        skills=[],
+        harness=scout.harness,
+        model=scout.model,
+        owner_id=scout.owner_id,
+        is_private=False,
+    )
+    async with session_scope(runtime.engine) as session:
+        session.add(agent)
+    yield agent
+    async with session_scope(runtime.engine) as session:
+        await session.delete(agent)
+
+
+async def test_each_reviewer_gets_its_own_run_and_cost(runtime, box, scout, reviewer):
+    workflow = get_workflow("review-a-change")
+    agents = [scout, reviewer]
+    box.run_agent = AsyncMock(
+        side_effect=[
+            make_agent_result(
+                {"review": "Approved."}, agent="review-a-change.review_change", cost_usd=cost
+            )
+            for cost in (1.5, 2.0)
+        ]
+    )
+
+    for agent in agents:
+        run_id = await workflow.start({"reviewer": agent.slug}, subject=None)
+        run = await wait_for_the_end(runtime.engine, run_id)
+        assert (run.state, run.failure) == (RunState.FINISHED, None)
+
+    assert [call.kwargs["prompt"] for call in box.run_agent.await_args_list] == [
+        f"{agent.prompt}\n\nReview as {agent.slug}." for agent in agents
+    ]
+    async with get_session(runtime.engine) as session:
+        activity = await Agent.list_activity(
+            session, agents, workflows=[workflow], since=datetime.now(UTC) - timedelta(days=7)
+        )
+    for agent, cost in zip(agents, (1.5, 2.0), strict=True):
+        assert activity[agent.id]["runs"] == 1
+        assert activity[agent.id]["cost_usd"] == cost
+
+
+async def test_each_project_runs_as_its_coordinator(runtime, box, scout, reviewer):
+    workflow = get_workflow("run_peers.summarize")
+    box.run_agent = AsyncMock(
+        return_value=make_agent_result({"summary": "Ready."}, agent="run_peers.summarize_project")
+    )
+
+    for repo, agent in (("site", scout), ("docs", reviewer)):
+        project = await add_row(runtime.engine, workflow.subject, repo=repo, coordinator=agent.slug)
+        run_id = await workflow.start(subject=project)
+        run = await wait_for_the_end(runtime.engine, run_id)
+        assert (run.state, run.failure) == (RunState.FINISHED, None)
+        assert box.run_agent.await_args.kwargs["prompt"] == f"{agent.prompt}\n\nSummarize {repo}."
+
+
+async def test_an_unknown_reviewer_fails_before_a_box(runtime, box):
+    workflow = get_workflow("review-a-change")
+    run_id = await workflow.start({"reviewer": "unknown-reviewer"}, subject=None)
+
+    run = await wait_for_the_end(runtime.engine, run_id)
+
+    assert run.state == RunState.FAILED
+    assert "input 'reviewer'" in run.failure
+    assert "'unknown-reviewer'" in run.failure
+    assert "{{" not in run.failure
+    assert box.log == []
+
+
+async def test_only_a_line_of_the_event_can_choose_the_reviewer(runtime, box, scout):
+    kind = "review-a-change"
+    before = await list_run_ids(runtime, kind)
+    box.run_agent = AsyncMock(
+        return_value=make_agent_result(
+            {"review": "Approved."}, agent="review-a-change.review_change"
+        )
+    )
+
+    await steps.start_on_event("github.pr_review_submitted", reviewer=scout.slug)
+    [missing] = await list_new_runs(runtime, kind, before)
+    assert missing.state == RunState.FAILED
+    assert "input 'reviewer' is empty" in missing.failure
+    assert box.log == []
+
+    await steps.start_on_event("github.issue_labeled", label=scout.slug)
+    [chosen] = await list_new_runs(runtime, kind, before | {missing.id})
+    assert (chosen.state, chosen.failure) == (RunState.FINISHED, None)
+    assert box.run_agent.await_args.kwargs["prompt"] == f"{scout.prompt}\n\nReview as {scout.slug}."
+
+
+async def test_the_project_form_saves_only_public_reviewers(runtime, scout, reviewer):
+    model = get_workflow("run_peers.summarize").subject
+    project = await add_row(runtime.engine, model, repo="form")
+    edit = f"/api/run_peers/actions/records/project/{project.id}/edit"
+
+    async with session_scope(runtime.engine), asgi_client(admin_api()) as client:
+        page = (await client.get(f"/api/run_peers/pages/project/{project.id}")).json()
+        _, fields = read_row_form(page)
+        assert fields["coordinator"]["field"] == "select"
+        assert fields["reviewers"]["field"] == "multi_select"
+        options = fields["reviewers"]["options"]
+        assert [option["label"] for option in options] == [reviewer.name, scout.name]
+        slugs = [option["value"] for option in options]
+        saved = await client.patch(edit, json={"reviewers": slugs})
+        assert saved.status_code == 200
+
+        async with session_scope(runtime.engine) as session:
+            row = await session.get(model, project.id)
+            assert row.read_value("reviewers") == [reviewer.slug, scout.slug]
+            await session.execute(
+                update(Agent).where(Agent.id == reviewer.id).values(is_private=True)
+            )
+
+        refused = await client.patch(edit, json={"reviewers": [scout.slug, reviewer.slug]})
+        assert refused.status_code == 422
+        assert reviewer.slug in refused.json()["detail"]
 
 
 async def test_each_agent_step_of_a_workflow_with_an_agent_runs_as_that_agent(runtime, box, scout):

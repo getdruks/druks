@@ -3,13 +3,21 @@ import { CircleCheck, CircleDot, CircleHelp, CircleSlash, CircleX, Clock, Play, 
 import { appHome } from '../apps/registry'
 import { api } from '../api/client'
 import { cronWords } from './cron'
-import type { MappedWorkflow, RunState, WorkflowEvents, WorkflowMap, WorkflowMapPart, WorkflowRow, WorkflowRun } from '../api/types'
+import type { AgentListEntry, MappedWorkflow, RunState, WorkflowEvents, WorkflowMap, WorkflowMapPart, WorkflowRow, WorkflowRun } from '../api/types'
 
 const capitalize = (words: string) => words.charAt(0).toUpperCase() + words.slice(1)
 export const uncapitalize = (words: string) => words.charAt(0).toLowerCase() + words.slice(1)
 
 export function workflowLabel(name: string): string {
   return capitalize(name.replaceAll(/[-_]/g, ' '))
+}
+
+export function workflowAgent(value: string, agents: AgentListEntry[]) {
+  if (value.startsWith('{{')) {
+    const [root, name] = value.slice(2, -2).trim().split('.')
+    return `From ${root === 'record' ? 'field' : 'input'} '${name}'`
+  }
+  return agents.find((agent) => agent.slug === value)?.name ?? workflowLabel(value)
 }
 
 /** The start by one of ``events``, such as "When a pull request opens in GitHub". An event
@@ -30,7 +38,7 @@ export const watcherPath = (name: string) => `/workflows/edit?watcher=${encodeUR
 
 export function partPath(part: WorkflowMapPart) {
   switch (part.kind) {
-    case 'Agent': return `/agents/${part.agentId}`
+    case 'Agent': return part.agentId ? `/agents/${part.agentId}` : '/agents'
     case 'Workflow': return part.problems ? editPath(part.file!) : `/workflows/${part.name}`
     case 'App': return part.problems ? editPath(part.file!) : part.file ? `/apps/${part.name}/settings/details` : appHome(part.name)
     case 'Step': return `/workflows/steps/${encodeURIComponent(part.name)}`

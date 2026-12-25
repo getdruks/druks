@@ -127,12 +127,12 @@ Slug = Annotated[
         "is not a slug. Use lowercase letters, digits and underscores, such as cloudflare.",
     ),
 ]
-AgentSlug = Annotated[
+WorkflowAgent = Annotated[
     str,
     named(
-        r"[a-z0-9]+(-[a-z0-9]+)*",
-        "is not the slug of an agent. Use lowercase letters and digits with hyphens "
-        "between them, such as release-manager.",
+        r"[a-z0-9]+(-[a-z0-9]+)*|\{\{\s*(workflow|record)\.[a-z][a-z0-9_]*\s*\}\}",
+        "is not the slug of an agent or a single read. Give a slug such as release-manager, "
+        "or read one agent as {{ workflow.<input> }} or {{ record.<field> }}.",
     ),
 ]
 ServiceCall = Annotated[
@@ -1243,13 +1243,32 @@ class WorkflowPart(Part):
     record: str | None = None
     label: str | None = None
     description: str | None = None
-    # The slug of the saved agent that does each step that an agent answers.
-    agent: AgentSlug | None = None
+    # The saved agent that does each step that an agent answers: its slug, or the read of
+    # the input or the field that holds the slug.
+    agent: WorkflowAgent | None = None
     runs: Runs = Runs()
     needs: list[str] = []
     inputs: Inputs = []
     outputs: Annotated[Outputs, AfterValidator(refuse_writes)] = []
     steps: Steps
+
+    @property
+    def agent_read(self) -> tuple[str, str] | None:
+        """The root and the name of the value that ``agent`` reads: ``workflow`` and the
+        name of an input, or ``record`` and the name of a field. None for a slug."""
+        if self.agent and self.agent.startswith("{{"):
+            root, _, name = self.agent[2:-2].strip().partition(".")
+            return root, name
+        return None
+
+    @property
+    def agent_source(self) -> str | None:
+        """What gives the agent, in words, such as "input 'reviewer'". None for a slug."""
+        if read := self.agent_read:
+            root, name = read
+            source = "input" if root == "workflow" else "field"
+            return f"{source} '{name}'"
+        return None
 
     @property
     def can_request_changes(self) -> bool:

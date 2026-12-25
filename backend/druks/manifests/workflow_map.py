@@ -40,7 +40,7 @@ def list_workflow_links(
     name, and ``events`` gives the part that each event comes from."""
     links = list_value_links(workflow.inputs)
     if workflow.agent:
-        links.add(f"Agent:{workflow.agent}")
+        links.add(f"Agent:{workflow.agent_source or workflow.agent}")
     links |= {f"Workflow:{name}" for name in workflow.runs.on_workflow_finished}
     links |= {events[name] for name in workflow.runs.on_event if name in events}
     for step in workflow.steps:
@@ -104,6 +104,15 @@ def list_file_parts(
                             events[name] for name in record.saves.on_event if name in events
                         }
         if workflows:
+            for workflow in workflows.values():
+                if source := workflow.agent_source:
+                    parts[f"Agent:{source}"] = {
+                        "kind": "Agent",
+                        "name": source,
+                        "title": f"From {source}",
+                        "description": None,
+                        "uses": set(),
+                    }
             part["workflows"] = [
                 {
                     "name": workflow.name,

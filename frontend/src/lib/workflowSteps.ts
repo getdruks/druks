@@ -58,7 +58,8 @@ export function workflowSteps(file: WorkflowDraft, events: WorkflowEvents, map: 
   const event = eventNames.length === 1 ? events[eventNames[0]!] ?? null : null
   const previous = map[`Workflow:${previousNames[0]}`]
   const supplied = event
-    ? event.inputs.filter((input) => !ownNames.includes(input.name))
+    ? event.inputs.filter((input) => !ownNames.includes(input.name)
+      && !inputs.some((entry) => entry.name === input.name && entry.type === 'agent'))
     : previous ? [...previous.inputs, ...previous.outputs].map((entry) => ({ ...entry, optional: true })) : []
   const signIn = event?.signIn
   const files = Object.values(map).filter((part) => part.file && !part.problems
