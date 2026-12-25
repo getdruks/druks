@@ -93,12 +93,19 @@ class GitHubAppClient:
         raise GitHubAppNotInstalledError(owner_or_repo, app=self._slug)
 
     async def create_installation_token(
-        self, installation_id: int, repositories: Sequence[str] = ()
+        self,
+        installation_id: int,
+        repositories: Sequence[str] = (),
+        *,
+        permissions: dict[str, str] | None = None,
     ) -> tuple[str, datetime]:
         """A token for the installation, and the expiry GitHub gave it. Named
         ``repositories`` limit it to them; without them it covers the whole installation."""
         response = await self._app.rest.apps.async_create_installation_access_token(
-            installation_id, repositories=list(repositories) or UNSET
+            installation_id,
+            repositories=list(repositories) or UNSET,
+            # ast-grep-ignore: rule-2 -- None grants all permissions. An empty map does not.
+            permissions=permissions if permissions is not None else UNSET,
         )
         minted = response.parsed_data
         return str(minted.token), ensure_utc(datetime.fromisoformat(str(minted.expires_at)))

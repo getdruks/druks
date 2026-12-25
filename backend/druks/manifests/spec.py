@@ -1034,7 +1034,7 @@ class WorkflowStep(Part):
     remove: Slug = ""
     where: str = pydantic.Field("", min_length=1)
     # Each service whose sign-in the box or the call gets, with a dot and a name of what
-    # its token can do when the service gives such names: ``gmail.read``, or ``github``.
+    # its token can do when the service gives such names: ``gmail.read``, or ``zoom``.
     access: list[str] = []
     # The field of the record, or the input, that holds the user whose sign-in to each
     # service of ``access`` the step acts with.
@@ -1677,7 +1677,7 @@ class Step(Manifest):
     inputs: Inputs = []
     outputs: Annotated[Outputs, AfterValidator(refuse_writes)] = []
     # Each service whose sign-in the box gets, with a dot and a name of what its token
-    # can do when the service gives such names: ``gmail.read``, or ``github``.
+    # can do when the service gives such names: ``gmail.read``, or ``zoom``.
     access: list[str] = []
     secrets: list[str] = []
     run: str | None = None

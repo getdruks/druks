@@ -1047,9 +1047,13 @@ repository in the secret's `resources`. The token also gives access to each one
 that the same App installation covers.
 
 The sandbox's GitHub token comes from a connected service of the appliance.
-`RepoWorkspace` names the operator App, `Github`. An app that acts as another
-identity declares its own service in its `services` module. That service is a
-subclass with its own connect card. The app names it on its workspace:
+`RepoWorkspace` names the operator App, `Github`. Its token only reads.
+Set `github_access = "write"` on a workspace whose box writes to GitHub. An
+override of `get_secrets` passes `access=cls.github_access` in its GitHub
+secret, or the token only reads.
+An app that acts as another identity declares its own service in its
+`services` module. That service is a subclass with its own connect card.
+The app names it on its workspace:
 
 ```python
 from pydantic import BaseModel, Field, SecretStr
@@ -2656,9 +2660,19 @@ from the row of the service:
 ```python
 @classmethod
 async def issue_token(
-    cls, resources: tuple[str, ...] = (), *, name: str = ""
+    cls,
+    resources: tuple[str, ...] = (),
+    *,
+    name: str = "",
+    access: str = "",
+    sign_in: VaultSecret | None = None,
 ) -> tuple[str, datetime | None]:
 ```
+
+Druks always passes `access`, the level of the entry, which is empty when the
+entry names none. It passes `sign_in` only for the sign-in of a person whose
+entry names a level. An override takes both. The default has no levels, so it
+raises `MissingSecretError` for a `sign_in`.
 
 A resource recipe answers when `resources` names one. Otherwise the default
 answers in this order. When `name` is the service slug and the field name, it
@@ -2752,7 +2766,7 @@ the provider behind the name in a tuple, such as
 can hold more than one scope. A step of an App file writes the name after the
 slug, such as `gmail.read`, and its box gets a token for only the scopes of
 its names, unless the client cannot narrow. A service with no `access` is
-written alone, such as `github`.
+written alone, such as `zoom`.
 See [The access of a step](manifest-files.md#the-access-of-a-step).
 
 `supports_narrow_tokens=False` says that the provider puts each scope of the

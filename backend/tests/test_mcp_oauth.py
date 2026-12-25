@@ -999,7 +999,7 @@ async def test_delivery_binds_the_grant_and_the_row_issues_the_token(
     assert entry.url == _SERVER_URL
     assert entry.bearer_token_env_var == var
     [ref] = refs
-    assert ref.key == (var.lower(), grant.id, (), "mcp.linear.test")
+    assert ref.key == (var.lower(), grant.id, (), "mcp.linear.test", "")
     token, expires_at = await grant.issue_token(())
     assert token == "at-1"
     assert expires_at > datetime.now(UTC)

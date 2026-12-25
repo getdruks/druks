@@ -38,14 +38,14 @@ async def secret(
     identity = None
     try:
         identity = await SandboxIdentity.authenticate(session, identity_id, credential, name)
-        # The ref is the whole selection: the vault row and the resources.
+        # The ref is the whole selection: the vault row, the resources and the access.
         # Nothing in the request can pick another.
         ref = identity.get_secret_ref(name)
         # Read before the source I/O. A record older than the answer costs one more
         # refresh. A newer record hides a box that holds an old value.
         fingerprint = ref.secret.get_fingerprint()
         value, expires_at = await ref.secret.issue_token(
-            tuple(ref.resources), name=ref.name, host_id=identity.host_id or ""
+            tuple(ref.resources), name=ref.name, access=ref.access, host_id=identity.host_id or ""
         )
         # The identity can die during the source I/O.
         await SandboxIdentity.authenticate(session, identity_id, credential, name)

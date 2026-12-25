@@ -220,7 +220,7 @@ app, a service of Druks that `druks.toml` does not turn off or a Service file.
 - Each entry in the `access` of a step or of a Step file is a service that
   people sign in to, a dot, and a name that the service gives, such as
   `gmail.read`. A service that gives no names is written alone, such as
-  `github`. The `access` of a Watcher file takes the same entries, only of the
+  `zoom`. The `access` of a Watcher file takes the same entries, only of the
   service that it watches, and only when people sign in to that service. The
   `access` of a step with `call` takes them only of the service that it calls,
   and a call of a service that people sign in to has `access`.
@@ -414,8 +414,9 @@ app, a service of Druks that `druks.toml` does not turn off or a Service file.
   [workflow on a sign-in](#a-workflow-on-a-sign-in) is. A Step file has an
   input typed with the service, and a workflow uses the Step file only when
   the key of its record, or its own input, has that name and that type. Each
-  other workflow with no record gives no sign-in to a box. A workflow that works
-  in a repository gives no sign-in to `github`. See
+  other workflow with no record gives no sign-in to a box. `github` is the one
+  exception: a step of a workflow that works in a repository can name it with
+  no sign-in, and then acts as the App. See
   [The sign-in in a box](#the-sign-in-in-a-box).
 - A field, an input or an output that links to one row of a record holds the
   key of that row. The check refuses it when the record has no `key` field.
@@ -2552,7 +2553,14 @@ Gmail has no name that makes a draft and does not send. The check refuses each
 other name, also a scope as Google writes it, and lists the names of the
 service. It refuses `gmail` alone, because that token would permit each thing
 that the sign-in grants. A service that gives no names is written alone:
-`access: [github]`.
+`access: [zoom]`.
+
+GitHub gives two names. `github.read` only reads. `github.write` permits each
+action that the installation grants. Neither name adds a scope to the consent.
+In [a run in its repository](#a-run-in-its-repository), both names apply to
+that repository alone. Without a repository, `github.write` gives the box the
+token of the sign-in. For `github.read`, GitHub needs one owner. Druks stops
+the step if the App is installed on no account or on more than one.
 
 The page of each other service lists the names that it gives: see
 [Services](services.md). A name can ask for more than one scope of the
@@ -2585,6 +2593,9 @@ from the output of a script, so a script must not print the request headers
 that a service sends back.
 
 ### A step that acts as a user
+
+A step in a repository can act on GitHub as the user. Give the step an
+`actor` and name `github.read` or `github.write` in its `access`.
 
 A workflow is team work: each person who can use the app sees its rows and its
 runs. One step of it can act as one user of Druks, with the sign-in of that
@@ -3101,11 +3112,17 @@ the checkout, and a prompt reads its path as `{{ workspace.repo_path }}`,
 which is empty in a run with no repository. A step with only `value` outputs,
 and an `ask` step, open no box.
 
-**The token.** When the GitHub App covers the repository, each box holds a
-token that reaches only that repository, and git in an instruction step
-commits as the bot of the App. When the App does not cover it, the box holds
-no GitHub token, and git clones the public repository with no token. Druks has
-no rule for a push.
+**The token.** A box holds one GitHub token for this repository only. It
+reads unless the step names `github.write` in `access`. A push needs
+`github.write`. A step that names GitHub in `access` and gets a GitHub sign-in
+from the key of the row, an input or `actor` acts as that person. Each other
+step acts as the App. A Step file without a `github` input uses the App token
+of the calling workflow. Git in an instruction step commits as the bot of the
+App and credits the person of a sign-in as co-author.
+
+When the App does not cover the repository, a step that acts as the App
+clones a public repository without a token. Druks stops such a step before
+the box starts if it names `github.write`.
 
 **When it fails.** The failure of the workflow names the cause.
 [A run fails at its repository](troubleshooting.md#a-run-fails-at-its-repository)

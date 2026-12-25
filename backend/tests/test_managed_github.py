@@ -26,6 +26,7 @@ from druks.settings import configure_settings
 from druks.testing import asgi_client, configure_app_for_test, make_settings
 from githubkit import AppAuthStrategy, TokenAuthStrategy
 from githubkit.exception import RequestFailed
+from githubkit_schemas.latest.models import AppPermissions
 
 INSTANCE_ID = "6f2c1c1e-9b8e-4b65-9d3c-7a2b1f4e8d10"
 MANAGER = "https://manager.test"
@@ -69,7 +70,7 @@ INSTANCE_KEY = AppAuthStrategy("4242", _INSTANCE_PEM)
 def _refused(status_code: int) -> RequestFailed:
     """githubkit's failure for an answer with ``status_code``."""
     error = RequestFailed.__new__(RequestFailed)
-    error.response = SimpleNamespace(status_code=status_code)  # type: ignore[assignment]
+    error.response = SimpleNamespace(status_code=status_code, text="")  # type: ignore[assignment]
     return error
 
 
@@ -100,10 +101,14 @@ class _GitHubKit:
         if owner not in INSTALLATIONS or (selected and name not in selected):
             raise _refused(404)
         selection = "selected" if selected else "all"
-        installation = SimpleNamespace(id=INSTALLATIONS[owner], repository_selection=selection)
+        installation = SimpleNamespace(
+            id=INSTALLATIONS[owner],
+            repository_selection=selection,
+            permissions=AppPermissions(contents="write"),
+        )
         return SimpleNamespace(parsed_data=installation)
 
-    async def _mint(self, installation_id: int, repositories: object) -> SimpleNamespace:
+    async def _mint(self, installation_id: int, repositories, permissions) -> SimpleNamespace:
         call = f"POST app/installations/{installation_id}/access_tokens"
         self.calls.append(f"{call} {repositories}" if repositories else call)
         if set(DELETED_REPOSITORIES) & set(repositories or ()):
@@ -130,8 +135,10 @@ class _Manager:
         self.answer = {"access_token": "ghu-1", "refresh_token": "ghr-1", "expires_in": 28800}
 
     async def handle(self, request: httpx.Request) -> httpx.Response:
-        assert str(request.url) == f"{CARD_URL}/oauth/token"
         self.requests.append(request)
+        if str(request.url) == f"{CARD_URL}/applications/Iv1.abc/token/scoped":
+            return httpx.Response(200, request=request, json={"token": "ghu-scoped"})
+        assert str(request.url) == f"{CARD_URL}/oauth/token"
         self.exchanges.append(dict(parse_qsl(request.content.decode())))
         return httpx.Response(self.status, request=request, json=self.answer)
 
@@ -393,7 +400,7 @@ async def test_install_binds_at_the_manager_and_links_the_installer(
 
 
 async def test_a_personal_link_and_its_refresh_go_through_the_manager(
-    managed_github, manager, github_identity
+    managed_github, manager, github_identity, githubkit
 ):
     async with asgi_client(configure_app_for_test(settings=managed_github)) as client:
         response = await client.get("/api/oauth/github/connect")
@@ -421,6 +428,16 @@ async def test_a_personal_link_and_its_refresh_go_through_the_manager(
     [_, refresh] = manager.requests
     assert refresh.headers["Authorization"] == f"Bearer {MANAGER_TOKEN}"
     assert connection.account.username == "op@example.com"
+    assert (await connection.issue_token((), access="write"))[0] == "ghu-2"
+    assert await connection.issue_token(("acme/app",), access="read") == ("ghu-scoped", None)
+    scoped = manager.requests[-1]
+    assert scoped.headers["Authorization"] == f"Bearer {MANAGER_TOKEN}"
+    assert json.loads(scoped.content) == {
+        "access_token": "ghu-2",
+        "target": "acme",
+        "repositories": ["app"],
+        "permissions": {"contents": "read"},
+    }
 
 
 async def test_a_refused_exchange_links_nothing(managed_github, manager):

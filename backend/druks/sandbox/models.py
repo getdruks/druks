@@ -49,6 +49,9 @@ class SecretRef(Base):
     secret_id: Mapped[str] = mapped_column(ForeignKey("vault.id", ondelete="CASCADE"), index=True)
     # What the one token covers, such as repos. Empty for a subscription.
     resources: Mapped[list[str]] = mapped_column(JSONB, default=list)
+    # The level of the token, such as ``write``, for a service that gives more than one.
+    # Empty for each other secret.
+    access: Mapped[str] = mapped_column(default="")
     # The host the box's placeholder is swapped at, for a custom entry such
     # as an MCP server, or ``github.com`` for Drukbox's GitHub service. Empty
     # for a Drukbox catalog entry.
@@ -67,12 +70,19 @@ class SecretRef(Base):
             secret_id=secret.secret_id,
             resources=list(secret.resources),
             host=secret.host,
+            access=secret.access,
         )
 
     @property
-    def key(self) -> tuple[str, str, tuple[str, ...], str]:
+    def key(self) -> tuple[str, str, tuple[str, ...], str, str]:
         # One token covers a set of resources, so their order says nothing.
-        return (self.name, self.secret_id, tuple(sorted(self.resources or ())), self.host or "")
+        return (
+            self.name,
+            self.secret_id,
+            tuple(sorted(self.resources or ())),
+            self.host or "",
+            self.access or "",
+        )
 
     @property
     def is_stale(self) -> bool:
@@ -231,6 +241,7 @@ class SandboxIdentity(Base, Uuid7Pk):
                     secret_id=ref.secret_id,
                     resources=list(ref.resources or ()),
                     host=ref.host or "",
+                    access=ref.access or "",
                 )
                 for ref in secret_refs
             ],

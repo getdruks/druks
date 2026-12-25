@@ -81,10 +81,20 @@ async def test_build_workspace_declares_its_github_mcp_as_the_operator(druks_db)
 
     assert github.url == GITHUB_MCP_URL
     assert github.bearer_token_env_var == get_bearer_token_env_var(GITHUB_MCP_NAME)
-    assert ref.key == ("mcp_github_token", operator.id, ("o/main",), "api.githubcopilot.com")
+    assert ref.key == (
+        "mcp_github_token",
+        operator.id,
+        ("o/main",),
+        "api.githubcopilot.com",
+        "write",
+    )
     [clone] = await BuildWorkspace.get_secrets(subject)
     assert clone == SandboxSecret(
-        name="github", secret_id=operator.id, resources=("o/main",), host="github.com"
+        name="github",
+        secret_id=operator.id,
+        resources=("o/main",),
+        host="github.com",
+        access="write",
     )
 
 
@@ -153,10 +163,20 @@ async def test_review_mcp_and_gh_use_the_review_actor(druks_db):
 
     assert github.url == GITHUB_MCP_URL
     assert github.bearer_token_env_var == get_bearer_token_env_var(GITHUB_MCP_NAME)
-    assert ref.key == ("mcp_github_token", reviewer.id, ("o/app",), "api.githubcopilot.com")
+    assert ref.key == (
+        "mcp_github_token",
+        reviewer.id,
+        ("o/app",),
+        "api.githubcopilot.com",
+        "write",
+    )
     [clone] = await ReviewWorkspace.get_secrets(subject)
     assert clone == SandboxSecret(
-        name="github_reviewer", secret_id=reviewer.id, resources=("o/app",), host="github.com"
+        name="github_reviewer",
+        secret_id=reviewer.id,
+        resources=("o/app",),
+        host="github.com",
+        access="write",
     )
 
 
