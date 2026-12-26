@@ -1,7 +1,7 @@
 from datetime import datetime
 from typing import Any
 
-from sqlalchemy import CheckConstraint, select
+from sqlalchemy import CheckConstraint, ForeignKey, select
 from sqlalchemy.dialects.postgresql import JSONB
 from sqlalchemy.dialects.postgresql import insert as pg_insert
 from sqlalchemy.ext.asyncio import AsyncSession
@@ -9,6 +9,7 @@ from sqlalchemy.orm import Mapped, mapped_column
 from sqlalchemy.types import String
 from sqlalchemy_encrypted_field import EncryptedTextField
 
+from druks.accounts.context import current_account_id
 from druks.models import Base
 
 from .constants import (
@@ -62,6 +63,12 @@ class SettingsOverride(Base):
     key: Mapped[str] = mapped_column(String, primary_key=True)
     value: Mapped[Any] = mapped_column(JSONB(none_as_null=True), nullable=True)
     secret_value = EncryptedTextField(default="")
+    updated_by_account_id: Mapped[str | None] = mapped_column(
+        ForeignKey("accounts.id", ondelete="RESTRICT"),
+        default=lambda: current_account_id.get(),
+        onupdate=lambda: current_account_id.get(),
+    )
+    updated_at: Mapped[datetime | None] = mapped_column(default=Base.utc_now, onupdate=Base.utc_now)
 
     @classmethod
     async def list_by_key(cls, session: AsyncSession) -> dict[str, "SettingsOverride"]:

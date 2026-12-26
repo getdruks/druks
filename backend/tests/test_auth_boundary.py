@@ -114,6 +114,7 @@ ADMIN_API_ROUTES = {
     ("PUT", "/api/teams/{team_id}"),
     ("DELETE", "/api/teams/{team_id}"),
     ("GET", "/api/workflows/map"),
+    ("GET", "/api/workflows/watchers"),
     ("GET", "/api/workflows/events"),
     ("GET", "/api/workflows/files/{file_name}"),
     ("POST", "/api/workflows/files"),

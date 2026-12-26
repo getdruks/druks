@@ -10,13 +10,12 @@ import { PageHeading } from '../components/PageHeading'
 import { WorkflowMap } from '../components/WorkflowMap'
 import { ExampleCards, RunBars, StartWhen } from '../components/WorkflowParts'
 import { LatestRun, StartWorkflows, WorkflowTable } from '../components/WorkflowTable'
-import { cronWords } from '../lib/cron'
-import { connectPath, editPath, isFailed, watcherPath, workflowEventsQuery, workflowLabel, workflowMapQuery } from '../lib/workflows'
+import { connectPath, editPath, isFailed, workflowLabel, workflowMapQuery } from '../lib/workflows'
 import { initials, relTimeFromIso } from '../lib/format'
 import '../agents.css'
 import '../workflows.css'
 
-function WorkflowSearch({ label, value, onChange }: {
+export function WorkflowSearch({ label, value, onChange }: {
   label: string, value: string, onChange: (value: string) => void
 }) {
   return (
@@ -52,12 +51,9 @@ export function MapPage() {
 export function WorkflowsPage({ isAdmin }: { isAdmin: boolean }) {
   const listed = useQuery({ queryKey: ['page', '', 'workflows'], queryFn: api.listWorkflows })
   const map = useQuery({ ...workflowMapQuery, enabled: isAdmin })
-  const events = useQuery({ ...workflowEventsQuery, enabled: isAdmin })
   const parts = isAdmin ? Object.values(map.data ?? {}) : []
   const [search, setSearch] = useState('')
   const workflows = listed.data?.workflows ?? []
-  const watchers = Object.entries(events.data ?? {}).filter(([name, event]) =>
-    event.watcher && `${event.label ?? name} ${event.service}`.toLowerCase().includes(search.toLowerCase()))
   const invalid = new Set([...(listed.data?.invalid ?? []),
     ...workflows.filter((row) => row.state === 'invalid').map((row) => row.file!),
     ...parts.filter((part) => part.problems).map((part) => part.file!),
@@ -145,20 +141,6 @@ export function WorkflowsPage({ isAdmin }: { isAdmin: boolean }) {
       ) : (
         <StartWorkflows rows={shown} />
       ))}
-      {watchers.length > 0 && (
-        <section className="wf-group" aria-labelledby="watchers">
-          <header className="wf-group-head"><h2 id="watchers">Watchers <span>{watchers.length}</span></h2></header>
-          <ul className="wf-attention">
-            {watchers.map(([name, event]) => (
-              <li key={name}>
-                <span className="wf-mark" aria-hidden="true"><Radar size={18} /></span>
-                <div><strong>{event.label ?? name}</strong><p className="wf-what">{event.service} · {cronWords(event.schedule!)}</p></div>
-                <Link className="druks-button druks-button--compact" href={event.watcher!.isEditable ? editPath(event.watcher!.file!) : watcherPath(event.watcher!.name)}>Open</Link>
-              </li>
-            ))}
-          </ul>
-        </section>
-      )}
     </Page>
   )
 }

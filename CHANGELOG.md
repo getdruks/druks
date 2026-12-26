@@ -67,6 +67,9 @@ while Druks is pre-1.0, a minor bump may break compatibility.
 - Preferences has the row Notifications only where Slack is connected.
 - The dock of a person who pinned no app has no app tile, where it had every
   app. The dock shows at most five pinned apps: pin an app in All apps.
+- Watchers is a page of its own in the Studio column, at `/watchers`, in place of
+  the list on the Workflows page. An admin sees the latest poll of each watcher
+  there, and can pause a watcher.
 
 ## [0.16.0] — 2026-12-24
 

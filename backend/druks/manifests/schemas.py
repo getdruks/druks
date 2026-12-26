@@ -1,4 +1,5 @@
 from datetime import datetime
+from typing import Literal
 
 import pydantic
 
@@ -240,6 +241,36 @@ class WorkflowEventChoice(Schema):
     sign_in: WorkflowSignIn | None
     schedule: str | None
     watcher: WorkflowWatcher | None
+
+
+class WatcherTarget(Schema):
+    """A Workflow file or an app. The label names the workflow or record in an App file."""
+
+    kind: Literal["App", "Workflow"]
+    name: str
+    label: str | None
+
+
+class WatcherPoll(Schema):
+    model_config = pydantic.ConfigDict(from_attributes=True)
+
+    is_failed: bool
+    failure: str | None
+    failure_code: str | None
+    updated_at: datetime
+
+
+class WatcherRow(WorkflowWatcher):
+    label: str
+    service: str
+    schedule: str
+    targets: list[WatcherTarget]
+    is_idle: bool
+    is_paused: bool
+    paused_by: str | None
+    paused_at: datetime | None
+    next_poll_at: datetime | None
+    latest_poll: WatcherPoll | None
 
 
 class MappedWorkflow(Schema):

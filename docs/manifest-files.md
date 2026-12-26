@@ -607,13 +607,8 @@ Select a part to see who uses it, also through other parts. **Open** goes
 to the part.
 **Close** or Escape clears the selection. **Needs attention** also lists
 local watchers whose events nothing takes. The map omits a watcher that comes
-with a service while nothing takes its event. **Watchers**, below the list,
-shows each watcher by the label of its event, also when nothing takes the
-event. A watcher is editable when its file is in the manifests folder. For a
-watcher that comes with a service, **Open** in the list or on the map shows
-its file for reading only.
-**Copy** on that file starts a new Watcher file, as
-[A Watcher file](#a-watcher-file) says.
+with a service while nothing takes its event. To see all watchers, open
+[Studio → Watchers](#a-watcher-file).
 
 A shared step at `/workflows/steps/<name>` shows its inputs, outputs, services,
 file and the workflows that use it. After you edit a Step file, the next start
@@ -3864,8 +3859,18 @@ server, and import it:
 run: from acme_orders.watchers import poll
 ```
 
-On the page Workflows, an admin can start a local Watcher file from a watcher
-that comes with a service. **Open** shows its file for reading only, and
+An admin can open **Studio → Watchers** at `/watchers`. Each row shows the
+service, how often the watcher polls it and what takes its event. **Latest poll**
+shows the last result. If the latest poll of any sign-in failed, the row shows
+the most recent of those failures and its cause.
+
+Select a row to see when the watcher polls next. **Pause** stops new polls
+for all sign-ins. The row shows who paused the watcher and when. **Resume**
+puts it back on its schedule. If nothing takes the event, the watcher has
+no schedule to pause.
+
+Select **Open the file** to see the Watcher file in the editor.
+For a watcher that comes with a service, the file opens for reading only.
 **Copy** opens a new Watcher file with the same text. A copy that keeps the
 `name` or the `emits.name` replaces the watcher of the service. A copy with a
 name and an event of its own is a second watcher, and it runs only when

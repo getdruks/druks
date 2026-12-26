@@ -2,7 +2,8 @@
 Workflows page. ``<kind>:<name>`` is the key of a part, such as ``Step:send-email``."""
 
 import asyncio
-from collections.abc import Sequence
+from collections import defaultdict
+from collections.abc import Iterable, Sequence
 from pathlib import Path
 
 from blinker import signal
@@ -31,6 +32,40 @@ def list_value_links(entries: Sequence[spec.Entry]) -> set[str]:
 def list_service_links(names: list[str]) -> set[str]:
     """The part of the service that each name starts with: ``gmail`` of ``gmail.read``."""
     return {f"Service:{name.partition('.')[0]}" for name in names}
+
+
+def list_subscriptions(package: str, events: Iterable[str]) -> set[str]:
+    return {
+        name
+        for name in events
+        for receiver in signal(name).receivers_for(name)
+        if f"{receiver.__module__}.".startswith(f"{package}.")
+    }
+
+
+def list_event_targets(manifests: dict[str, spec.Manifest]) -> dict[str, list[dict]]:
+    """The direct users of each event, down to the workflow or record in an App file."""
+    targets = defaultdict(list)
+    for manifest in manifests.values():
+        if manifest.kind == "Workflow":
+            for name in manifest.runs.on_event:
+                targets[name].append({"kind": "Workflow", "name": manifest.name, "label": None})
+        elif manifest.kind == "App":
+            app = {"kind": "App", "name": manifest.name}
+            for workflow in manifest.workflows:
+                for name in workflow.runs.on_event:
+                    targets[name].append({**app, "label": workflow.get_label()})
+            for record in manifest.records:
+                if record.saves:
+                    for name in record.saves.on_event:
+                        targets[name].append({**app, "label": record.get_list_label()})
+
+    events = [part.emits.name for part in manifests.values() if part.kind == "Watcher"]
+    for subscriber in registry.app_registry.all():
+        if not subscriber.builtin:
+            for name in list_subscriptions(subscriber.package, events):
+                targets[name].append({"kind": "App", "name": subscriber.name, "label": None})
+    return targets
 
 
 def list_workflow_links(
@@ -188,10 +223,7 @@ async def get_workflow_map(session: AsyncSession, account: Account) -> dict[str,
             }
         if f"App:{app.name}" in parts:
             parts[f"App:{app.name}"]["uses"] |= {
-                source
-                for name, source in events.items()
-                for receiver in signal(name).receivers_for(name)
-                if f"{receiver.__module__}.".startswith(f"{app.package}.")
+                events[name] for name in list_subscriptions(app.package, events)
             }
 
     used = set().union(*(part["uses"] for part in parts.values()))

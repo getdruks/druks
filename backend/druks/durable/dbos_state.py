@@ -26,6 +26,7 @@ workflow_status = sa.Table(
     sa.Column("deduplication_id", sa.String),
     sa.Column("queue_partition_key", sa.String),
     sa.Column("forked_from", sa.String),
+    sa.Column("parent_workflow_id", sa.String),
 )
 
 # Read-only handle on the steps that a run recorded. DBOS owns and migrates the real table.

@@ -90,32 +90,20 @@ describe('WorkflowsPage', () => {
     expect(table.getByRole('link', { name: 'Check blog post' }).getAttribute('href')).toBe('/workflows/check-blog-post')
     expect(screen.getByText('Draft')).toBeTruthy()
     expect(screen.queryByRole('link', { name: 'New workflow' })).toBeNull()
-    // Only an admin reads the events, so a member gets no watchers.
     expect(api.listWorkflowEvents).not.toHaveBeenCalled()
-  })
-
-  it('lists each watcher by the label of its event, and opens the file of one that is editable', async () => {
-    vi.spyOn(api, 'listWorkflowEvents').mockResolvedValue({
-      'gmail.email_received': { label: 'A new email arrives in Gmail', service: 'Gmail', inputs: [], signIn: { slug: 'gmail', access: ['read'] }, schedule: '*/5 * * * *', watcher: { name: 'gmail-new-emails', file: null, isEditable: false } },
-      'mail.bounced': { label: 'An email bounces in Mail', service: 'Mail', inputs: [], signIn: null, schedule: '0 * * * *', watcher: { name: 'mail-bounces', file: 'bounces.yaml', isEditable: true } },
-    })
-    renderPage({ workflows: [], invalid: [] })
-
-    const watchers = within(await screen.findByRole('region', { name: /^Watchers/ }))
-    expect(watchers.getAllByRole('listitem').map((item) => item.querySelector('strong')!.textContent)).toEqual(['A new email arrives in Gmail', 'An email bounces in Mail'])
-    expect(watchers.getAllByRole('link', { name: 'Open' }).map((link) => link.getAttribute('href'))).toEqual(['/workflows/edit?watcher=gmail-new-emails', '/workflows/edit?file=bounces.yaml'])
   })
 
   it('says what starts a workflow in words, and names an event with no label', async () => {
     vi.spyOn(api, 'listWorkflowEvents').mockResolvedValue({
       'github.pr_opened': { label: 'A pull request opens in GitHub', service: 'GitHub', inputs: [{ name: 'repo', type: 'text', many: false, optional: false }], signIn: null, schedule: null, watcher: null },
-      'report.approved': { label: null, service: 'Report', inputs: [], signIn: null, schedule: null, watcher: null },
+      'report.approved': { label: null, service: 'Report', inputs: [], signIn: null, schedule: '*/5 * * * *', watcher: { name: 'new-reports', file: 'reports.yaml', isEditable: true } },
     })
     const onEvent = { 'github.pr_opened': {}, 'report.approved': {} }
     renderPage({ workflows: [row('explain-change', { manifest: { name: 'explain-change', runs: { onEvent }, steps: [] } })], invalid: [] })
 
     // The table, and the list of a narrow screen.
     expect(await screen.findAllByText('When a pull request opens in GitHub or on report.approved')).toHaveLength(2)
+    expect(screen.queryByRole('region', { name: /^Watchers/ })).toBeNull()
   })
 
   it('offers the examples when the folder has no workflow', async () => {
