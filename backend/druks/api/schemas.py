@@ -3,11 +3,9 @@ from typing import Literal
 
 from pydantic import AliasPath, BaseModel, ConfigDict, Field
 
-from druks import ui
 from druks.chat.schemas import ReminderResponse
 from druks.durable.enums import RunState
 from druks.durable.schemas import ArtifactDescriptor, RunResponse
-from druks.notifications.datastructures import LoginNoticeReason
 from druks.schedules.schemas import ScheduleResponse, ToolField
 from druks.schemas import Schema
 
@@ -101,144 +99,6 @@ class OpenSubjectResponse(Schema):
 
 class OpenSubjectsResponse(Schema):
     subjects: list[OpenSubjectResponse]
-
-
-class InboxWorkflowQuestion(Schema):
-    run: str
-    app: str | None
-    asked_at: datetime
-    unread_notification: str | None
-    title: str
-    question: str
-    subject_type: str | None
-    subject_id: str | None
-    subject_label: str | None
-    parents: list[ui.Link]
-
-
-class InboxChatQuestion(Schema):
-    model_config = ConfigDict(from_attributes=True)
-
-    id: str
-    conversation: str
-    asked_at: datetime
-    title: str
-
-
-class InboxNotice(Schema):
-    model_config = ConfigDict(from_attributes=True)
-
-    id: str
-    asked_at: datetime
-    unread_notification: str | None
-    reason: LoginNoticeReason
-    body: str
-    login_name: str
-    login_expires_at: datetime | None
-    profile_id: str | None
-
-
-InboxItem = InboxWorkflowQuestion | InboxChatQuestion | InboxNotice
-
-
-class ClosedNotice(InboxNotice):
-    # A notice that is closed has no mark.
-    unread_notification: None = None
-    done_at: datetime
-    username: str
-
-
-class InboxAnswer(Schema):
-    model_config = ConfigDict(from_attributes=True)
-
-    id: str
-    run: str
-    app: str | None
-    title: str
-    subject_type: str | None
-    subject_id: str | None
-    subject_label: str | None
-    parents: list[ui.Link]
-    asked_at: datetime
-    question: str | None
-    context: str | None
-    questions: list[dict]
-    editable_texts: list[dict]
-    artifact_id: str | None
-    artifact_title: str | None
-    is_approval: bool
-    done_at: datetime
-    username: str | None
-    action: str | None
-    note: str | None
-    answers: dict[str, str]
-
-
-class InboxDonePage(Schema):
-    items: list[InboxAnswer | ClosedNotice]
-    has_more: bool
-
-
-class WorkflowUpdate(Schema):
-    model_config = ConfigDict(from_attributes=True)
-
-    run: str
-    workflow: str | None
-    started_at: datetime
-    started_by: str | None
-    app: str | None
-    title: str
-    subject_type: str | None
-    subject_id: str | None
-    parents: list[ui.Link]
-    at: datetime
-    unread_notification: str | None
-    failure: str | None
-    reconnect: dict[str, str] | None
-    can_retry: bool
-    provider: str | None
-    resumes_at: datetime | None
-
-
-class FileUpdate(Schema):
-    model_config = ConfigDict(from_attributes=True)
-
-    file: str
-    # The kind that the file gives. A file that is not valid can give none.
-    kind: str | None
-    title: str
-    at: datetime
-    # A watcher with no problem is in the list because no workflow takes its event.
-    problems: list[str]
-
-
-class SkillUpdate(Schema):
-    model_config = ConfigDict(from_attributes=True)
-
-    collection: str
-    title: str
-    at: datetime
-    unread_notification: str | None
-    sync_failure: str
-
-
-class FinishedUpdate(Schema):
-    """A workflow that finished for a web chat. ``id`` is the notice of its person. The
-    item leaves when the person opens the chat."""
-
-    id: str
-    conversation: str
-    title: str
-    at: datetime
-
-
-InboxUpdate = WorkflowUpdate | FileUpdate | SkillUpdate | FinishedUpdate
-
-
-class DashboardWaitingCounts(Schema):
-    total: int
-    by_app: dict[str, int]
-    by_page: dict[str, int]
 
 
 class ScheduledRow(Schema):

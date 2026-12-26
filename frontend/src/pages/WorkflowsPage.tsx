@@ -1,5 +1,5 @@
 import { useQuery } from '@tanstack/react-query'
-import { Plus, Search, Waypoints, Workflow } from 'lucide-react'
+import { Plus, Workflow } from 'lucide-react'
 import { useState } from 'react'
 import { Link } from 'wouter'
 
@@ -7,44 +7,12 @@ import { api } from '../api/client'
 import { Button } from '../components/Control'
 import { Page } from '../components/Page'
 import { PageHeading } from '../components/PageHeading'
-import { WorkflowMap } from '../components/WorkflowMap'
+import { SearchField } from '../components/SearchField'
 import { ExampleCards, RunBars, StartWhen } from '../components/WorkflowParts'
 import { LatestRun, StartWorkflows, WorkflowTable } from '../components/WorkflowTable'
-import { workflowMapQuery } from '../lib/workflows'
 import { initials } from '../lib/format'
 import '../agents.css'
 import '../workflows.css'
-
-export function WorkflowSearch({ label, value, onChange }: {
-  label: string, value: string, onChange: (value: string) => void
-}) {
-  return (
-    <label className="druks-field druks-field--compact agents-search">
-      <Search size={16} aria-hidden="true" />
-      <input type="search" aria-label={label} placeholder={label} value={value} onChange={(event) => onChange(event.target.value)} />
-    </label>
-  )
-}
-
-export function MapPage() {
-  const map = useQuery(workflowMapQuery)
-  const [search, setSearch] = useState('')
-  return (
-    <Page inset className="wf-page" header={
-      <PageHeading
-        className="agents-heading"
-        title="Map"
-        description="Before a change, see what it reaches. Click one to see its lines."
-        icon={<Waypoints aria-hidden="true" />}
-        actions={<WorkflowSearch label="Search the map" value={search} onChange={setSearch} />}
-      />
-    }>
-      {map.isPending && <p role="status">Loading the map…</p>}
-      {map.isError && <p role="alert">{map.error.message} <Button onClick={() => void map.refetch()}>Try again</Button></p>}
-      {map.data && <WorkflowMap parts={map.data} search={search} />}
-    </Page>
-  )
-}
 
 /** The workflows that belong to no app. An admin gets each file of the manifests folder, and
  * each other account the workflows that it can start. */
@@ -63,7 +31,7 @@ export function WorkflowsPage({ isAdmin }: { isAdmin: boolean }) {
         icon={<Workflow aria-hidden="true" />}
         actions={listed.isSuccess && !isEmpty && (
           <>
-            <WorkflowSearch label="Search workflows" value={search} onChange={setSearch} />
+            <SearchField label="Search workflows" value={search} onChange={setSearch} />
             {isAdmin && <Link className="druks-button druks-button--primary druks-button--compact" href="/workflows/new"><Plus size={16} aria-hidden="true" />New workflow</Link>}
           </>
         )}

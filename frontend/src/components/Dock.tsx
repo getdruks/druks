@@ -6,7 +6,7 @@ import {
 } from 'lucide-react'
 import { Link, useLocation } from 'wouter'
 
-import type { App, DashboardWaitingCounts, PersonalSettings } from '../api/types'
+import type { App, WaitingCounts, PersonalSettings } from '../api/types'
 import { appHome, appLabel } from '../apps/registry'
 import { MessageBar } from './MessageBar'
 import type { ActionMessage } from '../lib/shell'
@@ -82,7 +82,7 @@ export function Dock({
   saveError: ActionMessage | null
   onCloseMessage: () => void
   personal: UseQueryResult<PersonalSettings>
-  waiting: DashboardWaitingCounts | undefined
+  waiting: WaitingCounts | undefined
   roster: UseQueryResult<App[]>
   openApp?: App
   isInbox: boolean

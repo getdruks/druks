@@ -102,13 +102,14 @@ def declare_body(manifest: spec.Watcher, service: type[Service]) -> dict[str, Ca
 
     async def get_subject(self: Workflow) -> Connection | WatchedCard:
         """The subject of the run. ``FatalError`` when druks.toml turns its service off,
-        or when its sign-in is gone."""
+        or when its sign-in is deleted."""
         if not registry.service_registry.get(manifest.watches):
             raise FatalError(f"{failure} did not run: {ServiceDisabledError(manifest.watches)}")
         subject = await self.subject
         if not subject:
             raise FatalError(
-                f"{failure} did not run: its sign-in is gone. Sign in to {manifest.watches} again."
+                f"{failure} did not run: its sign-in is deleted. "
+                f"Sign in to {manifest.watches} again."
             )
         return subject
 
@@ -205,7 +206,7 @@ def declare_body(manifest: spec.Watcher, service: type[Service]) -> dict[str, Ca
                 return True
             # A step that runs again after its commit finds the position that it wrote.
             saved = await session.get(WatcherPosition, (manifest.name, read["secret_id"]))
-        # The position goes with its vault row, so a sign-in that is gone has none.
+        # The position goes with its vault row, so a deleted sign-in has none.
         return bool(saved) and saved.run_id == self.workflow_id
 
     async def run_multistep(self: Workflow) -> int:

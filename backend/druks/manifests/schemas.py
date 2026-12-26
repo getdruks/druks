@@ -113,7 +113,6 @@ class WorkflowRow(Schema):
     is_paused: bool
     agent: str | None
     reconnect: dict[str, str] | None
-    your_last_run: WorkflowRun | None
     runs: list[WorkflowRun]
     question: str | None
 
@@ -259,15 +258,20 @@ class WatcherPoll(Schema):
 
 
 class WatcherRow(WorkflowWatcher):
+    """A watcher of the Watchers page. ``state`` has the meaning that it has in
+    ``folder.list_files``. Druks loads a watcher when something takes its event, so a
+    ``new`` one with no targets does not run. Druks polls a ``removed`` one until its
+    next start."""
+
+    state: Literal["loaded", "new", "removed"]
     label: str
     service: str
     schedule: str
     targets: list[WatcherTarget]
-    is_idle: bool
-    is_paused: bool
-    paused_by: str | None
-    paused_at: datetime | None
-    next_poll_at: datetime | None
+    is_paused: bool = False
+    paused_by: str | None = None
+    paused_at: datetime | None = None
+    next_poll_at: datetime | None = None
     latest_poll: WatcherPoll | None
 
 
@@ -284,8 +288,8 @@ class MappedWorkflow(Schema):
 
 
 class WorkflowMapPart(Schema):
-    """A part of the map of the Workflows page. ``uses`` holds the keys of the parts that it
-    uses. ``is_idle`` is a watcher whose event nothing takes."""
+    """A part of the map. ``uses`` holds the keys of the parts that it uses. ``is_idle`` is
+    a watcher whose event nothing takes."""
 
     name: str
     title: str

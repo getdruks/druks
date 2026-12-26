@@ -4,7 +4,7 @@ import { Fragment, useContext, useEffect, useState } from 'react'
 import { Link } from 'wouter'
 
 import { api } from '../api/client'
-import type { ActivityLine, App, InboxDone, InboxItem, InboxNotice, InboxUpdate } from '../api/types'
+import type { ActivityLine, App, InboxDone, NeedsYouItem, InboxNotice, InboxUpdate } from '../api/types'
 import { appHome, appLabel, getAppUI } from '../apps/registry'
 import { Markdown } from '../components/Markdown'
 import { Page } from '../components/Page'
@@ -12,21 +12,27 @@ import { GateControls, RetryWorkflow } from '../druksui/GateControls'
 import { LinkControl } from '../druksui/LinkControl'
 import { PagesContext } from '../druksui/pages'
 import { SubjectActivity } from '../druksui/RunBlocks'
-import { dashboardPoll, doneQuery, inboxQuery, updatesQuery } from '../lib/dashboard'
+import { dashboardPoll } from '../lib/dashboard'
 import { eventLine } from '../lib/feed'
-import { calendarDaysSince, clockTime } from '../lib/format'
+import { calendarDaysSince, clockTime, dayAndTime } from '../lib/format'
 import { subscriptionPlan } from '../lib/harnessDisplay'
+import { doneQuery, needsYouQuery, updatesQuery } from '../lib/inbox'
 import { useFormatters } from '../lib/preferences'
 import { ActionMessageContext } from '../lib/shell'
 import { connectPath, editPath } from '../lib/workflows'
 import '../workflows.css'
 import './InboxPage.css'
 
-function isDone(item: InboxItem | InboxUpdate | InboxDone): item is InboxDone {
-  return 'doneAt' in item
-}
+type InboxItem = NeedsYouItem | InboxUpdate | InboxDone
+type ItemWith<Field extends string> = Extract<InboxItem, Record<Field, unknown>>
 
-function itemId(item: InboxItem | InboxUpdate | InboxDone) {
+const TABS = [
+  { id: 'needs-you', label: 'Needs you', queryKey: needsYouQuery.queryKey, emptyText: 'Nothing needs you' },
+  { id: 'updates', label: 'Updates', queryKey: updatesQuery.queryKey, emptyText: 'No updates' },
+  { id: 'done', label: 'Done', queryKey: doneQuery.queryKey, emptyText: 'Nothing done yet' },
+] as const
+
+function itemId(item: InboxItem) {
   if ('doneAt' in item) return item.id
   if ('file' in item) return item.file
   if ('collection' in item) return item.collection
@@ -40,34 +46,42 @@ function updateText(item: InboxUpdate, timezone: string) {
     return { title, source: 'Chat', action: `Finished. ${body}`, heading: 'The workflow finished', body }
   }
   if ('file' in item) {
+    const source = item.kind ?? 'Workflow'
     const count = item.problems.length
-    const issues = count === 1 ? '1 problem' : `${count} problems`
-    return {
-      title, source: item.kind ?? 'Workflow',
-      action: count ? `Not valid. ${item.file} has ${issues}.` : 'Does not run. No workflow takes its event.',
-      heading: count ? 'The file is not valid' : 'The watcher does not run',
-      body: count ? item.file : 'No workflow takes its event.',
+    if (!count) {
+      const body = 'Nothing takes its event.'
+      return { title, source, action: `Does not run. ${body}`, heading: 'The watcher does not run', body }
     }
+    const problems = count === 1 ? '1 problem' : `${count} problems`
+    return { title, source, action: `Not valid. ${item.file} has ${problems}.`, heading: 'The file is not valid', body: item.file }
   }
   if ('collection' in item) {
     return {
       title, source: 'Skills', action: `Did not sync. ${item.syncFailure}`,
       heading: 'The collection did not sync',
-      body: `A push to ${title} did not update its skills, so they stay as they were. ${item.syncFailure}`,
+      body: `Druks could not sync ${title}, so its skills stay as they were. ${item.syncFailure}`,
     }
   }
   const source = item.app ? appLabel(item.app) : 'Workflow'
   if (item.resumesAt) {
     const provider = item.provider ? ` of ${subscriptionPlan(item.provider)}` : ''
-    const action = `Waits for the usage limit${provider}, until ${clockTime(item.resumesAt, timezone)}`
+    const isToday = calendarDaysSince(new Date(item.resumesAt), timezone) === 0
+    const until = isToday ? clockTime(item.resumesAt, timezone) : dayAndTime(item.resumesAt, timezone)
+    const action = `Waits for the usage limit${provider}, until ${until}`
     return { title, source, action, heading: 'The workflow waits', body: action }
   }
   const body = item.failure || 'Druks did not record a reason.'
   return { title, source, action: `Failed. ${body}`, heading: 'The workflow failed', body }
 }
 
-function UpdateCard({ item }: { item: InboxUpdate }) {
+function DayAndTime({ time }: { time: string }) {
   const { timezone, absDay, clockTime } = useFormatters()
+  const isToday = calendarDaysSince(new Date(time), timezone) === 0
+  return <time dateTime={time}>{isToday ? 'today' : absDay(time)} {clockTime(time)}</time>
+}
+
+function UpdateCard({ item }: { item: InboxUpdate }) {
+  const { timezone } = useFormatters()
   const { heading, body } = updateText(item, timezone)
   const failure = 'run' in item && !item.resumesAt ? item : undefined
   const events = useQuery({
@@ -95,10 +109,7 @@ function UpdateCard({ item }: { item: InboxUpdate }) {
       <section className={'run' in item && item.resumesAt ? 'dui-decision dui-question' : 'dui-workflow-failure'}>
         <header>
           <h2>{heading}</h2>
-          <time dateTime={item.at}>
-            {calendarDaysSince(new Date(item.at), timezone) === 0 ? 'today' : absDay(item.at)}
-            {' '}{clockTime(item.at)}
-          </time>
+          <DayAndTime time={item.at} />
         </header>
         <p className="ib-body">{body}</p>
         {'file' in item && item.problems.length > 0 && (
@@ -132,14 +143,14 @@ function noticeText(notice: InboxNotice, timezone: string) {
   if (notice.reason === 'browser.shared_profile_signed_out') {
     return {
       ...message,
-      title: `Shared profile for ${notice.loginName} signed out`,
+      title: `Shared profile for ${notice.loginLabel} signed out`,
       action: 'Sign in again',
-      heading: `Sign in to ${notice.loginName} again`,
-      section: 'Browsers', sectionPath: '/browsers', page: notice.loginName,
+      heading: `Sign in to ${notice.loginLabel} again`,
+      section: 'Browsers', sectionPath: '/browsers', page: notice.loginLabel,
       path: `/browsers/profiles/${notice.profileId}/login`, button: 'Open sign-in window',
     }
   }
-  const plan = subscriptionPlan(notice.loginName)
+  const plan = subscriptionPlan(notice.loginLabel)
   const providers = {
     ...message,
     section: 'Settings', sectionPath: '/settings', page: 'Providers',
@@ -153,12 +164,12 @@ function noticeText(notice: InboxNotice, timezone: string) {
       heading: `Reconnect your ${plan} subscription`,
     }
   }
-  const day = new Date(notice.loginExpiresAt).toLocaleDateString('en-GB', {
+  const day = notice.loginExpiresAt && new Date(notice.loginExpiresAt).toLocaleDateString('en-GB', {
     timeZone: timezone, day: 'numeric', month: 'short',
   })
   return {
     ...providers,
-    title: `${plan} login ${'doneAt' in notice && Date.parse(notice.loginExpiresAt) < Date.now() ? 'expired' : 'expires'} on ${day}`,
+    title: day ? `${plan} login expires on ${day}` : `${plan} login was about to expire`,
     action: 'Sign in again',
     heading: `Sign in to ${plan} again`,
   }
@@ -217,7 +228,7 @@ function DoneCard({ item, username }: { item: InboxDone; username: string }) {
     <section className="dui-decision dui-question">
       <header>
         <h2>{heading}</h2>
-        <time dateTime={item.askedAt}>Asked {when(item.askedAt)}</time>
+        <time dateTime={item.askedAt}>{'reason' in item ? 'Sent' : 'Asked'} {when(item.askedAt)}</time>
       </header>
       {'reason' in item ? <p className="ib-body">{item.body}</p> : (
         <>
@@ -257,68 +268,269 @@ function DoneCard({ item, username }: { item: InboxDone; username: string }) {
   )
 }
 
+function itemText(item: InboxItem, username: string, timezone: string): { source: string, title: string, action: string } {
+  if ('doneAt' in item) return doneText(item, username, timezone)
+  if ('at' in item) return updateText(item, timezone)
+  if ('reason' in item) return noticeText(item, timezone)
+  if ('conversation' in item) return { source: 'Chat', title: item.title, action: 'Answer in Chat' }
+  return { source: item.app ? appLabel(item.app) : 'Workflow', title: item.title, action: item.question }
+}
+
+function itemTime(item: InboxItem) {
+  if ('doneAt' in item) return item.doneAt
+  return 'at' in item ? item.at : item.askedAt
+}
+
+function ItemRow({ item, isOpen, username, onOpen }: {
+  item: InboxItem, isOpen: boolean, username: string, onOpen: () => void
+}) {
+  const { timezone, clockTime, dayAndTime } = useFormatters()
+  const { source, title, action } = itemText(item, username, timezone)
+  const time = itemTime(item)
+  const timestamp = dayAndTime(time)
+  const days = calendarDaysSince(new Date(time), timezone)
+  let when = timestamp.split(',')[0]
+  if (days === 0) when = clockTime(time)
+  else if (days === 1) when = 'Yesterday'
+  const isResult = 'conversation' in item && 'at' in item
+  const isWaiting = 'resumesAt' in item && Boolean(item.resumesAt)
+  const isProblem = 'at' in item && !isResult && !isWaiting
+  const isUnread = isResult || ('unreadNotification' in item && Boolean(item.unreadNotification))
+  const className = isOpen ? 'ib-item on' : 'ib-item'
+  const content = (
+    <>
+      <span className="ib-src">
+        <span>{source}</span>
+        <time dateTime={time} title={timestamp}>{when}</time>
+      </span>
+      <span className="ib-title">
+        {isUnread && <i className="ib-dot" aria-label="Not read" />}
+        {title}
+      </span>
+      <span className={isProblem ? 'ib-ask bad' : 'ib-ask'}>{action}</span>
+    </>
+  )
+  if ('conversation' in item) return <Link className={className} href={`/chat/${item.conversation}`}>{content}</Link>
+  return <button className={className} aria-pressed={isOpen} onClick={onOpen}>{content}</button>
+}
+
+function NoticeDetail({ item, username }: { item: ItemWith<'reason'>, username: string }) {
+  const { timezone } = useFormatters()
+  const notice = noticeText(item, timezone)
+  return (
+    <>
+      <div className="ib-top">
+        <nav className="nv-path" aria-label="Breadcrumb">
+          <Link href={notice.sectionPath}>{notice.section}</Link>
+          <span aria-hidden="true">/</span>
+          <Link href={notice.path}>{notice.page}</Link>
+        </nav>
+      </div>
+      <h2 className="ib-h">{notice.title}</h2>
+      {'doneAt' in item ? <DoneCard item={item} username={username} /> : (
+        <section className="dui-decision dui-question">
+          <header>
+            <h2>{notice.heading}</h2>
+            <DayAndTime time={item.askedAt} />
+          </header>
+          <p className="ib-body">{notice.body}</p>
+          <div className="review-controls">
+            <Link className="druks-button druks-button--primary" href={notice.path}>{notice.button}</Link>
+          </div>
+        </section>
+      )}
+    </>
+  )
+}
+
+function ChatDetail({ item }: { item: ItemWith<'conversation'> }) {
+  const isResult = 'at' in item
+  return (
+    <>
+      <h2 className="ib-h">{item.title}</h2>
+      {isResult && <p className="ib-body">The workflow finished. Its result is in the chat.</p>}
+      <Link className="druks-button" href={`/chat/${item.conversation}`}>{isResult ? 'Open the chat' : 'Answer in Chat'}</Link>
+    </>
+  )
+}
+
+function FileDetail({ item }: { item: ItemWith<'file'> }) {
+  return (
+    <>
+      <div className="ib-top">
+        <nav className="nv-path" aria-label="Breadcrumb">
+          {item.kind === 'Watcher' ? <Link href="/watchers">Watchers</Link> : <Link href="/workflows">Workflows</Link>}
+          <span aria-hidden="true">/</span>
+          <Link href={editPath(item.file)}>{item.file}</Link>
+        </nav>
+        <Link className="druks-button druks-button--compact" href={editPath(item.file)}>Open the file</Link>
+      </div>
+      <UpdateCard item={item} />
+    </>
+  )
+}
+
+function SkillsDetail({ item }: { item: ItemWith<'collection'> }) {
+  return (
+    <>
+      <div className="ib-top">
+        <nav className="nv-path" aria-label="Breadcrumb">
+          <Link href="/settings">Settings</Link>
+          <span aria-hidden="true">/</span>
+          <Link href="/settings/skills">Skills</Link>
+        </nav>
+        <Link className="druks-button druks-button--compact" href="/settings/skills">Open Skills</Link>
+      </div>
+      <UpdateCard item={item} />
+    </>
+  )
+}
+
+interface DetailProps {
+  apps?: App[]
+  username: string
+  isClosed: boolean
+  onAnswer: (question: NeedsYouItem, message: string) => void
+}
+
+function WorkflowDetail({ item, apps, username, isClosed, onAnswer }: DetailProps & { item: ItemWith<'run'> }) {
+  const app = apps?.find(({ name }) => name === item.app)
+  const question = 'question' in item && !('doneAt' in item) ? item : undefined
+  const rowPath = item.app && item.subjectType && item.subjectId
+    ? getAppUI(item.app)?.subjectPath?.(
+        { type: item.subjectType, id: item.subjectId },
+        { run: item.run, parkedAt: question?.askedAt },
+      )
+    : undefined
+  const workflowPath = 'workflow' in item && item.workflow ? `/workflows/${item.workflow}` : undefined
+  const destination = workflowPath ?? rowPath ?? `/runs/${item.run}`
+  return (
+    <PagesContext.Provider value={{
+      app: item.app ?? '', pages: app?.pages ?? [], operations: app?.operations ?? [],
+      question: question && { onAnswer: (message) => onAnswer(question, message) },
+    }}>
+      <div className="ib-top">
+        <nav className="nv-path" aria-label="Breadcrumb">
+          {item.app && (
+            <>
+              <Link href={appHome(item.app)}>{appLabel(item.app)}</Link>
+              <span aria-hidden="true">/</span>
+            </>
+          )}
+          {!item.app && !question && (
+            <>
+              <Link href="/workflows">Workflows</Link>
+              <span aria-hidden="true">/</span>
+            </>
+          )}
+          {item.parents.map((parent, index) => (
+            <Fragment key={index}>
+              <LinkControl link={parent} className="" />
+              <span aria-hidden="true">/</span>
+            </Fragment>
+          ))}
+          <Link href={destination}>{item.title}</Link>
+        </nav>
+        <Link className="druks-button druks-button--compact" href={destination}>
+          Open the {rowPath && item.subjectLabel ? item.subjectLabel.toLowerCase() : 'workflow'}
+        </Link>
+      </div>
+      {'doneAt' in item && <DoneCard item={item} username={username} />}
+      {'at' in item && <UpdateCard item={item} />}
+      {isClosed && <p role="status">This question no longer waits for an answer.</p>}
+      {question && <GateControls key={question.askedAt} run={question.run} />}
+    </PagesContext.Provider>
+  )
+}
+
+function ItemDetail({ item, ...props }: DetailProps & { item: InboxItem }) {
+  if ('reason' in item) return <NoticeDetail item={item} username={props.username} />
+  if ('conversation' in item) return <ChatDetail item={item} />
+  if ('file' in item) return <FileDetail item={item} />
+  if ('collection' in item) return <SkillsDetail item={item} />
+  return <WorkflowDetail item={item} {...props} />
+}
+
+function NothingNeedsYou() {
+  return (
+    <div className="ib-none">
+      <Inbox size={28} aria-hidden="true" />
+      <h2>Nothing needs you</h2>
+      <p>When a workflow or an agent asks you something, the question shows here, and you answer it here.</p>
+      <div>
+        <Link className="druks-button druks-button--primary" href="/workflows">Start a workflow</Link>
+        <Link className="druks-button" href="/chat">Open Chat</Link>
+      </div>
+    </div>
+  )
+}
+
+function useIsWide() {
+  const [query] = useState(() => window.matchMedia('(min-width: 900px)'))
+  const [isWide, setIsWide] = useState(query.matches)
+  useEffect(() => {
+    const update = () => setIsWide(query.matches)
+    query.addEventListener('change', update)
+    return () => query.removeEventListener('change', update)
+  }, [query])
+  return isWide
+}
+
 export function InboxPage({ apps, active, username }: { apps?: App[], active: boolean, username: string }) {
-  const inbox = useQuery({ ...inboxQuery, ...dashboardPoll })
-  const updates = useQuery({ ...updatesQuery, ...dashboardPoll })
-  const [tab, setTab] = useState('needs-you')
-  const done = useInfiniteQuery({
-    ...doneQuery, enabled: active && tab === 'done',
-    select: data => data.pages.flatMap(page => page.items),
-  })
-  const selected = tab === 'done' ? done : tab === 'updates' ? updates : inbox
   const client = useQueryClient()
   const { showMessage } = useContext(ActionMessageContext)
-  const { timezone, absDay, clockTime, dayAndTime } = useFormatters()
-  const [wide] = useState(() => window.matchMedia('(min-width: 900px)'))
-  const [split, setSplit] = useState(wide.matches)
-  useEffect(() => {
-    const resize = () => setSplit(wide.matches)
-    wide.addEventListener('change', resize)
-    return () => wide.removeEventListener('change', resize)
-  }, [wide])
+  const isWide = useIsWide()
+  const [tab, setTab] = useState<(typeof TABS)[number]>(TABS[0])
+  const needsYou = useQuery({ ...needsYouQuery, ...dashboardPoll })
+  const updates = useQuery({ ...updatesQuery, ...dashboardPoll })
+  const done = useInfiniteQuery({
+    ...doneQuery, enabled: active && tab.id === 'done',
+    select: data => data.pages.flatMap(page => page.items),
+  })
+  const lists = { 'needs-you': needsYou, updates, done }
+  const list = lists[tab.id]
+  const items: InboxItem[] = list.data ?? []
 
-  const items: (InboxItem | InboxUpdate | InboxDone)[] = selected.data ?? []
-  // When the open item leaves the list, open the item that took its place.
-  const [open, setOpen] = useState<{ id: string, at: number }>()
+  // When the open item leaves the list, open the item that took its place. A workflow question
+  // that the person did not answer stays, because the person can have a draft in it.
+  const [open, setOpen] = useState<{ id: string, at: number, question?: NeedsYouItem }>()
   const picked = items.find((item) => itemId(item) === open?.id)
-  const current = picked ?? (split ? items[Math.min(open?.at ?? 0, items.length - 1)] : undefined)
-  const at = current ? items.indexOf(current) : -1
-  if (current && (open?.id !== itemId(current) || open.at !== at)) {
-    setOpen({ id: itemId(current), at })
+  const successor = isWide ? items[Math.min(open?.at ?? 0, items.length - 1)] : undefined
+  const current = picked ?? open?.question ?? successor
+  const isClosed = Boolean(current && !items.includes(current))
+  if (current && !isClosed) {
+    const at = items.indexOf(current)
+    const question = 'question' in current && !('doneAt' in current) ? current : undefined
+    if (open?.id !== itemId(current) || open.at !== at || open.question !== question) {
+      setOpen({ id: itemId(current), at, question })
+    }
   }
-  const workflow = current && 'run' in current ? current : undefined
-  const notice = current && 'reason' in current ? noticeText(current, timezone) : undefined
+
   const { mutate: markRead } = useMutation({
     mutationFn: ({ id }: { id: string, queryKey: string[] }) => api.markNotificationRead(id),
     onSuccess: (_, { id, queryKey }) => {
-      client.setQueryData<(InboxItem | InboxUpdate)[]>(queryKey, (items) =>
+      client.setQueryData<(NeedsYouItem | InboxUpdate)[]>(queryKey, (items) =>
         items?.map((item) => 'unreadNotification' in item && item.unreadNotification === id
           ? { ...item, unreadNotification: null } : item),
       )
     },
   })
   const unread = active && current && 'unreadNotification' in current && current.unreadNotification
-  const queryKey = tab === 'done' ? doneQuery.queryKey : tab === 'updates' ? updatesQuery.queryKey : inboxQuery.queryKey
   useEffect(() => {
-    if (unread) markRead({ id: unread, queryKey })
-  }, [unread, markRead, queryKey])
+    if (unread) markRead({ id: unread, queryKey: tab.queryKey })
+  }, [unread, markRead, tab])
 
-  const app = apps?.find(({ name }) => name === workflow?.app)
-  const row = workflow?.app && workflow.subjectType && workflow.subjectId
-    ? getAppUI(workflow.app)?.subjectPath?.(
-        { type: workflow.subjectType, id: workflow.subjectId },
-        { run: workflow.run, parkedAt: 'askedAt' in workflow && !('doneAt' in workflow) ? workflow.askedAt : undefined },
-      )
-    : undefined
-
-  const destination = workflow && 'workflow' in workflow && workflow.workflow
-    ? `/workflows/${workflow.workflow}` : row ?? `/runs/${workflow?.run}`
-
-  function onAnswer(answered: InboxItem, message: string) {
-    client.setQueryData<InboxItem[]>(inboxQuery.queryKey, (items) =>
+  function onAnswer(answered: NeedsYouItem, message: string) {
+    client.setQueryData<NeedsYouItem[]>(needsYouQuery.queryKey, (items) =>
       items?.filter((item) => itemId(item) !== itemId(answered) || item.askedAt !== answered.askedAt),
     )
+    setOpen((open) => open?.id === itemId(answered) ? { ...open, question: undefined } : open)
     showMessage({ role: 'status', text: message })
+  }
+
+  function retry() {
+    if (tab.id === 'done' && done.isFetchNextPageError) void done.fetchNextPage()
+    else void list.refetch()
   }
 
   return (
@@ -329,190 +541,62 @@ export function InboxPage({ apps, active, username }: { apps?: App[], active: bo
           <p>What needs you, what happened, and what is done.</p>
         </div>
       </header>
-      {selected.isPending && <p role="status">Loading Inbox…</p>}
-      {selected.isError && (
+      {list.isPending && <p role="status">Loading Inbox…</p>}
+      {list.isError && (
         <p role="alert">
-          Could not read the Inbox. {selected.error.message}{' '}
-          <button className="druks-button" disabled={selected.isFetching} onClick={() => void (tab === 'done' && done.isFetchNextPageError ? done.fetchNextPage() : selected.refetch())}>Retry</button>
+          Could not read the Inbox. {list.error.message}{' '}
+          <button className="druks-button" disabled={list.isFetching} onClick={retry}>Retry</button>
         </p>
       )}
-      {(inbox.data || updates.data || done.data || selected.isError) && (
+      {(needsYou.data || updates.data || done.data || list.isError) && (
         <div className="ib">
-          {(split || !current) && (
+          {(isWide || !current) && (
             <div>
               <div className="druks-tabs" role="tablist" aria-label="Inbox">
-                {[
-                  { id: 'needs-you', label: 'Needs you', count: inbox.data?.length },
-                  { id: 'updates', label: 'Updates', count: updates.data?.length },
-                  { id: 'done', label: 'Done' },
-                ].map(({ id, label, count }) => (
-                  <button key={id} className="druks-tab" role="tab" aria-selected={tab === id} id={id}
-                    onClick={() => { setTab(id); setOpen(undefined) }}>
-                    {label}{count ? <>{' '}<span className="ib-n">{count}</span></> : null}
-                  </button>
-                ))}
-              </div>
-              {selected.data && <div role="tabpanel" aria-labelledby={tab}>
-                {!items.length && split && <p className="dim">{tab === 'done' ? 'Nothing done yet.' : tab === 'updates' ? 'No updates.' : 'Nothing needs you.'}</p>}
-                {items.map((item, index) => {
-                  const chat = 'conversation' in item
-                  const { source, title, action } = 'doneAt' in item ? doneText(item, username, timezone)
-                    : 'at' in item ? updateText(item, timezone) : 'reason' in item ? noticeText(item, timezone) : {
-                    source: chat ? 'Chat' : item.app ? appLabel(item.app) : 'Workflow',
-                    title: item.title, action: chat ? 'Answer in Chat' : item.question,
-                  }
-                  const time = 'doneAt' in item ? item.doneAt : 'at' in item ? item.at : item.askedAt
-                  const days = calendarDaysSince(new Date(time), timezone)
-                  const timestamp = dayAndTime(time)
-                  const when = days === 0 ? clockTime(time) : days === 1 ? 'Yesterday' : timestamp.split(',')[0]
-                  const finished = chat && 'at' in item
-                  const bad = 'at' in item && !finished && !('resumesAt' in item && item.resumesAt)
-                  const content = (
-                    <>
-                      <span className="ib-src">
-                        <span>{source}</span>
-                        <time dateTime={time} title={timestamp}>{when}</time>
-                      </span>
-                      <span className="ib-title">
-                        {(finished || 'unreadNotification' in item && item.unreadNotification) && <i className="ib-dot" aria-label="Not read" />}
-                        {title}
-                      </span>
-                      <span className={bad ? 'ib-ask bad' : 'ib-ask'}>{action}</span>
-                    </>
-                  )
-                  const className = item === current ? 'ib-item on' : 'ib-item'
-                  return chat ? (
-                    <Link key={item.id} className={className} href={`/chat/${item.conversation}`}>{content}</Link>
-                  ) : (
-                    <button key={itemId(item)} className={className} aria-pressed={item === current} onClick={() => setOpen({ id: itemId(item), at: index })}>
-                      {content}
+                {TABS.map((entry) => {
+                  const count = entry.id !== 'done' && lists[entry.id].data?.length
+                  return (
+                    <button key={entry.id} className="druks-tab" role="tab" aria-selected={tab === entry} id={entry.id}
+                      onClick={() => { setTab(entry); setOpen(undefined) }}>
+                      {entry.label}{count ? <>{' '}<span className="ib-n">{count}</span></> : null}
                     </button>
                   )
                 })}
-                {tab === 'done' && done.hasNextPage && (
-                  <button className="ib-item" disabled={done.isFetching} onClick={() => void done.fetchNextPage()}>
-                    {done.isFetchingNextPage ? 'Loading older items…' : 'Load older items'}
-                  </button>
-                )}
-              </div>}
+              </div>
+              {list.data && (
+                <div role="tabpanel" aria-labelledby={tab.id}>
+                  {!items.length && isWide && <p className="dim">{`${tab.emptyText}.`}</p>}
+                  {items.map((item, index) => (
+                    <ItemRow
+                      key={itemId(item)}
+                      item={item}
+                      isOpen={item === current}
+                      username={username}
+                      onOpen={() => setOpen({ id: itemId(item), at: index })}
+                    />
+                  ))}
+                  {tab.id === 'done' && done.hasNextPage && (
+                    <button className="ib-item" disabled={done.isFetching} onClick={() => void done.fetchNextPage()}>
+                      {done.isFetchingNextPage ? 'Loading older items…' : 'Load older items'}
+                    </button>
+                  )}
+                </div>
+              )}
             </div>
           )}
-          {current ? (
+          {current && (
             <div className="ib-d" key={itemId(current)}>
-              {!split && (
+              {!isWide && (
                 <button className="druks-button druks-button--quiet druks-button--compact" onClick={() => setOpen(undefined)}>
                   <ArrowLeft size={16} aria-hidden="true" /> Back to the list
                 </button>
               )}
-              {notice && 'reason' in current && (
-                <>
-                  <div className="ib-top">
-                    <nav className="nv-path" aria-label="Breadcrumb">
-                      <Link href={notice.sectionPath}>{notice.section}</Link>
-                      <span aria-hidden="true">/</span>
-                      <Link href={notice.path}>{notice.page}</Link>
-                    </nav>
-                  </div>
-                  <h2 className="ib-h">{notice.title}</h2>
-                  {isDone(current) ? <DoneCard item={current} username={username} /> : <section className="dui-decision dui-question">
-                    <header>
-                      <h2>{notice.heading}</h2>
-                      <time dateTime={current.askedAt}>
-                        {calendarDaysSince(new Date(current.askedAt), timezone) === 0 ? 'today' : absDay(current.askedAt)}
-                        {' '}{clockTime(current.askedAt)}
-                      </time>
-                    </header>
-                    <p className="ib-body">{notice.body}</p>
-                    <div className="review-controls">
-                      <Link className="druks-button druks-button--primary" href={notice.path}>{notice.button}</Link>
-                    </div>
-                  </section>}
-                </>
-              )}
-              {'conversation' in current && (
-                <>
-                  <h2 className="ib-h">{current.title}</h2>
-                  {'at' in current ? (
-                    <>
-                      <p className="ib-body">The workflow finished. Its result is in the chat.</p>
-                      <Link className="druks-button" href={`/chat/${current.conversation}`}>Open the chat</Link>
-                    </>
-                  ) : (
-                    <Link className="druks-button" href={`/chat/${current.conversation}`}>Answer in Chat</Link>
-                  )}
-                </>
-              )}
-              {'at' in current && !('run' in current) && !('conversation' in current) && (
-                <>
-                  <div className="ib-top">
-                    {'file' in current ? (
-                      <>
-                        <nav className="nv-path" aria-label="Breadcrumb">
-                          {current.kind === 'Watcher' ? <Link href="/watchers">Watchers</Link> : <Link href="/workflows">Workflows</Link>}
-                          <span aria-hidden="true">/</span>
-                          <Link href={editPath(current.file)}>{current.file}</Link>
-                        </nav>
-                        <Link className="druks-button druks-button--compact" href={editPath(current.file)}>Open the file</Link>
-                      </>
-                    ) : (
-                      <>
-                        <nav className="nv-path" aria-label="Breadcrumb">
-                          <Link href="/settings">Settings</Link><span aria-hidden="true">/</span>
-                          <Link href="/settings/skills">Skills</Link>
-                        </nav>
-                        <Link className="druks-button druks-button--compact" href="/settings/skills">Open Skills</Link>
-                      </>
-                    )}
-                  </div>
-                  <UpdateCard item={current} />
-                </>
-              )}
-              {'run' in current && (
-                <PagesContext.Provider value={{
-                  app: current.app ?? '', pages: app?.pages ?? [], operations: app?.operations ?? [],
-                  question: 'question' in current && !('doneAt' in current) ? { onAnswer: (message) => onAnswer(current, message) } : undefined,
-                }}>
-                  <div className="ib-top">
-                    <nav className="nv-path" aria-label="Breadcrumb">
-                      {current.app && (
-                        <>
-                          <Link href={appHome(current.app)}>{appLabel(current.app)}</Link>
-                          <span aria-hidden="true">/</span>
-                        </>
-                      )}
-                      {!current.app && ('at' in current || 'doneAt' in current) && (
-                        <><Link href="/workflows">Workflows</Link><span aria-hidden="true">/</span></>
-                      )}
-                      {current.parents.map((parent, index) => (
-                        <Fragment key={index}>
-                          <LinkControl link={parent} className="" />
-                          <span aria-hidden="true">/</span>
-                        </Fragment>
-                      ))}
-                      <Link href={destination}>{current.title}</Link>
-                    </nav>
-                    <Link className="druks-button druks-button--compact" href={destination}>
-                      Open the {row && 'subjectLabel' in current && current.subjectLabel ? current.subjectLabel.toLowerCase() : 'workflow'}
-                    </Link>
-                  </div>
-                  {'doneAt' in current ? <DoneCard item={current} username={username} />
-                    : 'at' in current ? <UpdateCard item={current} /> : <GateControls key={current.askedAt} run={current.run} />}
-                </PagesContext.Provider>
-              )}
+              <ItemDetail item={current} apps={apps} username={username} isClosed={isClosed} onAnswer={onAnswer} />
             </div>
-          ) : selected.data && !items.length && (tab !== 'needs-you' ? (
-            <div className="ib-none"><h2>{tab === 'done' ? 'Nothing done yet' : 'No updates'}</h2></div>
-          ) : (
-            <div className="ib-none">
-              <Inbox size={28} aria-hidden="true" />
-              <h2>Nothing needs you</h2>
-              <p>When a workflow or an agent asks you something, the question shows here, and you answer it here.</p>
-              <div>
-                <Link className="druks-button druks-button--primary" href="/workflows">Start a workflow</Link>
-                <Link className="druks-button" href="/chat">Open Chat</Link>
-              </div>
-            </div>
-          ))}
+          )}
+          {!current && list.data && !items.length && (
+            tab.id === 'needs-you' ? <NothingNeedsYou /> : <div className="ib-none"><h2>{tab.emptyText}</h2></div>
+          )}
         </div>
       )}
     </Page>

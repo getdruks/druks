@@ -75,6 +75,7 @@ contains the built SPA and serves it from FastAPI.
 | `backend/druks/harnesses/` | Harness invocation, authentication, usage, and capability manifests |
 | `backend/druks/sandbox/` | Drukbox lifecycle, SSH execution, workspace delivery |
 | `backend/druks/api/` | FastAPI composition and platform routes |
+| `backend/druks/inbox/` | The Inbox: open questions, updates, and answers |
 | `backend/druks/{mcp,skills,notifications,user_settings}/` | Shared operator services |
 | `backend/druks/{agents,schedules}/` | The agents that people configure, and the schedules that they ask an agent for |
 | `backend/druks/contrib/software_factory/` | Bundled reference app, not framework core |

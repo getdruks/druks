@@ -13,7 +13,7 @@ export type RunState =
   | 'finished'
   | 'failed'
   | 'cancelled'
-  // The DBOS workflow row of the run is gone. The run never starts.
+  // The DBOS workflow row of the run is deleted. The run never starts.
   | 'orphaned'
 
 export type InboxNotice = {
@@ -21,11 +21,12 @@ export type InboxNotice = {
   askedAt: string
   unreadNotification: string | null
   body: string
-  loginName: string
+  loginLabel: string
+  /** Null in Done, because the login has a new end. */
+  loginExpiresAt: string | null
 } & (
-  | { reason: 'subscription.login_expiring'; loginExpiresAt: string; profileId: null }
-  | { reason: 'subscription.disconnected'; loginExpiresAt: null; profileId: null }
-  | { reason: 'browser.shared_profile_signed_out'; loginExpiresAt: null; profileId: string }
+  | { reason: 'subscription.login_expiring' | 'subscription.disconnected'; profileId: null }
+  | { reason: 'browser.shared_profile_signed_out'; profileId: string }
 )
 
 interface WorkflowQuestion {
@@ -40,7 +41,7 @@ interface WorkflowQuestion {
   parents: Link[]
 }
 
-export type InboxItem = InboxNotice | (WorkflowQuestion & { question: string }) | {
+export type NeedsYouItem = InboxNotice | (WorkflowQuestion & { question: string }) | {
   id: string
   conversation: string
   askedAt: string
@@ -79,6 +80,7 @@ export interface WorkflowUpdate {
   title: string
   subjectType: string | null
   subjectId: string | null
+  subjectLabel: string | null
   parents: Link[]
   at: string
   unreadNotification: string | null
@@ -99,7 +101,6 @@ export type InboxUpdate = WorkflowUpdate | {
   collection: string
   title: string
   at: string
-  unreadNotification: string | null
   syncFailure: string
 } | {
   id: string
@@ -108,7 +109,7 @@ export type InboxUpdate = WorkflowUpdate | {
   at: string
 }
 
-export interface DashboardWaitingCounts {
+export interface WaitingCounts {
   total: number
   byApp: Record<string, number>
   byPage: Record<string, number>
@@ -835,7 +836,6 @@ export interface WorkflowRow {
   isPaused: boolean
   agent: string | null
   reconnect: { slug: string, title: string } | null
-  yourLastRun: WorkflowRun | null
   runs: WorkflowRun[]
   question: string | null
 }
@@ -905,12 +905,14 @@ interface WorkflowWatcher {
   isEditable: boolean
 }
 
+/** ``state`` compares the file with the watcher that Druks runs. A ``new`` watcher with no
+ * ``targets`` does not run. A ``removed`` one polls until the next start. */
 export interface WatcherRow extends WorkflowWatcher {
+  state: 'loaded' | 'new' | 'removed'
   label: string
   service: string
   schedule: string
   targets: { kind: 'Workflow' | 'App', name: string, label: string | null }[]
-  isIdle: boolean
   isPaused: boolean
   pausedBy: string | null
   pausedAt: string | null
@@ -1398,7 +1400,7 @@ export interface BrowserRecording {
   conversationId: string | null
   agentCallId: string | null
   runId: string | null
-  /** Null for a chat with no title yet, or after the chat or the run is gone. */
+  /** Null for a chat with no title yet, or after the chat or the run is deleted. */
   title: string | null
   agent: string | null
   startedAt: string

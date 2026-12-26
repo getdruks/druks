@@ -46,7 +46,7 @@ import {
 import { appLabel } from '../apps/registry'
 import { workflowLabel } from '../lib/workflows'
 import { connectionIdentity, toggleApp } from '../lib/connections'
-import { refreshDashboard } from '../lib/dashboard'
+import { refreshInbox } from '../lib/inbox'
 import { clockTime, money, relTimeFromIso, secondsUntil } from '../lib/format'
 import { useUsageToday } from '../lib/useUsage'
 import { useTicker } from '../lib/useTicker'
@@ -365,10 +365,10 @@ export function PreferencesPane({
   const clock = clockTime(new Date().toISOString(), timezone)
   const screen = useContext(ScreenWakeLockContext)!
   let screenStatus = 'It is off now. The browser turns it off while the tab does not show.'
-  if (!screen.supported) screenStatus = 'This browser cannot keep the screen on.'
-  else if (!screen.enabled) screenStatus = 'It is off now.'
+  if (!screen.isSupported) screenStatus = 'This browser cannot keep the screen on.'
+  else if (!screen.isEnabled) screenStatus = 'It is off now.'
   else if (screen.error) screenStatus = `The browser refused: ${screen.error}`
-  else if (screen.active) screenStatus = 'It is on now.'
+  else if (screen.isActive) screenStatus = 'It is on now.'
 
   // The subscription that your chats run on stays listed after it expires, so the field
   // never shows a blank.
@@ -473,9 +473,9 @@ export function PreferencesPane({
         <Select
           id="personal-screen"
           aria-describedby="screen-help"
-          value={screen.enabled ? 'on' : 'off'}
+          value={screen.isEnabled ? 'on' : 'off'}
           onChange={(event) => screen.keepScreenOn(event.target.value === 'on')}
-          disabled={!screen.supported}
+          disabled={!screen.isSupported}
         >
           <option value="on">Stays on</option>
           <option value="off">Can turn off</option>
@@ -1826,7 +1826,7 @@ export function ProviderConnect({
   const [notice, setNotice] = useState('')
 
   const refresh = async () => {
-    refreshDashboard(queryClient)
+    refreshInbox(queryClient)
     await queryClient.invalidateQueries({ queryKey: ['providerSubscriptions'] })
     await queryClient.invalidateQueries({ queryKey: ['providerCatalogs'] })
     await queryClient.invalidateQueries({ queryKey: ['usage'] })

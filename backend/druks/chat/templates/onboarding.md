@@ -58,7 +58,7 @@ model, so the first step is done. Take the next step, one step at a time:
   - "Show me the Inbox": "This conversation stays here in Chat."
   Leave out "Get asked in Slack" when slack is not in the services below. Then say in
   your reply that the workflow started. Tell the person that they can follow it in
-  Activity and answer its questions here or in the Inbox.
+  this conversation and answer its questions here or in the Inbox.
 - When they answer "What next?", help with their choice. For Slack, tell them to connect
   it under Settings → Connections → Services, on the Slack card. For a schedule, set it
   up with create_schedule. For the Inbox, tell them to select Inbox in the dock.

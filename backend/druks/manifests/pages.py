@@ -3,6 +3,7 @@
 import dataclasses
 import sys
 from calendar import monthrange
+from collections import defaultdict
 from collections.abc import Collection, Sequence
 from datetime import date, datetime, timedelta
 from types import ModuleType
@@ -13,6 +14,7 @@ import pydantic
 import pydantic_core
 from sqlalchemy import (
     CTE,
+    Row,
     Select,
     Subquery,
     Text,
@@ -175,6 +177,38 @@ async def get_rows_by_identity(
             for row in await db_session().scalars(statement):
                 rows[model.subject_type, str(row.id)] = row
     return rows
+
+
+def list_identities(runs: Sequence[Row]) -> dict[type[App], list[tuple[str, str]]]:
+    """The subject type and the id of the row of each of ``runs``, by the App file that has
+    the row."""
+    identities = defaultdict(list)
+    for run in runs:
+        name = registry.get_workflow(run.kind).app
+        if name and run.subject_id:
+            app = registry.get_app(name)
+            if app.has_app_file:
+                identities[app].append((run.subject_type, run.subject_id))
+    return identities
+
+
+async def list_deleted_rows(runs: Sequence[Row]) -> set[tuple[str, str, str]]:
+    """The app, the subject type and the id of each row of ``runs`` that does not exist. A
+    row that exists and that the caller cannot see is not one of them."""
+    deleted = set()
+    for app, identities in list_identities(runs).items():
+        for model in get_records_by_model(app):
+            ids = {
+                int(row_id)
+                for subject_type, row_id in identities
+                if subject_type == model.subject_type
+            }
+            if ids:
+                kept = await db_session().scalars(select(model.id).where(model.id.in_(ids)))
+                deleted |= {
+                    (app.name, model.subject_type, str(row_id)) for row_id in ids.difference(kept)
+                }
+    return deleted
 
 
 def has_row_page(work: CTE | Subquery, subject_types: Sequence[str]) -> ColumnElement[bool]:
@@ -755,7 +789,14 @@ async def get_rows_field(
     columns = [
         await get_form_field(
             module,
-            BodyEntry(field.name, field, field.get_label(), field.help, field.is_required, None),
+            BodyEntry(
+                name=field.name,
+                declaration=field,
+                label=field.get_label(),
+                help=field.help,
+                is_required=field.is_required,
+                default=None,
+            ),
             records,
             services,
         )
@@ -1765,6 +1806,31 @@ async def list_parent_links(app: type[App], row: models.StoredSubject) -> list[u
         parents = await list_parent_links(app, owner)
         return [*parents, ui.Link(str(owner), subject=owner)]
     return []
+
+
+async def list_subject_fields(runs: Sequence[Row], account: Account) -> list[dict]:
+    """What an item of the Inbox shows of the row of each of ``runs``: its title, its
+    identity and the links to its parents. A row of an App file can change or disappear, or
+    be one that ``account`` cannot see. Such a row gives no title and no identity, so the
+    item opens the run."""
+    rows = {
+        app.name: await get_rows_by_identity(app, identities, account)
+        for app, identities in list_identities(runs).items()
+    }
+    fields = []
+    for run in runs:
+        subject = {"title": None, "subject_type": None, "subject_id": None, "parents": []}
+        shown = {"subject_type": run.subject_type, "subject_id": run.subject_id}
+        identity = (run.subject_type, run.subject_id)
+        app = registry.get_workflow(run.kind).app
+        if run.subject_id and app not in rows:
+            subject |= {**shown, "title": run.subject_key}
+        elif run.subject_id and identity in rows[app]:
+            row = rows[app][identity]
+            parents = await list_parent_links(registry.get_app(app), row)
+            subject |= {**shown, "title": row.key, "parents": parents}
+        fields.append(subject)
+    return fields
 
 
 async def get_row_and_head(

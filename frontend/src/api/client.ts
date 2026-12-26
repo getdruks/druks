@@ -76,11 +76,11 @@ import type {
   LinkedNumber,
   InboxDone,
   InboxDonePage,
-  InboxItem,
+  NeedsYouItem,
   InboxUpdate,
   FeedItem,
   DashboardSchedules,
-  DashboardWaitingCounts,
+  WaitingCounts,
   UnlinkedNumber,
   WahaSession,
 } from './types'
@@ -302,12 +302,12 @@ export function eventQuery(params: EventFilters & { limit?: number; before?: str
 }
 
 export const api = {
-  dashboardWaiting: () => getJSON<DashboardWaitingCounts>('/api/dashboard/waiting'),
-  inboxUpdates: () => getJSON<InboxUpdate[]>('/api/dashboard/updates'),
-  inboxItems: () => getJSON<InboxItem[]>('/api/dashboard/inbox'),
+  inboxWaiting: () => getJSON<WaitingCounts>('/api/inbox/waiting'),
+  inboxUpdates: () => getJSON<InboxUpdate[]>('/api/inbox/updates'),
+  needsYouItems: () => getJSON<NeedsYouItem[]>('/api/inbox/needs-you'),
   inboxDone: (last?: Pick<InboxDone, 'doneAt' | 'id'>) => {
     const query = last ? new URLSearchParams({ before: last.doneAt, before_id: last.id }) : null
-    return getJSON<InboxDonePage>(`/api/dashboard/done${query ? `?${query}` : ''}`)
+    return getJSON<InboxDonePage>(`/api/inbox/done${query ? `?${query}` : ''}`)
   },
   dashboardSchedules: () => getJSON<DashboardSchedules>('/api/dashboard/schedules'),
   runSchedule: (kind: string) => postJSON<{ run: string | null }>(`/api/dashboard/schedules/${encodeURIComponent(kind)}/run`, undefined),

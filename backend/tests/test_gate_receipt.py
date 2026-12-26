@@ -71,7 +71,12 @@ async def test_valid_reply_records_the_request_round_before_current_fields_clear
         assert event.payload["run"] == run_id
         assert event.payload["gate"] == "review"
         assert event.payload["input_requested_at"] == run.input_requested_at.isoformat()
-    assert request.payload["input_request"] == _STORED_ASK
+    # The event names the document of the review, and this run has none.
+    assert request.payload["input_request"] == {
+        **_STORED_ASK,
+        "label": "Review",
+        "artifact_id": None,
+    }
     assert receipt.payload["result"] == {
         "action": "approve",
         "answers": {},
@@ -99,6 +104,7 @@ async def test_yes_no_parks_with_its_own_controls(druks_db, direct_steps, monkey
     assert parked.payload["input_request"] == {
         "presentation": "in_app",
         "label": "Keep it?",
+        "artifact_id": None,
         "questions": [],
         "controls": [
             {"id": "yes", "label": "Yes", "note_required": False},

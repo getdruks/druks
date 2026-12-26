@@ -49,6 +49,7 @@ from druks.exceptions import ObjectNotFound, PermissionDenied, ValidationError
 from druks.files.routes import router as files_router
 from druks.harnesses.exceptions import AgentConfigError, CatalogError
 from druks.harnesses.routes import router as providers_router
+from druks.inbox.routes import router as inbox_router
 from druks.manifests.exceptions import ManifestError
 from druks.manifests.routes import router as workflows_router
 from druks.manifests.tables import check_file_tables
@@ -400,6 +401,7 @@ app.include_router(events_router, dependencies=_identity_gate)
 app.include_router(runs_router, dependencies=_identity_gate)
 app.include_router(schedules_router, dependencies=_identity_gate)
 app.include_router(dashboard_router, dependencies=_identity_gate)
+app.include_router(inbox_router, dependencies=_identity_gate)
 app.include_router(subjects_router, dependencies=_identity_gate)
 app.include_router(gateway_router, dependencies=_identity_gate)
 app.include_router(artifacts_router, dependencies=_identity_gate)

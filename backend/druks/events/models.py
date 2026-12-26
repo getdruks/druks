@@ -62,7 +62,7 @@ class Event(Base):
 
     @classmethod
     def select_for_run(
-        cls, run: str, subject: tuple[str | None, str | None], limit: int
+        cls, run: str, *, subject: tuple[str | None, str | None], limit: int
     ) -> sa.Select[tuple["Event"]]:
         """The newest ``limit`` events that the run ``run`` wrote about ``subject``. The
         subject of a workflow with no row is ``(None, None)``."""
@@ -142,7 +142,7 @@ class Event(Base):
         """The recorded Activity that matches these filters, as a query. Search reads the
         recorded key literally; from is inclusive and until is exclusive. Only the
         Activity of ``apps`` matches. The Activity of a row of a class with an
-        ``owner_id`` matches only if ``account`` owns the row. When the row is gone,
+        ``owner_id`` matches only if ``account`` owns the row. When the row is deleted,
         nobody sees its Activity."""
         owners = [owner for owner in apps if not owner.builtin]
         statement = sa.select(cls).where(cls.app.in_([owner.name for owner in owners]))

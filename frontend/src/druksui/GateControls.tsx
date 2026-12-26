@@ -10,7 +10,7 @@ import { EmptyState } from '../components/EmptyState'
 import { MessageText } from '../components/MessageBar'
 import { RelTime } from '../components/RelTime'
 import { InAppReview } from '../components/RunControls'
-import { refreshDashboard, updatesQuery } from '../lib/dashboard'
+import { refreshInbox, updatesQuery } from '../lib/inbox'
 import { calendarDaysSince, httpUrl } from '../lib/format'
 import { useFormatters } from '../lib/preferences'
 import { ActionMessageContext } from '../lib/shell'
@@ -178,7 +178,7 @@ export function GateControls({ run, expected, onAnswer }: { run: string; expecte
             void queryClient.invalidateQueries({ queryKey: ['page', app], type: 'active' })
             await queryClient.invalidateQueries({ queryKey: ['gate', run] })
           }
-          refreshDashboard(queryClient)
+          refreshInbox(queryClient)
         }}
       />
     </>

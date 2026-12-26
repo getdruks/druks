@@ -69,7 +69,9 @@ async def list_run_events(
     if not run:
         raise RunNotFound(run_id)
     subject = await run.get_subject() or {}
-    events = Event.select_for_run(run.id, (subject.get("type"), subject.get("id")), limit=50)
+    events = Event.select_for_run(
+        run.id, subject=(subject.get("type"), subject.get("id")), limit=50
+    )
     return list(await session.scalars(events))
 
 

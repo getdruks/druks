@@ -104,7 +104,7 @@ response model. An annotation on each function adds nothing.
 Each page has a name. The name is the function name. `Link` and
 `App.navigation` reference a page by that name.
 
-A subject detail page can open from a question in the [Inbox](concepts.md#inbox).
+A subject detail page can open from an item in the [Inbox](concepts.md#inbox).
 
 ```python
 @ui.page("/peers/{peer_id}", subject=Peer)

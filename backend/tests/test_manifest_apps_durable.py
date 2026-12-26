@@ -40,9 +40,7 @@ from druks.accounts.enums import Role
 from druks.accounts.models import Account, PersonalAccessToken
 from druks.agents import routes as agent_routes
 from druks.agents.models import Agent
-from druks.api import dashboard
 from druks.api import runs as runs_api
-from druks.api.schemas import FinishedUpdate
 from druks.apps import loader
 from druks.chat import routes as chat_routes
 from druks.chat import service as chat
@@ -70,6 +68,8 @@ from druks.files import File
 from druks.files.constants import MAX_UPLOAD_BYTES
 from druks.files.models import FileRecord
 from druks.harnesses.providers import AnthropicProvider
+from druks.inbox import reads
+from druks.inbox.schemas import FinishedUpdate
 from druks.manifests import actions, constants, pages, steps
 from druks.manifests.check import check_manifests
 from druks.manifests.exceptions import StepCheckError
@@ -115,7 +115,7 @@ from druks.webhooks import Webhook, WebhookEvent
 from druks.webhooks.router import router as webhooks_router
 from druks.workflows import Workflow
 from druks.workspaces import Workspace
-from fastapi import FastAPI, Response
+from fastapi import FastAPI
 from fastapi.responses import JSONResponse
 from githubkit_schemas.latest.models import AppPermissions
 from sqlalchemy import NullPool, create_engine, delete, func, insert, select, update
@@ -5056,9 +5056,9 @@ async def test_without_a_slack_sign_in_the_agent_reports_on_the_web_and_updates_
             title="Review a push",
             at=notice.created_at,
         )
-        assert finished in await dashboard.list_updates(session, Response(), conversation.account)
+        assert finished in await reads.list_finished_updates(session, conversation.account)
         await chat_routes.mark_read(conversation.id, session, conversation.account)
-        updates = await dashboard.list_updates(session, Response(), conversation.account)
+        updates = await reads.list_finished_updates(session, conversation.account)
         assert finished not in updates
         conversation.account.notification_channel_id = None
         await chat_routes.create_message(conversation.id, session, "Why?", conversation.account)

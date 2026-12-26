@@ -444,7 +444,7 @@ function stubFetch(
       }
       if (
         [
-          '/api/dashboard/inbox',
+          '/api/inbox/needs-you',
           '/api/oauth/connections',
           '/api/skills',
           '/api/mcp-servers',

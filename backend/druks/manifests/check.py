@@ -1209,7 +1209,7 @@ class Installation:
                     "An app has no picture field. Put 'image' on a file of a record.",
                 )
             if field.is_counted:
-                yield from self.check_counted_field(field, key, None, records)
+                yield from self.check_counted_field(field, key, holder=None, records=records)
             else:
                 yield (
                     key,
@@ -2081,7 +2081,13 @@ class Installation:
     def check_workflow_file(self, workflow):
         """Check one Workflow file, which belongs to no app and has no record."""
         yield from self.check_workflow(
-            workflow, "", None, {}, workflow.instructions, {}, workflow.name
+            workflow,
+            place="",
+            record=None,
+            records={},
+            instructions=workflow.instructions,
+            named={},
+            kind=workflow.name,
         )
         yield from self.check_no_file(
             [
@@ -2100,8 +2106,8 @@ class Installation:
             ],
             "a Workflow file",
         )
-        yield from self.check_finished(workflow, "", None, {}, {})
-        yield from self.check_events_of_people(workflow, "", None, {})
+        yield from self.check_finished(workflow, place="", record=None, records={}, named={})
+        yield from self.check_events_of_people(workflow, place="", record=None, records={})
         yield from self.check_instructions(workflow.instructions, [workflow], {})
 
     def check_workflow(self, workflow, place, record, records, instructions, named, kind):

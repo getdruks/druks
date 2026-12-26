@@ -10,7 +10,7 @@ const pages: WatcherRow = {
   name: 'edited-pages', file: null, isEditable: false,
   label: 'A page changes in Notion', service: 'Notion', schedule: '*/5 * * * *',
   targets: [{ kind: 'App', name: 'marketing', label: 'Notion pages' }],
-  isIdle: false, isPaused: false, pausedBy: null, pausedAt: null,
+  state: 'loaded', isPaused: false, pausedBy: null, pausedAt: null,
   nextPollAt: '2026-12-15T08:01:00Z',
   latestPoll: {
     isFailed: true,
@@ -65,8 +65,8 @@ describe('WatchersPage', () => {
     fireEvent.click(await screen.findByText('Every 5 minutes'))
     const dialog = within(screen.getByRole('dialog', { name: 'Edited pages' }))
     expect(dialog.getByText(/^Polls/).textContent).toBe('Polls Notion every 5 minutes, and starts Marketing · Notion pages.')
-    expect(dialog.getByText('Next poll').nextElementSibling?.textContent).toBe('in 1 minute')
-    expect(dialog.getByText('4 minutes ago').previousElementSibling?.textContent).toBe('Latest poll')
+    expect(dialog.getByText('Next poll').nextElementSibling?.textContent).toBe('in 1m')
+    expect(dialog.getByText('4m ago').previousElementSibling?.textContent).toBe('Latest poll')
     expect(dialog.getByText('Failed.').parentElement?.textContent).toBe('Failed. Notion is not connected.')
     expect(dialog.getByRole('link', { name: 'Open the file' }).getAttribute('href')).toBe('/workflows/edit?watcher=edited-pages')
     fireEvent.click(dialog.getByRole('button', { name: 'Done' }))
@@ -97,7 +97,7 @@ describe('WatchersPage', () => {
   })
 
   it('opens the local file of an idle watcher and offers no pause', async () => {
-    renderWatchers([{ ...mail, targets: [], isIdle: true, latestPoll: null, nextPollAt: null }])
+    renderWatchers([{ ...mail, targets: [], state: 'new', latestPoll: null, nextPollAt: null }])
     fireEvent.click(await screen.findByText('Does not run'))
     expect(within(screen.getByRole('table')).getByText('Nothing takes its event')).toBeTruthy()
     const dialog = within(screen.getByRole('dialog'))
@@ -105,5 +105,22 @@ describe('WatchersPage', () => {
     expect(dialog.getByText('Nothing takes its event')).toBeTruthy()
     expect(dialog.queryByRole('button', { name: 'Pause' })).toBeNull()
     expect(dialog.getByRole('link', { name: 'Open the file' }).getAttribute('href')).toBe('/workflows/edit?file=mail.yaml')
+  })
+
+  it('says that a new watcher starts to run after the next start', async () => {
+    renderWatchers([{ ...mail, state: 'new', latestPoll: null, nextPollAt: null }])
+    fireEvent.click(await screen.findByText('Runs after the next start of Druks'))
+    const dialog = within(screen.getByRole('dialog'))
+    expect(dialog.getByText('Druks runs this watcher after its next start.')).toBeTruthy()
+    expect(dialog.queryByRole('button', { name: 'Pause' })).toBeNull()
+  })
+
+  it('offers the pause and no file for a watcher that has no file now', async () => {
+    renderWatchers([{ ...mail, state: 'removed', file: null }])
+    fireEvent.click(await screen.findByRole('button', { name: 'New mail' }))
+    const dialog = within(screen.getByRole('dialog'))
+    expect(dialog.getByText('This watcher was removed, was replaced or is not valid. Druks stops it at its next start.')).toBeTruthy()
+    expect(dialog.getByRole('button', { name: 'Pause' })).toBeTruthy()
+    expect(dialog.queryByRole('link', { name: 'Open the file' })).toBeNull()
   })
 })

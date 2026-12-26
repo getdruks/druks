@@ -31,6 +31,7 @@ from druks.testing import asgi_client, configure_app_for_test, make_settings
 from fastapi.testclient import TestClient
 from githubkit.exception import RequestError, RequestFailed
 from githubkit.response import Response
+from sqlalchemy import select
 
 
 def _tarball(root: str, files: dict[str, bytes]) -> bytes:
@@ -864,7 +865,14 @@ async def test_a_refused_sync_keeps_the_skills_and_tells_each_admin_once(
 
     assert [skill.name for skill in collection.skills] == ["alpha"]
     received = [
-        await Notification.list_for_account(druks_db, account.id, reason=skills.SYNC_FAILED_REASON)
+        list(
+            await druks_db.scalars(
+                select(Notification).where(
+                    Notification.account_id == account.id,
+                    Notification.reason == skills.SYNC_FAILED_REASON,
+                )
+            )
+        )
         for account in accounts
     ]
     assert [len(notifications) for notifications in received] == [1, 1, 0]
@@ -889,29 +897,24 @@ async def test_a_failed_push_stays_in_each_admins_updates_until_a_successful_syn
     await tasks.sync_skill_collection._function(collection_id=collection.id)
 
     async with asgi_client(header_app(tmp_path)) as client:
-        notices = set()
         for account in (first, second):
             headers = {IDENTITY_HEADER: account.username}
-            [item] = (await client.get("/api/dashboard/updates", headers=headers)).json()
+            [item] = (await client.get("/api/inbox/updates", headers=headers)).json()
             assert item["collection"] == collection.id
             assert "Name or service not known" in item["syncFailure"]
-            assert item["unreadNotification"]
-            notices.add(item["unreadNotification"])
-        assert len(notices) == 2
         member = {IDENTITY_HEADER: "member@example.com"}
-        assert (await client.get("/api/dashboard/updates", headers=member)).json() == []
+        assert (await client.get("/api/inbox/updates", headers=member)).json() == []
         _patch_download(monkeypatch, _tarball("root", TWO_SKILLS))
         await tasks.sync_skill_collection._function(collection_id=collection.id)
         headers = {IDENTITY_HEADER: first.username}
-        assert (await client.get("/api/dashboard/updates", headers=headers)).json() == []
+        assert (await client.get("/api/inbox/updates", headers=headers)).json() == []
         _refused_by_github(monkeypatch)
         await tasks.sync_skill_collection._function(collection_id=collection.id)
-        [item] = (await client.get("/api/dashboard/updates", headers=headers)).json()
+        [item] = (await client.get("/api/inbox/updates", headers=headers)).json()
         assert "502" in item["syncFailure"]
-        assert not item["unreadNotification"]
 
 
-async def test_a_sync_that_waits_for_a_removal_finds_the_collection_gone(
+async def test_a_sync_that_waits_for_a_removal_finds_the_collection_deleted(
     druks_db, monkeypatch, tmp_data_dir
 ):
     skills_dir = get_settings().skills_dir

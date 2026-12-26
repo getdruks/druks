@@ -9,17 +9,16 @@ import { appHome, appLabel } from '../apps/registry'
 import { Button } from '../components/Control'
 import { Page } from '../components/Page'
 import { PageHeading } from '../components/PageHeading'
+import { SearchField } from '../components/SearchField'
 import { cronWords } from '../lib/cron'
 import { dashboardPoll } from '../lib/dashboard'
-import { absDay, calendarDaysSince, relTimeFromIso, secondsSince, secondsUntil } from '../lib/format'
+import { absDay, calendarDaysSince, relTimeFromIso, secondsSince, timeAway } from '../lib/format'
 import { useTimezone } from '../lib/preferences'
 import { editPath, uncapitalize, watcherPath, workflowLabel } from '../lib/workflows'
-import { WorkflowSearch } from './WorkflowsPage'
 import '../agents.css'
 import '../workflows.css'
 
 const watchersKey = ['page', '', 'watchers']
-const relativeTime = new Intl.RelativeTimeFormat('en')
 
 function targetTitle(target: WatcherRow['targets'][number]) {
   if (target.kind === 'Workflow') return workflowLabel(target.name)
@@ -27,13 +26,9 @@ function targetTitle(target: WatcherRow['targets'][number]) {
   return target.label ? `${app} · ${target.label}` : app
 }
 
-function pollTime(at: string) {
-  const seconds = secondsUntil(at)
-  if (seconds <= 0 && seconds > -60) return 'just now'
-  const minutes = Math.ceil(seconds / 60)
-  if (Math.abs(minutes) < 60) return relativeTime.format(minutes, 'minute')
-  if (Math.abs(minutes) < 1440) return relativeTime.format(Math.trunc(minutes / 60), 'hour')
-  return relativeTime.format(Math.trunc(minutes / 1440), 'day')
+function targetPath(target: WatcherRow['targets'][number]) {
+  if (target.kind === 'Workflow') return `/workflows/${target.name}`
+  return target.label ? `/apps/${target.name}/settings/details` : appHome(target.name)
 }
 
 function pollFailure({ latestPoll, service }: WatcherRow) {
@@ -59,8 +54,12 @@ function LatestPoll({ watcher, username }: { watcher: WatcherRow, username: stri
       <span className="wf-sub">{[who && `by ${who}`, when].filter(Boolean).join(', ')}</span>
     </>
   }
-  if (watcher.isIdle || !latestPoll) {
-    return <span className="wf-state wf-state--none"><CircleDashed size={16} aria-hidden="true" />{watcher.isIdle ? 'Does not run' : 'No polls yet'}</span>
+  if (watcher.state === 'new' || !latestPoll) {
+    const isWaiting = watcher.state === 'new' && watcher.targets.length > 0
+    return <>
+      <span className="wf-state wf-state--none"><CircleDashed size={16} aria-hidden="true" />{watcher.state === 'new' ? 'Does not run' : 'No polls yet'}</span>
+      {isWaiting && <span className="wf-sub">Runs after the next start of Druks</span>}
+    </>
   }
   const { isFailed, updatedAt } = latestPoll
   const failure = pollFailure(watcher)
@@ -75,7 +74,8 @@ function LatestPoll({ watcher, username }: { watcher: WatcherRow, username: stri
 function WatcherWindow({ watcher, onClose }: { watcher: WatcherRow, onClose: () => void }) {
   const dialog = useRef<HTMLDialogElement>(null)
   const client = useQueryClient()
-  const { name, targets, isIdle, isPaused, latestPoll, nextPollAt } = watcher
+  const { name, state, targets, isPaused, latestPoll, nextPollAt } = watcher
+  const isNew = state === 'new'
   const failure = pollFailure(watcher)
   const change = useMutation({
     mutationFn: () => api.updateAppSettings({ workflowSettings: { [name]: { schedule_enabled: isPaused } } }),
@@ -83,34 +83,36 @@ function WatcherWindow({ watcher, onClose }: { watcher: WatcherRow, onClose: () 
   })
   useEffect(() => { dialog.current!.showModal() }, [])
 
-  const starts = targets.map((target, index) => {
-    const href = target.kind === 'Workflow' ? `/workflows/${target.name}`
-      : target.label ? `/apps/${target.name}/settings/details` : appHome(target.name)
-    return <Fragment key={index}>
+  const nextPoll = nextPollAt ? timeAway(nextPollAt) : 'None'
+  const starts = targets.map((target, index) => (
+    <Fragment key={index}>
       {index > 0 && (index === targets.length - 1 ? ' and ' : ', ')}
-      <Link className="druks-action-link" href={href}>{targetTitle(target)}</Link>
+      <Link className="druks-action-link" href={targetPath(target)}>{targetTitle(target)}</Link>
     </Fragment>
-  })
+  ))
 
   return (
     <dialog ref={dialog} className="druks-dialog agents-dialog agents-dialog--small wf-alarm nv-watch" aria-labelledby="watcher" onClose={onClose}>
       <header className="agents-dialog-head">
         <div>
           <h2 id="watcher">{workflowLabel(name)}</h2>
-          {isIdle ? <p>Does not run</p> : (
+          {isNew ? <p>Does not run</p> : (
             <p>Polls {watcher.service} {uncapitalize(cronWords(watcher.schedule))}{starts.length > 0 && <>, and starts {starts}</>}.</p>
           )}
         </div>
         <Button variant="quiet" size="compact" iconOnly aria-label="Close" title="Close" onClick={onClose}><X size={16} aria-hidden="true" /></Button>
       </header>
       <div className="agents-dialog-body">
-        {isIdle && !starts.length && <p className="wf-state--failed">Nothing takes its event</p>}
-        {!isIdle && (
+        {isNew && (starts.length
+          ? <p>Druks runs this watcher after its next start.</p>
+          : <p className="wf-state--failed">Nothing takes its event</p>)}
+        {state === 'removed' && <p>This watcher was removed, was replaced or is not valid. Druks stops it at its next start.</p>}
+        {!isNew && (
           <dl>
-            <div><dt>Next poll</dt><dd>{isPaused ? 'Paused' : nextPollAt ? pollTime(nextPollAt) : 'None'}</dd></div>
+            <div><dt>Next poll</dt><dd>{isPaused ? 'Paused' : nextPoll}</dd></div>
             <div><dt>Latest poll</dt><dd>
               {latestPoll ? <>
-                {pollTime(latestPoll.updatedAt)}
+                {timeAway(latestPoll.updatedAt)}
                 <p>{latestPoll.isFailed ? <><b>Failed.</b> {failure}{failure && !failure.endsWith('.') && '.'}</> : 'Polled.'}</p>
               </> : 'No polls yet'}
             </dd></div>
@@ -120,8 +122,8 @@ function WatcherWindow({ watcher, onClose }: { watcher: WatcherRow, onClose: () 
       </div>
       <footer className="agents-dialog-foot">
         <div>
-          {!isIdle && <Button variant="quiet" size="compact" disabled={change.isPending} onClick={() => change.mutate()}>{isPaused ? 'Resume' : 'Pause'}</Button>}
-          <Link className="druks-button druks-button--quiet druks-button--compact" href={watcher.isEditable ? editPath(watcher.file!) : watcherPath(name)}>Open the file</Link>
+          {!isNew && <Button variant="quiet" size="compact" disabled={change.isPending} onClick={() => change.mutate()}>{isPaused ? 'Resume' : 'Pause'}</Button>}
+          {state !== 'removed' && <Link className="druks-button druks-button--quiet druks-button--compact" href={watcher.isEditable ? editPath(watcher.file!) : watcherPath(name)}>Open the file</Link>}
         </div>
         <Button variant="primary" size="compact" onClick={onClose}>Done</Button>
       </footer>
@@ -149,7 +151,7 @@ export function WatchersPage({ username }: { username: string }) {
         title="Watchers"
         description="A watcher polls a service again and again, and starts workflows when something is new."
         icon={<Radar aria-hidden="true" />}
-        actions={<WorkflowSearch label="Search watchers" value={search} onChange={setSearch} />}
+        actions={<SearchField label="Search watchers" value={search} onChange={setSearch} />}
       />
     }>
       {watchers.isPending && <p role="status">Loading watchers…</p>}

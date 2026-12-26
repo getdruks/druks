@@ -69,21 +69,23 @@ while Druks is pre-1.0, a minor bump may break compatibility.
   keeps the screen on in this browser, and the dock has no screen icon.
 - Preferences has the row Notifications only where Slack is connected.
 - The dock of a person who pinned no app has no app tile, where it had every
-  app. The dock shows at most five pinned apps: pin an app in All apps.
+  app. The dock shows at most five pinned apps: pin an app in All apps. A pin
+  after the fifth stays saved, and shows when you remove another one.
 - Watchers is a page of its own in the Studio column, at `/watchers`, in place of
   the list on the Workflows page. An admin sees the latest poll of each watcher
   there, and can pause a watcher.
 - The Inbox has the tab Updates. It lists your workflows that failed and your
   work that waits for a usage limit. For an admin, it also lists each file that
-  is not valid, each watcher whose event no workflow takes, and each skill
-  collection that did not sync. An item leaves when its cause is gone.
+  is not valid, each watcher whose event nothing takes, and each skill
+  collection that did not sync. An item leaves when its cause ends.
 - Updates in the Inbox lists a workflow that finished for a web chat, until you
-  open the chat.
-- The Inbox has the tab Done. It lists each question that you or a coworker
-  answered, and each login notice after someone signed in again, with who did it
+  see it in the chat.
+- The Inbox has the tab Done. It lists each question of a workflow that you or a
+  coworker answered, and each login notice after someone signed in again, with who did it
   and when.
 - The dock has no bell, and Workflows has no list "Needs attention": the Inbox
-  shows what they showed. `POST /api/notifications/read` is removed.
+  shows what they showed. `GET /api/notifications` and
+  `POST /api/notifications/read` are removed.
 
 ## [0.16.0] — 2026-12-24
 

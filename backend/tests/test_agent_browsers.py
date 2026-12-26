@@ -1235,7 +1235,7 @@ async def test_a_sign_in_page_of_another_site_marks_no_profile_signed_out(
     assert not boxes.released
 
 
-async def test_a_signed_out_shared_profile_tells_each_admin_once_until_a_sign_in(
+async def test_a_signed_out_shared_profile_tells_each_admin_once_for_each_sign_out(
     druks_db, account, turn, boxes, chat, saved_window
 ):
     # The first account of an installation is an admin.
@@ -1245,39 +1245,52 @@ async def test_a_signed_out_shared_profile_tells_each_admin_once_until_a_sign_in
     shared_profile = await make_profile(druks_db, None)
     await allow(druks_db, turn, shared_profile)
 
-    for _ in range(2):
-        await chat.post(
-            "/api/browser/navigate", headers=turn.headers, json={"url": "https://atlas.example/"}
+    async def report_sign_out():
+        for path in ("navigate", "sign-in"):
+            answer = await chat.post(
+                f"/api/browser/{path}", headers=turn.headers, json={"url": "https://atlas.example/"}
+            )
+            assert answer.status_code == 200
+
+    def select_notices(recipient):
+        return (
+            select(Notification)
+            .where(Notification.account_id == recipient.id)
+            .order_by(Notification.id)
         )
-        reported = await chat.post(
-            "/api/browser/sign-in",
-            headers=turn.headers,
-            json={"url": "https://atlas.example/"},
-        )
-        assert reported.status_code == 200
-        # The next day, the open notice of each admin stands for the profile.
-        await get_client().delete(f"{SIGNED_OUT_NOTICE_KEY_PREFIX}{shared_profile.id}")
+
+    await report_sign_out()
+    # The next day, the open notice of each admin stands for the profile.
+    await get_client().delete(f"{SIGNED_OUT_NOTICE_KEY_PREFIX}{shared_profile.id}")
+    await report_sign_out()
 
     await druks_db.refresh(shared_profile)
     assert shared_profile.status == BrowserSessionStatus.READY
-    [notification] = await Notification.list_for_account(druks_db, account.id)
+    [notification] = await druks_db.scalars(select_notices(account))
     assert (
         notification.deep_link
         == f"https://druks.example/browsers/profiles/{shared_profile.id}/login"
     )
     assert "atlas.example" in notification.body
     assert account.username not in notification.body
-    [item] = (await chat.get("/api/dashboard/inbox", headers={"X-User": account.username})).json()
-    assert (item["profileId"], item["loginName"]) == (shared_profile.id, shared_profile.site)
+    [item] = (await chat.get("/api/inbox/needs-you", headers={"X-User": account.username})).json()
+    assert (item["profileId"], item["loginLabel"]) == (shared_profile.id, shared_profile.site)
 
-    saved = await save(chat, admin.username, shared_profile, None)
+    saved = await save(chat, admin.username, shared_profile, message_id=None)
 
     assert saved.status_code == 204
     for recipient in (admin, account):
-        [notice] = await Notification.list_for_account(druks_db, recipient.id)
+        [notice] = await druks_db.scalars(select_notices(recipient))
         await druks_db.refresh(notice)
-        assert notice.closed_by == admin.id
-        assert notice.closed_at
+        assert notice.resolved_by == admin.id
+        assert notice.resolved_at
+
+    # The site signs the profile out again on the same day.
+    await report_sign_out()
+    for recipient in (admin, account):
+        resolved, new = await druks_db.scalars(select_notices(recipient))
+        assert resolved.resolved_at
+        assert not new.resolved_at
 
 
 async def test_only_the_person_takes_back_a_permission(druks_db, account, turn, chat):
