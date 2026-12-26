@@ -7,7 +7,7 @@ TASK_QUEUE = "druks_tasks"
 SUBJECT_RUN_QUEUE = "druks_subject_runs"
 # The end of the name of the checkpoint that checks the starts of one pass of a step
 # that starts one workflow for each item of a list. A retry keeps the starts after it.
-FOR_EACH_STEP = ".for_each"
+FOR_EACH_STEP_SUFFIX = ".for_each"
 # A pause holds a chat for hours, so it has its own queue, apart from runs.
 PAUSE_QUEUE = "druks_chat_pauses"
 # Delivery retries on its own schedule, fully decoupled from run lifecycles.

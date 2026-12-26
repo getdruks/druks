@@ -356,18 +356,21 @@ class GitHubEvents(Webhook):
         return await self._publish_pull_request(PullRequestReadyForReview)
 
     async def on_pull_request_review_requested(self) -> Response:
-        return await self._publish_pull_request(PullRequestReviewRequested)
+        # GitHub names no person when it asks a team.
+        reviewer = self.data.get("requested_reviewer") or {}
+        return await self._publish_pull_request(
+            PullRequestReviewRequested,
+            requested_reviewer=reviewer.get("login"),
+            requested_reviewer_id=reviewer.get("id"),
+        )
 
-    async def _publish_pull_request(self, event: type[PullRequestEvent]) -> Response:
+    async def _publish_pull_request(
+        self, event: type[PullRequestEvent], **review_request: str | int | None
+    ) -> Response:
+        """Publish ``event`` with the facts of the pull request of the delivery.
+        ``review_request`` are the facts that only a request for a review has."""
         pull_request = self.data["pull_request"]
         reviewers = pull_request["requested_reviewers"]
-        review_request = {}
-        if event is PullRequestReviewRequested:
-            reviewer = self.data.get("requested_reviewer") or {}
-            review_request = {
-                "requested_reviewer": reviewer.get("login"),
-                "requested_reviewer_id": reviewer.get("id"),
-            }
         repo = _repo_name(self.data)
         head_repo = pull_request["head"]["repo"]
         # GitHub nulls the head repo after the fork is deleted.

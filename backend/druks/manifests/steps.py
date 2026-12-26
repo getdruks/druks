@@ -66,7 +66,7 @@ from druks.apps import App
 from druks.chat.service import start_workflow_conversation
 from druks.core.models import uuid7_str
 from druks.durable import FatalError, Run, RunState
-from druks.durable.constants import FOR_EACH_STEP
+from druks.durable.constants import FOR_EACH_STEP_SUFFIX
 from druks.durable.engine import autocommit_session, bound_session, step_session
 from druks.events.models import Event
 from druks.exceptions import PermissionDenied
@@ -1749,7 +1749,7 @@ def declare_step(
         entries = list(listed)
         pending = list(range(len(listed)))
         while pending:
-            caller, checked = await getattr(self, f"{attribute}{FOR_EACH_STEP}")(
+            caller, checked = await getattr(self, f"{attribute}{FOR_EACH_STEP_SUFFIX}")(
                 [listed[index] for index in pending]
             )
             started = await start_listed(checked, is_called=True)
@@ -1816,7 +1816,7 @@ def declare_step(
     if workflow_file:
         methods |= {f"{attribute}.read": read_call, f"{attribute}.write": write_called_outputs}
         if for_each:
-            methods[f"{attribute}{FOR_EACH_STEP}"] = check_calls
+            methods[f"{attribute}{FOR_EACH_STEP_SUFFIX}"] = check_calls
         run, try_answer = run_called, try_called
     elif instruction or (step_file and step_file.prompt):
         methods |= {f"{attribute}.read": read, f"{attribute}.write": write_agent_answer}

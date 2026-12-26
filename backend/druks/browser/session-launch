@@ -9,14 +9,16 @@ const path = require("node:path");
 const { spawn } = require("node:child_process");
 
 const { chromium } = require("/opt/druks-browser/node_modules/playwright");
-const { READ_ONLY_PATH, keepReadOnly, readLogin } = require("./session-state");
+const {
+  CDP_URL,
+  CHROME_PATH,
+  READ_ONLY_PATH,
+  SESSION_ROOT,
+  keepReadOnly,
+  readLogin,
+} = require("./session-state");
 
-const SESSION_ROOT = "/work/session";
 const PROFILE_PATH = path.join(SESSION_ROOT, "profile");
-// Real Google Chrome, spawned with no driver. A login gate reads the
-// Chromium-vs-Chrome brand split, and the switches and debugger of a driver.
-const CHROME_PATH = "/opt/google/chrome/chrome";
-const CDP_URL = "http://127.0.0.1:9222";
 // Where Druks finds PinchTab.
 const PINCHTAB_PORT = 9867;
 const DISPLAY_SOCKET = "/tmp/.X11-unix/X99";
