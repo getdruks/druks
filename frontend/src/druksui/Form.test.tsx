@@ -5,7 +5,7 @@ import { Route, Router, Switch } from 'wouter'
 import { memoryLocation } from 'wouter/memory-location'
 
 import { ApiError, api } from '../api/client'
-import type { Action, App, Block, Field, Operation, PageEntry, PageSnapshot } from '../api/types'
+import type { Action, App, Block, CardBlock, Field, Operation, PageEntry, PageSnapshot } from '../api/types'
 import { Page } from '../components/Page'
 import { ActionMessageProvider } from '../components/MessageBar'
 import { AppPage } from './AppPage'
@@ -436,6 +436,41 @@ describe('a form on a cached page', () => {
     expect(screen.getByDisplayValue('Fan noise')).toBe(input)
     expect(document.activeElement).toBe(input)
     expect(input.closest('.page-shell')?.scrollTop).toBe(90)
+  })
+})
+
+describe('a form under blocks that come and go', () => {
+  function card(title: string): CardBlock {
+    return { block: 'card', title, description: '', blocks: [], controls: [] }
+  }
+
+  function comments(thread: CardBlock[]): Block {
+    return {
+      block: 'section',
+      title: 'Comments',
+      name: 'comments',
+      controls: [],
+      follows: null,
+      blocks: [...thread, form([BODY])],
+    }
+  }
+
+  it.each([
+    { change: 'a card comes above it', before: [form([BODY])], after: [card('What happened'), form([BODY])] },
+    { change: 'the card above it goes', before: [card('What happened'), form([BODY])], after: [form([BODY])] },
+    {
+      change: 'a second comment comes above it',
+      before: [comments([card('First')])],
+      after: [comments([card('First'), card('Second')])],
+    },
+  ])('keeps the typed text when $change', ({ before, after }) => {
+    const { rerender } = renderBlocks(before)
+    const input = screen.getByLabelText(/Note/)
+    fireEvent.change(input, { target: { value: 'Fan noise' } })
+
+    rerender(<Blocks blocks={after} />)
+
+    expect(screen.getByDisplayValue('Fan noise')).toBe(input)
   })
 })
 
