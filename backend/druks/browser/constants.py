@@ -22,8 +22,8 @@ RECORDING_DAYS = 7
 RECORDINGS_LISTED = 100
 # The player waits no longer than this between two entries, so nobody watches a still page.
 MAX_PLAYED_GAP_SECONDS = 3
-# An agent call's browser keeps only this Redis record, under the call's key:
-# the box and the bridge's token. The tools refuse the key once the record is gone.
+# An agent call's browser keeps its state only in this Redis record, under the call's
+# key. The tools refuse the key once the record is gone.
 AGENT_BROWSER_KEY_PREFIX = "agent_browser:"
 # The browser of a chat ends this long after its last tool call: its Redis key lapses.
 CHAT_BROWSER_IDLE_SECONDS = 15 * 60
@@ -69,8 +69,8 @@ READ_ONLY_MESSAGE = (
     "only. Read only is a switch of the profile in Browsers. The person turns it off on a "
     "profile of their own, and an admin on a shared one."
 )
-# Added to the answer of browser_navigate in a chat when nobody is signed in to the
-# profile that the person has for the site. The page then opens with no profile.
+# Added to the answer of browser_navigate when nobody is signed in to the profile for
+# the site. The page then opens with no profile.
 NOT_SIGNED_IN_MESSAGE = (
     "Nobody is signed in to the browser profile for {site}, so the page opened with nobody "
     "signed in. When the task needs a sign-in, call browser_sign_in. It asks the person to "

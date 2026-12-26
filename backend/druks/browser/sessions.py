@@ -284,9 +284,9 @@ def get_launch_options(
     """The launcher's environment and proxy for a borrowed browser. ``client``
     starts beside Chrome and answers only ``token``. It opens only ``site``, or each
     public address when there is none. A browser with no site uses no proxy. The
-    browser of a chat names ``EACH_HOST`` as its site: it opens each public address,
-    and it uses the proxy as the browser of a site does. A recorded browser records
-    the screen while the agent works."""
+    browser of a chat or of a step of a workflow names ``EACH_HOST`` as its site: it
+    opens each public address, and it uses the proxy as the browser of a site does. A
+    recorded browser records the screen while the agent works."""
     env: dict[str, str] = {}
     if client:
         env["DRUKS_BROWSER_CLIENT"] = client
@@ -373,8 +373,8 @@ async def seed_state(browser, profile: BrowserProfile) -> None:
 
 async def add_login(browser, profile: BrowserProfile) -> None:
     """Add the profile's login to a browser that runs. The browser does not restart,
-    and its open pages and its other logins stay. With Read only on, the browser of a
-    chat then drops each request to a domain of the login that is not a GET."""
+    and its open pages and its other logins stay. With Read only on, the browser then
+    drops each request to a domain of the login that is not a GET."""
     await seed_state(browser, profile)
     command = [f"{SESSION_ROOT}/session-state", "add", profile.id]
     if profile.is_read_only:

@@ -1676,9 +1676,10 @@ of the run:
 
 An own profile wins over a shared one in every state. Among profiles of the same
 kind that fit the site, the profile for the longer site wins. When the own
-profile is Stale or Needs login, the run stops with an error. It does not use the
-shared profile. The unattended account follows the same rule. Its scheduled runs
-use its own profile first, then the shared one.
+profile is Stale or Needs login, Druks does not use the shared profile. The run
+stops with an error, unless it asks the person, as the next paragraph says. The
+unattended account follows the same rule. Its scheduled runs use its own profile
+first, then the shared one.
 
 The agent of a workflow that a person started uses a profile of that person only
 after the person allows that workflow. The first time, the workflow waits with a
@@ -1805,6 +1806,10 @@ Druks sends these notifications:
   run's page. Druks sends it again when that time changes and is still more than
   six hours away. A run with an active chat reports the wait in that chat. A run
   that a schedule started in a chat does both.
+- **Workflow finished.** A workflow finished in a web chat that Druks
+  [made for it](chat.md#start-a-workflow-from-a-chat). The notification links to
+  that chat, where the agent gives the result. A failure and a wait for a usage
+  limit of such a workflow also send their notifications.
 - **Run waits for an answer.** A run with a subject, which no chat started, parked
   on a gate. For a gate that you answer in Druks, the notification has buttons
   and a link to the run. A run that a chat started asks in that chat. A question

@@ -564,8 +564,8 @@ ask again in the chat.
 ### An agent gets "No turn runs in this conversation"
 
 In a chat, a browser tool works only while a turn runs. A schedule gets "A
-schedule gets no browser". Outside Chat, only the agent of an instruction of a
-manifest file gets a browser.
+schedule gets no browser". Outside Chat, only the agent of an instruction with
+`browser` gets a browser.
 
 ### The sign-in window closes and says why
 

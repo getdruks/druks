@@ -429,8 +429,9 @@ async def browser_sign_in(
     the site, or the site signed the profile out. The browser stays open. In a chat, the
     answer says what to tell the person, and you end your turn. In a step of a workflow,
     the answer tells you to end your turn when Druks can ask the person of the workflow:
-    the step then starts again after the sign-in. For a shared profile, and when no
-    person started the workflow, Druks asks nobody, and the answer says so."""
+    the step then starts again after the sign-in. For a shared profile that the site
+    signed out, and when no person started the workflow, Druks asks nobody, and the
+    answer says so."""
     host = get_page_host(url)
     if conversation:
         person = conversation.account

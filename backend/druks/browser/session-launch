@@ -37,10 +37,11 @@ if (fs.existsSync(PROXY_PATH)) {
 }
 // A read-only borrow drops every request that is not a GET, in the browser.
 const isReadOnly = process.env.DRUKS_BROWSER_READ_ONLY === "1";
-// The browser of a chat holds more than one login, so it drops only the requests to the
-// domains of a login with Read only on. Druks sets this for such a browser: the site of
-// each read-only login that the browser starts with, by profile id. session-state keeps
-// the domains of each login, also of one that it adds later.
+// The browser of a chat or of a step of a workflow holds more than one login, so it
+// drops only the requests to the domains of a login with Read only on. Druks sets this
+// for such a browser: the site of each read-only login that the browser starts with, by
+// profile id. session-state keeps the domains of each login, also of one that it adds
+// later.
 const readOnlyLogins = JSON.parse(process.env.DRUKS_BROWSER_READ_ONLY_LOGINS || "null");
 // The client druks starts beside Chrome for a borrow. It answers only this token
 // and opens only the session's site. The site "*" is each host, for a session with no site.
@@ -654,7 +655,7 @@ async function main() {
     // Playwright attaches here, before a site opens. session-state attaches again
     // for the moment that it adds or reads a login. At each other time, the window
     // has no driver for a site to read, except the fence of a read-only borrow and of
-    // the browser of a chat. The recorder is no driver that a site can read.
+    // a browser with more than one login. The recorder is no driver that a site can read.
     const browser = await chromium.connectOverCDP(CDP_URL);
     const [context] = browser.contexts();
     if (readOnlyLogins) {
@@ -676,8 +677,8 @@ async function main() {
       });
     }
     if (isReadOnly || readOnlyLogins) {
-      // The route covers every tab, popup, worker, and service worker of the context. The
-      // browser of a chat keeps it for a read-only login that the person allows later.
+      // The route covers every tab, popup, worker, and service worker of the context. A
+      // browser with more than one login keeps it for a read-only login that it gets later.
       await context.route("**/*", (route) => {
         const request = route.request();
         if (request.method() === "GET") {

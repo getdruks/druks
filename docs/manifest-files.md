@@ -2925,7 +2925,8 @@ The check refuses each other template: a filter, a second read, text around the
 braces, a name that is no input and no field, a value of another type, and a
 `many` value. Each place that shows the agent of such a workflow says that the
 agent comes from the input or the field. The page of an agent counts each
-workflow that worked as that agent.
+workflow that worked as that agent. A workflow that a chat with an agent
+started counts for the agent of that chat.
 
 Each step that an agent answers then works as that agent: an `instruction`
 step, and a `uses` step on a Step file with a `prompt`. The agent reads its
@@ -3008,12 +3009,12 @@ services that it needs: see
 
 When the browser starts, Druks puts in it each login that the workflow can
 use. They are the Ready [browser profiles](configuration.md#browser-profiles)
-of the account of the run that allow the workflow, and each Ready shared
+of the account of the workflow that allow the workflow, and each Ready shared
 profile for a site where that person has no profile of their own. A person who
 starts the workflow, also with the tool `start_<file name>`, is the account of
-the run. So is a person who makes a [schedule](chat.md#schedules) in a chat
-with `create_schedule` that calls that tool. A run that no person started uses
-only the shared profiles.
+the workflow. So is a person who makes a [schedule](chat.md#schedules) in a
+chat with `create_schedule` that calls that tool. A workflow that no person
+started uses only the shared profiles.
 
 A person allows a workflow on a profile one time. When the agent opens a page
 of a site where the person has a Ready profile that does not allow the
@@ -3023,10 +3024,13 @@ that the task needs, or a site signed a login out, the agent calls
 `browser_sign_in`. The workflow then waits with a link to the sign-in window.
 After the answer, the step runs again from its start. For a shared profile
 that a site signed out, the admins get a notification, and the workflow does
-not wait.
+not wait. When the agent asks for a sign-in to a site whose shared profile is
+not Ready, Druks asks the person who started the workflow to sign in to a
+profile of their own.
 
 **Read only** holds for each login by itself: the browser drops each request
-that is not a GET to the site of a profile with **Read only** on. A new profile
+that is not a GET to a domain of a login with **Read only** on.
+[Browser](chat.md#browser) says which domains a login has. A new profile
 has **Read only** on. Turn it off in **Browsers** before an instruction sends.
 For a site that loads its data with POST, such as LinkedIn, turn it off before
 an instruction reads too. When the step ends, Druks saves the state of each
@@ -3107,6 +3111,12 @@ from the key of the row, an input or `actor` acts as that person. Each other
 step acts as the App. A Step file without a `github` input uses the App token
 of the calling workflow. Git in an instruction step commits as the bot of the
 App and credits the person of a sign-in as co-author.
+
+In a workflow with `agent`, the agent can bring one more GitHub token. When the
+workflow gives the box of a step no GitHub token and the agent lists `github`
+in its services, the box holds the GitHub sign-in of the account of the
+workflow, with all that the sign-in permits, as in a chat. `services: []` on
+the step keeps it out.
 
 When the App does not cover the repository, a step that acts as the App
 clones a public repository without a token. Druks stops such a step before

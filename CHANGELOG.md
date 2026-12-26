@@ -15,7 +15,11 @@ while Druks is pre-1.0, a minor bump may break compatibility.
 - **`access: [github]` is now `access: [github.write]`.** GitHub gives the
   names `read` and `write`, and the check refuses `github` alone.
 - **A `RepoWorkspace` whose box writes to GitHub says
-  `github_access = "write"`.** Its token only reads without it.
+  `github_access = "write"`.** Its token only reads without it. An override of
+  `get_secrets` passes `access=cls.github_access` in its GitHub secret, and a
+  GitHub `SandboxMcpServer` whose tools write says `access="write"`.
+- **An override of `Authentication.issue_token` takes `access` and `sign_in`.**
+  Druks passes `access` in each call.
 - **The `browser` of an instruction of a manifest file has no `site`, no
   `anonymous` and no `persist`.** The browser opens each address, with the
   login of each browser profile that the workflow can use, and Druks saves

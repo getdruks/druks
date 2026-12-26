@@ -204,7 +204,8 @@ class McpServer:
 class SandboxSecret:
     """A secret that a workspace's box holds as a placeholder. ``secret_id`` names the vault
     row that the issuer answers from. ``resources`` names what its one token covers: the
-    repositories of an App key, or the scopes of a sign-in. ``access`` is the level of a
+    repositories of an App key, or the scopes of a sign-in. With an ``access``, the service
+    of a sign-in reads them, as it reads those of its App key. ``access`` is the level of a
     token that its service gives at more than one level. A ``host`` makes it a custom
     entry: the proxy swaps the placeholder in the request header at that host. The box
     reads the placeholder from ``name.upper()``. Drukbox knows ``github.com``, which is its

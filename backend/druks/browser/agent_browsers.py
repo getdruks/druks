@@ -357,7 +357,7 @@ class AgentBrowser:
                 async with sandbox_client.attach(host_id=self.host_id) as box:
                     await sessions.add_login(box, login)
             except (exceptions.BrowserLaunchError, asyncssh.Error, OSError, HostGone) as error:
-                # The browser of a step fails its step, as a borrowed browser does.
+                # In a step, the tool answers with the error.
                 if not self.conversation_id:
                     raise
                 # A browser of a chat that cannot take the login is dead. The new one

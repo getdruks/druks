@@ -598,19 +598,19 @@ Phone calls and an app's public Bot never ask.
 
 A workflow that no chat started gets a chat too, when it has a saved agent and
 outputs: an event, a schedule, a change of a row or a page started it. Druks makes
-a conversation with that agent for the account of the run. Its first message gives
-the title of the workflow, what the run is about, and a link to the run. The run
-then reports there as a run that a chat started, and the agent tells you the
-result. Answer there to ask the agent about it. A workflow that a `uses` step
-started gets no chat, because the step takes its outputs.
+a conversation with that agent for the account of the workflow. Its first message
+gives the title of the workflow, what the workflow is about, and a link to its
+page. The workflow then reports there as a workflow that a chat started, and the
+agent tells you the result. Answer there to ask the agent about it. A workflow
+that a `uses` step started gets no chat, because the step takes its outputs.
 
 When Slack is connected and you signed in to Slack, the first message goes where
 your [notifications](configuration.md#notifications) go: your notification
 channel, or else your direct message with the bot. The thread under that message
-is the conversation, and each run gets its own thread. In each other case, the
-conversation is a web chat. There, a notification tells you of the result, with a
-link to the chat. A question, a failure and a wait for quota keep their
-notifications.
+is the conversation, and each start of the workflow gets its own thread. In each
+other case, the conversation is a web chat. There, a notification tells you of
+the result, with a link to the chat. A question, a failure and a wait for quota
+keep their notifications.
 
 ## Questions
 
