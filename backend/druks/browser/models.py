@@ -29,6 +29,58 @@ if TYPE_CHECKING:
     from druks.browser.agent_browsers import AgentBrowser
 
 
+def _get_storage_state(stored: SecretBytes | None) -> dict:
+    """The storage state in ``stored``, as Playwright keeps it: the cookies, and the
+    storage of each origin. An owner with no sign-in has an empty one."""
+    if stored:
+        return json.loads(stored.decrypt())
+    return {"cookies": [], "origins": []}
+
+
+def _is_served(host: str, site: str) -> bool:
+    """Whether the site serves the host: the host is the site, or a subdomain of it."""
+    return host == site or host.endswith(f".{site}")
+
+
+def _get_cookie_key(cookie: dict) -> tuple[str, str, str]:
+    """What a browser knows a cookie by: a new cookie with the same three replaces it."""
+    return cookie["name"], cookie["domain"], cookie["path"]
+
+
+def _uses_cookie(sites: Collection[str], cookie: dict) -> bool:
+    """Whether a page of one of the sites gets the cookie. A page of a subdomain of a site
+    is a page of that site. A cookie whose domain starts with a dot also goes to each page
+    below that domain. A cookie with no dot goes only to the pages of its own host."""
+    is_for_subdomains = cookie["domain"].startswith(".")
+    host = cookie["domain"].removeprefix(".").lower()
+    return any(
+        _is_served(host, site) or (is_for_subdomains and _is_served(site, host)) for site in sites
+    )
+
+
+def _uses_origin(sites: Collection[str], origin: dict) -> bool:
+    """Whether one of the sites serves the origin of this storage."""
+    host = urlsplit(origin["origin"]).hostname or ""
+    return any(_is_served(host, site) for site in sites)
+
+
+def _get_used_part(state: dict, sites: Collection[str]) -> dict:
+    """The part of a storage state that the sites use: each cookie that a page of one of
+    them gets, and the storage of each origin that one of them serves."""
+    return {
+        "cookies": [cookie for cookie in state["cookies"] if _uses_cookie(sites, cookie)],
+        "origins": [origin for origin in state["origins"] if _uses_origin(sites, origin)],
+    }
+
+
+def _get_unused_part(state: dict, sites: Collection[str]) -> dict:
+    """The part of a storage state that none of the sites uses."""
+    return {
+        "cookies": [cookie for cookie in state["cookies"] if not _uses_cookie(sites, cookie)],
+        "origins": [origin for origin in state["origins"] if not _uses_origin(sites, origin)],
+    }
+
+
 class BrowserProfile(Base, Uuid7Pk, SoftDelete):
     """A browser profile: the login of one owner for one site, and the rules for its
     use. It belongs to one person, or to nobody: then it is the shared profile of the
@@ -335,50 +387,6 @@ class BrowserProfile(Base, Uuid7Pk, SoftDelete):
         await self.session.flush()
 
 
-def _get_storage_state(stored: SecretBytes | None) -> dict:
-    """The storage state in ``stored``, as Playwright keeps it: the cookies, and the
-    storage of each origin. An owner with no sign-in has an empty one."""
-    if stored:
-        return json.loads(stored.decrypt())
-    return {"cookies": [], "origins": []}
-
-
-def _is_served(host: str, site: str) -> bool:
-    """Whether the site serves the host: the host is the site, or a subdomain of it."""
-    return host == site or host.endswith(f".{site}")
-
-
-def _get_cookie_key(cookie: dict) -> tuple[str, str, str]:
-    """What a browser knows a cookie by: a new cookie with the same three replaces it."""
-    return cookie["name"], cookie["domain"], cookie["path"]
-
-
-def _get_part(state: dict, sites: Collection[str], *, is_used: bool = True) -> dict:
-    """The part of a storage state that the sites use, or with ``is_used`` off, the part
-    that none of them uses. A site uses each cookie that a page of it gets, and the
-    storage of each origin that it serves."""
-
-    def uses_cookie(cookie: dict) -> bool:
-        # A page of a subdomain of a site is a page of that site. A cookie whose domain
-        # starts with a dot also goes to each page below that domain. A cookie with no
-        # dot goes only to the pages of its own host.
-        is_for_subdomains = cookie["domain"].startswith(".")
-        host = cookie["domain"].removeprefix(".").lower()
-        return any(
-            _is_served(host, site) or (is_for_subdomains and _is_served(site, host))
-            for site in sites
-        )
-
-    def uses_origin(origin: dict) -> bool:
-        host = urlsplit(origin["origin"]).hostname or ""
-        return any(_is_served(host, site) for site in sites)
-
-    return {
-        "cookies": [cookie for cookie in state["cookies"] if uses_cookie(cookie) == is_used],
-        "origins": [origin for origin in state["origins"] if uses_origin(origin) == is_used],
-    }
-
-
 class BrowserState(Base, Uuid7Pk):
     """The saved state of the browser of one owner: a person, or nobody, and then it is
     the state of the shared browser of the installation. It is one storage state, with
@@ -432,7 +440,7 @@ class BrowserState(Base, Uuid7Pk):
         )
         state = _get_storage_state(stored)
         if not is_sign_in:
-            state = _get_part(state, {profile.site for profile in profiles})
+            state = _get_used_part(state, {profile.site for profile in profiles})
         return json.dumps(state).encode()
 
     async def write(
@@ -446,9 +454,9 @@ class BrowserState(Base, Uuid7Pk):
         whose person signed in after that time. What only the other profiles of the
         owner use stays."""
         new = json.loads(new_state)
-        login = _get_part(new, [profile.site])
+        login = _get_used_part(new, [profile.site])
         old = _get_storage_state(self.storage_state)
-        kept = _get_part(old, [profile.site], is_used=False)
+        kept = _get_unused_part(old, [profile.site])
         sign_ins = await profile.get_sibling_sign_ins()
         if loaded_at:
             # A time has no part of a second, so a sign-in in the second of the load
@@ -458,7 +466,8 @@ class BrowserState(Base, Uuid7Pk):
                 for site, signed_in_at in sign_ins.items()
                 if signed_in_at and signed_in_at >= loaded_at
             ]
-            newer = _get_part(_get_part(old, [profile.site]), newer_sites)
+            old_login = _get_used_part(old, [profile.site])
+            newer = _get_used_part(old_login, newer_sites)
             cookies = {_get_cookie_key(cookie) for cookie in newer["cookies"]}
             origins = {origin["origin"] for origin in newer["origins"]}
             login = {
@@ -471,8 +480,8 @@ class BrowserState(Base, Uuid7Pk):
             }
             parts = [kept, newer, login]
         else:
-            kept = _get_part(kept, sign_ins)
-            rest = _get_part(new, [profile.site, *sign_ins], is_used=False)
+            kept = _get_used_part(kept, sign_ins)
+            rest = _get_unused_part(new, [profile.site, *sign_ins])
             parts = [kept, login, rest]
         merged = {
             "cookies": [cookie for part in parts for cookie in part["cookies"]],
@@ -486,7 +495,7 @@ class BrowserState(Base, Uuid7Pk):
         sign-in service goes too, because Druks does not know which profile it was for.
         What another profile of the owner uses stays."""
         stored = _get_storage_state(self.storage_state)
-        kept = _get_part(stored, await profile.get_sibling_sign_ins())
+        kept = _get_used_part(stored, await profile.get_sibling_sign_ins())
         self.storage_state = json.dumps(kept).encode()  # type: ignore[assignment] — the column takes plaintext in, hands SecretBytes back
         await self.session.flush()
 
