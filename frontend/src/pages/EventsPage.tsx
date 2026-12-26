@@ -428,8 +428,13 @@ function ActivityDetail({ event }: { event: FeedItem }) {
     .flatMap(([name, value]): [string, string][] => {
       if (typeof value === 'string' || typeof value === 'number') return [[name, String(value)]]
       if (value && typeof value === 'object' && !Array.isArray(value)) {
+        // An answer holds the id of the option that the person chose. Its words come from the recorded question.
+        const questions = name === 'answers' ? event.payload.questions ?? [] : []
         return Object.entries(value).filter(([, answer]) => typeof answer === 'string')
-          .map(([field, answer]) => [`${name} · ${field}`, answer as string])
+          .map(([field, answer]) => {
+            const option = questions.find((question) => question.id === field)?.options.find((choice) => choice.id === answer)
+            return [`${name} · ${field}`, option?.label ?? answer as string]
+          })
       }
       return []
     })
@@ -456,6 +461,10 @@ function ActivityDetail({ event }: { event: FeedItem }) {
       {typeof request.context === 'string' && request.context && <Markdown source={request.context} />}
       {/* A recorded request runs nothing, so each button and input in it is disabled. */}
       {Array.isArray(request.context) && <fieldset disabled className="activity-request-context"><AppPagesProvider app={event.app}><Blocks blocks={request.context} /></AppPagesProvider></fieldset>}
+      {request.editable_texts?.map((text) => <div key={text.name}>
+        <p className="activity-muted">{text.label}</p>
+        {text.type === 'markdown' ? <Markdown source={text.value} /> : <p className="activity-request-text">{text.value}</p>}
+      </div>)}
       {request.questions?.map((question) => <div key={question.id}>
         <p>{question.prompt}</p><ul>{question.options.map((option) => <li key={option.id}>{option.label}</li>)}</ul>
       </div>)}

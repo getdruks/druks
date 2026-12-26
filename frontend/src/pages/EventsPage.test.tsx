@@ -323,6 +323,47 @@ it('shows a recorded block context through the app pages, with no status it neve
   expect(within(request).getByRole('button', { name: 'Archive' }).closest('fieldset')?.disabled).toBe(true)
 })
 
+it('shows each recorded text of an approval as it was, with no input to change it', async () => {
+  history.mockResolvedValue({ items: [{ ...result, topic: 'workflow.parked', payload: {
+    run: 'run-ten', gate: 'ask', input_requested_at: '2026-09-09T15:00:00.123456Z', input_request: {
+      presentation: 'in_app', label: 'Review', approves: 'approval', questions: [],
+      controls: [{ id: 'continue', label: 'Approve', note_required: false }],
+      editable_texts: [
+        { name: 'post', label: 'Post', type: 'markdown', max_length: 3000, value: 'The **pump** ran hot.' },
+        { name: 'caption', label: 'Caption', type: 'text', max_length: 280, value: 'Pump A ran *hot*.\nWe fixed it.' },
+      ],
+    },
+  } }], cursor: '10:20:10', nextCursor: null })
+  mount()
+  fireEvent.click(await screen.findByRole('button', { name: /Pump A.*Input requested/ }))
+
+  const request = await screen.findByRole('region', { name: 'Recorded request' })
+  expect(within(request).getByText('Post')).toBeTruthy()
+  const markdown = within(request).getByText('pump')
+  expect(markdown.tagName).toBe('STRONG')
+  expect(markdown.closest('p')?.textContent).toBe('The pump ran hot.')
+  expect(within(request).getByText('Caption')).toBeTruthy()
+  expect(within(request).getByText(/We fixed it/).textContent).toBe('Pump A ran *hot*.\nWe fixed it.')
+  expect(within(request).queryByRole('textbox')).toBeNull()
+})
+
+it('shows the words of a chosen option in place of its id', async () => {
+  history.mockResolvedValue({ items: [{ ...result, topic: 'workflow.running', payload: {
+    run: 'run-ten', gate: 'review', input_requested_at: '2026-09-09T15:00:00.123456Z',
+    questions: [{ id: 'placement', prompt: 'Where does the summary go?', options: [
+      { id: 'top', label: 'Above the note', recommended: true },
+      { id: 'bottom', label: 'Below the note', recommended: false },
+    ] }],
+    result: { action: 'approve', answers: { placement: 'top' }, note: '', answered_by: '' },
+  } }], cursor: '10:20:10', nextCursor: null })
+  mount()
+  fireEvent.click(await screen.findByRole('button', { name: /Pump A.*Response received/ }))
+
+  const response = screen.getByRole('region', { name: 'Recorded response' })
+  expect(within(response).getByText('answers · placement').nextElementSibling?.textContent).toBe('Above the note')
+  expect(within(response).queryByText('top')).toBeNull()
+})
+
 it('retries the exact saved artifact and replaces it on another selection', async () => {
   history.mockResolvedValue({ items: [result, { ...result, id: 'event:9', seq: 9, payload: { ...result.payload, artifact_id: 'saved-nine' }, subjectKey: 'Pump B' }], cursor: '10:20:10', nextCursor: null })
   artifact.mockRejectedValueOnce(new Error('Offline'))
