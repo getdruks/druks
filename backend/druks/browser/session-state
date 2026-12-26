@@ -11,6 +11,8 @@ const path = require("node:path");
 const { chromium } = require("/opt/druks-browser/node_modules/playwright");
 
 const SESSION_ROOT = "/work/session";
+// Real Google Chrome, which the launcher spawns with no driver. A login gate reads the
+// Chromium-vs-Chrome brand split, and the switches and debugger of a driver.
 const CHROME_PATH = "/opt/google/chrome/chrome";
 const CDP_URL = "http://127.0.0.1:9222";
 
@@ -196,7 +198,14 @@ async function main() {
 }
 
 // The launcher reads the logins that a browser starts with through this file.
-module.exports = { READ_ONLY_PATH, keepReadOnly, readLogin };
+module.exports = {
+  CDP_URL,
+  CHROME_PATH,
+  READ_ONLY_PATH,
+  SESSION_ROOT,
+  keepReadOnly,
+  readLogin,
+};
 
 if (require.main === module) {
   main().catch((error) => {

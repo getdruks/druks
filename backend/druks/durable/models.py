@@ -30,7 +30,7 @@ from druks.database import get_session
 from druks.durable.constants import (
     ANSWER_CLAIM_KEY,
     ANSWER_CLAIM_SECONDS,
-    FOR_EACH_STEP,
+    FOR_EACH_STEP_SUFFIX,
     NOTIFICATIONS_QUEUE,
     RUN_QUEUE,
     STEP_CHANGED_WORKFLOW,
@@ -1058,7 +1058,7 @@ class Run(Base):
         # steps before it keep their results.
         if step_change := await self.get_step_change():
             start_step = step_change.inputs[1]
-        elif own_steps and own_steps[-1]["function_name"].endswith(FOR_EACH_STEP):
+        elif own_steps and own_steps[-1]["function_name"].endswith(FOR_EACH_STEP_SUFFIX):
             # The run stopped in a step that waits for more than one called run. The fork
             # goes to the first wait and keeps each start, so a called run that finished
             # keeps its result. DBOS gives a kept start the id of another run only at the
