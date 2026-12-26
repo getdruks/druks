@@ -5,7 +5,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { Link } from 'wouter'
 
 import { App } from './App'
-import { api, identityApi } from './api/client'
+import { api, ApiError, identityApi } from './api/client'
 import type { Identity, App as InstalledApp, PersonalSettings } from './api/types'
 import { registerAppUI } from './apps/registry'
 import { Page } from './components/Page'
@@ -14,8 +14,8 @@ import { pageQueryKey } from './druksui/pages'
 import { ActionMessageContext } from './lib/shell'
 
 vi.mock('./apps', () => ({}))
-vi.mock('./api/client', () => ({
-  ApiError: class extends Error {},
+vi.mock('./api/client', async (importOriginal) => ({
+  ...(await importOriginal<typeof import('./api/client')>()),
   api: {
     inboxWaiting: vi.fn(),
     needsYouItems: vi.fn(),
@@ -281,7 +281,7 @@ describe('Inbox', () => {
       },
     }))
     vi.mocked(api.answerGate).mockReset().mockImplementation(async (run, { control }) => {
-      vi.mocked(api.getGate).mockRejectedValueOnce(new Error('Closed'))
+      vi.mocked(api.getGate).mockRejectedValueOnce(new ApiError('Closed', 409, null))
       const message = control === 'request_changes' ? 'Changes requested for **Launch video**.'
         : control === 'stop' ? '**Launch video** rejected.' : '**Launch video** approved.'
       return { run, parkedAt, result: 'answered', message }
@@ -1042,7 +1042,7 @@ describe('command center navigation', () => {
     })
     vi.mocked(api.answerGate).mockImplementation(async () => {
       // The workflow takes the answer, so the next read finds the gate closed.
-      vi.mocked(api.getGate).mockRejectedValue(new Error('Run review is not parked on a gate.'))
+      vi.mocked(api.getGate).mockRejectedValue(new ApiError('Run review is not parked on a gate.', 409, null))
       return { run: 'review', parkedAt, result: 'answered', message: 'Answer sent for **Notes**.' }
     })
     renderApp('/notes/review')

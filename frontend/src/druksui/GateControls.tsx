@@ -7,7 +7,6 @@ import { api, ApiError } from '../api/client'
 import type { SubjectStatus } from '../api/types'
 import { Button } from '../components/Control'
 import { EmptyState } from '../components/EmptyState'
-import { MessageText } from '../components/MessageBar'
 import { RelTime } from '../components/RelTime'
 import { InAppReview } from '../components/RunControls'
 import { refreshInbox, updatesQuery } from '../lib/inbox'
@@ -88,19 +87,24 @@ export function GateControls({ run, expected, onAnswer }: { run: string; expecte
   const { showMessage } = useContext(ActionMessageContext)
   const { timezone, absDay, clockTime } = useFormatters()
   const queryClient = useQueryClient()
-  const { path, base } = useRawLocation()
+  const { path, search, base } = useRawLocation()
   const [, navigate] = useLocation()
-  // The round that Druks has the answer of, and what Druks said about the answer.
-  const [answered, setAnswered] = useState<{ parkedAt: string; message: string } | null>(null)
+  // The round whose answer is on its way to Druks, and the round that Druks has the answer of.
+  const [sendingRound, setSendingRound] = useState<string | null>(null)
+  const [answeredRound, setAnsweredRound] = useState<string | null>(null)
   const gateQuery = { queryKey: ['gate', run], queryFn: () => api.getGate(run) }
   const gate = useQuery({ ...gateQuery, retry: false, refetchOnMount: 'always' })
 
   // The read after an answer finds the run resumed and reports a closed gate.
-  if (answered && (!gate.data || gate.data.parkedAt === answered.parkedAt))
-    return <p role="status"><MessageText text={answered.message} /></p>
+  if (answeredRound && (!gate.data || gate.data.parkedAt === answeredRound)) return null
   if (!gate.isFetchedAfterMount || gate.isPending)
     return <EmptyState glyph="…" msg="Reading the input request…" />
-  if (!gate.data || isGateClosedError(gate.error)) {
+  // The workflow can take an answer before the reply to the answer arrives. A read in that
+  // moment finds the gate closed, and the question waits for the reply.
+  const isSending = gate.data?.parkedAt === sendingRound
+  let gateError = gate.error
+  if (isSending && isGateClosedError(gateError)) gateError = null
+  if (!gate.data || isGateClosedError(gateError)) {
     return (
       <div role="alert">
         <EmptyState glyph="·" msg="The input request is unavailable." />
@@ -126,7 +130,7 @@ export function GateControls({ run, expected, onAnswer }: { run: string; expecte
       : <p>The address for this question is unavailable.</p>
   ) : (
     <>
-      {gate.isError && (
+      {gateError && (
         <p role="alert">
           Could not refresh this request. Your draft is retained.{' '}
           <button onClick={() => void gate.refetch()} className="druks-button">Retry</button>
@@ -140,31 +144,46 @@ export function GateControls({ run, expected, onAnswer }: { run: string; expecte
         // The card of a question shows the label as its title.
         ask={question ? askWithoutLabel : ask}
         gate={gate.data.gate}
-        disabled={gate.isError}
+        disabled={Boolean(gateError)}
         send={async (answer) => {
           let response
+          setSendingRound(parkedAt)
+          // The address must not name a round that has an answer. A reload asks for it
+          // again, and the page of the link calls it unavailable when the workflow goes on
+          // before the reply arrives.
+          if (expected) {
+            const query = new URLSearchParams(search)
+            query.delete('parkedAt')
+            navigate(`${path.slice(base.length)}?${query}`, { replace: true })
+          }
           try {
             response = await api.answerGate(run, { parkedAt, ...answer })
           } catch (error) {
             // A request that is answered at its source also refuses with a 409, and
             // that refusal has its own text.
             if (!isGateClosedError(error) || ask.presentation !== 'in_app') throw error
+          } finally {
+            setSendingRound(null)
           }
+          // The query of the address changed above, and the person can have opened Edit since.
+          const address = path.slice(base.length) + window.location.search
           if (response?.result === 'answered') {
-            setAnswered({ parkedAt, message: response.message })
-            // The address must not name an answered round, because a reload asks for it again.
-            // This reads the live address, because the person can be on another page by now.
-            const query = new URLSearchParams(window.location.search)
-            if (query.get('parkedAt') === expected) {
-              query.delete('parkedAt')
-              navigate(`${path.slice(base.length)}?${query}`, { replace: true })
-            }
+            setAnsweredRound(parkedAt)
+            // A snapshot can remove these controls before the next page opens. The
+            // message bar of the page keeps the message until then.
+            showMessage({ role: 'status', text: response.message }, address)
             // The workflow takes the answer a moment after Druks accepts it. Until
-            // then the dock and the pages still count the question.
+            // then the dock and the pages still count the question. Each read asks Druks
+            // once, past the cache, so the next page opens as soon as the gate closes.
             for (const wait of ANSWER_WAITS) {
               if (wait) await new Promise((resume) => setTimeout(resume, wait))
-              const current = await queryClient.fetchQuery(gateQuery).catch(() => undefined)
-              if (current?.parkedAt !== parkedAt) break
+              try {
+                const current = await queryClient.fetchQuery({ ...gateQuery, staleTime: 0, retry: false })
+                if (current.parkedAt !== parkedAt) break
+              } catch (error) {
+                // A lost read does not say that the gate closed.
+                if (isGateClosedError(error)) break
+              }
             }
             if (question) {
               // A cached row or Overview can still list the question we just answered.
@@ -174,7 +193,7 @@ export function GateControls({ run, expected, onAnswer }: { run: string; expecte
             onAnswer?.()
           } else {
             // Someone answered this round first, or the question closed.
-            showMessage({ role: 'alert', text: response?.message ?? QUESTION_CHANGED })
+            showMessage({ role: 'alert', text: response?.message ?? QUESTION_CHANGED }, address)
             void queryClient.invalidateQueries({ queryKey: ['page', app], type: 'active' })
             await queryClient.invalidateQueries({ queryKey: ['gate', run] })
           }
