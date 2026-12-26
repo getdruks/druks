@@ -26,7 +26,7 @@ import { computeElapsed, dur, formatTokenCount, httpUrl, relTime, secondsSince }
 import { phaseLine } from '../../lib/phase'
 import { retryChains } from './retryChains'
 import type { RetryChain } from './retryChains'
-import { parkedLine, runSubLine, statusLine } from './statusLine'
+import { failureHeadline, parkedLine, runSubLine, statusLine } from './statusLine'
 import { agentCallPath, workItemPath } from './slug'
 import { useRawLocation } from '../../lib/useRawLocation'
 import { useCanonicalPath } from '../../lib/useCanonicalPath'
@@ -38,7 +38,6 @@ interface Props {
 }
 
 export function WorkItemPage({ workItemId }: Props) {
-  const { search } = useRawLocation()
   const queryClient = useQueryClient()
   const query = useQuery({
     queryKey: ['work-item', workItemId],
@@ -78,8 +77,7 @@ export function WorkItemPage({ workItemId }: Props) {
       </Page>
     )
 
-  // The view starts over for another run, not when an answer drops its round from the address.
-  return <WorkItemView key={new URLSearchParams(search).get('run')} data={query.data!} />
+  return <WorkItemView data={query.data!} />
 }
 
 const STATE_GLYPH: Record<string, string> = {
@@ -132,14 +130,35 @@ const STATE_CLS: Record<RunState, string> = {
   orphaned: 'failed',
 }
 
+const RESOLUTION_LINES: Record<Resolution, string> = {
+  merged: 'Merged',
+  closed: 'Closed',
+  cancelled: 'Cancelled',
+}
+
 function statusView(
   status: SubjectStatus,
   resolution: Resolution | null,
-  refusal?: string | null,
+  refusal: string | null | undefined,
+  timezone: string,
 ): Status {
   const live = status.state === 'running' || status.state === 'parked'
+  const line = statusLine(status, resolution, refusal, timezone)
+  if (resolution && !line) {
+    const className = resolution === 'merged' ? 'merged' : 'cancelled'
+    return { className, label: RESOLUTION_LINES[resolution], live }
+  }
   const className = status.state ? STATE_CLS[status.state] : 'cancelled'
-  return { className, label: statusLine(status, resolution, refusal), live }
+  return { className, label: line || endedLine(status), live }
+}
+
+function endedLine(status: SubjectStatus): string {
+  if (status.state === 'failed' || status.state === 'orphaned') {
+    const outcome = status.state === 'failed' ? 'Failed' : 'Orphaned'
+    const reason = status.failure && failureHeadline(status.failure)
+    return reason ? `${outcome}: ${reason}` : outcome
+  }
+  return ''
 }
 
 const displayTokens = (n: number) => (n > 0 ? formatTokenCount(n) : '0')
@@ -163,7 +182,9 @@ function resolveSelection(runs: RunSummary[], selected: string | null): Selectio
 }
 
 function WorkItemView({ data }: { data: WorkItemDetail }) {
+  const [location, navigate] = useLocation()
   const { search } = useRawLocation()
+  const timezone = useTimezone()
   const target = new URLSearchParams(search)
   const targetRun = target.get('run')
   const targetRound = target.get('parkedAt') ?? undefined
@@ -172,14 +193,13 @@ function WorkItemView({ data }: { data: WorkItemDetail }) {
   const allCalls = runs.flatMap((run) => run.agentCalls)
   const totalCost = allCalls.reduce((s, c) => s + (c.costUsd ?? 0), 0)
   const totalTokens = allCalls.reduce((s, c) => s + (c.tokens?.totalTokens ?? 0), 0)
-  const status = statusView(data.status, data.summary.resolution, data.summary.refusal)
+  const status = statusView(data.status, data.summary.resolution, data.summary.refusal, timezone)
 
   useTicker(status.live || runs.some(isRunning))
 
-  const [selected, setSelected] = useState<string | null>(null)
-  const selectedId = selected ?? targetRun
-  const invalidRun = !selected && targetRun && !runs.some((run) => run.id === targetRun)
-  const selection = invalidRun ? null : resolveSelection(runs, selectedId)
+  const select = (id: string) =>
+    navigate(`${location}?${new URLSearchParams({ run: id })}`, { replace: true })
+  const selection = resolveSelection(runs, targetRun)
   const expected = targetRun === selection?.run.id ? targetRound : undefined
 
   const crumb = (
@@ -206,12 +226,12 @@ function WorkItemView({ data }: { data: WorkItemDetail }) {
               phase={data.status.phase}
               phaseEndsAt={data.status.phaseEndsAt}
               selection={selection}
-              onSelect={(id) => setSelected(id)}
+              onSelect={select}
             />
           </>
         }
         main={
-          selectedId && !selection ? (
+          targetRun && !selection ? (
             <p role="alert">
               This run does not belong to this work item or is no longer available.
             </p>

@@ -3,6 +3,7 @@ import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
 import { ChevronDown, MoreVertical, Pencil, Plus, RotateCw, Trash2, X } from 'lucide-react'
 import { useEffect, useId, useRef, useState, type ReactNode } from 'react'
 
+import { isInFlight } from '../lanes'
 import { projectsApi } from './api'
 import { repoProfiling, useRepoRuns } from './profiling'
 import type { Project, ProjectRepo } from './types'
@@ -10,7 +11,7 @@ import './projects.css'
 
 export function ProjectsPage() {
   const runs = useRepoRuns()
-  const anyProfiling = [...runs.values()].some((status) => status.state === 'running')
+  const anyProfiling = [...runs.values()].some(isInFlight)
   const { data, isLoading, isError, refetch } = useQuery({
     queryKey: ['projects'],
     queryFn: projectsApi.list,

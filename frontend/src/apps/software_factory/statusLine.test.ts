@@ -48,6 +48,34 @@ describe('statusLine', () => {
     expect(statusLine(status({}), null)).toBe('Build')
   })
 
+  it('a build that waits for usage says so instead of its agent', () => {
+    const waiting = status({ agent: 'generate_plan', phase: 'waiting_for_quota' })
+    expect(statusLine(waiting, null)).toBe('Waiting for the usage window…')
+  })
+
+  it('a wait for usage names when it tries again in the account timezone', () => {
+    vi.useFakeTimers({ toFake: ['Date'] })
+    vi.setSystemTime(new Date('2026-08-01T10:00:00Z'))
+    try {
+      const waiting = status({
+        agent: 'generate_plan',
+        phase: 'waiting_for_quota',
+        phaseEndsAt: '2026-08-01T14:19:00Z',
+      })
+      expect(statusLine(waiting, null, null, 'Europe/Madrid')).toBe(
+        'Waiting for the usage window, tries again at 16:19',
+      )
+    } finally {
+      vi.useRealTimers()
+    }
+  })
+
+  it('a build that gets its sandbox ready still shows its agent', () => {
+    expect(statusLine(status({ agent: 'generate_plan', phase: 'provisioning_vm' }), null)).toBe(
+      'Generate plan',
+    )
+  })
+
   it('a timed-out gate renders the re-trigger hint', () => {
     expect(statusLine(status({ state: 'failed', reason: 'gate_timeout' }), null)).toBe(
       'Build timed out — re-trigger to retry',
@@ -68,6 +96,11 @@ describe('statusLine', () => {
 
   it('a resolved item renders no line — it is History’s, not the board’s', () => {
     expect(statusLine(status({ state: 'finished' }), 'merged')).toBe('')
+  })
+
+  it('a resolved item says nothing about a build that timed out before', () => {
+    const timedOut = status({ state: 'failed', reason: 'gate_timeout' })
+    expect(statusLine(timedOut, 'merged')).toBe('')
   })
 
   it('a build that never started says why dispatch refused it', () => {

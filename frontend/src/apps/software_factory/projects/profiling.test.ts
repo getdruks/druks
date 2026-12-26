@@ -28,7 +28,11 @@ describe('repoProfiling', () => {
     expect(repoProfiling({}, run('failed', 'boom'))).toEqual({ state: 'failed', failure: 'boom' })
   })
 
-  it('is running while the profiler is in flight, whatever is stored', () => {
-    expect(repoProfiling(profiled, run('running'))).toEqual({ state: 'running', failure: null })
-  })
+  it.each(['scheduled', 'running'] as const)(
+    'is running while the profiler is %s, whatever is stored',
+    (state) => {
+      expect(repoProfiling({}, run(state))).toEqual({ state: 'running', failure: null })
+      expect(repoProfiling(profiled, run(state))).toEqual({ state: 'running', failure: null })
+    },
+  )
 })

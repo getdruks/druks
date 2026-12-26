@@ -349,7 +349,7 @@ describe('repository details', () => {
     await waitFor(() => expect(invalidate).toHaveBeenCalledWith({ queryKey: ['project-repo-board'] }))
   })
 
-  it.each(['running', 'failed'] as const)('shows the %s run state', async (state) => {
+  it.each(['scheduled', 'running', 'failed'] as const)('shows the %s run state', async (state) => {
     renderPage([project({ repos: [repo()] })], [{ summary: repo(), status: {
       state, run: 'run-1', kind: 'software_factory.profile', agent: null, gate: null,
       label: 'Profile', canRetry: state === 'failed',
@@ -357,7 +357,7 @@ describe('repository details', () => {
       triggeredAt: null, accountUsername: null, phase: null, phaseEndsAt: null,
     } }])
     fireEvent.click(await screen.findByRole('button', { name: /acme\/service/ }))
-    if (state === 'running') {
+    if (state !== 'failed') {
       expect((screen.getByRole('button', { name: 'Profiling…' }) as HTMLButtonElement).disabled).toBe(true)
       expect(screen.getByRole('status').textContent).toContain('examines this repo')
     } else {

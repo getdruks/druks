@@ -25,12 +25,18 @@ export function statusLine(
   status: SubjectStatus,
   resolution: Resolution | null,
   refusal?: string | null,
+  timezone: string = 'UTC',
 ): string {
   if (status.state === 'parked') {
     return parkedLine(status.gate) ?? 'Waiting on you'
   }
   if (status.state === 'running' || status.state === 'scheduled') {
-    return kindLabel(status.agent ?? status.kind ?? '')
+    const wait =
+      status.phase === 'waiting_for_quota' && phaseLine(status.phase, status.phaseEndsAt, timezone)
+    return wait || kindLabel(status.agent ?? status.kind ?? '')
+  }
+  if (resolution) {
+    return ''
   }
   if (refusal) {
     return refusal
@@ -40,7 +46,7 @@ export function statusLine(
     // trigger goes straight through; say so instead of a bare "failed".
     return `${kindLabel(status.kind)} timed out — re-trigger to retry`
   }
-  if (status.state === 'finished' && !resolution) {
+  if (status.state === 'finished') {
     // Druks is done and GitHub hasn't spoken, which is why the item is still
     // on the board — name the turn instead of leaving the row wordless.
     return 'Merge or close the PR'
@@ -58,6 +64,10 @@ const STATE_LABEL: Record<string, string> = {
   orphaned: 'orphaned',
 }
 
+export function failureHeadline(failure: string): string {
+  return (failure.split('—')[0] ?? failure).trim()
+}
+
 // What a run row says it is doing. A folded-in step names itself, since its own
 // row isn't there to; the phase covers what the timeline can't show at all.
 export function runSubLine(
@@ -68,7 +78,7 @@ export function runSubLine(
   timezone: string = 'UTC',
 ): string {
   if (run.state === 'failed' && run.failure) {
-    return (run.failure.split('—')[0] ?? run.failure).trim()
+    return failureHeadline(run.failure)
   }
   if (run.state === 'parked') {
     return parkedLine(run.gate) ?? STATE_LABEL[run.state] ?? run.state

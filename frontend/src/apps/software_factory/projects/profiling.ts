@@ -1,6 +1,7 @@
 import { useQuery } from '@tanstack/react-query'
 
 import type { SubjectStatus } from '../../../api/types'
+import { isInFlight } from '../lanes'
 import { projectsApi } from './api'
 import type { RepoProfile, RepoProfileStatus } from './types'
 
@@ -18,7 +19,7 @@ export function repoProfiling(
   profile: RepoProfile,
   run: SubjectStatus | undefined,
 ): RepoProfiling {
-  if (run?.state === 'running') return { state: 'running', failure: null }
+  if (isInFlight(run)) return { state: 'running', failure: null }
   if (Object.keys(profile).length > 0) return { state: 'ready', failure: null }
   if (run?.state === 'failed') return { state: 'failed', failure: run.failure ?? null }
   return { state: 'unprofiled', failure: null }
@@ -34,7 +35,7 @@ export function useRepoRuns() {
     queryKey: ['project-repo-board'],
     queryFn: projectsApi.repoBoard,
     refetchInterval: (query) =>
-      query.state.data?.rows.some((row) => row.status.state === 'running') ? 3_000 : 30_000,
+      query.state.data?.rows.some((row) => isInFlight(row.status)) ? 3_000 : 30_000,
   })
   return new Map((data?.rows ?? []).map((row) => [row.summary.id, row.status]))
 }

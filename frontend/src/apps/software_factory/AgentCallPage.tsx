@@ -104,7 +104,7 @@ function RunView({
             </Link>
             <span className="dim">/</span>
             <Link
-              href={workItemPath(workItemId, summary.ticketKey, summary.title)}
+              href={`${workItemPath(workItemId, summary.ticketKey, summary.title)}?${new URLSearchParams({ run: call.id })}`}
               className="breadcrumb"
             >
               {summary.ticketKey}
