@@ -273,17 +273,8 @@ class RepoWorkspace(Workspace):
 
     @classmethod
     async def get_secrets(cls, subject) -> list[SandboxSecret]:
-        # The identity's vault row, the repo and the level: the whole selection that the
-        # issuer reads. A service that is not connected fails here, before the box exists.
-        return [
-            SandboxSecret(
-                name=cls.github.slug,
-                secret_id=(await cls.github.get()).id,
-                resources=(subject.repo,),
-                host=cls.github.host,
-                access=cls.github_access,
-            )
-        ]
+        # A service that is not connected fails here, before the box exists.
+        return [await cls.github.get_sandbox_secret((subject.repo,), access=cls.github_access)]
 
     @property
     def repo_path(self) -> str:

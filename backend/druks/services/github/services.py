@@ -14,6 +14,7 @@ from pydantic import BaseModel, Field, SecretStr
 
 from druks.database import get_session
 from druks.sandbox import repo as checkout
+from druks.sandbox.datastructures import SandboxSecret
 from druks.sandbox.host import Host
 from druks.secrets.datastructures import Audience
 from druks.secrets.exceptions import MissingSecretError
@@ -108,18 +109,33 @@ class GithubApp(Service):
             if sign_in:
                 client = await cls.service.get_oauth_client()
                 url = row.identity.get("url", github.GITHUB_API_URL).rstrip("/")
-                return await VaultSecret.get_or_mint_token(
-                    sign_in.session,
-                    Audience.oauth(sign_in.id, installation.id, access, first),
-                    on_miss=functools.partial(
-                        client.create_scoped_token,
-                        sign_in,
-                        f"{url}/applications/{client.client_id}/token/scoped",
-                        target=owner,
-                        repositories=[repo_name] if repo_name else [],
-                        permissions=permissions,
-                    ),
-                )
+                limits = {"target": owner, "permissions": permissions}
+                if repo_name:
+                    limits["repositories"] = [repo_name]
+
+                async def create_person_token() -> tuple[str, datetime | None]:
+                    scoped = await client.exchange_access_token(
+                        sign_in, f"{url}/applications/{client.client_id}/token/scoped", **limits
+                    )
+                    if expires_at := scoped.get("expires_at"):
+                        return scoped["token"], datetime.fromisoformat(expires_at)
+                    return scoped["token"], None
+
+                try:
+                    return await VaultSecret.get_or_mint_token(
+                        sign_in.session,
+                        Audience.oauth(sign_in.id, installation.id, access, first),
+                        on_miss=create_person_token,
+                    )
+                except httpx.HTTPStatusError as error:
+                    # A new sign-in changes nothing here, and a new request neither.
+                    if error.response.is_client_error:
+                        raise MissingSecretError(
+                            f"GitHub refused a token of the person for '{first}' at the "
+                            f"level '{access}'. Check that the person can reach it, and "
+                            f"that the App installed on '{owner}' covers it."
+                        ) from error
+                    raise
             names = [repo_name]
             for repo in others:
                 repo_owner, repo_name = repo.split("/", 1)
@@ -193,6 +209,29 @@ class GithubApp(Service):
     async def get_app_client(cls) -> github.GitHubAppClient:
         """The App client of the connected App's vault row."""
         return cls._app_client(await cls.get())
+
+    @classmethod
+    async def get_sandbox_secret(
+        cls, resources: tuple[str, ...] = (), *, access: str, sign_in_id: str | None = None
+    ) -> SandboxSecret:
+        """The entry that gives a box its GitHub token for the repositories of
+        ``resources``, at the level ``access``: the token of the App, or the token of the
+        person of the sign-in ``sign_in_id``. GitHub makes a read-only token of a person
+        for one owner. With no repository, that owner is the one account that the App is
+        installed on. ``GitHubOwnerUnknownError`` when the App is on no account, or on
+        more than one."""
+        if sign_in_id and access == "read" and not resources:
+            app = await cls.get_app_client()
+            resources = await app.list_installation_accounts(cached=False)
+            if len(resources) != 1:
+                raise exceptions.GitHubOwnerUnknownError(resources)
+        return SandboxSecret(
+            name=cls.slug,
+            secret_id=sign_in_id or (await cls.get()).id,
+            resources=resources,
+            host=cls.host,
+            access=access,
+        )
 
     @classmethod
     async def get_bot_git_author(cls) -> tuple[str, str]:
