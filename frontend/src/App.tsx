@@ -393,7 +393,7 @@ function AppShell({
         <AppPathContext.Provider value={appPath}>
           <Switch>
             <Route path="/">
-              {setupPath ? <Redirect to={setupPath} replace /> : <InboxPage apps={rosterQuery.data} active={!isSettings} />}
+              {setupPath ? <Redirect to={setupPath} replace /> : <InboxPage apps={rosterQuery.data} active={!isSettings} username={account.username} />}
             </Route>
             <Route path="/apps/:name/settings/:tab?">
               {(params) => (

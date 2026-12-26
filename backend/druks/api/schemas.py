@@ -141,6 +141,44 @@ class InboxNotice(Schema):
 InboxItem = InboxWorkflowQuestion | InboxChatQuestion | InboxNotice
 
 
+class ClosedNotice(InboxNotice):
+    # A notice that is closed has no mark.
+    unread_notification: None = None
+    done_at: datetime
+    username: str
+
+
+class InboxAnswer(Schema):
+    model_config = ConfigDict(from_attributes=True)
+
+    id: str
+    run: str
+    app: str | None
+    title: str
+    subject_type: str | None
+    subject_id: str | None
+    subject_label: str | None
+    parents: list[ui.Link]
+    asked_at: datetime
+    question: str | None
+    context: str | None
+    questions: list[dict]
+    editable_texts: list[dict]
+    artifact_id: str | None
+    artifact_title: str | None
+    is_approval: bool
+    done_at: datetime
+    username: str | None
+    action: str | None
+    note: str | None
+    answers: dict[str, str]
+
+
+class InboxDonePage(Schema):
+    items: list[InboxAnswer | ClosedNotice]
+    has_more: bool
+
+
 class WorkflowUpdate(Schema):
     model_config = ConfigDict(from_attributes=True)
 

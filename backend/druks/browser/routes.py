@@ -155,7 +155,7 @@ async def delete_browser_profile(
 ) -> None:
     profile = await BrowserProfile.get_for_account(session, profile_id, account)
     await profile.delete()
-    await Notification.close_notices(session, account, profile_id=profile.id)
+    await Notification.close_notices(session, None, profile_id=profile.id)
     await LoginWindow.close_for(profile.id)
     # A workflow reads its profiles as soon as it has the answer, so the commit comes
     # first.

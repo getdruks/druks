@@ -141,7 +141,7 @@ count stays hidden.
   has disconnected. Select **Open Providers** and sign in again to clear
   the notices for that login. If a shared browser profile signs out, each
   admin gets a notice. When one admin signs in again and saves the profile,
-  the notices for that profile leave every admin's Inbox.
+  the notices for that profile move to **Done** for each admin.
 
 **Updates** has its own count. It does not change the number on the Inbox
 tile. You see the latest failure on each row or workflow without a row, and
@@ -155,11 +155,18 @@ takes, and skill collections that did not sync. Open the file to correct it
 or **Open Skills** to sync the collection. A failed sync stays in the list
 until a sync succeeds, even when Druks sends no new notice.
 
+**Done** lists the workflow questions that waited for you and your
+resolved login notices, newest first. Open an item to see who answered
+and when. The card shows the original question, the answer and any note.
+If a coworker answered, you see their username. An answer through a link
+can have no name. Select **Load older items** to see the next page.
+Answers to chat questions stay in Chat.
+
 The first item opens beside the list. On a narrow screen, select an item
 to open it and use **Back to the list** to return. The times use your time
 zone. A dot marks an item with an unread notice for you. Opening the item
-marks only that notice as read. The item stays in the list without the dot
-until its cause goes away.
+marks only that notice as read. In **Needs you** and **Updates**, the item
+stays in the list without the dot until its cause goes away.
 
 Answer a workflow question on its card. You can also open the row in
 the app or open the workflow if it has no row page. The link identifies
@@ -167,7 +174,7 @@ the workflow and the time it asked the question. Druks checks that time
 when you answer. If the question changed, open the new one in the Inbox.
 For an external question, follow the link to answer at the source.
 
-After you answer, Druks shows a message, removes the question and opens
+After you answer, Druks shows a message, moves the question to **Done** and opens
 the next one. When nothing needs you, use **Start a workflow** to open
 Workflows or **Open Chat** to talk to an agent. To follow work in progress,
 open Activity.

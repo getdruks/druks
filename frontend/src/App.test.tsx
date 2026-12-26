@@ -20,6 +20,8 @@ vi.mock('./api/client', () => ({
     dashboardWaiting: vi.fn(),
     inboxItems: vi.fn(),
     inboxUpdates: vi.fn(),
+    inboxDone: vi.fn(),
+    artifact: vi.fn(),
     runEvents: vi.fn(),
     retryRun: vi.fn(),
     getGate: vi.fn(),
@@ -206,6 +208,7 @@ beforeEach(() => {
   })
   vi.mocked(api.inboxItems).mockReset().mockResolvedValue([])
   vi.mocked(api.inboxUpdates).mockReset().mockResolvedValue([])
+  vi.mocked(api.inboxDone).mockReset().mockResolvedValue({ items: [], hasMore: false })
   vi.mocked(api.runEvents).mockReset().mockResolvedValue([])
   vi.mocked(api.dashboardWaiting).mockReset().mockResolvedValue({ total: 0, byPage: {}, byApp: {} })
   vi.mocked(identityApi.me).mockResolvedValue(identity)
@@ -238,6 +241,12 @@ describe('Inbox', () => {
     run: 'review', app: 'marketing', askedAt: parkedAt, title: 'Launch video', question: 'Approve the post',
     subjectType: 'post', subjectId: '4', subjectLabel: 'Post', unreadNotification: null,
     parents: [{ block: 'link' as const, label: 'Posts', page: 'posts', arguments: {}, url: '', subject: null }],
+  }
+  const approval = {
+    ...post, id: '32', question: 'Approve this post?', context: 'The original draft.',
+    questions: [], editableTexts: [], artifactId: null, artifactTitle: null,
+    isApproval: true, doneAt: '2026-12-17T17:03:00Z', username: account.username,
+    action: 'continue', note: null, answers: {},
   }
   const failure = {
     run: 'digest', app: null, workflow: 'summarize-mail', title: 'Summarize mail',
@@ -277,6 +286,71 @@ describe('Inbox', () => {
         : control === 'stop' ? '**Launch video** rejected.' : '**Launch video** approved.'
       return { run, parkedAt, result: 'answered', message }
     })
+  })
+
+  it('opens the saved approval in Done after the person answers in the Inbox', async () => {
+    vi.useFakeTimers({ toFake: ['Date'] })
+    vi.setSystemTime(new Date('2026-12-17T17:04:00Z'))
+    vi.mocked(api.inboxItems).mockResolvedValueOnce([post])
+    vi.mocked(api.inboxDone).mockResolvedValue({ items: [approval], hasMore: false })
+    renderApp('/')
+    fireEvent.click(await screen.findByRole('button', { name: 'Approve' }))
+    await screen.findByRole('heading', { name: 'Nothing needs you' })
+    fireEvent.click(screen.getByRole('tab', { name: 'Done' }))
+
+    const list = within(await screen.findByRole('tabpanel'))
+    const item = list.getAllByRole('button')[0]!
+    expect(item.getAttribute('aria-pressed')).toBe('true')
+    expect(within(item).getByText('You approved the post')).toBeTruthy()
+    expect(within(item).getByText('17:03')).toHaveProperty('dateTime', approval.doneAt)
+    const card = within(screen.getByRole('heading', { name: 'Approve this post?' }).closest('section')!)
+    expect(card.getByText('The original draft.')).toBeTruthy()
+    expect(card.getByText('Asked today at 16:40')).toBeTruthy()
+    expect(card.getByText('Approved')).toBeTruthy()
+    expect(card.getByText('You approved it today at 17:03.')).toBeTruthy()
+    expect(card.queryByRole('button')).toBeNull()
+    expect(screen.getByRole('link', { name: 'Open the post' }).getAttribute('href')).toBe('/marketing/post/4?run=review')
+  })
+
+  it('keeps the author and note of each answer when loading older items', async () => {
+    vi.useFakeTimers({ toFake: ['Date'] })
+    vi.setSystemTime(new Date('2026-12-18T10:00:00Z'))
+    const coworker = { ...approval, username: 'lee@example.com' }
+    const changes = {
+      ...approval, id: '31', action: 'request_changes', isApproval: false,
+      question: null, artifactId: 'draft', artifactTitle: 'Implementation plan',
+      doneAt: parkedAt, note: 'Use the shorter title.',
+    }
+    vi.mocked(api.artifact).mockResolvedValueOnce({
+      kind: 'markdown', title: 'Implementation plan', content: 'Send a review copy.',
+    })
+    vi.mocked(api.inboxDone)
+      .mockResolvedValueOnce({ items: [coworker], hasMore: true })
+      .mockResolvedValue({ items: [
+        changes,
+        { ...approval, id: '30', action: 'stop' },
+        { ...approval, id: '29', username: null },
+        {
+          id: 'login', reason: 'browser.shared_profile_signed_out', loginName: 'example.com',
+          profileId: 'site', loginExpiresAt: null, askedAt: parkedAt, unreadNotification: null,
+          body: 'The shared profile signed out.', username: account.username, doneAt: parkedAt,
+        },
+      ], hasMore: false })
+    renderApp('/')
+    fireEvent.click(await screen.findByRole('tab', { name: 'Done' }))
+    fireEvent.click(await screen.findByRole('button', { name: 'Load older items' }))
+    fireEvent.click(await screen.findByText('You asked for changes to the implementation plan'))
+    expect(api.inboxDone).toHaveBeenLastCalledWith({ id: coworker.id, doneAt: coworker.doneAt })
+    expect(screen.getByText('Changes requested')).toBeTruthy()
+    expect(screen.getByText('Use the shorter title.')).toBeTruthy()
+    expect(await screen.findByText('Send a review copy.')).toBeTruthy()
+    expect(screen.getByText('You rejected the post')).toBeTruthy()
+    expect(screen.getByText('The post was approved')).toBeTruthy()
+    fireEvent.click(screen.getByText('lee@example.com approved the post'))
+    expect(screen.getByText(/lee@example.com approved it/)).toBeTruthy()
+    fireEvent.click(screen.getByText('You signed in again'))
+    expect(screen.getByText('The shared profile signed out.')).toBeTruthy()
+    expect(screen.getByText(/You signed in again on/)).toHaveProperty('dateTime', parkedAt)
   })
 
   it('counts Updates separately and opens only the selected notice', async () => {

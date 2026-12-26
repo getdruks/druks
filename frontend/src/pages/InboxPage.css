@@ -38,6 +38,10 @@
 .ib-top .nv-path { max-width: 100%; margin: 0; }
 .ib-h { margin: 0 0 16px; font-size: 20px; font-weight: 500; overflow-wrap: anywhere; }
 .ib-d .dui-question time { color: var(--druks-color-text-tertiary); font-size: var(--druks-typography-meta-size); }
+.ib-d .dui-question:has(> footer) { border-color: var(--druks-color-border-default); }
+.ib-d .dui-question > footer { align-items: center; }
+.ib-d .dui-question:has(> footer) .ib-body { white-space: pre-wrap; }
+.ib-d .dui-question > footer + p { margin-top: 12px; }
 .ib-body { margin: 0; font-size: 14px; line-height: 1.55; }
 .ib-d .dui-question:has(.review-changes) > header { display: none; }
 .ib-none { display: grid; place-items: center; align-content: center; gap: 8px; padding: 48px 16px; text-align: center; color: var(--druks-color-text-secondary); }

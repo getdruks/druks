@@ -1,17 +1,18 @@
-import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
+import { useInfiniteQuery, useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
 import { ArrowLeft, Inbox } from 'lucide-react'
 import { Fragment, useContext, useEffect, useState } from 'react'
 import { Link } from 'wouter'
 
 import { api } from '../api/client'
-import type { ActivityLine, App, InboxItem, InboxNotice, InboxUpdate } from '../api/types'
+import type { ActivityLine, App, InboxDone, InboxItem, InboxNotice, InboxUpdate } from '../api/types'
 import { appHome, appLabel, getAppUI } from '../apps/registry'
+import { Markdown } from '../components/Markdown'
 import { Page } from '../components/Page'
 import { GateControls, RetryWorkflow } from '../druksui/GateControls'
 import { LinkControl } from '../druksui/LinkControl'
 import { PagesContext } from '../druksui/pages'
 import { SubjectActivity } from '../druksui/RunBlocks'
-import { dashboardPoll, inboxQuery, updatesQuery } from '../lib/dashboard'
+import { dashboardPoll, doneQuery, inboxQuery, updatesQuery } from '../lib/dashboard'
 import { eventLine } from '../lib/feed'
 import { calendarDaysSince, clockTime } from '../lib/format'
 import { subscriptionPlan } from '../lib/harnessDisplay'
@@ -21,7 +22,12 @@ import { connectPath, editPath } from '../lib/workflows'
 import '../workflows.css'
 import './InboxPage.css'
 
-function itemId(item: InboxItem | InboxUpdate) {
+function isDone(item: InboxItem | InboxUpdate | InboxDone): item is InboxDone {
+  return 'doneAt' in item
+}
+
+function itemId(item: InboxItem | InboxUpdate | InboxDone) {
+  if ('doneAt' in item) return item.id
   if ('file' in item) return item.file
   if ('collection' in item) return item.collection
   return 'run' in item ? item.run : item.id
@@ -71,7 +77,7 @@ function UpdateCard({ item }: { item: InboxUpdate }) {
       const { label, context, tone } = eventLine(event)
       lines.push({ when: event.at, text: context || label, mark: tone === 'negative' ? 'failure' : 'app' })
     }
-    // Workflows without a row do not write lifecycle events.
+    // Workflows without a row do not write failure events.
     if (!events.data.some(event => event.topic === 'workflow.failed')) {
       lines.unshift({ when: failure.at, text: body, mark: 'failure' })
     }
@@ -148,17 +154,114 @@ function noticeText(notice: InboxNotice, timezone: string) {
   })
   return {
     ...providers,
-    title: `${plan} login expires on ${day}`,
+    title: `${plan} login ${'doneAt' in notice && Date.parse(notice.loginExpiresAt) < Date.now() ? 'expired' : 'expires'} on ${day}`,
     action: 'Sign in again',
     heading: `Sign in to ${plan} again`,
   }
 }
 
-export function InboxPage({ apps, active }: { apps?: App[], active: boolean }) {
+function doneText(item: InboxDone, username: string, timezone: string) {
+  const person = item.username === username ? 'You' : item.username
+  if ('reason' in item) {
+    const { source, title, heading } = noticeText(item, timezone)
+    const action = `${person} signed in again`
+    return { source, title, heading, action, detail: action, badge: 'Signed in' }
+  }
+  const object = (item.artifactTitle ?? item.subjectLabel ?? 'workflow').toLowerCase()
+  const question = {
+    source: item.app ? appLabel(item.app) : 'Workflow',
+    title: item.title,
+    heading: item.question ?? (item.artifactTitle ? `Review: ${item.artifactTitle}` : 'Review'),
+  }
+  if (item.action === 'request_changes') {
+    const changes = person ? `${person} asked for changes` : 'Changes were requested'
+    return { ...question, badge: 'Changes requested', action: `${changes} to the ${object}`, detail: changes }
+  }
+  if (item.isApproval) {
+    const rejected = item.action === 'stop'
+    const verb = rejected ? 'rejected' : 'approved'
+    return {
+      ...question, badge: rejected ? 'Rejected' : 'Approved',
+      action: person ? `${person} ${verb} the ${object}` : `The ${object} was ${verb}`,
+      detail: person ? `${person} ${verb} it` : `It was ${verb}`,
+    }
+  }
+  if (item.action === 'stop' || item.action === 'continue') {
+    const verb = item.action === 'stop' ? 'stopped' : 'continued'
+    const action = person ? `${person} ${verb} the workflow` : `The workflow was ${verb}`
+    return { ...question, badge: item.action === 'stop' ? 'Stopped' : 'Continued', action, detail: action }
+  }
+  const answer = item.action?.replaceAll('_', ' ')
+  const badge = answer ? answer.charAt(0).toUpperCase() + answer.slice(1) : 'Answered'
+  const action = person ? `${person} answered` : 'The question was answered'
+  return { ...question, badge, action: answer ? `${action} ${answer}` : action, detail: action }
+}
+
+function DoneCard({ item, username }: { item: InboxDone; username: string }) {
+  const { timezone, clockTime, dayAndTime } = useFormatters()
+  const { heading, badge, detail } = doneText(item, username, timezone)
+  const artifactId = 'run' in item ? item.artifactId : null
+  const artifact = useQuery({
+    queryKey: ['artifact', artifactId],
+    queryFn: () => api.artifact(artifactId!),
+    enabled: Boolean(artifactId),
+  })
+  function when(time: string) {
+    return calendarDaysSince(new Date(time), timezone) === 0 ? `today at ${clockTime(time)}` : `on ${dayAndTime(time)}`
+  }
+  return (
+    <section className="dui-decision dui-question">
+      <header>
+        <h2>{heading}</h2>
+        <time dateTime={item.askedAt}>Asked {when(item.askedAt)}</time>
+      </header>
+      {'reason' in item ? <p className="ib-body">{item.body}</p> : (
+        <>
+          {item.context && <Markdown source={item.context} />}
+          {item.editableTexts.map((text) => (
+            <div key={text.name}>
+              <strong>{text.label}</strong>
+              {text.type === 'markdown' ? <Markdown source={text.value} /> : <p className="ib-body">{text.value}</p>}
+            </div>
+          ))}
+          {artifactId && artifact.isPending && <p role="status">Loading document…</p>}
+          {artifact.isError && <p role="alert">Could not read the document. {artifact.error.message}</p>}
+          {artifact.data && <Markdown source={artifact.data.content} />}
+          {item.questions.map(({ id, prompt, options }) => (
+            <div key={id}>
+              <strong>{prompt}</strong>
+              {options.length ? (
+                <ul>
+                  {options.map(option => (
+                    <li key={option.id}>
+                      {option.label}{option.recommended && ' (recommended)'}
+                      {option.id === item.answers[id] && <strong> (selected)</strong>}
+                    </li>
+                  ))}
+                </ul>
+              ) : <p className="ib-body">{item.answers[id]}</p>}
+            </div>
+          ))}
+        </>
+      )}
+      <footer className="review-controls">
+        <span className={`druks-badge druks-badge--tinted${badge === 'Approved' ? ' druks-badge--success' : ''}`}>{badge}</span>
+        <time dateTime={item.doneAt}>{detail} {when(item.doneAt)}.</time>
+      </footer>
+      {'note' in item && item.note && <p className="ib-body">{item.note}</p>}
+    </section>
+  )
+}
+
+export function InboxPage({ apps, active, username }: { apps?: App[], active: boolean, username: string }) {
   const inbox = useQuery({ ...inboxQuery, ...dashboardPoll })
   const updates = useQuery({ ...updatesQuery, ...dashboardPoll })
   const [tab, setTab] = useState('needs-you')
-  const selected = tab === 'updates' ? updates : inbox
+  const done = useInfiniteQuery({
+    ...doneQuery, enabled: active && tab === 'done',
+    select: data => data.pages.flatMap(page => page.items),
+  })
+  const selected = tab === 'done' ? done : tab === 'updates' ? updates : inbox
   const client = useQueryClient()
   const { showMessage } = useContext(ActionMessageContext)
   const { timezone, absDay, clockTime, dayAndTime } = useFormatters()
@@ -170,7 +273,7 @@ export function InboxPage({ apps, active }: { apps?: App[], active: boolean }) {
     return () => wide.removeEventListener('change', resize)
   }, [wide])
 
-  const items: (InboxItem | InboxUpdate)[] = selected.data ?? []
+  const items: (InboxItem | InboxUpdate | InboxDone)[] = selected.data ?? []
   // When the open item leaves the list, open the item that took its place.
   const [open, setOpen] = useState<{ id: string, at: number }>()
   const picked = items.find((item) => itemId(item) === open?.id)
@@ -191,15 +294,16 @@ export function InboxPage({ apps, active }: { apps?: App[], active: boolean }) {
     },
   })
   const unread = active && current && 'unreadNotification' in current && current.unreadNotification
+  const queryKey = tab === 'done' ? doneQuery.queryKey : tab === 'updates' ? updatesQuery.queryKey : inboxQuery.queryKey
   useEffect(() => {
-    if (unread) markRead({ id: unread, queryKey: tab === 'updates' ? updatesQuery.queryKey : inboxQuery.queryKey })
-  }, [unread, markRead, tab])
+    if (unread) markRead({ id: unread, queryKey })
+  }, [unread, markRead, queryKey])
 
   const app = apps?.find(({ name }) => name === workflow?.app)
   const row = workflow?.app && workflow.subjectType && workflow.subjectId
     ? getAppUI(workflow.app)?.subjectPath?.(
         { type: workflow.subjectType, id: workflow.subjectId },
-        { run: workflow.run, parkedAt: 'askedAt' in workflow ? workflow.askedAt : undefined },
+        { run: workflow.run, parkedAt: 'askedAt' in workflow && !('doneAt' in workflow) ? workflow.askedAt : undefined },
       )
     : undefined
 
@@ -225,10 +329,10 @@ export function InboxPage({ apps, active }: { apps?: App[], active: boolean }) {
       {selected.isError && (
         <p role="alert">
           Could not read the Inbox. {selected.error.message}{' '}
-          <button className="druks-button" disabled={selected.isFetching} onClick={() => void selected.refetch()}>Retry</button>
+          <button className="druks-button" disabled={selected.isFetching} onClick={() => void (tab === 'done' && done.isFetchNextPageError ? done.fetchNextPage() : selected.refetch())}>Retry</button>
         </p>
       )}
-      {(inbox.data || updates.data || selected.isError) && (
+      {(inbox.data || updates.data || done.data || selected.isError) && (
         <div className="ib">
           {(split || !current) && (
             <div>
@@ -236,6 +340,7 @@ export function InboxPage({ apps, active }: { apps?: App[], active: boolean }) {
                 {[
                   { id: 'needs-you', label: 'Needs you', count: inbox.data?.length },
                   { id: 'updates', label: 'Updates', count: updates.data?.length },
+                  { id: 'done', label: 'Done' },
                 ].map(({ id, label, count }) => (
                   <button key={id} className="druks-tab" role="tab" aria-selected={tab === id} id={id}
                     onClick={() => { setTab(id); setOpen(undefined) }}>
@@ -244,14 +349,15 @@ export function InboxPage({ apps, active }: { apps?: App[], active: boolean }) {
                 ))}
               </div>
               {selected.data && <div role="tabpanel" aria-labelledby={tab}>
-                {!items.length && split && <p className="dim">{tab === 'updates' ? 'No updates.' : 'Nothing needs you.'}</p>}
+                {!items.length && split && <p className="dim">{tab === 'done' ? 'Nothing done yet.' : tab === 'updates' ? 'No updates.' : 'Nothing needs you.'}</p>}
                 {items.map((item, index) => {
                   const chat = 'conversation' in item
-                  const { source, title, action } = 'at' in item ? updateText(item, timezone) : 'reason' in item ? noticeText(item, timezone) : {
+                  const { source, title, action } = 'doneAt' in item ? doneText(item, username, timezone)
+                    : 'at' in item ? updateText(item, timezone) : 'reason' in item ? noticeText(item, timezone) : {
                     source: chat ? 'Chat' : item.app ? appLabel(item.app) : 'Workflow',
                     title: item.title, action: chat ? 'Answer in Chat' : item.question,
                   }
-                  const time = 'at' in item ? item.at : item.askedAt
+                  const time = 'doneAt' in item ? item.doneAt : 'at' in item ? item.at : item.askedAt
                   const days = calendarDaysSince(new Date(time), timezone)
                   const timestamp = dayAndTime(time)
                   const when = days === 0 ? clockTime(time) : days === 1 ? 'Yesterday' : timestamp.split(',')[0]
@@ -278,6 +384,11 @@ export function InboxPage({ apps, active }: { apps?: App[], active: boolean }) {
                     </button>
                   )
                 })}
+                {tab === 'done' && done.hasNextPage && (
+                  <button className="ib-item" disabled={done.isFetching} onClick={() => void done.fetchNextPage()}>
+                    {done.isFetchingNextPage ? 'Loading older items…' : 'Load older items'}
+                  </button>
+                )}
               </div>}
             </div>
           )}
@@ -298,7 +409,7 @@ export function InboxPage({ apps, active }: { apps?: App[], active: boolean }) {
                     </nav>
                   </div>
                   <h2 className="ib-h">{notice.title}</h2>
-                  <section className="dui-decision dui-question">
+                  {isDone(current) ? <DoneCard item={current} username={username} /> : <section className="dui-decision dui-question">
                     <header>
                       <h2>{notice.heading}</h2>
                       <time dateTime={current.askedAt}>
@@ -310,7 +421,7 @@ export function InboxPage({ apps, active }: { apps?: App[], active: boolean }) {
                     <div className="review-controls">
                       <Link className="druks-button druks-button--primary" href={notice.path}>{notice.button}</Link>
                     </div>
-                  </section>
+                  </section>}
                 </>
               )}
               {'conversation' in current && (
@@ -347,7 +458,7 @@ export function InboxPage({ apps, active }: { apps?: App[], active: boolean }) {
               {'run' in current && (
                 <PagesContext.Provider value={{
                   app: current.app ?? '', pages: app?.pages ?? [], operations: app?.operations ?? [],
-                  question: 'question' in current ? { onAnswer: (message) => onAnswer(current, message) } : undefined,
+                  question: 'question' in current && !('doneAt' in current) ? { onAnswer: (message) => onAnswer(current, message) } : undefined,
                 }}>
                   <div className="ib-top">
                     <nav className="nv-path" aria-label="Breadcrumb">
@@ -357,7 +468,7 @@ export function InboxPage({ apps, active }: { apps?: App[], active: boolean }) {
                           <span aria-hidden="true">/</span>
                         </>
                       )}
-                      {!current.app && 'at' in current && (
+                      {!current.app && ('at' in current || 'doneAt' in current) && (
                         <><Link href="/workflows">Workflows</Link><span aria-hidden="true">/</span></>
                       )}
                       {current.parents.map((parent, index) => (
@@ -372,12 +483,13 @@ export function InboxPage({ apps, active }: { apps?: App[], active: boolean }) {
                       Open the {row && 'subjectLabel' in current && current.subjectLabel ? current.subjectLabel.toLowerCase() : 'workflow'}
                     </Link>
                   </div>
-                  {'at' in current ? <UpdateCard item={current} /> : <GateControls key={current.askedAt} run={current.run} />}
+                  {'doneAt' in current ? <DoneCard item={current} username={username} />
+                    : 'at' in current ? <UpdateCard item={current} /> : <GateControls key={current.askedAt} run={current.run} />}
                 </PagesContext.Provider>
               )}
             </div>
-          ) : selected.data && !items.length && (tab === 'updates' ? (
-            <div className="ib-none"><h2>No updates</h2></div>
+          ) : selected.data && !items.length && (tab !== 'needs-you' ? (
+            <div className="ib-none"><h2>{tab === 'done' ? 'Nothing done yet' : 'No updates'}</h2></div>
           ) : (
             <div className="ib-none">
               <Inbox size={28} aria-hidden="true" />

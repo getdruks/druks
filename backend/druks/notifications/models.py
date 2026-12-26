@@ -11,10 +11,12 @@ from sqlalchemy import (
     Index,
     Select,
     String,
+    and_,
     case,
     or_,
     select,
     text,
+    tuple_,
     update,
 )
 from sqlalchemy.dialects.postgresql import JSONB
@@ -227,28 +229,58 @@ class Notification(Base, Uuid7Pk):
         )
 
     @classmethod
-    def select_open_notices(cls, account: Account) -> Select:
-        """The notices that ask ``account`` to act on a login whose cause is still there."""
-        return select(cls).where(
+    def is_login_notice_for(cls, account: Account) -> ColumnElement[bool]:
+        return and_(
             cls.account_id == account.id,
             cls.reason.in_(list(LoginNoticeReason)),
             # A notice from before Druks kept the login names no login.
             cls.login_name.is_not(None),
-            cls.closed_at.is_(None),
         )
+
+    @classmethod
+    def select_open_notices(cls, account: Account) -> Select:
+        """The notices that ask ``account`` to act on a login whose cause is still there."""
+        return select(cls).where(cls.is_login_notice_for(account), cls.closed_at.is_(None))
+
+    @classmethod
+    def select_closed_notices(
+        cls, account: Account, before: tuple[datetime, str] | None, limit: int
+    ) -> Select:
+        """The newest ``limit`` notices of ``account`` about a login that a person signed in
+        to again, with that person. A notice of a login that is gone names no person, so
+        it is left out."""
+        statement = (
+            select(
+                cls.id,
+                cls.created_at.label("asked_at"),
+                cls.reason,
+                cls.body,
+                cls.login_name,
+                cls.login_expires_at,
+                cls.profile_id,
+                cls.closed_at.label("done_at"),
+                Account.username,
+            )
+            .join(Account, Account.id == cls.closed_by)
+            .where(cls.is_login_notice_for(account), cls.closed_at.is_not(None))
+        )
+
+        if before:
+            statement = statement.where(tuple_(cls.closed_at, cls.id) < before)
+        return statement.order_by(cls.closed_at.desc(), cls.id.desc()).limit(limit)
 
     @classmethod
     async def close_notices(
         cls,
         session: AsyncSession,
-        account: Account,
+        account: Account | None,
         *,
         subscription_id: str | None = None,
         profile_id: str | None = None,
     ) -> None:
         """Close the open notices about one subscription or one browser profile, when
-        ``account`` ends their cause. The notices of a shared profile close for each admin
-        who got one."""
+        ``account`` signs in again. The notices of a shared profile close for each admin
+        who got one. With no ``account``, the login is gone, and nobody signed in."""
         now = cls.utc_now()
         await session.execute(
             update(cls)
@@ -257,7 +289,7 @@ class Notification(Base, Uuid7Pk):
                 cls.profile_id == profile_id,
                 cls.closed_at.is_(None),
             )
-            .values(closed_by=account.id, closed_at=now, updated_at=now)
+            .values(closed_by=account.id if account else None, closed_at=now, updated_at=now)
         )
 
     def mark_read(self) -> None:

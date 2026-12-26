@@ -276,13 +276,18 @@ is independent of the dock. A failure, a usage limit or a failed skill sync
 uses the same read operation for its own notice. A failure card reads
 `/api/runs/{run}/events` and uses the retry control of the row.
 
-Each workflow question opens `GateControls` for its own workflow and
+**Done** reads `/api/dashboard/done` while the tab is open. The next page
+uses the last item's `doneAt` and `id` as `before` and `before_id`. Druks
+matches each answer to its question by workflow id and question time.
+The card shows the saved question and links to the row without `parkedAt`.
+
+Each open workflow question opens `GateControls` for its own workflow and
 `askedAt` time. The card uses the same app pages and operations as the row.
 After an answer, the shell shows the message from Druks and opens the next
 question. Chat questions link to their conversations.
 
 An app's `subjectPath(subject, target?)` returns its own destination. For
-the Inbox, `target` carries `run` and `parkedAt`. Build the query with
+an open question, `target` carries `run` and `parkedAt`. Build the query with
 `targetQuery` from the registry. The owner selects that workflow and
 passes `parkedAt` to `GateControls`. If the current round is different,
 `GateControls` shows a stale-link message. After an answer, `GateControls`

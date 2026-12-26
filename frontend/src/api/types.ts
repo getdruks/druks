@@ -28,22 +28,46 @@ export type InboxNotice = {
   | { reason: 'browser.shared_profile_signed_out'; loginExpiresAt: null; profileId: string }
 )
 
-export type InboxItem = InboxNotice | {
+interface WorkflowQuestion {
   run: string
   app: string | null
   askedAt: string
   unreadNotification: string | null
   title: string
-  question: string
   subjectType: string | null
   subjectId: string | null
   subjectLabel: string | null
   parents: Link[]
-} | {
+}
+
+export type InboxItem = InboxNotice | (WorkflowQuestion & { question: string }) | {
   id: string
   conversation: string
   askedAt: string
   title: string
+}
+
+export interface InboxAnswer extends Omit<WorkflowQuestion, 'unreadNotification'> {
+  id: string
+  question: string | null
+  context: string | null
+  questions: AskQuestion[]
+  editableTexts: NonNullable<InputRequest['editable_texts']>
+  artifactId: string | null
+  artifactTitle: string | null
+  isApproval: boolean
+  doneAt: string
+  username: string | null
+  action: string | null
+  note: string | null
+  answers: Record<string, string>
+}
+
+export type InboxDone = InboxAnswer | (InboxNotice & { doneAt: string; username: string })
+
+export interface InboxDonePage {
+  items: InboxDone[]
+  hasMore: boolean
 }
 
 export interface WorkflowUpdate {
