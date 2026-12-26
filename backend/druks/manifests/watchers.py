@@ -34,6 +34,7 @@ from druks.workflows import Workflow, step
 
 from . import constants, spec, steps
 from .datastructures import WatchedCard
+from .exceptions import WatcherNotConnectedError
 from .models import WatcherPosition
 
 logger = logging.getLogger(__name__)
@@ -119,7 +120,7 @@ def declare_body(manifest: spec.Watcher, service: type[Service]) -> dict[str, Ca
             try:
                 secret_id = subject.id if is_sign_in else (await subject.service.get()).id
             except ServiceNotConnectedError as error:
-                raise FatalError(f"{failure} did not run: {error}") from error
+                raise WatcherNotConnectedError(f"{failure} did not run: {error}") from error
             saved = await session.get(WatcherPosition, (manifest.name, secret_id))
         return {
             "secret_id": secret_id,
@@ -140,7 +141,9 @@ def declare_body(manifest: spec.Watcher, service: type[Service]) -> dict[str, Ca
                     client = await service.get_client(subject)
                 else:
                     client = await service.get_client()
-        except (ServiceNotConnectedError, OauthRefreshError) as error:
+        except ServiceNotConnectedError as error:
+            raise WatcherNotConnectedError(f"{failure} did not run: {error}") from error
+        except OauthRefreshError as error:
             raise FatalError(f"{failure} did not run: {error}") from error
         if manifest.run:
             # Each attempt runs the code in a new namespace, so no global of one poll stays

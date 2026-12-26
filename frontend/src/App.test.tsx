@@ -55,6 +55,7 @@ vi.mock('./pages/RunPage', () => ({ RunPage: ({ id }: { id: string }) => <h1>Run
 vi.mock('./pages/StepPage', () => ({ StepPage: ({ name }: { name: string }) => <h1>Step {name}</h1> }))
 vi.mock('./pages/UsagePage', () => ({ UsagePage: () => <h1>Usage report</h1> }))
 vi.mock('./pages/SchedulesPage', () => ({ SchedulesPage: () => <h1>Schedule list</h1> }))
+vi.mock('./pages/WatchersPage', () => ({ WatchersPage: () => <h1>Watchers</h1> }))
 vi.mock('./pages/WorkflowsPage', () => ({
   WorkflowsPage: () => <h1>Workflow list</h1>,
   MapPage: () => <h1>Map</h1>,
@@ -767,10 +768,10 @@ describe('command center navigation', () => {
     const links = within(column).getAllByRole('link')
     expect(Array.from(column.children)).toEqual(links)
     expect(links.map((link) => link.textContent)).toEqual([
-      'Agents', 'Workflows', 'Map', 'Schedules', 'Browsers',
+      'Agents', 'Workflows', 'Watchers', 'Map', 'Schedules', 'Browsers',
     ])
     expect(within(column).getByRole('link', { name: 'Map' }).getAttribute('href')).toBe('/map')
-    const icons = ['bot', 'workflow', 'waypoints', 'calendar-days', 'app-window']
+    const icons = ['bot', 'workflow', 'radar', 'waypoints', 'calendar-days', 'app-window']
     for (const [index, link] of links.entries()) {
       expect(link.firstElementChild?.matches(`svg.lucide-${icons[index]}[width="17"]`)).toBe(true)
     }
@@ -780,17 +781,18 @@ describe('command center navigation', () => {
     expect(notesPages.getAllByRole('link').some((link) => link.querySelector('svg'))).toBe(false)
   })
 
-  it('hides Map from a member in Studio and at its address', async () => {
+  it('hides Watchers and Map from a member in Studio and at their addresses', async () => {
     const member: Identity = { ...identity, account: { ...account, role: 'member' } }
     renderApp('/workflows', member)
     const column = within(screen.getByRole('navigation', { name: 'Studio pages' }))
     expect(column.getAllByRole('link').map((link) => link.textContent)).toEqual([
       'Agents', 'Workflows', 'Schedules', 'Browsers',
     ])
-    cleanup()
-
-    renderApp('/map', member)
-    expect(await screen.findByText(/No page matches this address/)).toBeTruthy()
+    for (const address of ['/watchers', '/map']) {
+      cleanup()
+      renderApp(address, member)
+      expect(await screen.findByText(/No page matches this address/)).toBeTruthy()
+    }
   })
 
   it('opens Preferences from the last dock tile and marks it in Settings', async () => {
@@ -823,6 +825,7 @@ describe('command center navigation', () => {
     for (const [name, heading] of [
       ['Agents', 'Agent list'],
       ['Workflows', 'Workflow list'],
+      ['Watchers', 'Watchers'],
       ['Map', 'Map'],
       ['Schedules', 'Schedule list'],
       ['Browsers', 'Browser list'],

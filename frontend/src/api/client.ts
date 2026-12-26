@@ -24,6 +24,7 @@ import type {
   ScheduleCalls,
   ScheduleResult,
   App,
+  WatcherRow,
   WorkflowCheck,
   WorkflowDetail,
   WorkflowRunPage,
@@ -309,6 +310,7 @@ export const api = {
     getJSON<WorkflowRunPage>(`/api/workflows/${encodeURIComponent(name)}/runs?before=${encodeURIComponent(before)}`),
   readWorkflowMap: () => getJSON<WorkflowMap>('/api/workflows/map'),
   listWorkflowEvents: () => getJSON<WorkflowEvents>('/api/workflows/events'),
+  listWatchers: () => getJSON<WatcherRow[]>('/api/workflows/watchers'),
   checkWorkflowFile: (text: string, file: string | null) =>
     postJSON<WorkflowCheck>('/api/workflows/files/check', { text, file }),
   deleteWorkflowFile: (file: string) => deleteRequest(`/api/workflows/files/${encodeURIComponent(file)}`),

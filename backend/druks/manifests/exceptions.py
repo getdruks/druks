@@ -1,3 +1,4 @@
+from druks.durable.exceptions import FatalError
 from druks.exceptions import DruksError
 
 
@@ -46,3 +47,9 @@ class StepStoppedError(DruksError):
     def __init__(self, answered_by: str) -> None:
         super().__init__(f"Stopped by {answered_by or 'a person'}.")
         self.answered_by = answered_by
+
+
+class WatcherNotConnectedError(FatalError):
+    """A poll ended because the service of its watcher is not connected."""
+
+    code = "service_not_connected"

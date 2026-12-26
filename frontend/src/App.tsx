@@ -10,7 +10,7 @@ import {
 } from 'react'
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
 import {
-  Activity, AppWindow, ArrowLeft, Bot, CalendarDays, ChartNoAxesCombined, Settings, Waypoints, Workflow,
+  Activity, AppWindow, ArrowLeft, Bot, CalendarDays, ChartNoAxesCombined, Radar, Settings, Waypoints, Workflow,
   type LucideIcon,
 } from 'lucide-react'
 import { Link, Redirect, Route, Router, Switch, useLocation, useRouter, type RouterProps } from 'wouter'
@@ -39,6 +39,7 @@ import { LoginWindowPage } from './pages/LoginWindowPage'
 import { StepPage } from './pages/StepPage'
 import { SchedulesPage } from './pages/SchedulesPage'
 import { UsagePage } from './pages/UsagePage'
+import { WatchersPage } from './pages/WatchersPage'
 import { WorkflowEditPage, WorkflowEditorPage } from './pages/WorkflowEditorPage'
 import { WorkflowPage } from './pages/WorkflowPage'
 import { MapPage, WorkflowsPage } from './pages/WorkflowsPage'
@@ -62,6 +63,7 @@ const ACTIVITY_PAGES: readonly ColumnLink[] = [
 const STUDIO_PAGES: readonly ColumnLink[] = [
   ['/agents', 'Agents', Bot],
   ['/workflows', 'Workflows', Workflow],
+  ['/watchers', 'Watchers', Radar],
   ['/map', 'Map', Waypoints],
   ['/schedules', 'Schedules', CalendarDays],
   ['/browsers', 'Browsers', AppWindow],
@@ -312,8 +314,8 @@ function AppShell({
   // The address of an app is no page of these two columns, also before the apps load and after
   // that read fails.
   const isActivity = ACTIVITY_PAGES.some(([url]) => matchesPage(url))
-  const canViewMap = account.role === 'admin'
-  const studioPages = STUDIO_PAGES.filter(([url]) => url !== '/map' || canViewMap)
+  const isAdmin = account.role === 'admin'
+  const studioPages = STUDIO_PAGES.filter(([url]) => isAdmin || (url !== '/map' && url !== '/watchers'))
   const isStudio = studioPages.some(([url]) => matchesPage(url))
   let pages: readonly ColumnLink[] = []
   if (openApp) {
@@ -442,7 +444,12 @@ function AppShell({
             <Route path="/workflows">
               <WorkflowsPage isAdmin={account.role === 'admin'} />
             </Route>
-            {canViewMap && (
+            {isAdmin && (
+              <Route path="/watchers">
+                <WatchersPage username={account.username} />
+              </Route>
+            )}
+            {isAdmin && (
               <Route path="/map">
                 <MapPage />
               </Route>

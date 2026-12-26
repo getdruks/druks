@@ -14,14 +14,16 @@ from druks.accounts.models import Account
 from druks.agents.models import Agent
 from druks.apps.schemas import Operation
 from druks.durable import Run
+from druks.durable.dbos_state import latest_invocations, workflow_status
 from druks.durable.enums import RunState
 from druks.durable.models import AgentCall
 from druks.exceptions import ObjectNotFound
 from druks.secrets.models import VaultSecret
 from druks.settings import get_settings
+from druks.user_settings.models import SettingsOverride
 from druks.workflows import Workflow
 
-from . import actions, folder, pages, schemas, spec
+from . import actions, events, folder, pages, schemas, spec, workflow_map
 
 
 async def list_files(account: Account) -> list[dict]:
@@ -240,13 +242,112 @@ async def get_workflow(
     )
 
 
-def list_next_runs(schedule: str) -> list[datetime]:
-    """The next three times of the cron ``schedule``, or none for a date that never comes."""
+def list_next_runs(schedule: str, limit: int = 3) -> list[datetime]:
+    """The next times of the cron ``schedule``, or none for a date that never comes."""
     now = datetime.now(ZoneInfo(get_settings().timezone))
     times = croniter(schedule, now, second_at_beginning=True)
     with contextlib.suppress(CroniterBadDateError):
-        return [times.get_next(datetime) for _ in range(3)]
+        return [times.get_next(datetime) for _ in range(limit)]
     return []
+
+
+async def list_latest_polls(
+    session: AsyncSession, names: list[str]
+) -> dict[str, schemas.WatcherPoll]:
+    """The result of each watcher across the sign-ins that its two newest ticks polled:
+    a failure on one sign-in stays until a poll on that sign-in succeeds. Two ticks,
+    because the polls of the newest one can still run. A sign-in that the watcher polls
+    no more has no part in it. The admin gets no sign-in and no workflow id."""
+    ticks = latest_invocations(names, limit=2).subquery()
+    subject = workflow_status.c.attributes["subject_id"].as_string()
+    latest = (
+        select(
+            Run.kind,
+            Run.id,
+            (Run.state == RunState.FAILED).label("is_failed"),
+            Run.failure,
+            Run.failure_code,
+            Run.updated_at.label("updated_at"),
+        )
+        .join(workflow_status, workflow_status.c.workflow_uuid == Run.id)
+        .where(
+            workflow_status.c.parent_workflow_id.in_(select(ticks.c.run)),
+            Run.state.in_((RunState.FINISHED, RunState.FAILED)),
+        )
+        .distinct(Run.kind, subject)
+        .order_by(Run.kind, subject, Run.created_at.desc(), Run.id.desc())
+        .subquery()
+    )
+    poll = latest.c
+    results = (
+        select(latest)
+        .distinct(poll.kind)
+        .order_by(poll.kind, poll.is_failed.desc(), poll.updated_at.desc(), poll.id.desc())
+    )
+    return {
+        row.kind: schemas.WatcherPoll.model_validate(row) for row in await session.execute(results)
+    }
+
+
+async def list_watchers(
+    session: AsyncSession, manifests: dict[str, spec.Manifest]
+) -> list[schemas.WatcherRow]:
+    choices = events.list_events(manifests)
+    targets = workflow_map.list_event_targets(manifests)
+    loaded = {
+        workflow.kind: workflow
+        for workflow in registry.workflow_registry.all()
+        if "watcher" in vars(workflow)
+    }
+    polls = await list_latest_polls(session, list(loaded))
+    keys = [
+        f"workflow:{name}:{field}" for name in loaded for field in ("schedule", "schedule_enabled")
+    ]
+    settings = await session.execute(
+        select(SettingsOverride, Account.username)
+        .outerjoin(Account, Account.id == SettingsOverride.updated_by_account_id)
+        .where(SettingsOverride.key.in_(keys))
+    )
+    overrides = {}
+    authors = {}
+    for setting, username in settings:
+        overrides[setting.key] = setting
+        authors[setting.key] = username
+
+    rows = []
+    for event, choice in choices.items():
+        if not choice.watcher:
+            continue
+        name = choice.watcher.name
+        workflow = loaded.get(name)
+        schedule = choice.schedule
+        pause = None
+        next_poll = None
+        if workflow:
+            schedule = await workflow.get_schedule(session, overrides=overrides)
+            if await workflow.has_enabled_schedule(session, overrides=overrides):
+                next_poll = next(iter(list_next_runs(schedule, limit=1)), None)
+            else:
+                pause = overrides[f"workflow:{name}:schedule_enabled"]
+        rows.append(
+            schemas.WatcherRow.model_validate(
+                {
+                    "name": name,
+                    "file": choice.watcher.file,
+                    "label": choice.label or event,
+                    "service": choice.service,
+                    "schedule": schedule,
+                    "targets": targets.get(event, []),
+                    "is_idle": not workflow,
+                    "is_paused": bool(pause),
+                    "paused_by": authors[pause.key] if pause else None,
+                    "paused_at": pause.updated_at if pause else None,
+                    "next_poll_at": next_poll,
+                    "latest_poll": polls.get(name),
+                }
+            )
+        )
+    return rows
 
 
 async def get_week(session: AsyncSession, account: Account, name: str) -> dict[str, int | float]:

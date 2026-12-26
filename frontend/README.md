@@ -36,7 +36,7 @@ them, copy the same files from a newer release.
 
 - The dock, the page column, and the All apps list
 - Settings
-- Inbox, Chat, Activity, Usage, Agents, Workflows, Map, Schedules, and Browsers
+- Inbox, Chat, Activity, Usage, Agents, Workflows, Watchers, Map, Schedules, and Browsers
 - Shared routing and fallback behavior.
 
 `src/components/Page.tsx` owns page width, outer spacing, and scrolling. Use
@@ -62,8 +62,9 @@ of the person.
 Inbox opens at `/` without a column. Activity opens `/events`.
 Its column lists Activity and Usage (`/usage`). Both pages mark the Activity tile.
 At `/runs/:id`, Druks marks the Activity tile and the Activity row.
-Studio opens Agents at `/agents`. Its column lists Agents, Workflows, Map,
-Schedules, and Browsers. Only an admin sees Map and can open `/map`.
+Studio opens Agents at `/agents`. Its column lists Agents, Workflows, Watchers,
+Map, Schedules, and Browsers. Only an admin can see and open Watchers
+(`/watchers`) and Map (`/map`).
 Each page in these two columns has an icon.
 The column of an app has no icons. Chat uses its own conversation list.
 
@@ -97,6 +98,10 @@ and an admin sees the table below the page title. The map at `/map` reads
 `/api/workflows/map` and links to shared steps at `/workflows/steps/<name>`.
 The **Steps** and **YAML** tabs edit the same text. The editor reads events at
 `/api/workflows/events`. See [Manifest files](../docs/manifest-files.md).
+
+Watchers reads `/api/workflows/watchers`. Pause and Resume change `schedule_enabled`
+through `PATCH /api/settings/apps` and refresh the table and open dialog.
+See [A Watcher file](../docs/manifest-files.md#a-watcher-file).
 
 Chat uses `/chat`, `/chat/new`, and `/chat/<id>`. Its conversation list and
 thread share the platform shell. Until the first step of Set up Druks is done,

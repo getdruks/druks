@@ -821,10 +821,29 @@ export interface WorkflowEventChoice {
   schedule: string | null
   // The watcher that emits the event. Only a file of the manifests folder is editable: another
   // watcher comes with its service and has no ``file``.
-  watcher: { name: string, file: string | null, isEditable: boolean } | null
+  watcher: WorkflowWatcher | null
 }
 
 export type WorkflowEvents = Record<string, WorkflowEventChoice>
+
+interface WorkflowWatcher {
+  name: string
+  file: string | null
+  isEditable: boolean
+}
+
+export interface WatcherRow extends WorkflowWatcher {
+  label: string
+  service: string
+  schedule: string
+  targets: { kind: 'Workflow' | 'App', name: string, label: string | null }[]
+  isIdle: boolean
+  isPaused: boolean
+  pausedBy: string | null
+  pausedAt: string | null
+  nextPollAt: string | null
+  latestPoll: { isFailed: boolean, failure: string | null, failureCode: string | null, updatedAt: string } | null
+}
 
 export interface MappedWorkflow {
   name: string
