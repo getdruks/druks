@@ -1246,6 +1246,55 @@ describe('submitting a form', () => {
     await waitFor(() => expect(callOperation).toHaveBeenCalledTimes(1))
   })
 
+  it('keeps the dialog and its values when the browser closes it while the action runs', async () => {
+    let refuse = () => {}
+    callOperation.mockReturnValueOnce(
+      new Promise((_, reject) => {
+        refuse = () => reject(new ApiError('Conflict', 409, 'This note exists.'))
+      }),
+    )
+    renderBlocks([action({ label: 'Write a note', fields: [BODY], refresh: 'none' })])
+    fireEvent.click(screen.getByRole('button', { name: 'Write a note' }))
+    fireEvent.change(screen.getByLabelText(/Note/), { target: { value: 'Fan noise.' } })
+    fireEvent.click(dialogAction('Write a note'))
+    await waitFor(() =>
+      expect(screen.getByRole('button', { name: 'Cancel' }).hasAttribute('disabled')).toBe(true),
+    )
+
+    const dialog = screen.getByRole('dialog', { name: 'Write a note' }) as HTMLDialogElement
+    act(() => dialog.close())
+    expect(dialog.open).toBe(true)
+    await act(async () => refuse())
+
+    expect(within(dialog).getByRole('alert').textContent).toBe('This note exists.')
+    expect(within(dialog).getByLabelText(/Note/)).toHaveProperty('value', 'Fan noise.')
+  })
+
+  it('closes after a browser close once the action succeeds, and returns focus to the button', async () => {
+    let release = () => {}
+    callOperation.mockReturnValueOnce(
+      new Promise((resolve) => {
+        release = () => resolve(undefined)
+      }),
+    )
+    renderBlocks([action({ label: 'Write a note', fields: [BODY], refresh: 'none' })])
+    const trigger = screen.getByRole('button', { name: 'Write a note' })
+    fireEvent.click(trigger)
+    fireEvent.click(dialogAction('Write a note'))
+    await waitFor(() =>
+      expect(screen.getByRole('button', { name: 'Cancel' }).hasAttribute('disabled')).toBe(true),
+    )
+
+    const dialog = screen.getByRole('dialog', { name: 'Write a note' }) as HTMLDialogElement
+    act(() => dialog.close())
+    expect(dialog.open).toBe(true)
+    await act(async () => release())
+
+    expect(screen.queryByRole('dialog', { name: 'Write a note' })).toBeNull()
+    expect(document.activeElement).toBe(trigger)
+    expect(callOperation).toHaveBeenCalledTimes(1)
+  })
+
   it('sends the action arguments and all field values when adding a note', async () => {
     renderBlocks([form([BODY, AUTHOR], action({ arguments: { source: 'dashboard' }, refresh: 'none' }))])
 

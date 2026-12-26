@@ -367,6 +367,7 @@ function ActionDialog({ action, onDismiss }: { action: Action; onDismiss: () => 
   const titleId = useId()
   const fieldState = useFieldState(action.fields)
   const [refusal, setRefusal] = useState<ActionMessage | null>(null)
+  const isDismissing = useRef(false)
   const run = useAction(action.fields, { onRefusal: setRefusal, onSuccess: dismiss })
 
   useEffect(() => {
@@ -380,6 +381,7 @@ function ActionDialog({ action, onDismiss }: { action: Action; onDismiss: () => 
   }, [])
 
   function dismiss() {
+    isDismissing.current = true
     dialog.current?.close()
   }
 
@@ -391,7 +393,10 @@ function ActionDialog({ action, onDismiss }: { action: Action; onDismiss: () => 
       onCancel={(event) => {
         if (run.pending) event.preventDefault()
       }}
-      onClose={onDismiss}
+      onClose={(event) => {
+        if (run.pending && !isDismissing.current) event.currentTarget.showModal()
+        else onDismiss()
+      }}
       onClick={(event) => {
         if (event.target === event.currentTarget) {
           const bounds = event.currentTarget.getBoundingClientRect()
