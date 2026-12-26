@@ -14,7 +14,7 @@ from druks.accounts.context import current_account_id
 from druks.accounts.models import Account
 from druks.apps import App
 from druks.browser import sessions as sessions_module
-from druks.browser.enums import BrowserProfilePayloadFormat, BrowserSessionStatus
+from druks.browser.enums import BrowserSessionStatus
 from druks.browser.exceptions import (
     BrowserClientMissingError,
     BrowserCommandError,
@@ -25,7 +25,7 @@ from druks.browser.exceptions import (
     BrowserSessionSignedOutError,
     BrowserSessionWriterLockedError,
 )
-from druks.browser.models import BrowserProfile
+from druks.browser.models import BrowserProfile, BrowserState
 from druks.browser.sessions import BrowserSession
 from druks.core.subscribers import signed_out_session_goes_stale
 from druks.db import db_session
@@ -46,6 +46,22 @@ def notebook(declared_apps):
         catalog = BrowserSession(site="catalog.example", read_only=True)
 
     return Notebook
+
+
+def state_of(site: str, value: str) -> bytes:
+    """The storage state of a browser that holds one cookie, of ``site``."""
+    cookie = {"name": "session", "value": value, "domain": site}
+    return json.dumps({"cookies": [cookie], "origins": []}).encode()
+
+
+def cookie_values(state: bytes) -> list[str]:
+    return [cookie["value"] for cookie in json.loads(state)["cookies"]]
+
+
+async def stored_values(profile: BrowserProfile, *, is_whole: bool = False) -> list[str]:
+    """The values of the cookies of the login that the profile keeps. With ``is_whole``,
+    those of the whole state of its owner."""
+    return cookie_values(await BrowserState.read(db_session(), [profile], is_sign_in=is_whole))
 
 
 class FakeListener:
@@ -69,7 +85,9 @@ class FakeBrowser:
     async def exec(self, command, *, timeout=None):
         self.commands.append(command)
         if command[:2] == ["/work/session/session-state", "export"]:
-            self.files["/work/session/out/state.json"] = b"exported-state"
+            self.files["/work/session/out/state.json"] = state_of(
+                "archive.example", "exported-state"
+            )
             return subprocess.CompletedProcess(command, self.export_exit, "", "export stderr")
         return subprocess.CompletedProcess(command, self.launch_exit, "", "launch stderr")
 
@@ -124,7 +142,7 @@ def borrow(person, tmp_path, monkeypatch):
 
 async def stored_profile(
     declaration: BrowserSession,
-    payload: bytes = b"stored-state",
+    value: str = "stored-state",
     *,
     account_id: str = "",
     is_shared: bool = False,
@@ -138,7 +156,7 @@ async def stored_profile(
     profile = await BrowserProfile.create(
         db_session(), account=account, site=declaration.site, is_read_only=is_read_only
     )
-    await profile.store_payload(payload)
+    await profile.store_payload(state_of(declaration.site, value))
     return profile
 
 
@@ -169,7 +187,7 @@ async def test_status_reads_the_profile_and_writes_nothing(person, notebook):
 
 async def test_get_status_does_not_load_the_payload(person, notebook, monkeypatch):
     """A page asks where the profile stands. The payload stays on the row."""
-    await stored_profile(notebook.journal, payload=b"stored-profile")
+    await stored_profile(notebook.journal, "stored-profile")
     statements: list[str] = []
     original = type(db_session()).scalar
 
@@ -186,7 +204,7 @@ async def test_get_status_does_not_load_the_payload(person, notebook, monkeypatc
 
 async def test_borrow_yields_a_tunneled_cdp_url(borrow, notebook):
     browser = borrow
-    profile = await stored_profile(notebook.journal)
+    await stored_profile(notebook.journal)
 
     async with notebook.journal.cdp() as cdp_url:
         assert cdp_url == "http://127.0.0.1:43987"
@@ -195,9 +213,9 @@ async def test_borrow_yields_a_tunneled_cdp_url(borrow, notebook):
     assert browser.machine == Machine(provider="docker")
     assert browser.template == "browser-template"
     assert browser.egress == "public"
-    assert browser.files[f"/work/session/{profile.id}.json"] == b"stored-state"
+    assert cookie_values(browser.files["/work/session/state.json"]) == ["stored-state"]
     launch_script = browser.commands[0][2]
-    assert f"session-launch --headed {profile.id} >/work/session/launch.log" in launch_script
+    assert "session-launch --headed >/work/session/launch.log" in launch_script
     assert "DRUKS_BROWSER_CLIENT" not in launch_script
     assert "DRUKS_BROWSER_READ_ONLY" not in launch_script
     assert not await writer_locks()
@@ -230,12 +248,12 @@ async def test_headless_declaration_launches_headless(borrow):
     quiet = BrowserSession(site="journal.example")
     quiet.headless = True
     quiet.name = "notebook.quiet"
-    profile = await stored_profile(quiet)
+    await stored_profile(quiet)
 
     async with quiet.cdp():
         pass
 
-    assert f"session-launch --headless {profile.id}" in browser.commands[0][2]
+    assert "session-launch --headless >" in browser.commands[0][2]
 
 
 async def test_borrow_launch_routes_through_the_proxy_when_the_scope_is_all(
@@ -284,11 +302,10 @@ async def test_persisting_borrow_locks_exports_and_stores(borrow, notebook):
         assert await writer_locks()
 
     assert not await writer_locks()
-    assert browser.commands[-1] == ["/work/session/session-state", "export", row.id]
+    assert browser.commands[-1] == ["/work/session/session-state", "export"]
     db_session().expunge_all()
     stored = await db_session().get(BrowserProfile, row.id)
-    assert stored.payload.decrypt() == b"exported-state"
-    assert stored.payload_format == BrowserProfilePayloadFormat.STORAGE_STATE
+    assert await stored_values(stored) == ["exported-state"]
 
 
 async def test_persisting_borrow_stores_nothing_after_a_delete(borrow, notebook):
@@ -302,7 +319,7 @@ async def test_persisting_borrow_stores_nothing_after_a_delete(borrow, notebook)
     db_session().expunge_all()
     stored = await db_session().get(BrowserProfile, row.id)
     assert stored.deleted_at
-    assert not stored.payload
+    assert not await stored_values(stored, is_whole=True)
 
 
 async def test_persisting_borrow_refuses_a_second_writer(borrow, notebook):
@@ -332,13 +349,13 @@ async def test_each_person_borrows_their_own_profile(borrow, notebook, person):
     """Two people have a profile for one site. A borrow of each gets its own."""
     browser = borrow
     other = await Account.get_or_create(db_session(), "other@example.com")
-    await stored_profile(notebook.journal, b"other-state", account_id=other.id)
-    profile = await stored_profile(notebook.journal, b"own-state")
+    await stored_profile(notebook.journal, "other-state", account_id=other.id)
+    await stored_profile(notebook.journal, "own-state")
 
     async with notebook.journal.cdp():
         pass
 
-    assert browser.files[f"/work/session/{profile.id}.json"] == b"own-state"
+    assert cookie_values(browser.files["/work/session/state.json"]) == ["own-state"]
 
 
 async def test_another_person_s_profile_lends_no_login(borrow, notebook):
@@ -355,12 +372,12 @@ async def test_another_person_s_profile_lends_no_login(borrow, notebook):
 
 async def test_a_person_with_no_profile_borrows_the_shared_profile(borrow, notebook):
     browser = borrow
-    profile = await stored_profile(notebook.journal, b"shared-state", is_shared=True)
+    await stored_profile(notebook.journal, "shared-state", is_shared=True)
 
     async with notebook.journal.cdp():
         pass
 
-    assert browser.files[f"/work/session/{profile.id}.json"] == b"shared-state"
+    assert cookie_values(browser.files["/work/session/state.json"]) == ["shared-state"]
 
 
 async def test_a_stale_own_profile_does_not_fall_back_to_the_shared_one(borrow, notebook):
@@ -443,7 +460,7 @@ async def test_signed_out_borrow_stamps_the_session_and_stores_nothing(borrow, n
     """The app raises through the borrow when the site bounced the login:
     the door stamps which session bounced, and the dead state is never stored."""
     browser = borrow
-    row = await stored_profile(notebook.archive, payload=b"live-state")
+    row = await stored_profile(notebook.archive, "live-state")
 
     with pytest.raises(BrowserSessionSignedOutError) as caught:
         async with notebook.archive.cdp():
@@ -451,7 +468,7 @@ async def test_signed_out_borrow_stamps_the_session_and_stores_nothing(borrow, n
 
     assert caught.value.profile_id == row.id
     db_session().expunge_all()
-    assert (await db_session().get(BrowserProfile, row.id)).payload.decrypt() == b"live-state"
+    assert await stored_values(await db_session().get(BrowserProfile, row.id)) == ["live-state"]
     assert len(browser.commands) == 1
     assert not await writer_locks()  # the writer lock released on the way out
 
@@ -477,7 +494,7 @@ async def test_the_agent_of_a_person_s_workflow_needs_an_allow_for_each_workflow
     for _ in range(2):
         async with notebook.journal._borrow(workflow="notebook.read"):
             pass
-    assert browser.files[f"/work/session/{profile.id}.json"] == b"stored-state"
+    assert cookie_values(browser.files["/work/session/state.json"]) == ["stored-state"]
 
     with pytest.raises(BrowserProfileNeededError):
         async with notebook.journal._borrow(workflow="notebook.send"):
@@ -510,12 +527,12 @@ async def test_the_agent_of_a_person_s_workflow_gets_a_profile_to_sign_in_to(
 async def test_the_agent_of_a_person_s_workflow_borrows_the_shared_profile_with_no_allow(
     borrow, notebook
 ):
-    profile = await stored_profile(notebook.journal, b"shared-state", is_shared=True)
+    profile = await stored_profile(notebook.journal, "shared-state", is_shared=True)
 
     async with notebook.journal._borrow(workflow="notebook.read"):
         pass
 
-    assert borrow.files[f"/work/session/{profile.id}.json"] == b"shared-state"
+    assert cookie_values(borrow.files["/work/session/state.json"]) == ["shared-state"]
     assert await list_profiles() == [profile]
 
 

@@ -1186,15 +1186,22 @@ and then makes a profile of their own allows the agent again. In **Browsers**,
 each profile lists the chats that you allowed and the day that each permission
 ends. **Remove** takes one back.
 
-A chat has one browser. The first page that the agent opens starts it, with the
-login of each Ready profile that the person allowed in this chat. The browser
-opens each public address, so the agent can follow a link from one site to
-another. The rules of its container block each private address of the network.
+A browser holds the logins of one owner, so a chat has two browsers. The first
+one has the login of each Ready profile of the person's own that the person
+allowed in this chat. It also opens each page of a site with no profile. The
+second one has the login of each Ready shared profile that the person allowed
+in this chat, and a page of a site whose profile is a shared one opens there.
+The first page that the agent opens in a browser starts it. Each browser opens
+each public address, so the agent can follow a link from one site to another.
+A link to a site whose login is in the other browser arrives with nobody signed
+in. The agent then opens that page with `browser_navigate`. The other browser
+tools act on the browser of the last page that `browser_navigate` opened. The
+rules of the container of a browser block each private address of the network.
 When `browser.proxy_scope` is `all`, the browser uses the
-[egress proxy](configuration.md#egress-proxy). The browser stays open between
+[egress proxy](configuration.md#egress-proxy). A browser stays open between
 messages, so the agent finds the page as it left it. It closes 15 minutes after
-its last use. When the browser crashes, the next page that the agent opens
-starts a new one. The browser does not save its state back to a profile.
+its last use. When a browser crashes, the next page that the agent opens in it
+starts a new one. A browser of a chat does not save its state back to a profile.
 
 When the person clicks **Allow**, or signs in from a card, the open browser gets
 that login. The next page of that site that the agent opens is signed in, and
@@ -1214,8 +1221,8 @@ site of that page.
 **Read only** holds for each login by itself. The browser drops each request
 that is not a GET to a domain of a login with **Read only** on, so a form on
 that site does nothing. The domains of a login are the site of its profile and
-each domain that its saved state has cookies or storage for. The browser does
-not drop a request to another site. The answer of `browser_navigate` tells the
+each parent domain of that site that the login has a cookie for. The browser
+does not drop a request to another site. The answer of `browser_navigate` tells the
 agent that the profile for the site of the page is read only, and asks it to
 tell the person before it tries to act.
 

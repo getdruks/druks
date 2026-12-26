@@ -45,6 +45,7 @@ class LoginWindow:
                 "DRUKS_BROWSER_LOGIN": "1",
             },
             proxy=settings.browser.proxy.get_secret_value(),
+            is_sign_in=True,
         )
         await get_client().set(
             _key(profile.id), json.dumps({"host_id": host_id}), ex=LOGIN_WINDOW_TTL_SECONDS
@@ -67,10 +68,11 @@ class LoginWindow:
             await cls(profile_id, json.loads(record)["host_id"])._close()
 
     async def save(self, profile: BrowserProfile) -> None:
-        """Store what the person logged into as the profile's payload, then tear
-        the window down. The payload is the state of each site that the window
-        holds, so a sign-in that goes through a second domain keeps the cookies of
-        that domain."""
+        """Store what the person logged into as the login of the profile, then tear
+        the window down. The window holds the whole state of the owner. The profile
+        keeps the part of its site, and the owner keeps the state of each domain that
+        none of their profiles serves, so a sign-in that goes through a sign-in service
+        finds that service signed in at the next sign-in."""
         try:
             async with sandbox_client.attach(host_id=self.host_id) as browser:
                 payload = await export_state(browser, profile.site)

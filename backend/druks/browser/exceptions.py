@@ -39,6 +39,14 @@ class BrowserSiteInvalidError(ValidationError):
         )
 
 
+class BrowserStateInvalidError(ValidationError):
+    def __init__(self) -> None:
+        super().__init__(
+            "The file is not the state of a browser. Give the storage state that "
+            "Playwright saves: a JSON object with cookies and origins."
+        )
+
+
 class BrowserSessionNoAccountError(DruksError):
     def __init__(self, name: str) -> None:
         super().__init__(
@@ -111,7 +119,7 @@ class BrowserExportError(BrowserApiError):
     status_code = 502
 
     def __init__(self, site: str, detail: str) -> None:
-        super().__init__(f"The browser profile for {site!r} did not export: {detail}")
+        super().__init__(f"The browser for {site!r} did not export its state: {detail}")
 
 
 class BrowserSessionWriterLockedError(DruksError):

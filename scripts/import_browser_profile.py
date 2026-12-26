@@ -124,8 +124,7 @@ def main() -> int:
 
         request_json(
             args.druks_url,
-            f"/api/browsers/profiles/{urllib.parse.quote(profile_id)}/state"
-            "?payloadFormat=storage_state",
+            f"/api/browsers/profiles/{urllib.parse.quote(profile_id)}/state",
             headers=headers,
             method="PUT",
             data=storage_state_path.read_bytes(),

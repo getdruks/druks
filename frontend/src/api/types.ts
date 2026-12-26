@@ -1292,7 +1292,6 @@ export interface UpdateSettingsRequest {
 }
 
 export type BrowserProfileStatus = 'needs_login' | 'ready' | 'stale' | 'anonymous'
-export type BrowserProfilePayloadFormat = 'storage_state' | 'profile_dir'
 
 /** A browser profile, or a site that an app states and that has no profile for
  * the caller: that entry has no id. */
@@ -1309,7 +1308,6 @@ export interface BrowserProfile {
   apps: string[]
   /** The chats whose agent the caller allowed on this profile. */
   permissions: BrowserPermission[]
-  payloadFormat: BrowserProfilePayloadFormat | null
   createdAt: string | null
   lastRefreshedAt: string | null
   lastUsedAt: string | null

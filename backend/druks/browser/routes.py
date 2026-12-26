@@ -1,10 +1,10 @@
 import logging
 from collections.abc import AsyncIterator
 from contextlib import suppress
-from typing import Annotated, Literal
+from typing import Annotated
 from urllib.parse import urlsplit
 
-from fastapi import APIRouter, Body, Depends, HTTPException, Query, Request, WebSocket
+from fastapi import APIRouter, Body, Depends, HTTPException, Request, WebSocket
 from sqlalchemy import Row, select
 from sqlalchemy.ext.asyncio import AsyncSession
 
@@ -35,7 +35,6 @@ from druks.browser.constants import (
     SIGNED_OUT_SHARED_MESSAGE,
     SIGNED_OUT_SHARED_STEP_MESSAGE,
 )
-from druks.browser.enums import BrowserProfilePayloadFormat
 from druks.browser.login import LoginWindow, is_same_origin, stream_screen
 from druks.browser.models import BrowserPermission, BrowserProfile
 from druks.browser.schemas import BrowserProfileResponse
@@ -84,7 +83,6 @@ def _profile_entry(
         "is_read_only": profile.is_read_only,
         "apps": [],
         "permissions": permissions.get(profile.id, []),
-        "payload_format": profile.payload_format,
         "created_at": profile.created_at,
         "last_refreshed_at": profile.last_refreshed_at,
         "last_used_at": profile.last_used_at,
@@ -174,12 +172,11 @@ async def remove_browser_permission(
 async def upload_state(
     session: SessionDep,
     profile_id: str,
-    payload_format: Annotated[
-        Literal[BrowserProfilePayloadFormat.STORAGE_STATE], Query(alias="payloadFormat")
-    ],
     request: Request,
     account: Account = Depends(current_session_account),
 ) -> None:
+    """Keep the storage state of a browser as the login of the profile, as a sign-in in
+    its window does."""
     profile = await BrowserProfile.get_for_account(session, profile_id, account)
     payload = bytearray()
     async for chunk in request.stream():
@@ -254,8 +251,8 @@ async def save_login_window(
     run_id: str | None = Body(None, alias="runId", embed=True),
     account: Account = Depends(current_session_account),
 ) -> None:
-    """Store the window's state in the profile. ``messageId`` names the reply whose card
-    opened the window: the person then accepts that card again, now with a Ready
+    """Store the window's state as the login of the profile. ``messageId`` names the
+    reply whose card opened the window: the person then accepts that card again, now with a Ready
     profile, so its agent goes on. ``runId`` names the workflow whose question opened
     the window: the save is the answer, so the workflow goes on."""
     profile = await BrowserProfile.get_for_account(session, profile_id, account)
@@ -331,7 +328,8 @@ async def current_agent_browser(
     turn the browser of the chat."""
     if conversation:
         return await AgentBrowser.get_for_chat(session, conversation)
-    browser = await AgentBrowser.get_for_key(request.state.pat.token_prefix)
+    first = await AgentBrowser.get_for_key(request.state.pat.token_prefix)
+    browser = await first.get_last()
     # The browser of a step starts at its first browser_navigate.
     if not browser.host_id:
         raise exceptions.AgentBrowserGoneError
@@ -354,22 +352,27 @@ async def browser_navigate(
     url: Annotated[str, Body(embed=True, description="The page to open.")],
 ) -> dict:
     """Open a page in the browser's tab. A browser with a profile is signed in. Returns
-    the tab and its URL. In a chat, give only the address. The chat has one browser. It
-    holds the login of each signed-in browser profile that the person who asks allowed
-    you on in this chat. When that person has such a profile for the site of the page
-    and has not allowed you on it, the answer says what to tell the person, and you end
-    your turn. A page of a site with no profile opens with nobody signed in. So does a
-    page of a site whose profile nobody is signed in to, and the answer says so in
-    notSignedIn. When such a page asks for a sign-in that the task needs, call
-    browser_sign_in. The chat keeps its browser until 15 minutes after its last use. In
+    the tab and its URL. In a chat, give only the address. The chat has two browsers,
+    and this tool takes the one for the site of the page. The first one holds the login
+    of each signed-in browser profile of the person who asks that the person allowed
+    you on in this chat. The second one holds the logins of the shared profiles, and
+    the page of a site whose profile is a shared one opens there. A click in one
+    browser does not sign you in to a site whose login is in the other one: open such
+    a page with this tool. The other browser tools act on the browser of the last page
+    that this tool opened. When that person has a signed-in profile for the site of the
+    page and has not allowed you on it, the answer says what to tell the person, and
+    you end your turn. A page of a site with no profile opens with nobody signed in. So
+    does a page of a site whose profile nobody is signed in to, and the answer says so
+    in notSignedIn. When such a page asks for a sign-in that the task needs, call
+    browser_sign_in. The chat keeps a browser until 15 minutes after its last use. In
     a chat, when the profile for the site of the page is read only, the answer says so
     in readOnly: tell the person before you try to act on that site. Outside a chat,
-    when you have the tool browser_sign_in, you do a step of a workflow. The step has
-    one browser too, with the login of each signed-in browser profile that the workflow
-    can use, and readOnly and notSignedIn mean the same. When the answer there tells
-    you to end your turn, end it: Druks asks the person of the workflow, and the step
-    starts again after the answer. The answer's screenshot is a picture for the person.
-    Do not open it."""
+    when you have the tool browser_sign_in, you do a step of a workflow. A step has
+    the same browsers, with the login of each signed-in browser profile that the
+    workflow can use, and readOnly and notSignedIn mean the same. When the answer
+    there tells you to end your turn, end it: Druks asks the person of the workflow,
+    and the step starts again after the answer. The answer's screenshot is a picture
+    for the person. Do not open it."""
     profile = None
     if conversation:
         browser, profile = await AgentBrowser.navigate_in_chat(
@@ -389,8 +392,9 @@ async def browser_navigate(
             login = profile if profile and profile.is_ready else None
             if login and login not in profiles:
                 return await browser.request_profile(login)
-            await browser.open(profiles, login)
-            await browser.save()
+            # Only the workflow of a person has a shared browser beside its first one.
+            is_shared = bool(account and profile and profile.is_shared)
+            browser = await browser.navigate_in_step(profiles, login, is_shared=is_shared)
     async with browser.pinchtab() as pinchtab:
         page = await pinchtab.navigate(url)
         address = urlsplit(page["url"])

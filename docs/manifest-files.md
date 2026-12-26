@@ -2998,17 +2998,20 @@ instructions:
     prompt: "Find a post of {{ record.name }} and draft a comment."
 ```
 
-A step has one browser. It starts at the first page that the agent opens, and
-it closes when the step ends. A step whose agent opens no page starts no
-browser. The browser opens each public address. Druks starts PinchTab beside
+The browser of a step starts at the first page that the agent opens, and it
+closes when the step ends. A step whose agent opens no page starts no browser.
+A browser holds the logins of one owner. So in a workflow that a person
+started, a page of a site whose profile is a shared one opens in a second
+browser, as it does in a [chat](chat.md#browser). A browser opens each public
+address. Druks starts PinchTab beside
 Chrome, and the agent drives the browser with the `browser` tools. The call
 also gets the MCP servers of the agent of the workflow. A page can try to
 control the agent, so give a step that reads pages `services: []`, or only the
 services that it needs: see
 [A workflow that a saved agent does](#a-workflow-that-a-saved-agent-does).
 
-When the browser starts, Druks puts in it each login that the workflow can
-use. They are the Ready [browser profiles](configuration.md#browser-profiles)
+When a browser starts, Druks puts in it each login of its owner that the
+workflow can use. They are the Ready [browser profiles](configuration.md#browser-profiles)
 of the account of the workflow that allow the workflow, and each Ready shared
 profile for a site where that person has no profile of their own. A person who
 starts the workflow, also with the tool `start_<file name>`, is the account of
@@ -3034,13 +3037,13 @@ that is not a GET to a domain of a login with **Read only** on.
 has **Read only** on. Turn it off in **Browsers** before an instruction sends.
 For a site that loads its data with POST, such as LinkedIn, turn it off before
 an instruction reads too. When the step ends, Druks saves the state of each
-login back to its profile, but not to a profile with **Read only** on. Two
-workflows can use one login at the same time. The step that ends later saves
-last. A profile that a person signed in to while the step worked keeps the
-state of that sign-in. When two logins of the browser hold a state for the
-same domain, such as the domain of one sign-in service, each profile keeps the
-state that it had for that domain. When Druks cannot save a login, the step
-still gives its outputs, and the profile keeps the state that it had.
+login back to its profile, but not to a profile with **Read only** on. A
+profile keeps only the state that its own site uses: a step saves nothing of
+another site, such as a sign-in service. Two workflows can use one login at the same
+time. The step that ends later saves last. A profile that a person signed in
+to while the step worked keeps the state of that sign-in. When Druks cannot
+save a login, the step still gives its outputs, and the profile keeps the state
+that it had.
 
 An instruction can have a `browser` key, and so can a Step file with a
 `prompt`. `browser` has these keys:

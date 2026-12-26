@@ -1625,8 +1625,8 @@ provider, so the default machine needs a provider that builds templates.
 
 ### Browser profiles
 
-A browser profile is the saved state of a browser for one site. It usually holds
-a login. A profile for `atlas.example` serves `atlas.example` and each subdomain
+A browser profile is the login of one owner for one site. A profile for
+`atlas.example` serves `atlas.example` and each subdomain
 of it, for example `www.atlas.example`. A profile for `www.atlas.example` does
 not serve `atlas.example`. A site is a host name. Druks refuses an address of
 numbers, such as `10.0.0.5`, because it has no subdomains.
@@ -1640,6 +1640,17 @@ A profile belongs to one person, or it is a shared profile:
   profile of their own for the site uses it. Only an admin makes it, signs in to
   it, changes it, and deletes it. Each person sees it, with its state. A site
   has at most one shared profile.
+
+Druks keeps one browser state for each person, and one for the shared profiles.
+The state holds the cookies and the storage of each site that its owner signed
+in to. A profile uses a part of that state: each cookie that a page of its
+site gets, and the storage of its site. The sign-in window opens with the whole
+state of its owner. So a sign-in service that the owner used for one profile is
+still signed in when the owner signs in to the next one. The browser of an
+agent gets only the parts of the profiles that the agent can use. It gets the
+login of a sign-in service on another domain only when that service has a
+profile of its own that the agent can use. When you delete a profile, Druks
+also drops what it kept of a sign-in service.
 
 You manage profiles in **Browsers**. Each person makes profiles of their own and
 signs in to them. An admin makes a shared profile with **New profile** and the

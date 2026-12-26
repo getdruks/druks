@@ -12,10 +12,10 @@ import pytest
 from druks.accounts.dependencies import require_operator
 from druks.accounts.models import Account
 from druks.browser import login, sessions
-from druks.browser.enums import BrowserProfilePayloadFormat, BrowserSessionStatus
+from druks.browser.enums import BrowserSessionStatus
 from druks.browser.exceptions import BrowserExportError, BrowserLoginWindowGoneError
 from druks.browser.login import LoginWindow, is_same_origin
-from druks.browser.models import BrowserProfile
+from druks.browser.models import BrowserProfile, BrowserState
 from druks.db import db_session
 from druks.settings import Machine, configure_settings
 from druks.testing import make_settings
@@ -192,14 +192,17 @@ async def test_window_saves_the_login_across_domains(chrome):
 
     await window.save(profile)
 
-    await db_session().refresh(profile)
-    assert profile.payload_format == BrowserProfilePayloadFormat.STORAGE_STATE
-    state = json.loads(profile.payload.decrypt())
+    # The next sign-in window of the person gets the state of each domain.
+    state = json.loads(await BrowserState.read(db_session(), [profile], is_sign_in=True))
     assert {cookie["domain"] for cookie in state["cookies"]} == {"identity.example", profile.site}
     [identity] = state["origins"]
     assert identity["origin"] == "https://identity.example"
     assert identity["localStorage"] == [{"name": "user", "value": "person"}]
     assert identity["indexedDB"][0]["stores"][0]["records"][0]["value"] == "me"
+    # The browser of an agent gets the state of the site of the profile only.
+    login = json.loads(await BrowserState.read(db_session(), [profile]))
+    assert [cookie["domain"] for cookie in login["cookies"]] == [profile.site]
+    assert not login["origins"]
 
 
 def make_login_cookie(site: str) -> dict:
@@ -215,10 +218,11 @@ def make_login_cookie(site: str) -> dict:
     }
 
 
-async def test_add_login_keeps_the_open_page_and_exports_each_login(chrome, window_runtime):
+async def test_add_login_keeps_the_open_page_and_the_export_has_each_login(chrome, window_runtime):
     first = await create_session()
+    owner = await Account.get_or_create(db_session(), "owner@example.com")
     second = await BrowserProfile.create(
-        db_session(), account=None, site="journal.example", is_read_only=False
+        db_session(), account=owner, site="journal.example", is_read_only=False
     )
     for profile in (first, second):
         cookie = make_login_cookie(profile.site)
@@ -254,39 +258,15 @@ async def test_add_login_keeps_the_open_page_and_exports_each_login(chrome, wind
         ["unsaved", "login=acme.example", "updated"],
         ["login=journal.example", second.site],
     ]
-    for profile, user in ((first, "updated"), (second, second.site)):
-        state = json.loads(await sessions.export_state(browser, profile.site, profile))
-        [cookie] = state["cookies"]
-        [origin] = state["origins"]
-        assert cookie["domain"] == f".{profile.site}"
-        assert origin["localStorage"] == [{"name": "user", "value": user}]
-
-
-async def test_export_keeps_a_domain_of_two_logins_as_each_login_had_it(chrome, window_runtime):
-    profiles = [
-        await create_session(),
-        await BrowserProfile.create(
-            db_session(), account=None, site="journal.example", is_read_only=False
-        ),
-    ]
-    for profile in profiles:
-        # Both sign-ins went through one sign-in service, each as its own person.
-        cookies = [
-            make_login_cookie(profile.site),
-            make_login_cookie("identity.example") | {"value": profile.site},
-        ]
-        await profile.store_payload(json.dumps({"cookies": cookies, "origins": []}).encode())
-
-    env = {"DRUKS_BROWSER_SITE": sessions.EACH_HOST}
-    await sessions.open_browser(None, profiles, env=env, proxy="")
-    [browser] = window_runtime.browsers
-
-    for profile in profiles:
-        state = json.loads(await sessions.export_state(browser, profile.site, profile))
-        assert {cookie["domain"]: cookie["value"] for cookie in state["cookies"]} == {
-            f".{profile.site}": profile.site,
-            ".identity.example": profile.site,
-        }
+    state = json.loads(await sessions.export_state(browser, first.site))
+    assert {cookie["domain"] for cookie in state["cookies"]} == {
+        ".acme.example",
+        ".journal.example",
+    }
+    assert {origin["origin"]: origin["localStorage"] for origin in state["origins"]} == {
+        "https://acme.example": [{"name": "user", "value": "updated"}],
+        "https://journal.example": [{"name": "user", "value": "journal.example"}],
+    }
 
 
 async def test_read_only_drops_only_the_form_of_its_login(chrome):
@@ -303,7 +283,7 @@ async def test_read_only_drops_only_the_form_of_its_login(chrome):
     atlas, journal = profiles
     env = {
         "DRUKS_BROWSER_SITE": sessions.EACH_HOST,
-        "DRUKS_BROWSER_READ_ONLY_LOGINS": json.dumps({atlas.id: atlas.site}),
+        "DRUKS_BROWSER_READ_ONLY_SITES": json.dumps([atlas.site]),
     }
     await sessions.open_browser(None, profiles, env=env, proxy="")
 
@@ -345,7 +325,9 @@ async def test_read_only_drops_only_the_form_of_its_login(chrome):
     ]
 
 
-async def test_profile_directory_opens_signed_in_and_becomes_storage_state(chrome, tmp_path):
+async def test_profile_directory_opens_signed_in_and_becomes_the_state_of_its_owner(
+    chrome, tmp_path
+):
     profile = await create_session()
     directory = tmp_path / "saved"
     directory.mkdir()
@@ -353,7 +335,6 @@ async def test_profile_directory_opens_signed_in_and_becomes_storage_state(chrom
     (directory / "druks-session-cookies.json").write_text(json.dumps(cookies))
     archive = shutil.make_archive(str(tmp_path / "login"), "gztar", directory)
     profile.payload = Path(archive).read_bytes()
-    profile.payload_format = BrowserProfilePayloadFormat.PROFILE_DIR
     profile.status = BrowserSessionStatus.READY
     await db_session().flush()
     await db_session().refresh(profile)
@@ -366,26 +347,26 @@ async def test_profile_directory_opens_signed_in_and_becomes_storage_state(chrom
     """)
     assert login_cookie == "login=person"
     await db_session().refresh(profile)
-    assert profile.payload_format == BrowserProfilePayloadFormat.STORAGE_STATE
-    assert json.loads(profile.payload.decrypt())["cookies"][0]["value"] == "person"
+    assert not profile.payload
+    state = json.loads(await BrowserState.read(db_session(), [profile]))
+    assert state["cookies"][0]["value"] == "person"
 
 
 async def test_open_converts_a_profile_directory_and_keeps_the_status(window_runtime):
     client = window_runtime
     profile = await create_session()
     profile.payload = b"profile-archive"
-    profile.payload_format = BrowserProfilePayloadFormat.PROFILE_DIR
     await profile.mark_stale()
 
     await LoginWindow.open(profile)
 
     browser = client.browsers[0]
     assert browser.files[f"/work/session/{profile.id}.tar.gz"] == b"profile-archive"
-    assert f"session-launch --headed {profile.id} >" in browser.launch_command
+    assert "session-launch --headed >" in browser.launch_command
+    assert "/work/session/state.json" in browser.files
     db_session().expunge_all()
     stored = await db_session().get(BrowserProfile, profile.id)
-    assert stored.payload_format == BrowserProfilePayloadFormat.STORAGE_STATE
-    assert stored.payload.decrypt() == browser.export_payload
+    assert not stored.payload
     assert stored.status == BrowserSessionStatus.STALE
 
 
@@ -478,21 +459,21 @@ async def test_reopening_disposes_the_previous_window(window_runtime):
 async def test_storage_state_reconnect_saves_a_profile(window_runtime):
     client = window_runtime
     session = await create_session()
-    payload = b'{"cookies": [{"name": "login"}], "origins": []}'
+    payload = b'{"cookies": [{"name": "login", "domain": "acme.example"}], "origins": []}'
     await session.store_payload(payload)
     await session.mark_stale()
 
     await LoginWindow.open(session)
     browser = client.browsers[0]
-    assert browser.files[f"/work/session/{session.id}.json"] == payload
+    assert json.loads(browser.files["/work/session/state.json"]) == json.loads(payload)
 
     await (await LoginWindow.get_for_profile(session.id)).save(session)
 
     db_session().expunge_all()
     stored = await db_session().get(BrowserProfile, session.id)
-    assert stored.payload_format == BrowserProfilePayloadFormat.STORAGE_STATE
     assert stored.status == BrowserSessionStatus.READY.value
-    assert stored.payload.decrypt() == browser.export_payload
+    state = await BrowserState.read(db_session(), [stored], is_sign_in=True)
+    assert json.loads(state) == json.loads(browser.export_payload)
     assert client.released == [browser.id]
     with pytest.raises(BrowserLoginWindowGoneError):
         await LoginWindow.get_for_profile(session.id)

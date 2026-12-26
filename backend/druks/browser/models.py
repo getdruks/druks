@@ -2,6 +2,7 @@ from collections.abc import Sequence
 from datetime import datetime, timedelta
 from typing import TYPE_CHECKING
 
+import pydantic
 import sqlalchemy
 from sqlalchemy import ForeignKey, Index, func, select, text
 from sqlalchemy.dialects.postgresql import JSONB, insert
@@ -13,13 +14,9 @@ from sqlalchemy_encrypted_field import EncryptedBytesField, SecretBytes
 
 from druks.accounts.models import Account
 from druks.agents.models import Agent
-from druks.browser import constants
-from druks.browser.enums import BrowserProfilePayloadFormat, BrowserSessionStatus
-from druks.browser.exceptions import (
-    BrowserProfileExistsError,
-    BrowserProfileSharedError,
-    BrowserSiteInvalidError,
-)
+from druks.browser import constants, exceptions
+from druks.browser.enums import BrowserSessionStatus
+from druks.browser.schemas import StorageState
 from druks.chat.models import Conversation
 from druks.core.models import SoftDelete, Uuid7Pk, uuid7_str
 from druks.durable.models import AgentCall, Run
@@ -33,20 +30,16 @@ if TYPE_CHECKING:
 
 
 class BrowserProfile(Base, Uuid7Pk, SoftDelete):
-    """A browser profile: the saved state of a browser for one site. It usually holds a
-    login. It belongs to one person, or to nobody: then it is the shared profile of the
+    """A browser profile: the login of one owner for one site, and the rules for its
+    use. It belongs to one person, or to nobody: then it is the shared profile of the
     installation for the site, and an admin keeps it. The site serves itself and its
-    subdomains."""
+    subdomains. The state of the login is a part of the ``BrowserState`` of the owner."""
 
     __tablename__ = "browser_profiles"
     __table_args__ = (
         sqlalchemy.CheckConstraint(
             "status IN ('needs_login', 'ready', 'stale')",
             name="browser_profiles_status_check",
-        ),
-        sqlalchemy.CheckConstraint(
-            "payload_format IN ('storage_state', 'profile_dir')",
-            name="browser_profiles_payload_format_check",
         ),
         sqlalchemy.CheckConstraint("site = lower(site)", name="browser_profiles_site_lower_check"),
         Index(
@@ -77,9 +70,9 @@ class BrowserProfile(Base, Uuid7Pk, SoftDelete):
     status: Mapped[str] = mapped_column(
         sqlalchemy.String(16), default=BrowserSessionStatus.NEEDS_LOGIN.value
     )
-    payload_format: Mapped[str] = mapped_column(
-        sqlalchemy.String(16), default=BrowserProfilePayloadFormat.STORAGE_STATE.value
-    )
+    # The archive of a Chrome profile directory, for a login that Druks saved before it
+    # kept one state for each owner. A browser reads the state out of it at the first
+    # use of the profile, and the profile then keeps none.
     payload: Mapped[SecretBytes] = EncryptedBytesField(default=b"")
     created_at: Mapped[datetime] = mapped_column(default=Base.utc_now)
     last_refreshed_at: Mapped[datetime | None] = mapped_column(default=None)
@@ -112,7 +105,7 @@ class BrowserProfile(Base, Uuid7Pk, SoftDelete):
         profile of the installation."""
         site = site.strip().lower()
         if len(site) > constants.SITE_MAX_LENGTH or not constants.SITE_RE.match(site):
-            raise BrowserSiteInvalidError(site)
+            raise exceptions.BrowserSiteInvalidError(site)
         profile = cls(account_id=account and account.id, site=site, is_read_only=is_read_only)
         try:
             # The unique indexes decide a clash, so two calls at once get the same answer
@@ -122,8 +115,8 @@ class BrowserProfile(Base, Uuid7Pk, SoftDelete):
                 session.add(profile)
         except IntegrityError as error:
             if account:
-                raise BrowserProfileExistsError(site) from error
-            raise BrowserProfileSharedError(site) from error
+                raise exceptions.BrowserProfileExistsError(site) from error
+            raise exceptions.BrowserProfileSharedError(site) from error
         return profile
 
     @classmethod
@@ -160,7 +153,7 @@ class BrowserProfile(Base, Uuid7Pk, SoftDelete):
     ) -> "BrowserProfile | None":
         """The profile that serves ``host`` for the account: its own profile
         first, in any state, else the shared one. When two sites fit, the longest
-        wins. The payload stays unloaded until a borrow reads it."""
+        wins."""
         labels = host.lower().split(".")
         sites = [".".join(labels[index:]) for index in range(len(labels))]
         return await session.scalar(
@@ -266,10 +259,14 @@ class BrowserProfile(Base, Uuid7Pk, SoftDelete):
         await self.session.flush()
 
     async def store_payload(self, payload: bytes, *, is_sign_in: bool = True) -> None:
-        """Keep ``payload`` as the state of the login. A sign-in moves
-        ``last_refreshed_at``. The save of a step keeps it: a browser that holds the
-        login then knows that no person signed in again. The save of a step stores
-        nothing when a person signed in after the step read the profile."""
+        """Keep the part of ``payload`` that the profile uses as the state of its login.
+        ``payload`` is the storage state of a whole browser. A sign-in makes the
+        profile Ready and moves ``last_refreshed_at``. It also keeps what no profile of
+        the owner uses, such as the state of a sign-in service.
+        Each other save keeps the status and the time: that of a step, and that of a
+        browser that read the state out of a stored profile directory. A browser that
+        holds the login then knows that no person signed in again. Such a save stores
+        nothing when a person signed in after its browser read the profile."""
         signed_in_at = self.last_refreshed_at
         # A delete or a sign-in can land while a borrow or a sign-in window holds this
         # row. The locked read sees it, so a deleted profile never gets its state back,
@@ -277,42 +274,143 @@ class BrowserProfile(Base, Uuid7Pk, SoftDelete):
         await self.session.refresh(self, ["deleted_at", "last_refreshed_at"], with_for_update=True)
         is_newest = is_sign_in or self.last_refreshed_at == signed_in_at
         if self.is_active and is_newest:
-            self.payload = payload  # type: ignore[assignment] — the column takes plaintext in, hands SecretBytes back
-            self.payload_format = BrowserProfilePayloadFormat.STORAGE_STATE.value
-            self.status = BrowserSessionStatus.READY.value
+            await BrowserState.write(self.session, self, payload, has_rest=is_sign_in)
+            # The state takes the place of a stored profile directory.
+            self.payload = b""  # type: ignore[assignment] — the column takes plaintext in, hands SecretBytes back
             if is_sign_in:
+                self.status = BrowserSessionStatus.READY.value
                 self.last_refreshed_at = Base.utc_now()
             await self.session.flush()
-            # Assignment holds the plaintext; a read must always hand back the
-            # encrypted column's SecretBytes, so reload the column now — an
-            # expired attribute can't lazy-load under the async session.
-            await self.session.refresh(self, ["payload"])
-
-    async def convert_payload(self, payload: bytes) -> None:
-        """Replace a stored profile directory with the storage state that a browser read
-        out of it. Nobody signed in, so the status stays."""
-        # A new login or a delete can land while the browser reads the directory. The
-        # one statement leaves each of them as it is.
-        await self.session.execute(
-            sqlalchemy.update(BrowserProfile)
-            .where(
-                BrowserProfile.id == self.id,
-                BrowserProfile.is_active,
-                BrowserProfile.payload_format == BrowserProfilePayloadFormat.PROFILE_DIR.value,
-            )
-            .values(payload=payload, payload_format=BrowserProfilePayloadFormat.STORAGE_STATE.value)
-        )
-        await self.session.refresh(self, ["payload", "payload_format"])
 
     async def delete(self) -> None:
-        """Mark the profile deleted and drop its state and the permissions on it. The row
-        stays."""
+        """Mark the profile deleted and drop the state of its login and the permissions
+        on it. The row stays."""
+        # A save of the profile locks its row and then the state of its owner. The
+        # delete takes the two in the same order.
+        await self.session.refresh(self, ["deleted_at"], with_for_update=True)
+        await BrowserState.remove(self.session, self)
         self.deleted_at = Base.utc_now()
         self.payload = b""  # type: ignore[assignment] — the column takes plaintext in, hands SecretBytes back
         await self.session.execute(
             sqlalchemy.delete(BrowserPermission).where(BrowserPermission.profile_id == self.id)
         )
         await self.session.flush()
+
+
+def _get_storage_state(payload: SecretBytes | None) -> StorageState:
+    """The storage state in a stored payload. An owner with no sign-in has an empty
+    one."""
+    if not payload:
+        return StorageState()
+    return StorageState.model_validate_json(payload.decrypt())
+
+
+class BrowserState(Base, Uuid7Pk):
+    """The saved state of the browser of one owner: a person, or nobody, and then it is
+    the state of the shared browser of the installation. It is one storage state, with
+    the cookies and the storage of each site that the owner signed in to. A profile of
+    the owner uses a part of it: each cookie that a page of its site gets, and the
+    storage of its site. Two profiles can use one cookie, such as a cookie of a parent
+    domain of both sites. What no profile uses, such as the state of a sign-in service,
+    goes only to a sign-in window."""
+
+    __tablename__ = "browser_states"
+    __table_args__ = (
+        sqlalchemy.UniqueConstraint(
+            "account_id", name="browser_states_account_key", postgresql_nulls_not_distinct=True
+        ),
+    )
+
+    # The shared state has no account.
+    account_id: Mapped[str | None] = mapped_column(ForeignKey("accounts.id", ondelete="RESTRICT"))
+    payload: Mapped[SecretBytes] = EncryptedBytesField(default=b"")
+
+    @classmethod
+    async def _get_for_update(
+        cls, session: AsyncSession, account_id: str | None
+    ) -> "BrowserState | None":
+        """The row of the owner, with a lock on it."""
+        # The session can hold the row from an earlier write, with the state of that time.
+        return await session.scalar(
+            select(cls)
+            .where(cls.account_id.is_not_distinct_from(account_id))
+            .with_for_update()
+            .execution_options(populate_existing=True)
+        )
+
+    @classmethod
+    async def _list_other_sites(cls, session: AsyncSession, profile: BrowserProfile) -> list[str]:
+        """The sites of the other profiles of the owner of ``profile``."""
+        return list(
+            await session.scalars(
+                select(BrowserProfile.site).where(
+                    BrowserProfile.is_active,
+                    BrowserProfile.account_id.is_not_distinct_from(profile.account_id),
+                    BrowserProfile.id != profile.id,
+                )
+            )
+        )
+
+    @classmethod
+    async def read(
+        cls, session: AsyncSession, profiles: Sequence[BrowserProfile], *, is_sign_in: bool = False
+    ) -> bytes:
+        """The storage state that a browser with the logins of ``profiles`` starts with.
+        The profiles have one owner. The browser gets the part of the state of the
+        owner that the profiles use. The window of a sign-in gets the whole state: the
+        person signs in there as in a browser of their own."""
+        [account_id] = {profile.account_id for profile in profiles}
+        payload = await session.scalar(
+            select(cls.payload).where(cls.account_id.is_not_distinct_from(account_id))
+        )
+        state = _get_storage_state(payload)
+        if not is_sign_in:
+            state, _ = state.split({profile.site for profile in profiles})
+        return state.model_dump_json().encode()
+
+    @classmethod
+    async def write(
+        cls, session: AsyncSession, profile: BrowserProfile, payload: bytes, *, has_rest: bool
+    ) -> None:
+        """Put the part of ``payload`` that ``profile`` uses in the state of its owner,
+        in place of the part that the state had. ``payload`` is the storage state of a
+        whole browser. With ``has_rest``, as a sign-in needs, what no profile of the
+        owner uses is replaced too. What only the other profiles of the owner use
+        stays."""
+        try:
+            new = StorageState.model_validate_json(payload)
+        except pydantic.ValidationError as error:
+            raise exceptions.BrowserStateInvalidError from error
+        # Two writers can make the row of an owner at the same moment. The constraint
+        # keeps one row, and the lock then gives it to one writer at a time.
+        await session.execute(
+            insert(cls)
+            .values(id=uuid7_str(), account_id=profile.account_id, payload=b"")
+            .on_conflict_do_nothing()
+        )
+        state = await cls._get_for_update(session, profile.account_id)
+        _, kept = _get_storage_state(state.payload).split([profile.site])
+        login, rest = new.split([profile.site])
+        merged = kept + login
+        if has_rest:
+            other_sites = await cls._list_other_sites(session, profile)
+            kept, _ = kept.split(other_sites)
+            _, rest = rest.split(other_sites)
+            merged = kept + login + rest
+        state.payload = merged.model_dump_json().encode()  # type: ignore[assignment] — the column takes plaintext in, hands SecretBytes back
+        await session.flush()
+
+    @classmethod
+    async def remove(cls, session: AsyncSession, profile: BrowserProfile) -> None:
+        """Drop from the state of the owner what only ``profile`` uses. What a sign-in
+        kept of a sign-in service goes too, because Druks does not know which profile
+        it was for. What another profile of the owner uses stays."""
+        state = await cls._get_for_update(session, profile.account_id)
+        if state:
+            other_sites = await cls._list_other_sites(session, profile)
+            kept, _ = _get_storage_state(state.payload).split(other_sites)
+            state.payload = kept.model_dump_json().encode()  # type: ignore[assignment] — the column takes plaintext in, hands SecretBytes back
+            await session.flush()
 
 
 class BrowserPermission(Base, Uuid7Pk):
