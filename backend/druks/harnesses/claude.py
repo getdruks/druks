@@ -125,6 +125,11 @@ class ClaudeHarness(Harness):
                 f"{sandbox_home}/.claude/projects/*/{{sessionId}}.jsonl",
                 f"{sandbox_home}/.claude/projects/*/{{sessionId}}",
             ],
+            # The adapter runs Claude Code 2.1.274, which counts the cost of a loaded session
+            # from zero. From 2.1.277 on, Claude Code goes on from the old total. When the
+            # claude-agent-acp pin in chat/sandboxes/chat.sh moves to it, delete this key, or
+            # the first turn after a reload costs the chat's old total again.
+            "isCostFromZero": True,
         }
 
     # The CLI dies with the raw API error in the result text ("API Error: 529

@@ -56,7 +56,7 @@ test("The bridge streams detached turns, isolates archives, cancels, and reloads
     "import { homedir } from 'node:os'; import { randomUUID } from 'node:crypto';",
     "import { Readable, Writable } from 'node:stream';",
     "fs.appendFileSync('spawns.log', process.pid + '\\n');",
-    "let sessionId, cwd, release, model, memory = '';",
+    "let sessionId, cwd, release, model, memory = '', spent = 0;",
     // As each real adapter, the fake lists the efforts of its model and refuses another one.
     "const levels = () => model === 'no-effort' ? [] : model === 'claude-sonnet-5' ? ['low', 'medium', 'high'] : ['low', 'medium', 'high', 'xhigh', 'max'];",
     "const configOptions = () => [{id: 'model'}, ...(levels().length ? [{id: 'effort', options: levels().map(value => ({value, name: value}))}] : []), {id: 'fast'}];",
@@ -85,7 +85,8 @@ test("The bridge streams detached turns, isolates archives, cancels, and reloads
     " if (permission.outcome.optionId !== 'yes') throw Error('permission');",
     " const text = p.prompt.map(block => block.text ?? block.type).join(' ');",
     " if(text==='restarted') await client.sessionUpdate({sessionId,update:{sessionUpdate:'usage_update',used:100,size:200000,cost:{amount:0.5,currency:'USD'}}});",
-    " if(text.startsWith('cost')) await client.sessionUpdate({sessionId,update:{sessionUpdate:'usage_update',used:100,size:200000,cost:{amount:memory.split('cost').length,currency:'USD'}}});",
+    // With FAKE_COST_FROM_ZERO the fake counts as Claude's adapter does: from zero in each process.
+    " if(text.startsWith('cost')) await client.sessionUpdate({sessionId,update:{sessionUpdate:'usage_update',used:100,size:200000,cost:{amount:process.env.FAKE_COST_FROM_ZERO?spent+=Number(text.slice(5)):memory.split('cost').length,currency:'USD'}}});",
     " if(text==='tokens'){",
     "  const rollout=path.join(homedir(),'.codex/sessions','rollout-'+sessionId+'.jsonl');",
     "  fs.mkdirSync(path.dirname(rollout),{recursive:true});",
@@ -153,6 +154,7 @@ test("The bridge streams detached turns, isolates archives, cancels, and reloads
     options: { model: "model", effort: "effort", fast: "fast", fastOn: "on" },
     efforts: ["high", "medium", "low"], fastMode: true, mcpServers: [druks],
   });
+  const startFromZero = conversation => ({ ...start(conversation), env: { FAKE_COST_FROM_ZERO: "1" }, isCostFromZero: true });
   const status = conversation => request(port, { method: "status", conversationId: conversation });
   const read = (conversation, name) => fs.readFile(path.join(home, "work", "chat", conversation, name), "utf8");
   const spawns = async conversation => (await read(conversation, "spawns.log")).trim().split("\n").length;
@@ -243,6 +245,21 @@ test("The bridge streams detached turns, isolates archives, cancels, and reloads
   }
   const costArchive = path.join(temporary, "cost-session.tar.gz");
   await fs.copyFile((await status(id(4))).archivePath, costArchive);
+  assert.equal((await request(port, startFromZero(id(13)))).ok, true);
+  await request(port, { method: "prompt", conversationId: id(13), messageId: message(40), content: text("cost-0.10") });
+  const zeroArchive = path.join(temporary, "zero-session.tar.gz");
+  await fs.copyFile((await until(() => status(id(13)), result => result.status === "replied")).archivePath, zeroArchive);
+  // An adapter that counts from zero in each new process starts the turn after a changed setup
+  // from zero, also when that turn costs more than the chat before it.
+  assert.equal((await request(port, startFromZero(id(14)))).ok, true);
+  await request(port, { method: "prompt", conversationId: id(14), messageId: message(41), content: text("cost-0.10") });
+  await until(() => status(id(14)), result => result.status === "replied");
+  assert.equal((await request(port, { ...startFromZero(id(14)), setup: "two" })).ok, true);
+  assert.equal(await spawns(id(14)), 2);
+  await request(port, { method: "prompt", conversationId: id(14), messageId: message(42), content: text("cost-0.35") });
+  const reopenedCost = await until(() => status(id(14)), result => result.messageId === message(42) && result.status === "replied");
+  assert.equal(reopenedCost.costBefore, 0);
+  assert.equal(reopenedCost.cost, 0.35);
 
   // A changed setup opens the same session in a new adapter with the current servers.
   assert.equal((await request(port, { ...start(id(1)), setup: "two", mcpServers: [druks, linear] })).ok, true);
@@ -329,6 +346,13 @@ test("The bridge streams detached turns, isolates archives, cancels, and reloads
   const restartedCost = await until(() => status(id(4)), result => result.messageId === message(24) && result.status === "replied");
   assert.equal(restartedCost.costBefore, 0);
   assert.equal(restartedCost.cost, 0.5);
+  // The same adapter in a new box starts the turn after the restore from zero, also when that
+  // turn costs more than the chat before it.
+  assert.equal((await request(port, { ...startFromZero(id(13)), archivePath: zeroArchive })).ok, true);
+  await request(port, { method: "prompt", conversationId: id(13), messageId: message(43), content: text("cost-0.35") });
+  const restoredFromZero = await until(() => status(id(13)), result => result.messageId === message(43) && result.status === "replied");
+  assert.equal(restoredFromZero.costBefore, 0);
+  assert.equal(restoredFromZero.cost, 0.35);
   assert.equal((await request(port, { ...start(id(1)), archivePath: archive })).ok, true);
   assert.equal((await request(port, { method: "events", conversationId: id(1), after: 0 })).events.length, 0);
   await request(port, { method: "prompt", conversationId: id(1), messageId: message(5), content: text("continue") });

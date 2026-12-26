@@ -82,7 +82,7 @@ class Conversation {
   append(notification) {
     const update = notification.update;
     if (update.sessionUpdate === "usage_update" && update.cost?.currency === "USD") {
-      // An adapter that started again counts its cost from zero.
+      // A smaller total shows a restart that the start request's isCostFromZero did not cover.
       if (update.cost.amount < this.state.costBefore) this.state.costBefore = 0;
       this.state.cost = update.cost.amount;
     }
@@ -269,6 +269,7 @@ class Conversation {
         })
         : await connection.newSession(setup);
       this.state.sessionId ||= session.sessionId;
+      if (request.isCostFromZero) this.state.cost = 0;
       this.state.harness = request.harness;
       this.state.model = request.model;
       await this.configure(connection, request, session.configOptions ?? []);

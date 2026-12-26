@@ -2463,6 +2463,7 @@ async def test_only_the_operator_reaches_the_connected_mcp_servers_and_holds_the
                     "/home/druks/.claude/projects/*/{sessionId}.jsonl",
                     "/home/druks/.claude/projects/*/{sessionId}",
                 ],
+                "isCostFromZero": True,
             },
         ),
         (
@@ -2499,6 +2500,7 @@ async def test_only_the_operator_reaches_the_connected_mcp_servers_and_holds_the
                     "/home/druks/.claude/projects/*/{sessionId}.jsonl",
                     "/home/druks/.claude/projects/*/{sessionId}",
                 ],
+                "isCostFromZero": True,
             },
         ),
         (
