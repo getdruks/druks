@@ -6200,7 +6200,7 @@ async def test_the_workflows_list_with_no_workflow_file_is_empty(manifests, druk
     async with asgi_client(mount_app_files()) as client:
         listed = (await client.get("/api/workflows")).json()
 
-    assert listed == {"workflows": [], "invalid": []}
+    assert listed == {"workflows": []}
 
 
 async def test_the_newest_run_of_a_workflow_is_the_newest_that_the_caller_may_see(

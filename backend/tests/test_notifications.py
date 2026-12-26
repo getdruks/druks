@@ -95,26 +95,6 @@ async def test_the_list_holds_only_the_person_s_own_notifications(tmp_path, druk
     assert [notification["id"] for notification in response.json()] == [mine.id]
 
 
-async def test_a_person_marks_only_their_own_notifications_read(tmp_path, druks_db):
-    owner = await Account.get_or_create(druks_db, "owner@example.com")
-    other = await Account.get_or_create(druks_db, "other@example.com")
-    mine = await Notification.create(druks_db, account_id=owner.id, reason="r", body="b")
-    theirs = await Notification.create(druks_db, account_id=other.id, reason="r", body="b")
-    await druks_db.commit()
-    settings = make_settings(tmp_path, identity={"mode": "header", "header": "X-ExeDev-Email"})
-    app = configure_app_for_test(settings=settings, authenticated=False)
-
-    with TestClient(app) as client:
-        response = client.post(
-            "/api/notifications/read", headers={"X-ExeDev-Email": "owner@example.com"}
-        )
-    assert response.status_code == 204
-    await druks_db.refresh(mine)
-    await druks_db.refresh(theirs)
-    assert mine.read_at
-    assert not theirs.read_at
-
-
 async def test_endpoints_list_and_get_omit_the_token(tmp_path, druks_db):
     owner = await Account.get_or_create(druks_db, "owner@example.com")
     tokens = []

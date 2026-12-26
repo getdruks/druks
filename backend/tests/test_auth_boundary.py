@@ -181,7 +181,6 @@ TOKEN_WRITE_API_ROUTES = {
     ("DELETE", "/api/mcp-servers/{name}/headers/me"),
     ("POST", "/api/mcp-servers/{name}/connect/me"),
     ("PUT", "/api/mcp-servers/{name}/headers/me"),
-    ("POST", "/api/notifications/read"),
     ("POST", "/api/notifications/{notification_id}/read"),
     ("POST", "/api/rig/provision"),
     ("POST", "/api/runs/{run}/cancel"),

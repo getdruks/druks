@@ -576,8 +576,8 @@ The page Workflows, a link in the column of Studio at `/workflows`, lists
 each Workflow file that runs `onDemand`, by name, for every account. Each row
 shows its `description`, its inputs and its latest run that you may see. The
 name of the file is its title, with each hyphen as a space: "Osv scan
-dependencies". Above the list, **Needs attention** shows each run that waits
-for your answer and each workflow whose latest run failed.
+dependencies". The [Inbox](concepts.md#inbox) lists your open questions
+and failures.
 
 The page of a workflow, at `/workflows/<name>`, has the form that starts it,
 as [the home page of an App file](#the-home-page-of-an-app-file) shows a
@@ -592,7 +592,7 @@ stays empty. If you have no sign-in, the field has a link to connect one.
 A running run shows the step that an agent or another workflow works on. A
 finished run shows the first line of its first text output. If your last run failed and
 Druks knows that the sign-in it used is revoked, you can sign in again
-from the failure panel or from **Needs attention**.
+from the failure panel or from **Updates** in the Inbox.
 
 An admin installs a Workflow file on the page Workflows. The page shows an
 admin every workflow of the folder `<DRUKS_DATA_DIR>/manifests/`, with when it
@@ -605,7 +605,7 @@ above the map show how many files are not valid and how many watchers do
 not run. Use **Search the map** to find a part by name or description.
 Select a part to see who uses it, also through other parts. **Open** goes
 to the part.
-**Close** or Escape clears the selection. **Needs attention** also lists
+**Close** or Escape clears the selection. **Updates** in the Inbox lists
 local watchers whose events nothing takes. The map omits a watcher that comes
 with a service while nothing takes its event. To see all watchers, open
 [Studio → Watchers](#a-watcher-file).
@@ -651,8 +651,8 @@ decides. A change that changes no key, such as a comment, changes no
 fingerprint.
 
 A file that someone copied to the folder by hand can have the wrong shape.
-**Needs attention** shows it as not valid, by the name of the file, and **Fix
-the file** opens its text.
+In the Inbox, **Updates** lists the problems of each file that is not valid.
+Select **Open the file** to edit it.
 
 Only an admin signed in through the browser can read, check or save a file, or
 delete a Workflow file. A member sees only the workflows that run on demand.

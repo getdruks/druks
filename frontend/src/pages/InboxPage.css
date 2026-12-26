@@ -27,7 +27,12 @@
 .ib-dot { display: inline-block; width: 7px; height: 7px; margin-right: 8px; border-radius: 50%; background: var(--druks-color-accent); vertical-align: middle; }
 .ib-title { display: block; font-weight: 500; overflow-wrap: anywhere; }
 .ib-ask { display: block; margin-top: 4px; font-size: 13.5px; color: var(--druks-color-text-secondary); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.ib-ask.bad { color: var(--druks-color-status-danger); }
 .ib-d { padding: 16px; }
+.ib-d .dui-workflow-failure button { margin-top: 0; }
+.ib-d .dui-workflow-failure .review-controls { margin-top: 16px; }
+.ib-d .wf-card { margin-top: 16px; }
+.ib-d .dui-activity { margin-top: 14px; }
 .ib-d > button { margin-bottom: 12px; }
 .ib-top { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 12px; min-height: 36px; margin-bottom: 14px; }
 .ib-top .nv-path { max-width: 100%; margin: 0; }

@@ -143,11 +143,23 @@ count stays hidden.
   admin gets a notice. When one admin signs in again and saves the profile,
   the notices for that profile leave every admin's Inbox.
 
+**Updates** has its own count. It does not change the number on the Inbox
+tile. You see the latest failure on each row or workflow without a row, and
+your workflows that wait for a usage limit. Open a failure to see its cause
+and events. If the card names a sign-in, use its link to sign in again. Select
+**Start it again** to retry the workflow. A new start clears the failure.
+When work continues after a usage limit, the wait leaves the list.
+
+Admins also see files that are not valid, local watchers whose events nothing
+takes, and skill collections that did not sync. Open the file to correct it
+or **Open Skills** to sync the collection. A failed sync stays in the list
+until a sync succeeds, even when Druks sends no new notice.
+
 The first item opens beside the list. On a narrow screen, select an item
 to open it and use **Back to the list** to return. The times use your time
 zone. A dot marks an item with an unread notice for you. Opening the item
 marks only that notice as read. The item stays in the list without the dot
-until someone answers the question or signs in again.
+until its cause goes away.
 
 Answer a workflow question on its card. You can also open the row in
 the app or open the workflow if it has no row page. The link identifies

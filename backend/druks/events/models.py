@@ -61,6 +61,24 @@ class Event(Base):
     payload: Mapped[dict[str, Any]] = mapped_column(JSONB, default=dict)
 
     @classmethod
+    def select_for_run(
+        cls, run: str, subject: tuple[str | None, str | None], limit: int
+    ) -> sa.Select[tuple["Event"]]:
+        """The newest ``limit`` events that the run ``run`` wrote about ``subject``. The
+        subject of a workflow with no row is ``(None, None)``."""
+        subject_type, subject_id = subject
+        return (
+            sa.select(cls)
+            .where(
+                cls.subject_type == subject_type,
+                cls.subject_id == subject_id,
+                cls.payload["run"].astext == run,
+            )
+            .order_by(cls.created_at.desc(), cls.id.desc())
+            .limit(limit)
+        )
+
+    @classmethod
     def select_activity(
         cls, app: str, subjects: Sequence[tuple[str, str]], limit: int
     ) -> sa.Select[tuple["Event"]]:

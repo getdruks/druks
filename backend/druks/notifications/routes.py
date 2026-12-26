@@ -43,13 +43,6 @@ async def list_notifications(
     )
 
 
-@router.post("/read", status_code=204)
-async def mark_notifications_read(
-    session: SessionDep, account: Account = Depends(current_account)
-) -> None:
-    await Notification.mark_all_read(session, account.id)
-
-
 # Declared after the /channels route: declaration order is match order, so the id match
 # can't swallow it.
 @router.get(

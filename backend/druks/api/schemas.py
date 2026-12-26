@@ -141,6 +141,52 @@ class InboxNotice(Schema):
 InboxItem = InboxWorkflowQuestion | InboxChatQuestion | InboxNotice
 
 
+class WorkflowUpdate(Schema):
+    model_config = ConfigDict(from_attributes=True)
+
+    run: str
+    workflow: str | None
+    started_at: datetime
+    started_by: str | None
+    app: str | None
+    title: str
+    subject_type: str | None
+    subject_id: str | None
+    parents: list[ui.Link]
+    at: datetime
+    unread_notification: str | None
+    failure: str | None
+    reconnect: dict[str, str] | None
+    can_retry: bool
+    provider: str | None
+    resumes_at: datetime | None
+
+
+class FileUpdate(Schema):
+    model_config = ConfigDict(from_attributes=True)
+
+    file: str
+    # The kind that the file gives. A file that is not valid can give none.
+    kind: str | None
+    title: str
+    at: datetime
+    # A watcher with no problem is in the list because no workflow takes its event.
+    problems: list[str]
+
+
+class SkillUpdate(Schema):
+    model_config = ConfigDict(from_attributes=True)
+
+    collection: str
+    title: str
+    at: datetime
+    unread_notification: str | None
+    sync_failure: str
+
+
+InboxUpdate = WorkflowUpdate | FileUpdate | SkillUpdate
+
+
 class DashboardWaitingCounts(Schema):
     total: int
     by_app: dict[str, int]

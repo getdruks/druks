@@ -271,6 +271,11 @@ notice or an unread `gate.parked` notice for the account and the same
 question time gives the item a dot. Opening the item calls
 `POST /api/notifications/{notification_id}/read` for that notice.
 
+**Updates** reads `/api/dashboard/updates` at the same interval. Its count
+is independent of the dock. A failure, a usage limit or a failed skill sync
+uses the same read operation for its own notice. A failure card reads
+`/api/runs/{run}/events` and uses the retry control of the row.
+
 Each workflow question opens `GateControls` for its own workflow and
 `askedAt` time. The card uses the same app pages and operations as the row.
 After an answer, the shell shows the message from Druks and opens the next

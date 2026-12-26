@@ -12,7 +12,6 @@ import { MessageBar } from './MessageBar'
 import type { ActionMessage } from '../lib/shell'
 import { AppGlyph } from './AppGlyph'
 import { Button } from './Control'
-import { NotificationBell } from './NotificationBell'
 
 export const MAX_DOCK_APPS = 5
 
@@ -244,9 +243,6 @@ export function Dock({
           <i aria-hidden="true"><span className="nv-me">{username.charAt(0).toUpperCase()}</span></i>
           <span>{username.split('@', 1)[0]}</span>
         </Link>
-        <div className="nv-account">
-          <NotificationBell />
-        </div>
       </nav>
       <dialog
         ref={dialog}

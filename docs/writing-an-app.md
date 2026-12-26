@@ -1733,8 +1733,7 @@ outputs that no chat started gets a
   Slack channel and no linked Slack account. Druks sends no message. It does
   not send the status of a chat to the account instead.
 
-The first report posts the message. Each later report edits it. The bell in the
-dashboard does not show a status, because the workflow changes it in place.
+The first report posts the message. Each later report edits it in place.
 
 ### How Druks sends the edits
 

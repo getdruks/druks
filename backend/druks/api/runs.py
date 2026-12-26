@@ -25,6 +25,8 @@ from druks.chat.models import Conversation
 from druks.durable.enums import RunState
 from druks.durable.models import Artifact, Run
 from druks.durable.reads import get_run_response
+from druks.events.feed import FeedItem
+from druks.events.models import Event
 from druks.manifests.workflow_pages import list_texts
 from druks.notifications.exceptions import AnswerNotAllowedError, InvalidChoiceError
 from druks.notifications.services import validate_in_app_answer
@@ -53,6 +55,22 @@ async def get_run(
         # Only the workflow of a manifest file names the types of its steps' answers.
         texts=await list_texts(workflow, run.id) if workflow and workflow.manifest else {},
     )
+
+
+@router.get(
+    "/{run}/events",
+    response_model=list[FeedItem],
+    dependencies=[Depends(require_run_access)],
+)
+async def list_run_events(
+    session: SessionDep, run_id: Annotated[str, Path(alias="run")]
+) -> list[Event]:
+    run = await session.get(Run, run_id)
+    if not run:
+        raise RunNotFound(run_id)
+    subject = await run.get_subject() or {}
+    events = Event.select_for_run(run.id, (subject.get("type"), subject.get("id")), limit=50)
+    return list(await session.scalars(events))
 
 
 @router.post(

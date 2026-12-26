@@ -1871,8 +1871,8 @@ notifications:
   Slack account. See [Link your account](chat.md#link-your-account).
 
 A run without an account, such as a scheduled run, belongs to the default
-account. That account gets its notifications. The bell in the dashboard
-header shows your newest notifications, with or without Slack, except a status.
+account. That account gets its notifications. The [Inbox](concepts.md#inbox)
+shows open questions, notices that need action and updates with or without Slack.
 A notification links to the dashboard only when `urls.endpoint` is set.
 
 ## MCP servers
@@ -2036,7 +2036,9 @@ the push events of the repository: from the GitHub App, from a
 at the latest a minute after the first push, so a burst of pushes costs one
 sync. A sync that a push starts and that Druks refuses, or that cannot reach the
 repository, keeps the skills of the collection. Each admin then gets a
-notification with the reason, once a day for each collection.
+notification with the reason at most once in 24 hours for each collection.
+[Updates in the Inbox](concepts.md#inbox) shows the latest cause until the
+collection syncs again.
 
 Each skill is a folder with a `SKILL.md`. The `name` in its frontmatter names
 the skill, or else the name of its folder. Skill names are unique across all

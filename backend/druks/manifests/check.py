@@ -3396,6 +3396,23 @@ def read_service_watchers(manifests: dict[Path, spec.Manifest]) -> dict[Path, sp
     return watchers
 
 
+def list_shape_refusals(error: pydantic.ValidationError) -> list[str]:
+    """Each refusal of a file with the wrong shape: the key, then the reason."""
+    refusals = []
+    for refusal in error.errors():
+        # The first place of a refusal inside a file is its kind, which is not a key
+        # of the file.
+        key = ".".join(str(place) for place in refusal["loc"][1:])
+        reason = refusal["msg"]
+        if refusal["type"] == "extra_forbidden":
+            reason = (
+                f"The format has no key '{refusal['loc'][-1]}' here. Remove the key, or "
+                "correct its name."
+            )
+        refusals.append(": ".join(filter(None, [key, reason])))
+    return refusals
+
+
 def check_manifests(
     paths: list[Path], installation: Path | None = None, lint: bool = False
 ) -> dict[Path, spec.Manifest]:
@@ -3431,17 +3448,7 @@ def check_manifests(
         except yaml.YAMLError as error:
             refusals.append(f"{path}: {' '.join(str(error).split())}")
         except pydantic.ValidationError as error:
-            for refusal in error.errors():
-                # The first place of a refusal inside a file is its kind, which is
-                # not a key of the file.
-                key = ".".join(str(place) for place in refusal["loc"][1:])
-                reason = refusal["msg"]
-                if refusal["type"] == "extra_forbidden":
-                    reason = (
-                        f"The format has no key '{refusal['loc'][-1]}' here. Remove the "
-                        "key, or correct its name."
-                    )
-                refusals.append(": ".join(filter(None, [str(path), key, reason])))
+            refusals.extend(f"{path}: {refusal}" for refusal in list_shape_refusals(error))
     if not refusals:
         refusals = register_named_services(manifests)
     if not refusals:

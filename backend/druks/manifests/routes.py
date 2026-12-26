@@ -22,12 +22,7 @@ async def list_workflows(
     session: SessionDep, account: Account = Depends(current_account)
 ) -> schemas.WorkflowList:
     files = await workflow_pages.list_files(account)
-    return schemas.WorkflowList(
-        workflows=await workflow_pages.list_rows(
-            session, account, [file for file in files if file["workflow"]]
-        ),
-        invalid=[file["file"] for file in files if not file["workflow"]],
-    )
+    return schemas.WorkflowList(workflows=await workflow_pages.list_rows(session, account, files))
 
 
 @router.get("/map")

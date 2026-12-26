@@ -126,7 +126,7 @@ async def list_reconnects(
 async def get_file(account: Account, name: str) -> dict:
     """The file of ``list_files`` that names the workflow ``name``."""
     for file in await list_files(account):
-        if file["workflow"] and file["workflow"].name == name:
+        if file["workflow"].name == name:
             return file
     raise ObjectNotFound("workflow", {"name": name})
 

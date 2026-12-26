@@ -120,8 +120,6 @@ class WorkflowRow(Schema):
 
 class WorkflowList(Schema):
     workflows: list[WorkflowRow]
-    # Each invalid file that names no workflow that Druks runs.
-    invalid: list[str]
 
 
 class WorkflowDetail(WorkflowRow):

@@ -53,7 +53,7 @@ function renderPage(listed: WorkflowList, isAdmin = true) {
 
 describe('WorkflowsPage', () => {
   it('shows the searchable table under one heading without tabs for an admin', async () => {
-    renderPage({ workflows: [row('digest'), row('send-mail')], invalid: [] })
+    renderPage({ workflows: [row('digest'), row('send-mail')] })
 
     const table = within(await screen.findByRole('table', { name: 'Workflows' }))
     expect(screen.getAllByRole('heading').map((heading) => heading.textContent)).toEqual(['Workflows'])
@@ -62,28 +62,16 @@ describe('WorkflowsPage', () => {
     expect(table.getAllByRole('link').map((link) => link.textContent)).toEqual(['Send mail'])
   })
 
-  it('puts a question, a failure and an invalid file first, each with its way out', async () => {
-    renderPage({
-      workflows: [
-        row('reply-to-customer', { runs: [{ ...FAILED, id: 'r2', state: 'parked', failure: null }], question: 'r2' }),
-        row('summarize-support-inbox', { runs: [FAILED] }),
-        row('check-blog-post'),
-      ],
-      invalid: ['broken-report.yaml'],
-    })
+  it('keeps a failed workflow in the table', async () => {
+    renderPage({ workflows: [row('summarize-support-inbox', { runs: [FAILED] })] })
 
-    const attention = await screen.findByRole('region', { name: /Needs attention/ })
-    expect(within(attention).getAllByRole('link').map((link) => [link.textContent, link.getAttribute('href')])).toEqual([
-      ['Answer', '/workflows/reply-to-customer'],
-      ['Open the run', '/runs/r1'],
-      ['Fix the file', '/workflows/edit?file=broken-report.yaml'],
-    ])
+    await screen.findByRole('table')
     expect(screen.getByRole('link', { name: 'New workflow' }).getAttribute('href')).toBe('/workflows/new')
   })
 
   it('gives a member the workflows to start, and no new workflow', async () => {
     const manifest = { name: 'check-blog-post', runs: { onDemand: true }, inputs: [{ name: 'draft' }], steps: [] }
-    renderPage({ workflows: [row('check-blog-post', { manifest })], invalid: [] }, false)
+    renderPage({ workflows: [row('check-blog-post', { manifest })] }, false)
 
     expect(await screen.findByRole('heading', { name: /Start a workflow/ })).toBeTruthy()
     const table = within(screen.getByRole('table', { name: /Start a workflow/ }))
@@ -99,7 +87,7 @@ describe('WorkflowsPage', () => {
       'report.approved': { label: null, service: 'Report', inputs: [], signIn: null, schedule: '*/5 * * * *', watcher: { name: 'new-reports', file: 'reports.yaml', isEditable: true } },
     })
     const onEvent = { 'github.pr_opened': {}, 'report.approved': {} }
-    renderPage({ workflows: [row('explain-change', { manifest: { name: 'explain-change', runs: { onEvent }, steps: [] } })], invalid: [] })
+    renderPage({ workflows: [row('explain-change', { manifest: { name: 'explain-change', runs: { onEvent }, steps: [] } })] })
 
     // The table, and the list of a narrow screen.
     expect(await screen.findAllByText('When a pull request opens in GitHub or on report.approved')).toHaveLength(2)
@@ -107,7 +95,7 @@ describe('WorkflowsPage', () => {
   })
 
   it('offers the examples when the folder has no workflow', async () => {
-    renderPage({ workflows: [], invalid: [] })
+    renderPage({ workflows: [] })
 
     expect(await screen.findByRole('heading', { name: 'No workflows yet' })).toBeTruthy()
     expect(screen.getByRole('link', { name: /Check blog post/ }).getAttribute('href')).toBe(

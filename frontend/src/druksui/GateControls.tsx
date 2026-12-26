@@ -10,7 +10,7 @@ import { EmptyState } from '../components/EmptyState'
 import { MessageText } from '../components/MessageBar'
 import { RelTime } from '../components/RelTime'
 import { InAppReview } from '../components/RunControls'
-import { refreshDashboard } from '../lib/dashboard'
+import { refreshDashboard, updatesQuery } from '../lib/dashboard'
 import { calendarDaysSince, httpUrl } from '../lib/format'
 import { useFormatters } from '../lib/preferences'
 import { ActionMessageContext } from '../lib/shell'
@@ -29,26 +29,38 @@ function isGateClosedError(error: unknown) {
   return error instanceof ApiError && [404, 409].includes(error.status)
 }
 
-export function WorkflowFailure({ status }: { status: SubjectStatus }) {
+export function RetryWorkflow({ run, label, primary }: { run: string; label: string; primary: boolean }) {
   const { app } = useContext(PagesContext)
   const { showMessage } = useContext(ActionMessageContext)
-  const { absTime } = useFormatters()
   const queryClient = useQueryClient()
+  const refresh = () => Promise.all([
+    queryClient.invalidateQueries({ queryKey: ['page', app], type: 'active' }),
+    queryClient.invalidateQueries({ queryKey: updatesQuery.queryKey }),
+  ])
   const retry = useMutation({
-    mutationFn: () => api.retryRun(status.run!),
+    mutationFn: () => api.retryRun(run),
     async onSuccess({ message }) {
-      await queryClient.invalidateQueries({ queryKey: ['page', app], type: 'active' })
+      await refresh()
       showMessage({ role: 'status', text: message })
     },
     async onError(error) {
       if (error instanceof ApiError && STARTED_AGAIN_CODES.includes(error.code)) {
-        await queryClient.invalidateQueries({ queryKey: ['page', app], type: 'active' })
+        await refresh()
         showMessage({ role: 'alert', text: 'This workflow already started again.' })
       } else {
         showMessage({ role: 'alert', text: error.message })
       }
     },
   })
+  return (
+    <Button variant={primary ? 'primary' : 'secondary'} size="compact" disabled={retry.isPending} onClick={() => retry.mutate()}>
+      {label}
+    </Button>
+  )
+}
+
+export function WorkflowFailure({ status }: { status: SubjectStatus }) {
+  const { absTime } = useFormatters()
   const { label, state, failure, finishedAt, canRetry } = status
   const fallback = state === 'cancelled' ? 'Someone cancelled this workflow.' : 'Druks did not record a reason.'
   return (
@@ -62,11 +74,7 @@ export function WorkflowFailure({ status }: { status: SubjectStatus }) {
         )}
       </header>
       <p>{failure || fallback}</p>
-      {canRetry && (
-        <Button variant="primary" size="compact" disabled={retry.isPending} onClick={() => retry.mutate()}>
-          {label} again
-        </Button>
-      )}
+      {canRetry && <RetryWorkflow run={status.run!} label={`${label} again`} primary />}
     </section>
   )
 }

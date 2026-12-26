@@ -6,6 +6,7 @@ from typing import TYPE_CHECKING
 
 from sqlalchemy import (
     CheckConstraint,
+    ColumnElement,
     ForeignKey,
     Index,
     Select,
@@ -19,6 +20,7 @@ from sqlalchemy import (
 from sqlalchemy.dialects.postgresql import JSONB
 from sqlalchemy.ext.asyncio import AsyncSession
 from sqlalchemy.orm import Mapped, mapped_column
+from sqlalchemy.sql.selectable import ScalarSelect
 
 from druks import ui
 from druks.accounts.models import Account
@@ -91,6 +93,11 @@ class Notification(Base, Uuid7Pk):
     run_end: Mapped[str | None] = mapped_column(default=None)
     # A human view-link. The buttons carry the respond capability. This link never does.
     deep_link: Mapped[str | None] = mapped_column(default=None)
+    # The skill collection whose failed sync the notice reports. The Inbox reads from it
+    # if the item of the collection is read.
+    collection_id: Mapped[str | None] = mapped_column(
+        ForeignKey("skill_collections.id", ondelete="SET NULL")
+    )
     # The login that a notice asks a person to act on: a subscription or a browser profile.
     subscription_id: Mapped[str | None] = mapped_column(ForeignKey("vault.id", ondelete="RESTRICT"))
     profile_id: Mapped[str | None] = mapped_column(
@@ -145,6 +152,7 @@ class Notification(Base, Uuid7Pk):
         run_id: str | None = None,
         run_parked_at: datetime | None = None,
         deep_link: str | None = None,
+        collection_id: str | None = None,
         subscription_id: str | None = None,
         profile_id: str | None = None,
         login_name: str | None = None,
@@ -166,6 +174,7 @@ class Notification(Base, Uuid7Pk):
             run_id=run_id,
             run_parked_at=run_parked_at,
             deep_link=deep_link,
+            collection_id=collection_id,
             subscription_id=subscription_id,
             profile_id=profile_id,
             login_name=login_name,
@@ -207,6 +216,17 @@ class Notification(Base, Uuid7Pk):
         return list(await session.scalars(statement))
 
     @classmethod
+    def get_unread_id(cls, account: Account, *conditions: ColumnElement[bool]) -> ScalarSelect:
+        """Only the latest notice for an item can give it a dot."""
+        return (
+            select(case((cls.read_at.is_(None), cls.id)))
+            .where(cls.account_id == account.id, cls.closed_at.is_(None), *conditions)
+            .order_by(cls.created_at.desc(), cls.id.desc())
+            .limit(1)
+            .scalar_subquery()
+        )
+
+    @classmethod
     def select_open_notices(cls, account: Account) -> Select:
         """The notices that ask ``account`` to act on a login whose cause is still there."""
         return select(cls).where(
@@ -244,15 +264,6 @@ class Notification(Base, Uuid7Pk):
         """A notification that is read keeps the time of its first read."""
         if not self.read_at:
             self.read_at = self.updated_at = self.utc_now()
-
-    @classmethod
-    async def mark_all_read(cls, session: AsyncSession, account_id: str) -> None:
-        """Mark every unread notification sent to ``account_id`` read."""
-        await session.execute(
-            update(cls)
-            .where(cls.account_id == account_id, cls.read_at.is_(None))
-            .values(read_at=Base.utc_now(), updated_at=Base.utc_now())
-        )
 
     @classmethod
     async def get_status(cls, session: AsyncSession, run_id: str) -> "Notification | None":
