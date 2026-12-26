@@ -146,6 +146,18 @@ async def get_conversation(
     return conversation
 
 
+@router.post("/conversations/{conversation_id}/read", status_code=204)
+async def mark_read(
+    conversation_id: str, session: SessionDep, account: Account = Depends(current_session_account)
+) -> None:
+    """The person opened the chat. A workflow that finished for the chat thus leaves
+    Updates in the Inbox."""
+    conversation = await Conversation.get_for_account(session, conversation_id, account)
+    if not conversation:
+        raise HTTPException(404, "Conversation not found.")
+    await Notification.mark_results_read(session, account, conversation.id)
+
+
 @router.get(
     "/conversations/{conversation_id}/active-runs",
     response_model=list[ActiveRunResponse],

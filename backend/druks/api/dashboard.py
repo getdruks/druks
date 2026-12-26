@@ -23,6 +23,7 @@ from druks.api.schemas import (
     DashboardSchedules,
     DashboardWaitingCounts,
     FileUpdate,
+    FinishedUpdate,
     InboxAnswer,
     InboxChatQuestion,
     InboxDonePage,
@@ -35,7 +36,7 @@ from druks.api.schemas import (
     WorkflowUpdate,
 )
 from druks.chat.channels.base import Channel
-from druks.chat.models import Message, Reminder
+from druks.chat.models import Conversation, Message, Reminder
 from druks.durable.dbos_state import latest_invocations
 from druks.durable.engine import trigger_schedule
 from druks.durable.enums import RunState
@@ -44,6 +45,7 @@ from druks.durable.models import AgentCall, Artifact, Run
 from druks.harnesses.providers import provider_label
 from druks.manifests import actions, folder, spec, workflow_map, workflow_pages
 from druks.manifests.pages import get_rows_by_identity, list_page_count_queries, list_parent_links
+from druks.notifications.constants import RUN_FINISHED_REASON
 from druks.notifications.models import Notification
 from druks.registry import get_workflow, iter_apps, workflow_registry
 from druks.schedules.models import Schedule
@@ -379,6 +381,26 @@ async def list_updates(
                     }
                 )
             )
+
+    # Nothing else calls a person to the web chat of a workflow. The result thus stays
+    # here until the person opens the chat.
+    finished = (
+        select(Notification.id, Notification.created_at, Run)
+        .join(Run, Run.id == Notification.run_id)
+        .join(Conversation, Conversation.id == Run.conversation_id)
+        .where(
+            Notification.account_id == account.id,
+            Notification.reason == RUN_FINISHED_REASON,
+            Notification.read_at.is_(None),
+            Conversation.is_active,
+        )
+    )
+    for notice, at, run in await session.execute(finished):
+        items.append(
+            FinishedUpdate.model_validate(
+                {"id": notice, "conversation": run.conversation_id, "title": run.label, "at": at}
+            )
+        )
 
     if account.is_admin:
         manifests, problems = await asyncio.to_thread(folder.read_manifest_files)

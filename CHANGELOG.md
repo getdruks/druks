@@ -77,6 +77,8 @@ while Druks is pre-1.0, a minor bump may break compatibility.
   work that waits for a usage limit. For an admin, it also lists each file that
   is not valid, each watcher whose event no workflow takes, and each skill
   collection that did not sync. An item leaves when its cause is gone.
+- Updates in the Inbox lists a workflow that finished for a web chat, until you
+  open the chat.
 - The Inbox has the tab Done. It lists each question that you or a coworker
   answered, and each login notice after someone signed in again, with who did it
   and when.

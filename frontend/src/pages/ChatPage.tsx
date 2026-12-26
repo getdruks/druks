@@ -28,7 +28,7 @@ import { Fields } from '../druksui/Fields'
 import { useFieldState } from '../druksui/Form'
 import { HasTextFormContext, pageQueryKey } from '../druksui/pages'
 import { PageHeading } from '../components/PageHeading'
-import { refreshDashboard } from '../lib/dashboard'
+import { refreshDashboard, updatesQuery } from '../lib/dashboard'
 import { useFormatters } from '../lib/preferences'
 import { calendarDaysSince } from '../lib/format'
 import { phaseLine } from '../lib/phase'
@@ -328,6 +328,8 @@ export function ConversationThread({ id, summary, onPin, pinPending = false, dra
       try {
         const conversation = await chatApi.get(id!)
         if (!active) return
+        // A workflow that finished for this chat leaves Updates in the Inbox.
+        chatApi.markRead(id!).then(() => queryClient.invalidateQueries({ queryKey: updatesQuery.queryKey }), () => {})
         receive({ type: 'snapshot', ...conversation })
         const scheme = window.location.protocol === 'https:' ? 'wss' : 'ws'
         socket = new WebSocket(`${scheme}://${window.location.host}/api/chat/conversations/${id}/ws`)

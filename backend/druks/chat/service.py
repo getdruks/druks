@@ -65,6 +65,7 @@ from druks.mcp.server import (
     run_tool,
 )
 from druks.models import Base
+from druks.notifications.constants import RUN_FINISHED_REASON
 from druks.notifications.models import Notification
 from druks.notifications.outbox import (
     close_questions,
@@ -1462,13 +1463,15 @@ async def report_result(session: AsyncSession, run: Run, *, result) -> str | Non
     conversation = await session.get(Conversation, run.conversation_id)
     if conversation.is_active and conversation.is_web_workflow:
         # Chat has no unread mark, so nothing else tells the person of the result. It
-        # goes out also when the agent no longer answers the person.
+        # goes out also when the agent no longer answers the person. Updates in the Inbox
+        # finds the chat through the run.
         await notify_account(
             session,
             run.account_id,
-            reason="run.finished",
+            reason=RUN_FINISHED_REASON,
             body=f"{run.label} finished.",
             path=f"/chat/{conversation.id}",
+            run_id=run.id,
         )
     return await report_run(session, run, body, outcome="finished")
 

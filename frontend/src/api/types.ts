@@ -101,6 +101,11 @@ export type InboxUpdate = WorkflowUpdate | {
   at: string
   unreadNotification: string | null
   syncFailure: string
+} | {
+  id: string
+  conversation: string
+  title: string
+  at: string
 }
 
 export interface DashboardWaitingCounts {

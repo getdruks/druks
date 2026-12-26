@@ -35,6 +35,10 @@ function itemId(item: InboxItem | InboxUpdate | InboxDone) {
 
 function updateText(item: InboxUpdate, timezone: string) {
   const { title } = item
+  if ('conversation' in item) {
+    const body = 'Its result is in the chat.'
+    return { title, source: 'Chat', action: `Finished. ${body}`, heading: 'The workflow finished', body }
+  }
   if ('file' in item) {
     const count = item.problems.length
     const issues = count === 1 ? '1 problem' : `${count} problems`
@@ -361,7 +365,8 @@ export function InboxPage({ apps, active, username }: { apps?: App[], active: bo
                   const days = calendarDaysSince(new Date(time), timezone)
                   const timestamp = dayAndTime(time)
                   const when = days === 0 ? clockTime(time) : days === 1 ? 'Yesterday' : timestamp.split(',')[0]
-                  const bad = 'at' in item && !('resumesAt' in item && item.resumesAt)
+                  const finished = chat && 'at' in item
+                  const bad = 'at' in item && !finished && !('resumesAt' in item && item.resumesAt)
                   const content = (
                     <>
                       <span className="ib-src">
@@ -369,7 +374,7 @@ export function InboxPage({ apps, active, username }: { apps?: App[], active: bo
                         <time dateTime={time} title={timestamp}>{when}</time>
                       </span>
                       <span className="ib-title">
-                        {'unreadNotification' in item && item.unreadNotification && <i className="ib-dot" aria-label="Not read" />}
+                        {(finished || 'unreadNotification' in item && item.unreadNotification) && <i className="ib-dot" aria-label="Not read" />}
                         {title}
                       </span>
                       <span className={bad ? 'ib-ask bad' : 'ib-ask'}>{action}</span>
@@ -427,10 +432,17 @@ export function InboxPage({ apps, active, username }: { apps?: App[], active: bo
               {'conversation' in current && (
                 <>
                   <h2 className="ib-h">{current.title}</h2>
-                  <Link className="druks-button" href={`/chat/${current.conversation}`}>Answer in Chat</Link>
+                  {'at' in current ? (
+                    <>
+                      <p className="ib-body">The workflow finished. Its result is in the chat.</p>
+                      <Link className="druks-button" href={`/chat/${current.conversation}`}>Open the chat</Link>
+                    </>
+                  ) : (
+                    <Link className="druks-button" href={`/chat/${current.conversation}`}>Answer in Chat</Link>
+                  )}
                 </>
               )}
-              {'at' in current && !('run' in current) && (
+              {'at' in current && !('run' in current) && !('conversation' in current) && (
                 <>
                   <div className="ib-top">
                     {'file' in current ? (

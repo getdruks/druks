@@ -13,7 +13,7 @@ import { dashboardWaitingQuery } from '../lib/dashboard'
 import { UserPreferencesProvider } from '../lib/preferences'
 import { ChatPage } from './ChatPage'
 
-vi.mock('../chat/api', () => ({ chatApi: { list: vi.fn(), get: vi.fn(), listActiveRuns: vi.fn(), listStatuses: vi.fn(), create: vi.fn(), send: vi.fn(), retry: vi.fn(), stop: vi.fn(), setPinned: vi.fn() } }))
+vi.mock('../chat/api', () => ({ chatApi: { list: vi.fn(), get: vi.fn(), markRead: vi.fn(), listActiveRuns: vi.fn(), listStatuses: vi.fn(), create: vi.fn(), send: vi.fn(), retry: vi.fn(), stop: vi.fn(), setPinned: vi.fn() } }))
 
 class Socket {
   static instances: Socket[] = []
@@ -77,6 +77,7 @@ beforeEach(() => {
   vi.stubGlobal('ResizeObserver', class { observe() {} unobserve() {} disconnect() {} })
   vi.mocked(chatApi.list).mockResolvedValue([conversation])
   vi.mocked(chatApi.get).mockResolvedValue(conversation)
+  vi.mocked(chatApi.markRead).mockResolvedValue(undefined)
   vi.mocked(chatApi.listActiveRuns).mockResolvedValue([])
   vi.mocked(chatApi.listStatuses).mockResolvedValue([])
   vi.mocked(chatApi.send).mockResolvedValue({ ...message, id: '11', body: 'Then check failures', state: 'pending' })
@@ -115,6 +116,12 @@ describe('Chat page', () => {
 
     expect((await screen.findByRole('link', { name: 'Reviewer' })).getAttribute('href')).toBe('/agents/agent-1')
     expect(screen.queryByRole('link', { name: 'Chat Settings' })).toBeNull()
+  })
+
+  it('tells Druks that the person opened the chat', async () => {
+    mount()
+
+    await waitFor(() => expect(chatApi.markRead).toHaveBeenCalledWith(conversation.id))
   })
 
   it('shows the reply to an internal message without the message', async () => {
