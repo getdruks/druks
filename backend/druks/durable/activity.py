@@ -3,10 +3,10 @@ from datetime import datetime
 from dbos import DBOS, WorkflowSerializationFormat
 
 
-async def set_run_phase(phase: str, *, ends_at: datetime | None = None) -> None:
-    # The live infra/agent phase, a DBOS event that each phase overwrites. Portable
-    # JSON, not DBOS's default pickle, lets SQL read it with the run (Run.phase). A
-    # chat or browser box provisions outside a run: nothing shows its phase.
+async def set_run_phase(phase: str | None, *, ends_at: datetime | None = None) -> None:
+    # The live infra/agent phase, a DBOS event that each phase overwrites. None ends the
+    # last phase. Portable JSON, not DBOS's default pickle, lets SQL read it with the run
+    # (Run.phase). A chat or browser box provisions outside a run: nothing shows its phase.
     if DBOS.workflow_id:
         await DBOS.set_event_async(
             "phase", phase, serialization_type=WorkflowSerializationFormat.PORTABLE

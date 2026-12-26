@@ -2110,6 +2110,28 @@ async def test_a_script_that_exits_with_an_error_fails_the_run_and_names_its_ste
     )
 
 
+async def test_a_script_step_shows_its_label_only_while_its_script_runs(runtime, box):
+    peer = await add_row(runtime.engine, runtime.workflow.subject, repo="getdruks/phase")
+    running, release = asyncio.Event(), asyncio.Event()
+    answers = iter([{"note": "busy"}, {"stars": 12}])
+
+    async def script(command, **kwargs):
+        running.set()
+        await release.wait()
+        return printing(next(answers))
+
+    box.script = AsyncMock(side_effect=script)
+
+    run_id = await runtime.workflow.start({"title": "Druks"}, subject=peer)
+    async with asyncio.timeout(15):
+        await running.wait()
+    phase = await get_run_phase(run_id)
+    release.set()
+    run = await wait_for_the_end(runtime.engine, run_id)
+
+    assert (phase, run.state, run.phase) == ("Look", RunState.FINISHED, None)
+
+
 async def test_an_answer_of_a_wrong_type_fails_the_run_and_changes_no_field(runtime, box):
     peer = await add_row(runtime.engine, runtime.workflow.subject, repo="getdruks/wrong")
     box.script = AsyncMock(side_effect=[printing({"note": "busy"}), printing({"stars": "many"})])

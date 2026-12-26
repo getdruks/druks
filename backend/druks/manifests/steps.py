@@ -1375,7 +1375,7 @@ def declare_step(
         if holder.run:
             command = [constants.COMMANDS[holder.shell or "bash"], "-c", holder.run]
             secrets = await get_secrets(self, given, acting, is_in_step=True)
-            async with self._open_box(secrets) as workspace:
+            async with self._open_box(secrets, phase=workflow_step.get_label()) as workspace:
                 staged = copy.deepcopy({"record": given["record"], "workflow": given["workflow"]})
                 # The files of one script are in a folder of their own.
                 folder = uuid7_str()

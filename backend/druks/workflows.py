@@ -1798,11 +1798,12 @@ class Workflow:
 
     @asynccontextmanager
     async def _open_box(
-        self, secrets: "tuple[ServiceField | SandboxSecret, ...]"
+        self, secrets: "tuple[ServiceField | SandboxSecret, ...]", *, phase: str | None = None
     ) -> AsyncIterator[Workspace]:
         """The workspace of one ``exec``, in a VM that holds ``secrets`` too, as ``exec``
         says. The caller can move files to and from the VM in the block. Druks releases
-        the VM when the block ends."""
+        the VM when the block ends. The run shows ``phase`` while the block works, and no
+        phase after it."""
         _check_secrets(secrets)
         async with step_session():
             subject = await self.subject
@@ -1819,7 +1820,10 @@ class Workflow:
             secrets_hash=digest,
             env=env,
         ) as workspace:
+            # The VM is ready, so the run stops showing its start.
+            await set_run_phase(phase)
             yield workspace
+            await set_run_phase(None)
 
     async def _lease_host(
         self, config: AgentConfig, refs: list[SecretRef], env: dict[str, str]
