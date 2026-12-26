@@ -1,3 +1,4 @@
+import asyncio
 import base64
 import os
 import secrets
@@ -327,6 +328,21 @@ async def asgi_client(app) -> AsyncIterator[httpx.AsyncClient]:
         yield client
 
 
+class LoopClients:
+    """A Redis client for each event loop, bound in place of the one client of the
+    process. DBOS runs queued work on a loop of its own while the loop of the tests is
+    stopped, between two tests. A connection works only on the loop that opened it."""
+
+    def __init__(self) -> None:
+        self.clients: dict[asyncio.AbstractEventLoop, aioredis.Redis] = {}
+
+    def __getattr__(self, name: str):
+        loop = asyncio.get_running_loop()
+        if loop not in self.clients:
+            self.clients[loop] = aioredis.from_url(TEST_REDIS_URL)
+        return getattr(self.clients[loop], name)
+
+
 @pytest.fixture
 async def druks_client(druks_db: AsyncSession, tmp_path: Path) -> AsyncIterator[httpx.AsyncClient]:
     from druks.accounts.dependencies import current_account, current_session_account
@@ -336,12 +352,11 @@ async def druks_client(druks_db: AsyncSession, tmp_path: Path) -> AsyncIterator[
     # ASGITransport, not TestClient: requests must run on this test's own event
     # loop — the fixture connection is bound to it, and a portal thread's loop
     # could never touch it.
-    druks.redis._client = None
+    druks.redis._client = LoopClients()
     try:
         async with asgi_client(app) as client:
             yield client
     finally:
-        druks.redis._client = None
         for dependency in dependencies:
             if app.dependency_overrides.get(dependency) is _operator_account:
                 del app.dependency_overrides[dependency]
@@ -351,13 +366,9 @@ async def druks_client(druks_db: AsyncSession, tmp_path: Path) -> AsyncIterator[
 async def druks_redis() -> AsyncIterator[None]:
     if _discovery_error:
         raise _discovery_error
-    # Flush on a client that only this fixture holds. Queued work of the test before
-    # can still run on the loop of DBOS, and a connection that it opens on a bound
-    # client cannot close on this loop. Leave none bound, so every consumer dials on
-    # the loop it runs on — the previous test's loop is gone.
     async with aioredis.from_url(TEST_REDIS_URL) as client:
         await client.flushdb()
-    druks.redis._client = None
+    druks.redis._client = LoopClients()
     yield
 
 
