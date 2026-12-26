@@ -920,9 +920,10 @@ def declare_step(
         for name, field in editable_fields.items()
     }
     file_outputs = set()
-    # The outputs with ``many`` of the Workflow file of a ``forEach`` step. The step
-    # joins the lists of the called workflows into one list.
-    joined_outputs = set()
+    # The outputs with ``many`` of the Workflow file of a ``forEach`` step, each with
+    # whether it is optional. The step joins the lists of the called workflows into
+    # one list.
+    joined_outputs = {}
     # The file that ``uses`` names. The step gives it its inputs.
     used = step_file or workflow_file
     for_each = workflow_step.for_each
@@ -943,12 +944,14 @@ def declare_step(
         )
     for output in outputs:
         declaration = spec.find_declaration(output, givers)
+        if for_each and declaration.many:
+            # 'maxItems' limits the list of one called workflow, not the joined list.
+            declaration = declaration.model_copy(update={"max_items": None})
+            joined_outputs[output.name] = output.optional
         python_type = python_types.value_type(declaration, records, is_answer=True, is_partial=True)
         if output.optional:
             python_type = python_type | None
-        if for_each and declaration.many:
-            joined_outputs.add(output.name)
-        elif for_each:
+        if for_each and not declaration.many:
             python_type = list[python_type]
         typed = (python_type, None if output.optional and not for_each else ...)
         if declaration.type == "file":
@@ -1683,8 +1686,9 @@ def declare_step(
             try:
                 template = get_template_from_text(expression, is_typed=True)
                 value = await template.render_async(**given)
+                # A step that 'when' or 'needs' skipped gives no value at all.
                 # ast-grep-ignore: rule-2 -- An empty list is a value: it starts no workflow.
-                if value is None:
+                if value is None or jinja2.is_undefined(value):
                     raise FatalError(
                         f"The step '{workflow_step.name}' of the workflow '{self.kind}' has "
                         f"no list for 'forEach', because {expression} has no value. Give it "
@@ -1801,7 +1805,13 @@ def declare_step(
         for name in printed_types:
             values = [result.get(name) for result in results]
             if name in joined_outputs:
-                values = [item for value in values for item in value or []]
+                is_optional = joined_outputs[name]
+                if is_optional or None not in values:
+                    values = [item for value in values for item in value or []]
+                else:
+                    # A called workflow did not give a list that is not optional. The
+                    # save refuses the missing value, as it does with no 'forEach'.
+                    values = None
             called_outputs[name] = values
         return await save_answer(self, called_outputs, fallbacks)
 
@@ -1852,6 +1862,7 @@ def declare_step(
         run, try_answer = run_called, try_called
     elif instruction or (step_file and step_file.prompt):
         methods |= {f"{attribute}.read": read, f"{attribute}.write": write_agent_answer}
+        methods[f"{attribute}.github"] = get_github_secret
         run, try_answer = run_agent, try_agent
     else:
         methods |= {attribute: answer_step, f"{attribute}.write": write_answers}
@@ -1860,7 +1871,6 @@ def declare_step(
         methods[f"{attribute}.actor"] = read_actor
         run = run_as_user(run)
     methods[f"{attribute}.left_out"] = write_left_out
-    methods[f"{attribute}.github"] = get_github_secret
     return methods, empty_when_skipped(run), get_skip_reason, shape, try_answer
 
 

@@ -51,13 +51,13 @@ class BrowserSessionNotReadyError(DruksError):
     def __init__(self, site: str, status: str | None) -> None:
         if status == BrowserSessionStatus.STALE:
             message = (
-                f"The browser profile for {site!r} is stale. Its person logs in again on "
+                f"The browser profile for {site!r} is stale. Its person signs in again on "
                 "the Browsers page. An admin does so for a shared profile."
             )
         elif status:
             message = (
                 f"Nobody has signed in to the browser profile for {site!r} yet. Its person "
-                "logs in on the Browsers page. An admin does so for a shared profile."
+                "signs in on the Browsers page. An admin does so for a shared profile."
             )
         else:
             message = (
@@ -217,8 +217,3 @@ class BrowserLoginWindowGoneError(BrowserApiError):
 
     def __init__(self) -> None:
         super().__init__("This login window is no longer open.")
-
-
-class BrowserVncError(DruksError):
-    # A malformed VNC handshake on the bridge — the socket closes, no HTTP body.
-    ...

@@ -23,7 +23,7 @@ while Druks is pre-1.0, a minor bump may break compatibility.
 - **The `browser` of an instruction of a manifest file has no `site`, no
   `anonymous` and no `persist`.** The browser opens each address, with the
   login of each browser profile that the workflow can use, and Druks saves
-  each login after the step. Remove the three keys.
+  each login that is not read only after the step. Remove the three keys.
 - **A reply in a thread of a Slack direct message reaches the conversation of
   that thread** when Druks started the thread for a workflow. Each other reply
   in a direct message reaches the direct conversation, as before.

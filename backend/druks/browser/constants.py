@@ -66,6 +66,14 @@ READ_ONLY_MESSAGE = (
     "only. Read only is a switch of the profile in Browsers. The person turns it off on a "
     "profile of their own, and an admin on a shared one."
 )
+# Added to the answer of browser_navigate in a step whose instruction sets its browser
+# to read only.
+READ_ONLY_STEP_MESSAGE = (
+    "The browser of this step is read only: it drops every request that is not a GET, so a "
+    "form, a submit or a post does nothing. You can read each site but not act on it. "
+    "When the task needs an action on a site, do not try it. Say that the workflow set the "
+    "browser of this step to read only."
+)
 # In DRUKS_BROWSER_SITE, the launcher reads this as each host, as PinchTab does.
 EACH_HOST = "*"
 # The end of the key of the browser that holds the shared logins, beside the first

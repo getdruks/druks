@@ -353,7 +353,7 @@ function RunLine({ run, workflow, named, username }: { run: WorkflowRun; workflo
   if (run.state === 'parked') sub = `${waits}: ${run.requestLabel}`
   if (look === 'running') sub = step < 0 ? 'Running.' : `Running. Step ${step + 1} of ${steps.length}, ${workflowLabel(steps[step]!.name)}`
   if (run.state === 'finished') sub = `Finished. ${workflow.results[run.id] ?? ''}`
-  const person = `${run.username === username ? 'you' : run.username}${run.conversationId ? ' in Chat' : ''}`
+  const person = run.username === username ? 'you' : run.username
   return (
     <li>
       <span className={`wf-state wf-state--${look}`}><Icon size={16} aria-label={run.state === 'parked' ? waits : word} /></span>

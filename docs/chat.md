@@ -381,7 +381,7 @@ It also offers Edit and Delete when you can change it.
 The list shows the model, access or owner, and the Slack channel when it has one.
 **Last 7 days** shows runs and the cost of runs plus chat turns in the 7 days
 before now. The runs are those that a chat with the agent starts, and those of a workflow
-whose file names the agent. The run count and run cost include only workflows that you
+that worked as the agent. The run count and run cost include only workflows that you
 can use.
 Two people can thus see different numbers for the same agent. Chat-turn cost includes
 all of the agent's turns except Try it. **Used** is the last ask in that period: a person's message,

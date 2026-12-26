@@ -42,11 +42,6 @@ def _is_served(host: str, site: str) -> bool:
     return host == site or host.endswith(f".{site}")
 
 
-def _get_cookie_key(cookie: dict) -> tuple[str, str, str]:
-    """What a browser knows a cookie by: a new cookie with the same three replaces it."""
-    return cookie["name"], cookie["domain"], cookie["path"]
-
-
 def _uses_cookie(sites: Collection[str], cookie: dict) -> bool:
     """Whether a page of one of the sites gets the cookie. A page of a subdomain of a site
     is a page of that site. A cookie whose domain starts with a dot also goes to each page
@@ -314,11 +309,13 @@ class BrowserProfile(Base, Uuid7Pk, SoftDelete):
         await self.session.flush()
 
     async def get_sibling_sign_ins(self) -> dict[str, datetime | None]:
-        """The time of the last sign-in to each other profile of the owner of this one,
-        by the site of that profile."""
+        """The time of the last sign-in to each other Ready profile of the owner of this
+        one, by the site of that profile. A profile that is not Ready holds no login to
+        keep."""
         rows = await self.session.execute(
             select(BrowserProfile.site, BrowserProfile.last_refreshed_at).where(
                 BrowserProfile.is_active,
+                BrowserProfile.status == BrowserSessionStatus.READY.value,
                 BrowserProfile.account_id.is_not_distinct_from(self.account_id),
                 BrowserProfile.id != self.id,
             )
@@ -374,10 +371,7 @@ class BrowserProfile(Base, Uuid7Pk, SoftDelete):
     async def delete(self) -> None:
         """Mark the profile deleted and drop the state of its login and the permissions
         on it. The row stays."""
-        # A save of the profile locks the state of its owner and then its row. The
-        # delete takes the two in the same order.
-        owner_state = await BrowserState.get_for_update(self.session, self)
-        await self.session.refresh(self, ["deleted_at"], with_for_update=True)
+        owner_state = await self._lock_state()
         await owner_state.remove(self)
         self.deleted_at = Base.utc_now()
         self.profile_directory = b""  # type: ignore[assignment] — the column takes plaintext in, hands SecretBytes back
@@ -449,10 +443,9 @@ class BrowserState(Base, Uuid7Pk):
         """Put the part of ``new_state`` that ``profile`` uses in this state, in place
         of the part that the state had. ``new_state`` is the storage state of a whole
         browser. A sign-in has no ``loaded_at``, and it also replaces what no profile of
-        the owner uses. A browser that loaded this state at ``loaded_at`` does not
-        replace a cookie, or the storage of an origin, that another profile uses
-        whose person signed in after that time. What only the other profiles of the
-        owner use stays."""
+        the owner uses. A browser that loaded this state at ``loaded_at`` changes
+        nothing that another profile uses whose person signed in after that time. What
+        only the other profiles of the owner use stays."""
         new = json.loads(new_state)
         login = _get_used_part(new, [profile.site])
         old = _get_storage_state(self.storage_state)
@@ -466,18 +459,11 @@ class BrowserState(Base, Uuid7Pk):
                 for site, signed_in_at in sign_ins.items()
                 if signed_in_at and signed_in_at >= loaded_at
             ]
+            # What such a profile uses stays as its sign-in left it. The sign-in can
+            # have removed a cookie that the browser still holds.
             old_login = _get_used_part(old, [profile.site])
             newer = _get_used_part(old_login, newer_sites)
-            cookies = {_get_cookie_key(cookie) for cookie in newer["cookies"]}
-            origins = {origin["origin"] for origin in newer["origins"]}
-            login = {
-                "cookies": [
-                    cookie for cookie in login["cookies"] if _get_cookie_key(cookie) not in cookies
-                ],
-                "origins": [
-                    origin for origin in login["origins"] if origin["origin"] not in origins
-                ],
-            }
+            login = _get_unused_part(login, newer_sites)
             parts = [kept, newer, login]
         else:
             kept = _get_used_part(kept, sign_ins)
@@ -493,7 +479,7 @@ class BrowserState(Base, Uuid7Pk):
     async def remove(self, profile: BrowserProfile) -> None:
         """Drop from this state what only ``profile`` uses. What a sign-in kept of a
         sign-in service goes too, because Druks does not know which profile it was for.
-        What another profile of the owner uses stays."""
+        What another Ready profile of the owner uses stays."""
         stored = _get_storage_state(self.storage_state)
         kept = _get_used_part(stored, await profile.get_sibling_sign_ins())
         self.storage_state = json.dumps(kept).encode()  # type: ignore[assignment] — the column takes plaintext in, hands SecretBytes back
@@ -618,8 +604,9 @@ class BrowserRecording(Base, Uuid7Pk):
 
     @property
     def has_shared_logins(self) -> bool:
-        """Whether the browser is the one of a chat or of a step that holds the shared
-        logins. The other browser of that chat or step holds the logins of its person."""
+        """Whether the browser is the second one of a chat or of a step of a person,
+        which holds the shared logins beside the browser with the logins of that
+        person. The one browser of a workflow that no person started is not marked."""
         return self.browser_key.endswith(constants.SHARED_BROWSER_SUFFIX)
 
     @classmethod
@@ -662,9 +649,10 @@ class BrowserRecording(Base, Uuid7Pk):
     async def _select_for_account(cls, account: Account) -> sqlalchemy.Select:
         """The recordings that the account can see. A private profile's recording shows
         only to its person, and not to an admin. The person must also see the run, until
-        the run is gone. A browser with no site has no profile. The browser of a chat has
-        none either, and it can hold each private profile of the person of the chat, so
-        its recording shows only to that person."""
+        the run is gone. The browser of a step with no site has a profile only when it
+        holds a login of its person. The browser of a chat has none, and it can hold
+        each private profile of the person of the chat, so its recording shows only to
+        that person."""
         owns_profile = BrowserProfile.account_id == account.id
         can_see_chat = sqlalchemy.and_(
             Conversation.is_active,

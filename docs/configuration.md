@@ -1467,7 +1467,8 @@ such a subscription fails at once.
 
 With the `claude`, `codex`, and `opencode` harnesses, the call after the wait
 continues the session of the call that the provider refused, when that call left
-a session and the agent drives no browser. The agent keeps its conversation and
+a session and the agent does not drive the browser of one site. The agent keeps
+its conversation and
 the results of its tools, so it does not do that work again. The wait releases
 the agent's box, and the call runs on a new one. Before the box goes, Druks saves
 the files that the agent wrote in its work folder, `~/work`, up to 100 MiB in
@@ -1646,7 +1647,9 @@ The state holds the cookies and the storage of each site that its owner signed
 in to. A profile uses a part of that state: each cookie that a page of its
 site gets, and the storage of its site. The sign-in window opens with the whole
 state of its owner. So a sign-in service that the owner used for one profile is
-still signed in when the owner signs in to the next one. The browser of an
+still signed in when the owner signs in to the next one. The shared profiles
+have one owner, so an admin signs in to a shared profile with an account that
+each admin may use. The browser of an
 agent gets only the parts of the profiles that the agent can use. It gets the
 login of a sign-in service on another domain only when that service has a
 profile of its own that the agent can use. When you delete a profile, Druks
@@ -1688,7 +1691,7 @@ profile for the account of the workflow:
 An own profile wins over a shared one in every state. Among profiles of the same
 kind that fit the site, the profile for the longer site wins. When the own
 profile is Stale or Needs login, Druks does not use the shared profile. The run
-stops with an error, unless it asks the person, as the next paragraph says. The
+stops with an error, unless its agent asks the person, as described below. The
 unattended account follows the same rule. Its scheduled runs use its own profile
 first, then the shared one.
 
@@ -1716,8 +1719,8 @@ person of that account, and it then uses the profiles of that person.
 [A start by a schedule](manifest-files.md#a-start-by-a-schedule) says which
 account that is. A workflow
 that an event of a webhook started asks only when the event names an `actor`
-in a manifest file: it then asks the person of `actor`. App code that borrows a
-browser itself asks nothing too.
+in a manifest file: it then asks the person of `actor`. Code of an app that
+borrows a browser also asks nothing.
 
 A profile has one of three states:
 
@@ -1832,8 +1835,8 @@ Druks sends these notifications:
   that a schedule started in a chat does both.
 - **Workflow finished.** A workflow finished in a web chat that Druks
   [made for it](chat.md#start-a-workflow-from-a-chat). The notification links to
-  that chat, where the agent gives the result. A failure and a wait for a usage
-  limit of such a workflow also send their notifications.
+  that chat, where the agent gives the result. A question, a failure and a wait
+  for a usage limit of such a workflow also send their notifications.
 - **Run waits for an answer.** A run with a subject and with no chat parked
   on a gate. For a gate that you answer in Druks, the notification has buttons
   and a link to the run. A run that a chat started asks in that chat. A question
@@ -2080,7 +2083,7 @@ of secrets:
 A revoked row keeps its facts and loses its secrets. An agent call keeps its
 reference to the row that it billed. A reconnect revives the row.
 
-The secret `secrets_key` encrypts the vault, the browser-profile payloads, and
+The secret `secrets_key` encrypts the vault, the browser states, and
 the secret settings of apps with AES-256-GCM. Each database column supplies
 authenticated associated data. Each value gets a derived encryption key. The
 setting is one or more comma-separated, base64-encoded 32-byte master keys:

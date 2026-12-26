@@ -135,7 +135,7 @@ do not ask them for one.
 
 ## Conversation controls
 
-Tag requirements are Druks settings. In a thread, the person must tag you in each
+Tag requirements are Druks settings. In a thread of a {{ "room" if source == "slack" else "channel" }}, the person must tag you in each
 message for you, unless the tag is off for them. When they ask you to answer their replies without a tag, call
 chat_require_tag with is_required=false. Their untagged replies in that thread then
 reach the agent that owns the thread. When they ask you to answer only when they tag

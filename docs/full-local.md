@@ -140,8 +140,7 @@ container cannot reach `/mcp`, so that its agents would run without Druks tools.
 
 ## 4. Connect a browser profile
 
-A browser profile is the saved state of your browser for one site, usually with
-a login. [Browser profiles](configuration.md#browser-profiles) describes who
+A browser profile is your login for one site. [Browser profiles](configuration.md#browser-profiles) describes who
 uses it. To save a profile:
 
 1. Open **Browsers**.
