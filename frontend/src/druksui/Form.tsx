@@ -368,6 +368,8 @@ function ActionDialog({ action, onDismiss }: { action: Action; onDismiss: () => 
   const fieldState = useFieldState(action.fields)
   const [refusal, setRefusal] = useState<ActionMessage | null>(null)
   const run = useAction(action.fields, { onRefusal: setRefusal, onSuccess: dismiss })
+  // The window has one main button, whatever the look of the button that opened it.
+  const tone = action.tone === 'default' ? 'primary' : action.tone
 
   useEffect(() => {
     const node = dialog.current!
@@ -436,7 +438,7 @@ function ActionDialog({ action, onDismiss }: { action: Action; onDismiss: () => 
         <div className="dui-form-submit">
           <button
             type="submit"
-            className={actionButtonClass(action.tone)}
+            className={actionButtonClass(tone)}
             disabled={run.blocked}
             aria-busy={run.pending}
           >
