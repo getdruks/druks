@@ -175,7 +175,7 @@ run. The other states appear in a compact status panel with their totals.
 
 The page has no full list and no decision controls. It refreshes every 30
 seconds and on window focus. A failed refresh keeps the last read visible and
-offers Retry. Schedules have their own page below Usage. See
+offers Retry. Schedules have their own page, below Agents. See
 [schedule settings](configuration.md#personal-and-installation-settings) for
 cadence, pause state, defaults, and timezone rules.
 
