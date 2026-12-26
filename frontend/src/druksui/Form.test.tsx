@@ -56,7 +56,7 @@ afterEach(() => {
   vi.unstubAllGlobals()
 })
 
-function renderBlocks(blocks: Block[]) {
+function renderBlocks(blocks: Block[], editHref?: string) {
   const location = memoryLocation({ path: '/field_notes/notes/new', record: true })
   const queryClient = new QueryClient({ defaultOptions: { queries: { retry: false } } })
   const rendered = render(<Blocks blocks={blocks} />, {
@@ -64,7 +64,7 @@ function renderBlocks(blocks: Block[]) {
       <QueryClientProvider client={queryClient}>
         <Router hook={location.hook} searchHook={location.searchHook}>
           <ActionMessageProvider>
-            <PagesContext.Provider value={{ app: 'field_notes', pages: PAGES, operations: OPERATIONS }}>
+            <PagesContext.Provider value={{ app: 'field_notes', pages: PAGES, operations: OPERATIONS, editHref }}>
               <Page>{children}</Page>
             </PagesContext.Provider>
           </ActionMessageProvider>
@@ -660,9 +660,25 @@ describe('one in-place form for reading and editing', () => {
     expect(container.querySelector('input')).toBeNull()
     fireEvent.click(screen.getByRole('link', { name: 'Edit' }))
 
-    expect((await screen.findByRole('link', { name: 'rack.png' })).getAttribute('href')).toBe(heldFile.url)
+    // The click must not replace this tab, which holds the unsaved edits.
+    const link = await screen.findByRole('link', { name: 'rack.png (opens in a new tab)' })
+    expect(link.getAttribute('href')).toBe(heldFile.url)
+    expect(link.getAttribute('target')).toBe('_blank')
     expect(screen.getByRole('button', { name: 'Remove rack.png' }).textContent).toBe('Remove')
     expect(screen.getByLabelText('Photo').getAttribute('type')).toBe('file')
+  })
+
+  it('opens the document that an upload holds in a new tab', () => {
+    const datasheet = { ...heldFile, name: 'rack.pdf', contentType: 'application/pdf', url: '/api/files/8' }
+    const { container } = renderBlocks(
+      [form([{ ...PHOTO, accept: '', value: datasheet }], action(), { layout: 'inplace' })],
+      '/field_notes/notes/new?edit=1',
+    )
+
+    const link = screen.getByRole('link', { name: 'rack.pdf (opens in a new tab)' })
+    expect(link.getAttribute('href')).toBe(datasheet.url)
+    expect(link.getAttribute('target')).toBe('_blank')
+    expect(container.querySelector('input')).toBeNull()
   })
 
   it('does not send the file that an upload holds', async () => {

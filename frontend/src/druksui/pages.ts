@@ -83,11 +83,12 @@ export function isServerHref(href: string): boolean {
   return href.startsWith('/api/')
 }
 
-/** Whether a link opens in a new tab: an absolute URL does, and so does a server route in
- * a page that a message shows, because this tab holds the chat. ``path`` is set only for
- * such a page. */
+/** Whether a link opens in a new tab. An absolute URL and a file do, so this page keeps the
+ * text that a person typed in it. Another server route, such as a sign-in, does only in a
+ * page that a message shows, because this tab holds the chat. ``path`` is set only for such
+ * a page. */
 export function opensInNewTab(link: Link, href: string, path: string | undefined): boolean {
-  return isOutbound(link.url) || (isServerHref(href) && path !== undefined)
+  return isOutbound(link.url) || href.startsWith('/api/files/') || (isServerHref(href) && path !== undefined)
 }
 
 /** The tab strip a page belongs to: its family root first, then the root's

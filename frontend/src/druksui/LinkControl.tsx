@@ -8,8 +8,8 @@ import { hrefForLink, isServerHref, opensInNewTab, PagesContext } from './pages'
 /** A control that navigates. It is a block of its own, or the link on a value,
     which shows the value's own text. A relative `url` stays in this tab; only
     an absolute http(s) URL is outbound. A `/api/` path is a server route, so it
-    gets a full navigation instead of the router, in a new tab from a page that
-    a message shows. */
+    gets a full navigation instead of the router. A file opens in a new tab, and
+    so does every server route from a page that a message shows. */
 export function LinkControl({
   link,
   label = link.label,
