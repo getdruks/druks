@@ -46,6 +46,7 @@ import {
 import { appLabel } from '../apps/registry'
 import { workflowLabel } from '../lib/workflows'
 import { connectionIdentity, toggleApp } from '../lib/connections'
+import { refreshDashboard } from '../lib/dashboard'
 import { clockTime, money, relTimeFromIso, secondsUntil } from '../lib/format'
 import { useUsageToday } from '../lib/useUsage'
 import { useTicker } from '../lib/useTicker'
@@ -1825,6 +1826,7 @@ export function ProviderConnect({
   const [notice, setNotice] = useState('')
 
   const refresh = async () => {
+    refreshDashboard(queryClient)
     await queryClient.invalidateQueries({ queryKey: ['providerSubscriptions'] })
     await queryClient.invalidateQueries({ queryKey: ['providerCatalogs'] })
     await queryClient.invalidateQueries({ queryKey: ['usage'] })

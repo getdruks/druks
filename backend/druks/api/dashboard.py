@@ -18,6 +18,8 @@ from druks.api.schemas import (
     DashboardSchedules,
     DashboardWaitingCounts,
     InboxChatQuestion,
+    InboxItem,
+    InboxNotice,
     InboxWorkflowQuestion,
     ScheduledRun,
 )
@@ -68,7 +70,11 @@ async def get_waiting_counts(
         .order_by(None)
         .with_only_columns(func.count(Message.id))
     )
-    total = (await session.execute(question_count)).scalar_one()
+    notice_count = Notification.select_open_notices(account).with_only_columns(
+        func.count(Notification.id)
+    )
+    personal = select(question_count.scalar_subquery() + notice_count.scalar_subquery())
+    total = (await session.execute(personal)).scalar_one()
     by_app: Counter[str] = Counter()
     by_page: Counter[str] = Counter()
 
@@ -84,12 +90,12 @@ async def get_waiting_counts(
     return DashboardWaitingCounts(total=total, by_app=by_app, by_page=by_page)
 
 
-@router.get("/inbox", response_model=list[InboxWorkflowQuestion | InboxChatQuestion])
-async def list_inbox_questions(
+@router.get("/inbox", response_model=list[InboxItem])
+async def list_inbox_items(
     session: SessionDep,
     response: Response,
     account: Account = Depends(current_account),
-) -> list[InboxWorkflowQuestion | InboxChatQuestion]:
+) -> list[InboxItem]:
     response.headers["Cache-Control"] = "no-store"
     workflows = {workflow.kind: workflow for workflow in await account.list_usable_workflows()}
     current = Run.get_dashboard_runs(account, list(workflows))
@@ -128,7 +134,7 @@ async def list_inbox_questions(
         by_app[workflows[run.kind].app].append(run)
 
     app_files = {app.name: app for app in iter_apps() if app.has_app_file}
-    questions: list[InboxWorkflowQuestion | InboxChatQuestion] = []
+    items: list[InboxItem] = []
     for name, runs in by_app.items():
         app = app_files.get(name)
         rows = {}
@@ -149,7 +155,7 @@ async def list_inbox_questions(
                 else:
                     title = None
                     subject_id = None
-            questions.append(
+            items.append(
                 InboxWorkflowQuestion.model_validate(
                     {
                         "run": run.run_id,
@@ -172,8 +178,19 @@ async def list_inbox_questions(
         Message.created_at.label("asked_at"),
         Message.question["question"].as_string().label("title"),
     )
-    questions.extend(InboxChatQuestion.model_validate(row) for row in await session.execute(chats))
-    return sorted(questions, key=attrgetter("asked_at"), reverse=True)
+    items.extend(InboxChatQuestion.model_validate(row) for row in await session.execute(chats))
+    notices = Notification.select_open_notices(account).with_only_columns(
+        Notification.id,
+        Notification.created_at.label("asked_at"),
+        case((Notification.read_at.is_(None), Notification.id)).label("unread_notification"),
+        Notification.reason,
+        Notification.body,
+        Notification.login_name,
+        Notification.login_expires_at,
+        Notification.profile_id,
+    )
+    items.extend(InboxNotice.model_validate(row) for row in await session.execute(notices))
+    return sorted(items, key=attrgetter("asked_at"), reverse=True)
 
 
 @router.get("/schedules", response_model=DashboardSchedules)

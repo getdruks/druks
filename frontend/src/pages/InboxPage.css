@@ -33,6 +33,7 @@
 .ib-top .nv-path { max-width: 100%; margin: 0; }
 .ib-h { margin: 0 0 16px; font-size: 20px; font-weight: 500; overflow-wrap: anywhere; }
 .ib-d .dui-question time { color: var(--druks-color-text-tertiary); font-size: var(--druks-typography-meta-size); }
+.ib-body { margin: 0; font-size: 14px; line-height: 1.55; }
 .ib-d .dui-question:has(.review-changes) > header { display: none; }
 .ib-none { display: grid; place-items: center; align-content: center; gap: 8px; padding: 48px 16px; text-align: center; color: var(--druks-color-text-secondary); }
 .ib-none h2 { margin: 8px 0 0; font-size: 18px; font-weight: 600; color: var(--druks-color-text-primary); }

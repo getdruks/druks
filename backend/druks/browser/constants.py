@@ -139,7 +139,6 @@ SIGNED_OUT_SHARED_STEP_MESSAGE = (
     "Druks asks no person now, and the step does not start again. Do the task without the "
     "sign-in, or say in your answer that the site needs one."
 )
-SIGNED_OUT_REASON = "browser.shared_profile_signed_out"
 SIGNED_OUT_NOTIFICATION = (
     "An agent found the shared browser profile for {site} signed out. Log in to it again."
 )

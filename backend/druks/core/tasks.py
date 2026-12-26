@@ -6,15 +6,12 @@ from druks.db import db_session
 from druks.durable.constants import STALE_PARKED_FAILURE
 from druks.durable.models import Run
 from druks.files.storage import reap_deleted_file_bytes
-from druks.harnesses.constants import (
-    LOGIN_EXPIRING_MESSAGE,
-    LOGIN_EXPIRING_REASON,
-    LOGIN_WARNING_MARGIN,
-)
+from druks.harnesses.constants import LOGIN_EXPIRING_MESSAGE, LOGIN_WARNING_MARGIN
 from druks.harnesses.datastructures import RotationResult
 from druks.harnesses.directory import refresh_added_catalogs
 from druks.harnesses.providers import get_provider, get_providers
 from druks.models import Base
+from druks.notifications.datastructures import LoginNoticeReason
 from druks.notifications.models import Notification
 from druks.notifications.outbox import notify_account
 from druks.sandbox import gate
@@ -68,21 +65,22 @@ async def warn_before_logins_expire() -> None:
         expires_at = subscription.refresh_token_expires_at
         # No warning once the login has expired: nothing can save it by then.
         if expires_at and now < expires_at <= now + LOGIN_WARNING_MARGIN:
-            # A warning made inside this login's margin is its own, so it goes out once.
-            warnings = await Notification.list_for_account(
-                db_session(),
-                subscription.account_id,
-                reason=LOGIN_EXPIRING_REASON,
-                since=expires_at - LOGIN_WARNING_MARGIN,
-                limit=1,
+            # The open warning about this end of the login is its own, so it goes out once.
+            warning = Notification.select_open_notices(subscription.account).where(
+                Notification.subscription_id == subscription.id,
+                Notification.login_expires_at == expires_at,
             )
-            if not warnings:
+            if not await db_session().scalar(warning):
+                provider = get_provider(subscription.audience_name)
                 await notify_account(
                     db_session(),
                     subscription.account_id,
-                    reason=LOGIN_EXPIRING_REASON,
+                    reason=LoginNoticeReason.LOGIN_EXPIRING,
+                    subscription_id=subscription.id,
+                    login_name=provider.label,
+                    login_expires_at=expires_at,
                     body=LOGIN_EXPIRING_MESSAGE.format(
-                        provider=get_provider(subscription.audience_name).label,
+                        provider=provider.label,
                         expires_at=expires_at.astimezone(ZoneInfo(subscription.account.timezone)),
                     ),
                     path="/settings/providers",

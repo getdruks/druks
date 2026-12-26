@@ -4,7 +4,18 @@ from collections.abc import Sequence
 from datetime import datetime
 from typing import TYPE_CHECKING
 
-from sqlalchemy import CheckConstraint, ForeignKey, Index, String, case, or_, select, text, update
+from sqlalchemy import (
+    CheckConstraint,
+    ForeignKey,
+    Index,
+    Select,
+    String,
+    case,
+    or_,
+    select,
+    text,
+    update,
+)
 from sqlalchemy.dialects.postgresql import JSONB
 from sqlalchemy.ext.asyncio import AsyncSession
 from sqlalchemy.orm import Mapped, mapped_column
@@ -14,7 +25,7 @@ from druks.accounts.models import Account
 from druks.core.models import Uuid7Pk
 from druks.models import Base
 from druks.notifications import constants
-from druks.notifications.datastructures import NotificationState
+from druks.notifications.datastructures import LoginNoticeReason, NotificationState
 from druks.notifications.exceptions import InvalidChoiceError
 from druks.ui.blocks import iter_parts
 
@@ -80,6 +91,18 @@ class Notification(Base, Uuid7Pk):
     run_end: Mapped[str | None] = mapped_column(default=None)
     # A human view-link. The buttons carry the respond capability. This link never does.
     deep_link: Mapped[str | None] = mapped_column(default=None)
+    # The login that a notice asks a person to act on: a subscription or a browser profile.
+    subscription_id: Mapped[str | None] = mapped_column(ForeignKey("vault.id", ondelete="RESTRICT"))
+    profile_id: Mapped[str | None] = mapped_column(
+        ForeignKey("browser_profiles.id", ondelete="RESTRICT")
+    )
+    # The label of the provider, or the site of the profile.
+    login_name: Mapped[str | None]
+    # A new sign-in gives the subscription a new end. The notice keeps the end that it is about.
+    login_expires_at: Mapped[datetime | None]
+    # The account that ended the cause of the notice, and when.
+    closed_by: Mapped[str | None] = mapped_column(ForeignKey("accounts.id", ondelete="RESTRICT"))
+    closed_at: Mapped[datetime | None]
     # The chat that shows the buttons: a question of its agent, or a run that it started.
     conversation_id: Mapped[str | None] = mapped_column(
         ForeignKey("chat_conversations.id", ondelete="CASCADE"), default=None
@@ -122,6 +145,10 @@ class Notification(Base, Uuid7Pk):
         run_id: str | None = None,
         run_parked_at: datetime | None = None,
         deep_link: str | None = None,
+        subscription_id: str | None = None,
+        profile_id: str | None = None,
+        login_name: str | None = None,
+        login_expires_at: datetime | None = None,
     ) -> "Notification":
         # The create seam. It persists the row and enqueues nothing. The column default
         # mints the token. A workflow step can then call it. The body enqueues the outbox
@@ -139,6 +166,10 @@ class Notification(Base, Uuid7Pk):
             run_id=run_id,
             run_parked_at=run_parked_at,
             deep_link=deep_link,
+            subscription_id=subscription_id,
+            profile_id=profile_id,
+            login_name=login_name,
+            login_expires_at=login_expires_at,
         )
         session.add(notification)
         await session.flush()
@@ -151,21 +182,17 @@ class Notification(Base, Uuid7Pk):
         account_id: str,
         *,
         reason: str = "",
-        since: datetime | None = None,
         workflows: Sequence[str] | None = None,
         limit: int = 50,
     ) -> list["Notification"]:
-        """The notifications sent to ``account_id``, newest first: all of them, or those
-        with ``reason`` that Druks made at or after ``since``. With ``workflows``, a
-        notification about a run counts only when the run is of those workflows. The list
-        holds no status of a run, because the run edits it in place."""
+        """The account's notifications, newest first. A workflow filter limits only
+        notices about workflows. A workflow edits its status in place, so the list
+        omits it."""
         statement = select(cls).where(
             cls.account_id == account_id, cls.reason != constants.STATUS_REASON
         )
         if reason:
             statement = statement.where(cls.reason == reason)
-        if since:
-            statement = statement.where(cls.created_at >= since)
         # ast-grep-ignore: rule-2 -- An empty list permits no workflow. None permits all.
         if workflows is not None:
             # druks.durable loads the chat models, which import this module.
@@ -178,6 +205,40 @@ class Notification(Base, Uuid7Pk):
         # first.
         statement = statement.order_by(cls.created_at.desc(), cls.id.desc()).limit(limit)
         return list(await session.scalars(statement))
+
+    @classmethod
+    def select_open_notices(cls, account: Account) -> Select:
+        """The notices that ask ``account`` to act on a login whose cause is still there."""
+        return select(cls).where(
+            cls.account_id == account.id,
+            cls.reason.in_(list(LoginNoticeReason)),
+            # A notice from before Druks kept the login names no login.
+            cls.login_name.is_not(None),
+            cls.closed_at.is_(None),
+        )
+
+    @classmethod
+    async def close_notices(
+        cls,
+        session: AsyncSession,
+        account: Account,
+        *,
+        subscription_id: str | None = None,
+        profile_id: str | None = None,
+    ) -> None:
+        """Close the open notices about one subscription or one browser profile, when
+        ``account`` ends their cause. The notices of a shared profile close for each admin
+        who got one."""
+        now = cls.utc_now()
+        await session.execute(
+            update(cls)
+            .where(
+                cls.subscription_id == subscription_id,
+                cls.profile_id == profile_id,
+                cls.closed_at.is_(None),
+            )
+            .values(closed_by=account.id, closed_at=now, updated_at=now)
+        )
 
     def mark_read(self) -> None:
         """A notification that is read keeps the time of its first read."""

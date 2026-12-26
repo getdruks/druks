@@ -141,7 +141,16 @@ async def refresh_status(run_id: str) -> None:
 
 
 async def notify_account(
-    session: AsyncSession, account_id: str, *, reason: str, body: str, path: str
+    session: AsyncSession,
+    account_id: str,
+    *,
+    reason: str,
+    body: str,
+    path: str,
+    subscription_id: str | None = None,
+    profile_id: str | None = None,
+    login_name: str | None = None,
+    login_expires_at: datetime | None = None,
 ) -> None:
     """Make a notification for the account and queue its send, in the session's
     transaction. The notification links to the dashboard page at ``path``."""
@@ -152,6 +161,10 @@ async def notify_account(
         reason=reason,
         body=body,
         deep_link=f"{endpoint}{path}" if endpoint else None,
+        subscription_id=subscription_id,
+        profile_id=profile_id,
+        login_name=login_name,
+        login_expires_at=login_expires_at,
     )
     await queue_send(session, notification)
 

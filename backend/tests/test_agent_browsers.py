@@ -13,6 +13,7 @@ from conftest import connect_provider, make_agent_result
 from dbos import DBOS
 from drukbox_sdk.exceptions import SandboxNotFoundError
 from druks.accounts.context import current_schedule_id
+from druks.accounts.enums import Role
 from druks.accounts.models import Account, PersonalAccessToken
 from druks.agents.models import Agent
 from druks.apps import loader
@@ -30,6 +31,7 @@ from druks.browser.constants import (
     READ_ONLY_MESSAGE,
     READ_ONLY_NEIGHBOR_MESSAGE,
     SIGN_IN_TOOL,
+    SIGNED_OUT_NOTICE_KEY_PREFIX,
     SIGNED_OUT_OWN_MESSAGE,
 )
 from druks.browser.enums import BrowserClient, BrowserSessionStatus
@@ -1233,11 +1235,13 @@ async def test_a_sign_in_page_of_another_site_marks_no_profile_signed_out(
     assert not boxes.released
 
 
-async def test_a_signed_out_shared_profile_tells_the_admins_once_a_day(
-    druks_db, account, turn, boxes, chat
+async def test_a_signed_out_shared_profile_tells_each_admin_once_until_a_sign_in(
+    druks_db, account, turn, boxes, chat, saved_window
 ):
     # The first account of an installation is an admin.
     assert account.is_admin
+    admin = await Account.get_or_create(druks_db, "admin@example.com")
+    await admin.set_role(Role.ADMIN)
     shared_profile = await make_profile(druks_db, None)
     await allow(druks_db, turn, shared_profile)
 
@@ -1251,6 +1255,8 @@ async def test_a_signed_out_shared_profile_tells_the_admins_once_a_day(
             json={"url": "https://atlas.example/"},
         )
         assert reported.status_code == 200
+        # The next day, the open notice of each admin stands for the profile.
+        await get_client().delete(f"{SIGNED_OUT_NOTICE_KEY_PREFIX}{shared_profile.id}")
 
     await druks_db.refresh(shared_profile)
     assert shared_profile.status == BrowserSessionStatus.READY
@@ -1261,6 +1267,17 @@ async def test_a_signed_out_shared_profile_tells_the_admins_once_a_day(
     )
     assert "atlas.example" in notification.body
     assert account.username not in notification.body
+    [item] = (await chat.get("/api/dashboard/inbox", headers={"X-User": account.username})).json()
+    assert (item["profileId"], item["loginName"]) == (shared_profile.id, shared_profile.site)
+
+    saved = await save(chat, admin.username, shared_profile, None)
+
+    assert saved.status_code == 204
+    for recipient in (admin, account):
+        [notice] = await Notification.list_for_account(druks_db, recipient.id)
+        await druks_db.refresh(notice)
+        assert notice.closed_by == admin.id
+        assert notice.closed_at
 
 
 async def test_only_the_person_takes_back_a_permission(druks_db, account, turn, chat):

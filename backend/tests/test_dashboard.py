@@ -4,6 +4,7 @@ from unittest.mock import AsyncMock, Mock
 from zoneinfo import ZoneInfo
 
 import pytest
+from conftest import connect_provider
 from dbos import DBOS
 from druks.accounts.models import Account
 from druks.api import dashboard
@@ -11,7 +12,12 @@ from druks.apps import loader
 from druks.chat.enums import ConversationKind, MessageRole
 from druks.chat.models import Conversation, Reminder
 from druks.contrib.software_factory.workflows import Build
+from druks.core.tasks import warn_before_logins_expire
 from druks.durable.dbos_state import workflow_events, workflow_status
+from druks.harnesses.connections import connect_subscription
+from druks.harnesses.datastructures import CompletedConnect
+from druks.harnesses.providers import AnthropicProvider, OpenAiProvider
+from druks.models import Base
 from druks.notifications.models import Notification
 from druks.schedules.models import Schedule
 from druks.teams.models import Team
@@ -95,6 +101,71 @@ async def test_inbox_orders_the_callers_chat_and_workflow_questions_together(cli
     newest, middle, oldest = inbox(client)
     assert (newest["title"], middle["run"], oldest["title"]) == ("Day 3?", run.id, "Day 1?")
     assert waiting(client)["total"] == 3
+
+
+async def test_a_login_notice_counts_until_its_owner_signs_in_again(client, druks_db, monkeypatch):
+    expires_at = Base.utc_now() + timedelta(days=2)
+    for email in ("other@example.com", "op@example.com"):
+        await connect_provider(
+            AnthropicProvider,
+            {"claudeAiOauth": {"accessToken": "old"}},
+            provider_email=email,
+            refresh_token_expires_at=expires_at,
+        )
+    await warn_before_logins_expire._function()
+
+    [item] = inbox(client)
+    assert item["reason"] == "subscription.login_expiring"
+    assert item["loginName"] == "Anthropic"
+    assert datetime.fromisoformat(item["loginExpiresAt"]) == expires_at
+    assert item["unreadNotification"] == item["id"]
+    assert waiting(client) == {"total": 1, "byApp": {}, "byPage": {}}
+    assert client.post(f"/api/notifications/{item['id']}/read").status_code == 204
+    assert inbox(client) == [{**item, "unreadNotification": None}]
+    assert waiting(client)["total"] == 1
+
+    account = await Account.get_for_username(druks_db, "op@example.com")
+    completed = CompletedConnect(
+        payload={"claudeAiOauth": {"accessToken": "new", "scopes": ["user:inference"]}},
+        provider_email=account.username,
+        expires_at=None,
+        refresh_token_expires_at=expires_at + timedelta(days=30),
+        account_id=account.id,
+    )
+    monkeypatch.setattr(AnthropicProvider, "refresh_catalog", AsyncMock())
+    await connect_subscription(druks_db, AnthropicProvider(), account, completed)
+
+    assert inbox(client) == []
+    assert waiting(client)["total"] == 0
+    notice = await druks_db.get(Notification, item["id"])
+    assert notice.closed_by == account.id
+    assert notice.closed_at
+
+
+async def test_a_second_login_has_its_own_warning_and_reconnect(
+    client, druks_db, monkeypatch, tmp_path
+):
+    expires_at = Base.utc_now() + timedelta(days=1)
+    await connect_provider(
+        AnthropicProvider,
+        {"claudeAiOauth": {"accessToken": "old"}},
+        refresh_token_expires_at=expires_at,
+    )
+    await connect_provider(
+        OpenAiProvider, {"tokens": {"access_token": "old"}}, refresh_token_expires_at=expires_at
+    )
+    await warn_before_logins_expire._function()
+    warnings = {item["loginName"]: item for item in inbox(client)}
+    assert set(warnings) == {"Anthropic", "OpenAI"}
+
+    settings = make_settings(tmp_path, providers={"anthropic": {"sign_in": "setup_token"}})
+    monkeypatch.setattr("druks.harnesses.providers.get_settings", lambda: settings)
+    response = client.post(
+        "/api/providers/anthropic/sign-in/token", json={"token": "sk-ant-oat01-pasted"}
+    )
+
+    assert response.status_code == 200
+    assert inbox(client) == [warnings["OpenAI"]]
 
 
 async def test_opening_a_question_marks_only_the_callers_notice_for_that_round(client, druks_db):

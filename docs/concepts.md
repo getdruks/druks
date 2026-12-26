@@ -126,8 +126,9 @@ that policy on subjectless background runs.
 ## Inbox
 
 Druks opens the Inbox at `/` after you [set up a model](chat.md).
-**Needs you** lists all your open questions, newest first. The number on
-the Inbox tile counts the same questions. A zero count stays hidden.
+**Needs you** lists your open questions and notices that need action,
+newest first. The Inbox tile and the tab count the same items. A zero
+count stays hidden.
 
 - A workflow can ask you a question if you can use its app or it comes
   from a Workflow file. You see questions for your account and the default
@@ -136,12 +137,17 @@ the Inbox tile counts the same questions. A zero count stays hidden.
   when two workflows ask about the same row.
 - A question from an agent in one of your web chats opens that chat. Your
   next message there closes the question. Draft previews stay out of the list.
+- A notice from **Druks** tells you when a login will expire or a subscription
+  has disconnected. Select **Open Providers** and sign in again to clear
+  the notices for that login. If a shared browser profile signs out, each
+  admin gets a notice. When one admin signs in again and saves the profile,
+  the notices for that profile leave every admin's Inbox.
 
-The first question opens beside the list. On a narrow screen, select a
-question to open it and use **Back to the list** to return. The times use
-your time zone. A dot marks a question with an unread notice for you.
-Opening the question marks only that notice as read. The dot does not
-return when you reload the page.
+The first item opens beside the list. On a narrow screen, select an item
+to open it and use **Back to the list** to return. The times use your time
+zone. A dot marks an item with an unread notice for you. Opening the item
+marks only that notice as read. The item stays in the list without the dot
+until someone answers the question or signs in again.
 
 Answer a workflow question on its card. You can also open the row in
 the app or open the workflow if it has no row page. The link identifies
