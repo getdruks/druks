@@ -549,8 +549,8 @@ class Run(Base):
         cls, session: AsyncSession, workflows: Sequence[str], account: Account
     ) -> dict[str, "Run"]:
         """The newest run of each workflow of ``workflows`` that ``account`` started by
-        itself, keyed by kind. A schedule, an event and another workflow start a run for an
-        account too. Run now does not record who pressed it."""
+        itself, keyed by kind. A schedule, an event with no ``actor`` and another workflow
+        start a run for an account too. Run now does not record who pressed it."""
         runs = await session.scalars(
             select(cls)
             .join(workflow_status, workflow_status.c.workflow_uuid == cls.id)
@@ -1112,15 +1112,21 @@ class Run(Base):
             }
             await enqueue_in_transaction(session, options, workflow_id)
             await session.commit()
-        if self.input_requested_at:
-            # The fork reuses the steps that parked. Its row takes their fact from here.
-            async with get_session(_step_engine()) as session:
-                await session.execute(
-                    update(Run)
-                    .where(Run.id == workflow_id, Run.input_requested_at.is_(None))
-                    .values(input_requested_at=self.input_requested_at)
+        # The fork reuses the steps that parked, and the step that made the conversation
+        # of the run. The fork can write its row first, so the row takes both facts from
+        # here.
+        async with get_session(_step_engine()) as session:
+            await session.execute(
+                update(Run)
+                .where(Run.id == workflow_id)
+                .values(
+                    input_requested_at=func.coalesce(
+                        Run.input_requested_at, self.input_requested_at
+                    ),
+                    conversation_id=func.coalesce(Run.conversation_id, self.conversation_id),
                 )
-                await session.commit()
+            )
+            await session.commit()
         subject = await self.get_subject()
         if subject:
             if caller := await Account.get_current(self.session):

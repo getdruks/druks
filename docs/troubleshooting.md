@@ -354,6 +354,8 @@ cause:
 - "Druks could not read the head commit of the repository …: GitHub answered
   with the status …" or "…: GitHub did not answer": Druks read five times.
   Start the workflow again later.
+- "The GitHub App does not cover the repository …": install the App on the
+  repository, or remove `github.write` from the step.
 - "The repository … is empty": push a first commit.
 - "The commit … that the workflow uses is no longer in the repository", for
   example after a force push: start the workflow again.

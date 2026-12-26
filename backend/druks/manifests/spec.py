@@ -1360,8 +1360,12 @@ def list_typed_values(workflow, records, instructions, step_files, workflow_file
             outputs = workflow_files[step.uses].list_typed_outputs(step_files, workflow_files)
             if step.for_each:
                 # The step gives a list of each output, and one joined list of an
-                # output that has ``many`` itself.
-                outputs = [output.model_copy(update={"many": True}) for output in outputs]
+                # output that has ``many`` itself. ``maxItems`` limits the list of one
+                # called workflow, so the list of the step has no limit.
+                outputs = [
+                    output.model_copy(update={"many": True, "max_items": None})
+                    for output in outputs
+                ]
             givers += outputs
     return [giver for giver in givers if giver.is_typed]
 

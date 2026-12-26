@@ -191,8 +191,14 @@ class GithubApp(Service):
                 )
             except httpx.HTTPStatusError as error:
                 # GitHub refuses the token with one of these. A new request changes
-                # nothing. Each other status, such as the 429 of a limit, is no refusal.
-                if error.response.status_code in (403, 404, 422):
+                # nothing. A limit is no refusal: GitHub sends it as a 429, or as a 403
+                # with one of these headers.
+                status = error.response.status_code
+                headers = error.response.headers
+                is_limit = status == 403 and (
+                    "retry-after" in headers or headers.get("x-ratelimit-remaining") == "0"
+                )
+                if status in (403, 404, 422) and not is_limit:
                     raise MissingSecretError(
                         f"GitHub refused a token of the person for '{resource}' at the "
                         f"level '{access}'. Check that the person can reach it, that the "

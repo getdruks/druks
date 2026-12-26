@@ -26,6 +26,7 @@ from druks.browser.constants import (
     NOT_SIGNED_IN_MESSAGE,
     READ_ONLY_MESSAGE,
     READ_ONLY_NEIGHBOR_MESSAGE,
+    READ_ONLY_STEP_MESSAGE,
     SIGNED_OUT_NOTICE_KEY_PREFIX,
     SIGNED_OUT_NOTICE_SECONDS,
     SIGNED_OUT_NOTIFICATION,
@@ -379,10 +380,13 @@ async def browser_navigate(
             # Only a workflow that a person started gets a login of a person.
             account = key.account if browser.workflow else None
             profile = await BrowserProfile.lookup(session, account=account, host=get_page_host(url))
-            page_browser = await browser.navigate_in_step(session, account=account, profile=profile)
-            if not page_browser:
+            try:
+                browser = await browser.navigate_in_step(session, account=account, profile=profile)
+            except exceptions.BrowserProfileNeededError:
                 return await browser.request_profile(profile)
-            browser = page_browser
+    # The request noted each login that the browser got as used. The commit lets the
+    # rows of those profiles go before the page loads.
+    await session.commit()
     async with browser.pinchtab() as pinchtab:
         page = await pinchtab.navigate(url)
         # The other tools act on this browser only after its page is open.
@@ -390,7 +394,9 @@ async def browser_navigate(
         address = urlsplit(page["url"])
         host = address.hostname or browser.site or ""
         page |= await browser.record(pinchtab, f"Opened {host}{address.path}")
-    if profile and profile.is_ready and profile.is_read_only:
+    if browser.is_read_only:
+        page["readOnly"] = READ_ONLY_STEP_MESSAGE
+    elif profile and profile.is_ready and profile.is_read_only:
         page["readOnly"] = READ_ONLY_MESSAGE
     elif neighbor := browser.get_read_only_neighbor(get_page_host(url)):
         page["readOnly"] = READ_ONLY_NEIGHBOR_MESSAGE.format(site=neighbor)

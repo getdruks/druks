@@ -28,7 +28,7 @@ from druks.browser.exceptions import (
 )
 from druks.browser.models import BrowserProfile, BrowserState
 from druks.browser.pinchtab import PinchTab
-from druks.db import db_session
+from druks.db import atomic, db_session
 from druks.exceptions import LockHeldError
 from druks.locks import lock
 from druks.models import Base
@@ -185,9 +185,12 @@ class BrowserSession:
         if workflow and not (profile and profile.is_shared and profile.is_ready):
             # The person signs in to a profile of their own, as from the card of a chat.
             account = await db_session().get(Account, current_account_id.get())
-            profile = await BrowserProfile.get_or_create_own(
-                db_session(), account=account, host=self.site
-            )
+            # The session of a step commits only a statement, and the error below rolls
+            # the rest back. The question of the workflow names this profile.
+            async with atomic():
+                profile = await BrowserProfile.get_or_create_own(
+                    db_session(), account=account, host=self.site
+                )
             if not profile.is_ready or workflow not in profile.workflows:
                 raise BrowserProfileNeededError(profile.id, profile.site, is_ready=profile.is_ready)
         if profile and profile.is_ready:
@@ -257,9 +260,11 @@ class BrowserSession:
                         error.profile_id = profile.id
                     raise
                 if self.persist:
-                    await profile.update_login(
-                        await export_state(browser, self.site), loaded_at=loaded_at
-                    )
+                    storage_state = await export_state(browser, self.site)
+                    # The session of a step commits after each statement, and a commit
+                    # drops the locks of the save.
+                    async with atomic():
+                        await profile.update_login(storage_state, loaded_at=loaded_at)
 
 
 def get_launch_options(
@@ -368,7 +373,10 @@ async def _convert_profile_directory(browser, profile: BrowserProfile) -> None:
         # The file holds the state of each site of the directory, and the browser of
         # an agent gets only the sites of its profiles.
         await browser.exec(["rm", state_path], timeout=SESSION_EXPORT_TIMEOUT_SECONDS)
-        await profile.update_login(local_path.read_bytes(), loaded_at=profile.last_refreshed_at)
+        # The session of a step commits after each statement, and a commit drops the
+        # locks of the save.
+        async with atomic():
+            await profile.update_login(local_path.read_bytes(), loaded_at=profile.last_refreshed_at)
 
 
 async def _upload_state(

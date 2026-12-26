@@ -3010,7 +3010,7 @@ def test_the_check_refuses_each_reader_of_a_for_each_list_that_takes_no_empty_it
     with pytest.raises(ManifestError) as refused:
         check_manifests(paths)
 
-    cause = "can hold an empty item, because 'review' has forEach and review-a-change"
+    cause = "can hold an empty item, because 'review' has 'forEach' and 'review-a-change'"
     refusals = [line.removeprefix(f"{tmp_path}/") for line in str(refused.value).splitlines()]
     assert [refusal.partition(" does not always give it. ")[0] for refusal in refusals] == [
         f"review-all-changes.yaml: steps.2.uses: 'verdict' {cause}",
@@ -4103,7 +4103,7 @@ def inputs(manifest):
             lambda manifest: inputs(manifest).append({"name": "due", "type": "text"}),
             "workflows.0.inputs.1",
             "The input 'due' has the name of a field of the record, and its 'type' or its "
-            "'many' is not that of the field. A run writes the input to the field. Remove "
+            "'many' is not that of the field. The workflow writes the input to the field. Remove "
             "the 'type' of the input, or give the input another name.",
         ),
     ],

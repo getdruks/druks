@@ -1251,8 +1251,8 @@ shows nothing. Druks reads each name as a
 `needs` name: a value of the workflow, or else a field of the record. The workflow waits
 on the page of the record, and Druks tells the account of the workflow, as for each
 run that waits. A workflow with no record, in an App file or a Workflow file, waits
-on the page of its run. Druks asks the account of the run in the chat that started
-the run, with its buttons where the chat shows them, or else with a notice. Only that person or an admin answers, also in a
+on the page of its run. Druks asks the account of the workflow in the chat of the
+workflow, with its buttons where the chat shows them, or else with a notice. Only that person or an admin answers, also in a
 chat. A
 [workflow on a sign-in](#a-workflow-on-a-sign-in) runs as the person who signed in,
 so that person gets the question, and only that person sees it. The person sees
@@ -3043,7 +3043,8 @@ profiles. A start on a row by a cron of `onSchedule`, or by the time of a
 that account, after that person allows the workflow.
 [A start by a schedule](#a-start-by-a-schedule) says which account that is. A
 workflow that a person starts again with **Retry** is a workflow that a person
-started.
+started. So is a called workflow that a **Retry** of a `forEach` step starts
+again.
 
 A person allows a workflow on a profile one time. When the agent opens a page
 of a site where the person has a Ready profile that does not allow the
@@ -3142,13 +3143,16 @@ reads unless the step names `github.write` in `access`. A push needs
 from the key of the row, an input or `actor` acts as that person. Each other
 step acts as the App. A Step file without a `github` input uses the App token
 of the calling workflow. Git in an instruction step commits as the bot of the
-App and credits the person of a sign-in as co-author.
+App and credits the person of a sign-in as co-author. When the repository is
+empty and the step has no sign-in, the box holds no GitHub token. Put the
+repository in `needs` of a step that names `github.write`.
 
 In a workflow with `agent`, the agent can bring one more GitHub token. When the
 workflow gives the box of a step no GitHub token and the agent lists `github`
 in its services, the box holds the GitHub sign-in of the account of the
-workflow, with all that the sign-in permits, as in a chat. `services: []` on
-the step keeps it out.
+workflow, with all that the sign-in permits, as in a chat. The GitHub MCP
+server of the agent acts with that whole sign-in in each case, also when the
+workflow gives the box its token. `services: []` on the step keeps both out.
 
 When the App does not cover the repository, a step that acts as the App
 clones a public repository without a token. Druks stops such a step before

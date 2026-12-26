@@ -653,8 +653,8 @@ class Installation:
             ):
                 yield (
                     key,
-                    f"'{name}' can hold an empty item, because '{step.name}' has forEach and "
-                    f"{step.uses} does not always give it. {reader} takes no empty item. "
+                    f"'{name}' can hold an empty item, because '{step.name}' has 'forEach' and "
+                    f"'{step.uses}' does not always give it. {reader} takes no empty item. "
                     f"Remove 'optional' from the output '{name}' of the Workflow file "
                     f"'{step.uses}'.",
                 )
@@ -2164,8 +2164,8 @@ class Installation:
                 yield (
                     f"{place}inputs.{index}",
                     f"The input '{entry.name}' has the name of a field of the record, and "
-                    "its 'type' or its 'many' is not that of the field. A run writes the "
-                    "input to the field. Remove the 'type' of the input, or give the input "
+                    "its 'type' or its 'many' is not that of the field. The workflow writes "
+                    "the input to the field. Remove the 'type' of the input, or give the input "
                     "another name.",
                 )
             else:

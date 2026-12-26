@@ -92,7 +92,7 @@ export function workflowSteps(file: WorkflowDraft, events: WorkflowEvents, map: 
       const lost = names.find((name) => !values.has(name.split('.')[0]!) && !RUN_VALUES.includes(name))
       return lost ? [{ field, name: lost }] : []
     })
-    // Each output of a workflow that a forEach step calls is a list, one value for each call.
+    // Each output of a workflow that a forEach step calls is a list.
     const called = (used?.outputs ?? []).map((output) => (step.forEach ? { ...output, many: true } : output))
     for (const result of [...results, ...called]) {
       names.push(result.name)

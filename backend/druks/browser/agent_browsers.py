@@ -159,8 +159,8 @@ class AgentBrowser:
         # The browser of a step has no box before its agent opens the first page.
         self.host_id = host_id
         self.token = token
-        # A browser with no site opens each public address, with the logins of its
-        # person: the browser of a chat, and the browser of a step of a manifest file.
+        # A browser with no site opens each public address, with the logins of one
+        # owner: a browser of a chat, and a browser of a step whose session has no site.
         self.site = site
         # The recording gets its row at the first step.
         self.recording_id = recording_id
@@ -169,7 +169,8 @@ class AgentBrowser:
         self.conversation_id = conversation_id
         self.agent_call_id = agent_call_id
         self.is_headless = is_headless
-        # The browser of a step drops each request that is not a GET, to each site.
+        # With this on, the browser of a step drops each request that is not a GET, to
+        # each site.
         self.is_read_only = is_read_only
         # For the browser of a step, the kind of its workflow when a person started it.
         self.workflow = workflow
@@ -380,23 +381,23 @@ class AgentBrowser:
 
     async def navigate_in_step(
         self, session: AsyncSession, *, account: Account | None, profile: BrowserProfile | None
-    ) -> "AgentBrowser | None":
+    ) -> "AgentBrowser":
         """The browser of the step for a page whose site has ``profile``, or has none.
         This is the first browser of the step. ``account`` is the person of the workflow,
         and a workflow that no person started has none: only the workflow of a person gets
         a login of a person. In the workflow of a person, the page of a site whose profile
         is the shared one opens in the shared browser beside this one, which gets the
         settings of this one. The browser starts here, with the login of each Ready
-        profile that the workflow can use and that its owner has. Returns None when
-        ``profile`` is Ready and its person has not allowed the workflow on it. The
-        caller then asks for the profile with ``request_profile``. The request holds the
-        lock of the record of this browser."""
+        profile that the workflow can use and that its owner has. Raises
+        ``BrowserProfileNeededError`` when ``profile`` is Ready and its person has not
+        allowed the workflow on it. The caller then asks for the profile with
+        ``request_profile``. The request holds the lock of the record of this browser."""
         profiles = await BrowserProfile.list_usable(
             session, account=account, workflow=self.workflow
         )
         login = profile if profile and profile.is_ready else None
         if login and login not in profiles:
-            return
+            raise exceptions.BrowserProfileNeededError(login.id, login.site, is_ready=True)
         # Only the workflow of a person has a shared browser beside its first one.
         is_shared = bool(account and profile and profile.is_shared)
         browser = self
@@ -414,7 +415,7 @@ class AgentBrowser:
                 workflow=self.workflow,
             )
         # In the workflow of a person, the first browser has the logins of that person.
-        logins = _list_logins(profiles, is_own=bool(self.workflow) and not is_shared)
+        logins = _list_logins(profiles, is_own=bool(account) and not is_shared)
         await browser.open(logins, login)
         # The record of the shared browser is new at its first page.
         await browser.save(SANDBOX_HOST_LEASE_SECONDS)
@@ -426,7 +427,7 @@ class AgentBrowser:
         seconds = SANDBOX_HOST_LEASE_SECONDS
         if self.conversation_id:
             seconds = constants.CHAT_BROWSER_IDLE_SECONDS
-        first_key = self.record_key.removesuffix(_shared_key(""))
+        first_key = self.record_key.removesuffix(constants.SHARED_BROWSER_SUFFIX)
         await get_client().set(_last_key(first_key), self.record_key, ex=seconds)
 
     @classmethod
