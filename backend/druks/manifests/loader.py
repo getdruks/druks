@@ -33,7 +33,7 @@ from .check import is_cron
 from .contracts import ManifestOutput
 from .datastructures import WatchedCard
 from .exceptions import ServiceFileError
-from .models import Number, RecordRow, Times
+from .models import Many, Number, RecordRow, Times  # ast-grep-ignore: R21 -- models is druks.models
 
 logger = logging.getLogger(__name__)
 
@@ -436,11 +436,14 @@ def declare_records(app: type[App], manifest: spec.App) -> None:
                 attributes[attribute] = FileField(field.name)
                 continue
             column_type = []
+            default = None
             python_type = plain_types.get(field.type, str)
             if field.many:
                 python_type = list
+                column_type = [Many]
                 if field.type == "time":
                     column_type = [Times]
+                default = list
             elif field.type in records:
                 python_type = int
                 column_type = [
@@ -457,11 +460,11 @@ def declare_records(app: type[App], manifest: spec.App) -> None:
             elif field.type == "number":
                 column_type = [Number]
             annotations[attribute] = (
-                Mapped[python_type] if field.key else Mapped[python_type | None]
+                Mapped[python_type] if field.key or field.many else Mapped[python_type | None]
             )
             # The key of a listed record is unique only among the rows of one owner row.
             attributes[attribute] = mapped_column(
-                field.name, *column_type, unique=field.key and not owner_links
+                field.name, *column_type, default=default, unique=field.key and not owner_links
             )
             if field.key and field.type in services:
                 # The check makes a field typed with a service the key, so the key names

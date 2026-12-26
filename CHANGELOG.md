@@ -10,6 +10,9 @@ while Druks is pre-1.0, a minor bump may break compatibility.
 - **An App file with a record named `agent` does not load.** `agent` is now a
   type of a field and of an input, and a type is a reserved name for a record.
   Give the record another name.
+- **A `many` field with no items gives an empty list, never null.** A template that
+  tests the field for `none` now tests for an empty list. `druks init-db` gives an
+  empty list to each row that has none.
 - **A step of a manifest file that writes to its repository names
   `github.write`.** The GitHub token in the box of each other step only reads.
 - **`access: [github]` is now `access: [github.write]`.** GitHub gives the

@@ -157,14 +157,16 @@ def list_table_changes(
         if change.modify_nullable is False and column.default:
             # created_at and updated_at come back with the first workflow of a record,
             # and created_at with the first counted field that reads it by ``days``. A
-            # row added before that takes the time of the change.
+            # row added before that takes the time of the change. A row with no list in
+            # the column of a ``many`` field takes an empty one.
             # A bare table, so the onupdate of updated_at does not run with the update.
-            time = sql.column(column.name)
-            rows = sql.table(change.table_name, time)
-            return [
-                ops.ExecuteSQLOp(update(rows).where(time.is_(None)).values({time: func.now()})),
-                change,
-            ]
+            value = sql.column(column.name, column.type)
+            rows = sql.table(change.table_name, value)
+            fill = update(rows).where(value.is_(None)).values({value: func.now()})
+            if column.type.python_type is list:
+                has_no_list = func.jsonb_typeof(value).is_distinct_from("array")
+                fill = update(rows).where(has_no_list).values({value: []})
+            return [ops.ExecuteSQLOp(fill), change]
         return change
 
     @rewriter.rewrites(ops.DropConstraintOp)
@@ -200,12 +202,15 @@ def list_table_changes(
         column = change.column
         differences.append(f"add the column '{column.name}' to the table '{change.table_name}'")
         if column.default and not column.nullable:
-            # created_at and updated_at have a default only in Python. Each row that
-            # exists takes the time of the change.
+            # created_at, updated_at and a ``many`` field have a default only in Python.
+            # Each row that exists takes the time of the change, or an empty list.
+            server_default = func.now()
+            if column.type.python_type is list:
+                server_default = "[]"
             return [
                 ops.AddColumnOp(
                     change.table_name,
-                    Column(column.name, column.type, nullable=False, server_default=func.now()),
+                    Column(column.name, column.type, nullable=False, server_default=server_default),
                 ),
                 ops.AlterColumnOp(
                     change.table_name,
@@ -215,7 +220,7 @@ def list_table_changes(
                 ),
             ]
         rows = sql.select(func.count()).select_from(sql.table(change.table_name))
-        # Only a key takes no empty value, and a row that exists has no value for it.
+        # A key has no default, and a row that exists has no value for it.
         if not column.nullable and connection.scalar(rows):
             raise TableChangeError(
                 f"The App file '{app.name}' adds the key '{column.name}' to the record "

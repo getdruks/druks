@@ -66,21 +66,30 @@ class Number(TypeDecorator):
         return int(value) if value == value.to_integral_value() else float(value)
 
 
-class Times(TypeDecorator):
+class Many(TypeDecorator):
+    impl = JSONB
+    cache_ok = True
+
+    @property
+    def python_type(self) -> type:
+        return list
+
+    def process_bind_param(self, value: list | None, dialect: object) -> list:
+        return value or []
+
+
+class Times(Many):
     """The column of a ``many`` field of the type ``time``. Postgres keeps the list as
     JSON, which holds each time as its text in UTC, and Python reads each text back as a
     time. So the list that Druks writes equals the list that it reads."""
 
-    impl = JSONB
     cache_ok = True
 
-    def process_bind_param(
-        self, value: list[datetime | None] | None, dialect: object
-    ) -> list | None:
-        return value and [time and ensure_utc(time).astimezone(UTC).isoformat() for time in value]
+    def process_bind_param(self, value: list[datetime | None] | None, dialect: object) -> list:
+        return [time and ensure_utc(time).astimezone(UTC).isoformat() for time in value or []]
 
-    def process_result_value(self, value: list[str | None] | None, dialect: object) -> list | None:
-        return value and [time and datetime.fromisoformat(time) for time in value]
+    def process_result_value(self, value: list[str | None], dialect: object) -> list:
+        return [time and datetime.fromisoformat(time) for time in value]
 
 
 async def get_rendered_text(template: str, **context: dict) -> str:

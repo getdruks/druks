@@ -42,7 +42,13 @@ from druks.manifests.exceptions import (
     TableMismatchError,
 )
 from druks.manifests.routes import router as workflows_router
-from druks.manifests.steps import get_asked, get_box_secrets, take_event
+from druks.manifests.steps import (
+    get_asked,
+    get_box_secrets,
+    read_record,
+    save_rows,
+    take_event,
+)
 from druks.manifests.tables import change_file_tables, check_file_tables, list_table_changes
 from druks.mcp.gateway import routes as gateway
 from druks.models import Base
@@ -50,6 +56,7 @@ from druks.notifications import routes as notification_routes
 from druks.notifications.exceptions import AnswerNotAllowedError
 from druks.notifications.models import Notification
 from druks.notifications.services import get_run_card, validate_in_app_answer
+from druks.prompts.resolver import get_template_from_text
 from druks.registry import (
     app_registry,
     get_app,
@@ -732,6 +739,143 @@ async def test_web_starts_when_druks_toml_turns_off_the_app_whose_tables_do_not_
     loader.load_installed_apps()
 
     await (await druks_db.connection()).run_sync(check_file_tables)
+
+
+SQUADS = """
+records:
+  - name: Squad
+    fields:
+      - {name: name, type: slug, key: true}
+      - {name: tags, type: text, many: true}
+      - {name: met_at, type: time, many: true}
+"""
+
+
+async def test_a_many_field_with_no_items_holds_an_empty_list(
+    manifests, declared_services, druks_db
+):
+    records = await load_records(manifests, druks_db, "empty_lists", SQUADS)
+    table = records.Squad.__table__
+    time = datetime(2026, 3, 1, 10, tzinfo=UTC)
+    await add_row(druks_db, records.Squad, {"name": "left-out"})
+    await add_row(druks_db, records.Squad, {"name": "written", "tags": None, "met_at": None})
+    emptied = await add_row(
+        druks_db, records.Squad, {"name": "emptied", "tags": ["ai"], "met_at": [time]}
+    )
+    await druks_db.execute(
+        update(table).where(table.c.id == emptied).values(tags=None, met_at=None)
+    )
+
+    # A read without the column type shows what Postgres holds.
+    rows = await druks_db.execute(text("SELECT tags, met_at FROM empty_lists_squad ORDER BY id"))
+    assert rows.all() == 3 * [([], [])]
+
+
+async def test_init_db_gives_an_empty_list_to_each_row_whose_many_field_holds_null(
+    manifests, declared_services, druks_db
+):
+    await load_records(manifests, druks_db, "null_lists", SQUADS)
+    await druks_db.execute(text("ALTER TABLE null_lists_squad ALTER COLUMN tags DROP NOT NULL"))
+    await druks_db.execute(
+        text(
+            "INSERT INTO null_lists_squad (name, tags, met_at) VALUES "
+            "('unfilled', NULL, '[]'), ('written', 'null', '[]'), ('filled', '[\"ai\"]', '[]')"
+        )
+    )
+    connection = await druks_db.connection()
+
+    with pytest.raises(TableMismatchError) as refused:
+        await connection.run_sync(check_file_tables)
+    await connection.run_sync(change_file_tables)
+
+    assert str(refused.value) == (
+        "The tables of the App file 'null_lists' do not match the file. `druks init-db` "
+        "would let the column 'tags' of the table 'null_lists_squad' take no empty value. "
+        "To start Druks without the app, set `enabled = false` under `[apps.null_lists]` "
+        "in druks.toml.\nRun `druks init-db`, then start Druks again."
+    )
+    rows = await druks_db.scalars(text("SELECT tags FROM null_lists_squad ORDER BY id"))
+    assert rows.all() == [[], [], ["ai"]]
+    columns = await connection.run_sync(read_columns, "null_lists_squad")
+    assert columns["tags"] == ("JSONB", False)
+
+
+async def test_a_new_many_field_gives_an_empty_list_to_each_row_that_exists(
+    manifests, declared_services, druks_db
+):
+    without_tags = SQUADS.replace("      - {name: tags, type: text, many: true}\n", "")
+    records = await load_records(manifests, druks_db, "new_list", without_tags)
+    await add_row(druks_db, records.Squad, {"name": "core"})
+
+    await load_records(manifests, druks_db, "new_list", SQUADS)
+
+    assert await druks_db.scalar(text("SELECT tags FROM new_list_squad")) == []
+
+
+async def test_a_write_of_none_over_an_empty_list_changes_no_field(
+    manifests, declared_services, druks_db
+):
+    records = await load_records(manifests, druks_db, "unchanged_lists", SQUADS)
+    squad = records.Squad
+    row_id = await add_row(druks_db, squad, {"name": "core"})
+
+    changed = await actions.update_columns(
+        druks_db,
+        records,
+        [],
+        squad.record,
+        squad.records,
+        row_id=row_id,
+        columns={"tags": None, "met_at": None},
+    )
+
+    assert changed == {}
+
+
+SIGHTINGS = """
+records:
+  - name: Squad
+    fields:
+      - {name: name, type: slug, key: true}
+      - {name: sightings, type: Sighting, many: true}
+  - name: Sighting
+    fields:
+      - {name: place, type: text}
+      - {name: tags, type: text, many: true}
+workflows:
+  - name: look_around
+    record: Squad
+    steps:
+      - name: look
+        run: look
+        outputs:
+          - name: sightings
+"""
+
+
+async def test_a_save_that_leaves_out_a_list_keeps_the_same_rows_of_a_record_with_no_key(
+    manifests, declared_services, druks_db
+):
+    records = await load_records(manifests, druks_db, "kept_sightings", SIGHTINGS)
+    squad = records.Squad
+    squad_id = await add_row(druks_db, squad, {"name": "core"})
+    await add_row(druks_db, records.Sighting, {"place": "Oslo", "_squad_id": squad_id})
+
+    counts = await save_rows(
+        druks_db,
+        records,
+        [],
+        squad.record.fields_by_name["sightings"],
+        squad.records,
+        owner=squad.record,
+        owner_id=squad_id,
+        rows=[{"place": "Oslo"}],
+        original=[],
+        changed={},
+        failure="The step 'look'",
+    )
+
+    assert counts == {"removed": 0, "added": 0, "updated": 0}
 
 
 WORK = """
@@ -2869,6 +3013,31 @@ async def test_a_list_gives_the_newest_rows_part_by_part_with_their_links_and_no
     assert (row["id"], rest.json()["next_cursor"]) == (first, None)
     assert row["fields"]["product"] == {"id": product, "key": "druks"}
     assert "profile" not in row["fields"]
+
+
+async def test_a_many_field_that_the_add_leaves_out_lists_and_reads_as_an_empty_list(
+    manifests, declared_services, druks_db
+):
+    # The add writes each input of its body, so it writes None for 'tags'.
+    tagging = (
+        "workflows:\n  - name: tag_squad\n    record: Squad\n    runs:\n"
+        "      onRecordAdd: true\n    inputs:\n      - {name: tags, optional: true}\n"
+        '    steps:\n      - {name: tag, run: "true"}\n'
+    )
+    records = await load_records(manifests, druks_db, "unfilled_tags", SQUADS + tagging)
+
+    async with asgi_client(mount_app_files()) as client:
+        added = await client.post(
+            "/api/unfilled_tags/actions/records/squad/add", json={"name": "core"}
+        )
+        page = await client.get("/api/unfilled_tags/actions/records/squad")
+
+    [row] = page.json()["rows"]
+    assert row["fields"]["tags"] == []
+    squad = records.Squad
+    values = await read_record(druks_db, records, squad.record, squad.records, added.json()["id"])
+    template = get_template_from_text("{{ record.tags }}", is_typed=True)
+    assert await template.render_async(record=values) == []
 
 
 TWO_LINKS = """

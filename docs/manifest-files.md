@@ -1190,9 +1190,9 @@ steps:
 The step starts all the workflows at the same time, each with one item as the
 input `reviewer`. Each other input comes by name, as without `forEach`. The step
 has no key that limits how many workflows work at the same time. An empty list
-starts no workflow. A template that gives no value, such as a field that nobody
-filled, gives no list, and the step fails its workflow. Name such a field in
-the `needs` of the step.
+starts no workflow. A template that gives no value, such as an output of a step
+that Druks skipped, gives no list, and the step fails its workflow. Name such a
+value in the `needs` of the step.
 
 Each output of the Workflow file gives one list under its name: the value of
 that output from each called workflow, in the order of the list, and not in the
@@ -1386,7 +1386,7 @@ table of the class, such as `insert(Peer.__table__).values(repo=...)`:
 | `approval` | One JSON column holds the username, the time and the values that the person saw. See [An approval in a row](#an-approval-in-a-row). |
 | A record | The id of one row of that record. |
 | A service | The id of one sign-in to that service, which links the sign-in. See [A row that holds a sign-in](#a-row-that-holds-a-sign-in). |
-| `many` with a plain type | One JSON column that holds the list. A list of times holds each time as its text in UTC, and Python reads each one back as a time. |
+| `many` with a plain type | One JSON column that holds the list. A field with no items holds an empty list, never null. A list of times holds each time as its text in UTC, and Python reads each one back as a time. |
 | `many` with a record | No column. The listed record has one column `_<record>_id` for each record that lists it, and each row names the row that holds it in one of them. |
 
 The `key` field must have a value, and no two rows have the same key. The key
@@ -1635,6 +1635,7 @@ run are one transaction, so a refusal changes no table:
 | --- | --- |
 | A new record | Makes its table. |
 | A new field | Adds its column. |
+| A `many` field with a plain type | Adds its column, or makes its old column required, such as a kept one. Each row with no list takes an empty list. |
 | A removed field | Keeps the column and its data. The column can be empty and is not unique. Each run logs the column. |
 | A removed record | Keeps the table and its data. Each run logs the table. |
 | Another type, such as `number` to `text`, or a plain type to `many` | Refuses the change. Put the old type back, or give the field a new name. |
