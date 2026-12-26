@@ -72,7 +72,7 @@ First the check decides what one file can decide by itself:
   record has no `optional`.
 - A workflow has at most one repository: the `repository` field of its
   record, and each input typed `repository`. An input named like the field is
-  that field. A run works in one repository, so give each other value the type
+  that field. A workflow works in one repository, so give each other value the type
   `text`. A Step file can have more than one `repository` input, because it
   runs in the checkout of the workflow that uses it. See
   [A run in its repository](#a-run-in-its-repository).
@@ -1190,7 +1190,9 @@ steps:
 The step starts all the workflows at the same time, each with one item as the
 input `reviewer`. Each other input comes by name, as without `forEach`. The step
 has no key that limits how many workflows work at the same time. An empty list
-starts no workflow.
+starts no workflow. A template that gives no value, such as a field that nobody
+filled, gives no list, and the step fails its workflow. Name such a field in
+the `needs` of the step.
 
 Each output of the Workflow file gives one list under its name: the value of
 that output from each called workflow, in the order of the list, and not in the
@@ -1199,12 +1201,25 @@ each reviewer, and the value at a place belongs to the item at the same place. A
 workflow that gave no value for an optional output has a null at its place. With
 an empty list, each output is an empty list.
 
+An output that has `many` itself gives one list too: the step joins the lists
+of the called workflows, in the order of the list. So two reviewers that give
+`["typo", "no test"]` and `["slow query"]` give
+`["typo", "no test", "slow query"]`. That list does not say which workflow gave
+an item, and it has no null. When the caller needs the owner of each item, give
+the Workflow file one more output with no `many`.
+
+A template reads a list with a null, and the questions of an `ask` step leave
+the null out. The check refuses each other reader of such a list, because it
+takes no empty item: a `many` input of a later `uses` step, the table of an
+`ask` step, the edit form of an `editable` field with the name of the output,
+and an output of a Workflow file. Remove `optional` from the output of the
+called Workflow file when one of them must read the list.
+
 The list is a value of the workflow as each other value, and its type is the
 type of the output with `many`. Druks saves it to a field of the record with the
-same name, which must be a `many` field of the type of the output. An output
-that has `many` itself gives a list of lists. A template reads it, and no field
-holds it. The Workflow file can give an output with the name of the input that
-`forEach` names, so that the caller gets the items as a list.
+same name, which must be a `many` field of the type of the output. The Workflow
+file can give an output with the name of the input that `forEach` names, so
+that the caller gets the items as a list.
 
 When a called workflow fails, a person stops it, or Druks refuses its start, the
 step waits until each other called workflow has ended. Then the step fails its
@@ -1329,6 +1344,11 @@ three: `<kind>.step.<name>.read` holds what the step read and whether its
 agent, and `<kind>.step.<name>.write` holds what the step wrote. A `uses` step
 on a Workflow file is two: `<kind>.step.<name>.read` holds the start of the
 called workflow, and `<kind>.step.<name>.write` holds what the step wrote.
+With `forEach`, the read holds one start for each item, and
+`<kind>.step.<name>.for_each` holds the starts that Druks checked. In a
+workflow with no repository, a step with a GitHub sign-in whose answer is from
+an agent has one more checkpoint, `<kind>.step.<name>.github`, which holds the
+entry that gives its box the GitHub token.
 A step with `announce` ends with one more checkpoint,
 `<kind>.step.<name>.announce`, which holds the sentence. After Request changes,
 a skipped step that takes back what it gave before is one checkpoint more:
@@ -3015,9 +3035,15 @@ workflow can use. They are the Ready [browser profiles](configuration.md#browser
 of the account of the workflow that allow the workflow, and each Ready shared
 profile for a site where that person has no profile of their own. A person who
 starts the workflow, also with the tool `start_<file name>`, is the account of
-the workflow. So is a person who makes a [schedule](chat.md#schedules) in a
-chat with `create_schedule` that calls that tool. A workflow that no person
-started uses only the shared profiles.
+the workflow. A workflow that no person started uses only the shared profiles.
+A [schedule](chat.md#schedules) is no person, also when a person made it in a
+chat with `create_schedule`, so a start by such a schedule uses only the shared
+profiles. A start on a row by a cron of `onSchedule`, or by the time of a
+`time` field, has the account that it starts as, so it uses the profiles of
+that account, after that person allows the workflow.
+[A start by a schedule](#a-start-by-a-schedule) says which account that is. A
+workflow that a person starts again with **Retry** is a workflow that a person
+started.
 
 A person allows a workflow on a profile one time. When the agent opens a page
 of a site where the person has a Ready profile that does not allow the
@@ -3041,9 +3067,12 @@ login back to its profile, but not to a profile with **Read only** on. A
 profile keeps only the state that its own site uses: a step saves nothing of
 another site, such as a sign-in service. Two workflows can use one login at the same
 time. The step that ends later saves last. A profile that a person signed in
-to while the step worked keeps the state of that sign-in. When Druks cannot
-save a login, the step still gives its outputs, and the profile keeps the state
-that it had.
+to while the step worked keeps the state of that sign-in. So does another
+profile of the same owner: when two profiles use one cookie, as
+`mail.hub.example` and `docs.hub.example` use a cookie of `.hub.example`, the
+step does not replace the cookie that a newer sign-in to the other profile
+wrote. When Druks cannot save a login, the step still gives its outputs, and
+the profile keeps the state that it had.
 
 An instruction can have a `browser` key, and so can a Step file with a
 `prompt`. `browser` has these keys:
@@ -3703,8 +3732,8 @@ person as when the person starts it by hand. The `actor` of an event is not the
 `actor` of a step. The `actor` of a step names a `user` field or input, and only
 that step acts with the sign-in of that user.
 
-An `actor` that gives null, no value or an empty list starts no run and leaves
-no line, as a false `when`. A start with `actor` never starts as the default
+An `actor` that gives null, no value or an empty list starts no workflow and
+leaves no line, as a false `when`. A start with `actor` never starts as the default
 account. When Druks finds no account for an id, that start does not start, and
 it gives its reason as a start that Druks refuses does. This is also so when no
 webhook delivered the event, and when Druks cannot find an account by an id of
@@ -3727,9 +3756,10 @@ Python subscribers still get the event, and the sender gets a 200. A false
 An event that gives inputs, values for inputs that are no field of the record,
 starts a run of its own, which waits its turn on its row. An event that gives no
 such input joins the run that waits on the row, as a change does. A start with
-`actor` joins only a waiting run of the same account, so two persons on one row
-get two runs. So a row can have more than one waiting run of a workflow, one for
-each event with inputs, in the order of the events. In the short time between
+`actor` joins only the waiting workflow of the same account, so two persons on
+one row each have a waiting workflow of their own. So a row can have more than
+one waiting run of a workflow, one for each event with inputs, in the order of
+the events. In the short time between
 two of them, the newest waiting run gives the status of that workflow on the
 row. A workflow with no record has no line: each event starts a run that goes at
 once.
@@ -3742,9 +3772,9 @@ has no run above it.
 
 Know these things when you write `onEvent`:
 
-- Each event on a row is one run, or one run for each id that `actor` gives.
-  Twenty pushes are twenty runs, one after the other, and Druks has no limit for
-  the line of a row.
+- Each event on a row starts the workflow one time, or one time for each id
+  that `actor` gives. Twenty pushes start it twenty times, one after the other,
+  and Druks has no limit for the line of a row.
 - An event with no `author_is_bot`, no `author_can_write` and no `is_fork` is
   never dropped. `ticket.created` and `ticket.updated` of GitHub have none of
   them, so each person who can open or edit an issue on the repository starts

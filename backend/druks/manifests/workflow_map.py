@@ -34,13 +34,20 @@ def list_service_links(names: list[str]) -> set[str]:
 
 
 def list_workflow_links(
-    workflow: spec.Workflow | spec.AppWorkflow, files: dict[str, str], events: dict[str, str]
+    workflow: spec.Workflow | spec.AppWorkflow,
+    kind: str,
+    files: dict[str, str],
+    events: dict[str, str],
 ) -> set[str]:
-    """What ``workflow`` uses. ``files`` gives the part of each Step and Workflow file by its
-    name, and ``events`` gives the part that each event comes from."""
+    """What ``workflow``, of the kind ``kind``, uses. ``files`` gives the part of each
+    Step and Workflow file by its name, and ``events`` gives the part that each event
+    comes from."""
     links = list_value_links(workflow.inputs)
-    if workflow.agent:
-        links.add(f"Agent:{workflow.agent_source or workflow.agent}")
+    if source := workflow.agent_source:
+        # An input or a field of one workflow gives the agent, so the part is its own.
+        links.add(f"Agent:{kind}:{source}")
+    elif workflow.agent:
+        links.add(f"Agent:{workflow.agent}")
     links |= {f"Workflow:{name}" for name in workflow.runs.on_workflow_finished}
     links |= {events[name] for name in workflow.runs.on_event if name in events}
     for step in workflow.steps:
@@ -104,9 +111,9 @@ def list_file_parts(
                             events[name] for name in record.saves.on_event if name in events
                         }
         if workflows:
-            for workflow in workflows.values():
+            for kind, workflow in workflows.items():
                 if source := workflow.agent_source:
-                    parts[f"Agent:{source}"] = {
+                    parts[f"Agent:{kind}:{source}"] = {
                         "kind": "Agent",
                         "name": source,
                         "title": f"From {source}",
@@ -121,7 +128,7 @@ def list_file_parts(
                     "steps": {
                         step.name: files[step.uses] for step in workflow.steps if step.uses in files
                     },
-                    "uses": list_workflow_links(workflow, files, events),
+                    "uses": list_workflow_links(workflow, kind, files, events),
                     "live": live.get(kind, 0),
                 }
                 for kind, workflow in workflows.items()

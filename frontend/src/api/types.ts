@@ -1291,7 +1291,7 @@ export interface UpdateSettingsRequest {
   defaultTimeout?: number
 }
 
-export type BrowserProfileStatus = 'needs_login' | 'ready' | 'stale' | 'anonymous'
+export type BrowserProfileStatus = 'needs_login' | 'ready' | 'stale'
 
 /** A browser profile, or a site that an app states and that has no profile for
  * the caller: that entry has no id. */
@@ -1343,6 +1343,8 @@ export interface BrowserRecording {
   startedAt: string
   expiresAt: string
   isOpen: boolean
+  /** True for the browser of a chat or of a step that holds the shared logins. */
+  hasSharedLogins: boolean
   hasScreen: boolean
   canDelete: boolean
   screenshot: FileSummary | null

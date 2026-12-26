@@ -27,7 +27,7 @@ def upgrade() -> None:
         "browser_states",
         sa.Column("id", sa.String(), primary_key=True),
         sa.Column("account_id", sa.String(), sa.ForeignKey("accounts.id", ondelete="RESTRICT")),
-        sa.Column("payload", sa.LargeBinary(), nullable=False),
+        sa.Column("storage_state", sa.LargeBinary(), nullable=False),
         sa.UniqueConstraint(
             "account_id", name="browser_states_account_key", postgresql_nulls_not_distinct=True
         ),
@@ -62,18 +62,20 @@ def upgrade() -> None:
         state["cookies"].update(cookies)
         state["origins"].update(origins)
     for account_id, state in states.items():
-        payload = {
+        storage_state = {
             "cookies": [cookie for cookies in state["cookies"].values() for cookie in cookies],
             "origins": list(state["origins"].values()),
         }
         bind.execute(
             sa.text(
-                "INSERT INTO browser_states (id, account_id, payload) "
-                "VALUES (:id, :account_id, :payload)"
+                "INSERT INTO browser_states (id, account_id, storage_state) "
+                "VALUES (:id, :account_id, :storage_state)"
             ).bindparams(
                 id=uuid7_str(),
                 account_id=account_id,
-                payload=utils.encrypt(json.dumps(payload).encode(), "browser_states.payload"),
+                storage_state=utils.encrypt(
+                    json.dumps(storage_state).encode(), "browser_states.storage_state"
+                ),
             )
         )
     bind.execute(

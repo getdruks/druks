@@ -20,7 +20,6 @@ from sqlalchemy.orm import Mapped, column_property, mapped_column, relationship
 from druks import models, registry
 from druks.apps import App
 from druks.browser import BrowserClient, BrowserSession
-from druks.browser.sessions import EACH_HOST
 from druks.files import File, FileField
 from druks.secrets.models import VaultSecret
 from druks.services import Connection, Service, auth
@@ -555,7 +554,7 @@ def declare_instructions(
             include_plugins=False,
             include_mcp=None,
             skills=tuple(instruction.skills),
-            browser=BrowserSession(site=EACH_HOST, **browser.model_dump()),
+            browser=BrowserSession(**browser.model_dump()),
             browser_client=BrowserClient.PINCHTAB,
             **instruction.model_dump(include={"description"}, exclude_none=True),
         )

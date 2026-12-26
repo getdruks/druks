@@ -81,9 +81,9 @@ class GithubApp(Service):
             sign_in: VaultSecret | None = None,
         ) -> tuple[str, datetime | None]:
             """The token of the App for the repositories of ``resources``, or the token
-            of the person of ``sign_in`` for the first of them. The token only reads,
-            unless ``access`` is ``write``. A ``sign_in`` with ``write`` and no resource
-            gives the token of the sign-in."""
+            of the person of ``sign_in`` for the first of them, as ``issue_person_token``
+            gives it. The token only reads, unless ``access`` is ``write``. A ``sign_in``
+            with ``write`` and no resource gives the token of the sign-in."""
             if sign_in and access == "write" and not resources:
                 client = await cls.service.get_oauth_client()
                 return await client.get_access_token(sign_in.session, connection=sign_in)
@@ -106,35 +106,13 @@ class GithubApp(Service):
                     key: "read" for key in permissions if key not in ("workflows", "profile")
                 }
             if sign_in:
-                client = await cls.service.get_oauth_client()
-                url = row.identity.get("url", github.GITHUB_API_URL).rstrip("/")
-                limits = {"target": owner, "permissions": permissions}
-                if repo_name:
-                    limits["repositories"] = [repo_name]
-
-                async def create_person_token() -> tuple[str, datetime | None]:
-                    scoped_token = await client.exchange_access_token(
-                        sign_in, f"{url}/applications/{client.client_id}/token/scoped", **limits
-                    )
-                    if expires_at := scoped_token.get("expires_at"):
-                        return scoped_token["token"], datetime.fromisoformat(expires_at)
-                    return scoped_token["token"], None
-
-                try:
-                    return await VaultSecret.get_or_mint_token(
-                        sign_in.session,
-                        Audience.oauth(sign_in.id, installation.id, access, first),
-                        on_miss=create_person_token,
-                    )
-                except httpx.HTTPStatusError as error:
-                    # A new sign-in changes nothing here, and a new request neither.
-                    if error.response.is_client_error:
-                        raise MissingSecretError(
-                            f"GitHub refused a token of the person for '{first}' at the "
-                            f"level '{access}'. Check that the person can reach it, and "
-                            f"that the App installed on '{owner}' covers it."
-                        ) from error
-                    raise
+                return await cls.issue_person_token(
+                    sign_in,
+                    first,
+                    access=access,
+                    installation_id=installation.id,
+                    permissions=permissions,
+                )
             names = [repo_name]
             for repo in others:
                 repo_owner, repo_name = repo.split("/", 1)
@@ -173,6 +151,53 @@ class GithubApp(Service):
                         f"{', '.join(f'{owner}/{repo_name}' for repo_name in names)}. GitHub has "
                         "no repository under one of these names. Remove the renamed or deleted "
                         "repository from the project."
+                    ) from error
+                raise
+
+        @classmethod
+        async def issue_person_token(
+            cls,
+            sign_in: VaultSecret,
+            resource: str,
+            *,
+            access: str,
+            installation_id: int,
+            permissions: dict[str, str],
+        ) -> tuple[str, datetime | None]:
+            """The token of the person of ``sign_in`` for ``resource``, a repository or an
+            owner that the installation ``installation_id`` of the App covers, at the
+            level ``access``. GitHub limits the token to ``permissions``."""
+            row = await cls.service.get()
+            client = await cls.service.get_oauth_client()
+            url = row.identity.get("url", github.GITHUB_API_URL).rstrip("/")
+            owner, _, repo_name = resource.partition("/")
+            limits = {"target": owner, "permissions": permissions}
+            if repo_name:
+                limits["repositories"] = [repo_name]
+
+            async def create_person_token() -> tuple[str, datetime | None]:
+                scoped_token = await client.exchange_access_token(
+                    sign_in, f"{url}/applications/{client.client_id}/token/scoped", **limits
+                )
+                if expires_at := scoped_token.get("expires_at"):
+                    return scoped_token["token"], datetime.fromisoformat(expires_at)
+                return scoped_token["token"], None
+
+            try:
+                return await VaultSecret.get_or_mint_token(
+                    sign_in.session,
+                    Audience.oauth(sign_in.id, installation_id, access, resource),
+                    on_miss=create_person_token,
+                )
+            except httpx.HTTPStatusError as error:
+                # GitHub refuses the token with one of these. A new request changes
+                # nothing. Each other status, such as the 429 of a limit, is no refusal.
+                if error.response.status_code in (403, 404, 422):
+                    raise MissingSecretError(
+                        f"GitHub refused a token of the person for '{resource}' at the "
+                        f"level '{access}'. Check that the person can reach it, that the "
+                        f"App installed on '{owner}' covers it, and that the person did "
+                        "not revoke the App at GitHub."
                     ) from error
                 raise
 

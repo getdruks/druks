@@ -102,10 +102,12 @@ const READ_ONLY_PATH = path.join(SESSION_ROOT, ".runtime", "read-only");
 
 // The lines of a read-only login in that file: its site, and each parent domain of the
 // site that the state has a cookie for. Such a cookie also signs a request to another
-// subdomain of that domain.
+// subdomain of that domain. Its domain starts with a dot. A cookie with no dot goes only
+// to its own host.
 function getReadOnlyLines(site, state) {
   const parents = state.cookies
-    .map((cookie) => cookie.domain.replace(/^\./, "").toLowerCase())
+    .filter((cookie) => cookie.domain.startsWith("."))
+    .map((cookie) => cookie.domain.slice(1).toLowerCase())
     .filter((domain) => site.endsWith(`.${domain}`));
   return [site, ...parents].map((domain) => `${domain}\n`).join("");
 }

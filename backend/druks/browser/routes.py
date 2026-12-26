@@ -21,12 +21,11 @@ from druks.browser.agent_browsers import AgentBrowser, get_card_message, get_pag
 from druks.browser.constants import (
     AGENT_BROWSER_KEY_PREFIX,
     HAS_PROFILE_MESSAGE,
-    MAX_PAYLOAD_BYTES,
     NO_PERSON_MESSAGE,
     NO_PROFILE_MESSAGE,
     NOT_SIGNED_IN_MESSAGE,
-    PAYLOAD_WARNING_BYTES,
     READ_ONLY_MESSAGE,
+    READ_ONLY_NEIGHBOR_MESSAGE,
     SIGNED_OUT_NOTICE_KEY_PREFIX,
     SIGNED_OUT_NOTICE_SECONDS,
     SIGNED_OUT_NOTIFICATION,
@@ -35,6 +34,7 @@ from druks.browser.constants import (
     SIGNED_OUT_SHARED_MESSAGE,
     SIGNED_OUT_SHARED_STEP_MESSAGE,
 )
+from druks.browser.enums import BrowserSessionStatus
 from druks.browser.login import LoginWindow, is_same_origin, stream_screen
 from druks.browser.models import BrowserPermission, BrowserProfile
 from druks.browser.schemas import BrowserProfileResponse
@@ -97,18 +97,20 @@ async def list_browser_profiles(session: SessionDep, account: Account = Depends(
         for profile in await BrowserProfile.list_for_account(session, account)
     }
     sites = {}
-    # The pane lists sites, and an anonymous session can have none.
+    # The pane lists sites, and a session can have none.
     declarations = [declaration for declaration in iter_browser_sessions() if declaration.site]
     for declaration in declarations:
-        profile = None
-        if not declaration.anonymous:
-            profile = await BrowserProfile.lookup(session, account=account, host=declaration.site)
+        profile = await BrowserProfile.lookup(session, account=account, host=declaration.site)
         if profile:
             entry = profiles[profile.id]
         else:
             entry = sites.setdefault(
-                (declaration.site, declaration.initial_status),
-                {"site": declaration.site, "status": declaration.initial_status, "apps": []},
+                declaration.site,
+                {
+                    "site": declaration.site,
+                    "status": BrowserSessionStatus.NEEDS_LOGIN,
+                    "apps": [],
+                },
             )
         if declaration.app not in entry["apps"]:
             entry["apps"].append(declaration.app)
@@ -152,6 +154,20 @@ async def delete_browser_profile(
     profile = await BrowserProfile.get_for_account(session, profile_id, account)
     await profile.delete()
     await LoginWindow.close_for(profile.id)
+    # A workflow reads its profiles as soon as it has the answer, so the commit comes
+    # first.
+    await session.commit()
+    # No sign-in to this profile can answer a workflow that waits for one. Its step
+    # starts again, and it asks for the profile that it then needs.
+    runs = await session.scalars(
+        select(Run).where(
+            Run.state == RunState.PARKED.value,
+            Run.input_request["allows"].as_string() == profile.id,
+        )
+    )
+    for run in runs.all():
+        if run.is_answerable_by(account):
+            await run.resume(action="continue", answered_by=account.username)
 
 
 @router.delete("/{profile_id}/permissions/{permission_id}", status_code=204)
@@ -166,29 +182,6 @@ async def remove_browser_permission(
     await BrowserPermission.remove(
         session, account=account, profile_id=profile_id, permission_id=permission_id
     )
-
-
-@router.put("/{profile_id}/state", status_code=204)
-async def upload_state(
-    session: SessionDep,
-    profile_id: str,
-    request: Request,
-    account: Account = Depends(current_session_account),
-) -> None:
-    """Keep the storage state of a browser as the login of the profile, as a sign-in in
-    its window does."""
-    profile = await BrowserProfile.get_for_account(session, profile_id, account)
-    payload = bytearray()
-    async for chunk in request.stream():
-        payload.extend(chunk)
-        if len(payload) > MAX_PAYLOAD_BYTES:
-            raise HTTPException(
-                status_code=413,
-                detail="Browser profile payload exceeds the 256 MB limit.",
-            )
-    if len(payload) >= PAYLOAD_WARNING_BYTES:
-        logger.warning("Browser profile %s received a %d-byte payload.", profile.id, len(payload))
-    await profile.store_payload(bytes(payload))
 
 
 @router.post("/{profile_id}/login-window", status_code=204)
@@ -365,8 +358,8 @@ async def browser_navigate(
     does a page of a site whose profile nobody is signed in to, and the answer says so
     in notSignedIn. When such a page asks for a sign-in that the task needs, call
     browser_sign_in. The chat keeps a browser until 15 minutes after its last use. In
-    a chat, when the profile for the site of the page is read only, the answer says so
-    in readOnly: tell the person before you try to act on that site. Outside a chat,
+    a chat, when the browser only reads the site of the page, the answer says so in
+    readOnly, and it says what to do. Outside a chat,
     when you have the tool browser_sign_in, you do a step of a workflow. A step has
     the same browsers, with the login of each signed-in browser profile that the
     workflow can use, and readOnly and notSignedIn mean the same. When the answer
@@ -382,26 +375,25 @@ async def browser_navigate(
         key = request.state.pat
         browser = await AgentBrowser.get_for_key(key.token_prefix)
         # The browser of a step of a manifest file takes logins, as that of a chat.
-        if browser.is_multi_site:
+        if not browser.site:
             # Only a workflow that a person started gets a login of a person.
             account = key.account if browser.workflow else None
-            profiles = await BrowserProfile.list_usable(
-                session, account=account, workflow=browser.workflow
-            )
             profile = await BrowserProfile.lookup(session, account=account, host=get_page_host(url))
-            login = profile if profile and profile.is_ready else None
-            if login and login not in profiles:
-                return await browser.request_profile(login)
-            # Only the workflow of a person has a shared browser beside its first one.
-            is_shared = bool(account and profile and profile.is_shared)
-            browser = await browser.navigate_in_step(profiles, login, is_shared=is_shared)
+            page_browser = await browser.navigate_in_step(session, account=account, profile=profile)
+            if not page_browser:
+                return await browser.request_profile(profile)
+            browser = page_browser
     async with browser.pinchtab() as pinchtab:
         page = await pinchtab.navigate(url)
+        # The other tools act on this browser only after its page is open.
+        await browser.keep_as_last()
         address = urlsplit(page["url"])
         host = address.hostname or browser.site or ""
         page |= await browser.record(pinchtab, f"Opened {host}{address.path}")
     if profile and profile.is_ready and profile.is_read_only:
         page["readOnly"] = READ_ONLY_MESSAGE
+    elif neighbor := browser.get_read_only_neighbor(get_page_host(url)):
+        page["readOnly"] = READ_ONLY_NEIGHBOR_MESSAGE.format(site=neighbor)
     if profile and not profile.is_ready:
         page["notSignedIn"] = NOT_SIGNED_IN_MESSAGE.format(site=profile.site)
     return page
@@ -473,8 +465,9 @@ async def browser_sign_in(
         return await browser.request_profile(profile)
     if not conversation:
         # The browser of a step saves its logins when the step ends. It must not save
-        # the signed-out state over this login.
-        del browser.logins[profile.id]
+        # the signed-out state over this login. The login stays in the record, so the
+        # next browser_navigate does not put it in the browser again.
+        browser.logins[profile.id]["is_signed_out"] = True
         await browser.save()
     # The agent of one person does not mark the profile that everyone uses. The admins
     # check it, and they hear of it once in SIGNED_OUT_NOTICE_SECONDS.

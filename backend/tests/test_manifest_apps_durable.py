@@ -4714,7 +4714,10 @@ async def test_for_each_starts_all_runs_before_it_waits_and_keeps_the_order(runt
     assert (await wait_for_the_end(runtime.engine, run_id)).state == RunState.FINISHED
     [report] = list_stdins(box, "report")
     assert report["workflow"]["findings"] == ["DESIGN", None, "BEHAVIOR"]
-    assert report["workflow"]["sources"] == [["parallel", name] for name in reviewers]
+    # The step joins the lists of an output with 'many' into one list.
+    assert report["workflow"]["sources"] == [
+        source for name in reviewers for source in ("parallel", name)
+    ]
     time = datetime(2026, 3, 1, 10, tzinfo=UTC)
     assert await list_rows(runtime.engine, type(team), "reviewed_at", id=team.id) == [
         ([time, None, time],)

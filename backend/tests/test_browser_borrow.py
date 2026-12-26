@@ -41,8 +41,7 @@ def notebook(declared_apps):
         name = "notebook"
         archive = BrowserSession(site="archive.example", persist=True)
         journal = BrowserSession(site="journal.example")
-        weather = BrowserSession(site="weather.example", anonymous=True)
-        forms = BrowserSession(anonymous=True)
+        forms = BrowserSession()
         catalog = BrowserSession(site="catalog.example", read_only=True)
 
     return Notebook
@@ -50,7 +49,7 @@ def notebook(declared_apps):
 
 def state_of(site: str, value: str) -> bytes:
     """The storage state of a browser that holds one cookie, of ``site``."""
-    cookie = {"name": "session", "value": value, "domain": site}
+    cookie = {"name": "session", "value": value, "domain": site, "path": "/"}
     return json.dumps({"cookies": [cookie], "origins": []}).encode()
 
 
@@ -156,7 +155,7 @@ async def stored_profile(
     profile = await BrowserProfile.create(
         db_session(), account=account, site=declaration.site, is_read_only=is_read_only
     )
-    await profile.store_payload(state_of(declaration.site, value))
+    await profile.save_login(state_of(declaration.site, value))
     return profile
 
 
@@ -177,7 +176,7 @@ async def test_status_reads_the_profile_and_writes_nothing(person, notebook):
     """A page reads where the profile stands: Needs login while the account has
     no profile, then the profile's own state."""
     assert await notebook.journal.get_status() == BrowserSessionStatus.NEEDS_LOGIN
-    assert await notebook.weather.get_status() == BrowserSessionStatus.ANONYMOUS
+    assert await notebook.forms.get_status() == BrowserSessionStatus.READY
     assert not await list_profiles()
 
     await (await stored_profile(notebook.journal)).mark_stale()
@@ -185,8 +184,9 @@ async def test_status_reads_the_profile_and_writes_nothing(person, notebook):
     assert await notebook.journal.get_status() == BrowserSessionStatus.STALE
 
 
-async def test_get_status_does_not_load_the_payload(person, notebook, monkeypatch):
-    """A page asks where the profile stands. The payload stays on the row."""
+async def test_get_status_does_not_load_the_profile_directory(person, notebook, monkeypatch):
+    """A page asks where the profile stands. The stored profile directory, whose column
+    is ``payload``, stays on the row."""
     await stored_profile(notebook.journal, "stored-profile")
     statements: list[str] = []
     original = type(db_session()).scalar
@@ -552,12 +552,12 @@ async def test_a_sign_out_in_a_person_s_workflow_asks_for_a_new_sign_in(borrow, 
     assert profile.status == BrowserSessionStatus.STALE.value
 
 
-async def test_anonymous_borrow_needs_no_login(borrow, notebook):
-    """An anonymous borrow works with no sign-in: the browser opens on a blank
+async def test_a_borrow_with_no_site_needs_no_login(borrow, notebook):
+    """A borrow with no site works with no sign-in: the browser opens on a blank
     profile, and Druks writes no row."""
     browser = borrow
 
-    async with notebook.weather.cdp() as cdp_url:
+    async with notebook.forms.cdp() as cdp_url:
         assert cdp_url == "http://127.0.0.1:43987"
 
     assert sorted(browser.files) == [
@@ -590,21 +590,16 @@ async def test_a_borrow_with_no_site_opens_each_host_from_the_box_ip(
     assert "TZ=" not in launch_script
 
 
-def test_a_session_with_no_site_fails_at_class_definition_unless_it_is_anonymous():
+def test_persist_with_no_site_fails_at_class_definition():
     with pytest.raises(ValueError, match="has no site"):
-        BrowserSession(headless=True)
+        BrowserSession(persist=True)
 
 
-def test_anonymous_with_persist_fails_at_class_definition():
-    with pytest.raises(ValueError, match="anonymous=True, persist=True"):
-        BrowserSession(site="archive.example", anonymous=True, persist=True)
-
-
-async def test_signed_out_in_an_anonymous_borrow_marks_nothing(borrow, notebook):
+async def test_signed_out_in_a_borrow_with_no_site_marks_nothing(borrow, notebook):
     """The run still fails under the signed-out reason, but there is no profile
     to go stale: the error names none."""
     with pytest.raises(BrowserSessionSignedOutError) as caught:
-        async with notebook.weather.cdp():
+        async with notebook.forms.cdp():
             raise BrowserSessionSignedOutError("the target bounced the borrow")
 
     assert caught.value.profile_id == ""

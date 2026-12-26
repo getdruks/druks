@@ -1,8 +1,5 @@
 import re
 
-MAX_PAYLOAD_BYTES = 256 * 1024 * 1024
-PAYLOAD_WARNING_BYTES = 200 * 1024 * 1024
-
 SITE_MAX_LENGTH = 255
 # A bare host: labels of letters, digits and hyphens, with at least one dot. The last
 # label starts with a letter, so an address of numbers is no site: a site also serves
@@ -68,6 +65,21 @@ READ_ONLY_MESSAGE = (
     "When the task needs an action on the site, do not try it. Say that the profile is read "
     "only. Read only is a switch of the profile in Browsers. The person turns it off on a "
     "profile of their own, and an admin on a shared one."
+)
+# In DRUKS_BROWSER_SITE, the launcher reads this as each host, as PinchTab does.
+EACH_HOST = "*"
+# The end of the key of the browser that holds the shared logins, beside the first
+# browser of a chat or of a step.
+SHARED_BROWSER_SUFFIX = ":shared"
+# Added to the answer of browser_navigate when the profile for the site of the page is
+# not read only, and the browser holds a read-only login for a site with the same parent
+# domain. A cookie of that domain makes its requests read only too.
+READ_ONLY_NEIGHBOR_MESSAGE = (
+    "The browser holds the login of the browser profile for {site}, which is read only, "
+    "and {site} has a domain in common with this site. So the browser can drop every "
+    "request to this site that is not a GET. When an action on this site does nothing, do "
+    "not try it again. Say that the profile for {site} is read only. Read only is a switch "
+    "of the profile in Browsers."
 )
 # Added to the answer of browser_navigate when nobody is signed in to the profile for
 # the site. The page then opens with no profile.

@@ -11,6 +11,7 @@ from druks.accounts.context import current_account_id
 from druks.accounts.models import Account
 from druks.browser.constants import (
     CDP_CONNECT_TIMEOUT_SECONDS,
+    EACH_HOST,
     SESSION_EXPORT_TIMEOUT_SECONDS,
     SESSION_LAUNCH_TIMEOUT_SECONDS,
 )
@@ -30,6 +31,7 @@ from druks.browser.pinchtab import PinchTab
 from druks.db import db_session
 from druks.exceptions import LockHeldError
 from druks.locks import lock
+from druks.models import Base
 from druks.sandbox.client import sandbox_client
 from druks.sandbox.constants import SANDBOX_HOST_LEASE_SECONDS
 from druks.sandbox.datastructures import Sandbox
@@ -38,8 +40,6 @@ from druks.settings import get_settings
 
 SESSION_ROOT = "/work/session"
 CDP_PORT = 9222
-# In DRUKS_BROWSER_SITE, the launcher reads this as each host, as PinchTab does.
-EACH_HOST = "*"
 
 
 async def _playwright_context(connection, name: str):
@@ -66,8 +66,7 @@ class BrowserSession:
             page = await browser.new_page()
             await page.goto("https://atlas.example/species")
 
-    An anonymous session can have no site: ``BrowserSession(anonymous=True)``. Its
-    browser opens each public address.
+    A session with no site, ``BrowserSession()``, opens each public address.
     """
 
     # Browsers run in containers on the Druks box, whatever provider the
@@ -79,9 +78,6 @@ class BrowserSession:
     persist: bool = False
     # Opt-in optimization for sites that don't fingerprint headless chromium.
     headless: bool = False
-    # The session needs no login: every borrow opens a blank profile and
-    # nobody is asked to sign in.
-    anonymous: bool = False
     # Every borrow drops each request that is not a GET, in the browser, as a
     # profile with Read only on does. The login window is unaffected.
     read_only: bool = False
@@ -91,15 +87,10 @@ class BrowserSession:
     app: str = field(init=False, default="")
 
     def __post_init__(self) -> None:
-        if not (self.site or self.anonymous):
+        if self.persist and not self.site:
             raise ValueError(
-                "BrowserSession() has no site. Give site=, or anonymous=True for a "
-                "browser that opens each public page with no sign-in."
-            )
-        if self.anonymous and self.persist:
-            raise ValueError(
-                "BrowserSession(anonymous=True, persist=True): an anonymous "
-                "session has no state to write back. Drop persist=True."
+                "BrowserSession(persist=True) has no site, so it has no profile to keep "
+                "the state. Give site=, or remove persist=True."
             )
 
     def __set_name__(self, owner: type, attribute: str) -> None:
@@ -109,24 +100,17 @@ class BrowserSession:
 
     @property
     def is_multi_site(self) -> bool:
-        """Whether the browser opens each site, with the logins of its person, as the
-        browser of an instruction of a manifest file does."""
-        return self.site == EACH_HOST
-
-    @property
-    def initial_status(self) -> BrowserSessionStatus:
-        """The status a session holds before anyone acts on it: anonymous
-        sessions never want a login."""
-        if self.anonymous:
-            return BrowserSessionStatus.ANONYMOUS
-        return BrowserSessionStatus.NEEDS_LOGIN
+        """Whether the session has no site. The browser of its agent then opens each
+        site, with the logins that its person allowed."""
+        return not self.site
 
     async def get_status(self) -> BrowserSessionStatus:
         """Where the profile that a borrow would get stands: READY to borrow,
         STALE after a run found it signed out, NEEDS_LOGIN before the first
-        sign-in or with no profile. Does not load the stored profile."""
-        if self.anonymous:
-            return BrowserSessionStatus.ANONYMOUS
+        sign-in or with no profile. A session with no site has no profile, and it is
+        always READY. Does not load the stored profile."""
+        if not self.site:
+            return BrowserSessionStatus.READY
         if profile := await self._get_profile():
             return BrowserSessionStatus(profile.status)
         return BrowserSessionStatus.NEEDS_LOGIN
@@ -142,8 +126,8 @@ class BrowserSession:
 
     @asynccontextmanager
     async def cdp(self):
-        """A browser carrying the session's profile (blank for an anonymous
-        session), reachable at the yielded CDP url for the length of the
+        """A browser carrying the session's profile (blank for a session with no
+        site), reachable at the yielded CDP url for the length of the
         block. The browser lives in its own container on the druks box and
         dies with the block; a persisting session is exported and stored
         back first."""
@@ -219,11 +203,11 @@ class BrowserSession:
         is_recorded: bool = False,
         workflow: str | None = None,
     ):
-        """The launched browser container and its profile, which an anonymous session has
-        not. ``client`` starts beside Chrome and answers only ``token``. ``workflow`` is
+        """The launched browser container and its profile, which a session with no site
+        has not. ``client`` starts beside Chrome and answers only ``token``. ``workflow`` is
         the kind of a workflow that a person started, when its agent borrows: a profile of
         that person then needs the Allow of the person for the workflow."""
-        profile = None if self.anonymous else await self._ready_profile(workflow)
+        profile = await self._ready_profile(workflow) if self.site else None
         writer_lock = AsyncExitStack()
         if self.persist:
             try:
@@ -233,6 +217,8 @@ class BrowserSession:
             except LockHeldError as error:
                 raise BrowserSessionWriterLockedError(self.site) from error
         async with writer_lock:
+            # A borrow that saves its state leaves what a sign-in after this time wrote.
+            loaded_at = Base.utc_now()
             is_read_only = self.read_only or bool(profile and profile.is_read_only)
             env, proxy = get_launch_options(
                 self.site,
@@ -271,8 +257,8 @@ class BrowserSession:
                         error.profile_id = profile.id
                     raise
                 if self.persist:
-                    await profile.store_payload(
-                        await export_state(browser, self.site), is_sign_in=False
+                    await profile.update_login(
+                        await export_state(browser, self.site), loaded_at=loaded_at
                     )
 
 
@@ -362,14 +348,15 @@ async def _convert_profile_directory(browser, profile: BrowserProfile) -> None:
     owner. It happens the first time that a browser needs the login: a browser in the
     container reads the state out of the directory, and the profile stores its part
     of that state in place of the directory."""
-    # Another browser can read the directory after this row was read.
-    await profile.session.refresh(profile, ["payload"])
-    if not profile.payload:
+    # Another browser can read the directory after this row was read. The directory
+    # holds the state of the last sign-in to the profile.
+    await profile.session.refresh(profile, ["profile_directory", "last_refreshed_at"])
+    if not profile.profile_directory:
         return
     state_path = f"{SESSION_ROOT}/{profile.id}.json"
     with tempfile.TemporaryDirectory(prefix="druks-browser-") as staging:
         local_path = Path(staging) / "state"
-        local_path.write_bytes(profile.payload.decrypt())
+        local_path.write_bytes(profile.profile_directory.decrypt())
         await browser.upload_file(local=local_path, remote=f"{SESSION_ROOT}/{profile.id}.tar.gz")
         converted = await browser.exec(
             [f"{SESSION_ROOT}/session-state", "convert", profile.id],
@@ -381,7 +368,7 @@ async def _convert_profile_directory(browser, profile: BrowserProfile) -> None:
         # The file holds the state of each site of the directory, and the browser of
         # an agent gets only the sites of its profiles.
         await browser.exec(["rm", state_path], timeout=SESSION_EXPORT_TIMEOUT_SECONDS)
-        await profile.store_payload(local_path.read_bytes(), is_sign_in=False)
+        await profile.update_login(local_path.read_bytes(), loaded_at=profile.last_refreshed_at)
 
 
 async def _upload_state(
@@ -437,6 +424,8 @@ async def launch(
         # file:///proc/self/environ. The launcher reads this file and deletes it.
         await browser.write_secret(remote=f"{SESSION_ROOT}/proxy", secret=proxy)
     command = f"{SESSION_ROOT}/session-launch {'--headless' if headless else '--headed'}"
+    if is_sign_in:
+        env = env | {"DRUKS_BROWSER_LOGIN": "1"}
     if profiles:
         await _upload_state(browser, "state.json", profiles, is_sign_in=is_sign_in)
     assignments = " ".join(f"{key}={shlex.quote(value)}" for key, value in env.items() if value)
@@ -460,9 +449,10 @@ async def launch(
         raise BrowserLaunchError(name, ready.stderr.strip())
 
 
-async def export_state(browser, site: str) -> bytes:
+async def export_state(browser, site: str | None) -> bytes:
     """Read the storage state of the whole browser, which stays open. A profile keeps
-    its part of it. ``site`` is what the error names the browser by."""
+    its part of it. ``site`` is what the error names the browser by. A browser that
+    opens each site has none."""
     exported = await browser.exec(
         [f"{SESSION_ROOT}/session-state", "export"], timeout=SESSION_EXPORT_TIMEOUT_SECONDS
     )

@@ -186,13 +186,9 @@ describe('BrowserProfilesPane', () => {
   })
 
   it('makes a profile for a site that an app needs and opens its sign-in window', async () => {
-    const fetchMock = stubFetch([
-      neededSite(),
-      neededSite({ site: 'weather.example', status: 'anonymous' }),
-    ])
+    const fetchMock = stubFetch([neededSite()])
     renderPane()
     expect(await screen.findByRole('heading', { name: /Needs attention/ })).toBeTruthy()
-    expect(screen.getByText(/Needs no login/)).toBeTruthy()
 
     fireEvent.click(screen.getByRole('button', { name: 'Log in' }))
 

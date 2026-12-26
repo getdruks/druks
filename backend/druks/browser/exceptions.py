@@ -39,14 +39,6 @@ class BrowserSiteInvalidError(ValidationError):
         )
 
 
-class BrowserStateInvalidError(ValidationError):
-    def __init__(self) -> None:
-        super().__init__(
-            "The file is not the state of a browser. Give the storage state that "
-            "Playwright saves: a JSON object with cookies and origins."
-        )
-
-
 class BrowserSessionNoAccountError(DruksError):
     def __init__(self, name: str) -> None:
         super().__init__(
@@ -82,7 +74,7 @@ class BrowserSessionSignedOutError(FatalError):
     # subscriber marks that profile stale. App code does not catch it.
     code = "browser_session_signed_out"
     broadcast_topic = SESSION_SIGNED_OUT_SIGNAL
-    # An anonymous borrow has no profile, so this stays empty.
+    # A borrow with no site has no profile, so this stays empty.
     profile_id: str = ""
 
     @property
@@ -118,8 +110,10 @@ class BrowserLaunchError(BrowserApiError):
 class BrowserExportError(BrowserApiError):
     status_code = 502
 
-    def __init__(self, site: str, detail: str) -> None:
-        super().__init__(f"The browser for {site!r} did not export its state: {detail}")
+    def __init__(self, site: str | None, detail: str) -> None:
+        """``site`` is the site of the browser. A browser that opens each site has none."""
+        browser = f"The browser for {site!r}" if site else "The browser"
+        super().__init__(f"{browser} did not export its state: {detail}")
 
 
 class BrowserSessionWriterLockedError(DruksError):
@@ -179,8 +173,10 @@ class BrowserAddressInvalidError(ValidationError):
 class BrowserPageOutsideSiteError(ValidationError):
     def __init__(self, url: str, site: str) -> None:
         super().__init__(
-            f"{url!r} is not a page of {site}, the site of the open page. Give the address "
-            f"of the page of {site} that you need, not of a sign-in page that it sent you to."
+            f"{url!r} is not a page of {site}, the site of the page that browser_navigate "
+            f"opened last. When {site} sent you to a sign-in page, give the address of the "
+            f"page of {site} that you need. When you need a page of another site, open it "
+            "with browser_navigate first."
         )
 
 

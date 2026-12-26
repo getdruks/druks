@@ -1679,8 +1679,8 @@ When Drukbox cannot load the rules, the browser does not start. See
 GET. It is on when you make the profile. A browser is also read only when the
 app declares `read_only=True`.
 
-When a run of an app borrows a browser, Druks finds the profile for the account
-of the run:
+The code of an app borrows a browser for one site. Druks then finds the one
+profile for the account of the workflow:
 
 1. The account's own profile for the site.
 2. With no own profile, the shared profile for the site.
@@ -1692,19 +1692,32 @@ stops with an error, unless it asks the person, as the next paragraph says. The
 unattended account follows the same rule. Its scheduled runs use its own profile
 first, then the shared one.
 
+The agent of a chat, and the agent of a step of a manifest file, gets more than
+one login. Its first browser holds the logins of its person, and a second
+browser holds the shared logins. See [Browser](chat.md#browser).
+
 The agent of a workflow that a person started uses a profile of that person only
 after the person allows that workflow. The first time, the workflow waits with a
 question that names the workflow and the site. When the profile is Ready, the
 person selects **Allow**. When it is not, the question links to the sign-in
 window, and the sign-in is also the Allow. When the person has no profile for the
 site and no shared profile is Ready, Druks first makes a profile for the person.
-After the answer, the step runs again from its start. Druks keeps the Allow on
-the profile for that workflow, so a later start by the same person does not ask.
-Each other workflow asks for its own Allow. A shared profile that is Ready needs
-no Allow. A workflow that a schedule, a watcher, or another workflow started
-asks nothing. A workflow that an event of a webhook started asks only when the
-event names an `actor` in a manifest file: it then asks the person of `actor`.
-App code that borrows a browser itself asks nothing too.
+After the answer, the step runs again from its start. When the person deletes
+the profile instead, the step also runs again, and it asks for the profile that
+it then needs. Druks keeps the Allow on the profile for that workflow, so a
+later start by the same person does not ask. Each other workflow asks for its
+own Allow. A shared profile that is Ready needs no Allow. A workflow that a
+schedule of a chat, a watcher, or another workflow started asks nothing, and it
+uses only the shared profiles. A workflow that a person starts again with
+**Retry** is a workflow that a person started. A workflow of a manifest file
+that starts on a row by a cron of `onSchedule`, or by the time of a `time`
+field, is also no workflow of a schedule. It starts as an account. It asks the
+person of that account, and it then uses the profiles of that person.
+[A start by a schedule](manifest-files.md#a-start-by-a-schedule) says which
+account that is. A workflow
+that an event of a webhook started asks only when the event names an `actor`
+in a manifest file: it then asks the person of `actor`. App code that borrows a
+browser itself asks nothing too.
 
 A profile has one of three states:
 
@@ -1750,7 +1763,7 @@ selects the launches that use the proxy. There are three modes:
   chat uses the proxy too, and so does the browser of a step of a manifest file.
   Each opens each address, and the rules of its container do not see what the
   proxy reaches. Thus, use an exit that reaches no private network. A borrow
-  with no site keeps the box IP.
+  in app code with no site keeps the box IP.
 
 If you set the proxy and the exit is not available, the browser fails. It does
 not use the box IP in its place.
@@ -1821,7 +1834,7 @@ Druks sends these notifications:
   [made for it](chat.md#start-a-workflow-from-a-chat). The notification links to
   that chat, where the agent gives the result. A failure and a wait for a usage
   limit of such a workflow also send their notifications.
-- **Run waits for an answer.** A run with a subject, which no chat started, parked
+- **Run waits for an answer.** A run with a subject and with no chat parked
   on a gate. For a gate that you answer in Druks, the notification has buttons
   and a link to the run. A run that a chat started asks in that chat. A question
   that names an [approver](writing-an-app.md#wait-for-input) notifies the approver
@@ -1829,11 +1842,12 @@ Druks sends these notifications:
   its status asks in the thread of that message. See
   [Waits and the end](writing-an-app.md#waits-and-the-end). A notification that
   Druks cannot deliver does not end the wait or fail the run.
-- **Status.** A workflow that no chat started, and that reports its status, keeps
+- **Status.** A workflow with no chat that reports its status keeps
   it in one message that Druks edits as the work continues. See
   [Report status](writing-an-app.md#report-status).
-- **Shared browser profile signed out.** An agent in a chat found the shared
-  [browser profile](#browser-profiles) of a site signed out. Each admin gets the
+- **Shared browser profile signed out.** An agent in a chat, or in a step of a
+  workflow, found the shared [browser profile](#browser-profiles) of a site
+  signed out. Each admin gets the
   notification, at most once a day for each profile.
 
 The notification of a run's question, of its failure, or of its wait for a usage

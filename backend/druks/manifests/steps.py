@@ -30,8 +30,9 @@ checkpoint. A step with ``announce`` ends with the checkpoint
 ``<kind>.step.<name>.announce``, which fills the sentence. After a request for changes,
 the run does the steps again. A step that it then skips has the checkpoint
 ``<kind>.step.<name>.left_out``, which empties what the step gave before. In a workflow
-with no repository, a step with a GitHub sign-in gets its token in the checkpoint
-``<kind>.step.<name>.github``.
+with no repository, a step with a GitHub sign-in whose answer is from an agent gets its
+token in the checkpoint ``<kind>.step.<name>.github``. A step with a script gets the
+token in the checkpoint of its script.
 
 No checkpoint starts a run. A checkpoint lists what its work starts, as
 ``get_listed_start`` says, and the body starts it, as ``start_listed`` says."""
@@ -919,6 +920,9 @@ def declare_step(
         for name, field in editable_fields.items()
     }
     file_outputs = set()
+    # The outputs with ``many`` of the Workflow file of a ``forEach`` step. The step
+    # joins the lists of the called workflows into one list.
+    joined_outputs = set()
     # The file that ``uses`` names. The step gives it its inputs.
     used = step_file or workflow_file
     for_each = workflow_step.for_each
@@ -942,7 +946,9 @@ def declare_step(
         python_type = python_types.value_type(declaration, records, is_answer=True, is_partial=True)
         if output.optional:
             python_type = python_type | None
-        if for_each:
+        if for_each and declaration.many:
+            joined_outputs.add(output.name)
+        elif for_each:
             python_type = list[python_type]
         typed = (python_type, None if output.optional and not for_each else ...)
         if declaration.type == "file":
@@ -996,21 +1002,25 @@ def declare_step(
         return {slug: values[name] for name, slug in sign_ins.items()}
 
     async def get_secrets(
-        self: Workflow, given: dict, acting: dict | None
+        self: Workflow, given: dict, acting: dict | None, *, is_in_step: bool
     ) -> tuple[ServiceField | SandboxSecret, ...]:
         """What the box of the step gets, as ``get_box_secrets`` gives it, and the GitHub
         token of the step. A workflow in a repository tells its workspace the level and
         the sign-in of the step, and the workspace gives the token. A workflow with no
-        repository gets the token of the sign-in here."""
+        repository gets the token of the sign-in here. ``is_in_step`` says that a
+        checkpoint already holds this call, as the one of a script does."""
         held = get_held(given, acting)
         sign_in = held.pop(Github.slug, None)
         secrets = await get_box_secrets(holder, held)
         if self.workspace_class is PinnedWorkspace:
             self.github_access = github_access
             self.github_sign_in = sign_in
+        elif sign_in and is_in_step:
+            secrets += (await get_github_secret(self, sign_in),)
         elif sign_in:
-            # GitHub can name the owner of the token. A checkpoint keeps the answer, so
-            # that a replay of a step that finished asks GitHub nothing.
+            # GitHub can name the owner of the token. The body calls the agent, so a
+            # checkpoint keeps the answer, and a replay of a step that finished asks
+            # GitHub nothing.
             secrets += (await getattr(self, f"{attribute}.github")(sign_in),)
         return secrets
 
@@ -1361,7 +1371,8 @@ def declare_step(
         checked_answers = await fill(self, given)
         if holder.run:
             command = [constants.COMMANDS[holder.shell or "bash"], "-c", holder.run]
-            async with self._open_box(await get_secrets(self, given, acting)) as workspace:
+            secrets = await get_secrets(self, given, acting, is_in_step=True)
+            async with self._open_box(secrets) as workspace:
                 staged = copy.deepcopy({"record": given["record"], "workflow": given["workflow"]})
                 # The files of one script are in a folder of their own.
                 folder = uuid7_str()
@@ -1658,7 +1669,7 @@ def declare_step(
             agent_answer = await get_agent(self)(
                 agent_id=self.agent_id,
                 step=workflow_step.name,
-                secrets=await get_secrets(self, given, acting),
+                secrets=await get_secrets(self, given, acting, is_in_step=False),
                 agent_services=workflow_step.services,
                 **given,
             )
@@ -1672,6 +1683,14 @@ def declare_step(
             try:
                 template = get_template_from_text(expression, is_typed=True)
                 value = await template.render_async(**given)
+                # ast-grep-ignore: rule-2 -- An empty list is a value: it starts no workflow.
+                if value is None:
+                    raise FatalError(
+                        f"The step '{workflow_step.name}' of the workflow '{self.kind}' has "
+                        f"no list for 'forEach', because {expression} has no value. Give it "
+                        "a value, or name it in the 'needs' of the step, so that the step "
+                        "does not run without it."
+                    )
                 items = pydantic.TypeAdapter(list).validate_python(value, strict=True)
             except constants.TEMPLATE_ERRORS as error:
                 reason = " ".join(str(error).splitlines())
@@ -1691,13 +1710,14 @@ def declare_step(
                 for item in items
             ]
         start = get_listed_start(listener, None, inputs=inputs, account_id=None)
-        _, checked = await check_calls(self, [start])
-        return checked
+        return (await check_calls(self, [start]))["starts"]
 
-    async def check_calls(self: Workflow, listed: list[dict]) -> tuple[str, list[dict]]:
-        """The id of this run, and each start of ``listed`` after ``check_listed``."""
+    async def check_calls(self: Workflow, listed: list[dict]) -> dict:
+        """Each start of ``listed`` after ``check_listed``, in ``starts``, and the id of
+        this run in ``caller``."""
         async with step_session() as session:
-            return self.workflow_id, [await check_listed(session, start, None) for start in listed]
+            starts = [await check_listed(session, start, None) for start in listed]
+        return {"caller": self.workflow_id, "starts": starts}
 
     async def write_called_outputs(self: Workflow, called_outputs: dict, fallbacks: dict) -> dict:
         try:
@@ -1756,13 +1776,13 @@ def declare_step(
         entries = list(listed)
         pending_indexes = list(range(len(listed)))
         while pending_indexes:
-            caller, checked_starts = await getattr(self, f"{attribute}{FOR_EACH_STEP_SUFFIX}")(
+            checked = await getattr(self, f"{attribute}{FOR_EACH_STEP_SUFFIX}")(
                 [listed[index] for index in pending_indexes]
             )
-            started_entries = await start_listed(checked_starts, is_called=True)
+            started_entries = await start_listed(checked["starts"], is_called=True)
             for index, entry in zip(pending_indexes, started_entries, strict=True):
                 entries[index] = entry
-            if caller == self.workflow_id:
+            if checked["caller"] == self.workflow_id:
                 break
             pending_indexes = [index for index in pending_indexes if "reason" in entries[index]]
 
@@ -1777,7 +1797,12 @@ def declare_step(
                 failures.append(f"{item_name} {entry['inputs'][item_name]!r}: {error}")
         if failures:
             raise FatalError("\n".join(failures))
-        called_outputs = {name: [result.get(name) for result in results] for name in printed_types}
+        called_outputs = {}
+        for name in printed_types:
+            values = [result.get(name) for result in results]
+            if name in joined_outputs:
+                values = [item for value in values for item in value or []]
+            called_outputs[name] = values
         return await save_answer(self, called_outputs, fallbacks)
 
     async def try_called(self: Workflow, given: dict) -> dict:

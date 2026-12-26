@@ -54,6 +54,7 @@ class BrowserRecordingResponse(Schema):
     started_at: datetime
     expires_at: datetime
     is_open: bool
+    has_shared_logins: bool
     has_screen: bool
     can_delete: bool
     screenshot: FileSummary | None

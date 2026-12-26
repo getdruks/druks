@@ -41,7 +41,6 @@ SESSION_ONLY_API_ROUTES = {
     ("POST", "/api/browsers/profiles/{profile_id}/login-window"),
     ("POST", "/api/browsers/profiles/{profile_id}/login-window/cancel"),
     ("POST", "/api/browsers/profiles/{profile_id}/login-window/save"),
-    ("PUT", "/api/browsers/profiles/{profile_id}/state"),
     ("DELETE", "/api/browsers/profiles/{profile_id}/permissions/{permission_id}"),
     ("POST", "/api/chat/conversations"),
     ("GET", "/api/chat/conversations/{conversation_id}"),
