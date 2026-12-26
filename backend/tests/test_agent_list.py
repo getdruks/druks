@@ -1,3 +1,4 @@
+import json
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
 from unittest.mock import AsyncMock, Mock
@@ -5,10 +6,12 @@ from unittest.mock import AsyncMock, Mock
 import pytest
 from conftest import IDENTITY_HEADER, header_client, seed_call, seed_note_run
 from druks.accounts.models import Account
+from druks.agents.constants import AGENT_EVENT
 from druks.agents.models import Agent
 from druks.apps import loader
 from druks.chat.enums import ConversationSource, MessageRole
 from druks.chat.models import Conversation
+from druks.durable.dbos_state import workflow_events
 from druks.harnesses.models import ProviderCatalog
 from druks.registry import get_workflow
 from druks.services.exceptions import ServiceNotConnectedError
@@ -219,6 +222,18 @@ async def test_a_workflow_that_works_as_the_agent_counts_each_run_once(manifests
     asked = await seed_run(druks_db, kind="daily-tip-note", account_id=owner.id)
     asked.conversation_id = chat.id
     (await seed_call(druks_db, asked, "write_tip")).cost_usd = 2.0
+    await druks_db.execute(
+        workflow_events.insert(),
+        [
+            {
+                "workflow_uuid": run.id,
+                "key": AGENT_EVENT,
+                "serialization": "portable_json",
+                "value": json.dumps(agent.id),
+            }
+            for run in (scheduled, asked)
+        ],
+    )
     await druks_db.flush()
 
     activity = await Agent.list_activity(
