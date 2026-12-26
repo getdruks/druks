@@ -2166,6 +2166,24 @@ describe('Screen', () => {
     await screen.findByText(/It is on now\./)
   })
 
+  it('opens with storage refused and keeps the Theme and Screen choices until the page closes', async () => {
+    const refuse = () => {
+      throw new DOMException('The browser refuses storage.', 'SecurityError')
+    }
+    vi.stubGlobal('localStorage', { getItem: refuse, setItem: refuse, removeItem: refuse })
+    renderSettings()
+
+    const theme = await screen.findByRole('combobox', { name: 'Theme' })
+    fireEvent.change(theme, { target: { value: 'dark' } })
+    await waitFor(() => expect(document.documentElement.dataset.theme).toBe('dark'))
+    expect((theme as HTMLSelectElement).value).toBe('dark')
+
+    const choice = screen.getByRole('combobox', { name: 'Screen' })
+    expect(within(choice).getByRole('option', { selected: true }).textContent).toBe('Stays on')
+    fireEvent.change(choice, { target: { value: 'off' } })
+    expect(within(choice).getByRole('option', { selected: true }).textContent).toBe('Can turn off')
+  })
+
   it('disables the choice when the browser cannot keep the screen on', async () => {
     vi.stubGlobal('navigator', { wakeLock: undefined })
     renderSettings()
