@@ -1489,6 +1489,9 @@ export function ProvidersPane({
     ...subscriptions.map((row) => row.provider),
     ...keys.map((row) => row.provider),
     ...pendingProviders.map((provider) => provider.id),
+    ...(isAdmin || loading || requestError ? [] : registeredProviders)
+      .filter((provider) => provider.billingOptions.includes('subscription'))
+      .map((provider) => provider.id),
   ])
   const configured = [
     ...providers,
@@ -1664,7 +1667,9 @@ export function ProvidersPane({
                         ? (subscription.providerEmail ?? 'Pasted token')
                         : apiKey
                           ? `API key …${apiKey.keyTail}`
-                          : 'Setup incomplete'}
+                          : isAdmin
+                            ? 'Setup incomplete'
+                            : 'Not connected'}
                     </p>
                   </div>
                 </header>
@@ -1680,35 +1685,38 @@ export function ProvidersPane({
                     />
                   )}
                   {apiKey && <span>API key set</span>}
-                  {!subscription && !apiKey && <span>No credentials</span>}
                 </div>
                 <div className="provider-summary-usage">
-                  {usage?.unlimited ? (
-                    <p>Quota: unmetered</p>
-                  ) : weekly ? (
-                    <QuotaRow label="Weekly" metric={weekly} />
-                  ) : (
-                    <p>
-                      {usageQuery.isPending
-                        ? 'Loading quota…'
-                        : subscription
-                          ? 'Weekly quota unavailable'
-                          : 'API key billing · quota unavailable'}
-                    </p>
-                  )}
-                  {usage?.scrapedAt && (
-                    <p className={usage.stale ? 'provider-stale' : ''}>
-                      Usage {usage.stale ? 'stale · ' : ''}checked{' '}
-                      <time
-                        dateTime={usage.scrapedAt}
-                        title={new Date(usage.scrapedAt).toLocaleString()}
-                      >
-                        {relTimeFromIso(usage.scrapedAt)}
-                      </time>
-                    </p>
-                  )}
-                  {(usage?.error || usageQuery.isError) && (
-                    <p className="provider-stale">Usage refresh failed.</p>
+                  {(subscription || apiKey) && (
+                    <>
+                      {usage?.unlimited ? (
+                        <p>Quota: unmetered</p>
+                      ) : weekly ? (
+                        <QuotaRow label="Weekly" metric={weekly} />
+                      ) : (
+                        <p>
+                          {usageQuery.isPending
+                            ? 'Loading quota…'
+                            : subscription
+                              ? 'Weekly quota unavailable'
+                              : 'API key billing · quota unavailable'}
+                        </p>
+                      )}
+                      {usage?.scrapedAt && (
+                        <p className={usage.stale ? 'provider-stale' : ''}>
+                          Usage {usage.stale ? 'stale · ' : ''}checked{' '}
+                          <time
+                            dateTime={usage.scrapedAt}
+                            title={new Date(usage.scrapedAt).toLocaleString()}
+                          >
+                            {relTimeFromIso(usage.scrapedAt)}
+                          </time>
+                        </p>
+                      )}
+                      {(usage?.error || usageQuery.isError) && (
+                        <p className="provider-stale">Usage refresh failed.</p>
+                      )}
+                    </>
                   )}
                 </div>
                 <button
