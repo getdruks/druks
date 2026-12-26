@@ -106,7 +106,7 @@ async def test_delete_keeps_links_and_stops_runs_turns_schedules_and_reports(
     bridge = Mock(request=AsyncMock())
     monkeypatch.setattr(service, "Bridge", Mock(return_value=bridge))
     host = Mock(aclose=AsyncMock())
-    monkeypatch.setattr(service, "get_running_sandbox", AsyncMock(return_value=host))
+    monkeypatch.setattr(service, "get_turn_sandbox", AsyncMock(return_value=host))
     headers = {IDENTITY_HEADER: owner.username}
     with header_client(tmp_path) as client:
         uploaded = client.post(

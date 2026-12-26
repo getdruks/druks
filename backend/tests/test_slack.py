@@ -529,7 +529,7 @@ async def test_a_turn_whose_sandbox_is_gone_after_a_restart_clears_the_line(
     assert await message.mark_delivered(druks_db)
     await druks_db.commit()
     monkeypatch.setattr(
-        service, "get_running_sandbox", AsyncMock(side_effect=ChatSandboxGone("expired"))
+        service, "get_turn_sandbox", AsyncMock(side_effect=ChatSandboxGone("expired"))
     )
 
     await service.deliver_pending(druks_db, conversation)
@@ -1784,7 +1784,7 @@ async def test_chat_read_file_puts_a_thread_file_in_the_agents_workspace(
     host = SimpleNamespace(ssh_username="agent", upload_file=upload_file, aclose=AsyncMock())
     monkeypatch.setattr(SlackClient, "api_call", api_call)
     monkeypatch.setattr(SlackClient, "download", AsyncMock(return_value=b"%PDF"))
-    monkeypatch.setattr("druks.chat.service.get_running_sandbox", AsyncMock(return_value=host))
+    monkeypatch.setattr("druks.chat.service.get_turn_sandbox", AsyncMock(return_value=host))
     ana = await Account.get_or_create(druks_db, "ana@example.com")
     conversation = await thread_conversation(druks_db, card, ana)
     _, token = await PersonalAccessToken.create(druks_db, account_id=ana.id, name="chat")
@@ -1817,7 +1817,7 @@ async def test_chat_read_file_answers_502_when_the_upload_to_the_sandbox_fails(
     host = SimpleNamespace(ssh_username="agent", upload_file=upload_file, aclose=AsyncMock())
     monkeypatch.setattr(SlackClient, "api_call", api_call)
     monkeypatch.setattr(SlackClient, "download", AsyncMock(return_value=b"%PDF"))
-    monkeypatch.setattr("druks.chat.service.get_running_sandbox", AsyncMock(return_value=host))
+    monkeypatch.setattr("druks.chat.service.get_turn_sandbox", AsyncMock(return_value=host))
     ana = await Account.get_or_create(druks_db, "ana@example.com")
     conversation = await thread_conversation(druks_db, card, ana)
     _, token = await PersonalAccessToken.create(druks_db, account_id=ana.id, name="chat")

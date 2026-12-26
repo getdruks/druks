@@ -160,7 +160,7 @@ async def test_a_real_turn_uses_the_draft_and_keeps_the_saved_agent_unchanged(
     if not private:
         assert config.api_key.id == shared_key.id
     assert config.model == draft["model"]
-    assert sandbox.await_args.args[1] == editor.id
+    assert sandbox.await_args.args[1].account_id == editor.id
     assert f"You are {draft['name']}." in str(starts[0])
     assert draft["instructions"] in str(starts[0])
     host.upload_dir.assert_awaited_once()

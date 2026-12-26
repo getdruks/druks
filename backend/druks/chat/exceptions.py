@@ -37,7 +37,7 @@ class ChatHarnessNotConnectedError(ChatHarnessError):
 
 
 class ChatSandboxGone(ChatError):
-    """The account has no live Chat sandbox."""
+    """The sandbox that the turn needs is gone."""
 
 
 class ChatBridgeUnavailable(ChatBridgeError):
