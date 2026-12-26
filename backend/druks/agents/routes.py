@@ -120,21 +120,7 @@ async def list_agent_details(
     since = datetime.now(UTC) - timedelta(days=7)
     usable_workflows = await account.list_usable_workflows()
     activity = await Agent.list_activity(session, agents, workflows=usable_workflows, since=since)
-    agent_ids = {agent.slug: agent.id for agent in agents}
-    workflows = {agent.id: [] for agent in agents}
-    reads = {}
-    for workflow in usable_workflows:
-        # Only the workflow of a manifest file names an agent.
-        manifest = workflow.manifest
-        if manifest and manifest.agent_read:
-            reads[workflow.kind] = manifest.agent
-        elif manifest and manifest.agent in agent_ids:
-            workflows[agent_ids[manifest.agent]].append(
-                {"kind": workflow.kind, "agent": manifest.agent}
-            )
-    if reads:
-        for kind, worked_as in await Agent.list_worked_kinds(session, agents, list(reads)):
-            workflows[worked_as].append({"kind": kind, "agent": reads[kind]})
+    workflows = await Agent.list_workflows(session, agents, workflows=usable_workflows)
     owners = {
         owner.id: owner
         for owner in await session.scalars(
@@ -178,7 +164,10 @@ async def list_agent_details(
                 "billing": billing,
                 "channel_name": channels.get(agent.channel_id),
                 "number": numbers.get(agent.number_id),
-                "workflows": workflows[agent.id],
+                "workflows": [
+                    {"kind": workflow.kind, "agent": workflow.manifest.agent}
+                    for workflow in workflows[agent.id]
+                ],
             }
         )
     return rows

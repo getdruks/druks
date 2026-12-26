@@ -520,14 +520,10 @@ def declare_steps(
         self.agent_id = None
         if workflow.agent:
             self.agent_id = await getattr(self, "run.agent")(values)
-            if workflow.agent_read:
-                # The page of an agent counts the workflows that worked as the agent. The
-                # file of this workflow does not say which agent that is.
-                await DBOS.set_event_async(
-                    AGENT_EVENT,
-                    self.agent_id,
-                    serialization_type=WorkflowSerializationFormat.PORTABLE,
-                )
+            # The page of an agent reads which workflows worked as the agent.
+            await DBOS.set_event_async(
+                AGENT_EVENT, self.agent_id, serialization_type=WorkflowSerializationFormat.PORTABLE
+            )
             # The agent tells the outputs to the person of the run. A run that a chat
             # started has its conversation. The caller of a called run takes its outputs.
             if workflow.outputs and not self.conversation_id and not self._is_called:
