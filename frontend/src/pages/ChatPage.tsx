@@ -1,4 +1,4 @@
-import { useEffect, useId, useReducer, useRef, useState } from 'react'
+import { useEffect, useId, useLayoutEffect, useReducer, useRef, useState } from 'react'
 import type { ToolCall } from '@agentclientprotocol/sdk'
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
 import {
@@ -274,7 +274,22 @@ export function ConversationThread({ id, summary, onPin, pinPending = false, dra
   const activeRuns = useQuery({ queryKey: ['chat', 'active-runs', id], queryFn: () => chatApi.listActiveRuns(id!), enabled: Boolean(id) && !state.conversation?.deletedAt, refetchInterval: 2_000 })
   // A report sends no events either. The page reads the run statuses again.
   const statuses = useQuery({ queryKey: ['chat', 'statuses', id], queryFn: () => chatApi.listStatuses(id!), enabled: Boolean(id) && !state.conversation?.deletedAt, refetchInterval: 2_000 })
-  const { scrollRef, contentRef, isAtBottom, scrollToBottom } = useStickToBottom({ initial: 'instant', resize: 'instant' })
+  // A chat opens at the start of its newest turn when the turn does not fit the page. It
+  // follows its end from the next message on, and while a reply arrives.
+  const newestMessage = state.conversation?.messages.at(-1)?.id
+  const isReplying = Object.keys(state.turns).length > 0
+  const openedOn = useRef<string | undefined>(undefined)
+  const followsEnd = useRef(false)
+  useLayoutEffect(() => {
+    openedOn.current ??= newestMessage
+    followsEnd.current = newestMessage !== openedOn.current || isReplying
+  }, [newestMessage, isReplying])
+  const { scrollRef, contentRef, isAtBottom, scrollToBottom } = useStickToBottom({
+    initial: 'instant',
+    resize: 'instant',
+    targetScrollTop: (end, { scrollElement, contentElement }) =>
+      followsEnd.current ? end : turnStart(end, scrollElement, contentElement),
+  })
 
   useEffect(() => {
     mounted.current = true
@@ -364,7 +379,6 @@ export function ConversationThread({ id, summary, onPin, pinPending = false, dra
   }, [id, queryClient])
 
   const isPreview = Boolean(preview)
-  const newestMessage = state.conversation?.messages.at(-1)?.id
   useEffect(() => {
     if (!id || isPreview || !newestMessage) return
     // A workflow that finished for this chat leaves Updates in the Inbox when the person sees the chat.
@@ -620,6 +634,14 @@ export function ConversationThread({ id, summary, onPin, pinPending = false, dra
 }
 
 // A running run names its step: the phase it pushed, else the agent call that runs.
+// Where the newest turn starts when it does not fit the page, and the end when it fits.
+function turnStart(end: number, scroll: HTMLElement, content: HTMLElement): number {
+  const turn = Array.from(content.children).findLast((row) => row.classList.contains('chat-turn'))
+  if (!turn) return end
+  // The scroll library waits for a whole number.
+  return Math.min(end, Math.floor(turn.getBoundingClientRect().top - scroll.getBoundingClientRect().top + scroll.scrollTop))
+}
+
 function runLine(run: ActiveRun, timezone: string): string {
   const name = run.subjectKey ? `${run.label} ${run.subjectKey}` : run.label
   if (run.state === 'scheduled') return `${name} is queued`

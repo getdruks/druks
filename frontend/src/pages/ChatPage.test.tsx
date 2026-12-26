@@ -14,6 +14,11 @@ import { UserPreferencesProvider } from '../lib/preferences'
 import { ChatPage } from './ChatPage'
 
 vi.mock('../chat/api', () => ({ chatApi: { list: vi.fn(), get: vi.fn(), markRead: vi.fn(), listActiveRuns: vi.fn(), listStatuses: vi.fn(), create: vi.fn(), send: vi.fn(), retry: vi.fn(), stop: vi.fn(), setPinned: vi.fn() } }))
+// jsdom has no layout, so the tests see only what the thread asks of the scroll.
+const useStickToBottom = vi.hoisted(() => vi.fn<(options: { targetScrollTop: (end: number, elements: { scrollElement: HTMLElement; contentElement: HTMLElement }) => number }) => object>(
+  () => ({ scrollRef: () => {}, contentRef: () => {}, isAtBottom: true, scrollToBottom: async () => true }),
+))
+vi.mock('use-stick-to-bottom', () => ({ useStickToBottom }))
 
 class Socket {
   static instances: Socket[] = []
@@ -474,6 +479,34 @@ describe('Chat page', () => {
     expect(await screen.findByText('Your ChatGPT plan is connected.')).toBeTruthy()
     expect(readPage).toHaveBeenLastCalledWith('chat', '/model')
     expect(client.getQueryData<Conversation[]>(['chat', 'conversations'])?.[0]?.kind).toBe('onboarding')
+  })
+
+  // The library keeps the options of the first render. The test gives the newest turn its place on the page.
+  function scrollTarget(turnTop: number) {
+    const scroll = screen.getByRole('log')
+    vi.spyOn(Array.from(scroll.querySelectorAll('.chat-turn')).at(-1)!, 'getBoundingClientRect').mockReturnValue({ top: turnTop } as DOMRect)
+    return useStickToBottom.mock.calls[0]![0].targetScrollTop(900, { scrollElement: scroll, contentElement: scroll.firstElementChild as HTMLElement })
+  }
+
+  it('opens a chat at the start of its newest turn when the turn does not fit the page, and at its end when it fits', async () => {
+    mount()
+    await connected()
+    expect(scrollTarget(600)).toBe(600)
+    expect(scrollTarget(950)).toBe(900)
+  })
+
+  it('follows the end of a chat from the next message on', async () => {
+    mount()
+    const socket = await connected()
+    socket.receive({ type: 'snapshot', ...conversation, messageCount: 2, messages: [message, { ...message, id: '11', body: 'Then check failures' }] })
+    expect(scrollTarget(600)).toBe(900)
+  })
+
+  it('follows the end of a chat while a reply arrives', async () => {
+    mount()
+    const socket = await connected()
+    socket.receive({ type: 'event', messageId: '10', epoch: 'sandbox', sequence: 1, notification: { sessionId: 'agent', update: { sessionUpdate: 'agent_message_chunk', content: { type: 'text', text: 'Two runs are active.' } } } })
+    expect(scrollTarget(600)).toBe(900)
   })
 
   it.each([

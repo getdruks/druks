@@ -40,7 +40,8 @@ need() { command -v "$1" >/dev/null 2>&1 || { echo "missing prerequisite: $1" >&
 
 fetch_from_repo() {
   local path="$1" out="$2"
-  curl -fsSL "https://raw.githubusercontent.com/$REPO/$REF/$path" -o "$out.tmp"
+  # GitHub's file host answers 503 now and then, such as right after a push.
+  curl -fsSL --retry 5 "https://raw.githubusercontent.com/$REPO/$REF/$path" -o "$out.tmp"
   mv "$out.tmp" "$out"
 }
 
