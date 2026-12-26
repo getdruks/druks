@@ -5104,7 +5104,10 @@ async def test_only_a_committed_start_with_its_own_outputs_opens_a_chat(
     assert parent.state == called.state == RunState.FINISHED
     assert not parent.conversation_id and not called.conversation_id
     [report] = await list_new_runs(runtime, follow_up, previous_reports)
-    assert report.conversation_id and len(linked_slack) == 2
+    assert report.conversation_id
+    # A notification of a run of another test can arrive in the same room.
+    [first] = [post for post in linked_slack if report.get_link() in post[1]]
+    assert not first[2]
     [(agent_id, message)] = turns
     assert agent_id == scout.id and "Check complete." in message
 
