@@ -378,16 +378,16 @@ async def browser_navigate(
     else:
         key = request.state.pat
         browser = await AgentBrowser.get_for_key(key.token_prefix)
-        # The browser of a step of a manifest file opens each site, as that of a chat.
-        if not browser.site:
-            # Only a run that a person started gets a login of a person.
+        # The browser of a step of a manifest file takes logins, as that of a chat.
+        if browser.is_multi_site:
+            # Only a workflow that a person started gets a login of a person.
             account = key.account if browser.workflow else None
-            profiles = await BrowserProfile.list_allowed(
+            profiles = await BrowserProfile.list_usable(
                 session, account=account, workflow=browser.workflow
             )
             profile = await BrowserProfile.lookup(session, account=account, host=get_page_host(url))
             login = profile if profile and profile.is_ready else None
-            if login and login.id not in profiles:
+            if login and login not in profiles:
                 return await browser.request_profile(login)
             await browser.open(profiles, login)
             await browser.save()

@@ -65,8 +65,9 @@ READ_ONLY_MESSAGE = (
     "This browser profile is read only: the browser drops every request to this site that "
     "is not a GET, so a form, a submit or a post does nothing. You can read the site but "
     "not act on it. "
-    "Before you try to act, tell the person. Read only is a switch of the profile in "
-    "Browsers. The person turns it off on a profile of their own, and an admin on a shared one."
+    "When the task needs an action on the site, do not try it. Say that the profile is read "
+    "only. Read only is a switch of the profile in Browsers. The person turns it off on a "
+    "profile of their own, and an admin on a shared one."
 )
 # Added to the answer of browser_navigate in a chat when nobody is signed in to the
 # profile that the person has for the site. The page then opens with no profile.

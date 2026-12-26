@@ -275,8 +275,12 @@ async def test_the_tools_drive_the_bridge_on_the_call_s_tab(
 
 
 async def test_a_browser_with_no_site_records_the_host_of_each_page(
-    druks_db, borrow_recorder, account, bridge_requests, wire
+    druks_db, borrow_recorder, account, bridge_requests, wire, monkeypatch
 ):
+    # An anonymous browser takes no login, also when a site of a page has a profile.
+    await make_profile(druks_db, None, "forms.example")
+    add_login = AsyncMock()
+    monkeypatch.setattr(sessions, "add_login", add_login)
     forms = borrow_recorder(BrowserSession(anonymous=True))
     run = await seed_run(druks_db, kind="chat.run_task", account_id=account.id)
     call = await seed_call(druks_db, run, "fill")
@@ -287,6 +291,7 @@ async def test_a_browser_with_no_site_records_the_host_of_each_page(
         for url in ("https://forms.example/apply", "https://other.example/join"):
             await wire.post("/api/browser/navigate", headers=headers, json={"url": url})
 
+    add_login.assert_not_awaited()
     [recording] = await druks_db.scalars(select(BrowserRecording))
     assert not recording.site
     steps = await druks_db.scalars(select(BrowserEntry.step).order_by(BrowserEntry.started_at))
