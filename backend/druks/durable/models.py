@@ -21,7 +21,14 @@ from sqlalchemy import (
 from sqlalchemy.dialects.postgresql import JSONB
 from sqlalchemy.dialects.postgresql import insert as pg_insert
 from sqlalchemy.ext.asyncio import AsyncSession
-from sqlalchemy.orm import Mapped, column_property, mapped_column, relationship, selectinload
+from sqlalchemy.orm import (
+    Mapped,
+    aliased,
+    column_property,
+    mapped_column,
+    relationship,
+    selectinload,
+)
 
 from druks.accounts.models import Account
 from druks.chat.constants import POST_CANCEL_WORKFLOW
@@ -367,18 +374,85 @@ class Run(Base):
 
     @classmethod
     def needs_answer_from(cls, account: Account) -> sqlalchemy.ColumnElement:
-        """The Dashboard's waiting rule, including unattended work of the default account."""
-        approver = cls.input_request["approver"].as_string()
+        """The waiting rule of the Inbox, including unattended work of the default account."""
         return sqlalchemy.and_(
-            cls.is_visible_to(account),
             cls.state == RunState.PARKED,
             cls.input_requested_at.is_not(None),
-            cls.input_request["presentation"].as_string() != "",
+            cls.is_question_for(account, cls.input_request),
+        )
+
+    @classmethod
+    def is_question_for(
+        cls, account: Account, request: sqlalchemy.ColumnElement
+    ) -> sqlalchemy.ColumnElement:
+        """The same audience sees the question before and after the answer."""
+        approver = request["approver"].as_string()
+        return sqlalchemy.and_(
+            cls.is_visible_to(account),
+            request["presentation"].as_string() != "",
             sqlalchemy.case(
                 (approver.is_not(None), approver == account.username),
                 else_=cls.is_owned_by(account),
             ),
         )
+
+    @classmethod
+    def select_answers(
+        cls,
+        account: Account,
+        workflows: Sequence[str],
+        *,
+        before: tuple[datetime, str] | None,
+        limit: int,
+    ) -> Select:
+        """Match each answer to its own question. A workflow can ask again at the same gate."""
+        question = aliased(Event)
+        request = question.payload["input_request"]
+        asked_at = question.payload["input_requested_at"].astext
+        result = Event.payload["result"]
+        # Events have whole-second times. Their ids must sort numerically beside notice ids.
+        answer_id = func.lpad(Event.id.cast(String), 20, "0")
+        moment = asked_at.cast(sqlalchemy.DateTime(timezone=True))
+        statement = (
+            select(
+                answer_id.label("id"),
+                cls.id.label("run"),
+                cls.kind,
+                question.subject_type,
+                question.subject_id,
+                question.subject_key,
+                moment.label("asked_at"),
+                request.label("ask"),
+                Artifact.id.label("artifact_id"),
+                Artifact.title.label("artifact_title"),
+                Event.created_at.label("done_at"),
+                func.nullif(result["answered_by"].astext, "").label("username"),
+                result["action"].astext.label("action"),
+                func.nullif(result["note"].astext, "").label("note"),
+                result["answers"].label("answers"),
+            )
+            .select_from(cls)
+            .join(question, question.payload["run"].astext == cls.id)
+            .join(
+                Event,
+                sqlalchemy.and_(
+                    Event.payload["run"].astext == cls.id,
+                    Event.payload["input_requested_at"].astext == asked_at,
+                ),
+            )
+            .outerjoin(Artifact, Artifact.id == request["artifact_id"].astext)
+            .where(
+                cls.kind.in_(workflows),
+                question.type == WorkflowEvent.PARKED,
+                Event.type == WorkflowEvent.RUNNING,
+                Event.payload.has_key("result"),
+                cls.is_question_for(account, request),
+            )
+        )
+
+        if before:
+            statement = statement.where(tuple_(Event.created_at, answer_id) < before)
+        return statement.order_by(Event.created_at.desc(), answer_id.desc()).limit(limit)
 
     @classmethod
     def is_owned_by(cls, account: Account) -> sqlalchemy.ColumnElement:
@@ -750,8 +824,8 @@ class Run(Base):
         )
 
     @classmethod
-    def get_dashboard_runs(cls, account: Account, workflows: Sequence[str]) -> sqlalchemy.Subquery:
-        """The runs of ``workflows`` that the Dashboard of ``account`` counts and lists:
+    def get_inbox_runs(cls, account: Account, workflows: Sequence[str]) -> sqlalchemy.Subquery:
+        """The runs of ``workflows`` that the Inbox of ``account`` counts and lists:
         each question for them, and the work and the failures that ``is_owned_by``
         gives them."""
         runs = cls.get_open_subjects(
@@ -768,6 +842,31 @@ class Run(Base):
                 else_=run.run_id.in_(owned_run_ids),
             )
         ).subquery()
+
+    @classmethod
+    def has_newer_start(cls) -> sqlalchemy.ColumnElement:
+        """Whether a later run of the same work replaces the run. The work is the workflow
+        for one account and for one item of a schedule. A task in words is the work of its
+        chat, because each such task is a run of one workflow."""
+        # The chat workflows import the durable package. This import cannot be at the top.
+        from druks.chat.workflows import RunTask  # noqa: PLC0415
+
+        newer = aliased(cls)
+        return (
+            select(newer.id)
+            .where(
+                newer.kind == cls.kind,
+                newer.account_id == cls.account_id,
+                newer.schedule_id.is_not_distinct_from(cls.schedule_id),
+                newer.schedule_item.is_not_distinct_from(cls.schedule_item),
+                sqlalchemy.or_(
+                    cls.kind != RunTask.kind, newer.conversation_id == cls.conversation_id
+                ),
+                tuple_(newer.created_at, newer.id) > tuple_(cls.created_at, cls.id),
+            )
+            .correlate(cls)
+            .exists()
+        )
 
     @classmethod
     async def get_duration(cls, run_id: str, kind: str) -> timedelta:
@@ -840,7 +939,7 @@ class Run(Base):
     def _list_owned_kinds() -> list[str]:
         """The workflows whose runs work on a row of a class with an ``owner_id``. Only the
         owner starts a run on such a row, so the account of the run is the owner, also
-        once the row is gone."""
+        once the row is deleted."""
         return [
             workflow.kind
             for workflow in iter_workflows()
@@ -1208,7 +1307,7 @@ class AgentCall(Base, Uuid7Pk):
     cost_usd: Mapped[float | None]
     cost_metadata: Mapped[dict | None] = mapped_column(JSONB, default=None)
     # The VM this run executed on. Resolve via the sandbox service when needed
-    # and treat 404 as the host being gone.
+    # and treat 404 as a deleted host.
     sandbox_host_id: Mapped[str]
 
     @property
@@ -1288,7 +1387,7 @@ class AgentCall(Base, Uuid7Pk):
         # until it ends. Provisioning is not part of the call. The row only exists once
         # there is a host to run on.
         async with get_session(engine) as session:
-            # A recovered step whose box is gone re-runs with a fresh call id.
+            # A recovered step whose box is deleted re-runs with a fresh call id.
             # Abandon the prior attempt's RUNNING row so it does not linger as a
             # phantom live step. Only this agent's row: an after-agent hook
             # starts its agent while the hooked agent still runs.
@@ -1505,7 +1604,7 @@ class Artifact(Base, Uuid7Pk):
 
     async def read_content(self) -> str:
         """The content in the directory of the artifact's call. Raises
-        ArtifactContentMissing when the file is gone or its name leads out of it."""
+        ArtifactContentMissing when the file is deleted or its name leads out of it."""
         call = await AgentCall.get(self.session, self.agent_call_id)
         path = call.get_file_path(self.path)
         if not path:

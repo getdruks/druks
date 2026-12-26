@@ -23,10 +23,10 @@
 }
 .nv-dock { padding-bottom: 16px; box-shadow: inset -1px 0 var(--druks-color-border-default); }
 .nv-apps { width: 100%; min-height: 67px; }
-.nv-apps:empty, .nv-apps:empty + .nv-rule { display: none; }
+.nv-apps:empty { display: none; }
 .nv-rule { flex: none; width: 36px; height: 1px; margin: 10px 0; border: 0; background: var(--druks-color-border-default); }
-.nv-temporary { margin-top: 16px; }
-.nv-temporary::before { content: ''; position: absolute; top: -10px; width: 36px; border-top: 1px solid var(--druks-color-border-default); }
+.nv-tile + .nv-temporary { margin-top: 16px; }
+.nv-tile + .nv-temporary::before { content: ''; position: absolute; top: -10px; width: 36px; border-top: 1px solid var(--druks-color-border-default); }
 .nv-tile {
   position: relative;
   display: flex;
@@ -61,18 +61,27 @@
   font-weight: 500;
   line-height: 16px;
 }
-.nv-tile:hover > i { background: var(--druks-color-surface-subtle); }
+.nv-tile:hover > i:not(:has(.nv-me)) { background: var(--druks-color-surface-subtle); }
 .nv-dock:not(:has(> [aria-expanded="true"])) .nv-tile[aria-current],
 .nv-tile[aria-expanded="true"] { color: var(--druks-color-text-primary); font-weight: var(--druks-typography-selected-weight); }
-.nv-dock:not(:has(> [aria-expanded="true"])) .nv-tile[aria-current] > i,
+.nv-dock:not(:has(> [aria-expanded="true"])) .nv-tile[aria-current] > i:not(:has(.nv-me)),
 .nv-tile[aria-expanded="true"] > i { background: var(--druks-color-selection-surface); }
 .nv-dock:not(:has(> [aria-expanded="true"])) .nv-apps .nv-tile[aria-current] > i { background: var(--druks-color-accent); color: var(--druks-color-on-accent); }
 .nv-dock > a:last-of-type { margin-top: auto; }
-.nv-account { display: flex; align-items: center; justify-content: space-evenly; width: 100%; min-height: 44px; margin-top: 8px; }
-.nv-avatar { display: grid; place-items: center; width: 28px; height: 28px; border-radius: 50%; background: var(--druks-color-surface-subtle); border: 1px solid var(--druks-color-border-default); font-size: 12.5px; font-weight: 600; }
-@media (min-width: 650px) {
-  .nv-account:has(.wake-lock) :is(.notification-bell, .nv-avatar) { width: 24px; height: 24px; }
+.nv-me {
+  display: grid;
+  place-items: center;
+  width: 32px;
+  height: 32px;
+  border: 1px solid var(--druks-color-border-default);
+  border-radius: 50%;
+  background: var(--druks-color-surface-subtle);
+  color: var(--druks-color-text-primary);
+  font-size: 13px;
+  font-weight: 600;
+  font-style: normal;
 }
+.nv-tile[aria-current] .nv-me { box-shadow: 0 0 0 2px var(--druks-color-surface), 0 0 0 4px var(--druks-color-accent); }
 
 .nv-panel { display: flex; flex-direction: column; gap: 2px; padding: 0 12px 16px 8px; overflow-y: auto; }
 .nv-panel-title { display: flex; align-items: center; min-height: 36px; padding-left: 12px; margin: 3px 0 10px; font-weight: 600; }
@@ -81,6 +90,7 @@
 .nv-panel-title .druks-button { color: var(--druks-color-text-tertiary); }
 .nv-panel .sidebar-link { flex: none; min-height: 40px; padding: 8px 12px; font-size: 14px; overflow-wrap: anywhere; }
 .nv-panel .nv-count { margin-left: auto; color: var(--druks-color-text-tertiary); font-size: 12.5px; font-weight: 400; }
+.nv-who { margin: 0 12px 4px; font-size: 13px; font-weight: 500; color: var(--druks-color-text-primary); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
 /* The settings button needs a larger target without making the path taller. */
 .nv-path { display: flex; align-items: center; gap: 8px; flex: none; height: 15px; margin: 0 0 12px; font-size: var(--druks-typography-meta-size); }
 .nv-path > span { color: var(--druks-color-text-tertiary); }
@@ -128,16 +138,6 @@
   .nv-row:not(:hover, :focus-within) .nv-move { opacity: 0; }
 }
 
-.notification-bell { position: relative; display: inline-flex; align-items: center; justify-content: center; width: 32px; height: 32px; padding: 0; border: 0; border-radius: 5px; background: transparent; color: var(--druks-color-text-secondary); cursor: pointer; }
-.notification-bell:hover, .notification-bell[aria-expanded="true"] { color: var(--druks-color-text-primary); background: var(--druks-color-surface-raised); }
-.notification-count { position: absolute; top: 1px; right: 1px; min-width: 16px; height: 16px; padding: 0 4px; border-radius: 8px; background: var(--druks-color-accent); color: var(--druks-color-on-accent); font-size: 11px; line-height: 16px; text-align: center; }
-.set-menu.notification-menu { width: 360px; max-width: calc(100vw - 24px); max-height: calc(100dvh - 120px); padding: 4px; }
-.notification-menu ul { margin: 0; padding: 0; list-style: none; }
-.notification-menu li { display: flex; flex-direction: column; gap: 2px; padding: 10px 12px; border-radius: 5px; color: var(--druks-color-text-secondary); }
-.notification-menu li.notification-unread { color: var(--druks-color-text-primary); background: var(--druks-color-surface-subtle); }
-.notification-menu li a { color: inherit; }
-.notification-menu time { color: var(--druks-color-text-tertiary); font-size: 12px; }
-.notification-empty { margin: 0; padding: 10px 12px; color: var(--druks-color-text-tertiary); }
 .app-main { display: flex; flex: 1; flex-direction: column; min-width: 0; min-height: 0; overflow: hidden; }
 .app-main[hidden] { display: none; }
 
@@ -202,8 +202,6 @@
   .nv-pop > div { max-height: calc(100dvh - 26px); }
   .nv-two { grid-template-columns: minmax(0, 1fr); }
   .nv-panel .sidebar-link, .nv-row { min-height: 44px; }
-  .nv-account { flex-wrap: wrap; }
-  .notification-bell { width: 44px; height: 44px; }
   .navigation-close { position: absolute; top: 16px; right: 12px; }
   .active-page-head { flex-direction: column; align-items: stretch; gap: 16px; }
   .command-center :is(input, select, textarea) { font-size: 16px; }

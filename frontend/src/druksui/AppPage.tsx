@@ -16,7 +16,7 @@ import { api, ApiError } from '../api/client'
 import type { Block, Field, Follows, PageEntry, PageSnapshot } from '../api/types'
 import { EmptyState } from '../components/EmptyState'
 import { Page } from '../components/Page'
-import { dashboardWaitingQuery, refreshDashboard } from '../lib/dashboard'
+import { inboxWaitingQuery, refreshInbox } from '../lib/inbox'
 import { type ActionMessage, ActionMessageContext } from '../lib/shell'
 import { useRawLocation } from '../lib/useRawLocation'
 import { AppSurface } from './AppSurface'
@@ -120,7 +120,7 @@ function usePageSnapshot(app: string, path: string, filters: string) {
       // A snapshot can open, change, or close a gate on a run this page
       // already shows, so the gates read themselves again.
       void queryClient.invalidateQueries({ queryKey: ['gate'] })
-      if (subject) refreshDashboard(queryClient)
+      if (subject) refreshInbox(queryClient)
       return
     }
     if (pending.get(target) === readId) {
@@ -150,7 +150,7 @@ function usePageSnapshot(app: string, path: string, filters: string) {
       if (
         event.type === 'updated' &&
         event.action.type === 'success' &&
-        event.query === cache.find(dashboardWaitingQuery) &&
+        event.query === cache.find(inboxWaitingQuery) &&
         event.query.state.dataUpdateCount > 1
       ) {
         refresh()
@@ -159,23 +159,23 @@ function usePageSnapshot(app: string, path: string, filters: string) {
   }, [isRefreshedWithDock, queryClient, refresh])
 
   // A form with cached values could overwrite a later change.
-  // A cached redirect could open a row that is gone or no longer the only row.
+  // A cached redirect could open a deleted row, or one that is no longer the only row.
   const hasCachedPage = snapshot.data && !snapshot.isPlaceholderData && !snapshot.isFetchedAfterMount
   const needsFreshRead = hasCachedPage && (!!snapshot.data.redirect || formsNeedFreshValues(snapshot.data.blocks))
   const refreshError = failure?.key === key ? failure.error : undefined
-  // The row of a cached page can be gone, and then the page has nothing true to show.
-  const isGone = refreshError instanceof ApiError && refreshError.status === 404
-  const hasRefreshFailed = !!refreshError && (needsFreshRead || isGone)
+  // The row of a cached page can be deleted, and then the page has nothing true to show.
+  const isDeleted = refreshError instanceof ApiError && refreshError.status === 404
+  const hasRefreshFailed = !!refreshError && (needsFreshRead || isDeleted)
   return {
-    data: needsFreshRead || isGone ? undefined : snapshot.data,
+    data: needsFreshRead || isDeleted ? undefined : snapshot.data,
     isLoading: snapshot.isLoading || (needsFreshRead && !hasRefreshFailed),
     isError: hasRefreshFailed || (!hasCachedPage && snapshot.isError),
     error: hasRefreshFailed ? refreshError : snapshot.error,
     reread,
     refresh,
     retry() {
-      if (isGone) {
-        // The cached page shows a row that is gone, so the error stays until a read gives the page.
+      if (isDeleted) {
+        // The cached page shows a deleted row, so the error stays until a read gives the page.
         refresh()
       } else if (hasRefreshFailed) {
         setFailure(undefined)
@@ -355,7 +355,7 @@ export function AppPage({ app, page }: { app: string; page: string }) {
           app={app}
           subject={subject}
           onSnapshot={snapshot.reread}
-          // A read of one region keeps the page when the row is gone, so the whole page reads.
+          // A read of one region keeps the page when the row is deleted, so the whole page reads.
           onGone={snapshot.refresh}
         />
       ))}
@@ -375,7 +375,7 @@ export function AppPage({ app, page }: { app: string; page: string }) {
         >
           {!isSplit && heading}
           {target && !gateRuns(snapshot.data.blocks).includes(target.run) && (
-            <p role="alert">This input request is unavailable. Return to the Dashboard to open the current request.</p>
+            <p role="alert">This input request is unavailable. Return to the Inbox to open the current request.</p>
           )}
           <Blocks blocks={hasMetricsAboveFilters ? blocks.slice(1) : blocks} />
           {snapshot.data.follows?.subjectId && <TimelineLink subject={snapshot.data.follows} />}

@@ -94,7 +94,8 @@ START_RESULTS_MESSAGE = (
     "request.\n{results}]"
 )
 UNKNOWN_START_MESSAGE = (
-    "Druks does not know if this started. Look at the Dashboard before you try again."
+    "Druks does not know if this started. A workflow that started reports in this "
+    "conversation. Wait for its report before you try again."
 )
 # Druks tells a run's conversation how the run ended with one of these templates.
 RESULT_MESSAGE = "[Internal: Run {run} ended. Its result:\n{result}]"

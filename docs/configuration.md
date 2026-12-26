@@ -298,8 +298,10 @@ See [Harnesses](#harnesses) for what the switch changes in a sandbox.
 **Settings → Preferences** edits, on your `Account`, the timezone, the theme, where
 your notifications go, and the model of your own chats with Chat. Druks copies the
 installation timezone when it creates an account. Later installation changes do not
-change existing account preferences. Each page saves its own draft. See
-[Notifications](#notifications).
+change existing account preferences. Each page saves its own draft. The choice
+[Notifications](#notifications) shows only where Slack is connected. **Screen**
+keeps the screen on while Druks shows. It applies at once, and the browser
+keeps it, not your account.
 
 Set the installation timezone at the top level of `druks.toml`, before the first table:
 
@@ -367,12 +369,12 @@ preferences at `GET/PATCH /api/settings/personal`. The personal route uses the
 authenticated account. It returns `timezone`, `theme`, `notificationChannelId`,
 `chatSubscription`, and `dockApps`.
 
-`dockApps` lists the apps in your dock in order. Until you change the dock,
-`GET` returns `null` and the dock shows all your apps except the builtins.
-To change the dock, send the full list of app names in a `PATCH`. List each
-name only once. An empty list removes all app tiles. If you omit `dockApps`
-or send `null`, the dock stays as it is. The API stores the names you send.
-The dock shows only apps that you can use.
+`dockApps` lists the apps that you pinned to your dock, in order. Until you
+change the dock, `GET` returns `null` and the dock has no app. The dock shows
+the first five apps of the list that you can use. To change the dock, send the
+full list of app names in a `PATCH`. List each name only once. An empty list
+removes all app tiles. If you omit `dockApps` or send `null`, the dock stays
+as it is. The API stores the names you send.
 
 `chatSubscription` is the provider of the subscription that runs your
 own chats with Chat: `anthropic`, `openai`, or `null`, which follows Chat's row. A
@@ -1851,7 +1853,8 @@ Druks sends these notifications:
 - **Shared browser profile signed out.** An agent in a chat, or in a step of a
   workflow, found the shared [browser profile](#browser-profiles) of a site
   signed out. Each admin gets the
-  notification, at most once a day for each profile.
+  notification, at most once a day for each profile until an admin signs in to
+  the profile again.
 
 The notification of a run's question, of its failure, or of its wait for a usage
 limit opens with a card. The card shows the app, then what the run is about, such
@@ -1869,8 +1872,8 @@ notifications:
   Slack account. See [Link your account](chat.md#link-your-account).
 
 A run without an account, such as a scheduled run, belongs to the default
-account. That account gets its notifications. The bell in the dashboard
-header shows your newest notifications, with or without Slack, except a status.
+account. That account gets its notifications. The [Inbox](concepts.md#inbox)
+shows open questions, notices that need action and updates with or without Slack.
 A notification links to the dashboard only when `urls.endpoint` is set.
 
 ## MCP servers
@@ -2034,7 +2037,9 @@ the push events of the repository: from the GitHub App, from a
 at the latest a minute after the first push, so a burst of pushes costs one
 sync. A sync that a push starts and that Druks refuses, or that cannot reach the
 repository, keeps the skills of the collection. Each admin then gets a
-notification with the reason, once a day for each collection.
+notification with the reason at most once in 24 hours for each collection.
+[Updates in the Inbox](concepts.md#inbox) shows the latest cause until the
+collection syncs again.
 
 Each skill is a folder with a `SKILL.md`. The `name` in its frontmatter names
 the skill, or else the name of its folder. Skill names are unique across all

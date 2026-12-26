@@ -930,7 +930,6 @@ async def test_a_failed_run_with_no_chat_tells_its_owner(runtime, deliver_spy):
     assert notification.reason == "run.failed"
     assert "the disk is full" in notification.body
     assert notification.deep_link == f"https://druks.example/runs/{workflow_id}"
-    # The unattended account has no Slack sign-in, so the bell is where it reads the notice.
     await _wait_for(runtime, notification.id, lambda snapshot: snapshot["state"] == "delivered")
 
 

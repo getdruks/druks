@@ -1,0 +1,142 @@
+from datetime import datetime
+
+from pydantic import ConfigDict
+
+from druks import ui
+from druks.notifications.datastructures import LoginNoticeReason
+from druks.schemas import Schema
+
+
+class InboxWorkflowQuestion(Schema):
+    run: str
+    app: str | None
+    asked_at: datetime
+    unread_notification: str | None
+    title: str
+    question: str
+    subject_type: str | None
+    subject_id: str | None
+    subject_label: str | None
+    parents: list[ui.Link]
+
+
+class InboxChatQuestion(Schema):
+    model_config = ConfigDict(from_attributes=True)
+
+    id: str
+    conversation: str
+    asked_at: datetime
+    title: str
+
+
+class InboxNotice(Schema):
+    model_config = ConfigDict(from_attributes=True)
+
+    id: str
+    asked_at: datetime
+    unread_notification: str | None
+    reason: LoginNoticeReason
+    body: str
+    login_label: str
+    login_expires_at: datetime | None
+    profile_id: str | None
+
+
+NeedsYouItem = InboxWorkflowQuestion | InboxChatQuestion | InboxNotice
+
+
+class ResolvedNotice(InboxNotice):
+    # A notice that is resolved has no mark, and its login has a new end.
+    unread_notification: None = None
+    login_expires_at: None = None
+    done_at: datetime
+    username: str
+
+
+class InboxAnswer(Schema):
+    id: str
+    run: str
+    app: str | None
+    title: str
+    subject_type: str | None
+    subject_id: str | None
+    subject_label: str | None
+    parents: list[ui.Link]
+    asked_at: datetime
+    question: str | None
+    context: str | None
+    questions: list[dict]
+    editable_texts: list[dict]
+    artifact_id: str | None
+    artifact_title: str | None
+    is_approval: bool
+    done_at: datetime
+    username: str | None
+    action: str | None
+    note: str | None
+    answers: dict[str, str]
+
+
+class InboxDonePage(Schema):
+    items: list[InboxAnswer | ResolvedNotice]
+    has_more: bool
+
+
+class WorkflowUpdate(Schema):
+    run: str
+    workflow: str | None
+    started_at: datetime
+    started_by: str | None
+    app: str | None
+    title: str
+    subject_type: str | None
+    subject_id: str | None
+    subject_label: str | None
+    parents: list[ui.Link]
+    at: datetime
+    unread_notification: str | None
+    reconnect: dict[str, str] | None
+    can_retry: bool
+    # Only a failure has the reason.
+    failure: str | None = None
+    # Only a wait for a quota has these two.
+    provider: str | None = None
+    resumes_at: datetime | None = None
+
+
+class FileUpdate(Schema):
+    file: str
+    # The kind that the file gives. A file that is not valid can give none.
+    kind: str | None
+    title: str
+    at: datetime
+    # A watcher with no problem is in the list because nothing takes its event.
+    problems: list[str]
+
+
+class SkillUpdate(Schema):
+    model_config = ConfigDict(from_attributes=True)
+
+    collection: str
+    title: str
+    at: datetime
+    sync_failure: str
+
+
+class FinishedUpdate(Schema):
+    """A workflow that finished for a web chat. ``id`` is the notice of its person. The
+    item leaves when the person opens the chat."""
+
+    id: str
+    conversation: str
+    title: str
+    at: datetime
+
+
+InboxUpdate = WorkflowUpdate | FileUpdate | SkillUpdate | FinishedUpdate
+
+
+class WaitingCounts(Schema):
+    total: int
+    by_app: dict[str, int]
+    by_page: dict[str, int]

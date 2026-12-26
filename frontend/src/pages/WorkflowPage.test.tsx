@@ -17,7 +17,7 @@ function run(index: number): WorkflowRun {
 
 const workflow: WorkflowDetail = {
   file: 'daily-tip-note.yaml', state: 'loaded', manifest: { name: 'daily-tip-note', steps: [] } as unknown as WorkflowDetail['manifest'],
-  schedule: null, isPaused: false, agent: null, reconnect: null, yourLastRun: null, question: null,
+  schedule: null, isPaused: false, agent: null, reconnect: null, question: null,
   runs: Array.from({ length: 10 }, (_, index) => run(index)),
   start: null, operations: [], signIns: {}, lastInputs: null, currentSteps: {}, stepFiles: [], results: {},
   changedAt: null, nextRuns: [], timezone: 'UTC', inputs: {}, costs: {}, nextCursor: 'r9', weekRuns: 13, weekCost: 0, weekPeople: 1,

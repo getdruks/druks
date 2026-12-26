@@ -53,6 +53,43 @@ while Druks is pre-1.0, a minor bump may break compatibility.
   and the tool `browser_sign_in`, and the workflow waits while its person
   selects Allow or signs in.
 
+### Changed
+
+- Druks opens on the Inbox, in place of Home and the Dashboard. The tab Needs
+  you lists each question for you, and you answer a question on its card.
+- Needs you also lists the notices of Druks about a login: a login that expires, a
+  subscription that is disconnected and a shared browser profile that is signed
+  out. A notice stays until someone signs in again.
+- Activity and Usage move from the Studio column to a tile of their own in the
+  dock, Activity.
+- The Studio tile opens Agents. The map is a page of its own in the Studio
+  column, at `/map`, and the Workflows page has no tabs.
+- The last tile of the dock is the person, with the first letter and the short
+  form of the username. It opens Settings on Preferences, in place of the
+  Settings tile. In the Settings column, the username heads the pages of the
+  person, which are now the first group.
+- Preferences shows one row for each setting. The new row Screen says if Druks
+  keeps the screen on in this browser, and the dock has no screen icon.
+- Preferences has the row Notifications only where Slack is connected.
+- The dock of a person who pinned no app has no app tile, where it had every
+  app. The dock shows at most five pinned apps: pin an app in All apps. A pin
+  after the fifth stays saved, and shows when you remove another one.
+- Watchers is a page of its own in the Studio column, at `/watchers`, in place of
+  the list on the Workflows page. An admin sees the latest poll of each watcher
+  there, and can pause a watcher.
+- The Inbox has the tab Updates. It lists your workflows that failed and your
+  work that waits for a usage limit. For an admin, it also lists each file that
+  is not valid, each watcher whose event nothing takes, and each skill
+  collection that did not sync. An item leaves when its cause ends.
+- Updates in the Inbox lists a workflow that finished for a web chat, until you
+  see it in the chat.
+- The Inbox has the tab Done. It lists each question of a workflow that you or a
+  coworker answered, and each login notice after someone signed in again, with who did it
+  and when.
+- The dock has no bell, and Workflows has no list "Needs attention": the Inbox
+  shows what they showed. `GET /api/notifications` and
+  `POST /api/notifications/read` are removed.
+
 ## [0.16.0] — 2026-12-24
 
 ### Breaking changes

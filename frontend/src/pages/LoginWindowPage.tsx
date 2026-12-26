@@ -1,10 +1,11 @@
 import { useEffect, useRef, useState } from 'react'
 import RFB from '@novnc/novnc'
-import { useQuery } from '@tanstack/react-query'
+import { useQuery, useQueryClient } from '@tanstack/react-query'
 import { useSearch } from 'wouter'
 
 import { api } from '../api/client'
 import { Page } from '../components/Page'
+import { refreshInbox } from '../lib/inbox'
 
 type ConnectionState = 'opening' | 'connecting' | 'connected' | 'disconnected' | 'error'
 
@@ -25,6 +26,7 @@ interface Props {
 }
 
 export function LoginWindowPage({ id }: Props) {
+  const queryClient = useQueryClient()
   const canvas = useRef<HTMLDivElement>(null)
   const rfb = useRef<RFB | null>(null)
   const openingId = useRef(id)
@@ -93,6 +95,7 @@ export function LoginWindowPage({ id }: Props) {
     setError(null)
     try {
       await api.saveBrowserProfileLoginWindow(id, opener)
+      refreshInbox(queryClient)
       window.history.back()
     } catch (caught) {
       setError(caught instanceof Error ? caught.message : String(caught))

@@ -60,7 +60,7 @@ beforeEach(() => {
   vi.mocked(api.changeSchedule).mockResolvedValue({})
   vi.mocked(api.setScheduleEnabled).mockResolvedValue({ isEnabled: false })
   vi.mocked(api.changeReminder).mockResolvedValue({})
-  vi.mocked(api.listWorkflows).mockResolvedValue({ workflows: [], invalid: [] })
+  vi.mocked(api.listWorkflows).mockResolvedValue({ workflows: [] })
 })
 afterEach(() => {
   cleanup()

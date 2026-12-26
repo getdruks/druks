@@ -10,7 +10,7 @@ import {
 } from 'react'
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
 import {
-  Activity, AppWindow, ArrowLeft, Bot, CalendarDays, ChartNoAxesCombined, Settings, Workflow,
+  Activity, AppWindow, ArrowLeft, Bot, CalendarDays, ChartNoAxesCombined, Radar, Settings, Waypoints, Workflow,
   type LucideIcon,
 } from 'lucide-react'
 import { Link, Redirect, Route, Router, Switch, useLocation, useRouter, type RouterProps } from 'wouter'
@@ -20,24 +20,28 @@ import { api, identityApi } from './api/client'
 import type { Account, Identity, App as InstalledApp, PageSnapshot } from './api/types'
 import { onboardingSteps } from './chat/state'
 import type { UnsavedForm } from './components/settings'
-import { Dock, DockPin, WaitingCount } from './components/Dock'
+import { Dock, DockPin, MAX_DOCK_APPS, WaitingCount } from './components/Dock'
 import { EmptyState } from './components/EmptyState'
 import { ActionMessageProvider } from './components/MessageBar'
 import { Page } from './components/Page'
 import { SettingsPages } from './components/SettingsPages'
 import { Sidebar } from './components/Sidebar'
 import { hrefForLink, pageFilterSearch, pageQueryKey } from './druksui/pages'
-import { dashboardPoll, dashboardWaitingQuery } from './lib/dashboard'
+import { dashboardPoll } from './lib/dashboard'
+import { inboxWaitingQuery } from './lib/inbox'
 import { type ActionMessage, ActionMessageContext, AppPathContext } from './lib/shell'
 import { useRawLocation } from './lib/useRawLocation'
+import { ScreenWakeLockContext, useScreenWakeLock } from './lib/useScreenWakeLock'
 import { EventsPage } from './pages/EventsPage'
 import { RunPage } from './pages/RunPage'
-import { DashboardPage } from './pages/DashboardPage'
+import { InboxPage } from './pages/InboxPage'
 import { ChatPage } from './pages/ChatPage'
+import { MapPage } from './pages/MapPage'
 import { LoginWindowPage } from './pages/LoginWindowPage'
 import { StepPage } from './pages/StepPage'
 import { SchedulesPage } from './pages/SchedulesPage'
 import { UsagePage } from './pages/UsagePage'
+import { WatchersPage } from './pages/WatchersPage'
 import { WorkflowEditPage, WorkflowEditorPage } from './pages/WorkflowEditorPage'
 import { WorkflowPage } from './pages/WorkflowPage'
 import { WorkflowsPage } from './pages/WorkflowsPage'
@@ -52,15 +56,19 @@ import { appHome, appLabel, appOwning, getAppUI, registeredApps } from './apps/r
 
 const ROUTER_BASE = import.meta.env.BASE_URL.replace(/\/$/, '')
 const DOCK_SAVE_ERROR = 'Could not save your dock. Try again.'
-/** One link of the column: its address, its name, and for a page of Studio its icon. */
+/** One link of the column: its address, its name, and for a page of Druks itself its icon. */
 type ColumnLink = readonly [url: string, name: string, icon?: LucideIcon]
-const STUDIO_PAGES: readonly ColumnLink[] = [
-  ['/workflows', 'Workflows', Workflow],
-  ['/agents', 'Agents', Bot],
-  ['/schedules', 'Schedules', CalendarDays],
-  ['/browsers', 'Browsers', AppWindow],
+const ACTIVITY_PAGES: readonly ColumnLink[] = [
   ['/events', 'Activity', Activity],
   ['/usage', 'Usage', ChartNoAxesCombined],
+]
+const STUDIO_PAGES: readonly ColumnLink[] = [
+  ['/agents', 'Agents', Bot],
+  ['/workflows', 'Workflows', Workflow],
+  ['/watchers', 'Watchers', Radar],
+  ['/map', 'Map', Waypoints],
+  ['/schedules', 'Schedules', CalendarDays],
+  ['/browsers', 'Browsers', AppWindow],
 ]
 
 // Chat leads to Set up Druks until its steps are done.
@@ -169,9 +177,11 @@ function AppShell({
   account: Account
   unsavedFormRef: RefObject<UnsavedForm | null>
 }) {
+  const isAdmin = account.role === 'admin'
   const [location, navigate] = useLocation()
   const { aroundNav } = useRouter()
   const { path: rawPath, search, base } = useRawLocation()
+  const screenWakeLock = useScreenWakeLock()
   const isSettings = location === '/settings' || location.startsWith('/settings/')
   const [settingsColumn, setSettingsColumn] = useState<HTMLElement | null>(null)
   const wasSettings = useRef(isSettings)
@@ -199,9 +209,8 @@ function AppShell({
   })
   const onboardingPath = unfinishedOnboardingPath(identity.data)
   const chatPath = onboardingPath ?? '/chat'
-  // The Dashboard has nothing for a person with no model, so it opens Set up Druks.
   const setupPath = identity.data?.onboardedAt ? undefined : onboardingPath
-  const waitingQuery = useQuery({ ...dashboardWaitingQuery, ...dashboardPoll })
+  const waitingQuery = useQuery({ ...inboxWaitingQuery, ...dashboardPoll })
   const rosterQuery = useQuery({
     queryKey: ['apps'],
     queryFn: api.listApps,
@@ -230,14 +239,17 @@ function AppShell({
   const { message, showMessage } = useContext(ActionMessageContext)
   const allAppsDialog = useRef<HTMLDialogElement>(null)
   const [saveError, setSaveError] = useState<ActionMessage | null>(null)
-  const dockApps = personalQuery.data?.dockApps
+  const dockApps = personalQuery.data?.dockApps ?? []
+  const pinnedApps = dockApps
+    .flatMap((name) => registered.find((app) => app.name === name) ?? [])
+    .slice(0, MAX_DOCK_APPS)
   const saveDock = useMutation({
     mutationFn(apps: InstalledApp[]) {
       const names = apps.map(({ name }) => name)
-      // An app that is not available now keeps its place in the saved dock.
-      for (const [index, name] of (dockApps ?? []).entries()) {
-        const isAvailable = registered.some((app) => app.name === name)
-        if (!isAvailable) names.splice(index, 0, name)
+      // A pin that the dock does not show now keeps its place: its app is unavailable, or
+      // the dock is full.
+      for (const [index, name] of dockApps.entries()) {
+        if (!pinnedApps.some((app) => app.name === name)) names.splice(index, 0, name)
       }
       return api.updatePersonalSettings({ dockApps: names })
     },
@@ -253,13 +265,6 @@ function AppShell({
       else showMessage(error)
     },
   })
-  let pinnedApps: InstalledApp[] = []
-  if (dockApps) {
-    pinnedApps = dockApps.flatMap((name) => registered.find((app) => app.name === name) ?? [])
-  } else if (dockApps === null || personalQuery.isError) {
-    // A person who made no change has every app, and so does a dock that Druks could not read.
-    pinnedApps = registered
-  }
   const changeDock = personalQuery.data && !saveDock.isPending ? saveDock.mutate : undefined
   const defaultApp = registered[0]?.name
   const [lastApp, setLastApp] = useState<string | null>(null)
@@ -305,24 +310,30 @@ function AppShell({
   if (isChat && chatReturnPath !== location) setChatReturnPath(location)
   const isChatSettings = location === '/apps/chat/settings' || location.startsWith('/apps/chat/settings/')
   const openApp = registered.find((entry) => entry.name === urlApp)
-  const isRun = location.startsWith('/runs/')
-  // The address of an app is no page of Studio, also before the apps load and after that read fails.
-  const isStudio = isRun
-    || STUDIO_PAGES.some(([url]) => location === url || location.startsWith(`${url}/`))
+  // Activity lists the runs, so the page of a run belongs to Activity.
+  const columnPath = location.startsWith('/runs/') ? '/events' : location
+  const matchesPage = (url: string) => columnPath === url || columnPath.startsWith(`${url}/`)
+  // The address of an app is no page of these two columns, also before the apps load and after
+  // that read fails.
+  const isActivity = ACTIVITY_PAGES.some(([url]) => matchesPage(url))
+  const studioPages = STUDIO_PAGES.filter(([url]) => isAdmin || (url !== '/map' && url !== '/watchers'))
+  const isStudio = studioPages.some(([url]) => matchesPage(url))
+  let title = ''
   let pages: readonly ColumnLink[] = []
   if (openApp) {
+    title = appLabel(openApp.name)
     pages = ui?.navigationFor?.(settingsQuery.data) ?? ui?.navigation ?? openApp.navigation
+  } else if (isActivity) {
+    title = 'Activity'
+    pages = ACTIVITY_PAGES
   } else if (isStudio) {
-    pages = STUDIO_PAGES
+    title = 'Studio'
+    pages = studioPages
   }
   const hasColumn = !isChat && !isChatSettings && pages.length > 1
   const pageUrls = pages.map(([url]) => url)
-  const matchingUrls = pageUrls
-    .filter((url) => location === url || location.startsWith(`${url}/`))
-    .sort((left, right) => right.length - left.length)
+  const matchingUrls = pageUrls.filter(matchesPage).sort((left, right) => right.length - left.length)
   let currentPage = matchingUrls[0]
-  // Activity lists the runs, so a run marks it.
-  if (isRun) currentPage = '/events'
   const openAppName = openApp?.name ?? ''
   // AppPage reads the open page and keeps it in the cache. The shell watches that entry
   // and reads nothing.
@@ -342,11 +353,10 @@ function AppShell({
     const listUrl = hrefForLink(listLink, openApp.name, openApp.pages)
     if (pageUrls.includes(listUrl)) currentPage = listUrl
   }
-  const title = openApp ? appLabel(openApp.name) : 'Studio'
   const pin = openApp && personalQuery.data && (
     <DockPin app={openApp} pinnedApps={pinnedApps} onChange={changeDock} hasLabel={!hasColumn} />
   )
-  const canOpenAppSettings = account.role === 'admin' && Boolean(
+  const canOpenAppSettings = isAdmin && Boolean(
     openApp && settingsQuery.data?.apps.some((entry) => entry.name === openApp.name),
   )
   let settingsLink
@@ -387,14 +397,7 @@ function AppShell({
         <AppPathContext.Provider value={appPath}>
           <Switch>
             <Route path="/">
-              {setupPath ? <Redirect to={setupPath} replace /> : (
-                <DashboardPage
-                  isAdmin={account.role === 'admin'}
-                  apps={
-                    rosterQuery.data?.filter((entry) => !entry.builtin).map((entry) => entry.name) ?? []
-                  }
-                />
-              )}
+              {setupPath ? <Redirect to={setupPath} replace /> : <InboxPage apps={rosterQuery.data} active={!isSettings} username={account.username} />}
             </Route>
             <Route path="/apps/:name/settings/:tab?">
               {(params) => (
@@ -422,7 +425,7 @@ function AppShell({
               <UsagePage />
             </Route>
             <Route path="/schedules">
-              <SchedulesPage isAdmin={account.role === 'admin'} />
+              <SchedulesPage isAdmin={isAdmin} />
             </Route>
             <Route path="/agents">
               <AgentsPage account={account} />
@@ -443,20 +446,30 @@ function AppShell({
               {(params) => <RunPage id={params.id} />}
             </Route>
             <Route path="/workflows">
-              <WorkflowsPage isAdmin={account.role === 'admin'} />
+              <WorkflowsPage isAdmin={isAdmin} />
             </Route>
+            {isAdmin && (
+              <Route path="/watchers">
+                <WatchersPage username={account.username} />
+              </Route>
+            )}
+            {isAdmin && (
+              <Route path="/map">
+                <MapPage />
+              </Route>
+            )}
             {/* Only an admin saves a workflow, so no other account gets the editor. */}
-            {account.role === 'admin' && (
+            {isAdmin && (
               <Route path="/workflows/new">
                 <WorkflowEditorPage />
               </Route>
             )}
-            {account.role === 'admin' && (
+            {isAdmin && (
               <Route path="/workflows/edit">
                 <WorkflowEditPage />
               </Route>
             )}
-            {account.role === 'admin' && (
+            {isAdmin && (
               <Route path="/workflows/steps/:name">
                 {(params) => <StepPage name={params.name} />}
               </Route>
@@ -465,10 +478,10 @@ function AppShell({
               {(params) => <WorkflowPage key={params.name} name={params.name} account={account} />}
             </Route>
             <Route path="/browsers">
-              <BrowsersPage isAdmin={account.role === 'admin'} />
+              <BrowsersPage isAdmin={isAdmin} />
             </Route>
             <Route path="/browsers/recordings">
-              <BrowsersPage isAdmin={account.role === 'admin'} recordings />
+              <BrowsersPage isAdmin={isAdmin} recordings />
             </Route>
             <Route path="/browsers/recordings/:id">
               {(params) => <RecordingPage key={params.id} id={params.id} />}
@@ -522,7 +535,8 @@ function AppShell({
           waiting={waitingQuery.data}
           roster={rosterQuery}
           openApp={openApp}
-          isHome={location === '/'}
+          isInbox={location === '/'}
+          isActivity={isActivity}
           isStudio={isStudio}
           isChat={isChat || isChatSettings}
           isSettings={isSettings}
@@ -555,7 +569,9 @@ function AppShell({
         )}
       </Sidebar>
       {isSettings && (
-        <SettingsPages account={account} column={settingsColumn} unsavedFormRef={unsavedFormRef} />
+        <ScreenWakeLockContext.Provider value={screenWakeLock}>
+          <SettingsPages account={account} column={settingsColumn} unsavedFormRef={unsavedFormRef} />
+        </ScreenWakeLockContext.Provider>
       )}
       {workPage}
     </div>

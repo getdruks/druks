@@ -31,7 +31,6 @@ from druks.browser.constants import (
     SIGNED_OUT_NOTICE_SECONDS,
     SIGNED_OUT_NOTIFICATION,
     SIGNED_OUT_OWN_MESSAGE,
-    SIGNED_OUT_REASON,
     SIGNED_OUT_SHARED_MESSAGE,
     SIGNED_OUT_SHARED_STEP_MESSAGE,
 )
@@ -48,6 +47,8 @@ from druks.durable.enums import RunState
 from druks.durable.models import Run
 from druks.exceptions import ObjectNotFound, PermissionDenied
 from druks.locks import lock
+from druks.notifications.datastructures import LoginNoticeReason
+from druks.notifications.models import Notification
 from druks.notifications.outbox import notify_account
 from druks.redis import get_client
 from druks.registry import iter_browser_sessions
@@ -154,6 +155,7 @@ async def delete_browser_profile(
 ) -> None:
     profile = await BrowserProfile.get_for_account(session, profile_id, account)
     await profile.delete()
+    await Notification.resolve_notices(session, account=None, profile_id=profile.id)
     await LoginWindow.close_for(profile.id)
     # A workflow reads its profiles as soon as it has the answer, so the commit comes
     # first.
@@ -252,6 +254,9 @@ async def save_login_window(
     profile = await BrowserProfile.get_for_account(session, profile_id, account)
     window = await LoginWindow.get_for_profile(profile.id)
     await window.save(profile)
+    await Notification.resolve_notices(session, account=account, profile_id=profile.id)
+    # The next sign-out of this profile is a new one, which the admins hear of.
+    await get_client().delete(f"{SIGNED_OUT_NOTICE_KEY_PREFIX}{profile.id}")
     if run_id:
         # The workflow reads the profile as soon as it has the answer, so the commit
         # comes first.
@@ -476,17 +481,23 @@ async def browser_sign_in(
         browser.logins[profile.id]["is_signed_out"] = True
         await browser.save()
     # The agent of one person does not mark the profile that everyone uses. The admins
-    # check it, and they hear of it once in SIGNED_OUT_NOTICE_SECONDS.
+    # check it, and they hear of one sign-out once in SIGNED_OUT_NOTICE_SECONDS.
     notice_key = f"{SIGNED_OUT_NOTICE_KEY_PREFIX}{profile.id}"
     if await get_client().set(notice_key, 1, nx=True, ex=SIGNED_OUT_NOTICE_SECONDS):
         for admin in await Account.list_admins(session):
-            await notify_account(
-                session,
-                admin.id,
-                reason=SIGNED_OUT_REASON,
-                body=SIGNED_OUT_NOTIFICATION.format(site=profile.site),
-                path=f"/browsers/profiles/{profile.id}/login",
+            # An admin with an open notice about this profile has it in the Inbox.
+            notice = Notification.select_open_notices(admin).where(
+                Notification.profile_id == profile.id
             )
+            if not await session.scalar(notice):
+                await notify_account(
+                    session,
+                    admin.id,
+                    reason=LoginNoticeReason.SHARED_PROFILE_SIGNED_OUT,
+                    profile_id=profile.id,
+                    body=SIGNED_OUT_NOTIFICATION.format(site=profile.site),
+                    path=f"/browsers/profiles/{profile.id}/login",
+                )
     message = SIGNED_OUT_SHARED_MESSAGE if conversation else SIGNED_OUT_SHARED_STEP_MESSAGE
     return {"result": message.format(site=profile.site)}
 

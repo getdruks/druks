@@ -12,7 +12,7 @@ export function StepPage({ name }: { name: string }) {
   const map = useQuery(workflowMapQuery)
   const part = map.data?.[`Step:${name}`]
   return <Page inset>
-    <Link className="agents-crumb" href="/workflows?tab=map"><ArrowLeft size={16} aria-hidden="true" />Workflows</Link>
+    <Link className="agents-crumb" href="/map"><ArrowLeft size={16} aria-hidden="true" />Map</Link>
     {map.isPending && <p role="status">Loading the step…</p>}
     {map.isError && <p role="alert">{map.error.message}</p>}
     {map.isSuccess && !part && <p>No step has this name.</p>}

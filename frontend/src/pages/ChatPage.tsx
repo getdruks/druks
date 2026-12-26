@@ -28,7 +28,7 @@ import { Fields } from '../druksui/Fields'
 import { useFieldState } from '../druksui/Form'
 import { HasTextFormContext, pageQueryKey } from '../druksui/pages'
 import { PageHeading } from '../components/PageHeading'
-import { refreshDashboard } from '../lib/dashboard'
+import { refreshInbox, updatesQuery } from '../lib/inbox'
 import { useFormatters } from '../lib/preferences'
 import { calendarDaysSince } from '../lib/format'
 import { phaseLine } from '../lib/phase'
@@ -363,6 +363,20 @@ export function ConversationThread({ id, summary, onPin, pinPending = false, dra
     }
   }, [id, queryClient])
 
+  const isPreview = Boolean(preview)
+  const newestMessage = state.conversation?.messages.at(-1)?.id
+  useEffect(() => {
+    if (!id || isPreview || !newestMessage) return
+    // A workflow that finished for this chat leaves Updates in the Inbox when the person sees the chat.
+    function markRead() {
+      if (document.visibilityState !== 'visible') return
+      chatApi.markRead(id!).then(() => queryClient.invalidateQueries({ queryKey: updatesQuery.queryKey }), () => {})
+    }
+    markRead()
+    document.addEventListener('visibilitychange', markRead)
+    return () => document.removeEventListener('visibilitychange', markRead)
+  }, [id, isPreview, newestMessage, queryClient])
+
   async function send(body = draft, originalMessage?: Message) {
     if ((!body.trim() && !originalMessage) || sending || waitingForAgent || preview?.disabledReason || (preview && state.conversation?.messages.some((message) => message.state === 'pending' || message.state === 'delivered'))) return
     setSending(true)
@@ -379,7 +393,7 @@ export function ConversationThread({ id, summary, onPin, pinPending = false, dra
         }
       } else if (id) {
         const message = originalMessage ? await chatApi.retry(id, originalMessage.id) : await chatApi.send(id, body)
-        if (lastQuestion && !message.isInternal) refreshDashboard(queryClient)
+        if (lastQuestion && !message.isInternal) refreshInbox(queryClient)
         if (mounted.current) {
           dispatch({ type: 'saved', message })
           if (!originalMessage && draftRef.current === body) onDraft('')

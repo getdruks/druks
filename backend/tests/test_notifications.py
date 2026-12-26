@@ -81,73 +81,22 @@ async def test_only_its_person_reads_a_notification(tmp_path, druks_db):
             assert (as_owner.status_code, as_other.status_code) == (200, 404)
 
 
-async def test_the_list_holds_only_the_person_s_own_notifications(tmp_path, druks_db):
+async def test_the_endpoint_omits_the_token(tmp_path, druks_db):
     owner = await Account.get_or_create(druks_db, "owner@example.com")
-    other = await Account.get_or_create(druks_db, "other@example.com")
-    mine = await Notification.create(druks_db, account_id=owner.id, reason="r", body="b")
-    await Notification.create(druks_db, account_id=other.id, reason="r", body="b")
-    await druks_db.commit()
-    settings = make_settings(tmp_path, identity={"mode": "header", "header": "X-ExeDev-Email"})
-    app = configure_app_for_test(settings=settings, authenticated=False)
-
-    with TestClient(app) as client:
-        response = client.get("/api/notifications", headers={"X-ExeDev-Email": "owner@example.com"})
-    assert [notification["id"] for notification in response.json()] == [mine.id]
-
-
-async def test_a_person_marks_only_their_own_notifications_read(tmp_path, druks_db):
-    owner = await Account.get_or_create(druks_db, "owner@example.com")
-    other = await Account.get_or_create(druks_db, "other@example.com")
-    mine = await Notification.create(druks_db, account_id=owner.id, reason="r", body="b")
-    theirs = await Notification.create(druks_db, account_id=other.id, reason="r", body="b")
-    await druks_db.commit()
-    settings = make_settings(tmp_path, identity={"mode": "header", "header": "X-ExeDev-Email"})
-    app = configure_app_for_test(settings=settings, authenticated=False)
-
-    with TestClient(app) as client:
-        response = client.post(
-            "/api/notifications/read", headers={"X-ExeDev-Email": "owner@example.com"}
-        )
-    assert response.status_code == 204
-    await druks_db.refresh(mine)
-    await druks_db.refresh(theirs)
-    assert mine.read_at
-    assert not theirs.read_at
-
-
-async def test_endpoints_list_and_get_omit_the_token(tmp_path, druks_db):
-    owner = await Account.get_or_create(druks_db, "owner@example.com")
-    tokens = []
-    for index in range(3):
-        notification = await Notification.create(
-            druks_db, account_id=owner.id, reason="gate.parked", body=f"note {index}"
-        )
-        tokens.append(notification.correlation_token)
     failed = await Notification.create(
         druks_db, account_id=owner.id, reason="gate.parked", body="bad"
     )
     await failed.mark_failed("DeliveryError: HTTPStatusError")
-    tokens.append(failed.correlation_token)
     await druks_db.commit()
     settings = make_settings(tmp_path, identity={"mode": "header", "header": "X-ExeDev-Email"})
     app = configure_app_for_test(settings=settings, authenticated=False)
 
     with TestClient(app, headers={"X-ExeDev-Email": "owner@example.com"}) as client:
-        listed = client.get("/api/notifications", params={"limit": 2})
-        assert listed.status_code == 200
-        items = listed.json()
-        assert len(items) == 2
-        assert items[0]["body"] == "bad"
-        assert items[0]["state"] == "failed"
-        assert items[0]["lastError"] == "DeliveryError: HTTPStatusError"
-        for item in items:
-            assert "correlationToken" not in item
-        for token in tokens:
-            assert token not in listed.text
-
         one = client.get(f"/api/notifications/{failed.id}")
         assert one.status_code == 200
         assert one.json()["id"] == failed.id
+        assert one.json()["state"] == "failed"
+        assert one.json()["lastError"] == "DeliveryError: HTTPStatusError"
         assert one.json()["attempts"] == 0
         assert failed.correlation_token not in one.text
 
@@ -164,36 +113,13 @@ async def test_a_member_outside_the_apps_team_reads_none_of_its_notifications(tm
         notifications[kind] = await Notification.create(
             druks_db, account_id=member.id, reason="gate.parked", body=kind, run_id=run.id
         )
-    runless = await Notification.create(
-        druks_db, account_id=member.id, reason="subscription.disconnected", body="no run"
-    )
 
     with TestClient(configure_app_for_test(settings=make_settings(tmp_path))) as client:
-        listed = client.get("/api/notifications").json()
         hidden = client.get(f"/api/notifications/{notifications[Summarize.kind].id}")
         shown = client.get(f"/api/notifications/{notifications[Build.kind].id}")
 
-    assert [item["id"] for item in listed] == [runless.id, notifications[Build.kind].id]
     assert hidden.status_code == 403
     assert shown.status_code == 200
-
-
-async def test_the_bell_leaves_out_the_status_of_a_run(tmp_path, druks_db):
-    owner = await Account.get_or_create(druks_db, "owner@example.com")
-    run = await seed_run(druks_db, kind=Summarize.kind, account_id=owner.id)
-    await Notification.create(
-        druks_db, account_id=owner.id, reason="run.status", body="Writing.", run_id=run.id
-    )
-    failed = await Notification.create(
-        druks_db, account_id=owner.id, reason="run.failed", body="b", run_id=run.id
-    )
-    await druks_db.commit()
-    settings = make_settings(tmp_path, identity={"mode": "header", "header": "X-ExeDev-Email"})
-    app = configure_app_for_test(settings=settings, authenticated=False)
-
-    with TestClient(app) as client:
-        response = client.get("/api/notifications", headers={"X-ExeDev-Email": "owner@example.com"})
-    assert [notification["id"] for notification in response.json()] == [failed.id]
 
 
 _IN_APP_ASK = {

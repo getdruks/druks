@@ -576,41 +576,39 @@ The page Workflows, a link in the column of Studio at `/workflows`, lists
 each Workflow file that runs `onDemand`, by name, for every account. Each row
 shows its `description`, its inputs and its latest run that you may see. The
 name of the file is its title, with each hyphen as a space: "Osv scan
-dependencies". Above the list, **Needs attention** shows each run that waits
-for your answer and each workflow whose latest run failed.
+dependencies". The [Inbox](concepts.md#inbox) lists your open questions
+and failures.
 
 The page of a workflow, at `/workflows/<name>`, has the form that starts it,
 as [the home page of an App file](#the-home-page-of-an-app-file) shows a
 workflow with no record. It also shows when the workflow runs, its next three
 runs on a schedule, its steps, and its recent runs with their cost. **Show more**
 under the runs shows older runs, ten at a time, down to the oldest. A member
-reads the steps of each workflow that the member can start. The Dashboard
-lists these workflows and the last run that the member started. **Use my last
-inputs** fills the form from that run. An option that is no longer available
+reads the steps of each workflow that the member can start. Open **Studio → Workflows**
+to start a workflow. **Use my last inputs** fills the form with the values
+you used the last time you started it. An option that is no longer available
 stays empty. If you have no sign-in, the field has a link to connect one.
 
 A running run shows the step that an agent or another workflow works on. A
 finished run shows the first line of its first text output. If your last run failed and
 Druks knows that the sign-in it used is revoked, you can sign in again
-from the failure panel or from **Needs attention**.
+from the failure panel or from **Updates** in the Inbox.
 
 An admin installs a Workflow file on the page Workflows. The page shows an
 admin every workflow of the folder `<DRUKS_DATA_DIR>/manifests/`, with when it
 runs and its agent. It also shows a workflow that runs on a schedule, on an
 event, or only through a `uses` step. The page of that workflow has no form.
 
-An admin can switch between **List** and **Map**. The map shows how apps,
-workflows, agents, shared steps, watchers and services connect. Select a part
-to see who uses it, also through other parts. **Open** goes to the part.
-**Close** or Escape clears the selection. **Needs attention** also lists
+An admin has the page **Map** in the column of Studio, at `/map`. The map shows how apps,
+workflows, agents, shared steps, watchers and services connect. The links
+above the map show how many files are not valid and how many watchers do
+not run. Use **Search the map** to find a part by name or description.
+Select a part to see who uses it, also through other parts. **Open** goes
+to the part.
+**Close** or Escape clears the selection. **Updates** in the Inbox lists
 local watchers whose events nothing takes. The map omits a watcher that comes
-with a service while nothing takes its event. **Watchers**, below the list,
-shows each watcher by the label of its event, also when nothing takes the
-event. A watcher is editable when its file is in the manifests folder. For a
-watcher that comes with a service, **Open** in the list or on the map shows
-its file for reading only.
-**Copy** on that file starts a new Watcher file, as
-[A Watcher file](#a-watcher-file) says.
+with a service while nothing takes its event. To see all watchers, open
+[Studio → Watchers](#a-watcher-file).
 
 A shared step at `/workflows/steps/<name>` shows its inputs, outputs, services,
 file and the workflows that use it. After you edit a Step file, the next start
@@ -653,8 +651,8 @@ decides. A change that changes no key, such as a comment, changes no
 fingerprint.
 
 A file that someone copied to the folder by hand can have the wrong shape.
-**Needs attention** shows it as not valid, by the name of the file, and **Fix
-the file** opens its text.
+In the Inbox, **Updates** lists the problems of each file that is not valid.
+Select **Open the file** to edit it.
 
 Only an admin signed in through the browser can read, check or save a file, or
 delete a Workflow file. A member sees only the workflows that run on demand.
@@ -1853,9 +1851,8 @@ list it and uses the first list page it finds. If no such page exists, the
 row counts on the home page of the app.
 Each question without a row page also counts on the home page of the app.
 The column shows the number beside Overview and each record list. Druks
-hides zero counts. Home in the dock counts every question for the person,
-even on a row the person cannot see. The Dashboard shows how many questions
-wait and lists the first four.
+hides zero counts. The [Inbox](concepts.md#inbox) counts and lists each
+question for the person, even on a row the person cannot see.
 
 Each table shows the rows of its record, at most 100. By default, rows that
 need an answer from the person who reads the list come first, then rows that
@@ -2103,8 +2100,8 @@ that the package gives the app.
 ### The page of a row
 
 A row has a page at `/<app>/<record>/<id>` if a workflow works on its record
-or the record has an `editable` field. A link to the row opens Overview. A
-decision on the Dashboard opens the same page. Only the person who owns a
+or the record has an `editable` field. A link to the row opens Overview.
+The link to the row in the Inbox opens the same page. Only the person who owns a
 sign-in can open the page of its row. For anyone else it says that no such
 row exists.
 
@@ -2471,7 +2468,7 @@ calls, its documents and its notifications are a 404. An answer to its
 question from another account, also from an approver that the question names,
 is refused: "Only the person who owns … can answer this run." The lists show
 them only to the owner too: the open work of `list_open_subjects`, the
-Dashboard, the runs of an agent and the Activity feed. The Activity of a
+Inbox, the runs of an agent and the Activity feed. The Activity of a
 removed row shows to nobody. The Schedules page, which each person who can use
 the app sees, names such a row as `row <id>`, not by the login of its sign-in. A link in a
 message names nobody, so its answer is refused too, and the line gives the
@@ -3863,8 +3860,18 @@ server, and import it:
 run: from acme_orders.watchers import poll
 ```
 
-On the page Workflows, an admin can start a local Watcher file from a watcher
-that comes with a service. **Open** shows its file for reading only, and
+An admin can open **Studio → Watchers** at `/watchers`. Each row shows the
+service, how often the watcher polls it and what takes its event. **Latest poll**
+shows the last result. If the latest poll of any sign-in failed, the row shows
+the most recent of those failures and its cause.
+
+Select a row to see when the watcher polls next. **Pause** stops new polls
+for all sign-ins. The row shows who paused the watcher and when. **Resume**
+puts it back on its schedule. If nothing takes the event, the watcher has
+no schedule to pause.
+
+Select **Open the file** to see the Watcher file in the editor.
+For a watcher that comes with a service, the file opens for reading only.
 **Copy** opens a new Watcher file with the same text. A copy that keeps the
 `name` or the `emits.name` replaces the watcher of the service. A copy with a
 name and an event of its own is a second watcher, and it runs only when

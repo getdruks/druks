@@ -25,9 +25,6 @@ vi.mock('../pages/EventsPage', () => ({
     </>
   ),
 }))
-vi.mock('../lib/useScreenWakeLock', () => ({
-  useScreenWakeLock: () => ({ active: false, supported: false, error: null }),
-}))
 
 const harnesses = [
   { name: 'claude', provider: 'anthropic', billingOptions: ['api_key', 'subscription'], hasDirectoryProviders: false, hasChat: true },
@@ -283,6 +280,10 @@ function stubFetch(
   let savedSettings = { ...userSettings }
   let savedPersonal: PersonalSettings | null = null
   const savedApps = structuredClone(initialApps)
+  const slack = {
+    slug: 'slack', title: 'Slack', description: 'Chat in Slack.', connected: true,
+    connections: [], usedBy: [],
+  }
   vi.stubGlobal(
     'fetch',
     vi.fn(async (input: string | URL | Request, init?: RequestInit) => {
@@ -438,9 +439,12 @@ function stubFetch(
       if (path === '/api/browsers/profiles' || path === '/api/browsers/recordings') {
         return new Response('[]', { status: 200 })
       }
+      if (path === '/api/services') {
+        return new Response(JSON.stringify([slack]))
+      }
       if (
         [
-          '/api/services',
+          '/api/inbox/needs-you',
           '/api/oauth/connections',
           '/api/skills',
           '/api/mcp-servers',
@@ -458,9 +462,13 @@ function stubFetch(
       return new Response('{}', { status: 404 })
     }),
   )
+  return { slack }
 }
 
-function renderSettings(workPath?: string, role: AccountRole = 'admin', width = 1280) {
+const signedInUsername = 'sam@example.invalid'
+const settingsLink = `Settings for ${signedInUsername}`
+
+function renderSettings(workPath?: string, role: AccountRole = 'admin', width = 1280, username = signedInUsername) {
   window.history.replaceState(null, '', workPath ?? '/settings/personal')
   vi.stubGlobal('matchMedia', vi.fn(() => ({
     matches: width >= 650,
@@ -474,7 +482,7 @@ function renderSettings(workPath?: string, role: AccountRole = 'admin', width = 
         <App
           account={{
             id: 'operator',
-            username: 'operator@example.invalid',
+            username,
             isDefault: true,
             role,
           }}
@@ -492,26 +500,42 @@ afterEach(() => {
   personalPatched.length = 0
   rejectPersonalPatch = false
   window.localStorage.removeItem('druks:theme:operator')
+  window.localStorage.removeItem('druks:screen')
 })
 
 describe('SettingsPages app fields', () => {
+  it('opens Preferences at /settings and shows operator without sign-in', async () => {
+    stubFetch()
+    renderSettings('/settings', 'admin', 1280, 'operator')
+
+    await screen.findByRole('heading', { name: 'Preferences' })
+    expect(window.location.pathname).toBe('/settings/personal')
+    const tile = screen.getByRole('link', { name: 'Settings for operator', current: 'page' })
+    expect(within(tile).getByText('operator')).toBeTruthy()
+    const group = screen.getByRole('group', { name: 'operator' })
+    expect(within(group).getByText('operator')).toBeTruthy()
+  })
+
   it('shows the sections in their groups, with their icons, in the column beside the dock', () => {
     stubFetch()
     renderSettings('/settings/providers')
     const sidebar = within(screen.getByRole('complementary', { name: 'Druks navigation' }))
     const dock = within(sidebar.getByRole('navigation', { name: 'Dock' }))
-    expect(dock.getByRole('link', { current: 'page' }).textContent).toBe('Settings')
+    expect(dock.getByRole('link', { name: settingsLink, current: 'page' })).toBeTruthy()
     const column = within(sidebar.getByRole('navigation', { name: 'Settings' }))
     expect(column.getByRole('heading', { name: 'Settings' })).toBeTruthy()
     expect(screen.queryByRole('link', { name: 'Back to Druks' })).toBeNull()
+    const personal = within(column.getByRole('group', { name: signedInUsername }))
+    expect(personal.getByText(signedInUsername).title).toBe(signedInUsername)
+    expect(column.queryByText(/admin/i)).toBeNull()
     expect(column.getAllByRole('group').map((group) => [
       group.getAttribute('aria-label'),
       ...within(group).getAllByRole('link').map((link) => link.textContent),
     ])).toEqual([
+      [signedInUsername, 'Preferences', 'API tokens', 'Phones'],
       ['AI execution', 'Providers', 'Instructions'],
       ['Tools & access', 'Connections', 'MCP servers', 'Skills'],
       ['Organization', 'People', 'Teams'],
-      ['Personal', 'Preferences', 'API tokens', 'Phones'],
     ])
     for (const link of column.getAllByRole('link')) {
       expect(link.firstElementChild?.tagName).toBe('svg')
@@ -525,7 +549,7 @@ describe('SettingsPages app fields', () => {
     expect(await screen.findByRole('heading', { name: 'Services' })).toBeTruthy()
     const column = within(screen.getByRole('navigation', { name: 'Settings' }))
     expect(column.getAllByRole('link').map((link) => link.textContent)).toEqual([
-      'Providers', 'Connections', 'MCP servers', 'People', 'Preferences', 'API tokens', 'Phones',
+      'Preferences', 'API tokens', 'Phones', 'Providers', 'Connections', 'MCP servers', 'People',
     ])
     fireEvent.change(screen.getByLabelText('Search settings'), {
       target: { value: 'Field Notes' },
@@ -1023,20 +1047,19 @@ describe('settings drafts and navigation', () => {
     stubFetch(false)
     renderSettings('/events?app=field_notes#recent')
     await screen.findByRole('heading', { name: 'Current work' })
-    fireEvent.click(screen.getByRole('link', { name: 'Settings' }))
-    fireEvent.click(screen.getByRole('link', { name: 'Preferences' }))
+    fireEvent.click(screen.getByRole('link', { name: settingsLink }))
     fireEvent.change(await screen.findByRole('combobox', { name: 'Timezone' }), {
       target: { value: 'Europe/Madrid' },
     })
-    const home = within(screen.getByRole('navigation', { name: 'Dock' })).getByRole('link', { name: 'Home' })
-    fireEvent.click(home)
+    const inbox = within(screen.getByRole('navigation', { name: 'Dock' })).getByRole('link', { name: 'Inbox' })
+    fireEvent.click(inbox)
     let dialog = screen.getByRole('dialog', { name: 'Save your changes?' })
     fireEvent.click(within(dialog).getByRole('button', { name: 'Stay' }))
     expect(window.location.pathname).toBe('/settings/personal')
     expect((screen.getByRole('combobox', { name: 'Timezone' }) as HTMLSelectElement).value).toBe(
       'Europe/Madrid',
     )
-    fireEvent.click(home)
+    fireEvent.click(inbox)
     dialog = screen.getByRole('dialog', { name: 'Save your changes?' })
     fireEvent.click(within(dialog).getByRole('button', { name: 'Discard' }))
     await waitFor(() => expect(screen.queryByRole('navigation', { name: 'Settings' })).toBeNull())
@@ -1051,14 +1074,13 @@ describe('settings drafts and navigation', () => {
       .spyOn(api, 'updateSettings')
       .mockRejectedValueOnce(new Error('Could not save the agent defaults.'))
     renderSettings('/events')
-    fireEvent.click(await screen.findByRole('link', { name: 'Settings' }))
-    fireEvent.click(screen.getByRole('link', { name: 'Preferences' }))
+    fireEvent.click(await screen.findByRole('link', { name: settingsLink }))
     fireEvent.change(await screen.findByLabelText('Timezone'), {
       target: { value: 'Europe/Madrid' },
     })
     fireEvent.click(screen.getByRole('link', { name: 'Instructions' }))
     fireEvent.change(await screen.findByLabelText('Effort'), { target: { value: 'low' } })
-    fireEvent.click(within(screen.getByRole('navigation', { name: 'Dock' })).getByRole('link', { name: 'Home' }))
+    fireEvent.click(within(screen.getByRole('navigation', { name: 'Dock' })).getByRole('link', { name: 'Inbox' }))
     fireEvent.click(
       within(screen.getByRole('dialog', { name: 'Save your changes?' })).getByRole('button', {
         name: 'Save',
@@ -1088,19 +1110,18 @@ describe('settings drafts and navigation', () => {
       window.location.hash = 'main-content'
     })
     await waitFor(() => expect(window.history.state?.druksPosition).toBe(1))
-    fireEvent.click(await screen.findByRole('link', { name: 'Settings' }))
-    fireEvent.click(screen.getByRole('link', { name: 'Preferences' }))
+    fireEvent.click(await screen.findByRole('link', { name: settingsLink }))
     fireEvent.change(await screen.findByRole('combobox', { name: 'Timezone' }), {
       target: { value: 'Europe/Madrid' },
     })
     await act(async () => {
-      window.history.go(-3)
+      window.history.go(-2)
     })
     await screen.findByRole('dialog', { name: 'Save your changes?' })
     await waitFor(() => expect(window.location.pathname).toBe('/settings/personal'))
     fireEvent.click(screen.getByRole('button', { name: 'Stay' }))
     await act(async () => {
-      window.history.go(-3)
+      window.history.go(-2)
     })
     const dialog = await screen.findByRole('dialog', { name: 'Save your changes?' })
     await waitFor(() => expect(window.location.pathname).toBe('/settings/personal'))
@@ -1178,7 +1199,7 @@ describe('settings resource and keyboard behavior', () => {
     renderSettings('/settings/personal', 'admin', 375)
     fireEvent.click(screen.getByRole('button', { name: 'Open navigation' }))
     const drawer = screen.getByRole('dialog', { name: 'Druks navigation' })
-    expect(within(drawer).getByRole('link', { name: 'Settings', current: 'page' })).toBeTruthy()
+    expect(within(drawer).getByRole('link', { name: settingsLink, current: 'page' })).toBeTruthy()
     const column = within(within(drawer).getByRole('navigation', { name: 'Settings' }))
     expect(column.getAllByRole('link')).toHaveLength(10)
     fireEvent.click(column.getByRole('link', { name: 'Instructions' }))
@@ -1448,6 +1469,7 @@ describe('canonical app settings', () => {
 
   it('does not create settings destinations for apps without controls', async () => {
     stubFetch(false)
+    vi.spyOn(api, 'getPersonalSettings').mockResolvedValue({ ...defaultPreferences, dockApps: ['software_factory'] })
     vi.spyOn(api, 'getAppSettings').mockResolvedValue({
       ...appSettings,
       apps: appSettings.apps.filter((entry) => entry.name !== 'software_factory'),
@@ -1581,18 +1603,18 @@ describe('canonical app settings', () => {
     stubFetch(false)
     renderSettings('/apps/field_notes/settings')
     fireEvent.change(await screen.findByLabelText('Notebook'), { target: { value: 'travel' } })
-    fireEvent.click(screen.getByRole('link', { name: 'Home' }))
+    fireEvent.click(screen.getByRole('link', { name: 'Inbox' }))
     const dialog = screen.getByRole('dialog', { name: 'Save your changes?' })
     fireEvent.click(within(dialog).getByRole('button', { name: 'Stay' }))
     expect(window.location.pathname).toBe('/apps/field_notes/settings')
     expect((screen.getByLabelText('Notebook') as HTMLInputElement).value).toBe('travel')
-    fireEvent.click(screen.getByRole('link', { name: 'Home' }))
+    fireEvent.click(screen.getByRole('link', { name: 'Inbox' }))
     fireEvent.click(
       within(screen.getByRole('dialog', { name: 'Save your changes?' })).getByRole('button', {
         name: 'Discard',
       }),
     )
-    await screen.findByRole('link', { name: 'Home', current: 'page' })
+    await screen.findByRole('link', { name: 'Inbox', current: 'page' })
     expect(window.location.pathname).toBe('/')
     expect(vi.mocked(fetch).mock.calls.some(([, init]) => init?.method === 'PATCH')).toBe(false)
   })
@@ -1977,13 +1999,47 @@ it('keeps focus on another agent field after saving an app reached through searc
 })
 
 
+it('shows the five preferences together even when the Slack bot has no channels', async () => {
+  stubFetch()
+  vi.spyOn(api, 'listNotificationChannels').mockResolvedValue([])
+  renderSettings()
+
+  const heading = await screen.findByRole('heading', { name: 'Preferences' })
+  const header = heading.closest('header')!
+  expect(header.querySelector('.lucide-sliders-horizontal')).toBeTruthy()
+  expect(within(header).getByText('How Druks shows things to you, and where it sends your notifications.')).toBeTruthy()
+  const notifications = await screen.findByRole('combobox', { name: 'Notifications' })
+  expect(within(notifications).getByRole('option', { selected: true }).textContent).toBe('Slack direct message')
+  const box = notifications.closest('.nv-prefs')!
+  expect(Array.from(box.querySelectorAll('.nv-pref label'), (label) => label.textContent))
+    .toEqual(['Timezone', 'Theme', 'Notifications', 'Chat model', 'Screen'])
+})
+
+it('omits Notifications from Preferences and search when Slack is disconnected', async () => {
+  const { slack } = stubFetch()
+  slack.connected = false
+  const channels = vi.spyOn(api, 'listNotificationChannels')
+  renderSettings()
+  await screen.findByRole('combobox', { name: 'Timezone' })
+  expect(screen.queryByRole('combobox', { name: 'Notifications' })).toBeNull()
+  fireEvent.click(screen.getByRole('button', { name: 'Show settings search' }))
+  fireEvent.change(screen.getByLabelText('Search settings'), { target: { value: 'notifications' } })
+  expect(screen.getByText('No matching settings.')).toBeTruthy()
+  expect(channels).not.toHaveBeenCalled()
+})
+
 it('saves a personal timezone and keeps execution controls in Instructions', async () => {
+  vi.useFakeTimers({ toFake: ['Date'] })
+  vi.setSystemTime(new Date('2026-12-26T16:36:00Z'))
+  onTestFinished(() => { vi.useRealTimers() })
   stubFetch()
   renderSettings('/settings/personal')
   const timezone = await screen.findByRole('combobox', { name: 'Timezone' })
   expect(screen.queryByRole('heading', { name: 'Default execution' })).toBeNull()
   expect(screen.queryByRole('combobox', { name: 'Effort' })).toBeNull()
   fireEvent.change(timezone, { target: { value: 'Europe/Madrid' } })
+  expect(screen.getByText(/It is 17:36 there now\.$/)).toBeTruthy()
+  expect(screen.queryByText(/now ·/)).toBeNull()
   fireEvent.click(screen.getByRole('button', { name: 'Save changes' }))
   await waitFor(() => expect(personalPatched).toEqual([{ timezone: 'Europe/Madrid' }]))
   expect(patched).toEqual([])
@@ -2035,6 +2091,89 @@ it('lists the subscriptions that you connected, and saves a choice or a clear', 
     expect(personalPatched).toEqual([{ chatSubscription: 'anthropic' }, { chatSubscription: null }]),
   )
   expect((chatSubscription as HTMLSelectElement).value).toBe('')
+})
+
+describe('Screen', () => {
+  const request = vi.fn()
+  const release = vi.fn()
+
+  beforeEach(() => {
+    stubFetch()
+    release.mockReset().mockResolvedValue(undefined)
+    request.mockReset().mockResolvedValue({ addEventListener: vi.fn(), release })
+    vi.stubGlobal('navigator', { ...navigator, wakeLock: { request } })
+  })
+
+  it('keeps the screen on by default and resumes when the tab shows again', async () => {
+    const visibility = vi.spyOn(document, 'visibilityState', 'get').mockReturnValue('visible')
+    renderSettings()
+    const choice = await screen.findByRole('combobox', { name: 'Screen' })
+    expect(within(choice).getByRole('option', { selected: true }).textContent).toBe('Stays on')
+    expect(request).toHaveBeenCalledWith('screen')
+    await screen.findByText('Keep the screen on while Druks shows, in this browser. It is on now.')
+
+    visibility.mockReturnValue('hidden')
+    fireEvent(document, new Event('visibilitychange'))
+    expect(screen.getByText(/It is off now\. The browser turns it off while the tab does not show\./)).toBeTruthy()
+    visibility.mockReturnValue('visible')
+    fireEvent(document, new Event('visibilitychange'))
+    await screen.findByText(/It is on now\./)
+    expect(request).toHaveBeenCalledTimes(2)
+  })
+
+  it('releases the screen at once and keeps the choice in this browser only', async () => {
+    renderSettings()
+    await screen.findByText(/It is on now\./)
+    const choice = screen.getByRole('combobox', { name: 'Screen' })
+    fireEvent.change(choice, { target: { value: 'off' } })
+    expect(release).toHaveBeenCalledOnce()
+    expect(screen.getByText(/It is off now\.$/)).toBeTruthy()
+    expect(screen.getByRole('status').textContent).toBe('Saved')
+    expect(personalPatched).toEqual([])
+
+    cleanup()
+    renderSettings()
+    const saved = await screen.findByRole('combobox', { name: 'Screen' })
+    expect(within(saved).getByRole('option', { selected: true }).textContent).toBe('Can turn off')
+    expect(request).toHaveBeenCalledOnce()
+
+    cleanup()
+    vi.stubGlobal('localStorage', window.sessionStorage)
+    renderSettings()
+    await screen.findByText(/It is on now\./)
+  })
+
+  it('releases a lock granted after the person chose Can turn off', async () => {
+    let grant!: () => void
+    request.mockReturnValueOnce(new Promise((resolve) => {
+      grant = () => resolve({ release })
+    }))
+    renderSettings()
+    const choice = await screen.findByRole('combobox', { name: 'Screen' })
+    fireEvent.change(choice, { target: { value: 'off' } })
+    await act(async () => grant())
+    expect(release).toHaveBeenCalledOnce()
+    expect(screen.getByText(/It is off now\.$/)).toBeTruthy()
+  })
+
+  it('shows the cause of a refusal and tries again when the person selects Stays on', async () => {
+    request.mockRejectedValueOnce(new Error('Low battery'))
+    renderSettings()
+    await screen.findByText(/The browser refused: Low battery/)
+    const choice = screen.getByRole('combobox', { name: 'Screen' })
+    fireEvent.change(choice, { target: { value: 'off' } })
+    fireEvent.change(choice, { target: { value: 'on' } })
+    await screen.findByText(/It is on now\./)
+  })
+
+  it('disables the choice when the browser cannot keep the screen on', async () => {
+    vi.stubGlobal('navigator', { wakeLock: undefined })
+    renderSettings()
+    const choice = await screen.findByRole('combobox', { name: 'Screen' })
+    expect((choice as HTMLSelectElement).disabled).toBe(true)
+    expect(within(choice).getByRole('option', { selected: true }).textContent).toBe('Can turn off')
+    expect(screen.getByText(/This browser cannot keep the screen on\./)).toBeTruthy()
+  })
 })
 
 it('focuses a personal field after preferences finish loading', async () => {

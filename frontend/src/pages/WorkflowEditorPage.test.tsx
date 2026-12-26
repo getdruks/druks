@@ -398,7 +398,7 @@ describe('WorkflowEditorPage', () => {
     expect(save.disabled).toBe(true)
   })
 
-  it('saves a copy that calls the client as a new file, and returns to Workflows with fresh lists', async () => {
+  it('saves a copy that calls the client as a new file, and returns to Watchers with fresh lists', async () => {
     const read = vi.spyOn(api, 'readWatcher').mockResolvedValue(GMAIL_WATCHER)
     vi.spyOn(api, 'checkWorkflowFile').mockResolvedValue({ problems: [], manifest: WATCHER, stepFiles: [], replacedWatchers: ['gmail-new-emails'] })
     const create = vi.spyOn(api, 'createWorkflowFile').mockResolvedValue({ file: 'gmail-new-emails.yaml' })
@@ -406,9 +406,10 @@ describe('WorkflowEditorPage', () => {
     const refresh = vi.spyOn(queryClient, 'invalidateQueries')
 
     await screen.findByLabelText('Watcher')
+    expect(screen.getByRole('link', { name: 'Watchers' }).getAttribute('href')).toBe('/watchers')
     await clickSave()
 
-    await waitFor(() => expect(location.history.at(-1)).toBe('/workflows'))
+    await waitFor(() => expect(location.history.at(-1)).toBe('/watchers'))
     expect(create).toHaveBeenCalledWith(CALL)
     expect(refresh.mock.calls.map(([filters]) => filters?.queryKey)).toEqual([['page', ''], ['workflowEvents']])
     // The saved copy replaces the watcher of the service, whose file the server then no longer gives.

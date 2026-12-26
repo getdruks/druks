@@ -52,8 +52,6 @@ async def send_notification(notification_id: str) -> None:
         # reads its grant here.
         async with step_session() as session:
             channel, conversation = await get_channel(session, notification)
-            # An account that reads the channel nowhere gets no message: the bell has the
-            # notification.
             if channel and (not conversation or conversation.is_active):
                 message_id = await channel.post_buttons(
                     session, conversation=conversation, notification=notification
@@ -141,7 +139,15 @@ async def refresh_status(run_id: str) -> None:
 
 
 async def notify_account(
-    session: AsyncSession, account_id: str, *, reason: str, body: str, path: str
+    session: AsyncSession,
+    account_id: str,
+    *,
+    reason: str,
+    body: str,
+    path: str,
+    run_id: str | None = None,
+    subscription_id: str | None = None,
+    profile_id: str | None = None,
 ) -> None:
     """Make a notification for the account and queue its send, in the session's
     transaction. The notification links to the dashboard page at ``path``."""
@@ -152,6 +158,9 @@ async def notify_account(
         reason=reason,
         body=body,
         deep_link=f"{endpoint}{path}" if endpoint else None,
+        run_id=run_id,
+        subscription_id=subscription_id,
+        profile_id=profile_id,
     )
     await queue_send(session, notification)
 

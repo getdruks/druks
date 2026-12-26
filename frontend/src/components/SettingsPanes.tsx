@@ -1,7 +1,9 @@
 import {
   Fragment,
+  useContext,
   useEffect,
   useId,
+  useMemo,
   useRef,
   useState,
   type CSSProperties,
@@ -44,9 +46,11 @@ import {
 import { appLabel } from '../apps/registry'
 import { workflowLabel } from '../lib/workflows'
 import { connectionIdentity, toggleApp } from '../lib/connections'
-import { money, relTimeFromIso, secondsUntil } from '../lib/format'
+import { refreshInbox } from '../lib/inbox'
+import { clockTime, money, relTimeFromIso, secondsUntil } from '../lib/format'
 import { useUsageToday } from '../lib/useUsage'
 import { useTicker } from '../lib/useTicker'
+import { ScreenWakeLockContext } from '../lib/useScreenWakeLock'
 import { useFormatters } from '../lib/preferences'
 import { Bar } from './UsagePanel'
 import { harnessColors } from '../lib/harnessColors'
@@ -342,8 +346,6 @@ export function PreferencesPane({
   chatSubscription,
   setChatSubscription,
   subscriptions,
-  timezones,
-  clock,
   busy,
 }: {
   timezone: string
@@ -352,75 +354,80 @@ export function PreferencesPane({
   setTheme: (theme: PersonalSettings['theme']) => void
   notificationChannelId: string | null
   setNotificationChannelId: (channelId: string | null) => void
-  notificationChannels: NotificationChannel[]
+  notificationChannels: NotificationChannel[] | null
   chatSubscription: PersonalSettings['chatSubscription']
   setChatSubscription: (chatSubscription: PersonalSettings['chatSubscription']) => void
   subscriptions: ProviderSubscription[]
-  timezones: string[]
-  clock: string
   busy: boolean
 }) {
-  const timezoneId = 'personal-timezone'
+  useTicker()
+  const timezones = useMemo(() => ['UTC', ...Intl.supportedValuesOf('timeZone')], [])
+  const clock = clockTime(new Date().toISOString(), timezone)
+  const screen = useContext(ScreenWakeLockContext)!
+  let screenStatus = 'It is off now. The browser turns it off while the tab does not show.'
+  if (!screen.isSupported) screenStatus = 'This browser cannot keep the screen on.'
+  else if (!screen.isEnabled) screenStatus = 'It is off now.'
+  else if (screen.error) screenStatus = `The browser refused: ${screen.error}`
+  else if (screen.isActive) screenStatus = 'It is on now.'
+
   // The subscription that your chats run on stays listed after it expires, so the field
   // never shows a blank.
   const isListed = (provider: string) =>
     provider === chatSubscription ||
     subscriptions.some((row) => row.provider === provider && row.connected)
   return (
-    <div className="set-pane">
-      <div className="set-pane-head">
-        <div className="set-pane-sub">
-          Your timezone controls timestamp display and local time in your chats: your reminders
-          and the schedules you ask an agent for. Workflow schedules use the installation
-          timezone.
+    <div className="nv-prefs druks-panel">
+      <div className="nv-pref" data-setting={SETTINGS_FIELDS.timezone.field}>
+        <div>
+          <label htmlFor="personal-timezone">Timezone</label>
+          <p id="timezone-help">
+            The times that you see, and the local time of your reminders and of the schedules
+            that you ask an agent for. Workflow schedules use the timezone of the installation.
+            It is {clock} there now.
+          </p>
         </div>
+        <Select
+          id="personal-timezone"
+          aria-describedby="timezone-help"
+          value={timezone}
+          onChange={(event) => setTimezone(event.target.value)}
+          disabled={busy}
+        >
+          {timezones.map((timezone) => (
+            <option key={timezone} value={timezone}>
+              {timezone}
+            </option>
+          ))}
+        </Select>
       </div>
-      <div className="set-group" data-setting={SETTINGS_FIELDS.timezone.field}>
-        <label className="set-group-label" htmlFor={timezoneId}>
-          Timezone
-        </label>
-        <div className="set-field" style={{ maxWidth: 320 }}>
-          <Select
-            id={timezoneId}
-            value={timezone}
-            onChange={(e) => setTimezone(e.target.value)}
-            disabled={busy}
-          >
-            {timezones.map((timezone) => (
-              <option key={timezone} value={timezone}>
-                {timezone}
-              </option>
-            ))}
-          </Select>
-          <span className="set-clock">
-            now · <b>{clock}</b>
-          </span>
+      <div className="nv-pref">
+        <div>
+          <label htmlFor="personal-theme">Theme</label>
+          <p id="theme-help">Light, dark, or the same as this computer.</p>
         </div>
+        <Select
+          id="personal-theme"
+          aria-describedby="theme-help"
+          value={theme}
+          onChange={(event) => setTheme(event.target.value as PersonalSettings['theme'])}
+          disabled={busy}
+        >
+          <option value="system">System</option>
+          <option value="light">Light</option>
+          <option value="dark">Dark</option>
+        </Select>
       </div>
-      <div className="set-group">
-        <label className="set-group-label" htmlFor="personal-theme">
-          Theme
-        </label>
-        <div className="set-field" style={{ maxWidth: 320 }}>
-          <Select
-            id="personal-theme"
-            value={theme}
-            onChange={(event) => setTheme(event.target.value as PersonalSettings['theme'])}
-            disabled={busy}
-          >
-            <option value="system">System</option>
-            <option value="light">Light</option>
-            <option value="dark">Dark</option>
-          </Select>
-        </div>
-      </div>
-      <div className="set-group" data-setting={SETTINGS_FIELDS.notifications.field}>
-        <label className="set-group-label" htmlFor="personal-notifications">
-          Notifications
-        </label>
-        <div className="set-field" style={{ maxWidth: 320 }}>
+      {notificationChannels && (
+        <div className="nv-pref" data-setting={SETTINGS_FIELDS.notifications.field}>
+          <div>
+            <label htmlFor="personal-notifications">Notifications</label>
+            <p id="notifications-help">
+              Where the bot sends your notifications. Invite the bot to a channel to see it here.
+            </p>
+          </div>
           <Select
             id="personal-notifications"
+            aria-describedby="notifications-help"
             value={notificationChannelId ?? ''}
             onChange={(event) => setNotificationChannelId(event.target.value || null)}
             disabled={busy}
@@ -435,30 +442,44 @@ export function PreferencesPane({
               </option>
             ))}
           </Select>
-          <span className="set-field-help">
-            Where the bot sends your notifications. Invite the bot to a channel to see it here.
-          </span>
         </div>
-      </div>
-      <div className="set-group">
-        <label className="set-group-label" htmlFor="personal-chat-subscription">
-          Chat model
-        </label>
-        <div className="set-field" style={{ maxWidth: 320 }}>
-          <Select
-            id="personal-chat-subscription"
-            value={chatSubscription ?? ''}
-            onChange={(event) => setChatSubscription((event.target.value || null) as PersonalSettings['chatSubscription'])}
-            disabled={busy}
-          >
-            <option value="">Follow the team</option>
-            {isListed('anthropic') && <option value="anthropic">Your Claude plan</option>}
-            {isListed('openai') && <option value="openai">Your ChatGPT plan</option>}
-          </Select>
-          <span className="set-field-help">
+      )}
+      <div className="nv-pref">
+        <div>
+          <label htmlFor="personal-chat-subscription">Chat model</label>
+          <p id="chat-model-help">
             What your own chats with Chat run on. Agents and runs keep the team's settings.
-          </span>
+          </p>
         </div>
+        <Select
+          id="personal-chat-subscription"
+          aria-describedby="chat-model-help"
+          value={chatSubscription ?? ''}
+          onChange={(event) => setChatSubscription((event.target.value || null) as PersonalSettings['chatSubscription'])}
+          disabled={busy}
+        >
+          <option value="">Follow the team</option>
+          {isListed('anthropic') && <option value="anthropic">Your Claude plan</option>}
+          {isListed('openai') && <option value="openai">Your ChatGPT plan</option>}
+        </Select>
+      </div>
+      <div className="nv-pref">
+        <div>
+          <label htmlFor="personal-screen">Screen</label>
+          <p id="screen-help" aria-live="polite">
+            Keep the screen on while Druks shows, in this browser. {screenStatus}
+          </p>
+        </div>
+        <Select
+          id="personal-screen"
+          aria-describedby="screen-help"
+          value={screen.isEnabled ? 'on' : 'off'}
+          onChange={(event) => screen.keepScreenOn(event.target.value === 'on')}
+          disabled={!screen.isSupported}
+        >
+          <option value="on">Stays on</option>
+          <option value="off">Can turn off</option>
+        </Select>
       </div>
     </div>
   )
@@ -1805,6 +1826,7 @@ export function ProviderConnect({
   const [notice, setNotice] = useState('')
 
   const refresh = async () => {
+    refreshInbox(queryClient)
     await queryClient.invalidateQueries({ queryKey: ['providerSubscriptions'] })
     await queryClient.invalidateQueries({ queryKey: ['providerCatalogs'] })
     await queryClient.invalidateQueries({ queryKey: ['usage'] })

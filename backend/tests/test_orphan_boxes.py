@@ -47,7 +47,7 @@ async def test_a_finished_runs_box_is_released_and_a_live_runs_box_stays(druks_d
     await _identity("run-2", host_id="host-live")
     released = _drukbox(monkeypatch)
 
-    await tasks._release_orphan_boxes()
+    await tasks.release_orphan_boxes._function()
 
     assert released == ["host-dead"]
 
@@ -58,7 +58,7 @@ async def test_a_box_past_its_lease_is_left_to_drukbox(druks_db, monkeypatch):
     await db_session().commit()
     released = _drukbox(monkeypatch)
 
-    await tasks._release_orphan_boxes()
+    await tasks.release_orphan_boxes._function()
 
     assert released == []
 
@@ -67,7 +67,7 @@ async def test_an_identity_without_a_box_has_nothing_to_release(druks_db, monkey
     await _identity("run-1", state="finished")
     released = _drukbox(monkeypatch)
 
-    await tasks._release_orphan_boxes()
+    await tasks.release_orphan_boxes._function()
 
     assert released == []
 
@@ -76,7 +76,7 @@ async def test_a_second_tick_finds_nothing_to_do(druks_db, monkeypatch):
     await _identity("run-1", state="finished", host_id="host-dead")
     released = _drukbox(monkeypatch)
 
-    await tasks._release_orphan_boxes()
-    await tasks._release_orphan_boxes()
+    await tasks.release_orphan_boxes._function()
+    await tasks.release_orphan_boxes._function()
 
     assert released == ["host-dead"]

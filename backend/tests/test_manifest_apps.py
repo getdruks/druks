@@ -22,7 +22,7 @@ from druks.accounts.enums import Role
 from druks.accounts.models import Account
 from druks.agents.models import Agent
 from druks.agents.routes import router as agents_router
-from druks.api import artifacts, dashboard, runs, subjects
+from druks.api import artifacts, runs, subjects
 from druks.apps import loader
 from druks.browser import BrowserClient
 from druks.chat.models import Conversation
@@ -33,6 +33,7 @@ from druks.exceptions import ObjectNotFound, PermissionDenied
 from druks.files import File
 from druks.files.models import FileRecord
 from druks.files.routes import router as files_router
+from druks.inbox.routes import router as inbox_router
 from druks.manifests import actions, spec
 from druks.manifests.check import check_manifests
 from druks.manifests.exceptions import (
@@ -2660,7 +2661,7 @@ async def test_an_add_an_edit_and_a_start_refuse_a_file_that_another_app_holds(
         added = await client.post(f"{creatives}/add", json={"title": "Teaser", "asset": other.id})
         edited = await client.patch(f"{creatives}/{creative}/edit", json={"asset": other.id})
         unknown = await client.patch(f"{creatives}/{creative}/edit", json={"asset": "no-file"})
-        gone = await client.patch(f"{creatives}/{creative}/edit", json={"asset": deleted.id})
+        refused = await client.patch(f"{creatives}/{creative}/edit", json={"asset": deleted.id})
         named = await client.post(f"{starts}/stamp/start", json={"asset": other.id})
         typed = await client.post(f"{starts}/stamp/start", json={"proof": other.id})
         taken = await client.post(f"{starts}/stamp/start", json={"proof": own.id})
@@ -2670,7 +2671,7 @@ async def test_an_add_an_edit_and_a_start_refuse_a_file_that_another_app_holds(
         f"'asset' gives the file '{other.id}', and the app 'file_owner' has no such file. Give "
         "a file that a person uploaded to the app, or that a step of the app saved.",
     )
-    assert [each.status_code for each in (edited, unknown, gone, named)] == [422] * 4
+    assert [each.status_code for each in (edited, unknown, refused, named)] == [422] * 4
     assert (typed.status_code, typed.json()["detail"]) == (
         422,
         f"'proof' gives the file '{other.id}', and the app 'file_owner' has no such file. Give "
@@ -5606,9 +5607,9 @@ async def seed_question(session, kind, subject, approver):
 
 async def read_waiting_counts(account):
     api = mount_app_files(account)
-    api.include_router(dashboard.router)
+    api.include_router(inbox_router)
     async with asgi_client(api) as client:
-        return (await client.get("/api/dashboard/waiting")).json()
+        return (await client.get("/api/inbox/waiting")).json()
 
 
 async def test_the_dock_refreshes_overview_and_only_the_page_of_a_row_that_shows_listed_states(
@@ -6369,7 +6370,7 @@ async def test_the_workflows_list_with_no_workflow_file_is_empty(manifests, druk
     async with asgi_client(mount_app_files()) as client:
         listed = (await client.get("/api/workflows")).json()
 
-    assert listed == {"workflows": [], "invalid": []}
+    assert listed == {"workflows": []}
 
 
 async def test_the_newest_run_of_a_workflow_is_the_newest_that_the_caller_may_see(

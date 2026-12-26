@@ -34,6 +34,7 @@ from druks.workflows import Workflow, step
 
 from . import constants, spec, steps
 from .datastructures import WatchedCard
+from .exceptions import WatcherNotConnectedError
 from .models import WatcherPosition
 
 logger = logging.getLogger(__name__)
@@ -101,13 +102,14 @@ def declare_body(manifest: spec.Watcher, service: type[Service]) -> dict[str, Ca
 
     async def get_subject(self: Workflow) -> Connection | WatchedCard:
         """The subject of the run. ``FatalError`` when druks.toml turns its service off,
-        or when its sign-in is gone."""
+        or when its sign-in is deleted."""
         if not registry.service_registry.get(manifest.watches):
             raise FatalError(f"{failure} did not run: {ServiceDisabledError(manifest.watches)}")
         subject = await self.subject
         if not subject:
             raise FatalError(
-                f"{failure} did not run: its sign-in is gone. Sign in to {manifest.watches} again."
+                f"{failure} did not run: its sign-in is deleted. "
+                f"Sign in to {manifest.watches} again."
             )
         return subject
 
@@ -119,7 +121,7 @@ def declare_body(manifest: spec.Watcher, service: type[Service]) -> dict[str, Ca
             try:
                 secret_id = subject.id if is_sign_in else (await subject.service.get()).id
             except ServiceNotConnectedError as error:
-                raise FatalError(f"{failure} did not run: {error}") from error
+                raise WatcherNotConnectedError(f"{failure} did not run: {error}") from error
             saved = await session.get(WatcherPosition, (manifest.name, secret_id))
         return {
             "secret_id": secret_id,
@@ -140,7 +142,9 @@ def declare_body(manifest: spec.Watcher, service: type[Service]) -> dict[str, Ca
                     client = await service.get_client(subject)
                 else:
                     client = await service.get_client()
-        except (ServiceNotConnectedError, OauthRefreshError) as error:
+        except ServiceNotConnectedError as error:
+            raise WatcherNotConnectedError(f"{failure} did not run: {error}") from error
+        except OauthRefreshError as error:
             raise FatalError(f"{failure} did not run: {error}") from error
         if manifest.run:
             # Each attempt runs the code in a new namespace, so no global of one poll stays
@@ -202,7 +206,7 @@ def declare_body(manifest: spec.Watcher, service: type[Service]) -> dict[str, Ca
                 return True
             # A step that runs again after its commit finds the position that it wrote.
             saved = await session.get(WatcherPosition, (manifest.name, read["secret_id"]))
-        # The position goes with its vault row, so a sign-in that is gone has none.
+        # The position goes with its vault row, so a deleted sign-in has none.
         return bool(saved) and saved.run_id == self.workflow_id
 
     async def run_multistep(self: Workflow) -> int:

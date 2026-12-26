@@ -1,4 +1,5 @@
 from datetime import datetime
+from typing import Literal
 
 import pydantic
 
@@ -112,15 +113,12 @@ class WorkflowRow(Schema):
     is_paused: bool
     agent: str | None
     reconnect: dict[str, str] | None
-    your_last_run: WorkflowRun | None
     runs: list[WorkflowRun]
     question: str | None
 
 
 class WorkflowList(Schema):
     workflows: list[WorkflowRow]
-    # Each invalid file that names no workflow that Druks runs.
-    invalid: list[str]
 
 
 class WorkflowDetail(WorkflowRow):
@@ -242,6 +240,41 @@ class WorkflowEventChoice(Schema):
     watcher: WorkflowWatcher | None
 
 
+class WatcherTarget(Schema):
+    """A Workflow file or an app. The label names the workflow or record in an App file."""
+
+    kind: Literal["App", "Workflow"]
+    name: str
+    label: str | None
+
+
+class WatcherPoll(Schema):
+    model_config = pydantic.ConfigDict(from_attributes=True)
+
+    is_failed: bool
+    failure: str | None
+    failure_code: str | None
+    updated_at: datetime
+
+
+class WatcherRow(WorkflowWatcher):
+    """A watcher of the Watchers page. ``state`` has the meaning that it has in
+    ``folder.list_files``. Druks loads a watcher when something takes its event, so a
+    ``new`` one with no targets does not run. Druks polls a ``removed`` one until its
+    next start."""
+
+    state: Literal["loaded", "new", "removed"]
+    label: str
+    service: str
+    schedule: str
+    targets: list[WatcherTarget]
+    is_paused: bool = False
+    paused_by: str | None = None
+    paused_at: datetime | None = None
+    next_poll_at: datetime | None = None
+    latest_poll: WatcherPoll | None
+
+
 class MappedWorkflow(Schema):
     """A workflow inside a part of the map. ``steps`` gives the key of the part that each
     ``uses`` step runs, by the name of the step."""
@@ -255,8 +288,8 @@ class MappedWorkflow(Schema):
 
 
 class WorkflowMapPart(Schema):
-    """A part of the map of the Workflows page. ``uses`` holds the keys of the parts that it
-    uses. ``is_idle`` is a watcher whose event nothing takes."""
+    """A part of the map. ``uses`` holds the keys of the parts that it uses. ``is_idle`` is
+    a watcher whose event nothing takes."""
 
     name: str
     title: str

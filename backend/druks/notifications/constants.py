@@ -1,6 +1,9 @@
 # What a notification's message says in place of its buttons once its question is over.
 CLOSED_MESSAGE = "This question is closed."
 
+# The notice that tells a person of a result in the web chat of a workflow.
+RUN_FINISHED_REASON = "run.finished"
+
 # What the run's account reads under the card of the run when the run fails and no chat
 # reports it.
 RUN_FAILED_MESSAGE = "Failed: {failure}"

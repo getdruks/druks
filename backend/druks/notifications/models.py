@@ -1,20 +1,34 @@
 import copy
 import secrets
-from collections.abc import Sequence
 from datetime import datetime
 from typing import TYPE_CHECKING
 
-from sqlalchemy import CheckConstraint, ForeignKey, Index, String, case, or_, select, text, update
+from sqlalchemy import (
+    CheckConstraint,
+    ColumnElement,
+    ForeignKey,
+    Index,
+    Select,
+    String,
+    and_,
+    case,
+    or_,
+    select,
+    text,
+    tuple_,
+    update,
+)
 from sqlalchemy.dialects.postgresql import JSONB
 from sqlalchemy.ext.asyncio import AsyncSession
 from sqlalchemy.orm import Mapped, mapped_column
+from sqlalchemy.sql.selectable import ScalarSelect
 
 from druks import ui
 from druks.accounts.models import Account
 from druks.core.models import Uuid7Pk
 from druks.models import Base
 from druks.notifications import constants
-from druks.notifications.datastructures import NotificationState
+from druks.notifications.datastructures import LoginNoticeReason, NotificationState
 from druks.notifications.exceptions import InvalidChoiceError
 from druks.ui.blocks import iter_parts
 
@@ -80,6 +94,14 @@ class Notification(Base, Uuid7Pk):
     run_end: Mapped[str | None] = mapped_column(default=None)
     # A human view-link. The buttons carry the respond capability. This link never does.
     deep_link: Mapped[str | None] = mapped_column(default=None)
+    # The login that a notice asks a person to act on: a subscription or a browser profile.
+    subscription_id: Mapped[str | None] = mapped_column(ForeignKey("vault.id", ondelete="RESTRICT"))
+    profile_id: Mapped[str | None] = mapped_column(
+        ForeignKey("browser_profiles.id", ondelete="RESTRICT")
+    )
+    # The account that ended the cause of the notice, and when.
+    resolved_by: Mapped[str | None] = mapped_column(ForeignKey("accounts.id", ondelete="RESTRICT"))
+    resolved_at: Mapped[datetime | None]
     # The chat that shows the buttons: a question of its agent, or a run that it started.
     conversation_id: Mapped[str | None] = mapped_column(
         ForeignKey("chat_conversations.id", ondelete="CASCADE"), default=None
@@ -122,6 +144,8 @@ class Notification(Base, Uuid7Pk):
         run_id: str | None = None,
         run_parked_at: datetime | None = None,
         deep_link: str | None = None,
+        subscription_id: str | None = None,
+        profile_id: str | None = None,
     ) -> "Notification":
         # The create seam. It persists the row and enqueues nothing. The column default
         # mints the token. A workflow step can then call it. The body enqueues the outbox
@@ -139,53 +163,130 @@ class Notification(Base, Uuid7Pk):
             run_id=run_id,
             run_parked_at=run_parked_at,
             deep_link=deep_link,
+            subscription_id=subscription_id,
+            profile_id=profile_id,
         )
         session.add(notification)
         await session.flush()
         return notification
 
     @classmethod
-    async def list_for_account(
-        cls,
-        session: AsyncSession,
-        account_id: str,
-        *,
-        reason: str = "",
-        since: datetime | None = None,
-        workflows: Sequence[str] | None = None,
-        limit: int = 50,
-    ) -> list["Notification"]:
-        """The notifications sent to ``account_id``, newest first: all of them, or those
-        with ``reason`` that Druks made at or after ``since``. With ``workflows``, a
-        notification about a run counts only when the run is of those workflows. The list
-        holds no status of a run, because the run edits it in place."""
-        statement = select(cls).where(
-            cls.account_id == account_id, cls.reason != constants.STATUS_REASON
+    def get_unread_id(cls, account: Account, *conditions: ColumnElement[bool]) -> ScalarSelect:
+        """Only the latest notice for an item can give it a dot."""
+        return (
+            select(case((cls.read_at.is_(None), cls.id)))
+            .where(cls.account_id == account.id, *conditions)
+            .order_by(cls.created_at.desc(), cls.id.desc())
+            .limit(1)
+            .scalar_subquery()
         )
-        if reason:
-            statement = statement.where(cls.reason == reason)
-        if since:
-            statement = statement.where(cls.created_at >= since)
-        # ast-grep-ignore: rule-2 -- An empty list permits no workflow. None permits all.
-        if workflows is not None:
-            # druks.durable loads the chat models, which import this module.
-            from druks.durable.models import Run  # noqa: PLC0415
-
-            statement = statement.outerjoin(Run, Run.id == cls.run_id).where(
-                or_(cls.run_id.is_(None), Run.kind.in_(workflows))
-            )
-        # uuid7 ids are time-ordered. Of two rows with the same created_at, the newer comes
-        # first.
-        statement = statement.order_by(cls.created_at.desc(), cls.id.desc()).limit(limit)
-        return list(await session.scalars(statement))
 
     @classmethod
-    async def mark_all_read(cls, session: AsyncSession, account_id: str) -> None:
-        """Mark every unread notification sent to ``account_id`` read."""
+    def is_login_notice_for(cls, account: Account) -> ColumnElement[bool]:
+        return and_(
+            cls.account_id == account.id,
+            cls.reason.in_(list(LoginNoticeReason)),
+            # A notice from before Druks kept the login names no login.
+            or_(cls.subscription_id.is_not(None), cls.profile_id.is_not(None)),
+        )
+
+    @classmethod
+    def select_open_notices(cls, account: Account) -> Select:
+        """The notices that ask ``account`` to act on a login whose cause is still there."""
+        return select(cls).where(cls.is_login_notice_for(account), cls.resolved_at.is_(None))
+
+    @classmethod
+    def select_resolved_notices(
+        cls, account: Account, *, before: tuple[datetime, str] | None, limit: int
+    ) -> Select:
+        """The newest ``limit`` notices of ``account`` about a login that a person signed in
+        to again, with that person. A notice of a deleted login names no person, so
+        it is left out."""
+        statement = (
+            select(
+                cls.id,
+                cls.created_at.label("asked_at"),
+                cls.reason,
+                cls.body,
+                cls.profile_id,
+                cls.resolved_at.label("done_at"),
+                Account.username,
+            )
+            .join(Account, Account.id == cls.resolved_by)
+            .where(cls.is_login_notice_for(account), cls.resolved_at.is_not(None))
+        )
+
+        if before:
+            statement = statement.where(tuple_(cls.resolved_at, cls.id) < before)
+        return statement.order_by(cls.resolved_at.desc(), cls.id.desc()).limit(limit)
+
+    @classmethod
+    async def resolve_notices(
+        cls,
+        session: AsyncSession,
+        *,
+        account: Account | None,
+        subscription_id: str | None = None,
+        profile_id: str | None = None,
+    ) -> None:
+        """Resolve the open notices about one subscription or one browser profile, for each
+        person who got one. ``account`` is the person who signed in again. With no
+        ``account``, nobody did: the login is deleted or has a newer notice."""
+        now = cls.utc_now()
         await session.execute(
             update(cls)
-            .where(cls.account_id == account_id, cls.read_at.is_(None))
-            .values(read_at=Base.utc_now(), updated_at=Base.utc_now())
+            .where(
+                cls.subscription_id == subscription_id,
+                cls.profile_id == profile_id,
+                cls.resolved_at.is_(None),
+            )
+            .values(resolved_by=account.id if account else None, resolved_at=now, updated_at=now)
+        )
+
+    def mark_read(self) -> None:
+        """A notification that is read keeps the time of its first read."""
+        if not self.read_at:
+            self.read_at = self.updated_at = self.utc_now()
+
+    @classmethod
+    def select_unread_results(cls, account: Account) -> Select:
+        """Each notice that tells ``account`` of a result in a chat that the person has not
+        opened since, with the run."""
+        # These modules load the notifications.
+        from druks.chat.models import Conversation  # noqa: PLC0415
+        from druks.durable.models import Run  # noqa: PLC0415
+
+        return (
+            select(cls.id, cls.created_at, Run)
+            .join(Run, Run.id == cls.run_id)
+            .join(Conversation, Conversation.id == Run.conversation_id)
+            .where(
+                cls.account_id == account.id,
+                cls.reason == constants.RUN_FINISHED_REASON,
+                cls.read_at.is_(None),
+                Conversation.is_active,
+            )
+        )
+
+    @classmethod
+    async def mark_results_read(
+        cls, session: AsyncSession, account: Account, conversation_id: str
+    ) -> None:
+        """Mark as read each notice that tells ``account`` of a result in the chat. The
+        person opened that chat."""
+        # druks.durable loads the chat models, which import this module.
+        from druks.durable.models import Run  # noqa: PLC0415
+
+        now = cls.utc_now()
+        await session.execute(
+            update(cls)
+            .where(
+                cls.account_id == account.id,
+                cls.reason == constants.RUN_FINISHED_REASON,
+                cls.read_at.is_(None),
+                cls.run_id.in_(select(Run.id).where(Run.conversation_id == conversation_id)),
+            )
+            .values(read_at=now, updated_at=now)
         )
 
     @classmethod

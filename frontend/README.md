@@ -36,15 +36,13 @@ them, copy the same files from a newer release.
 
 - The dock, the page column, and the All apps list
 - Settings
-- Dashboard, Chat, Activity, Usage, Schedules, Agents, Browsers, and Workflows
+- Inbox, Chat, Activity, Usage, Agents, Workflows, Watchers, Map, Schedules, and Browsers
 - Shared routing and fallback behavior.
 
 `src/components/Page.tsx` owns page width, outer spacing, and scrolling. Use
 `<Page inset>` for a page with outer spacing. Use the shared `--page-gutter`
-for full-width list headers and rows. The Dashboard is the only page that
-centers its body and limits it to 1040px in `src/dashboard.css`. Other page
-bodies fill the available width. Individual controls, forms, and prose can
-limit their width.
+for full-width list headers and rows. Page bodies fill the available width.
+Individual controls, forms, and prose can limit their width.
 
 `DetailLayout` owns the detail rail and main pane. Its `railWidth` prop sets
 the desktop rail width. The shared CSS stacks the panes on narrow screens.
@@ -59,48 +57,60 @@ that ships its own JavaScript sets `navigation` on the registration, or
 Import the module one time from `src/apps/index.ts`. The shell finds the
 registration and does not hardcode the app name.
 
-The dock links to Home, Chat, Studio, your apps, All apps, and Settings.
-Home opens the Dashboard at `/` without a column. Studio opens Workflows at
-`/workflows`. Its column lists Workflows, Agents, Schedules, Browsers, Activity,
-and Usage, each with its icon. The page of a run marks Activity.
+The dock links to Inbox, Chat, Activity, Studio, your apps, All apps, and the tile
+of the person.
+Inbox opens at `/` without a column. Activity opens `/events`.
+Its column lists Activity and Usage (`/usage`). Both pages mark the Activity tile.
+At `/runs/:id`, Druks marks the Activity tile and the Activity row.
+Studio opens Agents at `/agents`. Its column lists Agents, Workflows, Watchers,
+Map, Schedules, and Browsers. Only an admin can see and open Watchers
+(`/watchers`) and Map (`/map`).
+Each page in these two columns has an icon.
 The column of an app has no icons. Chat uses its own conversation list.
 
-The dock and the column share one read of `/api/dashboard/waiting`. While the
+The dock and the column share one read of `/api/inbox/waiting`. While the
 window is active, the dock reads the counts every 30 seconds. If the open page
 has `isRefreshedWithDock` or a question card, the shell reads it again with
-each new answer. `total` counts open questions for you, including questions in
-web chats. The Home tile shows this number. `byApp` gives the count on each
+each new answer. `total` counts your open questions, including questions in
+web chats, and login notices that need action. The Inbox tile shows this
+number. `byApp` gives the count on each
 app tile. For an App file, `byPage` gives the counts in the column by page
 path. They add up to the tile count. See [The home page of an App
 file](../docs/manifest-files.md#the-home-page-of-an-app-file) for the pages
 that Druks refreshes in this way, and for how it counts rows and questions.
 
-At first, the dock shows all your apps except the builtins in registration
-order. Use the pin beside the app name or in **All apps** to keep an app at
-the end of the dock or remove it. An open app without a pin has a temporary
-tile below a line. **All apps** lets you search both groups by name. Drag a
-row in **In your dock** or use **Move up** and **Move down**. **Other apps**
-lists the remaining apps in alphabetical order. Each change saves your full
-order in [personal settings](../docs/configuration.md#personal-and-installation-settings).
+The dock starts with no pins and one line before **All apps**. It shows the
+first five available apps in your saved order between two lines. Use the pin
+beside the app name or in **All apps** to add an app at the end or remove it.
+An open app without a pin has a temporary tile, even with five pins.
+**All apps** lets you search both groups by name. Drag a row in **In your dock**
+or use **Move up** and **Move down**. **Other apps** lists the rest in
+alphabetical order. Each change saves your order in
+[personal settings](../docs/configuration.md#personal-and-installation-settings).
+A pin that the dock does not show keeps its place: its app is unavailable, or
+five other pins come before it. After a removal, the dock shows the next pin.
 
 An app with two or more navigation links shows them in the column. Other
 apps show a link to the app home above the page title. Below 650 px, the
 navigation button opens the dock and column in a drawer. Escape closes the
 open list or drawer and returns focus to its button.
 
-The Dashboard shows members the Workflows table with their own latest runs
-when no app filter is active. The Workflows page at `/workflows` adds List and
-Map tabs for an admin. The `tab` query selects the view. The map reads
+At `/workflows`, a member sees **Start a workflow**
+and an admin sees the table below the page title. The map at `/map` reads
 `/api/workflows/map` and links to shared steps at `/workflows/steps/<name>`.
 The **Steps** and **YAML** tabs edit the same text. The editor reads events at
 `/api/workflows/events`. See [Manifest files](../docs/manifest-files.md).
 
+Watchers reads `/api/workflows/watchers`. Pause and Resume change `schedule_enabled`
+through `PATCH /api/settings/apps` and refresh the table and open dialog.
+See [A Watcher file](../docs/manifest-files.md#a-watcher-file).
+
 Chat uses `/chat`, `/chat/new`, and `/chat/<id>`. Its conversation list and
-thread share the platform shell. Until the steps of Set up Druks are done, a
-visit that opens at `/` goes to that conversation, and Chat in the dock leads
-to it. `/api/auth/me` gives the steps. The shell reads it again every ten seconds
-while a step is left, and the thread reads it again after each snapshot of Set up
-Druks. The thread receives ACP events through an
+thread share the platform shell. Until the first step of Set up Druks is done,
+a visit to `/` opens that conversation. Chat in the dock leads to it until
+the last step is done. `/api/auth/me` gives the steps. The shell reads it
+again every ten seconds while a step is left, and the thread reads it again
+after each snapshot of Set up Druks. The thread receives ACP events through an
 owner-only WebSocket. Its reducer uses the ACP SDK types. The thread reads the
 conversation's active runs again every two seconds, because a run's state
 sends no events. A run's report sends none either, so the thread also reads the
@@ -110,11 +120,15 @@ status gets no line of its own. `use-stick-to-bottom` keeps streamed replies
 visible until the operator scrolls up. See the [Chat guide](../docs/chat.md) for
 message states and recovery limits.
 
-Settings opens in the shell at `/settings/<section>`. The dock stays, with Settings
-marked, and the column holds the search and the sections. `/settings/personal` edits the current
-account's preferences through `/api/settings/personal`. `/settings/instructions` edits
-shared execution defaults through `/api/settings`. The
-preferences provider uses the personal endpoint for timestamp display and theme
+The tile of the person and `/settings` open Preferences at `/settings/personal`.
+The tile shows the part of `account.username` before `@`, from `/api/auth/me`, and a
+ring marks it on each Settings page.
+The column shows the search and the [settings groups](../docs/configuration.md#personal-and-installation-settings).
+Preferences saves account choices through `/api/settings/personal`. It reads
+`/api/notifications/channels` only when `/api/services` lists Slack as connected.
+The shell applies **Screen** at once and keeps the choice in browser storage.
+`/settings/instructions` edits shared execution defaults through `/api/settings`.
+The preferences provider uses the personal endpoint for timestamp display and theme
 selection. Preferences does not depend on execution catalogs. All accounts
 use the shared execution defaults in Instructions and the app instruction overrides. Search
 matches section names and app field labels. Preferences and Instructions
@@ -219,7 +233,7 @@ A 404 removes the page. Waiting runs (`/waiting`), chats (`/conversations`), and
 (`/schedules`) have independent reads. Each schedule includes the latest visible
 result per row. Opening a row reads `GET /api/schedules/{id}/runs` with its row
 number and a `before` cursor for older results. Each page holds up to five results.
-The waiting read has no page limit. Both it and the Dashboard use
+The waiting read has no page limit. Both it and the Inbox use
 `Run.needs_answer_from`. Schedule switches use `PATCH /api/schedules/:id` with
 `isEnabled`; their read gets the state from DBOS. Create opens `?created=1`, which
 the page removes from history after it reads the success state.
@@ -246,35 +260,43 @@ module exposes `mount(el, ctx)`. Druks serves the module under `/app/<name>`.
 The shell imports and mounts it beside the dock. An import map (`src/runtime/`)
 supplies one shared React instance. See the app-author guide.
 
-## Dashboard and owner links
+## Inbox and owner links
 
-The Dashboard reads `/api/dashboard/overview` every 30 seconds and on window
-focus. The `app` query parameter filters exact totals, previews, and recorded
-timestamps on the server.
+The [Inbox](../docs/concepts.md#inbox) reads open questions and login notices from
+`/api/inbox/needs-you` every 30 seconds and on window focus. The tab counts
+the items in that list. The dock uses the total from `/api/inbox/waiting`.
+A workflow answer, a reply to a chat question, a provider sign-in or a browser
+profile save refreshes both reads. The page uses the reason, login label
+and expiry or profile id to show the action for a notice. An unread login
+notice or an unread `gate.parked` notice for the account and the same
+question time gives the item a dot. Opening the item calls
+`POST /api/notifications/{notification_id}/read` for that notice.
 
-Requests get the main space. If there are no requests, failures get it. If there
-are no failures, running work gets it. The main section shows at most four
-cards. The compact status panel shows the other totals and at most two names
-per state. Overflow is plain text, and the Dashboard has no full-list
-destination.
+**Updates** reads `/api/inbox/updates` at the same interval. Its count
+is independent of the dock. A failure, a usage limit or a failed skill sync
+uses the same read operation for its own notice. A failure card reads
+`/api/runs/{run}/events` and uses the retry control of the row.
 
-Initial loading and read failure do not show an empty result. A failed refresh
-keeps the last successful read visible, marks it stale, and offers Retry.
-Recovery clears the stale message. The account timezone controls the greeting
-and the time labels. If the API supplies a recorded timestamp, the Dashboard
-shows its age. See [the current-work contract](../docs/concepts.md#current-work-on-the-dashboard)
-for selection, authorization, and limits.
+**Done** reads `/api/inbox/done` while the tab is open. The next page
+uses the last item's `doneAt` and `id` as `before` and `before_id`. Druks
+matches each answer to its question by workflow id and question time.
+The card shows the saved question and links to the row without `parkedAt`.
+
+Each open workflow question opens `GateControls` for its own workflow and
+`askedAt` time. The card uses the same app pages and operations as the row.
+After an answer, the shell shows the message from Druks and opens the next
+question. A question that leaves the list without an answer from the person
+stays open with its draft. Chat questions link to their conversations.
 
 An app's `subjectPath(subject, target?)` returns its own destination. For
-the Dashboard, `target` carries `run` and, for a decision, `parkedAt`. Build the
-query with `targetQuery` from the registry. The owner selects that run and
+an open question, `target` carries `run` and `parkedAt`. Build the query with
+`targetQuery` from the registry. The owner selects that workflow and
 passes `parkedAt` to `GateControls`. If the current round is different,
-`GateControls` shows a stale-link message. After an answer, `GateControls` removes
-`parkedAt` from the URL.
+`GateControls` shows a stale-link message. After an answer, `GateControls`
+removes `parkedAt` from the URL.
 
-If the app has no destination, return `undefined`. The Dashboard then opens the run
-page of the card. External requests open only their
-supplied HTTP(S) URL. The home page has no decision controls.
+If the app has no destination, return `undefined`. The Inbox then links
+to the workflow page at `/runs/<id>`.
 
 Python apps can select a decision page with
 [`@ui.page(..., subject=...)`](../docs/druks-ui.md#declare-pages).

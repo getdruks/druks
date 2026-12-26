@@ -17,11 +17,17 @@ vi.mock('./apps', () => ({}))
 vi.mock('./api/client', () => ({
   ApiError: class extends Error {},
   api: {
-    dashboardWaiting: vi.fn(),
+    inboxWaiting: vi.fn(),
+    needsYouItems: vi.fn(),
+    inboxUpdates: vi.fn(),
+    inboxDone: vi.fn(),
+    artifact: vi.fn(),
+    runEvents: vi.fn(),
+    retryRun: vi.fn(),
     getGate: vi.fn(),
     answerGate: vi.fn(),
     listApps: vi.fn(),
-    listNotifications: vi.fn().mockResolvedValue([]),
+    markNotificationRead: vi.fn().mockResolvedValue(undefined),
     getAppSettings: vi.fn(),
     getPersonalSettings: vi.fn(),
     updatePersonalSettings: vi.fn(),
@@ -44,7 +50,6 @@ vi.mock('./pages/ChatPage', () => ({
     </>
   ),
 }))
-vi.mock('./pages/DashboardPage', () => ({ DashboardPage: () => <h1>Dashboard page</h1> }))
 vi.mock('./pages/EventsPage', () => ({ EventsPage: () => <h1>Activity feed</h1> }))
 vi.mock('./pages/AgentsPage', () => ({ AgentsPage: () => <h1>Agent list</h1> }))
 vi.mock('./pages/AgentPage', () => ({ AgentPage: ({ id }: { id: string }) => <h1>Agent {id}</h1> }))
@@ -54,7 +59,9 @@ vi.mock('./pages/RunPage', () => ({ RunPage: ({ id }: { id: string }) => <h1>Run
 vi.mock('./pages/StepPage', () => ({ StepPage: ({ name }: { name: string }) => <h1>Step {name}</h1> }))
 vi.mock('./pages/UsagePage', () => ({ UsagePage: () => <h1>Usage report</h1> }))
 vi.mock('./pages/SchedulesPage', () => ({ SchedulesPage: () => <h1>Schedule list</h1> }))
+vi.mock('./pages/WatchersPage', () => ({ WatchersPage: () => <h1>Watchers</h1> }))
 vi.mock('./pages/WorkflowsPage', () => ({ WorkflowsPage: () => <h1>Workflow list</h1> }))
+vi.mock('./pages/MapPage', () => ({ MapPage: () => <h1>Map</h1> }))
 vi.mock('./pages/WorkflowPage', () => ({ WorkflowPage: ({ name }: { name: string }) => <h1>Workflow {name}</h1> }))
 vi.mock('./pages/WorkflowEditorPage', () => ({
   WorkflowEditorPage: () => <h1>Workflow editor</h1>,
@@ -65,9 +72,6 @@ vi.mock('./druksui/AppPage', () => ({
 }))
 vi.mock('./apps/InstalledAppHost', () => ({
   InstalledAppHost: ({ name }: { name: string }) => <AppHome title={`${name} mounted`} />,
-}))
-vi.mock('./lib/useScreenWakeLock', () => ({
-  useScreenWakeLock: () => ({ active: true, supported: true, error: null }),
 }))
 
 function AppHome({ title }: { title: string }) {
@@ -82,10 +86,11 @@ function AppHome({ title }: { title: string }) {
 
 const account = {
   id: 'operator',
-  username: 'operator@example.invalid',
+  username: 'sam@example.invalid',
   isDefault: true,
   role: 'admin' as const,
 }
+const settingsLink = `Settings for ${account.username}`
 const roster: InstalledApp[] = [
   {
     name: 'notes',
@@ -190,13 +195,20 @@ afterEach(() => {
 let preferences: PersonalSettings
 
 beforeEach(() => {
-  preferences = { timezone: 'UTC', theme: 'system', notificationChannelId: null, chatSubscription: null, dockApps: null }
+  preferences = {
+    timezone: 'UTC', theme: 'system', notificationChannelId: null, chatSubscription: null,
+    dockApps: roster.map(({ name }) => name),
+  }
   vi.mocked(api.getPersonalSettings).mockImplementation(async () => preferences)
   vi.mocked(api.updatePersonalSettings).mockImplementation(async (changes) => {
     preferences = { ...preferences, ...changes }
     return preferences
   })
-  vi.mocked(api.dashboardWaiting).mockReset().mockResolvedValue({ total: 0, byPage: {}, byApp: {} })
+  vi.mocked(api.needsYouItems).mockReset().mockResolvedValue([])
+  vi.mocked(api.inboxUpdates).mockReset().mockResolvedValue([])
+  vi.mocked(api.inboxDone).mockReset().mockResolvedValue({ items: [], hasMore: false })
+  vi.mocked(api.runEvents).mockReset().mockResolvedValue([])
+  vi.mocked(api.inboxWaiting).mockReset().mockResolvedValue({ total: 0, byPage: {}, byApp: {} })
   vi.mocked(identityApi.me).mockResolvedValue(identity)
   vi.mocked(api.listApps).mockResolvedValue(roster)
   vi.mocked(api.getAppSettings).mockResolvedValue({ allowedEfforts: [], apps: [], channels: [] })
@@ -210,7 +222,7 @@ function openAllApps() {
 
 function dockLinks() {
   const dock = within(screen.getByRole('navigation', { name: 'Dock' }))
-  return dock.getAllByRole('link').map((link) => link.textContent)
+  return dock.getAllByRole('link').map((link) => link.getAttribute('aria-label') ?? link.textContent)
 }
 
 async function reloadDock() {
@@ -221,22 +233,426 @@ async function reloadDock() {
   return list
 }
 
+describe('Inbox', () => {
+  const parkedAt = '2026-12-17T16:40:00Z'
+  const post = {
+    run: 'review', app: 'marketing', askedAt: parkedAt, title: 'Launch video', question: 'Approve the post',
+    subjectType: 'post', subjectId: '4', subjectLabel: 'Post', unreadNotification: null,
+    parents: [{ block: 'link' as const, label: 'Posts', page: 'posts', arguments: {}, url: '', subject: null }],
+  }
+  const approval = {
+    ...post, id: '32', question: 'Approve this post?', context: 'The original draft.',
+    questions: [], editableTexts: [], artifactId: null, artifactTitle: null,
+    isApproval: true, doneAt: '2026-12-17T17:03:00Z', username: account.username,
+    action: 'continue', note: null, answers: {},
+  }
+  const failure = {
+    run: 'digest', app: null, workflow: 'summarize-mail', title: 'Summarize mail',
+    subjectType: null, subjectId: null, subjectLabel: null, parents: [], startedBy: 'schedule',
+    startedAt: '2026-12-17T08:30:00Z', at: parkedAt, unreadNotification: 'failed',
+    failure: 'Gmail refused the sign-in.', reconnect: { slug: 'gmail', title: 'Gmail' },
+    provider: null, resumesAt: null, canRetry: true,
+  }
+  const failedPost = {
+    ...failure, run: post.run, app: post.app, title: post.title, subjectType: post.subjectType,
+    subjectId: post.subjectId, subjectLabel: post.subjectLabel, parents: post.parents, workflow: null, reconnect: null, unreadNotification: null,
+  }
+
+  beforeEach(() => {
+    vi.mocked(api.markNotificationRead).mockClear()
+    vi.mocked(api.listApps).mockResolvedValue([{
+      ...roster[2]!, name: 'marketing', hasAppFile: true, subjectTypes: ['post'],
+      pages: [
+        { name: 'posts', label: 'Posts', path: '/marketing/post', parent: '', order: 0, subjectType: '' },
+        { name: 'post', label: 'Overview', path: '/marketing/post/{id}', parent: '', order: 1, subjectType: 'post' },
+      ],
+    }])
+    vi.mocked(api.getGate).mockReset().mockImplementation(async (run) => ({
+      run, parkedAt, gate: 'ask', artifact: null,
+      ask: {
+        presentation: 'in_app' as const, label: run === 'review' ? 'Approve this post?' : `Check ${run}?`, approves: 'approval',
+        controls: [
+          { id: 'continue', label: 'Approve', note_required: false },
+          { id: 'request_changes', label: 'Request changes', note_required: true },
+          { id: 'stop', label: 'Reject', note_required: false },
+        ],
+      },
+    }))
+    vi.mocked(api.answerGate).mockReset().mockImplementation(async (run, { control }) => {
+      vi.mocked(api.getGate).mockRejectedValueOnce(new Error('Closed'))
+      const message = control === 'request_changes' ? 'Changes requested for **Launch video**.'
+        : control === 'stop' ? '**Launch video** rejected.' : '**Launch video** approved.'
+      return { run, parkedAt, result: 'answered', message }
+    })
+  })
+
+  it('opens the saved approval in Done after the person answers in the Inbox', async () => {
+    vi.useFakeTimers({ toFake: ['Date'] })
+    vi.setSystemTime(new Date('2026-12-17T17:04:00Z'))
+    vi.mocked(api.needsYouItems).mockResolvedValueOnce([post])
+    vi.mocked(api.inboxDone).mockResolvedValue({ items: [approval], hasMore: false })
+    renderApp('/')
+    fireEvent.click(await screen.findByRole('button', { name: 'Approve' }))
+    await screen.findByRole('heading', { name: 'Nothing needs you' })
+    fireEvent.click(screen.getByRole('tab', { name: 'Done' }))
+
+    const list = within(await screen.findByRole('tabpanel'))
+    const item = list.getAllByRole('button')[0]!
+    expect(item.getAttribute('aria-pressed')).toBe('true')
+    expect(within(item).getByText('You approved the post')).toBeTruthy()
+    expect(within(item).getByText('17:03')).toHaveProperty('dateTime', approval.doneAt)
+    const card = within(screen.getByRole('heading', { name: 'Approve this post?' }).closest('section')!)
+    expect(card.getByText('The original draft.')).toBeTruthy()
+    expect(card.getByText('Asked today at 16:40')).toBeTruthy()
+    expect(card.getByText('Approved')).toBeTruthy()
+    expect(card.getByText('You approved it today at 17:03.')).toBeTruthy()
+    expect(card.queryByRole('button')).toBeNull()
+    expect(screen.getByRole('link', { name: 'Open the post' }).getAttribute('href')).toBe('/marketing/post/4?run=review')
+  })
+
+  it('keeps the author and note of each answer when loading older items', async () => {
+    vi.useFakeTimers({ toFake: ['Date'] })
+    vi.setSystemTime(new Date('2026-12-18T10:00:00Z'))
+    const coworker = { ...approval, username: 'lee@example.com' }
+    const changes = {
+      ...approval, id: '31', action: 'request_changes', isApproval: false,
+      question: null, artifactId: 'draft', artifactTitle: 'Implementation plan',
+      doneAt: parkedAt, note: 'Use the shorter title.',
+    }
+    vi.mocked(api.artifact).mockResolvedValueOnce({
+      kind: 'markdown', title: 'Implementation plan', content: 'Send a review copy.',
+    })
+    vi.mocked(api.inboxDone)
+      .mockResolvedValueOnce({ items: [coworker], hasMore: true })
+      .mockResolvedValue({ items: [
+        changes,
+        { ...approval, id: '30', action: 'stop' },
+        { ...approval, id: '29', username: null },
+        {
+          id: 'login', reason: 'subscription.login_expiring', loginLabel: 'Anthropic',
+          profileId: null, loginExpiresAt: null, askedAt: parkedAt, unreadNotification: null,
+          body: 'Your Anthropic login expires on 03 Jan 2027.', username: account.username, doneAt: parkedAt,
+        },
+      ], hasMore: false })
+    renderApp('/')
+    fireEvent.click(await screen.findByRole('tab', { name: 'Done' }))
+    fireEvent.click(await screen.findByRole('button', { name: 'Load older items' }))
+    fireEvent.click(await screen.findByText('You asked for changes to the implementation plan'))
+    expect(api.inboxDone).toHaveBeenLastCalledWith({ id: coworker.id, doneAt: coworker.doneAt })
+    expect(screen.getByText('Changes requested')).toBeTruthy()
+    expect(screen.getByText('Use the shorter title.')).toBeTruthy()
+    expect(await screen.findByText('Send a review copy.')).toBeTruthy()
+    expect(screen.getByText('You rejected the post')).toBeTruthy()
+    expect(screen.getByText('The post was approved')).toBeTruthy()
+    fireEvent.click(screen.getByText('lee@example.com approved the post'))
+    expect(screen.getByText(/lee@example.com approved it/)).toBeTruthy()
+    fireEvent.click(screen.getByText('You signed in again'))
+    expect(screen.getByRole('heading', { name: 'Claude login was about to expire' })).toBeTruthy()
+    expect(screen.getByText('Your Anthropic login expires on 03 Jan 2027.')).toBeTruthy()
+    expect(screen.getByText(/You signed in again on/)).toHaveProperty('dateTime', parkedAt)
+    expect(screen.getByText(/^Sent on/)).toBeTruthy()
+  })
+
+  it('counts Updates separately and opens only the selected notice', async () => {
+    vi.useFakeTimers({ toFake: ['Date'] })
+    vi.setSystemTime(new Date('2026-12-17T17:00:00Z'))
+    const waiting = { ...failedPost, failure: null, provider: 'Anthropic', resumesAt: '2026-12-17T19:00:00Z', canRetry: false }
+    vi.mocked(api.inboxUpdates).mockResolvedValue([
+      waiting, failure, { ...waiting, run: 'weekly', resumesAt: '2026-12-20T19:00:00Z' },
+    ])
+    renderApp('/')
+    const tab = await screen.findByRole('tab', { name: 'Updates 3' })
+    expect(screen.getByRole('tab', { name: 'Needs you' })).toBeTruthy()
+    expect(screen.getByRole('link', { name: 'Inbox' }).textContent).toBe('Inbox')
+    fireEvent.click(tab)
+    const list = within(screen.getByRole('tabpanel'))
+    expect(list.getByText('Waits for the usage limit of Claude, until 19:00')).toBeTruthy()
+    expect(list.getByText('Waits for the usage limit of Claude, until Sun 20 Dec, 19:00')).toBeTruthy()
+    await waitFor(() => expect(screen.getByRole('link', { name: 'Open the post' }).getAttribute('href'))
+      .toBe('/marketing/post/4?run=review'))
+    expect(list.getByLabelText('Not read')).toBeTruthy()
+    expect(api.markNotificationRead).not.toHaveBeenCalled()
+
+    fireEvent.click(list.getByText('Failed. Gmail refused the sign-in.'))
+    await waitFor(() => expect(list.queryByLabelText('Not read')).toBeNull())
+    expect(vi.mocked(api.markNotificationRead).mock.calls.map(([id]) => id)).toEqual(['failed'])
+    expect(screen.getByRole('heading', { name: 'The workflow failed' })).toBeTruthy()
+    expect(screen.getByRole('link', { name: 'Open the workflow' }).getAttribute('href')).toBe('/workflows/summarize-mail')
+    expect(screen.getByRole('link', { name: 'Sign in to Gmail' }).getAttribute('href'))
+      .toBe('/api/oauth/gmail/connect?next=%2Fworkflows%2Fsummarize-mail')
+    expect(await screen.findByText('Druks started the workflow on its schedule.')).toBeTruthy()
+    vi.mocked(api.retryRun).mockResolvedValue({ run: 'new', message: '**Summarize mail** started again.' })
+    vi.mocked(api.inboxUpdates).mockResolvedValue([])
+    fireEvent.click(screen.getByRole('button', { name: 'Start it again' }))
+    await screen.findByRole('heading', { name: 'No updates' })
+    expect(api.retryRun).toHaveBeenCalledWith(failure.run)
+  })
+
+  it('lists a workflow that finished for a chat in Updates, with a link to the chat', async () => {
+    vi.mocked(api.inboxUpdates).mockResolvedValue([
+      { id: 'finished', conversation: 'c7', title: 'Review a push', at: '2026-12-17T16:40:00Z' },
+    ])
+    renderApp('/')
+    fireEvent.click(await screen.findByRole('tab', { name: 'Updates 1' }))
+    const list = within(screen.getByRole('tabpanel'))
+    expect(list.getByText('Finished. Its result is in the chat.')).toBeTruthy()
+    expect(list.getByLabelText('Not read')).toBeTruthy()
+    const open = await screen.findByRole('link', { name: 'Open the chat' })
+    expect(open.getAttribute('href')).toBe('/chat/c7')
+    expect(api.markNotificationRead).not.toHaveBeenCalled()
+  })
+
+  it('shows the events of a failed row and refreshes Updates after Start it again', async () => {
+    vi.mocked(api.inboxUpdates).mockResolvedValueOnce([failedPost])
+    vi.mocked(api.runEvents).mockResolvedValue([
+      { id: 'event:2', seq: 2, at: parkedAt, topic: 'workflow.failed', payload: { failure: failure.failure } },
+      { id: 'event:1', seq: 1, at: failure.startedAt, topic: 'workflow.scheduled', payload: { kind: 'publish' } },
+    ])
+    vi.mocked(api.retryRun).mockResolvedValue({ run: 'new', message: '**Publish** started again.' })
+    renderApp('/')
+    fireEvent.click(await screen.findByRole('tab', { name: 'Updates 1' }))
+    await screen.findByText('Publish queued')
+    expect(api.runEvents).toHaveBeenCalledWith(post.run)
+    const events = screen.getByRole('heading', { name: 'What happened' }).closest('section')!
+    expect(within(events).getAllByRole('listitem')[0]!.textContent).toContain(failure.failure)
+    fireEvent.click(screen.getByRole('button', { name: 'Start it again' }))
+    await screen.findByRole('heading', { name: 'No updates' })
+    expect(api.retryRun).toHaveBeenCalledWith(post.run)
+    expect(screen.getByRole('tab', { name: 'Updates' })).toBeTruthy()
+  })
+
+  it('opens the files and Skills from their cards without a notice', async () => {
+    vi.mocked(api.inboxUpdates).mockResolvedValue([
+      { file: 'rotate.yaml', kind: 'Workflow', at: parkedAt, title: 'Rotate keys', problems: ['Missing name.', 'Missing steps.'] },
+      { file: 'incident.yaml', kind: 'Watcher', at: parkedAt, title: 'Incidents', problems: [] },
+      { collection: 'shared', at: parkedAt, title: 'Shared', syncFailure: 'Offline.' },
+    ])
+    renderApp('/')
+    fireEvent.click(await screen.findByRole('tab', { name: 'Updates 3' }))
+    expect(screen.getByText('Not valid. rotate.yaml has 2 problems.')).toBeTruthy()
+    const file = screen.getByRole('heading', { name: 'The file is not valid' }).closest('section')!
+    expect(within(file).getAllByRole('listitem').map(item => item.textContent)).toEqual(['Missing name.', 'Missing steps.'])
+    expect(screen.getByRole('link', { name: 'Open the file' }).getAttribute('href')).toBe('/workflows/edit?file=rotate.yaml')
+    fireEvent.click(screen.getByText('Does not run. Nothing takes its event.'))
+    expect(screen.getByRole('link', { name: 'Open the file' }).getAttribute('href')).toBe('/workflows/edit?file=incident.yaml')
+    fireEvent.click(screen.getByText('Did not sync. Offline.'))
+    expect(screen.getByText('Druks could not sync Shared, so its skills stay as they were. Offline.')).toBeTruthy()
+    expect(screen.getByRole('link', { name: 'Open Skills' }).getAttribute('href')).toBe('/settings/skills')
+    expect(api.markNotificationRead).not.toHaveBeenCalled()
+  })
+
+  it('answers the selected question of six and opens its successor on the same row', async () => {
+    const first = { ...post, run: 'cover', question: 'Check the cover' }
+    const rest = ['text', 'sound', 'link', 'date'].map((run) => ({ ...post, run, question: `Check the ${run}` }))
+    vi.mocked(api.needsYouItems).mockResolvedValueOnce([first, post, ...rest]).mockResolvedValue([first, ...rest])
+    vi.mocked(api.inboxWaiting)
+      .mockResolvedValueOnce({ total: 6, byPage: {}, byApp: { marketing: 1 } })
+      .mockResolvedValue({ total: 5, byPage: {}, byApp: { marketing: 1 } })
+    renderApp('/')
+    await screen.findByRole('heading', { name: 'Check cover?' })
+    const list = within(screen.getByRole('tabpanel'))
+    expect(list.getAllByRole('button')).toHaveLength(6)
+    expect(screen.getByRole('tab', { name: 'Needs you 6' })).toBeTruthy()
+    expect(screen.getByRole('link', { name: 'Inbox, 6 waiting on you' })).toBeTruthy()
+    fireEvent.click(list.getByText('Approve the post'))
+    await screen.findByRole('heading', { name: 'Approve this post?' })
+    const path = within(screen.getByRole('navigation', { name: 'Breadcrumb' }))
+    expect(path.getAllByRole('link').map((link) => link.textContent)).toEqual(['Marketing', 'Posts', 'Launch video'])
+    expect(screen.getByRole('link', { name: 'Open the post' }).getAttribute('href'))
+      .toBe(`/marketing/post/4?run=review&parkedAt=${encodeURIComponent(parkedAt)}`)
+
+    fireEvent.click(screen.getByRole('button', { name: 'Approve' }))
+
+    await screen.findByRole('heading', { name: 'Check text?' })
+    expect(api.answerGate).toHaveBeenCalledWith('review', { parkedAt, control: 'continue', answers: {}, note: '' })
+    expect(screen.getByRole('status').textContent).toBe('Launch video approved.')
+    expect(list.queryByText('Approve the post')).toBeNull()
+    expect(screen.getByRole('tab', { name: 'Needs you 5' })).toBeTruthy()
+    expect(await screen.findByRole('link', { name: 'Inbox, 5 waiting on you' })).toBeTruthy()
+    expect(window.location.pathname).toBe('/')
+  })
+
+  it('keeps the open question and its draft when it leaves the list without an answer from the person', async () => {
+    vi.mocked(api.needsYouItems).mockResolvedValue([post, { ...post, run: 'text', question: 'Check the text' }])
+    const client = renderApp('/')
+    fireEvent.click(await screen.findByRole('button', { name: 'Request changes' }))
+    fireEvent.change(screen.getByLabelText('What must change?'), { target: { value: 'Use the new title.' } })
+
+    vi.mocked(api.needsYouItems).mockResolvedValue([{ ...post, run: 'text', question: 'Check the text' }])
+    await act(async () => { await client.invalidateQueries({ queryKey: ['inbox'] }) })
+
+    expect(await screen.findByText('This question no longer waits for an answer.')).toBeTruthy()
+    expect(screen.getByRole('heading', { name: 'Approve this post?' })).toBeTruthy()
+    expect(screen.getByLabelText('What must change?')).toHaveProperty('value', 'Use the new title.')
+    fireEvent.click(screen.getByText('Check the text'))
+    await screen.findByRole('heading', { name: 'Check text?' })
+    expect(screen.queryByText('This question no longer waits for an answer.')).toBeNull()
+  })
+
+  it('marks just the open question as read and leaves questions without a notice unmarked', async () => {
+    vi.mocked(api.needsYouItems).mockResolvedValue([
+      { ...post, run: 'cover', question: 'Check the cover', unreadNotification: 'cover-notice' },
+      { ...post, unreadNotification: 'post-notice' },
+      { ...post, run: 'text', question: 'Check the text' },
+    ])
+    renderApp('/')
+    await screen.findByRole('heading', { name: 'Check cover?' })
+    await waitFor(() => expect(screen.getAllByLabelText('Not read')).toHaveLength(1))
+    expect(vi.mocked(api.markNotificationRead).mock.calls.map(([id]) => id)).toEqual(['cover-notice'])
+
+    fireEvent.click(screen.getByText('Approve the post'))
+    await waitFor(() => expect(screen.queryByLabelText('Not read')).toBeNull())
+    expect(vi.mocked(api.markNotificationRead).mock.calls.map(([id]) => id)).toEqual(['cover-notice', 'post-notice'])
+  })
+
+  it('keeps the login warning and both counts after a read, until the login connects', async () => {
+    const warning = {
+      id: 'login', reason: 'subscription.login_expiring' as const, loginLabel: 'Anthropic',
+      loginExpiresAt: '2027-01-03T08:00:00Z', profileId: null, askedAt: '2026-12-31T08:00:00Z',
+      unreadNotification: 'login',
+      body: 'Your Anthropic login expires on 03 Jan 2027 at 08:00 UTC. Reconnect it in Settings → Providers before then.',
+    }
+    vi.mocked(api.needsYouItems).mockResolvedValue([post, warning])
+    vi.mocked(api.inboxWaiting).mockResolvedValue({ total: 2, byPage: {}, byApp: { marketing: 1 } })
+    const client = renderApp('/')
+    const list = within(await screen.findByRole('tabpanel'))
+    const item = within(list.getByRole('button', { name: /Claude login expires on 3 Jan/ }))
+    expect(item.getByText('Druks')).toBeTruthy()
+    expect(item.getByLabelText('Not read')).toBeTruthy()
+
+    fireEvent.click(item.getByText('Sign in again'))
+
+    await waitFor(() => expect(item.queryByLabelText('Not read')).toBeNull())
+    expect(screen.getByRole('heading', { name: 'Sign in to Claude again' })).toBeTruthy()
+    expect(screen.getByText(warning.body)).toBeTruthy()
+    const path = within(screen.getByRole('navigation', { name: 'Breadcrumb' }))
+    expect(path.getAllByRole('link').map((link) => link.textContent)).toEqual(['Settings', 'Providers'])
+    fireEvent.click(screen.getByRole('link', { name: 'Open Providers' }))
+    expect(window.location.pathname).toBe('/settings/providers')
+    fireEvent.click(screen.getByRole('link', { name: 'Inbox, 2 waiting on you' }))
+    expect(screen.getByRole('tab', { name: 'Needs you 2' })).toBeTruthy()
+    expect(screen.queryByLabelText('Not read')).toBeNull()
+
+    fireEvent.click(screen.getByRole('link', { name: 'Open Providers' }))
+    vi.mocked(api.needsYouItems).mockResolvedValue([{ ...post, unreadNotification: 'next' }])
+    vi.mocked(api.inboxWaiting).mockResolvedValue({ total: 1, byPage: {}, byApp: { marketing: 1 } })
+    await act(async () => { await client.invalidateQueries({ queryKey: ['inbox'] }) })
+    const inbox = await screen.findByRole('link', { name: 'Inbox, 1 waiting on you' })
+    expect(vi.mocked(api.markNotificationRead).mock.calls.map(([id]) => id)).toEqual(['login'])
+    fireEvent.click(inbox)
+    expect(await screen.findByRole('tab', { name: 'Needs you 1' })).toBeTruthy()
+    expect(screen.queryByText('Claude login expires on 3 Jan')).toBeNull()
+  })
+
+  it('links a disconnected subscription and a signed-out profile to their own pages', async () => {
+    vi.mocked(api.needsYouItems).mockResolvedValue([
+      {
+        id: 'plan', reason: 'subscription.disconnected', loginLabel: 'OpenAI', loginExpiresAt: null,
+        profileId: null, askedAt: parkedAt, unreadNotification: null, body: 'Your subscription is disconnected.',
+      },
+      {
+        id: 'profile', reason: 'browser.shared_profile_signed_out', loginLabel: 'atlas.example',
+        profileId: 'atlas', loginExpiresAt: null, askedAt: parkedAt, unreadNotification: null,
+        body: 'An agent found the shared browser profile for atlas.example signed out. Log in to it again.',
+      },
+    ])
+    renderApp('/')
+    await screen.findByRole('heading', { name: 'Reconnect your ChatGPT subscription' })
+    expect(screen.getByRole('link', { name: 'Open Providers' }).getAttribute('href')).toBe('/settings/providers')
+    fireEvent.click(screen.getByText('Sign in again'))
+    expect(screen.getByRole('link', { name: 'Open sign-in window' }).getAttribute('href'))
+      .toBe('/browsers/profiles/atlas/login')
+  })
+
+  it.each([
+    ['Request changes', 'request_changes', 'Use the new title.', 'Changes requested for Launch video.'],
+    ['Reject', 'stop', '', 'Launch video rejected.'],
+  ])('sends %s from the question card', async (action, control, note, message) => {
+    vi.mocked(api.needsYouItems).mockResolvedValueOnce([post])
+    renderApp('/')
+    fireEvent.click(await screen.findByRole('button', { name: action }))
+    if (note) {
+      fireEvent.change(screen.getByLabelText('What must change?'), { target: { value: note } })
+      fireEvent.click(screen.getByRole('button', { name: 'Send request' }))
+    }
+
+    await screen.findByRole('heading', { name: 'Nothing needs you' })
+    expect(api.answerGate).toHaveBeenCalledWith(post.run, { parkedAt, control, answers: {}, note })
+    expect(screen.getByRole('status').textContent).toBe(message)
+  })
+
+  it('opens the chat of the question and reads the list again on return', async () => {
+    vi.mocked(api.needsYouItems).mockResolvedValueOnce([{
+      id: 'message', conversation: 'chat-one', title: 'Which repository?', askedAt: parkedAt,
+    }])
+    renderApp('/')
+    const list = within(await screen.findByRole('tabpanel'))
+    fireEvent.click(list.getByText('Which repository?'))
+    await screen.findByRole('heading', { name: 'Conversation chat-one' })
+    fireEvent.click(screen.getByRole('link', { name: 'Inbox' }))
+    await screen.findByRole('heading', { name: 'Nothing needs you' })
+    expect(screen.queryByText('Which repository?')).toBeNull()
+  })
+
+  it('shows the time today, Yesterday and the day for older questions', async () => {
+    vi.useFakeTimers({ toFake: ['Date'] })
+    vi.setSystemTime(new Date('2026-12-19T18:00:00Z'))
+    vi.mocked(api.needsYouItems).mockResolvedValue([
+      { ...post, run: 'today', askedAt: '2026-12-19T17:31:00Z', app: null,
+        subjectType: null, subjectId: null, subjectLabel: null, parents: [] },
+      { ...post, run: 'yesterday', askedAt: '2026-12-18T07:15:00Z' },
+      post,
+    ])
+    setViewport(390)
+    renderApp('/')
+    const list = await screen.findByRole('tabpanel')
+    expect(within(list).getByText('Workflow')).toBeTruthy()
+    expect(Array.from(list.querySelectorAll('time'), (time) => time.textContent))
+      .toEqual(['17:31', 'Yesterday', 'Thu 17 Dec'])
+  })
+
+  it('shows only the list or the selected card on a narrow screen', async () => {
+    setViewport(390)
+    vi.mocked(api.needsYouItems).mockResolvedValue([post])
+    renderApp('/')
+    fireEvent.click(await screen.findByText('Launch video'))
+    await screen.findByRole('heading', { name: 'Approve this post?' })
+    expect(screen.queryByRole('tabpanel')).toBeNull()
+    fireEvent.click(screen.getByRole('button', { name: 'Back to the list' }))
+    expect(screen.getByRole('tabpanel')).toBeTruthy()
+    expect(screen.queryByRole('button', { name: 'Approve' })).toBeNull()
+  })
+})
+
 describe('personal dock', () => {
+  const sevenApps = [
+    ...roster,
+    ...['reports', 'orders', 'sales', 'tasks'].map((name) => ({ ...roster[2]!, name, navigation: [] })),
+  ]
+
   it('waits for the account order before it shows app tiles', async () => {
     let finish!: (settings: PersonalSettings) => void
     vi.mocked(api.getPersonalSettings).mockReturnValueOnce(new Promise((resolve) => { finish = resolve }))
     renderApp()
     await screen.findByRole('heading', { name: 'Notes home' })
-    expect(dockLinks()).toEqual(['Home', 'Chat', 'Studio', 'Settings'])
+    expect(dockLinks()).toEqual(['Inbox', 'Chat', 'Activity', 'Studio', settingsLink])
     await act(async () => finish({ ...preferences, dockApps: ['external', 'notes'] }))
-    await waitFor(() => expect(dockLinks()).toEqual(['Home', 'Chat', 'Studio', 'External', 'Notes', 'Settings']))
+    await waitFor(() => expect(dockLinks()).toEqual(['Inbox', 'Chat', 'Activity', 'Studio', 'External', 'Notes', settingsLink]))
   })
 
-  it('marks every app as pinned in All apps before the first change', async () => {
+  it('starts with one line and puts the first pin from All apps between two lines', async () => {
+    preferences.dockApps = null
     renderApp('/')
+    const dock = screen.getByRole('navigation', { name: 'Dock' })
     const list = openAllApps()
-    await list.findByRole('heading', { name: 'In your dock · drag to change the order' })
-    expect(list.getAllByRole('button', { pressed: true })).toHaveLength(roster.length)
+    const pin = await list.findByRole('button', { name: 'Keep Notes in the dock', pressed: false })
+    expect(dockLinks()).toEqual(['Inbox', 'Chat', 'Activity', 'Studio', settingsLink])
+    expect(within(dock).getAllByRole('separator')).toHaveLength(1)
+
+    fireEvent.click(pin)
+    await within(dock).findByRole('link', { name: 'Notes' })
+    const tiles = dock.querySelectorAll('hr, .nv-apps a')
+    expect(Array.from(tiles, (tile) => tile.tagName === 'HR' ? '|' : tile.textContent)).toEqual(['|', 'Notes', '|'])
   })
 
   it('lets a member unpin an app from its column', async () => {
@@ -246,25 +662,45 @@ describe('personal dock', () => {
     await column.findByRole('button', { name: 'Keep Notes in the dock', pressed: false })
   })
 
-  it('shows an unpinned app below the pins until another app opens', async () => {
-    preferences.dockApps = ['external', 'headless']
+  it('shows an open app below five pins and disables its pin beside the title', async () => {
+    vi.mocked(api.listApps).mockResolvedValue(sevenApps)
+    preferences.dockApps = ['external', 'headless', 'sales', 'orders', 'tasks']
     renderApp('/notes')
-    const next = await screen.findByRole('link', { name: 'Headless' })
-    expect(dockLinks()).toEqual(['Home', 'Chat', 'Studio', 'External', 'Headless', 'Notes', 'Settings'])
-    fireEvent.click(next)
+    const pin = await screen.findByRole('button', { name: 'Keep Notes in the dock', pressed: false })
+    expect(pin.getAttribute('aria-disabled')).toBe('true')
+    expect(pin.title).toBe('The dock holds five apps. Remove one first.')
+    expect(dockLinks()).toEqual([
+      'Inbox', 'Chat', 'Activity', 'Studio', 'External', 'Headless', 'Sales', 'Orders', 'Tasks', 'Notes', settingsLink,
+    ])
+    fireEvent.click(screen.getByRole('link', { name: 'Headless' }))
     expect(dockLinks()).not.toContain('Notes')
   })
 
-  it('saves the remaining order when the first change removes an app', async () => {
+  it('shows the first five available pins and gives the place of a removed one to the next pin', async () => {
+    vi.mocked(api.listApps).mockResolvedValue(sevenApps)
+    preferences.dockApps = ['sales', 'notes', 'orders', 'tasks', 'headless', 'reports', 'external']
+    const save = vi.mocked(api.updatePersonalSettings).mockClear()
     renderApp('/')
     const list = openAllApps()
-    fireEvent.click(await list.findByRole('button', { name: 'Keep Notes in the dock', pressed: true }))
-    await list.findByRole('button', { name: 'Keep Notes in the dock', pressed: false })
+    const others = within(await list.findByRole('region', { name: 'Other apps' }))
+    expect(dockLinks()).toEqual([
+      'Inbox', 'Chat', 'Activity', 'Studio', 'Sales', 'Notes', 'Orders', 'Tasks', 'Headless', settingsLink,
+    ])
+    expect(others.getAllByRole('link').map((link) => link.getAttribute('href'))).toEqual(['/external', '/reports'])
+    const pin = others.getByRole('button', { name: 'Keep Reports in the dock' })
+    expect(pin.getAttribute('aria-disabled')).toBe('true')
+    expect(pin.title).toBe('The dock holds five apps. Remove one first.')
+    fireEvent.click(pin)
 
-    const reloaded = await reloadDock()
-    expect(dockLinks()).toEqual(['Home', 'Chat', 'Studio', 'External', 'Headless', 'Settings'])
-    const others = within(reloaded.getByRole('region', { name: 'Other apps' }))
-    expect(others.getByRole('link').getAttribute('href')).toBe('/notes')
+    fireEvent.click(list.getByRole('button', { name: 'Keep Notes in the dock', pressed: true }))
+    await list.findByRole('button', { name: 'Keep Notes in the dock', pressed: false })
+    expect(save).toHaveBeenCalledTimes(1)
+    expect(preferences.dockApps).toEqual(['sales', 'orders', 'tasks', 'headless', 'reports', 'external'])
+
+    await reloadDock()
+    expect(dockLinks()).toEqual([
+      'Inbox', 'Chat', 'Activity', 'Studio', 'Sales', 'Orders', 'Tasks', 'Headless', 'Reports', settingsLink,
+    ])
   })
 
   it('adds an app at the end from the line above its title', async () => {
@@ -283,7 +719,7 @@ describe('personal dock', () => {
     await path.findByRole('button', { pressed: true })
 
     await reloadDock()
-    expect(dockLinks()).toEqual(['Home', 'Chat', 'Studio', 'Headless', 'Notes', 'External', 'Settings'])
+    expect(dockLinks()).toEqual(['Inbox', 'Chat', 'Activity', 'Studio', 'Headless', 'Notes', 'External', settingsLink])
   })
 
   it('saves the full order when the first change is a drag', async () => {
@@ -300,7 +736,7 @@ describe('personal dock', () => {
     await waitFor(() => expect(group.getAllByRole('link')[0]?.getAttribute('href')).toBe('/headless'))
 
     await reloadDock()
-    expect(dockLinks()).toEqual(['Home', 'Chat', 'Studio', 'Headless', 'Notes', 'External', 'Settings'])
+    expect(dockLinks()).toEqual(['Inbox', 'Chat', 'Activity', 'Studio', 'Headless', 'Notes', 'External', settingsLink])
   })
 
   it.each([
@@ -310,10 +746,10 @@ describe('personal dock', () => {
     renderApp('/')
     const list = openAllApps()
     fireEvent.click(await list.findByRole('button', { name }))
-    await waitFor(() => expect(dockLinks()).toEqual(['Home', 'Chat', 'Studio', ...order, 'Settings']))
+    await waitFor(() => expect(dockLinks()).toEqual(['Inbox', 'Chat', 'Activity', 'Studio', ...order, settingsLink]))
 
     await reloadDock()
-    expect(dockLinks()).toEqual(['Home', 'Chat', 'Studio', ...order, 'Settings'])
+    expect(dockLinks()).toEqual(['Inbox', 'Chat', 'Activity', 'Studio', ...order, settingsLink])
   })
 
   it('keeps the dock empty after removal of the last pin in All apps', async () => {
@@ -324,19 +760,21 @@ describe('personal dock', () => {
     await list.findByRole('button', { name: 'Keep External in the dock', pressed: false })
 
     const reloaded = await reloadDock()
-    expect(dockLinks()).toEqual(['Home', 'Chat', 'Studio', 'Settings'])
+    expect(dockLinks()).toEqual(['Inbox', 'Chat', 'Activity', 'Studio', settingsLink])
     const others = within(reloaded.getByRole('region', { name: 'Other apps' }))
     expect(others.getAllByRole('link').map((link) => link.getAttribute('href'))).toEqual([
       '/external', '/headless', '/notes',
     ])
   })
 
-  it('hides unavailable apps in the dock', async () => {
-    preferences.dockApps = ['absent', 'headless']
-    renderApp('/')
+  it('keeps an unavailable app when a person with four visible pins adds a fifth', async () => {
+    vi.mocked(api.listApps).mockResolvedValue(sevenApps)
+    preferences.dockApps = ['absent', 'headless', 'orders', 'notes', 'tasks']
+    renderApp('/sales')
     const list = openAllApps()
-    await list.findByRole('region', { name: 'Other apps' })
-    expect(dockLinks()).toEqual(['Home', 'Chat', 'Studio', 'Headless', 'Settings'])
+    fireEvent.click(await list.findByRole('button', { name: 'Keep Sales in the dock', pressed: false }))
+    await list.findByRole('button', { name: 'Keep Sales in the dock', pressed: true })
+    expect(preferences.dockApps).toEqual(['absent', 'headless', 'orders', 'notes', 'tasks', 'sales'])
   })
 
   it('keeps the other pins, and the app that is not available in its place, when adding a search result', async () => {
@@ -350,10 +788,12 @@ describe('personal dock', () => {
     expect(preferences.dockApps).toEqual(['absent', 'headless', 'notes'])
   })
 
-  it('shows every app in the dock when the read of the personal settings fails', async () => {
+  it('shows no pins when the read of the personal settings fails', async () => {
     vi.mocked(api.getPersonalSettings).mockRejectedValueOnce(new Error('Offline'))
     renderApp('/')
-    await waitFor(() => expect(dockLinks()).toEqual(['Home', 'Chat', 'Studio', 'Notes', 'External', 'Headless', 'Settings']))
+    const list = openAllApps()
+    await list.findByRole('alert')
+    expect(dockLinks()).toEqual(['Inbox', 'Chat', 'Activity', 'Studio', settingsLink])
   })
 
   it('keeps the focus on a move button at an end of the dock and moves nothing', async () => {
@@ -402,11 +842,11 @@ describe('personal dock', () => {
     expect(bar.textContent).toBe('Could not save your dock. Try again.')
     expect(screen.getAllByRole('alert', { hidden: true })).toEqual([bar])
     expect(within(bar).getByRole('button', { name: 'Close the message' })).toBeTruthy()
-    expect(dockLinks()).toEqual(['Home', 'Chat', 'Studio', 'Notes', 'External', 'Headless', 'Settings'])
+    expect(dockLinks()).toEqual(['Inbox', 'Chat', 'Activity', 'Studio', 'Notes', 'External', 'Headless', settingsLink])
 
     await waitFor(() => expect(move.hasAttribute('aria-disabled')).toBe(false))
     fireEvent.click(move)
-    await waitFor(() => expect(dockLinks()).toEqual(['Home', 'Chat', 'Studio', 'External', 'Notes', 'Headless', 'Settings']))
+    await waitFor(() => expect(dockLinks()).toEqual(['Inbox', 'Chat', 'Activity', 'Studio', 'External', 'Notes', 'Headless', settingsLink]))
     expect(list.queryByRole('alert')).toBeNull()
   })
 
@@ -417,7 +857,7 @@ describe('personal dock', () => {
     const list = openAllApps()
     fireEvent.click(await list.findByRole('button', { name: 'Move Notes down' }))
 
-    await waitFor(() => expect(dockLinks()).toEqual(['Home', 'Chat', 'Studio', 'External', 'Notes', 'Headless', 'Settings']))
+    await waitFor(() => expect(dockLinks()).toEqual(['Inbox', 'Chat', 'Activity', 'Studio', 'External', 'Notes', 'Headless', settingsLink]))
     expect(screen.getByText('Saved.')).toBeTruthy()
   })
 
@@ -443,7 +883,7 @@ describe('personal dock', () => {
 describe('command center navigation', () => {
   it('labels the pinned and temporary tiles with their own waiting counts', async () => {
     preferences.dockApps = ['external']
-    vi.mocked(api.dashboardWaiting).mockResolvedValue({
+    vi.mocked(api.inboxWaiting).mockResolvedValue({
       total: 7, byApp: { notes: 5, external: 2 }, byPage: { '/notes/history': 5 },
     })
     renderApp('/notes')
@@ -454,7 +894,7 @@ describe('command center navigation', () => {
   })
 
   it('shows each nonzero page count from the dock request in the app column', async () => {
-    vi.mocked(api.dashboardWaiting).mockResolvedValue({
+    vi.mocked(api.inboxWaiting).mockResolvedValue({
       total: 3, byApp: { notes: 2, external: 1 }, byPage: { '/notes/history': 2 },
     })
     renderApp('/notes')
@@ -462,11 +902,11 @@ describe('command center navigation', () => {
 
     expect(await pages.findByRole('link', { name: 'History, 2 waiting on you' })).toBeTruthy()
     expect(pages.getByRole('link', { name: 'Overview' }).textContent).toBe('Overview')
-    expect(api.dashboardWaiting).toHaveBeenCalledTimes(1)
+    expect(api.inboxWaiting).toHaveBeenCalledTimes(1)
   })
 
   it('shows the count for the app home path on Overview', async () => {
-    vi.mocked(api.dashboardWaiting).mockResolvedValue({
+    vi.mocked(api.inboxWaiting).mockResolvedValue({
       total: 3, byApp: { notes: 3 }, byPage: { '/notes': 1, '/notes/history': 2 },
     })
     renderApp('/notes/history')
@@ -475,27 +915,27 @@ describe('command center navigation', () => {
     expect(await pages.findByRole('link', { name: 'Overview, 1 waiting on you' })).toBeTruthy()
   })
 
-  it('increases the Home and app counts on the next 30-second poll', async () => {
+  it('increases the Inbox and app counts on the next 30-second poll', async () => {
     vi.useFakeTimers()
     preferences.dockApps = ['notes']
-    vi.mocked(api.dashboardWaiting)
+    vi.mocked(api.inboxWaiting)
       .mockResolvedValueOnce({ total: 2, byApp: { notes: 1, external: 1 }, byPage: { '/notes': 1 } })
       .mockResolvedValue({ total: 3, byApp: { notes: 2, external: 1 }, byPage: { '/notes': 2 } })
     await act(async () => { renderApp() })
     await act(async () => { await vi.advanceTimersByTimeAsync(1) })
     const dock = within(screen.getByRole('navigation', { name: 'Dock' }))
-    expect(dock.getByRole('link', { name: 'Home, 2 waiting on you' })).toBeTruthy()
+    expect(dock.getByRole('link', { name: 'Inbox, 2 waiting on you' })).toBeTruthy()
     expect(dock.getByRole('link', { name: 'Notes, 1 waiting on you' })).toBeTruthy()
 
     await act(async () => { await vi.advanceTimersByTimeAsync(30_000) })
 
-    expect(dock.getByRole('link', { name: 'Home, 3 waiting on you' })).toBeTruthy()
+    expect(dock.getByRole('link', { name: 'Inbox, 3 waiting on you' })).toBeTruthy()
     expect(dock.getByRole('link', { name: 'Notes, 2 waiting on you' })).toBeTruthy()
   })
 
   it('removes both counts after the person answers the last request in an app', async () => {
     const parkedAt = '2026-09-01T00:00:00Z'
-    vi.mocked(api.dashboardWaiting).mockResolvedValueOnce({ total: 1, byApp: { notes: 1 }, byPage: { '/notes': 1 } })
+    vi.mocked(api.inboxWaiting).mockResolvedValueOnce({ total: 1, byApp: { notes: 1 }, byPage: { '/notes': 1 } })
     vi.mocked(api.getGate).mockResolvedValue({
       run: 'review', gate: 'review', parkedAt, artifact: null,
       ask: { presentation: 'in_app', controls: [{ id: 'approve', label: 'Approve', note_required: false }] },
@@ -507,62 +947,87 @@ describe('command center navigation', () => {
     })
     renderApp('/notes/review')
     const dock = within(screen.getByRole('navigation', { name: 'Dock' }))
-    await dock.findByRole('link', { name: 'Home, 1 waiting on you' })
+    await dock.findByRole('link', { name: 'Inbox, 1 waiting on you' })
     await dock.findByRole('link', { name: 'Notes, 1 waiting on you' })
 
     fireEvent.click(await screen.findByRole('button', { name: 'Approve' }))
 
-    await dock.findByRole('link', { name: 'Home' })
+    await dock.findByRole('link', { name: 'Inbox' })
     expect(dock.getByRole('link', { name: 'Notes' })).toBeTruthy()
   })
 
-  it('lists apps in registration order between the two lines in the dock', async () => {
+  it('skips builtins and missing apps before it takes the first five pins', async () => {
     registerAppUI({ name: 'bundled', routes: [] })
+    preferences.dockApps = ['core', 'bundled', 'missing', 'external', 'headless', 'notes']
     vi.mocked(api.listApps).mockResolvedValueOnce([
       { ...roster[2]!, name: 'core', builtin: true },
       ...roster.slice().reverse(),
     ])
-    renderApp()
+    renderApp('/')
     const dock = screen.getByRole('navigation', { name: 'Dock' })
     await within(dock).findByRole('link', { name: 'External' })
-    const destinations = dock.querySelectorAll('a, hr, button[aria-haspopup="dialog"]')
-    expect(Array.from(destinations, (tile) => tile.tagName === 'HR' ? '|' : tile.textContent)).toEqual([
-      'Home', 'Chat', 'Studio', '|', 'Notes', 'External', 'Headless', '|', 'All apps', 'Settings',
-    ])
+    expect(dockLinks()).toEqual(['Inbox', 'Chat', 'Activity', 'Studio', 'External', 'Headless', 'Notes', settingsLink])
   })
 
-  it('opens the Dashboard from Home with the count, the mark alone and no column', async () => {
-    vi.mocked(api.dashboardWaiting).mockResolvedValue({ total: 7, byApp: { notes: 5 }, byPage: { '/notes/history': 5 } })
+  it('opens the Inbox from the dock with the count, the mark alone and no column', async () => {
+    vi.mocked(api.inboxWaiting).mockResolvedValue({ total: 7, byApp: { notes: 5 }, byPage: { '/notes/history': 5 } })
     renderApp('/events')
     const sidebar = within(screen.getByRole('complementary', { name: 'Druks navigation' }))
     const dock = sidebar.getByRole('navigation', { name: 'Dock' })
-    const home = await within(dock).findByRole('link', { name: 'Home, 7 waiting on you' })
-    fireEvent.click(home)
+    const inbox = await within(dock).findByRole('link', { name: 'Inbox, 7 waiting on you' })
+    expect(inbox.querySelector('svg.lucide-inbox')).toBeTruthy()
+    fireEvent.click(inbox)
 
     expect(window.location.pathname).toBe('/')
-    expect(screen.getByRole('heading', { name: 'Dashboard page' })).toBeTruthy()
-    expect(within(dock).getByRole('link', { current: 'page' })).toBe(home)
+    expect(screen.getByRole('heading', { name: 'Inbox' })).toBeTruthy()
+    expect(within(dock).getByRole('link', { current: 'page' })).toBe(inbox)
     expect(sidebar.getByRole('navigation')).toBe(dock)
     expect(sidebar.getByRole('link', { name: 'Druks home' }).querySelector('.brand-mark')).toBeTruthy()
   })
 
-  it('opens Workflows from Studio and lists its six pages with icons, which the pages of an app do not have', async () => {
+  it('opens Activity from the dock and keeps its tile marked on Usage', () => {
+    renderApp('/workflows')
+    const dock = within(screen.getByRole('navigation', { name: 'Dock' }))
+    const tile = dock.getByRole('link', { name: 'Activity' })
+    expect(tile.querySelector('svg.lucide-activity')?.getAttribute('width')).toBe('18')
+    fireEvent.click(tile)
+
+    expect(window.location.pathname).toBe('/events')
+    expect(screen.getByRole('heading', { name: 'Activity feed' })).toBeTruthy()
+    expect(dock.getByRole('link', { current: 'page' })).toBe(tile)
+    const column = within(screen.getByRole('navigation', { name: 'Activity pages' }))
+    const activity = column.getByRole('link', { name: 'Activity' })
+    const usage = column.getByRole('link', { name: 'Usage' })
+    expect(column.getAllByRole('link')).toEqual([activity, usage])
+    expect(activity.firstElementChild?.matches('svg.lucide-activity[width="17"]')).toBe(true)
+    expect(usage.firstElementChild?.matches('svg.lucide-chart-no-axes-combined[width="17"]')).toBe(true)
+    expect(column.getByRole('link', { current: 'page' })).toBe(activity)
+
+    fireEvent.click(usage)
+    expect(window.location.pathname).toBe('/usage')
+    expect(screen.getByRole('heading', { name: 'Usage report' })).toBeTruthy()
+    expect(dock.getByRole('link', { current: 'page' })).toBe(tile)
+    expect(column.getByRole('link', { current: 'page' })).toBe(usage)
+  })
+
+  it('opens Agents from Studio and shows an icon for each Studio page', async () => {
     renderApp('/')
     const dock = within(screen.getByRole('navigation', { name: 'Dock' }))
     const studio = dock.getByRole('link', { name: 'Studio' })
     expect(studio.querySelector('svg.lucide-pencil-ruler')?.getAttribute('width')).toBe('17')
     fireEvent.click(studio)
 
-    expect(window.location.pathname).toBe('/workflows')
-    expect(screen.getByRole('heading', { name: 'Workflow list' })).toBeTruthy()
+    expect(window.location.pathname).toBe('/agents')
+    expect(screen.getByRole('heading', { name: 'Agent list' })).toBeTruthy()
     expect(screen.getByRole('link', { name: 'Druks home' }).querySelector('.brand-mark')).toBeNull()
     const column = screen.getByRole('navigation', { name: 'Studio pages' })
     const links = within(column).getAllByRole('link')
     expect(Array.from(column.children)).toEqual(links)
     expect(links.map((link) => link.textContent)).toEqual([
-      'Workflows', 'Agents', 'Schedules', 'Browsers', 'Activity', 'Usage',
+      'Agents', 'Workflows', 'Watchers', 'Map', 'Schedules', 'Browsers',
     ])
-    const icons = ['workflow', 'bot', 'calendar-days', 'app-window', 'activity', 'chart-no-axes-combined']
+    expect(within(column).getByRole('link', { name: 'Map' }).getAttribute('href')).toBe('/map')
+    const icons = ['bot', 'workflow', 'radar', 'waypoints', 'calendar-days', 'app-window']
     for (const [index, link] of links.entries()) {
       expect(link.firstElementChild?.matches(`svg.lucide-${icons[index]}[width="17"]`)).toBe(true)
     }
@@ -572,15 +1037,36 @@ describe('command center navigation', () => {
     expect(notesPages.getAllByRole('link').some((link) => link.querySelector('svg'))).toBe(false)
   })
 
-  it('keeps the dock and replaces the app column when Settings opens', async () => {
+  it('hides Watchers and Map from a member in Studio and at their addresses', async () => {
+    const member: Identity = { ...identity, account: { ...account, role: 'member' } }
+    renderApp('/workflows', member)
+    const column = within(screen.getByRole('navigation', { name: 'Studio pages' }))
+    expect(column.getAllByRole('link').map((link) => link.textContent)).toEqual([
+      'Agents', 'Workflows', 'Schedules', 'Browsers',
+    ])
+    for (const address of ['/watchers', '/map']) {
+      cleanup()
+      renderApp(address, member)
+      expect(await screen.findByText(/No page matches this address/)).toBeTruthy()
+    }
+  })
+
+  it('opens Preferences from the last dock tile and marks it in Settings', async () => {
     renderApp()
     const sidebar = screen.getByRole('complementary', { name: 'Druks navigation' })
     await within(sidebar).findByRole('navigation', { name: 'Notes pages' })
     const dock = screen.getByRole('navigation', { name: 'Dock' })
-    const tile = within(dock).getByRole('link', { name: 'Settings' })
+    const tile = within(dock).getByRole('link', { name: settingsLink })
+    expect(tile.title).toBe(account.username)
+    expect(within(tile).getByText('S')).toBeTruthy()
+    expect(within(tile).getByText('sam')).toBeTruthy()
+    expect(within(tile).queryByText(/admin/i)).toBeNull()
+    expect(tile.querySelector('svg')).toBeNull()
+    expect(within(dock).queryByRole('img', { name: account.username })).toBeNull()
+    expect(tile.hasAttribute('aria-current')).toBe(false)
     fireEvent.click(tile)
 
-    expect(window.location.pathname).toBe('/settings/providers')
+    expect(window.location.pathname).toBe('/settings/personal')
     expect(screen.getByRole('navigation', { name: 'Dock' })).toBe(dock)
     expect(within(dock).getByRole('link', { current: 'page' })).toBe(tile)
     const column = within(sidebar).getByRole('navigation', { name: 'Settings' })
@@ -589,16 +1075,16 @@ describe('command center navigation', () => {
   })
 
   it('marks only Studio and the current row as you move between its pages', () => {
-    renderApp('/usage')
+    renderApp('/browsers')
     const dock = within(screen.getByRole('navigation', { name: 'Dock' }))
     const column = within(screen.getByRole('navigation', { name: 'Studio pages' }))
     for (const [name, heading] of [
-      ['Workflows', 'Workflow list'],
       ['Agents', 'Agent list'],
+      ['Workflows', 'Workflow list'],
+      ['Watchers', 'Watchers'],
+      ['Map', 'Map'],
       ['Schedules', 'Schedule list'],
       ['Browsers', 'Browser list'],
-      ['Activity', 'Activity feed'],
-      ['Usage', 'Usage report'],
     ]) {
       const link = column.getByRole('link', { name })
       fireEvent.click(link)
@@ -609,17 +1095,17 @@ describe('command center navigation', () => {
   })
 
   it.each([
-    ['/workflows/notify', 'Workflow notify', 'Workflows'],
-    ['/agents/42', 'Agent 42', 'Agents'],
-    ['/workflows/steps/send', 'Step send', 'Workflows'],
-    ['/browsers/recordings/17', 'Recording 17', 'Browsers'],
-    ['/runs/123', 'Run 123', 'Activity'],
-  ])('marks only Studio and the parent row at %s', (path, heading, row) => {
+    ['/workflows/notify', 'Workflow notify', 'Studio', 'Workflows'],
+    ['/agents/42', 'Agent 42', 'Studio', 'Agents'],
+    ['/workflows/steps/send', 'Step send', 'Studio', 'Workflows'],
+    ['/browsers/recordings/17', 'Recording 17', 'Studio', 'Browsers'],
+    ['/runs/123', 'Run 123', 'Activity', 'Activity'],
+  ])('marks only the parent tile and row at %s', (path, heading, tile, row) => {
     renderApp(path)
     expect(screen.getByRole('heading', { name: heading })).toBeTruthy()
     const dock = within(screen.getByRole('navigation', { name: 'Dock' }))
-    const column = within(screen.getByRole('navigation', { name: 'Studio pages' }))
-    expect(dock.getByRole('link', { current: 'page' }).textContent).toBe('Studio')
+    const column = within(screen.getByRole('navigation', { name: `${tile} pages` }))
+    expect(dock.getByRole('link', { current: 'page' }).textContent).toBe(tile)
     expect(column.getByRole('link', { current: 'page' }).textContent).toBe(row)
     expect(screen.queryByRole('banner')).toBeNull()
   })
@@ -738,22 +1224,18 @@ describe('command center navigation', () => {
     expect(line.compareDocumentPosition(title) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy()
   })
 
-  it('keeps the wake lock, bell and account together in the dock', () => {
-    renderApp('/')
+  it('keeps the screen on across dock layouts without a screen icon', async () => {
+    const release = vi.fn().mockResolvedValue(undefined)
+    const request = vi.fn().mockResolvedValue({ addEventListener: vi.fn(), release })
+    vi.stubGlobal('navigator', { ...navigator, wakeLock: { request } })
+    const resize = setViewport(1280)
+    renderApp()
+    await screen.findByRole('heading', { name: 'Notes home' })
     const dock = screen.getByRole('navigation', { name: 'Dock' })
-    const bell = within(dock).getByRole('button', { name: 'Notifications' })
-    const tools = within(bell.parentElement!)
-    expect(tools.getByRole('img', { name: 'Screen wake lock status' })).toBeTruthy()
-    expect(tools.getByRole('img', { name: account.username }).textContent).toBe('O')
-  })
-
-  it('shows the username and timezone when the account initial gets focus', () => {
-    renderApp('/')
-    const avatar = screen.getByRole('img', { name: account.username })
-    act(() => avatar.focus())
-    const tooltip = document.getElementById(avatar.getAttribute('aria-describedby')!)
-    expect(tooltip?.dataset.open).toBe('true')
-    expect(tooltip?.textContent).toBe(`${account.username}. Times are shown in UTC.`)
+    expect(within(dock).queryByRole('img', { name: 'Screen wake lock status' })).toBeNull()
+    resize(375)
+    expect(request).toHaveBeenCalledTimes(1)
+    expect(release).not.toHaveBeenCalled()
   })
 
   it('opens the dock and column at 375px and closes them after a choice', async () => {
@@ -777,13 +1259,13 @@ describe('command center navigation', () => {
     const drawer = screen.getByRole('dialog', { name: 'Druks navigation' })
     fireEvent.click(within(drawer).getByRole('link', { name: 'Studio' }))
     await waitFor(() => expect(drawer.hasAttribute('open')).toBe(false))
-    expect(window.location.pathname).toBe('/workflows')
+    expect(window.location.pathname).toBe('/agents')
 
     fireEvent.click(opener)
     const column = within(drawer).getByRole('navigation', { name: 'Studio pages' })
-    fireEvent.click(within(column).getByRole('link', { name: 'Agents' }))
+    fireEvent.click(within(column).getByRole('link', { name: 'Workflows' }))
     await waitFor(() => expect(drawer.hasAttribute('open')).toBe(false))
-    expect(window.location.pathname).toBe('/agents')
+    expect(window.location.pathname).toBe('/workflows')
   })
 
   it('gives the editor of a workflow to an admin and to no other account', async () => {
@@ -898,17 +1380,23 @@ describe('command center navigation', () => {
     const opener = screen.getByRole('button', { name: 'Open navigation' })
     fireEvent.click(opener)
     const drawer = screen.getByRole('dialog', { name: 'Druks navigation' })
-    fireEvent.click(within(drawer).getByRole('link', { name: 'Settings' }))
+    fireEvent.click(within(drawer).getByRole('link', { name: settingsLink }))
     await waitFor(() => expect(drawer.hasAttribute('open')).toBe(false))
     expect(screen.getByText('Settings form')).toBeTruthy()
-    expect(window.location.pathname).toBe('/settings/providers')
+    expect(window.location.pathname).toBe('/settings/personal')
   })
 
-  it('opens the Dashboard at the root', async () => {
+  it('opens an empty Inbox at the root with both destinations and no counts', async () => {
     renderApp('/')
-    expect(await screen.findByRole('heading', { name: 'Dashboard page' })).toBeTruthy()
+    await screen.findByRole('heading', { name: 'Nothing needs you' })
+    expect(screen.getByText('What needs you, what happened, and what is done.')).toBeTruthy()
+    expect(screen.getByText('When a workflow or an agent asks you something, the question shows here, and you answer it here.')).toBeTruthy()
+    expect(screen.getByRole('link', { name: 'Start a workflow' }).getAttribute('href')).toBe('/workflows')
+    expect(screen.getByRole('link', { name: 'Open Chat' }).getAttribute('href')).toBe('/chat')
+    expect(screen.getByRole('tab', { selected: true }).textContent).toBe('Needs you')
+    expect(screen.getByRole('tab', { name: 'Updates' })).toBeTruthy()
     expect(screen.getAllByRole('navigation')).toHaveLength(1)
-    expect(screen.getByRole('link', { current: 'page' }).textContent).toBe('Home')
+    expect(screen.getByRole('link', { current: 'page' }).textContent).toBe('Inbox')
   })
 
   it('opens Set up Druks at the root until the person is onboarded', async () => {
@@ -923,18 +1411,18 @@ describe('command center navigation', () => {
 
     fireEvent.click(await within(work).findByRole('link', { name: 'Notes' }))
     await screen.findByRole('heading', { name: 'Notes home' })
-    fireEvent.click(within(work).getByRole('link', { name: 'Home' }))
+    fireEvent.click(within(work).getByRole('link', { name: 'Inbox' }))
     expect(await screen.findByRole('heading', { name: `Conversation ${onboardingId}` })).toBeTruthy()
-    fireEvent.click(screen.getByRole('link', { name: 'Settings' }))
-    expect(window.location.pathname).toBe('/settings/providers')
+    fireEvent.click(screen.getByRole('link', { name: settingsLink }))
+    expect(window.location.pathname).toBe('/settings/personal')
   })
 
-  it('opens the Dashboard at the root for an onboarded person while Chat leads to Set up Druks', async () => {
+  it('opens the Inbox at the root for an onboarded person while Chat leads to Set up Druks', async () => {
     const onboarded = { ...onboarding, onboardingStepsDone: 1, onboardedAt: '2026-12-05T09:00:00Z' }
     vi.mocked(identityApi.me).mockResolvedValue(onboarded)
     renderApp('/', onboarded)
 
-    expect(await screen.findByRole('heading', { name: 'Dashboard page' })).toBeTruthy()
+    expect(await screen.findByRole('heading', { name: 'Inbox' })).toBeTruthy()
     expect(screen.getByRole('link', { name: 'Chat' }).getAttribute('href')).toBe(`/chat/${onboardingId}`)
   })
 
@@ -1047,14 +1535,12 @@ describe('command center navigation', () => {
     }))
     vi.mocked(api.listApps).mockResolvedValueOnce([...roster, ...apps])
     renderApp()
-    await screen.findByRole('link', { name: 'Department 39 With A Long App Name' })
-    openAllApps()
+    const list = openAllApps()
+    await list.findByRole('link', { name: /Department 39 With A Long App Name/ })
     fireEvent.change(screen.getByRole('searchbox', { name: 'Find an app' }), {
       target: { value: 'department 39' },
     })
-    expect(
-      within(screen.getByRole('dialog', { name: 'All apps' })).getAllByRole('link'),
-    ).toHaveLength(1)
-    expect(screen.getByRole('link', { name: 'Settings' })).toBeTruthy()
+    expect(list.getAllByRole('link')).toHaveLength(1)
+    expect(screen.getByRole('link', { name: settingsLink })).toBeTruthy()
   })
 })

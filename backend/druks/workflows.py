@@ -217,7 +217,7 @@ if TYPE_CHECKING:
 
     from druks.browser.sessions import BrowserSession
     from druks.harnesses.base import Harness
-    from druks.manifests.spec import WorkflowPart
+    from druks.manifests.spec import Watcher, WorkflowPart
     from druks.sandbox.datastructures import AgentResult
     from druks.sandbox.host import Host
     from druks.services.base import ServiceField
@@ -1023,9 +1023,7 @@ async def _emit_run_event(
             # columns of the row. A read of one of them is then implicit IO.
             key = run.subject_key
             gate = run.input_gate if state == RunState.RUNNING and result else None
-            approves = None
-            if gate and run.input_request:
-                approves = run.input_request.get("approves")
+            answered = run.input_request if gate else None
             # A run that leaves its question closes the question's messages. A park whose
             # step runs again already finds its own gate. A park then never closes one.
             if run.input_gate and state != RunState.PARKED:
@@ -1040,20 +1038,22 @@ async def _emit_run_event(
                 await status.follow(run, state=state)
                 await queue_status_send(status)
             # A framework cron with no subject is plumbing. It gets no feed entry. A routine
-            # start records none either. Its signal still publishes.
+            # start records none either. Its signal still publishes. The Inbox lists each
+            # answer, so a question and its answer are events also without a subject.
+            question = run.input_request if state == RunState.PARKED else answered
+            payload = {"run": run.id, "kind": run.kind}
+            if question or (subject and (result or state != RunState.RUNNING)):
+                payload = await _log_run_event(
+                    session,
+                    run,
+                    state=state,
+                    subject=subject,
+                    key=key,
+                    result=result,
+                    gate=gate,
+                    approves=answered.get("approves") if answered else None,
+                )
             if subject:
-                payload = {"run": run.id, "kind": run.kind}
-                if result or state != RunState.RUNNING:
-                    payload = await _log_run_event(
-                        session,
-                        run,
-                        state=state,
-                        subject=subject,
-                        key=key,
-                        result=result,
-                        gate=gate,
-                        approves=approves,
-                    )
                 return {"kind": run.kind, "subject": subject, "payload": payload}
 
     transition = await DBOS.run_step_async(
@@ -1085,7 +1085,7 @@ async def _log_run_event(
     session: AsyncSession,
     run: Run,
     state: RunState,
-    subject: dict,
+    subject: dict | None,
     key: str | None,
     result=None,
     gate: str | None = None,
@@ -1101,7 +1101,8 @@ async def _log_run_event(
     if gate or state == RunState.PARKED:
         facts["input_requested_at"] = run.input_requested_at.isoformat()
     if state == RunState.PARKED:
-        facts["input_request"] = run.input_request
+        # ``get_ask`` names the document of the review. A later round can replace it.
+        facts["input_request"] = await run.get_ask() if run.input_request else None
     if run.failure:
         facts["failure"] = run.failure
     if run.failure_code:
@@ -1124,7 +1125,8 @@ async def _log_run_event(
         run=run.id,
         kind=run.kind,
         facts=facts,
-        app=run.app,
+        # A question without a row has no entry in the app's Activity.
+        app=run.app if subject else None,
     )
     return payload
 
@@ -1327,6 +1329,8 @@ class Workflow:
     # The workflow of the manifest file that declares this class. None for a class of Python
     # and for the workflow of a Watcher file.
     manifest: ClassVar["WorkflowPart | None"] = None
+    # The Watcher file that declares this class. None for every other workflow.
+    watcher: ClassVar["Watcher | None"] = None
     # What this workflow's runs are about, written ``subject = WorkItem`` on the
     # subclass. None for a workflow about nothing, which declares no subject.
     subject = _DeclaredSubject(None)
@@ -2165,7 +2169,7 @@ class Workflow:
         is_called: bool = False,
     ) -> str:
         """What ``start`` does, from the identity and the key of the subject. It reads no
-        row of the subject, so a replay takes the same path when the row is gone.
+        row of the subject, so a replay takes the same path when the row is deleted.
         ``is_called`` marks the start of a ``uses`` step."""
         if _in_step.get():
             raise WorkflowError(
@@ -2226,7 +2230,7 @@ class Workflow:
             started_by = None
             delivery = current_delivery.get()
             if starter := current_workflow.get(None):
-                started_by = "watcher" if "watcher" in vars(type(starter)) else "workflow"
+                started_by = "watcher" if starter.watcher else "workflow"
                 # A start stamps the depth of a run once, and a retry copies it, so a replay
                 # reads the same number.
                 depth = 1 + (

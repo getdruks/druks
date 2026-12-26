@@ -48,13 +48,13 @@ A step is also done when a later step is done. So the second and third steps are
 done when a run starts from the conversation. A teammate has two steps: see
 [Set up Druks for a teammate](#set-up-druks-for-a-teammate).
 
-Druks requires only the first step. Until it is done, the Dashboard opens Set up Druks,
-because the Dashboard has nothing for a person with no model. Druks keeps the time when
-you finish that step. That time is your first message in Set up Druks, or the message
-that Druks writes there when your model connects. After that, the Dashboard opens as
-usual. Until the last step is done, **Chat** in the dock leads to Set up Druks. Every
-other page stays as it is. Set up Druks runs on the Chat Bot, with a setup instruction
-that Druks ships. After the last step, it stays in Chat as any other conversation.
+Druks requires only the first step. Until you finish it, **Inbox** opens
+Set up Druks. Druks records the time of your first message in Set up Druks
+or the message that Druks writes there when your model connects. After that,
+Druks opens the Inbox. Until the last step is done, **Chat** in the dock
+leads to Set up Druks. Every other page stays as it is. Set up Druks runs
+on the Chat Bot, with a setup instruction that Druks ships. After the last
+step, it stays in Chat as any other conversation.
 
 ### Connect a model
 
@@ -182,15 +182,15 @@ The run reports in the conversation: see
 [Read replies and tool calls](#read-replies-and-tool-calls). Its status shows there and
 follows the run. A run that reports no status, such as a task of your own, shows a line
 while it runs. When the run waits for an approval, the agent asks you in the
-conversation: see [Agent access](#agent-access). The run also shows on the
-[Dashboard](concepts.md#current-work-on-the-dashboard).
+conversation: see [Agent access](#agent-access). You can also answer its questions
+in the [Inbox](concepts.md#inbox).
 
 When the run starts, every step is done. In its next reply, the agent asks
 **What next?** with three choices:
 
 - **Get asked in Slack**: "Connect Slack, then answer from Slack."
 - **Add a schedule**: "Run a workflow on a timetable."
-- **Show me the Dashboard**: "This conversation stays here in Chat."
+- **Show me the Inbox**: "This conversation stays here in Chat."
 
 The agent leaves out **Get asked in Slack** when `druks.toml` switches Slack off.
 
@@ -346,7 +346,7 @@ for `start_conversation`. Other tools run as in Chat.
 The preview stays out of Chat's list, agent activity and weekly cost, and the
 agent page's chats and waiting work. It also stays out of access warnings, delete
 counts, channel routing, and reminders. Its turns still have cost records. Its runs
-can report into the preview and remain in Activity and the Dashboard.
+can report into the preview. The Inbox lists their open questions.
 
 ### Save or delete an agent
 
@@ -356,7 +356,7 @@ dialog counts everyone's conversations, schedules, and live runs.
 A delete stops running, waiting, and queued runs, live chat turns, and schedules.
 The agent, its conversations, and its schedules keep their rows and links with a
 `deleted_at` timestamp. They leave all lists and lookups. Reminders send nothing
-into a deleted conversation. Runs stay in Activity. Their reports start no chat turn.
+into a deleted conversation. Runs keep their pages. Their reports start no chat turn.
 Druks refuses new messages and run retries for a deleted conversation. An open Chat
 page shows that the agent was deleted. Its messages and files are no longer available.
 The Slack channel, the WhatsApp number, the agent name, and its slug become free. There is
@@ -438,7 +438,7 @@ none, it opens a new chat. Its owner can select **Edit**, or **Delete** in the m
 For a public agent, an admin can too.
 
 Each run that waits for you has an **Answer** link. These links use the
-[Dashboard's waiting rule](concepts.md#current-work-on-the-dashboard).
+[waiting rule of the Inbox](concepts.md#inbox).
 
 Below [Schedules](#schedules), **Your chat** shows the title of your current
 chat and the first line of the agent's last reply. **Older chats** shows your
@@ -1240,8 +1240,9 @@ When the agent finds that the site signed the profile out, it calls
 `browser_sign_in` with the address of the page that it needs. The browser stays
 open. On the person's own profile, the profile becomes Stale. The reply then
 shows the card with **Sign in**. A shared profile does not change. The admins
-get a notification, at most one a day for each profile. Its link opens the
-login window of the profile. The agent tells the person so. The person can also
+get a notification, at most one a day for each profile until an admin signs in
+to the profile again. Its link opens the login window of the profile. The agent
+tells the person so. The person can also
 make a profile of their own with **New profile**.
 
 Only a signed-in person gets a browser: in the web chat, and in a channel where
@@ -1799,8 +1800,8 @@ handles, because Twilio ignores the voice URL of such a number.
 
 A phone number has no admin. No agent turn runs on a call. When a call
 starts a run that asks a question, an account that can use the app can answer
-it. The Dashboard does not show these runs, because they belong to the number's
-bot account.
+it. The Inbox does not list these questions. They belong to the bot account of
+the number.
 
 **Remove** clears the number's voice URL in Twilio. Druks stops answering
 its calls. The number and its calls stay as history. If you link the number

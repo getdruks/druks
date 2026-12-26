@@ -175,7 +175,7 @@ def page(
 ) -> Callable[[PageFunction], PageRoute]:
     """Declare a top-level page at ``path``. The label defaults to the function
     name with its underscores as spaces. ``subject`` selects this page for that
-    subject type's Dashboard decisions. Its route must have one ID parameter."""
+    subject type's questions in the Inbox. Its route must have one ID parameter."""
 
     def declare(function: PageFunction) -> PageRoute:
         return _declare(PageRoute(path, function, label=label, subject=subject))

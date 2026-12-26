@@ -1209,7 +1209,7 @@ class Installation:
                     "An app has no picture field. Put 'image' on a file of a record.",
                 )
             if field.is_counted:
-                yield from self.check_counted_field(field, key, None, records)
+                yield from self.check_counted_field(field, key, holder=None, records=records)
             else:
                 yield (
                     key,
@@ -2081,7 +2081,13 @@ class Installation:
     def check_workflow_file(self, workflow):
         """Check one Workflow file, which belongs to no app and has no record."""
         yield from self.check_workflow(
-            workflow, "", None, {}, workflow.instructions, {}, workflow.name
+            workflow,
+            place="",
+            record=None,
+            records={},
+            instructions=workflow.instructions,
+            named={},
+            kind=workflow.name,
         )
         yield from self.check_no_file(
             [
@@ -2100,8 +2106,8 @@ class Installation:
             ],
             "a Workflow file",
         )
-        yield from self.check_finished(workflow, "", None, {}, {})
-        yield from self.check_events_of_people(workflow, "", None, {})
+        yield from self.check_finished(workflow, place="", record=None, records={}, named={})
+        yield from self.check_events_of_people(workflow, place="", record=None, records={})
         yield from self.check_instructions(workflow.instructions, [workflow], {})
 
     def check_workflow(self, workflow, place, record, records, instructions, named, kind):
@@ -3396,6 +3402,23 @@ def read_service_watchers(manifests: dict[Path, spec.Manifest]) -> dict[Path, sp
     return watchers
 
 
+def list_shape_refusals(error: pydantic.ValidationError) -> list[str]:
+    """Each refusal of a file with the wrong shape: the key, then the reason."""
+    refusals = []
+    for refusal in error.errors():
+        # The first place of a refusal inside a file is its kind, which is not a key
+        # of the file.
+        key = ".".join(str(place) for place in refusal["loc"][1:])
+        reason = refusal["msg"]
+        if refusal["type"] == "extra_forbidden":
+            reason = (
+                f"The format has no key '{refusal['loc'][-1]}' here. Remove the key, or "
+                "correct its name."
+            )
+        refusals.append(": ".join(filter(None, [key, reason])))
+    return refusals
+
+
 def check_manifests(
     paths: list[Path], installation: Path | None = None, lint: bool = False
 ) -> dict[Path, spec.Manifest]:
@@ -3431,17 +3454,7 @@ def check_manifests(
         except yaml.YAMLError as error:
             refusals.append(f"{path}: {' '.join(str(error).split())}")
         except pydantic.ValidationError as error:
-            for refusal in error.errors():
-                # The first place of a refusal inside a file is its kind, which is
-                # not a key of the file.
-                key = ".".join(str(place) for place in refusal["loc"][1:])
-                reason = refusal["msg"]
-                if refusal["type"] == "extra_forbidden":
-                    reason = (
-                        f"The format has no key '{refusal['loc'][-1]}' here. Remove the "
-                        "key, or correct its name."
-                    )
-                refusals.append(": ".join(filter(None, [str(path), key, reason])))
+            refusals.extend(f"{path}: {refusal}" for refusal in list_shape_refusals(error))
     if not refusals:
         refusals = register_named_services(manifests)
     if not refusals:

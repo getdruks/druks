@@ -21,6 +21,8 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from druks.core.utils.time import ensure_utc
 from druks.exceptions import LockHeldError
 from druks.locks import lock
+from druks.notifications.datastructures import LoginNoticeReason
+from druks.notifications.models import Notification
 from druks.notifications.outbox import notify_account
 from druks.redis import get_client
 from druks.sandbox import gate
@@ -408,11 +410,16 @@ class Provider:
                     # subscription so the provider reads as disconnected — the
                     # UI shows Reconnect and the next tick has no row to hammer.
                     await row.revoke("invalid_grant")
+                    # A warning that this login expires asks for the same sign-in.
+                    await Notification.resolve_notices(
+                        session, account=None, subscription_id=row.id
+                    )
                     # The notification commits with the revoke, so neither goes alone.
                     await notify_account(
                         session,
                         row.account_id,
-                        reason="subscription.disconnected",
+                        reason=LoginNoticeReason.SUBSCRIPTION_DISCONNECTED,
+                        subscription_id=row.id,
                         body=SUBSCRIPTION_DISCONNECTED_MESSAGE.format(provider=cls.label),
                         path="/settings/providers",
                     )

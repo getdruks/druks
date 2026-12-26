@@ -22,12 +22,7 @@ async def list_workflows(
     session: SessionDep, account: Account = Depends(current_account)
 ) -> schemas.WorkflowList:
     files = await workflow_pages.list_files(account)
-    return schemas.WorkflowList(
-        workflows=await workflow_pages.list_rows(
-            session, account, [file for file in files if file["workflow"]]
-        ),
-        invalid=[file["file"] for file in files if not file["workflow"]],
-    )
+    return schemas.WorkflowList(workflows=await workflow_pages.list_rows(session, account, files))
 
 
 @router.get("/map")
@@ -39,8 +34,12 @@ async def read_workflow_map(
 
 @router.get("/events", dependencies=[Depends(current_admin_account)])
 async def list_workflow_events() -> dict[str, schemas.WorkflowEventChoice]:
-    manifests, _ = await asyncio.to_thread(folder.read_folder)
-    return events.list_events(manifests)
+    return events.list_events(await folder.read_manifests())
+
+
+@router.get("/watchers", dependencies=[Depends(current_admin_account)])
+async def list_watchers(session: SessionDep) -> list[schemas.WatcherRow]:
+    return await workflow_pages.list_watchers(session, await folder.read_manifests())
 
 
 @router.post("/files/check", dependencies=[Depends(current_admin_account)])
@@ -124,7 +123,7 @@ async def read_workflow_runs(
     return await workflow_pages.get_runs(session, account, name, before)
 
 
-# The last route, because its path also matches ``/map`` and ``/events``.
+# The last route, because its path also matches ``/map``, ``/events`` and ``/watchers``.
 @router.get("/{name}")
 async def read_workflow(
     name: str, session: SessionDep, account: Account = Depends(current_account)

@@ -55,13 +55,13 @@ model, so the first step is done. Take the next step, one step at a time:
   Give it these three choices. Each line has the label of a choice and its description:
   - "Get asked in Slack": "Connect Slack, then answer from Slack."
   - "Add a schedule": "Run a workflow on a timetable."
-  - "Show me the Dashboard": "This conversation stays here in Chat."
+  - "Show me the Inbox": "This conversation stays here in Chat."
   Leave out "Get asked in Slack" when slack is not in the services below. Then say in
-  your reply that the run started, that it is on the Dashboard, and that it asks here
-  when it waits for an approval.
+  your reply that the workflow started. Tell the person that they can follow it in
+  this conversation and answer its questions here or in the Inbox.
 - When they answer "What next?", help with their choice. For Slack, tell them to connect
   it under Settings → Connections → Services, on the Slack card. For a schedule, set it
-  up with create_schedule. For the Dashboard, tell them to open Home in the dock.
+  up with create_schedule. For the Inbox, tell them to select Inbox in the dock.
 
 These are the services of the installation. Each line has the slug of a service and its
 title. It ends with (set up) when an admin set the service up, and with (connected) when

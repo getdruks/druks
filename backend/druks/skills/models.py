@@ -2,7 +2,7 @@ from collections.abc import Collection
 from datetime import datetime
 from pathlib import Path
 
-from sqlalchemy import Boolean, ForeignKey, String, select
+from sqlalchemy import Boolean, ForeignKey, Select, String, select
 from sqlalchemy.ext.asyncio import AsyncSession
 from sqlalchemy.orm import Mapped, mapped_column, relationship
 
@@ -11,7 +11,7 @@ from druks.locks import lock
 from druks.models import Base
 from druks.skills.constants import COLLECTION_LOCK_PREFIX
 from druks.skills.datastructures import InstalledSkill
-from druks.skills.install import fetch_collection, parse_source, remove_files
+from druks.skills.install import FETCH_ERRORS, fetch_collection, parse_source, remove_files
 
 # The source of a collection that an admin uploaded, before the name of its folder.
 UPLOAD_SOURCE_PREFIX = "upload:"
@@ -22,6 +22,10 @@ class SkillCollection(Base, Uuid7Pk):
 
     name: Mapped[str] = mapped_column(String)
     source: Mapped[str] = mapped_column(String, unique=True)
+    # The cause and the time of the last sync, when it failed. The Inbox lists the
+    # collection for as long as it has them.
+    sync_failure: Mapped[str | None]
+    sync_failed_at: Mapped[datetime | None]
     created_at: Mapped[datetime] = mapped_column(default=Base.utc_now)
     updated_at: Mapped[datetime] = mapped_column(default=Base.utc_now, onupdate=Base.utc_now)
 
@@ -35,6 +39,16 @@ class SkillCollection(Base, Uuid7Pk):
     @classmethod
     async def list_all(cls, session: AsyncSession) -> list["SkillCollection"]:
         return list((await session.execute(select(cls).order_by(cls.name))).scalars())
+
+    @classmethod
+    def select_sync_failures(cls) -> Select:
+        """Each collection whose last sync failed."""
+        return select(
+            cls.id.label("collection"),
+            cls.name.label("title"),
+            cls.sync_failed_at.label("at"),
+            cls.sync_failure,
+        ).where(cls.sync_failure.is_not(None))
 
     @classmethod
     async def get_for_source(cls, session: AsyncSession, source: str) -> "SkillCollection | None":
@@ -52,14 +66,13 @@ class SkillCollection(Base, Uuid7Pk):
                 source_host, source_repo = parse_source(collection.source)
                 if source_host == host and source_repo.lower() == repo.lower():
                     return collection
-        return None
 
     @classmethod
     async def sync(
         cls, session: AsyncSession, collection_id: str, skills_dir: Path
     ) -> "SkillCollection | None":
         """Read the repository of the collection again and take its skills. None when the
-        collection is gone. Each sync and removal of a collection commits before it lets the
+        collection is deleted. Each sync and removal of a collection commits before it lets the
         next one start, so the next reads the skills and files that it left."""
         async with lock(f"{COLLECTION_LOCK_PREFIX}{collection_id}"):
             collection = await session.get(cls, collection_id, populate_existing=True)
@@ -67,7 +80,15 @@ class SkillCollection(Base, Uuid7Pk):
                 reserved_names = await Skill.installed_names(session) - {
                     skill.name for skill in collection.skills
                 }
-                contents = await fetch_collection(collection.source, skills_dir, reserved_names)
+                try:
+                    contents = await fetch_collection(collection.source, skills_dir, reserved_names)
+                except FETCH_ERRORS as error:
+                    collection.sync_failure = str(error)
+                    collection.sync_failed_at = cls.utc_now()
+                    await session.commit()
+                    raise
+                collection.sync_failure = None
+                collection.sync_failed_at = None
                 await collection.replace_skills(contents.skills)
                 await session.commit()
         return collection
@@ -96,7 +117,7 @@ class SkillCollection(Base, Uuid7Pk):
 
     async def replace_skills(self, installed: list[InstalledSkill]) -> None:
         """Take the skills of a new read of the source. A kept skill keeps its Enabled
-        switch, and a skill that is gone loses its files."""
+        switch, and a skill that the source deleted loses its files."""
         installed_skills = {skill.name: skill for skill in installed}
         for skill in list(self.skills):
             installed_skill = installed_skills.pop(skill.name, None)

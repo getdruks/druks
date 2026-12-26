@@ -3,7 +3,6 @@ import {
   useEffect,
   useId,
   useLayoutEffect,
-  useMemo,
   useRef,
   useState,
   type ComponentType,
@@ -41,8 +40,6 @@ import type {
   UpdateSettingsRequest,
 } from '../api/types'
 import { appHome, appLabel } from '../apps/registry'
-import { useTicker } from '../lib/useTicker'
-import { absTime } from '../lib/format'
 import { harnessColors } from '../lib/harnessColors'
 import { useThemePreference } from '../lib/preferences'
 import { AppPathContext } from '../lib/shell'
@@ -80,17 +77,23 @@ import {
   type UnsavedForm,
 } from './settings'
 
-const SECTIONS: { id: string; label: string; group: string; icon: LucideIcon }[] = [
-  { id: 'providers', label: 'Providers', group: 'AI execution', icon: Cpu },
+const SECTIONS: { id: string; label: string; group: string; icon: LucideIcon; description?: string }[] = [
+  {
+    id: 'personal', label: 'Preferences', group: 'Personal', icon: SlidersHorizontal,
+    description: 'How Druks shows things to you, and where it sends your notifications.',
+  },
+  { id: 'api-tokens', label: 'API tokens', group: 'Personal', icon: KeyRound },
+  { id: 'phones', label: 'Phones', group: 'Personal', icon: Smartphone },
+  {
+    id: 'providers', label: 'Providers', group: 'AI execution', icon: Cpu,
+    description: 'Connect the accounts your agents use.',
+  },
   { id: 'instructions', label: 'Instructions', group: 'AI execution', icon: ScrollText },
   { id: 'connections', label: 'Connections', group: 'Tools & access', icon: LinkIcon },
   { id: 'mcp', label: 'MCP servers', group: 'Tools & access', icon: Server },
   { id: 'skills', label: 'Skills', group: 'Tools & access', icon: BookOpen },
   { id: 'people', label: 'People', group: 'Organization', icon: Users },
   { id: 'teams', label: 'Teams', group: 'Organization', icon: UsersRound },
-  { id: 'personal', label: 'Preferences', group: 'Personal', icon: SlidersHorizontal },
-  { id: 'api-tokens', label: 'API tokens', group: 'Personal', icon: KeyRound },
-  { id: 'phones', label: 'Phones', group: 'Personal', icon: Smartphone },
 ]
 
 const CONNECTION_TABS = [
@@ -147,16 +150,22 @@ export function SettingsPages({
     CONNECTION_TABS.find((tab) => tab.id === searchParams.get('tab'))?.id ?? 'services'
   const content = useRef<HTMLElement>(null)
   const [addingProvider, setAddingProvider] = useState(false)
-  const section = appName ? `apps/${appName}` : location.slice('/settings/'.length) || 'providers'
+  const [isSearchOpen, setIsSearchOpen] = useState(false)
+  const section = appName ? `apps/${appName}` : location.slice('/settings/'.length) || 'personal'
   const formPath = `${import.meta.env.BASE_URL.replace(/\/$/, '')}${appName ? `/apps/${appName}/settings` : '/settings'}`
   const queryClient = useQueryClient()
   const settingsQuery = useQuery({ queryKey: ['settings'], queryFn: api.getSettings })
   const personalQuery = useQuery({ queryKey: ['personalSettings'], queryFn: api.getPersonalSettings })
-  // Without a Slack connection the list fails, and the choice offers the direct message only.
+  const services = useQuery({
+    queryKey: ['services'],
+    queryFn: api.services,
+    enabled: section === 'personal' || isSearchOpen,
+  })
+  const isSlackConnected = services.data?.some((service) => service.slug === 'slack' && service.connected) ?? false
   const notificationChannelsQuery = useQuery({
     queryKey: ['notificationChannels'],
     queryFn: api.listNotificationChannels,
-    enabled: section === 'personal',
+    enabled: section === 'personal' && isSlackConnected,
     retry: false,
   })
   const appsQuery = useQuery({ queryKey: ['appSettings'], queryFn: api.getAppSettings })
@@ -208,11 +217,9 @@ export function SettingsPages({
   const [errors, setErrors] = useState<Record<string, string>>({})
   const [saving, setSaving] = useState(false)
   const [search, setSearch] = useState('')
-  const [isSearchOpen, setIsSearchOpen] = useState(false)
   const searchInput = useRef<HTMLInputElement>(null)
   const [visited, setVisited] = useState([section])
   if (!visited.includes(section)) setVisited([...visited, section])
-  const tick = useTicker()
   const confirmation = useRef<HTMLDialogElement>(null)
   const confirmationTitle = useId()
   const pending = useRef<(() => void) | null>(null)
@@ -244,11 +251,6 @@ export function SettingsPages({
       value !== personalQuery.data?.[field as keyof UpdatePersonalSettingsRequest],
     ),
   )
-  const timezones = useMemo(() => ['UTC', ...Intl.supportedValuesOf('timeZone')], [])
-  const clock = useMemo(() => {
-    void tick
-    return absTime(new Date().toISOString(), personalTimezone)
-  }, [tick, personalTimezone])
   const dirtyPages = [
     ...(Object.keys(personalChanges).length > 0 ? ['personal'] : []),
     ...(defaults && savedDefaults && JSON.stringify(defaults) !== JSON.stringify(savedDefaults)
@@ -307,10 +309,8 @@ export function SettingsPages({
   }
   const executionPage = isAdmin && (section === 'instructions' || Boolean(appName && ['instructions', 'bots'].includes(paneSection)))
   const Content = appName ? 'section' : 'main'
-  const title =
-    sections.find((entry) => entry.id === section)?.label ??
-    (app && validAppPage ? appLabel(app.name) : 'Settings')
-  const SectionIcon = sections.find((entry) => entry.id === section)?.icon
+  const currentSection = sections.find((entry) => entry.id === section)
+  const title = currentSection?.label ?? (app && validAppPage ? appLabel(app.name) : 'Settings')
   const formPage = (isAdmin && section === 'instructions') || section === 'personal' || Boolean(app && validAppPage && paneSection !== 'details')
   const executionChanged =
     defaults &&
@@ -327,8 +327,8 @@ export function SettingsPages({
   )
 
   useEffect(() => {
-    if (location === '/settings') navigate('/settings/providers', { replace: true })
-    if (location === '/settings/general') navigate('/settings/personal', { replace: true })
+    if (location === '/settings' || location === '/settings/general')
+      navigate('/settings/personal', { replace: true })
     const movedApp = /^\/settings\/apps\/([^/]+)/.exec(location)?.[1]
     if (movedApp) navigate(`/apps/${movedApp}/settings`, { replace: true })
   }, [location, navigate])
@@ -510,6 +510,7 @@ export function SettingsPages({
     label: entry.label, owner: entry.group, kind: 'Section', terms: '',
     path: `/settings/${entry.id}`,
   })).concat(Object.values(SETTINGS_FIELDS).filter((field) =>
+    (field !== SETTINGS_FIELDS.notifications || isSlackConnected) &&
     sections.some((entry) => entry.id === field.section),
   ).map((field) => ({
     label: field.label, owner: sections.find((entry) => entry.id === field.section)!.label,
@@ -547,7 +548,7 @@ export function SettingsPages({
       // Drop the query after the focus, so a data refresh does not focus again.
       navigate(location, { replace: true })
     }
-  }, [active, fieldTarget, location, navigate, executionReady, appsQuery.data, settingsQuery.data, personalQuery.data])
+  }, [active, fieldTarget, location, navigate, executionReady, appsQuery.data, settingsQuery.data, personalQuery.data, isSlackConnected])
 
   return (
     <div
@@ -625,8 +626,12 @@ export function SettingsPages({
             />
           </label>
           {[...new Set(sections.map((entry) => entry.group))].map((group) => (
-            <div key={group} className="settings-navigation" role="group" aria-label={group}>
-              <div className="sidebar-group-title">{group}</div>
+            <div key={group} className="settings-navigation" role="group" aria-label={group === 'Personal' ? account.username : group}>
+              {group === 'Personal' ? (
+                <div className="nv-who" title={account.username}>{account.username}</div>
+              ) : (
+                <div className="sidebar-group-title">{group}</div>
+              )}
               {sections.filter((entry) => entry.group === group).map((entry) => (
                 <Link
                   key={entry.id}
@@ -677,8 +682,8 @@ export function SettingsPages({
           ) : section !== 'teams' && <PageHeading
             className="settings-page-heading"
             title={title}
-            description={appName && app ? app.description : section === 'providers' ? 'Connect the accounts your agents use.' : undefined}
-            icon={appName || !SectionIcon ? undefined : <SectionIcon aria-hidden="true" />}
+            description={app?.description ?? currentSection?.description}
+            icon={currentSection && <currentSection.icon aria-hidden="true" />}
             headingRef={heading}
             titleTabIndex={-1}
             actions={appName ? headingActions : isAdmin && section === 'providers' ? (
@@ -823,12 +828,10 @@ export function SettingsPages({
                   setNotificationChannelId={(value) =>
                     setPersonalEdits((current) => ({ ...current, notificationChannelId: value }))
                   }
-                  notificationChannels={notificationChannelsQuery.data ?? []}
+                  notificationChannels={isSlackConnected ? notificationChannelsQuery.data ?? [] : null}
                   chatSubscription={personalChatSubscription}
                   setChatSubscription={(value) => setPersonalEdits((current) => ({ ...current, chatSubscription: value }))}
                   subscriptions={subscriptionsQuery.data ?? []}
-                  timezones={timezones}
-                  clock={clock}
                   busy={saving}
                 />
               )}

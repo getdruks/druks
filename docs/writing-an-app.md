@@ -1733,8 +1733,7 @@ outputs that no chat started gets a
   Slack channel and no linked Slack account. Druks sends no message. It does
   not send the status of a chat to the account instead.
 
-The first report posts the message. Each later report edits it. The bell in the
-dashboard does not show a status, because the workflow changes it in place.
+The first report posts the message. Each later report edits it in place.
 
 ### How Druks sends the edits
 
@@ -3424,9 +3423,9 @@ actions, and liveness.
 ## Frontends
 
 An installed app is visible in the dashboard without a custom UI. The shell
-reads the installed roster from `/api/apps`. It gives each app generic pages,
-and a tile in the dock until the person
-[changes the dock](configuration.md#personal-and-installation-settings).
+reads the installed roster from `/api/apps`. It gives each app generic pages.
+A person can [pin the app to the dock](configuration.md#personal-and-installation-settings)
+in **All apps**.
 Each subject type gets a board. Each subject
 gets a page with its timeline, transcripts, and gate controls. The subject
 summary fields form the board row.

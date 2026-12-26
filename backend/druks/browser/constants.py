@@ -20,7 +20,7 @@ RECORDINGS_LISTED = 100
 # The player waits no longer than this between two entries, so nobody watches a still page.
 MAX_PLAYED_GAP_SECONDS = 3
 # An agent call's browser keeps its state only in this Redis record, under the call's
-# key. The tools refuse the key once the record is gone.
+# key. The tools refuse the key once the record is deleted.
 AGENT_BROWSER_KEY_PREFIX = "agent_browser:"
 # The browser of a chat ends this long after its last tool call: its Redis key lapses.
 CHAT_BROWSER_IDLE_SECONDS = 15 * 60
@@ -139,11 +139,11 @@ SIGNED_OUT_SHARED_STEP_MESSAGE = (
     "Druks asks no person now, and the step does not start again. Do the task without the "
     "sign-in, or say in your answer that the site needs one."
 )
-SIGNED_OUT_REASON = "browser.shared_profile_signed_out"
 SIGNED_OUT_NOTIFICATION = (
     "An agent found the shared browser profile for {site} signed out. Log in to it again."
 )
 # The admins get one notification for a shared profile in this time, however many agents
-# find it signed out. The key of the profile in Redis keeps the time.
+# find it signed out. The key of the profile in Redis keeps the time, until a person
+# signs in to the profile again.
 SIGNED_OUT_NOTICE_KEY_PREFIX = "browser_profile_signed_out:"
 SIGNED_OUT_NOTICE_SECONDS = 24 * 60 * 60

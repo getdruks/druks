@@ -50,6 +50,7 @@ SESSION_ONLY_API_ROUTES = {
     ("POST", "/api/chat/conversations/{conversation_id}/messages"),
     ("POST", "/api/chat/conversations/{conversation_id}/messages/{message_id}/retry"),
     ("POST", "/api/chat/conversations/{conversation_id}/cancel"),
+    ("POST", "/api/chat/conversations/{conversation_id}/read"),
     ("GET", "/api/chat/onboarding/model/sign-ins/anthropic"),
     ("POST", "/api/chat/onboarding/model/sign-ins/anthropic/code"),
     ("POST", "/api/chat/onboarding/model/sign-ins/anthropic/token"),
@@ -114,6 +115,7 @@ ADMIN_API_ROUTES = {
     ("PUT", "/api/teams/{team_id}"),
     ("DELETE", "/api/teams/{team_id}"),
     ("GET", "/api/workflows/map"),
+    ("GET", "/api/workflows/watchers"),
     ("GET", "/api/workflows/events"),
     ("GET", "/api/workflows/files/{file_name}"),
     ("POST", "/api/workflows/files"),
@@ -180,7 +182,7 @@ TOKEN_WRITE_API_ROUTES = {
     ("DELETE", "/api/mcp-servers/{name}/headers/me"),
     ("POST", "/api/mcp-servers/{name}/connect/me"),
     ("PUT", "/api/mcp-servers/{name}/headers/me"),
-    ("POST", "/api/notifications/read"),
+    ("POST", "/api/notifications/{notification_id}/read"),
     ("POST", "/api/rig/provision"),
     ("POST", "/api/runs/{run}/cancel"),
     ("POST", "/api/runs/{run}/resume"),
@@ -244,6 +246,7 @@ DUAL_GATED_API_PATHS = {
     "/api/chat/conversations/{conversation_id}/messages",
     "/api/chat/conversations/{conversation_id}/messages/{message_id}/retry",
     "/api/chat/conversations/{conversation_id}/cancel",
+    "/api/chat/conversations/{conversation_id}/read",
     "/api/chat/onboarding/model/sign-ins/anthropic",
     "/api/chat/onboarding/model/sign-ins/anthropic/code",
     "/api/chat/onboarding/model/sign-ins/anthropic/token",
@@ -351,7 +354,7 @@ async def test_a_conversation_of_another_account_is_refused(druks_db, tmp_path):
     with header_client(tmp_path) as client:
         refusals = [
             client.get(path, headers=headers).json()
-            for path in ("/api/notifications", "/api/field_notes/notes")
+            for path in ("/api/inbox/needs-you", "/api/field_notes/notes")
         ]
 
     refusal = {"error": "HTTP_404", "detail": "Conversation not found."}

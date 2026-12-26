@@ -1,8 +1,10 @@
 /* The Workflows pages and the Schedules page. */
 .wf-hidden { position: absolute; width: 1px; height: 1px; overflow: hidden; clip-path: inset(50%); white-space: nowrap; }
 
+.wf-page .app-page-heading { margin-bottom: 0; }
 /* One group of the list: a heading, then its rows. */
 .wf-group { margin-top: 36px; }
+.wf-group:has(.wf-table--all) { margin-top: 28px; }
 .wf-group-head { display: flex; align-items: baseline; gap: 8px; margin: 0 0 12px; padding-inline: 2px; }
 .wf-group-head h2 { margin: 0; font-size: var(--druks-typography-section-size); font-weight: 500; line-height: var(--druks-typography-section-line-height); }
 .wf-group-head h2 span { margin-left: 4px; color: var(--druks-color-text-tertiary); font-size: 13px; font-weight: 400; }
@@ -17,6 +19,8 @@
 .wf-table tbody tr { position: relative; }
 .wf-table tbody tr:hover > * { background: var(--druks-color-selection-surface); }
 .wf-name { color: var(--druks-color-text-primary); font-size: 15px; font-weight: 500; text-decoration: none; }
+button.wf-name { padding: 0; border: 0; background: none; font-family: inherit; line-height: inherit; text-align: left; cursor: pointer; }
+.wf-watchers .wf-sub { white-space: normal; overflow-wrap: anywhere; }
 /* The whole row opens the workflow. */
 :is(.wf-table, .wf-plist) .wf-name::after { position: absolute; inset: 0; content: ''; }
 .wf-name:focus-visible { outline: 2px solid var(--druks-color-accent); outline-offset: 3px; border-radius: 2px; }
@@ -141,7 +145,6 @@ a.druks-choice-card, a.druks-choice-card:hover { color: var(--druks-color-text-p
 .wf-file-head code { overflow-wrap: anywhere; }
 .wf-file-head a { margin-left: auto; }
 .wf-valid { display: flex; align-items: center; gap: 8px; font-size: 13px; }
-.wf-tabs { margin-top: 20px; }
 .wf-tabs a { text-decoration: none; }
 .wf-map-alerts { margin: 18px 2px 0; color: var(--druks-color-text-tertiary); font-size: 14px; }
 .wf-map-alerts a { color: var(--druks-color-status-danger); font-weight: 500; text-underline-offset: 3px; }
@@ -387,10 +390,16 @@ dialog.wf-alarm { padding: 0; }
 .wf-alarm dd { margin: 0; }
 .wf-alarm dd b { color: var(--druks-color-status-danger); font-weight: 500; }
 .wf-alarm dd p { margin: 2px 0 0; color: var(--druks-color-text-secondary); font-size: 13px; }
+dialog.nv-watch { width: min(460px, calc(100vw - 48px)); }
+.nv-watch dl { gap: 14px; }
+.nv-watch dl > div { grid-template-columns: 104px minmax(0, 1fr); }
+.nv-watch dt { color: var(--druks-color-text-secondary); }
+.nv-watch dd p { margin-top: 4px; font-size: 13.5px; overflow-wrap: anywhere; }
 
 @media (max-width: 1199px) {
   .wf-table { min-width: 700px; }
-  .wf-table--all tr > :is(:nth-child(3), :nth-child(5)) { display: none; }
+  .wf-table--all:not(.wf-watchers) tr > :is(:nth-child(3), :nth-child(5)) { display: none; }
+  .wf-watchers .wf-line { white-space: normal; overflow-wrap: anywhere; }
   .wf-table .wf-state { align-items: flex-start; white-space: normal; }
   .wf-table .wf-with-icon .wf-line { white-space: normal; }
   .wf-examples { grid-template-columns: repeat(2, minmax(0, 1fr)); }
@@ -405,7 +414,14 @@ dialog.wf-alarm { padding: 0; }
   .wf-agenda header { display: flex; align-items: baseline; gap: 10px; padding: 6px 12px 4px; }
 }
 @media (max-width: 649px) {
-  .wf-table-box { display: none; }
+  .wf-table-box:not(:has(.wf-watchers)) { display: none; }
+  .wf-watchers { display: block; min-width: 0; }
+  .wf-watchers thead { display: none; }
+  .wf-watchers tbody { display: block; }
+  .wf-watchers tr { display: grid; grid-template-columns: minmax(0, 1fr) auto; gap: 4px 12px; padding: 14px; }
+  .wf-watchers tr + tr { border-top: 1px solid var(--druks-color-border-default); }
+  .wf-watchers tbody :is(th, td) { grid-column: 1; height: auto; padding: 0; border: 0; }
+  .wf-watchers tr td:last-child { grid-column: 2; grid-row: 1; padding: 0; }
   .wf-plist { display: block; }
   .wf-group { margin-top: 28px; }
   .wf-attention li { grid-template-columns: 36px minmax(0, 1fr); gap: 10px 12px; padding: 14px; }

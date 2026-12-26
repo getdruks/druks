@@ -10,8 +10,8 @@ import { EmptyState } from '../components/EmptyState'
 import { MessageText } from '../components/MessageBar'
 import { RelTime } from '../components/RelTime'
 import { InAppReview } from '../components/RunControls'
-import { refreshDashboard } from '../lib/dashboard'
-import { calendarDaysSince } from '../lib/format'
+import { refreshInbox, updatesQuery } from '../lib/inbox'
+import { calendarDaysSince, httpUrl } from '../lib/format'
 import { useFormatters } from '../lib/preferences'
 import { ActionMessageContext } from '../lib/shell'
 import { useRawLocation } from '../lib/useRawLocation'
@@ -29,26 +29,38 @@ function isGateClosedError(error: unknown) {
   return error instanceof ApiError && [404, 409].includes(error.status)
 }
 
-export function WorkflowFailure({ status }: { status: SubjectStatus }) {
+export function RetryWorkflow({ run, label, primary }: { run: string; label: string; primary: boolean }) {
   const { app } = useContext(PagesContext)
   const { showMessage } = useContext(ActionMessageContext)
-  const { absTime } = useFormatters()
   const queryClient = useQueryClient()
+  const refresh = () => Promise.all([
+    queryClient.invalidateQueries({ queryKey: ['page', app], type: 'active' }),
+    queryClient.invalidateQueries({ queryKey: updatesQuery.queryKey }),
+  ])
   const retry = useMutation({
-    mutationFn: () => api.retryRun(status.run!),
+    mutationFn: () => api.retryRun(run),
     async onSuccess({ message }) {
-      await queryClient.invalidateQueries({ queryKey: ['page', app], type: 'active' })
+      await refresh()
       showMessage({ role: 'status', text: message })
     },
     async onError(error) {
       if (error instanceof ApiError && STARTED_AGAIN_CODES.includes(error.code)) {
-        await queryClient.invalidateQueries({ queryKey: ['page', app], type: 'active' })
+        await refresh()
         showMessage({ role: 'alert', text: 'This workflow already started again.' })
       } else {
         showMessage({ role: 'alert', text: error.message })
       }
     },
   })
+  return (
+    <Button variant={primary ? 'primary' : 'secondary'} size="compact" disabled={retry.isPending} onClick={() => retry.mutate()}>
+      {label}
+    </Button>
+  )
+}
+
+export function WorkflowFailure({ status }: { status: SubjectStatus }) {
+  const { absTime } = useFormatters()
   const { label, state, failure, finishedAt, canRetry } = status
   const fallback = state === 'cancelled' ? 'Someone cancelled this workflow.' : 'Druks did not record a reason.'
   return (
@@ -62,11 +74,7 @@ export function WorkflowFailure({ status }: { status: SubjectStatus }) {
         )}
       </header>
       <p>{failure || fallback}</p>
-      {canRetry && (
-        <Button variant="primary" size="compact" disabled={retry.isPending} onClick={() => retry.mutate()}>
-          {label} again
-        </Button>
-      )}
+      {canRetry && <RetryWorkflow run={status.run!} label={`${label} again`} primary />}
     </section>
   )
 }
@@ -105,13 +113,18 @@ export function GateControls({ run, expected, onAnswer }: { run: string; expecte
   if (expected && gate.data.parkedAt !== expected.replace(/\+00:00$/, 'Z')) {
     return (
       <p role="alert">
-        {QUESTION_CHANGED} Return to the Dashboard to open the current request.
+        {QUESTION_CHANGED} Return to the Inbox to open the current request.
       </p>
     )
   }
   const { parkedAt, ask } = gate.data
   const { label, ...askWithoutLabel } = ask
-  const review = (
+  const source = httpUrl(ask.url)
+  const review = question && ask.presentation === 'external' ? (
+    source
+      ? <a className="druks-button" href={source} target="_blank" rel="noreferrer">Open</a>
+      : <p>The address for this question is unavailable.</p>
+  ) : (
     <>
       {gate.isError && (
         <p role="alert">
@@ -165,25 +178,28 @@ export function GateControls({ run, expected, onAnswer }: { run: string; expecte
             void queryClient.invalidateQueries({ queryKey: ['page', app], type: 'active' })
             await queryClient.invalidateQueries({ queryKey: ['gate', run] })
           }
-          refreshDashboard(queryClient)
+          refreshInbox(queryClient)
         }}
       />
     </>
   )
   if (!question) return review
   const day = calendarDaysSince(new Date(parkedAt), timezone) === 0 ? 'today' : absDay(parkedAt)
+  const asked = <time dateTime={parkedAt}>Asked {day} at {clockTime(parkedAt)}</time>
   return (
     <section className="dui-decision dui-question">
       <header>
         <h2>{label}</h2>
-        <nav aria-label="Questions">
-          {question.position} of {question.total}
-          <QuestionLink label="Previous" href={question.previous} />
-          <QuestionLink label="Next" href={question.next} />
-        </nav>
+        {question.position ? (
+          <nav aria-label="Questions">
+            {question.position} of {question.total}
+            <QuestionLink label="Previous" href={question.previous} />
+            <QuestionLink label="Next" href={question.next} />
+          </nav>
+        ) : asked}
       </header>
       {review}
-      <time dateTime={parkedAt}>Asked {day} at {clockTime(parkedAt)}</time>
+      {question.position && asked}
     </section>
   )
 }

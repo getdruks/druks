@@ -1,4 +1,4 @@
-from fastapi import APIRouter, Depends, HTTPException, Query
+from fastapi import APIRouter, Depends, HTTPException
 
 from druks.accounts.dependencies import current_account
 from druks.accounts.models import Account
@@ -32,24 +32,6 @@ async def list_channels(account: Account = Depends(current_account)) -> list[dic
     return await SlackChannel.list_rooms(account=account)
 
 
-@router.get("", response_model=list[NotificationResponse])
-async def list_notifications(
-    session: SessionDep,
-    account: Account = Depends(current_account),
-    limit: int = Query(50, ge=1, le=500),
-) -> list[Notification]:
-    return await Notification.list_for_account(
-        session, account.id, workflows=await account.list_workflow_names(), limit=limit
-    )
-
-
-@router.post("/read", status_code=204)
-async def mark_notifications_read(
-    session: SessionDep, account: Account = Depends(current_account)
-) -> None:
-    await Notification.mark_all_read(session, account.id)
-
-
 # Declared after the /channels route: declaration order is match order, so the id match
 # can't swallow it.
 @router.get(
@@ -72,6 +54,15 @@ async def get_notification(
     ):
         raise HTTPException(status_code=404, detail=f"Notification {notification_id!r} not found")
     return notification
+
+
+@router.post(
+    "/{notification_id}/read",
+    status_code=204,
+    dependencies=[Depends(require_notification_access)],
+)
+async def mark_notification_read(notification: Notification = Depends(get_notification)) -> None:
+    notification.mark_read()
 
 
 @external_router.post("/{token}/respond", status_code=204)

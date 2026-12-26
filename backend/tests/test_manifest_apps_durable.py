@@ -68,6 +68,8 @@ from druks.files import File
 from druks.files.constants import MAX_UPLOAD_BYTES
 from druks.files.models import FileRecord
 from druks.harnesses.providers import AnthropicProvider
+from druks.inbox import reads
+from druks.inbox.schemas import FinishedUpdate
 from druks.manifests import actions, constants, pages, steps
 from druks.manifests.check import check_manifests
 from druks.manifests.exceptions import StepCheckError
@@ -5037,7 +5039,7 @@ async def test_an_event_reports_in_a_slack_thread_and_its_agent_takes_the_reply(
         assert read.await_args.kwargs["channel"] == channel
 
 
-async def test_without_a_slack_sign_in_the_agent_reports_on_the_web_and_the_bell_tells_the_person(
+async def test_without_a_slack_sign_in_the_agent_reports_on_the_web_and_updates_tell_the_person(
     runtime, scout, turns, slack_posts
 ):
     async with session_scope(runtime.engine) as session:
@@ -5061,6 +5063,16 @@ async def test_without_a_slack_sign_in_the_agent_reports_on_the_web_and_the_bell
             )
         )
         assert (notice.reason, notice.account_id) == ("run.finished", scout.owner_id)
+        finished = FinishedUpdate(
+            id=notice.id,
+            conversation=conversation.id,
+            title="Review a push",
+            at=notice.created_at,
+        )
+        assert finished in await reads.list_finished_updates(session, conversation.account)
+        await chat_routes.mark_read(conversation.id, session, conversation.account)
+        updates = await reads.list_finished_updates(session, conversation.account)
+        assert finished not in updates
         conversation.account.notification_channel_id = None
         await chat_routes.create_message(conversation.id, session, "Why?", conversation.account)
         assert turns == [(scout.id, report.body), (scout.id, "Why?")]

@@ -8,10 +8,8 @@ import { STATE_NOTES, workflowLabel } from '../lib/workflows'
 import { RunStateLabel, StartWhen } from './WorkflowParts'
 import '../workflows.css'
 
-/** The workflows that a person starts. With ``personal``, each row has their own last run. */
-export function StartWorkflows({ rows, personal = false }: { rows: WorkflowRow[], personal?: boolean }) {
-  const shown = personal ? rows.map((row) => ({ ...row, runs: row.yourLastRun ? [row.yourLastRun] : [] })) : rows
-  return <WorkflowTable id="yours" title="Start a workflow" rows={shown} columns={[['Workflow', 52], ['Inputs', 24], [personal ? 'Your last run' : 'Latest run', 20.5]]} cells={(row) => [
+export function StartWorkflows({ rows }: { rows: WorkflowRow[] }) {
+  return <WorkflowTable id="yours" title="Start a workflow" rows={rows} columns={[['Workflow', 52], ['Inputs', 24], ['Latest run', 20.5]]} cells={(row) => [
     <td key="inputs">{row.manifest.inputs?.map((input) => (input.label ?? workflowLabel(input.name)) + (input.optional ? ' (optional)' : '')).join(', ') || 'None'}</td>,
     <LatestRun key="latest" row={row} />,
   ]} />
@@ -23,13 +21,15 @@ export function LatestRun({ row }: { row: WorkflowRow }) {
 
 /** A table whose whole row opens the workflow. On a phone, each row is a list item. */
 export function WorkflowTable({ id, title, rows, columns, cells }: {
-  id: string, title: string, rows: WorkflowRow[], columns: [string, number][], cells: (row: WorkflowRow) => ReactNode[]
+  id: string, title?: string, rows: WorkflowRow[], columns: [string, number][], cells: (row: WorkflowRow) => ReactNode[]
 }) {
+  // A table with no title of its own is the table of the page.
+  const label = title ? { 'aria-labelledby': id } : { 'aria-label': 'Workflows' }
   return (
-    <section className="wf-group" aria-labelledby={id}>
-      <header className="wf-group-head"><h2 id={id}>{title} <span>{rows.length}</span></h2></header>
+    <section className="wf-group" {...label}>
+      {title && <header className="wf-group-head"><h2 id={id}>{title} <span>{rows.length}</span></h2></header>}
       <div className="wf-table-box">
-        <table className={`wf-table wf-table--${id}`} aria-labelledby={id}>
+        <table className={`wf-table wf-table--${id}`} {...label}>
           <thead><tr>{columns.map(([name, width]) => <th key={name} scope="col" style={{ width: `${width}%` }}>{name}</th>)}<th scope="col" style={{ width: '3%' }}><span className="wf-hidden">Open</span></th></tr></thead>
           <tbody>
             {rows.map((row) => (

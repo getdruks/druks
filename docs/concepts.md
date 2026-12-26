@@ -123,71 +123,67 @@ Subjected workflow starts use DBOS queue deduplication per workflow kind and
 subject. A duplicate start returns the active run's id. Druks does not impose
 that policy on subjectless background runs.
 
-## Current work on the Dashboard
+## Inbox
 
-The Dashboard reads current runs across the installed apps and the Workflow files
-with the same identity gate as the shared run API. It shows the runs attributed to the current account
-or to the default account through `Run.account_id`. A run that starts without an
-operator, such as a scheduled run, takes the default account. That account can
-be a service account that nobody signs in as, so every operator sees its runs.
-The Dashboard does not show the runs of other operators. A run that waits for an
-[approver](writing-an-app.md#wait-for-input) is the exception. It shows only to
-the approver, whoever started it. This choice does
-not change access permissions. Only the workflows of installed apps that the
-viewer can use, and the workflows of Workflow files, count. See
-[Process and access topology](#process-and-access-topology).
+Druks opens the Inbox at `/` after you [set up a model](chat.md).
+**Needs you** lists your open questions and notices that need action,
+newest first. The Inbox tile and the tab count the same items. A zero
+count stays hidden.
 
-For each workflow kind and subject, the newest run counts. As a result, a newer
-successful run removes an older failure. A run without a subject counts on its
-own. This includes a run whose DBOS record is missing. A newer run of the same
-workflow that finished for the same account removes the failure of such a run.
-The account choice applies after this selection, so an older run does
-not return when another account starts a newer run. The read groups current
-runs into three states. For each state, it returns an exact total and at most
-four preview runs.
+- A workflow can ask you a question if you can use its app or it comes
+  from a Workflow file. You see questions for your account and the default
+  account. If the workflow names an [approver](writing-an-app.md#wait-for-input),
+  only that person sees the question. Each workflow has its own entry, even
+  when two workflows ask about the same row.
+- A question from an agent in one of your web chats opens that chat. Your
+  next message there closes the question. Draft previews stay out of the list.
+- A notice from **Druks** tells you when a login will expire or a subscription
+  has disconnected. Select **Open Providers** and sign in again to clear
+  the notices for that login. If a shared browser profile signs out, each
+  admin gets a notice. When one admin signs in again and saves the profile,
+  the notices for that profile move to **Done** for each admin.
 
-Labels and artifact titles are at most 240 characters long. Failure text is at
-most 2,048 characters long. The read never carries transcripts or complete
-review content.
+**Updates** has its own count. It does not change the number on the Inbox
+tile. You see the failures of your workflows and of the default account, and
+those that wait for a usage limit. Each row shows the latest failure of each
+workflow on it. A workflow without a row shows its latest failure for each
+account and for each item of a schedule. Open a failure to see its cause
+and events. If the card names a sign-in, use its link to sign in again. Select
+**Start it again** to retry the workflow. A new start of the same work clears
+the failure. The failure also leaves the list when its row is deleted.
+When work continues after a usage limit, the wait leaves the list. A workflow
+that finished for a web chat stays in the list until you see it in the chat.
 
-Needs you is parked runs that carry a request that the operator can answer. The
-oldest request comes first. Failed is runs in the failed or orphaned state.
-Running is runs in the running state. In these two states, the most recently
-updated run comes first. Queued runs and parked runs without an operator
-request are not current work.
+Admins also see files that are not valid, local watchers whose events nothing
+takes, and skill collections that did not sync. Open the file to correct it
+or **Open Skills** to sync the collection. A failed sync stays in the list
+until a sync succeeds, even when Druks sends no new notice.
 
-The read also carries the time of the last recorded run finish and the time of
-the last recorded failure. If no record exists, the time is null. These times
-do not show an external outcome or scheduler health. The account choice
-applies to counts, previews, and recorded times. An optional app filter
-limits every fact to one installed app. An unknown app is an error, not a read
-of all apps.
+**Done** lists the workflow questions that waited for you and your
+resolved login notices, newest first. Open an item to see who answered
+and when. The card shows the original question, the answer and any note.
+If a coworker answered, you see their username. An answer through a link
+can have no name. Select **Load older items** to see the next page.
+Answers to chat questions stay in Chat.
 
-Above the runs, the Dashboard shows each question that an agent asked in a web
-chat of the viewer. A later message that the viewer writes in that chat answers
-the question. **Answer** opens the chat. With an app filter, the Dashboard shows
-no question.
+The first item opens beside the list. On a narrow screen, select an item
+to open it and use **Back to the list** to return. The times use your time
+zone. A dot marks an item with an unread notice for you. Opening the item
+marks only that notice as read. In **Needs you** and **Updates**, the item
+stays in the list without the dot until its cause goes away.
 
-The Dashboard shows one state as its main content. If there are requests, it
-shows the requests. If there are no requests, it shows the failures. If there
-are no requests and no failures, it shows the running work. Each card is one
-run. The other states appear in a compact status panel with their totals.
+Answer a workflow question on its card. You can also open the row in
+the app or open the workflow if it has no row page. The link identifies
+the workflow and the time it asked the question. Druks checks that time
+when you answer. If the question changed, open the new one in the Inbox.
+If someone else answers the open question, its card stays, with your draft,
+until you select another item.
+For an external question, follow the link to answer at the source.
 
-The page has no full list and no decision controls. It refreshes every 30
-seconds and on window focus. A failed refresh keeps the last read visible and
-offers Retry. Schedules have their own page below Usage. See
-[schedule settings](configuration.md#personal-and-installation-settings) for
-cadence, pause state, defaults, and timezone rules.
-
-Review opens the owning app at the selected run. A run with no page in its app,
-such as a run of a Workflow file, opens its run page. The link names the request
-round by its `parkedAt` timestamp. The owner reads the current gate. If the
-current round is different, the owner shows a stale-link message. An answer
-echoes the round that it read, so the server rejects a stale answer.
-
-An external request opens the app-declared HTTP or HTTPS address. A card
-without a valid destination keeps its context and has no action. The Dashboard
-does not infer access health from configuration.
+After you answer, Druks shows a message, moves the question to **Done** and opens
+the next one. When nothing needs you, use **Start a workflow** to open
+Workflows or **Open Chat** to talk to an agent. To follow work in progress,
+open the page of its row, of its workflow or of its chat.
 
 ## Waiting for people and systems
 
@@ -358,7 +354,7 @@ A built-in app is always open, also when a team lists it by mistake. A person
 can use a listed app when a team that lists it has that person. Druks refuses
 all other people and starts a run only under an account that can use the app.
 
-The dock, the Dashboard, the Schedules page, Activity and
+The dock, the Inbox, the Schedules page, Activity and
 its live stream, notifications, open subjects, app settings, Chat's list of
 apps, and a phone number's calls show a person only the apps that person can
 use. A subject that two apps work on shows the runs of the app that the person

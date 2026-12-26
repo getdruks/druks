@@ -1,21 +1,19 @@
 import { useEffect, useRef, useState, type RefObject } from 'react'
 import type { UseQueryResult } from '@tanstack/react-query'
 import {
-  ChevronDown, ChevronUp, GripVertical, House, LayoutGrid, MessageSquare,
-  Monitor, MonitorCheck, MonitorOff, PencilRuler, Pin, Search, Settings,
+  Activity, ChevronDown, ChevronUp, GripVertical, Inbox, LayoutGrid, MessageSquare,
+  PencilRuler, Pin, Search,
 } from 'lucide-react'
 import { Link, useLocation } from 'wouter'
 
-import type { App, DashboardWaitingCounts, PersonalSettings } from '../api/types'
+import type { App, WaitingCounts, PersonalSettings } from '../api/types'
 import { appHome, appLabel } from '../apps/registry'
 import { MessageBar } from './MessageBar'
 import type { ActionMessage } from '../lib/shell'
-import { useTimezone } from '../lib/preferences'
-import { useScreenWakeLock } from '../lib/useScreenWakeLock'
 import { AppGlyph } from './AppGlyph'
 import { Button } from './Control'
-import { NotificationBell } from './NotificationBell'
-import { Tooltip } from './Tooltip'
+
+export const MAX_DOCK_APPS = 5
 
 interface DockPreferences {
   pinnedApps: App[]
@@ -27,6 +25,7 @@ export function DockPin({ app, pinnedApps, onChange, hasLabel }: DockPreferences
   hasLabel?: boolean
 }) {
   const isPinned = pinnedApps.includes(app)
+  const isAtLimit = !isPinned && pinnedApps.length === MAX_DOCK_APPS
   const label = isPinned ? 'Pinned to the dock' : 'Keep in dock'
   const isLabelShown = hasLabel && !isPinned
   return (
@@ -36,11 +35,11 @@ export function DockPin({ app, pinnedApps, onChange, hasLabel }: DockPreferences
       iconOnly={!isLabelShown}
       aria-label={`Keep ${appLabel(app.name)} in the dock`}
       aria-pressed={isPinned}
-      title={label}
-      aria-disabled={!onChange || undefined}
+      title={isAtLimit ? 'The dock holds five apps. Remove one first.' : label}
+      aria-disabled={isAtLimit || !onChange || undefined}
       onClick={() => {
         if (isPinned) onChange?.(pinnedApps.filter((entry) => entry !== app))
-        else onChange?.([...pinnedApps, app])
+        else if (!isAtLimit) onChange?.([...pinnedApps, app])
       }}
     >
       <Pin size={15} fill={isPinned ? 'currentColor' : 'none'} aria-hidden="true" />
@@ -70,8 +69,9 @@ export function Dock({
   waiting,
   roster,
   openApp,
-  isHome,
+  isInbox,
   isChat,
+  isActivity,
   isStudio,
   isSettings,
   chatPath,
@@ -82,18 +82,18 @@ export function Dock({
   saveError: ActionMessage | null
   onCloseMessage: () => void
   personal: UseQueryResult<PersonalSettings>
-  waiting: DashboardWaitingCounts | undefined
+  waiting: WaitingCounts | undefined
   roster: UseQueryResult<App[]>
   openApp?: App
-  isHome: boolean
+  isInbox: boolean
   isChat: boolean
+  isActivity: boolean
   isStudio: boolean
   isSettings: boolean
   chatPath: string
   username: string
 }) {
   const [location] = useLocation()
-  const timezone = useTimezone()
   const opener = useRef<HTMLButtonElement>(null)
   const searchInput = useRef<HTMLInputElement>(null)
   const [search, setSearch] = useState('')
@@ -184,16 +184,20 @@ export function Dock({
   return (
     <>
       <nav className="nv-dock" aria-label="Dock">
-        <Link href="/" className="nv-tile" aria-current={isHome ? 'page' : undefined}>
-          <i aria-hidden="true"><House size={18} /></i>
-          Home
+        <Link href="/" className="nv-tile" aria-current={isInbox ? 'page' : undefined}>
+          <i aria-hidden="true"><Inbox size={18} /></i>
+          Inbox
           <WaitingCount count={waiting?.total} />
         </Link>
         <Link href={chatPath} className="nv-tile" aria-current={isChat ? 'page' : undefined}>
           <i aria-hidden="true"><MessageSquare size={17} /></i>
           Chat
         </Link>
-        <Link href="/workflows" className="nv-tile" aria-current={isStudio ? 'page' : undefined}>
+        <Link href="/events" className="nv-tile" aria-current={isActivity ? 'page' : undefined}>
+          <i aria-hidden="true"><Activity size={18} /></i>
+          Activity
+        </Link>
+        <Link href="/agents" className="nv-tile" aria-current={isStudio ? 'page' : undefined}>
           <i aria-hidden="true"><PencilRuler size={17} /></i>
           Studio
         </Link>
@@ -213,7 +217,7 @@ export function Dock({
             </Link>
           ))}
         </div>
-        <hr className="nv-rule" />
+        {pinnedApps.length > 0 && <hr className="nv-rule" />}
         <button
           ref={opener}
           type="button"
@@ -229,19 +233,16 @@ export function Dock({
           <i aria-hidden="true"><LayoutGrid size={18} /></i>
           All apps
         </button>
-        <Link href="/settings/providers" className="nv-tile" aria-current={isSettings ? 'page' : undefined}>
-          <i aria-hidden="true"><Settings size={17} /></i>
-          Settings
+        <Link
+          href="/settings/personal"
+          className="nv-tile"
+          aria-current={isSettings ? 'page' : undefined}
+          aria-label={`Settings for ${username}`}
+          title={username}
+        >
+          <i aria-hidden="true"><span className="nv-me">{username.charAt(0).toUpperCase()}</span></i>
+          <span>{username.split('@', 1)[0]}</span>
         </Link>
-        <div className="nv-account">
-          <WakeLockIndicator />
-          <NotificationBell />
-          <Tooltip label={`${username}. Times are shown in ${timezone}.`}>
-            <span className="nv-avatar" tabIndex={0} role="img" aria-label={username}>
-              {username.charAt(0).toUpperCase()}
-            </span>
-          </Tooltip>
-        </div>
       </nav>
       <dialog
         ref={dialog}
@@ -313,31 +314,5 @@ export function Dock({
         </div>
       </dialog>
     </>
-  )
-}
-
-function WakeLockIndicator() {
-  const { active, supported, error } = useScreenWakeLock(true)
-  if (!supported) return null
-  let Icon = Monitor
-  let title = 'Screen wake lock is inactive while this tab is hidden.'
-  if (error) {
-    Icon = MonitorOff
-    title = `Screen wake lock failed: ${error}`
-  } else if (active) {
-    Icon = MonitorCheck
-    title = 'Keeps the screen awake.'
-  }
-  return (
-    <Tooltip label={title} placement="inline-end">
-      <span
-        className={active ? 'wake-lock wake-lock-active' : 'wake-lock'}
-        aria-label="Screen wake lock status"
-        role="img"
-        tabIndex={0}
-      >
-        <Icon size={18} aria-hidden="true" />
-      </span>
-    </Tooltip>
   )
 }

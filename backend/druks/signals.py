@@ -97,7 +97,7 @@ def subscribe(name: str, **filters: Any) -> Callable[[Subscriber], Subscriber]:
                 delivered["subject"] = subject
             await fn(**delivered)
 
-        # The map of the Workflows page finds the app of a subscriber by its module.
+        # The Map page finds the app of a subscriber by its module.
         receiver.__module__ = fn.__module__
         # weak=False: ``receiver`` is a local closure nothing else references, so a
         # weak ref would drop it the moment registration returns.

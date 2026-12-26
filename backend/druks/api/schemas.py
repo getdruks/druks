@@ -101,55 +101,6 @@ class OpenSubjectsResponse(Schema):
     subjects: list[OpenSubjectResponse]
 
 
-class DashboardRun(Schema):
-    app: str | None
-    run: str
-    kind: str
-    state: RunState
-    subject_type: str | None
-    subject_id: str | None
-    subject_key: str | None
-    updated_at: datetime
-    parked_at: datetime | None
-    request_label: str | None
-    artifact_title: str | None
-    presentation: str | None
-    request_url: str | None
-    failure: str | None
-
-
-class DashboardSection(Schema):
-    total: int
-    rows: list[DashboardRun]
-
-
-class DashboardQuestion(Schema):
-    """A question that an agent asked in a web chat of the caller, which no answer closed."""
-
-    id: str
-    conversation: str
-    title: str
-    # The name of the agent. The Bot has none.
-    agent: str | None
-    question: str
-    asked_at: datetime
-
-
-class DashboardWaitingCounts(Schema):
-    total: int
-    by_app: dict[str, int]
-    by_page: dict[str, int]
-
-
-class DashboardOverview(Schema):
-    needs_you: DashboardSection
-    questions: list[DashboardQuestion]
-    running: DashboardSection
-    failed: DashboardSection
-    last_finished_at: datetime | None
-    last_failed_at: datetime | None
-
-
 class ScheduledRow(Schema):
     id: int
     key: str
