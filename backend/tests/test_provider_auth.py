@@ -222,6 +222,8 @@ async def test_invalid_grant_queues_a_notification_to_the_subscription_s_account
         select(Notification).where(Notification.account_id == account_id)
     )
     assert notification.reason == "subscription.disconnected"
+    assert notification.subscription_id == connection.id
+    assert notification.login_name == "Anthropic"
     assert "Anthropic" in notification.body
     queued = await druks_db.scalar(
         select(workflow_status.c.queue_name).where(
@@ -268,10 +270,6 @@ async def test_a_reconnect_is_warned_again_when_its_own_end_nears(druks_db):
     account_id = connection.account_id
     await tasks.warn_before_logins_expire._function()
 
-    # The old login was warned long before the last days of the new one.
-    [warning] = await _login_warnings(account_id)
-    warning.created_at -= timedelta(days=26)
-    await db_session().flush()
     await _seed_claude(refresh_token_expires_at=Base.utc_now() + timedelta(days=1))
     await tasks.warn_before_logins_expire._function()
 

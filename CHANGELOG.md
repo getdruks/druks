@@ -54,6 +54,9 @@ while Druks is pre-1.0, a minor bump may break compatibility.
 
 - Druks opens on the Inbox, in place of Home and the Dashboard. The tab Needs
   you lists each question for you, and you answer a question on its card.
+- Needs you also lists the notices of Druks about a login: a login that expires, a
+  subscription that is disconnected and a shared browser profile that is signed
+  out. A notice stays until someone signs in again.
 - Activity and Usage move from the Studio column to a tile of their own in the
   dock, Activity.
 - The Studio tile opens Agents. The map is a page of its own in the Studio

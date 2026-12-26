@@ -15,8 +15,6 @@ SIGN_IN_TTL = timedelta(days=1)
 CONNECTED_SIGNAL = "provider.connected"
 # How long before a subscription's login expires its account is warned.
 LOGIN_WARNING_MARGIN = timedelta(days=3)
-# The reason of the notification that warns an account before its login expires.
-LOGIN_EXPIRING_REASON = "subscription.login_expiring"
 # What an account reads when its subscription disconnects, and before its login expires.
 SUBSCRIPTION_DISCONNECTED_MESSAGE = (
     "Your {provider} subscription is disconnected. Reconnect it in Settings → Providers."

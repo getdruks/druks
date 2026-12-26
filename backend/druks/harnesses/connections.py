@@ -4,6 +4,7 @@ from contextlib import suppress
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from druks.accounts.models import Account
+from druks.notifications.models import Notification
 from druks.secrets.datastructures import Audience
 from druks.secrets.enums import SecretKind
 from druks.secrets.models import VaultSecret
@@ -35,6 +36,7 @@ async def connect_subscription(
         expires_at=completed.expires_at,
         refresh_token_expires_at=completed.refresh_token_expires_at,
     )
+    await Notification.close_notices(session, account, subscription_id=subscription.id)
     # Commit before provider I/O: flushed rows hold their locks across an await.
     await session.commit()
     # A woken call reads its reset off the latest scrape, which is keyed by the Druks
@@ -71,6 +73,7 @@ async def connect_token(
         identity={"email": None},
         expires_at=expires_at,
     )
+    await Notification.close_notices(session, account, subscription_id=subscription.id)
     await Instruction.wake_runs_waiting_for_quota(session)
     await set_shared_defaults(session, account, subscription)
     return subscription

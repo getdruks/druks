@@ -7,6 +7,7 @@ from druks import ui
 from druks.chat.schemas import ReminderResponse
 from druks.durable.enums import RunState
 from druks.durable.schemas import ArtifactDescriptor, RunResponse
+from druks.notifications.datastructures import LoginNoticeReason
 from druks.schedules.schemas import ScheduleResponse, ToolField
 from druks.schemas import Schema
 
@@ -122,6 +123,22 @@ class InboxChatQuestion(Schema):
     conversation: str
     asked_at: datetime
     title: str
+
+
+class InboxNotice(Schema):
+    model_config = ConfigDict(from_attributes=True)
+
+    id: str
+    asked_at: datetime
+    unread_notification: str | None
+    reason: LoginNoticeReason
+    body: str
+    login_name: str
+    login_expires_at: datetime | None
+    profile_id: str | None
+
+
+InboxItem = InboxWorkflowQuestion | InboxChatQuestion | InboxNotice
 
 
 class DashboardWaitingCounts(Schema):

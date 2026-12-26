@@ -21,6 +21,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from druks.core.utils.time import ensure_utc
 from druks.exceptions import LockHeldError
 from druks.locks import lock
+from druks.notifications.datastructures import LoginNoticeReason
 from druks.notifications.outbox import notify_account
 from druks.redis import get_client
 from druks.sandbox import gate
@@ -412,7 +413,9 @@ class Provider:
                     await notify_account(
                         session,
                         row.account_id,
-                        reason="subscription.disconnected",
+                        reason=LoginNoticeReason.SUBSCRIPTION_DISCONNECTED,
+                        subscription_id=row.id,
+                        login_name=cls.label,
                         body=SUBSCRIPTION_DISCONNECTED_MESSAGE.format(provider=cls.label),
                         path="/settings/providers",
                     )

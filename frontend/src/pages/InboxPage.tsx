@@ -4,7 +4,7 @@ import { Fragment, useContext, useEffect, useState } from 'react'
 import { Link } from 'wouter'
 
 import { api } from '../api/client'
-import type { App, InboxQuestion } from '../api/types'
+import type { App, InboxItem, InboxNotice } from '../api/types'
 import { appHome, appLabel, getAppUI } from '../apps/registry'
 import { Page } from '../components/Page'
 import { GateControls } from '../druksui/GateControls'
@@ -12,20 +12,58 @@ import { LinkControl } from '../druksui/LinkControl'
 import { PagesContext } from '../druksui/pages'
 import { dashboardPoll, inboxQuery } from '../lib/dashboard'
 import { calendarDaysSince } from '../lib/format'
+import { subscriptionPlan } from '../lib/harnessDisplay'
 import { useFormatters } from '../lib/preferences'
 import { ActionMessageContext } from '../lib/shell'
 import '../workflows.css'
 import './InboxPage.css'
 
-function questionId(item: InboxQuestion) {
+function itemId(item: InboxItem) {
   return 'run' in item ? item.run : item.id
 }
 
-export function InboxPage({ apps }: { apps?: App[] }) {
+function noticeText(notice: InboxNotice, timezone: string) {
+  const message = { source: 'Druks', body: notice.body }
+  if (notice.reason === 'browser.shared_profile_signed_out') {
+    return {
+      ...message,
+      title: `Shared profile for ${notice.loginName} signed out`,
+      action: 'Sign in again',
+      heading: `Sign in to ${notice.loginName} again`,
+      section: 'Browsers', sectionPath: '/browsers', page: notice.loginName,
+      path: `/browsers/profiles/${notice.profileId}/login`, button: 'Open sign-in window',
+    }
+  }
+  const plan = subscriptionPlan(notice.loginName)
+  const providers = {
+    ...message,
+    section: 'Settings', sectionPath: '/settings', page: 'Providers',
+    path: '/settings/providers', button: 'Open Providers',
+  }
+  if (notice.reason === 'subscription.disconnected') {
+    return {
+      ...providers,
+      title: `${plan} subscription disconnected`,
+      action: 'Reconnect the subscription',
+      heading: `Reconnect your ${plan} subscription`,
+    }
+  }
+  const day = new Date(notice.loginExpiresAt).toLocaleDateString('en-GB', {
+    timeZone: timezone, day: 'numeric', month: 'short',
+  })
+  return {
+    ...providers,
+    title: `${plan} login expires on ${day}`,
+    action: 'Sign in again',
+    heading: `Sign in to ${plan} again`,
+  }
+}
+
+export function InboxPage({ apps, active }: { apps?: App[], active: boolean }) {
   const inbox = useQuery({ ...inboxQuery, ...dashboardPoll })
   const client = useQueryClient()
   const { showMessage } = useContext(ActionMessageContext)
-  const { timezone, clockTime, dayAndTime } = useFormatters()
+  const { timezone, absDay, clockTime, dayAndTime } = useFormatters()
   const [wide] = useState(() => window.matchMedia('(min-width: 900px)'))
   const [split, setSplit] = useState(wide.matches)
   useEffect(() => {
@@ -35,27 +73,27 @@ export function InboxPage({ apps }: { apps?: App[] }) {
   }, [wide])
 
   const items = inbox.data ?? []
-  // The place of the open question stays with its id. When the question leaves the list,
-  // the question that is then at that place opens.
+  // When the open item leaves the list, open the item that took its place.
   const [open, setOpen] = useState<{ id: string, at: number }>()
-  const picked = items.find((item) => questionId(item) === open?.id)
+  const picked = items.find((item) => itemId(item) === open?.id)
   const current = picked ?? (split ? items[Math.min(open?.at ?? 0, items.length - 1)] : undefined)
   const at = current ? items.indexOf(current) : -1
-  if (current && (open?.id !== questionId(current) || open.at !== at)) {
-    setOpen({ id: questionId(current), at })
+  if (current && (open?.id !== itemId(current) || open.at !== at)) {
+    setOpen({ id: itemId(current), at })
   }
   const workflow = current && 'run' in current ? current : undefined
+  const notice = current && 'reason' in current ? noticeText(current, timezone) : undefined
   const { mutate: markRead } = useMutation({
     mutationFn: api.markNotificationRead,
     onSuccess: (_, id) => {
-      client.setQueryData<InboxQuestion[]>(inboxQuery.queryKey, (questions) =>
-        questions?.map((item) => 'run' in item && item.unreadNotification === id
+      client.setQueryData<InboxItem[]>(inboxQuery.queryKey, (items) =>
+        items?.map((item) => 'unreadNotification' in item && item.unreadNotification === id
           ? { ...item, unreadNotification: null } : item),
       )
       void client.invalidateQueries({ queryKey: ['notifications'] })
     },
   })
-  const unread = workflow?.unreadNotification
+  const unread = active && current && 'unreadNotification' in current && current.unreadNotification
   useEffect(() => {
     if (unread) markRead(unread)
   }, [unread, markRead])
@@ -68,9 +106,9 @@ export function InboxPage({ apps }: { apps?: App[] }) {
       )
     : undefined
 
-  function onAnswer(answered: InboxQuestion, message: string) {
-    client.setQueryData<InboxQuestion[]>(inboxQuery.queryKey, (questions) =>
-      questions?.filter((item) => questionId(item) !== questionId(answered) || item.askedAt !== answered.askedAt),
+  function onAnswer(answered: InboxItem, message: string) {
+    client.setQueryData<InboxItem[]>(inboxQuery.queryKey, (items) =>
+      items?.filter((item) => itemId(item) !== itemId(answered) || item.askedAt !== answered.askedAt),
     )
     showMessage({ role: 'status', text: message })
   }
@@ -103,27 +141,31 @@ export function InboxPage({ apps }: { apps?: App[] }) {
                 {!items.length && split && <p className="dim">Nothing needs you.</p>}
                 {items.map((item, index) => {
                   const chat = 'conversation' in item
+                  const { source, title, action } = 'reason' in item ? noticeText(item, timezone) : {
+                    source: chat ? 'Chat' : item.app ? appLabel(item.app) : 'Workflow',
+                    title: item.title, action: chat ? 'Answer in Chat' : item.question,
+                  }
                   const days = calendarDaysSince(new Date(item.askedAt), timezone)
                   const timestamp = dayAndTime(item.askedAt)
                   const when = days === 0 ? clockTime(item.askedAt) : days === 1 ? 'Yesterday' : timestamp.split(',')[0]
                   const content = (
                     <>
                       <span className="ib-src">
-                        <span>{chat ? 'Chat' : item.app ? appLabel(item.app) : 'Workflow'}</span>
+                        <span>{source}</span>
                         <time dateTime={item.askedAt} title={timestamp}>{when}</time>
                       </span>
                       <span className="ib-title">
                         {!chat && item.unreadNotification && <i className="ib-dot" aria-label="Not read" />}
-                        {item.title}
+                        {title}
                       </span>
-                      <span className="ib-ask">{chat ? 'Answer in Chat' : item.question}</span>
+                      <span className="ib-ask">{action}</span>
                     </>
                   )
                   const className = item === current ? 'ib-item on' : 'ib-item'
                   return chat ? (
                     <Link key={item.id} className={className} href={`/chat/${item.conversation}`}>{content}</Link>
                   ) : (
-                    <button key={item.run} className={className} aria-pressed={item === current} onClick={() => setOpen({ id: item.run, at: index })}>
+                    <button key={itemId(item)} className={className} aria-pressed={item === current} onClick={() => setOpen({ id: itemId(item), at: index })}>
                       {content}
                     </button>
                   )
@@ -132,18 +174,44 @@ export function InboxPage({ apps }: { apps?: App[] }) {
             </div>
           )}
           {current ? (
-            <div className="ib-d" key={questionId(current)}>
+            <div className="ib-d" key={itemId(current)}>
               {!split && (
                 <button className="druks-button druks-button--quiet druks-button--compact" onClick={() => setOpen(undefined)}>
                   <ArrowLeft size={16} aria-hidden="true" /> Back to the list
                 </button>
               )}
-              {'conversation' in current ? (
+              {notice && (
+                <>
+                  <div className="ib-top">
+                    <nav className="nv-path" aria-label="Breadcrumb">
+                      <Link href={notice.sectionPath}>{notice.section}</Link>
+                      <span aria-hidden="true">/</span>
+                      <Link href={notice.path}>{notice.page}</Link>
+                    </nav>
+                  </div>
+                  <h2 className="ib-h">{notice.title}</h2>
+                  <section className="dui-decision dui-question">
+                    <header>
+                      <h2>{notice.heading}</h2>
+                      <time dateTime={current.askedAt}>
+                        {calendarDaysSince(new Date(current.askedAt), timezone) === 0 ? 'today' : absDay(current.askedAt)}
+                        {' '}{clockTime(current.askedAt)}
+                      </time>
+                    </header>
+                    <p className="ib-body">{notice.body}</p>
+                    <div className="review-controls">
+                      <Link className="druks-button druks-button--primary" href={notice.path}>{notice.button}</Link>
+                    </div>
+                  </section>
+                </>
+              )}
+              {'conversation' in current && (
                 <>
                   <h2 className="ib-h">{current.title}</h2>
                   <Link className="druks-button" href={`/chat/${current.conversation}`}>Answer in Chat</Link>
                 </>
-              ) : (
+              )}
+              {'run' in current && (
                 <PagesContext.Provider value={{
                   app: current.app ?? '', pages: app?.pages ?? [], operations: app?.operations ?? [],
                   question: { onAnswer: (message) => onAnswer(current, message) },

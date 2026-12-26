@@ -16,7 +16,19 @@ export type RunState =
   // The DBOS workflow row of the run is gone. The run never starts.
   | 'orphaned'
 
-export type InboxQuestion = {
+export type InboxNotice = {
+  id: string
+  askedAt: string
+  unreadNotification: string | null
+  body: string
+  loginName: string
+} & (
+  | { reason: 'subscription.login_expiring'; loginExpiresAt: string; profileId: null }
+  | { reason: 'subscription.disconnected'; loginExpiresAt: null; profileId: null }
+  | { reason: 'browser.shared_profile_signed_out'; loginExpiresAt: null; profileId: string }
+)
+
+export type InboxItem = InboxNotice | {
   run: string
   app: string | null
   askedAt: string

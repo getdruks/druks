@@ -5,6 +5,7 @@ from druks.accounts.dependencies import current_admin_account, current_session_a
 from druks.accounts.models import Account
 from druks.accounts.schemas import AccountResponse
 from druks.api.dependencies import SessionDep
+from druks.notifications.models import Notification
 from druks.secrets.datastructures import Audience
 from druks.secrets.enums import SecretKind
 from druks.secrets.models import VaultSecret
@@ -263,6 +264,7 @@ async def disconnect(
         session, SecretKind.SUBSCRIPTION, Audience.provider(provider.id), account.id
     ):
         await subscription.revoke("user")
+        await Notification.close_notices(session, account, subscription_id=subscription.id)
     # The person's chats follow the team again, and do not fail on a subscription that is gone.
     if account.chat_subscription == provider.id:
         await account.update_preferences(chat_subscription=None)

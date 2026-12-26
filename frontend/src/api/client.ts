@@ -75,7 +75,7 @@ import type {
   SkillCollection,
   InstallationSettings,
   LinkedNumber,
-  InboxQuestion,
+  InboxItem,
   DashboardSchedules,
   DashboardWaitingCounts,
   UnlinkedNumber,
@@ -300,7 +300,7 @@ export function eventQuery(params: EventFilters & { limit?: number; before?: str
 
 export const api = {
   dashboardWaiting: () => getJSON<DashboardWaitingCounts>('/api/dashboard/waiting'),
-  inboxQuestions: () => getJSON<InboxQuestion[]>('/api/dashboard/inbox'),
+  inboxItems: () => getJSON<InboxItem[]>('/api/dashboard/inbox'),
   dashboardSchedules: () => getJSON<DashboardSchedules>('/api/dashboard/schedules'),
   runSchedule: (kind: string) => postJSON<{ run: string | null }>(`/api/dashboard/schedules/${encodeURIComponent(kind)}/run`, undefined),
   listApps: () => getJSON<App[]>('/api/apps'),

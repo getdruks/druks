@@ -11,7 +11,7 @@ export const dashboardWaitingQuery = {
 
 export const inboxQuery = {
   queryKey: ['dashboard', 'inbox'],
-  queryFn: () => api.inboxQuestions(),
+  queryFn: () => api.inboxItems(),
 }
 
 export function refreshDashboard(client: QueryClient) {

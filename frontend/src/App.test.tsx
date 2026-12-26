@@ -18,7 +18,7 @@ vi.mock('./api/client', () => ({
   ApiError: class extends Error {},
   api: {
     dashboardWaiting: vi.fn(),
-    inboxQuestions: vi.fn(),
+    inboxItems: vi.fn(),
     getGate: vi.fn(),
     answerGate: vi.fn(),
     listApps: vi.fn(),
@@ -202,7 +202,7 @@ beforeEach(() => {
     preferences = { ...preferences, ...changes }
     return preferences
   })
-  vi.mocked(api.inboxQuestions).mockReset().mockResolvedValue([])
+  vi.mocked(api.inboxItems).mockReset().mockResolvedValue([])
   vi.mocked(api.dashboardWaiting).mockReset().mockResolvedValue({ total: 0, byPage: {}, byApp: {} })
   vi.mocked(identityApi.me).mockResolvedValue(identity)
   vi.mocked(api.listApps).mockResolvedValue(roster)
@@ -237,6 +237,7 @@ describe('Inbox', () => {
   }
 
   beforeEach(() => {
+    vi.mocked(api.markNotificationRead).mockClear()
     vi.mocked(api.listApps).mockResolvedValue([{
       ...roster[2]!, name: 'marketing', hasAppFile: true, subjectTypes: ['post'],
       pages: [
@@ -266,7 +267,7 @@ describe('Inbox', () => {
   it('answers the selected question of six and opens its successor on the same row', async () => {
     const first = { ...post, run: 'cover', question: 'Check the cover' }
     const rest = ['text', 'sound', 'link', 'date'].map((run) => ({ ...post, run, question: `Check the ${run}` }))
-    vi.mocked(api.inboxQuestions).mockResolvedValueOnce([first, post, ...rest]).mockResolvedValue([first, ...rest])
+    vi.mocked(api.inboxItems).mockResolvedValueOnce([first, post, ...rest]).mockResolvedValue([first, ...rest])
     vi.mocked(api.dashboardWaiting)
       .mockResolvedValueOnce({ total: 6, byPage: {}, byApp: { marketing: 1 } })
       .mockResolvedValue({ total: 5, byPage: {}, byApp: { marketing: 1 } })
@@ -295,7 +296,7 @@ describe('Inbox', () => {
   })
 
   it('marks just the open question as read and leaves questions without a notice unmarked', async () => {
-    vi.mocked(api.inboxQuestions).mockResolvedValue([
+    vi.mocked(api.inboxItems).mockResolvedValue([
       { ...post, run: 'cover', question: 'Check the cover', unreadNotification: 'cover-notice' },
       { ...post, unreadNotification: 'post-notice' },
       { ...post, run: 'text', question: 'Check the text' },
@@ -310,11 +311,70 @@ describe('Inbox', () => {
     expect(vi.mocked(api.markNotificationRead).mock.calls.map(([id]) => id)).toEqual(['cover-notice', 'post-notice'])
   })
 
+  it('keeps the login warning and both counts after a read, until the login connects', async () => {
+    const warning = {
+      id: 'login', reason: 'subscription.login_expiring' as const, loginName: 'Anthropic',
+      loginExpiresAt: '2027-01-03T08:00:00Z', profileId: null, askedAt: '2026-12-31T08:00:00Z',
+      unreadNotification: 'login',
+      body: 'Your Anthropic login expires on 03 Jan 2027 at 08:00 UTC. Reconnect it in Settings → Providers before then.',
+    }
+    vi.mocked(api.inboxItems).mockResolvedValue([post, warning])
+    vi.mocked(api.dashboardWaiting).mockResolvedValue({ total: 2, byPage: {}, byApp: { marketing: 1 } })
+    const client = renderApp('/')
+    const list = within(await screen.findByRole('tabpanel'))
+    const item = within(list.getByRole('button', { name: /Claude login expires on 3 Jan/ }))
+    expect(item.getByText('Druks')).toBeTruthy()
+    expect(item.getByLabelText('Not read')).toBeTruthy()
+
+    fireEvent.click(item.getByText('Sign in again'))
+
+    await waitFor(() => expect(item.queryByLabelText('Not read')).toBeNull())
+    expect(screen.getByRole('heading', { name: 'Sign in to Claude again' })).toBeTruthy()
+    expect(screen.getByText(warning.body)).toBeTruthy()
+    const path = within(screen.getByRole('navigation', { name: 'Breadcrumb' }))
+    expect(path.getAllByRole('link').map((link) => link.textContent)).toEqual(['Settings', 'Providers'])
+    fireEvent.click(screen.getByRole('link', { name: 'Open Providers' }))
+    expect(window.location.pathname).toBe('/settings/providers')
+    fireEvent.click(screen.getByRole('link', { name: 'Inbox, 2 waiting on you' }))
+    expect(screen.getByRole('tab', { name: 'Needs you 2' })).toBeTruthy()
+    expect(screen.queryByLabelText('Not read')).toBeNull()
+
+    fireEvent.click(screen.getByRole('link', { name: 'Open Providers' }))
+    vi.mocked(api.inboxItems).mockResolvedValue([{ ...post, unreadNotification: 'next' }])
+    vi.mocked(api.dashboardWaiting).mockResolvedValue({ total: 1, byPage: {}, byApp: { marketing: 1 } })
+    await act(async () => { await client.invalidateQueries({ queryKey: ['dashboard'] }) })
+    const inbox = await screen.findByRole('link', { name: 'Inbox, 1 waiting on you' })
+    expect(vi.mocked(api.markNotificationRead).mock.calls.map(([id]) => id)).toEqual(['login'])
+    fireEvent.click(inbox)
+    expect(await screen.findByRole('tab', { name: 'Needs you 1' })).toBeTruthy()
+    expect(screen.queryByText('Claude login expires on 3 Jan')).toBeNull()
+  })
+
+  it('links a disconnected subscription and a signed-out profile to their own pages', async () => {
+    vi.mocked(api.inboxItems).mockResolvedValue([
+      {
+        id: 'plan', reason: 'subscription.disconnected', loginName: 'OpenAI', loginExpiresAt: null,
+        profileId: null, askedAt: parkedAt, unreadNotification: null, body: 'Your subscription is disconnected.',
+      },
+      {
+        id: 'profile', reason: 'browser.shared_profile_signed_out', loginName: 'atlas.example',
+        profileId: 'atlas', loginExpiresAt: null, askedAt: parkedAt, unreadNotification: null,
+        body: 'An agent found the shared browser profile for atlas.example signed out. Log in to it again.',
+      },
+    ])
+    renderApp('/')
+    await screen.findByRole('heading', { name: 'Reconnect your ChatGPT subscription' })
+    expect(screen.getByRole('link', { name: 'Open Providers' }).getAttribute('href')).toBe('/settings/providers')
+    fireEvent.click(screen.getByText('Sign in again'))
+    expect(screen.getByRole('link', { name: 'Open sign-in window' }).getAttribute('href'))
+      .toBe('/browsers/profiles/atlas/login')
+  })
+
   it.each([
     ['Request changes', 'request_changes', 'Use the new title.', 'Changes requested for Launch video.'],
     ['Reject', 'stop', '', 'Launch video rejected.'],
   ])('sends %s from the question card', async (action, control, note, message) => {
-    vi.mocked(api.inboxQuestions).mockResolvedValueOnce([post])
+    vi.mocked(api.inboxItems).mockResolvedValueOnce([post])
     renderApp('/')
     fireEvent.click(await screen.findByRole('button', { name: action }))
     if (note) {
@@ -328,7 +388,7 @@ describe('Inbox', () => {
   })
 
   it('opens the chat of the question and reads the list again on return', async () => {
-    vi.mocked(api.inboxQuestions).mockResolvedValueOnce([{
+    vi.mocked(api.inboxItems).mockResolvedValueOnce([{
       id: 'message', conversation: 'chat-one', title: 'Which repository?', askedAt: parkedAt,
     }])
     renderApp('/')
@@ -343,7 +403,7 @@ describe('Inbox', () => {
   it('shows the time today, Yesterday and the day for older questions', async () => {
     vi.useFakeTimers({ toFake: ['Date'] })
     vi.setSystemTime(new Date('2026-12-19T18:00:00Z'))
-    vi.mocked(api.inboxQuestions).mockResolvedValue([
+    vi.mocked(api.inboxItems).mockResolvedValue([
       { ...post, run: 'today', askedAt: '2026-12-19T17:31:00Z', app: null,
         subjectType: null, subjectId: null, subjectLabel: null, parents: [] },
       { ...post, run: 'yesterday', askedAt: '2026-12-18T07:15:00Z' },
@@ -359,7 +419,7 @@ describe('Inbox', () => {
 
   it('shows only the list or the selected card on a narrow screen', async () => {
     setViewport(390)
-    vi.mocked(api.inboxQuestions).mockResolvedValue([post])
+    vi.mocked(api.inboxItems).mockResolvedValue([post])
     renderApp('/')
     fireEvent.click(await screen.findByText('Launch video'))
     await screen.findByRole('heading', { name: 'Approve this post?' })
