@@ -114,8 +114,9 @@ RecordName = Annotated[
 PoolName = Annotated[
     str,
     named(
-        r"[a-z][a-z0-9]*(-[a-z0-9]+){2,}",
-        "is not a pool name. Use at least three lowercase words with hyphens "
+        # A name of one word can be a path of the API, such as /api/workflows/events.
+        r"[a-z][a-z0-9]*(-[a-z0-9]+)+",
+        "is not a pool name. Use at least two lowercase words with hyphens "
         "between them, such as wrangler-deploy-repo.",
     ),
 ]
