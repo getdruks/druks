@@ -1606,24 +1606,23 @@ a.dui-status:hover { text-decoration: underline; }
 }
 .dui-chart-plot { display: block; width: 100%; height: 140px; }
 .dui-chart-zero { stroke: var(--druks-color-border-subtle); stroke-width: 1; vector-effect: non-scaling-stroke; }
-.dui-chart-bar { fill: var(--druks-color-chart-series-1); }
-.dui-chart-line { fill: none; stroke: var(--druks-color-chart-series-1); stroke-width: 2; vector-effect: non-scaling-stroke; }
-.dui-chart-area { fill: var(--druks-color-chart-series-1); fill-opacity: 0.28; stroke: var(--druks-color-chart-series-1); stroke-width: 1.5; vector-effect: non-scaling-stroke; }
+.dui-chart-bar { fill: var(--dui-chart-tone); }
+.dui-chart-line { fill: none; stroke: var(--dui-chart-tone); stroke-width: 2; vector-effect: non-scaling-stroke; }
+.dui-chart-area { fill: var(--dui-chart-tone); fill-opacity: 0.28; stroke: var(--dui-chart-tone); stroke-width: 1.5; vector-effect: non-scaling-stroke; }
+.dui-chart-mark { fill: var(--dui-chart-tone); }
 .dui-chart-pie { display: block; width: 140px; height: 140px; }
-.dui-chart-slice { fill: var(--druks-color-chart-series-1); }
+.dui-chart-slice { fill: var(--dui-chart-tone); }
 .dui-chart-pie .dui-chart-slice { stroke: var(--druks-color-surface); stroke-width: 2; stroke-linejoin: round; vector-effect: non-scaling-stroke; }
-.dui-chart-bar-1 { fill: var(--druks-color-chart-series-2); stroke: var(--druks-color-chart-series-2); }
-.dui-chart-bar-2 { fill: var(--druks-color-chart-series-3); stroke: var(--druks-color-chart-series-3); }
-.dui-chart-bar-3 { fill: var(--druks-color-chart-series-4); stroke: var(--druks-color-chart-series-4); }
-.dui-chart-swatch.dui-chart-bar-1 { background: var(--druks-color-chart-series-2); }
-.dui-chart-swatch.dui-chart-bar-2 { background: var(--druks-color-chart-series-3); }
-.dui-chart-swatch.dui-chart-bar-3 { background: var(--druks-color-chart-series-4); }
+.dui-chart-bar-0 { --dui-chart-tone: var(--druks-color-chart-series-1); }
+.dui-chart-bar-1 { --dui-chart-tone: var(--druks-color-chart-series-2); }
+.dui-chart-bar-2 { --dui-chart-tone: var(--druks-color-chart-series-3); }
+.dui-chart-bar-3 { --dui-chart-tone: var(--druks-color-chart-series-4); }
 .dui-chart-categories { display: flex; margin-top: 5px; }
 .dui-chart-label { flex: 1 1 0; font-size: 12px; line-height: 16px; text-align: center; overflow: hidden; text-overflow: ellipsis; min-width: 0; }
 .dui-chart-legend { display: flex; flex-wrap: wrap; gap: 16px; margin-top: 10px; font-size: 13px; line-height: 18px; color: var(--druks-color-text-tertiary); }
 .dui-chart-key { display: inline-flex; align-items: center; gap: 6px; }
 .dui-chart-value { color: var(--druks-color-text-secondary); font-variant-numeric: tabular-nums; }
-.dui-chart-swatch { width: 9px; height: 9px; border-radius: 2px; background: var(--druks-color-chart-series-1); }
+.dui-chart-swatch { width: 9px; height: 9px; border-radius: 2px; background: var(--dui-chart-tone); }
 
 .dui-chart-data { position: absolute; width: 1px; height: 1px; overflow: hidden; clip: rect(0 0 0 0); white-space: nowrap; }
 
@@ -1708,7 +1707,6 @@ a.dui-status:hover { text-decoration: underline; }
      how far the table scrolls, even for a long sentence. */
   .dui-table { font-size: 13px; }
 }
-.dui-chart-mark { stroke: none; }
 
 .dui-form { margin: 16px 0; max-width: 520px; }
 .dui-form-desc { font-size: 13px; line-height: 18px; margin: 0 0 16px; }

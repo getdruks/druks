@@ -32,6 +32,7 @@ import './DataBlocks.css'
 const PLOT_WIDTH = 300
 const PLOT_HEIGHT = 120
 const BAR_GAP = 1
+const MARK_RADIUS = 2.5
 
 /** One value: of a fact, a metric, a list item, or a table cell. */
 export function Datum({ value }: { value: Value }) {
@@ -397,6 +398,7 @@ export function Chart({
   const place = (value: number) => ((highest - value) / span) * PLOT_HEIGHT
   const across = (index: number) => ((index + 0.5) / wide) * PLOT_WIDTH
   const baseline = place(0)
+  const markRoom = kind === 'bar' ? 0 : MARK_RADIUS
   // The bars of more than one series are too narrow for a number each.
   const barValues = kind === 'bar' && series.length === 1 ? series[0]!.points : []
   const barTexts = barValues.map((value) => value.toLocaleString(undefined, { maximumFractionDigits: 20 }))
@@ -425,11 +427,11 @@ export function Chart({
         )}
         <svg
           className="dui-chart-plot"
-          viewBox={`0 0 ${PLOT_WIDTH} ${PLOT_HEIGHT}`}
+          viewBox={`${-markRoom} ${-markRoom} ${PLOT_WIDTH + 2 * markRoom} ${PLOT_HEIGHT + 2 * markRoom}`}
           preserveAspectRatio="none"
           aria-hidden="true"
         >
-          <line x1={0} x2={PLOT_WIDTH} y1={baseline} y2={baseline} className="dui-chart-zero" />
+          <line x1={-markRoom} x2={PLOT_WIDTH + markRoom} y1={baseline} y2={baseline} className="dui-chart-zero" />
           {series.map((one, rank) => {
             const shape = `dui-chart-bar-${rank % 4}`
             if (kind === 'bar') {
@@ -454,7 +456,7 @@ export function Chart({
                 className={`dui-chart-mark ${shape}`}
                 cx={across(index)}
                 cy={place(value)}
-                r={2.5}
+                r={MARK_RADIUS}
               />
             ))
             if (kind === 'area') {
