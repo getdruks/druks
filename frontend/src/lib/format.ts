@@ -249,6 +249,11 @@ export function updatedAtSortKey(item: { updatedAt: string }): number {
   return Number.isFinite(parsed) ? parsed : 0
 }
 
+/** What a run that does a task is about. The item is first, so a long task does not cut it. */
+export function taskWords({ task, item }: { task?: string | null, item?: string | null }): string {
+  return [item, task].filter(Boolean).join(' · ')
+}
+
 /** The URL when it is HTTP(S). Request URLs are workflow data, so a link takes no other scheme. */
 export function httpUrl(url: string | null | undefined): string | undefined {
   return url && /^https?:\/\//i.test(url) ? url : undefined

@@ -164,7 +164,7 @@ async def get_run_card(run: Run) -> ui.Card:
     """The card that opens a message about ``run``: its app as the dashboard names it, or
     the name of a workflow with no app, then what the run is about."""
     title = run.app.replace("_", " ").title() if run.app else get_display_label(run.kind)
-    return ui.Card(title=title, description=run.subject_key or "")
+    return ui.Card(title=title, description=await run.get_for_display() or "")
 
 
 async def get_action_request(

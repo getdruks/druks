@@ -42,6 +42,7 @@ from druks.durable.constants import (
     RUN_QUEUE,
     STEP_CHANGED_WORKFLOW,
     SUBJECT_RUN_QUEUE,
+    TASK_LENGTH,
     TASK_QUEUE,
 )
 from druks.durable.dbos_state import (
@@ -888,6 +889,24 @@ class Run(Base):
         """The run's page in the dashboard. An installation with no endpoint has none."""
         endpoint = get_settings().urls.endpoint.rstrip("/")
         return f"{endpoint}/runs/{self.id}" if endpoint else None
+
+    async def get_for_display(self) -> str | None:
+        """What the run is about, on one line for a person: its subject, or the item and the
+        start of its task. A run about neither has none."""
+        # Chat imports the durable package.
+        from druks.chat.workflows import RunTask  # noqa: PLC0415
+
+        if self.subject_key:
+            return self.subject_key
+        task = (await RunTask.list_tasks([self])).get(self.id)
+        if not task:
+            return
+        words = " ".join(task["task"].split())
+        if len(words) > TASK_LENGTH:
+            words = words[: TASK_LENGTH - 1] + "…"
+        if task["item"]:
+            return f"{task['item']} · {words}"
+        return words
 
     async def get_first_started_at(self) -> datetime:
         """When the first run of the retry chain started: this run, or the first run that

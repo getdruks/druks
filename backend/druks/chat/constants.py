@@ -147,8 +147,8 @@ QUOTA_RESUMED_MESSAGE = (
     "[Internal: Run {run} continues after its usage-limit wait. Tell the person in one short line.]"
 )
 FAILURE_MESSAGE = (
-    "[Internal: Run {run} failed: {failure}. Tell the person in one short line, with no "
-    "error details, and offer what they can do next. Do not retry it.]"
+    "[Internal: Run {run} failed: {failure}. Tell the person in one short line what failed, "
+    "with no error details, and offer what they can do next. Do not retry it.]"
 )
 CANCELLED_MESSAGE = (
     "[Internal: Run {run} was cancelled. The reason: {reason}. Tell the person in one short "
@@ -166,7 +166,7 @@ REFUSED_MESSAGE = (
 )
 # Druks sends this line itself for a run's report: the agent no longer answers the
 # conversation's person, so its turn would only refuse.
-REFUSED_RUN_MESSAGE = "Your run {run} {outcome}. The agent does not tell you itself: {reason}"
+REFUSED_RUN_MESSAGE = 'Your run "{run}" {outcome}. The agent does not tell you itself: {reason}'
 # The workflow that posts a cancelled run's report to its chat, by the name a run queues it.
 POST_CANCEL_WORKFLOW = "chat.post_cancel"
 CANCEL_TURNS_WORKFLOW = "chat.cancel_turns"

@@ -402,12 +402,11 @@ async def list_agent_waiting_runs(
             )
         )
     }
-    inputs = await Run.list_inputs([run.id for run in runs if run.kind == RunTask.kind])
-    tasks = {run_id: arguments["task"] for run_id, arguments in inputs.items()}
+    tasks = await RunTask.list_tasks(runs)
     return [
         {
             **RunResponse.model_validate(run).model_dump(),
-            "task": tasks.get(run.id),
+            **tasks.get(run.id, {}),
             "channel": conversations[run.conversation_id].channel_title,
             "room": rooms.get(run.conversation_id),
             "schedule_id": run.schedule_id,

@@ -59,6 +59,17 @@ it('shows a run about no work item with why it failed', async () => {
   mount()
   expect(await screen.findByText('the disk is full')).toBeTruthy()
   expect(screen.getByRole('button', { name: /retry/i })).toBeTruthy()
+  expect(screen.getByText('Digest').nextElementSibling?.textContent).toBe('failed')
+})
+
+it('names the item and the task of a failed task under its label', async () => {
+  getRun.mockResolvedValue({
+    ...failed,
+    run: { ...failed.run, kind: 'chat.run_task', label: 'Run task', task: 'Check for new releases.', item: 'acme/api' },
+  })
+  mount()
+  expect(await screen.findByText('Run task')).toBeTruthy()
+  expect(screen.getByText('acme/api · Check for new releases.')).toBeTruthy()
 })
 
 it('shows the documents that the calls of the run wrote', async () => {

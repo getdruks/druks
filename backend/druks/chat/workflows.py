@@ -1,4 +1,5 @@
 import logging
+from collections.abc import Sequence
 from datetime import UTC, datetime
 
 from dbos import DBOS, StepOptions
@@ -8,6 +9,7 @@ from druks.agents.constants import PRIVATE_AGENT_MESSAGE
 from druks.agents.models import Agent
 from druks.db import atomic, db_session
 from druks.durable.engine import step_session
+from druks.durable.models import Run
 from druks.exceptions import PermissionDenied, ValidationError
 from druks.harnesses.connections import connect_subscription
 from druks.harnesses.exceptions import ConnectError, HarnessError
@@ -58,6 +60,17 @@ class RunTask(Workflow):
                 "has_report": output.has_report,
             }
         raise FatalError(output.answer)
+
+    @classmethod
+    async def list_tasks(cls, runs: Sequence[Run]) -> dict[str, dict[str, str | None]]:
+        """The task and the item of each run of this workflow in ``runs``, from its input,
+        by run id. A run whose input DBOS no longer keeps has none."""
+        inputs = await Run.list_inputs([run.id for run in runs if run.kind == cls.kind])
+        # A run that started before RunTask took an item has no item in its input.
+        return {
+            run_id: {"task": arguments["task"], "item": arguments.get("item")}
+            for run_id, arguments in inputs.items()
+        }
 
 
 class DraftAgent(Workflow):

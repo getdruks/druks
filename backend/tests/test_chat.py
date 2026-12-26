@@ -74,6 +74,7 @@ from druks.contrib.software_factory.app import SoftwareFactory
 from druks.database import get_session, session_scope
 from druks.durable.constants import NOTIFICATIONS_QUEUE, TASK_QUEUE
 from druks.durable.dbos_state import workflow_status
+from druks.durable.models import Run
 from druks.exceptions import PermissionDenied
 from druks.files.datastructures import File
 from druks.files.models import FileRecord
@@ -4208,7 +4209,9 @@ async def test_a_run_tells_the_person_itself_once_the_agent_no_longer_answers_th
         picture=None,
         **{**AGENT, "is_private": True},
     )
-    run = await seed_run(druks_db, kind="test", account_id=other.id)
+    run = await seed_run(druks_db, kind=RunTask.kind, account_id=other.id)
+    inputs = {run.id: {"task": "Review the pull request.", "item": "acme/api"}}
+    monkeypatch.setattr(Run, "list_inputs", AsyncMock(return_value=inputs))
     run.conversation_id = conversation.id
     await druks_db.commit()
     # The report loads its run, as the step that posts it does.
@@ -4226,7 +4229,8 @@ async def test_a_run_tells_the_person_itself_once_the_agent_no_longer_answers_th
     *_, notice = messages
     refusal = PRIVATE_AGENT_MESSAGE.format(owner="owner@example.com")
     assert notice.body == (
-        f"Your run test finished. The agent does not tell you itself: {refusal} "
+        'Your run "acme/api · Review the pull request." finished. The agent does not tell you '
+        f"itself: {refusal} "
         f"Open https://druks.example.com/runs/{run.id}"
     )
     assert not any(message.is_internal for message in messages)
@@ -4234,7 +4238,9 @@ async def test_a_run_tells_the_person_itself_once_the_agent_no_longer_answers_th
 
     assert not await service.report_failure(druks_db, run, failure="The build broke")
     *_, notice = await list_messages(druks_db, conversation)
-    assert notice.body.startswith("Your run test failed: The build broke. The agent does not")
+    assert notice.body.startswith(
+        'Your run "acme/api · Review the pull request." failed: The build broke. The agent does'
+    )
 
 
 async def test_a_failed_run_reports_to_its_conversation_whether_or_not_it_parked(
@@ -4252,6 +4258,32 @@ async def test_a_failed_run_reports_to_its_conversation_whether_or_not_it_parked
         True,
         True,
     )
+
+
+async def test_a_failed_task_names_its_task_and_its_item_to_its_conversation(
+    druks_db, conversation, monkeypatch
+):
+    for_item, for_all = [
+        await seed_run(druks_db, kind=RunTask.kind, account_id=conversation.account_id)
+        for _ in range(2)
+    ]
+    inputs = {
+        for_item.id: {"task": "Check for new releases.", "item": "acme/api"},
+        for_all.id: {"task": "Send me the price.", "item": None},
+    }
+    monkeypatch.setattr(
+        Run,
+        "list_inputs",
+        AsyncMock(side_effect=lambda run_ids: {run_id: inputs[run_id] for run_id in run_ids}),
+    )
+
+    for run in (for_item, for_all):
+        run.conversation_id = conversation.id
+        await service.report_failure(druks_db, run, failure="the sandbox died")
+
+    *_, first, second = await list_messages(druks_db, conversation)
+    assert f"Run {for_item.id} (acme/api · Check for new releases.) failed" in first.body
+    assert f"Run {for_all.id} (Send me the price.) failed" in second.body
 
 
 async def test_a_parked_run_asks_the_chat_that_started_it(druks_db, conversation):

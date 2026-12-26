@@ -11,6 +11,7 @@ from druks.agents.models import Agent
 from druks.browser.models import BrowserProfile
 from druks.chat.enums import ConversationKind, ConversationSource
 from druks.chat.models import Conversation, Message
+from druks.chat.workflows import RunTask
 from druks.durable.enums import RunState
 from druks.durable.models import AgentCall, Artifact, Run
 from druks.harnesses.providers import get_providers, provider_label
@@ -284,6 +285,7 @@ async def list_workflow_updates(
     reconnects = await workflow_pages.list_reconnects(
         session, account, [get_workflow(kind).manifest for kind in failures], failures
     )
+    tasks = await RunTask.list_tasks([row.Run for row in rows])
     updates = []
     for row, subject in zip(rows, subjects, strict=True):
         run = row.Run
@@ -310,6 +312,7 @@ async def list_workflow_updates(
                     "unread_notification": row.unread_notification,
                     "reconnect": reconnects.get(run.kind),
                     "can_retry": run.id in retryable,
+                    **tasks.get(run.id, {}),
                 }
             )
         )

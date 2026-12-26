@@ -1713,13 +1713,12 @@ async def get_result_message(run: Run, *, result) -> str:
 
 async def report_failure(session: AsyncSession, run: Run, *, failure: str) -> str | None:
     """Report a run's failure to its chat, whether or not the run waited for an answer.
-    Returns the conversation to deliver."""
-    return await report_run(
-        session,
-        run,
-        constants.FAILURE_MESSAGE.format(run=run.id, failure=failure),
-        outcome=f"failed: {failure}",
-    )
+    The report names what the run is about. Returns the conversation to deliver."""
+    name = run.id
+    if about := await run.get_for_display():
+        name = f"{run.id} ({about})"
+    body = constants.FAILURE_MESSAGE.format(run=name, failure=failure)
+    return await report_run(session, run, body, outcome=f"failed: {failure}")
 
 
 @DBOS.workflow(name=constants.POST_CANCEL_WORKFLOW)
@@ -1793,7 +1792,7 @@ async def report_run(session: AsyncSession, run: Run, body: str, *, outcome: str
     if conversation.agent and not conversation.agent.is_visible_to(conversation.account):
         owner = await session.get(Account, conversation.agent.owner_id)
         text = constants.REFUSED_RUN_MESSAGE.format(
-            run=run.subject_key or run.kind,
+            run=await run.get_for_display() or run.label,
             outcome=outcome,
             reason=PRIVATE_AGENT_MESSAGE.format(owner=owner.username),
         )
