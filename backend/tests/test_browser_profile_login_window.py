@@ -119,6 +119,9 @@ def chrome(window_runtime, tmp_path, unused_tcp_port, monkeypatch):
         Path(remote).write_bytes(data)
         Path(remote).chmod(mode)
 
+    async def write_secret(self, *, remote, secret, mode=0o600):
+        Path(remote).write_text(secret)
+
     async def download(self, *, remote, local):
         shutil.copyfile(remote, local)
 
@@ -163,6 +166,7 @@ def chrome(window_runtime, tmp_path, unused_tcp_port, monkeypatch):
 
     monkeypatch.setattr(sessions, "SESSION_ROOT", str(tmp_path))
     monkeypatch.setattr(FakeSandbox, "upload_file", upload)
+    monkeypatch.setattr(FakeSandbox, "write_secret", write_secret)
     monkeypatch.setattr(FakeSandbox, "download", download)
     monkeypatch.setattr(FakeSandbox, "exec", execute)
     yield visit
@@ -324,6 +328,43 @@ async def test_read_only_drops_only_the_form_of_its_login(chrome):
         ["GET", "login=journal.localhost"],
         ["POST", "login=journal.localhost"],
     ]
+
+
+async def test_a_proxy_with_no_password_gets_each_request_through_the_relay(
+    chrome, unused_tcp_port_factory
+):
+    port = unused_tcp_port_factory()
+    await sessions.open_browser(None, [], env={}, proxy=f"http://127.0.0.1:{port}")
+
+    statuses, requests = chrome(
+        f"const port = {port};"
+        """
+        const requests = [];
+        const proxy = require("node:http").createServer((request, response) => {
+          requests.push([request.url, request.headers["proxy-authorization"] || null]);
+          response.setHeader("Access-Control-Allow-Origin", "*");
+          response.end();
+        });
+        await new Promise(resolve => proxy.listen(port, "127.0.0.1", resolve));
+        try {
+          const tab = await context.newPage();
+          const refused = await tab.goto("http://10.0.0.5/");
+          // Chrome can refuse a public http:// page when https fails. A fetch goes as is.
+          const status = await tab.evaluate(
+            () => fetch("http://93.184.216.34/").then(response => response.status),
+          );
+          return [[refused.status(), status], requests];
+        } finally {
+          proxy.closeAllConnections();
+          proxy.close();
+        }
+    """
+    )
+
+    # The relay refuses the private address, so the proxy gets only the public one.
+    assert statuses == [403, 200]
+    assert ["http://93.184.216.34/", None] in requests
+    assert not any(url.startswith("http://10.0.0.5") for url, _ in requests)
 
 
 async def test_profile_directory_opens_signed_in_and_becomes_the_state_of_its_owner(

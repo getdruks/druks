@@ -4,11 +4,11 @@ process.env.DISPLAY ||= ":99";
 const dns = require("node:dns/promises");
 const fs = require("node:fs");
 const http = require("node:http");
-const https = require("node:https");
 const path = require("node:path");
 const { spawn } = require("node:child_process");
 
 const { chromium } = require("/opt/druks-browser/node_modules/playwright");
+const { startProxyRelay } = require("./session-relay");
 const {
   CDP_URL,
   CHROME_PATH,
@@ -76,55 +76,6 @@ process.on("SIGINT", requestShutdown);
 process.on("SIGHUP", requestShutdown);
 process.on("SIGTERM", requestShutdown);
 
-// Chrome's --proxy-server cannot carry a password. This loopback relay passes
-// the browser's requests to the proxy and adds the credentials.
-function startProxyRelay(proxy) {
-  if (!["http:", "https:"].includes(proxy.protocol)) {
-    throw new Error(
-      `Chrome cannot send a password to a ${proxy.protocol}// proxy. Use an http or https proxy.`,
-    );
-  }
-  const transport = proxy.protocol === "https:" ? https : http;
-  const credentials = `${decodeURIComponent(proxy.username)}:${decodeURIComponent(proxy.password)}`;
-  const authorization = `Basic ${Buffer.from(credentials).toString("base64")}`;
-  const forward = (request) =>
-    transport.request({
-      host: proxy.hostname,
-      port: proxy.port,
-      method: request.method,
-      path: request.url,
-      headers: [...request.rawHeaders, "Proxy-Authorization", authorization],
-    });
-
-  const relay = http.createServer((request, response) => {
-    const upstream = forward(request);
-    upstream.on("response", (reply) => {
-      response.writeHead(reply.statusCode, reply.rawHeaders);
-      reply.pipe(response);
-    });
-    upstream.on("error", () => response.destroy());
-    request.pipe(upstream);
-  });
-  relay.on("connect", (request, browserSocket, head) => {
-    const upstream = forward(request);
-    upstream.on("connect", (reply, proxySocket, proxyHead) => {
-      browserSocket.write(`HTTP/1.1 ${reply.statusCode} ${reply.statusMessage}\r\n\r\n`);
-      browserSocket.write(proxyHead);
-      proxySocket.write(head);
-      proxySocket.pipe(browserSocket);
-      browserSocket.pipe(proxySocket);
-      proxySocket.on("error", () => browserSocket.destroy());
-      browserSocket.on("error", () => proxySocket.destroy());
-    });
-    upstream.on("error", () => browserSocket.destroy());
-    browserSocket.on("error", () => upstream.destroy());
-    upstream.end();
-  });
-  return new Promise((resolve) => {
-    relay.listen(0, "127.0.0.1", () => resolve(relay));
-  });
-}
-
 // The box starts no display, so a headed launch starts its own.
 async function startDisplay() {
   const screen = `${SCREEN.width}x${SCREEN.height}x24`;
@@ -190,7 +141,8 @@ async function startPinchTab(proxyServer) {
       // similar element on the new page.
       enableActionGuards: false,
       // With each host allowed, PinchTab also allows a host on a private address. The
-      // rules of the container then block each private address of the network.
+      // rules of the container then block each private address of the network. Behind
+      // an egress proxy, the relay of the launcher refuses it.
       allowedDomains: site === "*" ? ["*"] : [site, `*.${site}`],
       // This block replaces PinchTab's IDPI defaults, and IDPI is what holds a
       // navigation to the allowed domains.
@@ -625,12 +577,9 @@ async function main() {
     }
     let proxyServer;
     if (egressProxy) {
-      const proxy = new URL(egressProxy);
-      proxyServer = `${proxy.protocol}//${proxy.host}`;
-      if (proxy.username || proxy.password) {
-        relay = await startProxyRelay(proxy);
-        proxyServer = `http://127.0.0.1:${relay.address().port}`;
-      }
+      // Chrome reaches the proxy only through the relay, which keeps it on public addresses.
+      relay = await startProxyRelay(new URL(egressProxy));
+      proxyServer = `http://127.0.0.1:${relay.address().port}`;
       // WebRTC gathers ICE candidates over raw UDP, which bypasses an HTTP
       // proxy and would reveal the box's real address.
       args.push(

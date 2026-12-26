@@ -1675,6 +1675,16 @@ The one exception is an egress proxy on a private address. Set
 after that reaches that address at that port only. A proxy on a public address
 needs no entry.
 
+Through an [egress proxy](#egress-proxy) too, a browser reaches public addresses
+only. The rules see only the packets to the proxy, and the proxy opens a page
+from its own network. So the launcher of the browser checks each request before
+the proxy gets it. It refuses an IPv6 address and each IPv4 address that the
+rules block. For a host name, it finds the IPv4 addresses of the name with the
+resolver of the container. It refuses the request when one of them is blocked,
+or when the name has none. For a name that passes, it gives the proxy the
+address that it checked, so the exit does not look the name up again. The
+browser gets an error for a refused request, and its other requests go on.
+
 When Drukbox cannot load the rules, the browser does not start. See
 ["nft could not load the ruleset"](troubleshooting.md#nft-could-not-load-the-ruleset).
 
@@ -1753,8 +1763,11 @@ upgrade. Until then, a browser does not reach the proxy.
 | `browser.timezone` | Timezone of the proxied browser (IANA zone). An empty value keeps the container default |
 
 The secret `browser.proxy` sends the browser through an HTTP proxy. The
-browser then leaves from a different IP than the box. `browser.proxy_scope`
-selects the launches that use the proxy. There are three modes:
+browser then leaves from a different IP than the box. The value is an `http://`
+or `https://` URL. With another proxy, such as `socks5://`, the browser does not
+start. Through the proxy, the browser still reaches public addresses only. See
+[Browser profiles](#browser-profiles). `browser.proxy_scope` selects the
+launches that use the proxy. There are three modes:
 
 - **No proxy.** Leave `browser.proxy` empty. The login window and every
   borrow use the box IP.
@@ -1764,9 +1777,7 @@ selects the launches that use the proxy. There are three modes:
 - **`all`.** The login window and every borrow use the proxy. Use it for a site
   that must see one IP for the login and for each later visit. The browser of a
   chat uses the proxy too, and so does the browser of a step of a manifest file.
-  Each opens each address, and the rules of its container do not see what the
-  proxy reaches. Thus, use an exit that reaches no private network. A borrow
-  in app code with no site keeps the box IP.
+  A borrow in app code with no site keeps the box IP.
 
 If you set the proxy and the exit is not available, the browser fails. It does
 not use the box IP in its place.

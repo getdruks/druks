@@ -1,0 +1,116 @@
+// The relay between Chrome and the egress proxy. session-launch starts it for each proxy.
+const dns = require("node:dns/promises");
+const http = require("node:http");
+const https = require("node:https");
+const net = require("node:net");
+
+// A copy of the IPv4 networks of _PUBLIC_EGRESS_RULESET in Drukbox.
+const BLOCKED_NETWORKS = new net.BlockList();
+for (const network of [
+  "0.0.0.0/8", "10.0.0.0/8", "100.64.0.0/10", "127.0.0.0/8", "169.254.0.0/16",
+  "172.16.0.0/12", "192.0.0.0/24", "192.0.2.0/24", "192.168.0.0/16", "198.18.0.0/15",
+  "198.51.100.0/24", "203.0.113.0/24", "224.0.0.0/4", "240.0.0.0/4",
+]) {
+  const [address, prefix] = network.split("/");
+  BLOCKED_NETWORKS.addSubnet(address, Number(prefix), "ipv4");
+}
+
+// The rules also block each IPv6 address.
+const isPublic = (address) => net.isIPv4(address) && !BLOCKED_NETWORKS.check(address, "ipv4");
+
+async function getCheckedAddress(hostname) {
+  if (net.isIPv4(hostname) || hostname.startsWith("[")) {
+    if (!isPublic(hostname)) {
+      throw new Error(`The browser reaches public IPv4 addresses only, and ${hostname} is not one.`);
+    }
+    return hostname;
+  }
+  const found = await dns.lookup(hostname, { family: 4, all: true });
+  const addresses = found.map(({ address }) => address);
+  const blocked = addresses.find((address) => !isPublic(address));
+  if (blocked) {
+    throw new Error(`The browser reaches public IPv4 addresses only, and ${hostname} is ${blocked}.`);
+  }
+  if (!addresses.length) {
+    throw new Error(`${hostname} has no IPv4 address.`);
+  }
+  return addresses[0];
+}
+
+function startProxyRelay(proxy) {
+  if (!["http:", "https:"].includes(proxy.protocol)) {
+    throw new Error(
+      `The browser cannot use a ${proxy.protocol}// proxy. Set browser.proxy to an http or https proxy.`,
+    );
+  }
+  const transport = proxy.protocol === "https:" ? https : http;
+  const authorization = [];
+  if (proxy.username || proxy.password) {
+    const credentials = `${decodeURIComponent(proxy.username)}:${decodeURIComponent(proxy.password)}`;
+    authorization.push("Proxy-Authorization", `Basic ${Buffer.from(credentials).toString("base64")}`);
+  }
+  const forward = (request, path, headers) =>
+    transport.request({
+      host: proxy.hostname,
+      port: proxy.port,
+      method: request.method,
+      path,
+      headers: [...headers, ...authorization],
+    });
+
+  const relay = http.createServer(async (request, response) => {
+    let url;
+    try {
+      url = new URL(request.url);
+      url.hostname = await getCheckedAddress(url.hostname);
+    } catch (error) {
+      response.writeHead(403, { "Content-Type": "text/plain" }).end(`${error.message}\n`);
+      return;
+    }
+    const upstream = forward(request, url.href, request.rawHeaders);
+    upstream.on("response", (reply) => {
+      response.writeHead(reply.statusCode, reply.rawHeaders);
+      reply.pipe(response);
+    });
+    upstream.on("error", () => response.destroy());
+    request.pipe(upstream);
+  });
+  relay.on("connect", async (request, browserSocket, head) => {
+    let upstream;
+    // Chrome can close the socket while the relay looks a name up.
+    browserSocket.on("error", () => upstream?.destroy());
+    let target;
+    try {
+      // A URL drops the port 80 of http.
+      const url = new URL(`http://${request.url}`);
+      target = `${await getCheckedAddress(url.hostname)}:${url.port || 80}`;
+    } catch {
+      browserSocket.end("HTTP/1.1 403 Forbidden\r\n\r\n");
+      return;
+    }
+    // A proxy that got the name in the Host header could look it up again.
+    const headers = [];
+    for (let index = 0; index < request.rawHeaders.length; index += 2) {
+      if (request.rawHeaders[index].toLowerCase() !== "host") {
+        headers.push(request.rawHeaders[index], request.rawHeaders[index + 1]);
+      }
+    }
+    upstream = forward(request, target, ["Host", target, ...headers]);
+    upstream.on("connect", (reply, proxySocket, proxyHead) => {
+      browserSocket.write(`HTTP/1.1 ${reply.statusCode} ${reply.statusMessage}\r\n\r\n`);
+      browserSocket.write(proxyHead);
+      proxySocket.write(head);
+      proxySocket.pipe(browserSocket);
+      browserSocket.pipe(proxySocket);
+      proxySocket.on("error", () => browserSocket.destroy());
+      browserSocket.on("error", () => proxySocket.destroy());
+    });
+    upstream.on("error", () => browserSocket.destroy());
+    upstream.end();
+  });
+  return new Promise((resolve) => {
+    relay.listen(0, "127.0.0.1", () => resolve(relay));
+  });
+}
+
+module.exports = { startProxyRelay };

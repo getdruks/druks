@@ -562,6 +562,7 @@ async def test_a_borrow_with_no_site_needs_no_login(borrow, notebook):
 
     assert sorted(browser.files) == [
         "/work/session/session-launch",
+        "/work/session/session-relay",
         "/work/session/session-state",
     ]
     assert len(browser.commands) == 1

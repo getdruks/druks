@@ -292,10 +292,9 @@ def get_launch_options(
         env["DRUKS_BROWSER_READ_ONLY"] = "1"
     settings = get_settings()
     proxy = ""
-    # With no site, only the rules of the container keep the browser on public
-    # addresses, and they do not see what a proxy reaches. The browser of a chat and
-    # that of a step of a manifest file hold logins, and a site must see a login from
-    # the IP of its sign-in. So each names EACH_HOST and uses the proxy.
+    # The browser of a chat and that of a step of a manifest file hold logins, and a
+    # site must see a login from the IP of its sign-in. So each names EACH_HOST and uses
+    # the proxy. The relay of the launcher keeps each browser on public addresses.
     if site and settings.browser.proxy_scope == "all":
         env["TZ"] = settings.browser.timezone
         proxy = settings.browser.proxy.get_secret_value()
@@ -423,7 +422,7 @@ async def launch(
     box IP. ``name`` is what the error names the browser by: its site, or else its
     session."""
     # The scripts ship with this code, so a change to them needs no template build.
-    for script in ("session-launch", "session-state"):
+    for script in ("session-launch", "session-relay", "session-state"):
         await browser.upload_file(
             local=Path(__file__).with_name(script), remote=f"{SESSION_ROOT}/{script}", mode=0o755
         )
