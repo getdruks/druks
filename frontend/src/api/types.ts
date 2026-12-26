@@ -16,51 +16,28 @@ export type RunState =
   // The DBOS workflow row of the run is gone. The run never starts.
   | 'orphaned'
 
-export interface DashboardRun {
-  app: string | null
+export type InboxQuestion = {
   run: string
-  kind: string
-  state: RunState
+  app: string | null
+  askedAt: string
+  unreadNotification: string | null
+  title: string
+  question: string
   subjectType: string | null
   subjectId: string | null
-  subjectKey: string | null
-  updatedAt: string
-  parkedAt: string | null
-  requestLabel: string | null
-  artifactTitle: string | null
-  presentation: string | null
-  requestUrl: string | null
-  failure: string | null
-}
-
-export interface DashboardSection {
-  total: number
-  rows: DashboardRun[]
-}
-
-/** A question that an agent asked in one of the person's web chats. ``agent`` is empty for the Bot. */
-export interface DashboardQuestion {
+  subjectLabel: string | null
+  parents: Link[]
+} | {
   id: string
   conversation: string
-  title: string
-  agent: string | null
-  question: string
   askedAt: string
+  title: string
 }
 
 export interface DashboardWaitingCounts {
   total: number
   byApp: Record<string, number>
   byPage: Record<string, number>
-}
-
-export interface DashboardOverview {
-  needsYou: DashboardSection
-  questions: DashboardQuestion[]
-  running: DashboardSection
-  failed: DashboardSection
-  lastFinishedAt: string | null
-  lastFailedAt: string | null
 }
 
 export interface ScheduledRow {

@@ -584,9 +584,9 @@ as [the home page of an App file](#the-home-page-of-an-app-file) shows a
 workflow with no record. It also shows when the workflow runs, its next three
 runs on a schedule, its steps, and its recent runs with their cost. **Show more**
 under the runs shows older runs, ten at a time, down to the oldest. A member
-reads the steps of each workflow that the member can start. The Dashboard
-lists these workflows and the last run that the member started. **Use my last
-inputs** fills the form from that run. An option that is no longer available
+reads the steps of each workflow that the member can start. Open **Studio → Workflows**
+to start a workflow. **Use my last inputs** fills the form with the values
+you used the last time you started it. An option that is no longer available
 stays empty. If you have no sign-in, the field has a link to connect one.
 
 A running run shows the step that an agent or another workflow works on. A
@@ -1855,9 +1855,8 @@ list it and uses the first list page it finds. If no such page exists, the
 row counts on the home page of the app.
 Each question without a row page also counts on the home page of the app.
 The column shows the number beside Overview and each record list. Druks
-hides zero counts. Home in the dock counts every question for the person,
-even on a row the person cannot see. The Dashboard shows how many questions
-wait and lists the first four.
+hides zero counts. The [Inbox](concepts.md#inbox) counts and lists each
+question for the person, even on a row the person cannot see.
 
 Each table shows the rows of its record, at most 100. By default, rows that
 need an answer from the person who reads the list come first, then rows that
@@ -2105,8 +2104,8 @@ that the package gives the app.
 ### The page of a row
 
 A row has a page at `/<app>/<record>/<id>` if a workflow works on its record
-or the record has an `editable` field. A link to the row opens Overview. A
-decision on the Dashboard opens the same page. Only the person who owns a
+or the record has an `editable` field. A link to the row opens Overview.
+The link to the row in the Inbox opens the same page. Only the person who owns a
 sign-in can open the page of its row. For anyone else it says that no such
 row exists.
 
@@ -2473,7 +2472,7 @@ calls, its documents and its notifications are a 404. An answer to its
 question from another account, also from an approver that the question names,
 is refused: "Only the person who owns … can answer this run." The lists show
 them only to the owner too: the open work of `list_open_subjects`, the
-Dashboard, the runs of an agent and the Activity feed. The Activity of a
+Inbox, the runs of an agent and the Activity feed. The Activity of a
 removed row shows to nobody. The Schedules page, which each person who can use
 the app sees, names such a row as `row <id>`, not by the login of its sign-in. A link in a
 message names nobody, so its answer is refused too, and the line gives the

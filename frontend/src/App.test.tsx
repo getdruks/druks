@@ -18,10 +18,12 @@ vi.mock('./api/client', () => ({
   ApiError: class extends Error {},
   api: {
     dashboardWaiting: vi.fn(),
+    inboxQuestions: vi.fn(),
     getGate: vi.fn(),
     answerGate: vi.fn(),
     listApps: vi.fn(),
     listNotifications: vi.fn().mockResolvedValue([]),
+    markNotificationRead: vi.fn().mockResolvedValue(undefined),
     getAppSettings: vi.fn(),
     getPersonalSettings: vi.fn(),
     updatePersonalSettings: vi.fn(),
@@ -44,7 +46,6 @@ vi.mock('./pages/ChatPage', () => ({
     </>
   ),
 }))
-vi.mock('./pages/DashboardPage', () => ({ DashboardPage: () => <h1>Dashboard page</h1> }))
 vi.mock('./pages/EventsPage', () => ({ EventsPage: () => <h1>Activity feed</h1> }))
 vi.mock('./pages/AgentsPage', () => ({ AgentsPage: () => <h1>Agent list</h1> }))
 vi.mock('./pages/AgentPage', () => ({ AgentPage: ({ id }: { id: string }) => <h1>Agent {id}</h1> }))
@@ -200,6 +201,7 @@ beforeEach(() => {
     preferences = { ...preferences, ...changes }
     return preferences
   })
+  vi.mocked(api.inboxQuestions).mockReset().mockResolvedValue([])
   vi.mocked(api.dashboardWaiting).mockReset().mockResolvedValue({ total: 0, byPage: {}, byApp: {} })
   vi.mocked(identityApi.me).mockResolvedValue(identity)
   vi.mocked(api.listApps).mockResolvedValue(roster)
@@ -225,6 +227,148 @@ async function reloadDock() {
   return list
 }
 
+describe('Inbox', () => {
+  const parkedAt = '2026-12-17T16:40:00Z'
+  const post = {
+    run: 'review', app: 'marketing', askedAt: parkedAt, title: 'Launch video', question: 'Approve the post',
+    subjectType: 'post', subjectId: '4', subjectLabel: 'Post', unreadNotification: null,
+    parents: [{ block: 'link' as const, label: 'Posts', page: 'posts', arguments: {}, url: '', subject: null }],
+  }
+
+  beforeEach(() => {
+    vi.mocked(api.listApps).mockResolvedValue([{
+      ...roster[2]!, name: 'marketing', hasAppFile: true, subjectTypes: ['post'],
+      pages: [
+        { name: 'posts', label: 'Posts', path: '/marketing/post', parent: '', order: 0, subjectType: '' },
+        { name: 'post', label: 'Overview', path: '/marketing/post/{id}', parent: '', order: 1, subjectType: 'post' },
+      ],
+    }])
+    vi.mocked(api.getGate).mockReset().mockImplementation(async (run) => ({
+      run, parkedAt, gate: 'ask', artifact: null,
+      ask: {
+        presentation: 'in_app' as const, label: run === 'review' ? 'Approve this post?' : `Check ${run}?`, approves: 'approval',
+        controls: [
+          { id: 'continue', label: 'Approve', note_required: false },
+          { id: 'request_changes', label: 'Request changes', note_required: true },
+          { id: 'stop', label: 'Reject', note_required: false },
+        ],
+      },
+    }))
+    vi.mocked(api.answerGate).mockReset().mockImplementation(async (run, { control }) => {
+      vi.mocked(api.getGate).mockRejectedValueOnce(new Error('Closed'))
+      const message = control === 'request_changes' ? 'Changes requested for **Launch video**.'
+        : control === 'stop' ? '**Launch video** rejected.' : '**Launch video** approved.'
+      return { run, parkedAt, result: 'answered', message }
+    })
+  })
+
+  it('answers the selected question of six and opens its successor on the same row', async () => {
+    const first = { ...post, run: 'cover', question: 'Check the cover' }
+    const rest = ['text', 'sound', 'link', 'date'].map((run) => ({ ...post, run, question: `Check the ${run}` }))
+    vi.mocked(api.inboxQuestions).mockResolvedValueOnce([first, post, ...rest]).mockResolvedValue([first, ...rest])
+    vi.mocked(api.dashboardWaiting)
+      .mockResolvedValueOnce({ total: 6, byPage: {}, byApp: { marketing: 1 } })
+      .mockResolvedValue({ total: 5, byPage: {}, byApp: { marketing: 1 } })
+    renderApp('/')
+    await screen.findByRole('heading', { name: 'Check cover?' })
+    const list = within(screen.getByRole('tabpanel'))
+    expect(list.getAllByRole('button')).toHaveLength(6)
+    expect(screen.getByRole('tab', { name: 'Needs you 6' })).toBeTruthy()
+    expect(screen.getByRole('link', { name: 'Inbox, 6 waiting on you' })).toBeTruthy()
+    fireEvent.click(list.getByText('Approve the post'))
+    await screen.findByRole('heading', { name: 'Approve this post?' })
+    const path = within(screen.getByRole('navigation', { name: 'Breadcrumb' }))
+    expect(path.getAllByRole('link').map((link) => link.textContent)).toEqual(['Marketing', 'Posts', 'Launch video'])
+    expect(screen.getByRole('link', { name: 'Open the post' }).getAttribute('href'))
+      .toBe(`/marketing/post/4?run=review&parkedAt=${encodeURIComponent(parkedAt)}`)
+
+    fireEvent.click(screen.getByRole('button', { name: 'Approve' }))
+
+    await screen.findByRole('heading', { name: 'Check text?' })
+    expect(api.answerGate).toHaveBeenCalledWith('review', { parkedAt, control: 'continue', answers: {}, note: '' })
+    expect(screen.getByRole('status').textContent).toBe('Launch video approved.')
+    expect(list.queryByText('Approve the post')).toBeNull()
+    expect(screen.getByRole('tab', { name: 'Needs you 5' })).toBeTruthy()
+    expect(await screen.findByRole('link', { name: 'Inbox, 5 waiting on you' })).toBeTruthy()
+    expect(window.location.pathname).toBe('/')
+  })
+
+  it('marks just the open question as read and leaves questions without a notice unmarked', async () => {
+    vi.mocked(api.inboxQuestions).mockResolvedValue([
+      { ...post, run: 'cover', question: 'Check the cover', unreadNotification: 'cover-notice' },
+      { ...post, unreadNotification: 'post-notice' },
+      { ...post, run: 'text', question: 'Check the text' },
+    ])
+    renderApp('/')
+    await screen.findByRole('heading', { name: 'Check cover?' })
+    await waitFor(() => expect(screen.getAllByLabelText('Not read')).toHaveLength(1))
+    expect(vi.mocked(api.markNotificationRead).mock.calls.map(([id]) => id)).toEqual(['cover-notice'])
+
+    fireEvent.click(screen.getByText('Approve the post'))
+    await waitFor(() => expect(screen.queryByLabelText('Not read')).toBeNull())
+    expect(vi.mocked(api.markNotificationRead).mock.calls.map(([id]) => id)).toEqual(['cover-notice', 'post-notice'])
+  })
+
+  it.each([
+    ['Request changes', 'request_changes', 'Use the new title.', 'Changes requested for Launch video.'],
+    ['Reject', 'stop', '', 'Launch video rejected.'],
+  ])('sends %s from the question card', async (action, control, note, message) => {
+    vi.mocked(api.inboxQuestions).mockResolvedValueOnce([post])
+    renderApp('/')
+    fireEvent.click(await screen.findByRole('button', { name: action }))
+    if (note) {
+      fireEvent.change(screen.getByLabelText('What must change?'), { target: { value: note } })
+      fireEvent.click(screen.getByRole('button', { name: 'Send request' }))
+    }
+
+    await screen.findByRole('heading', { name: 'Nothing needs you' })
+    expect(api.answerGate).toHaveBeenCalledWith(post.run, { parkedAt, control, answers: {}, note })
+    expect(screen.getByRole('status').textContent).toBe(message)
+  })
+
+  it('opens the chat of the question and reads the list again on return', async () => {
+    vi.mocked(api.inboxQuestions).mockResolvedValueOnce([{
+      id: 'message', conversation: 'chat-one', title: 'Which repository?', askedAt: parkedAt,
+    }])
+    renderApp('/')
+    const list = within(await screen.findByRole('tabpanel'))
+    fireEvent.click(list.getByText('Which repository?'))
+    await screen.findByRole('heading', { name: 'Conversation chat-one' })
+    fireEvent.click(screen.getByRole('link', { name: 'Inbox' }))
+    await screen.findByRole('heading', { name: 'Nothing needs you' })
+    expect(screen.queryByText('Which repository?')).toBeNull()
+  })
+
+  it('shows the time today, Yesterday and the day for older questions', async () => {
+    vi.useFakeTimers({ toFake: ['Date'] })
+    vi.setSystemTime(new Date('2026-12-19T18:00:00Z'))
+    vi.mocked(api.inboxQuestions).mockResolvedValue([
+      { ...post, run: 'today', askedAt: '2026-12-19T17:31:00Z', app: null,
+        subjectType: null, subjectId: null, subjectLabel: null, parents: [] },
+      { ...post, run: 'yesterday', askedAt: '2026-12-18T07:15:00Z' },
+      post,
+    ])
+    setViewport(390)
+    renderApp('/')
+    const list = await screen.findByRole('tabpanel')
+    expect(within(list).getByText('Workflow')).toBeTruthy()
+    expect(Array.from(list.querySelectorAll('time'), (time) => time.textContent))
+      .toEqual(['17:31', 'Yesterday', 'Thu 17 Dec'])
+  })
+
+  it('shows only the list or the selected card on a narrow screen', async () => {
+    setViewport(390)
+    vi.mocked(api.inboxQuestions).mockResolvedValue([post])
+    renderApp('/')
+    fireEvent.click(await screen.findByText('Launch video'))
+    await screen.findByRole('heading', { name: 'Approve this post?' })
+    expect(screen.queryByRole('tabpanel')).toBeNull()
+    fireEvent.click(screen.getByRole('button', { name: 'Back to the list' }))
+    expect(screen.getByRole('tabpanel')).toBeTruthy()
+    expect(screen.queryByRole('button', { name: 'Approve' })).toBeNull()
+  })
+})
+
 describe('personal dock', () => {
   const sevenApps = [
     ...roster,
@@ -236,9 +380,9 @@ describe('personal dock', () => {
     vi.mocked(api.getPersonalSettings).mockReturnValueOnce(new Promise((resolve) => { finish = resolve }))
     renderApp()
     await screen.findByRole('heading', { name: 'Notes home' })
-    expect(dockLinks()).toEqual(['Home', 'Chat', 'Activity', 'Studio', settingsLink])
+    expect(dockLinks()).toEqual(['Inbox', 'Chat', 'Activity', 'Studio', settingsLink])
     await act(async () => finish({ ...preferences, dockApps: ['external', 'notes'] }))
-    await waitFor(() => expect(dockLinks()).toEqual(['Home', 'Chat', 'Activity', 'Studio', 'External', 'Notes', settingsLink]))
+    await waitFor(() => expect(dockLinks()).toEqual(['Inbox', 'Chat', 'Activity', 'Studio', 'External', 'Notes', settingsLink]))
   })
 
   it('starts with one line and puts the first pin from All apps between two lines', async () => {
@@ -247,7 +391,7 @@ describe('personal dock', () => {
     const dock = screen.getByRole('navigation', { name: 'Dock' })
     const list = openAllApps()
     const pin = await list.findByRole('button', { name: 'Keep Notes in the dock', pressed: false })
-    expect(dockLinks()).toEqual(['Home', 'Chat', 'Activity', 'Studio', settingsLink])
+    expect(dockLinks()).toEqual(['Inbox', 'Chat', 'Activity', 'Studio', settingsLink])
     expect(within(dock).getAllByRole('separator')).toHaveLength(1)
 
     fireEvent.click(pin)
@@ -271,7 +415,7 @@ describe('personal dock', () => {
     expect(pin.getAttribute('aria-disabled')).toBe('true')
     expect(pin.title).toBe('The dock holds five apps. Remove one first.')
     expect(dockLinks()).toEqual([
-      'Home', 'Chat', 'Activity', 'Studio', 'External', 'Headless', 'Sales', 'Orders', 'Tasks', 'Notes', settingsLink,
+      'Inbox', 'Chat', 'Activity', 'Studio', 'External', 'Headless', 'Sales', 'Orders', 'Tasks', 'Notes', settingsLink,
     ])
     fireEvent.click(screen.getByRole('link', { name: 'Headless' }))
     expect(dockLinks()).not.toContain('Notes')
@@ -285,7 +429,7 @@ describe('personal dock', () => {
     const list = openAllApps()
     const others = within(await list.findByRole('region', { name: 'Other apps' }))
     expect(dockLinks()).toEqual([
-      'Home', 'Chat', 'Activity', 'Studio', 'Sales', 'Notes', 'Orders', 'Tasks', 'Headless', settingsLink,
+      'Inbox', 'Chat', 'Activity', 'Studio', 'Sales', 'Notes', 'Orders', 'Tasks', 'Headless', settingsLink,
     ])
     expect(others.getAllByRole('link').map((link) => link.getAttribute('href'))).toEqual(['/external', '/reports'])
     const pin = others.getByRole('button', { name: 'Keep Reports in the dock' })
@@ -299,7 +443,7 @@ describe('personal dock', () => {
     await waitFor(() => expect(pin.hasAttribute('aria-disabled')).toBe(false))
 
     await reloadDock()
-    expect(dockLinks()).toEqual(['Home', 'Chat', 'Activity', 'Studio', 'Sales', 'Orders', 'Tasks', 'Headless', settingsLink])
+    expect(dockLinks()).toEqual(['Inbox', 'Chat', 'Activity', 'Studio', 'Sales', 'Orders', 'Tasks', 'Headless', settingsLink])
   })
 
   it('adds an app at the end from the line above its title', async () => {
@@ -318,7 +462,7 @@ describe('personal dock', () => {
     await path.findByRole('button', { pressed: true })
 
     await reloadDock()
-    expect(dockLinks()).toEqual(['Home', 'Chat', 'Activity', 'Studio', 'Headless', 'Notes', 'External', settingsLink])
+    expect(dockLinks()).toEqual(['Inbox', 'Chat', 'Activity', 'Studio', 'Headless', 'Notes', 'External', settingsLink])
   })
 
   it('saves the full order when the first change is a drag', async () => {
@@ -335,7 +479,7 @@ describe('personal dock', () => {
     await waitFor(() => expect(group.getAllByRole('link')[0]?.getAttribute('href')).toBe('/headless'))
 
     await reloadDock()
-    expect(dockLinks()).toEqual(['Home', 'Chat', 'Activity', 'Studio', 'Headless', 'Notes', 'External', settingsLink])
+    expect(dockLinks()).toEqual(['Inbox', 'Chat', 'Activity', 'Studio', 'Headless', 'Notes', 'External', settingsLink])
   })
 
   it.each([
@@ -345,10 +489,10 @@ describe('personal dock', () => {
     renderApp('/')
     const list = openAllApps()
     fireEvent.click(await list.findByRole('button', { name }))
-    await waitFor(() => expect(dockLinks()).toEqual(['Home', 'Chat', 'Activity', 'Studio', ...order, settingsLink]))
+    await waitFor(() => expect(dockLinks()).toEqual(['Inbox', 'Chat', 'Activity', 'Studio', ...order, settingsLink]))
 
     await reloadDock()
-    expect(dockLinks()).toEqual(['Home', 'Chat', 'Activity', 'Studio', ...order, settingsLink])
+    expect(dockLinks()).toEqual(['Inbox', 'Chat', 'Activity', 'Studio', ...order, settingsLink])
   })
 
   it('keeps the dock empty after removal of the last pin in All apps', async () => {
@@ -359,7 +503,7 @@ describe('personal dock', () => {
     await list.findByRole('button', { name: 'Keep External in the dock', pressed: false })
 
     const reloaded = await reloadDock()
-    expect(dockLinks()).toEqual(['Home', 'Chat', 'Activity', 'Studio', settingsLink])
+    expect(dockLinks()).toEqual(['Inbox', 'Chat', 'Activity', 'Studio', settingsLink])
     const others = within(reloaded.getByRole('region', { name: 'Other apps' }))
     expect(others.getAllByRole('link').map((link) => link.getAttribute('href'))).toEqual([
       '/external', '/headless', '/notes',
@@ -392,7 +536,7 @@ describe('personal dock', () => {
     renderApp('/')
     const list = openAllApps()
     await list.findByRole('alert')
-    expect(dockLinks()).toEqual(['Home', 'Chat', 'Activity', 'Studio', settingsLink])
+    expect(dockLinks()).toEqual(['Inbox', 'Chat', 'Activity', 'Studio', settingsLink])
   })
 
   it('keeps the focus on a move button at an end of the dock and moves nothing', async () => {
@@ -441,11 +585,11 @@ describe('personal dock', () => {
     expect(bar.textContent).toBe('Could not save your dock. Try again.')
     expect(screen.getAllByRole('alert', { hidden: true })).toEqual([bar])
     expect(within(bar).getByRole('button', { name: 'Close the message' })).toBeTruthy()
-    expect(dockLinks()).toEqual(['Home', 'Chat', 'Activity', 'Studio', 'Notes', 'External', 'Headless', settingsLink])
+    expect(dockLinks()).toEqual(['Inbox', 'Chat', 'Activity', 'Studio', 'Notes', 'External', 'Headless', settingsLink])
 
     await waitFor(() => expect(move.hasAttribute('aria-disabled')).toBe(false))
     fireEvent.click(move)
-    await waitFor(() => expect(dockLinks()).toEqual(['Home', 'Chat', 'Activity', 'Studio', 'External', 'Notes', 'Headless', settingsLink]))
+    await waitFor(() => expect(dockLinks()).toEqual(['Inbox', 'Chat', 'Activity', 'Studio', 'External', 'Notes', 'Headless', settingsLink]))
     expect(list.queryByRole('alert')).toBeNull()
   })
 
@@ -456,7 +600,7 @@ describe('personal dock', () => {
     const list = openAllApps()
     fireEvent.click(await list.findByRole('button', { name: 'Move Notes down' }))
 
-    await waitFor(() => expect(dockLinks()).toEqual(['Home', 'Chat', 'Activity', 'Studio', 'External', 'Notes', 'Headless', settingsLink]))
+    await waitFor(() => expect(dockLinks()).toEqual(['Inbox', 'Chat', 'Activity', 'Studio', 'External', 'Notes', 'Headless', settingsLink]))
     expect(screen.getByText('Saved.')).toBeTruthy()
   })
 
@@ -514,7 +658,7 @@ describe('command center navigation', () => {
     expect(await pages.findByRole('link', { name: 'Overview, 1 waiting on you' })).toBeTruthy()
   })
 
-  it('increases the Home and app counts on the next 30-second poll', async () => {
+  it('increases the Inbox and app counts on the next 30-second poll', async () => {
     vi.useFakeTimers()
     preferences.dockApps = ['notes']
     vi.mocked(api.dashboardWaiting)
@@ -523,12 +667,12 @@ describe('command center navigation', () => {
     await act(async () => { renderApp() })
     await act(async () => { await vi.advanceTimersByTimeAsync(1) })
     const dock = within(screen.getByRole('navigation', { name: 'Dock' }))
-    expect(dock.getByRole('link', { name: 'Home, 2 waiting on you' })).toBeTruthy()
+    expect(dock.getByRole('link', { name: 'Inbox, 2 waiting on you' })).toBeTruthy()
     expect(dock.getByRole('link', { name: 'Notes, 1 waiting on you' })).toBeTruthy()
 
     await act(async () => { await vi.advanceTimersByTimeAsync(30_000) })
 
-    expect(dock.getByRole('link', { name: 'Home, 3 waiting on you' })).toBeTruthy()
+    expect(dock.getByRole('link', { name: 'Inbox, 3 waiting on you' })).toBeTruthy()
     expect(dock.getByRole('link', { name: 'Notes, 2 waiting on you' })).toBeTruthy()
   })
 
@@ -546,12 +690,12 @@ describe('command center navigation', () => {
     })
     renderApp('/notes/review')
     const dock = within(screen.getByRole('navigation', { name: 'Dock' }))
-    await dock.findByRole('link', { name: 'Home, 1 waiting on you' })
+    await dock.findByRole('link', { name: 'Inbox, 1 waiting on you' })
     await dock.findByRole('link', { name: 'Notes, 1 waiting on you' })
 
     fireEvent.click(await screen.findByRole('button', { name: 'Approve' }))
 
-    await dock.findByRole('link', { name: 'Home' })
+    await dock.findByRole('link', { name: 'Inbox' })
     expect(dock.getByRole('link', { name: 'Notes' })).toBeTruthy()
   })
 
@@ -565,20 +709,21 @@ describe('command center navigation', () => {
     renderApp('/')
     const dock = screen.getByRole('navigation', { name: 'Dock' })
     await within(dock).findByRole('link', { name: 'External' })
-    expect(dockLinks()).toEqual(['Home', 'Chat', 'Activity', 'Studio', 'External', 'Headless', 'Notes', settingsLink])
+    expect(dockLinks()).toEqual(['Inbox', 'Chat', 'Activity', 'Studio', 'External', 'Headless', 'Notes', settingsLink])
   })
 
-  it('opens the Dashboard from Home with the count, the mark alone and no column', async () => {
+  it('opens the Inbox from the dock with the count, the mark alone and no column', async () => {
     vi.mocked(api.dashboardWaiting).mockResolvedValue({ total: 7, byApp: { notes: 5 }, byPage: { '/notes/history': 5 } })
     renderApp('/events')
     const sidebar = within(screen.getByRole('complementary', { name: 'Druks navigation' }))
     const dock = sidebar.getByRole('navigation', { name: 'Dock' })
-    const home = await within(dock).findByRole('link', { name: 'Home, 7 waiting on you' })
-    fireEvent.click(home)
+    const inbox = await within(dock).findByRole('link', { name: 'Inbox, 7 waiting on you' })
+    expect(inbox.querySelector('svg.lucide-inbox')).toBeTruthy()
+    fireEvent.click(inbox)
 
     expect(window.location.pathname).toBe('/')
-    expect(screen.getByRole('heading', { name: 'Dashboard page' })).toBeTruthy()
-    expect(within(dock).getByRole('link', { current: 'page' })).toBe(home)
+    expect(screen.getByRole('heading', { name: 'Inbox' })).toBeTruthy()
+    expect(within(dock).getByRole('link', { current: 'page' })).toBe(inbox)
     expect(sidebar.getByRole('navigation')).toBe(dock)
     expect(sidebar.getByRole('link', { name: 'Druks home' }).querySelector('.brand-mark')).toBeTruthy()
   })
@@ -982,11 +1127,16 @@ describe('command center navigation', () => {
     expect(window.location.pathname).toBe('/settings/personal')
   })
 
-  it('opens the Dashboard at the root', async () => {
+  it('opens an empty Inbox at the root with both destinations and no counts', async () => {
     renderApp('/')
-    expect(await screen.findByRole('heading', { name: 'Dashboard page' })).toBeTruthy()
+    await screen.findByRole('heading', { name: 'Nothing needs you' })
+    expect(screen.getByText('What needs you, what happened, and what is done.')).toBeTruthy()
+    expect(screen.getByText('When a workflow or an agent asks you something, the question shows here, and you answer it here.')).toBeTruthy()
+    expect(screen.getByRole('link', { name: 'Start a workflow' }).getAttribute('href')).toBe('/workflows')
+    expect(screen.getByRole('link', { name: 'Open Chat' }).getAttribute('href')).toBe('/chat')
+    expect(screen.getByRole('tab').textContent).toBe('Needs you')
     expect(screen.getAllByRole('navigation')).toHaveLength(1)
-    expect(screen.getByRole('link', { current: 'page' }).textContent).toBe('Home')
+    expect(screen.getByRole('link', { current: 'page' }).textContent).toBe('Inbox')
   })
 
   it('opens Set up Druks at the root until the person is onboarded', async () => {
@@ -1001,18 +1151,18 @@ describe('command center navigation', () => {
 
     fireEvent.click(await within(work).findByRole('link', { name: 'Notes' }))
     await screen.findByRole('heading', { name: 'Notes home' })
-    fireEvent.click(within(work).getByRole('link', { name: 'Home' }))
+    fireEvent.click(within(work).getByRole('link', { name: 'Inbox' }))
     expect(await screen.findByRole('heading', { name: `Conversation ${onboardingId}` })).toBeTruthy()
     fireEvent.click(screen.getByRole('link', { name: settingsLink }))
     expect(window.location.pathname).toBe('/settings/personal')
   })
 
-  it('opens the Dashboard at the root for an onboarded person while Chat leads to Set up Druks', async () => {
+  it('opens the Inbox at the root for an onboarded person while Chat leads to Set up Druks', async () => {
     const onboarded = { ...onboarding, onboardingStepsDone: 1, onboardedAt: '2026-12-05T09:00:00Z' }
     vi.mocked(identityApi.me).mockResolvedValue(onboarded)
     renderApp('/', onboarded)
 
-    expect(await screen.findByRole('heading', { name: 'Dashboard page' })).toBeTruthy()
+    expect(await screen.findByRole('heading', { name: 'Inbox' })).toBeTruthy()
     expect(screen.getByRole('link', { name: 'Chat' }).getAttribute('href')).toBe(`/chat/${onboardingId}`)
   })
 

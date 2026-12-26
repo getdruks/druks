@@ -11,7 +11,7 @@ import { MessageText } from '../components/MessageBar'
 import { RelTime } from '../components/RelTime'
 import { InAppReview } from '../components/RunControls'
 import { refreshDashboard } from '../lib/dashboard'
-import { calendarDaysSince } from '../lib/format'
+import { calendarDaysSince, httpUrl } from '../lib/format'
 import { useFormatters } from '../lib/preferences'
 import { ActionMessageContext } from '../lib/shell'
 import { useRawLocation } from '../lib/useRawLocation'
@@ -105,13 +105,18 @@ export function GateControls({ run, expected, onAnswer }: { run: string; expecte
   if (expected && gate.data.parkedAt !== expected.replace(/\+00:00$/, 'Z')) {
     return (
       <p role="alert">
-        {QUESTION_CHANGED} Return to the Dashboard to open the current request.
+        {QUESTION_CHANGED} Return to the Inbox to open the current request.
       </p>
     )
   }
   const { parkedAt, ask } = gate.data
   const { label, ...askWithoutLabel } = ask
-  const review = (
+  const source = httpUrl(ask.url)
+  const review = question && ask.presentation === 'external' ? (
+    source
+      ? <a className="druks-button" href={source} target="_blank" rel="noreferrer">Open</a>
+      : <p>The address for this question is unavailable.</p>
+  ) : (
     <>
       {gate.isError && (
         <p role="alert">
@@ -172,18 +177,21 @@ export function GateControls({ run, expected, onAnswer }: { run: string; expecte
   )
   if (!question) return review
   const day = calendarDaysSince(new Date(parkedAt), timezone) === 0 ? 'today' : absDay(parkedAt)
+  const asked = <time dateTime={parkedAt}>Asked {day} at {clockTime(parkedAt)}</time>
   return (
     <section className="dui-decision dui-question">
       <header>
         <h2>{label}</h2>
-        <nav aria-label="Questions">
-          {question.position} of {question.total}
-          <QuestionLink label="Previous" href={question.previous} />
-          <QuestionLink label="Next" href={question.next} />
-        </nav>
+        {question.position ? (
+          <nav aria-label="Questions">
+            {question.position} of {question.total}
+            <QuestionLink label="Previous" href={question.previous} />
+            <QuestionLink label="Next" href={question.next} />
+          </nav>
+        ) : asked}
       </header>
       {review}
-      <time dateTime={parkedAt}>Asked {day} at {clockTime(parkedAt)}</time>
+      {question.position && asked}
     </section>
   )
 }

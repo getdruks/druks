@@ -6,6 +6,7 @@ import { api, ApiError } from '../api/client'
 import type { Gate } from '../api/types'
 import { ActionMessageContext } from '../lib/shell'
 import { GateControls } from './GateControls'
+import { PagesContext } from './pages'
 
 vi.mock('../api/client', async (importOriginal) => ({
   ...(await importOriginal<typeof import('../api/client')>()),
@@ -254,6 +255,20 @@ describe('GateControls', () => {
 
     expect(await screen.findByText(/answered on its source/)).toBeTruthy()
     expect(showMessage).not.toHaveBeenCalled()
+  })
+
+  it('links a question to its source when the answer goes there', async () => {
+    getGate.mockResolvedValue({ ...GATE, ask: { ...GATE.ask, presentation: 'external', url: 'https://example.com/pull/7' } })
+    render(
+      <QueryClientProvider client={new QueryClient({ defaultOptions: { queries: { retry: false } } })}>
+        <PagesContext.Provider value={{ app: '', pages: [], operations: [], question: { onAnswer: vi.fn() } }}>
+          <GateControls run={GATE.run} />
+        </PagesContext.Provider>
+      </QueryClientProvider>,
+    )
+    const source = await screen.findByRole('link', { name: 'Open' })
+    expect(source.getAttribute('href')).toBe('https://example.com/pull/7')
+    expect(screen.queryByText('Approve')).toBeNull()
   })
 
   it('keeps a sent answer when the next read reports the gate closed', async () => {

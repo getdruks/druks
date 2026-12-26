@@ -179,6 +179,11 @@ class Notification(Base, Uuid7Pk):
         statement = statement.order_by(cls.created_at.desc(), cls.id.desc()).limit(limit)
         return list(await session.scalars(statement))
 
+    def mark_read(self) -> None:
+        """A notification that is read keeps the time of its first read."""
+        if not self.read_at:
+            self.read_at = self.updated_at = self.utc_now()
+
     @classmethod
     async def mark_all_read(cls, session: AsyncSession, account_id: str) -> None:
         """Mark every unread notification sent to ``account_id`` read."""

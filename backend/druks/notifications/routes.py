@@ -74,6 +74,15 @@ async def get_notification(
     return notification
 
 
+@router.post(
+    "/{notification_id}/read",
+    status_code=204,
+    dependencies=[Depends(require_notification_access)],
+)
+async def mark_notification_read(notification: Notification = Depends(get_notification)) -> None:
+    notification.mark_read()
+
+
 @external_router.post("/{token}/respond", status_code=204)
 async def respond(session: SessionDep, token: str, body: RespondRequest) -> None:
     try:

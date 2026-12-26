@@ -375,7 +375,7 @@ export function AppPage({ app, page }: { app: string; page: string }) {
         >
           {!isSplit && heading}
           {target && !gateRuns(snapshot.data.blocks).includes(target.run) && (
-            <p role="alert">This input request is unavailable. Return to the Dashboard to open the current request.</p>
+            <p role="alert">This input request is unavailable. Return to the Inbox to open the current request.</p>
           )}
           <Blocks blocks={hasMetricsAboveFilters ? blocks.slice(1) : blocks} />
           {snapshot.data.follows?.subjectId && <TimelineLink subject={snapshot.data.follows} />}

@@ -124,14 +124,13 @@ test('a file stays, and a new one replaces it', async ({ page, request }) => {
   expect(await (await request.get((await secondLink.getAttribute('href'))!)).text()).toBe('The second file.')
 })
 
-test('review on the Dashboard opens the row of the question', async ({ page, request, startRun }) => {
+test('the Inbox opens the row at the selected question', async ({ page, request, startRun }) => {
   const topic = await addRow(request, 'topic', { brief: 'Is the topic ready?' })
   const run = await startRun(topic, 'ask_once')
 
   await page.goto('/')
-  const card = page.getByRole('region', { name: 'Needs you' }).getByRole('article', { name: topic.key, exact: true })
-  await expect(card).toHaveCount(1)
-  await card.getByRole('link', { name: 'Review' }).click()
+  await page.getByRole('tabpanel').getByText(topic.key, { exact: true }).click()
+  await page.getByRole('link', { name: 'Open the topic' }).click()
   await expect(page).toHaveURL((url) => url.pathname === `/e2e_records/topic/${topic.id}` && url.searchParams.get('run') === run)
   await expect(page.getByRole('button', { name: 'Continue', exact: true })).toBeVisible()
 })

@@ -74,7 +74,7 @@ import type {
   SkillCollection,
   InstallationSettings,
   LinkedNumber,
-  DashboardOverview,
+  InboxQuestion,
   DashboardSchedules,
   DashboardWaitingCounts,
   UnlinkedNumber,
@@ -299,9 +299,7 @@ export function eventQuery(params: EventFilters & { limit?: number; before?: str
 
 export const api = {
   dashboardWaiting: () => getJSON<DashboardWaitingCounts>('/api/dashboard/waiting'),
-  dashboardOverview: (app?: string) => getJSON<DashboardOverview>(
-    `/api/dashboard/overview${app ? `?app=${encodeURIComponent(app)}` : ''}`,
-  ),
+  inboxQuestions: () => getJSON<InboxQuestion[]>('/api/dashboard/inbox'),
   dashboardSchedules: () => getJSON<DashboardSchedules>('/api/dashboard/schedules'),
   runSchedule: (kind: string) => postJSON<{ run: string | null }>(`/api/dashboard/schedules/${encodeURIComponent(kind)}/run`, undefined),
   listApps: () => getJSON<App[]>('/api/apps'),
@@ -551,6 +549,7 @@ export const api = {
   listNotificationChannels: () =>
     getJSON<NotificationChannel[]>('/api/notifications/channels'),
   markNotificationsRead: () => postNoContent('/api/notifications/read', undefined),
+  markNotificationRead: (id: string) => postNoContent(`/api/notifications/${id}/read`, undefined),
   usage: () => getJSON<UsageResponse>('/api/usage'),
   refreshUsage: () => postJSON<void>('/api/usage/refresh', {}),
   usageHistory: () => getJSON<UsageHistoryResponse>('/api/usage/history'),

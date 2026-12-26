@@ -3,6 +3,7 @@ from typing import Literal
 
 from pydantic import AliasPath, BaseModel, ConfigDict, Field
 
+from druks import ui
 from druks.chat.schemas import ReminderResponse
 from druks.durable.enums import RunState
 from druks.durable.schemas import ArtifactDescriptor, RunResponse
@@ -101,53 +102,32 @@ class OpenSubjectsResponse(Schema):
     subjects: list[OpenSubjectResponse]
 
 
-class DashboardRun(Schema):
-    app: str | None
+class InboxWorkflowQuestion(Schema):
     run: str
-    kind: str
-    state: RunState
+    app: str | None
+    asked_at: datetime
+    unread_notification: str | None
+    title: str
+    question: str
     subject_type: str | None
     subject_id: str | None
-    subject_key: str | None
-    updated_at: datetime
-    parked_at: datetime | None
-    request_label: str | None
-    artifact_title: str | None
-    presentation: str | None
-    request_url: str | None
-    failure: str | None
+    subject_label: str | None
+    parents: list[ui.Link]
 
 
-class DashboardSection(Schema):
-    total: int
-    rows: list[DashboardRun]
-
-
-class DashboardQuestion(Schema):
-    """A question that an agent asked in a web chat of the caller, which no answer closed."""
+class InboxChatQuestion(Schema):
+    model_config = ConfigDict(from_attributes=True)
 
     id: str
     conversation: str
-    title: str
-    # The name of the agent. The Bot has none.
-    agent: str | None
-    question: str
     asked_at: datetime
+    title: str
 
 
 class DashboardWaitingCounts(Schema):
     total: int
     by_app: dict[str, int]
     by_page: dict[str, int]
-
-
-class DashboardOverview(Schema):
-    needs_you: DashboardSection
-    questions: list[DashboardQuestion]
-    running: DashboardSection
-    failed: DashboardSection
-    last_finished_at: datetime | None
-    last_failed_at: datetime | None
 
 
 class ScheduledRow(Schema):

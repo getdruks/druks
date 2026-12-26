@@ -12,16 +12,16 @@ from druks.chat.enums import ConversationKind, MessageRole
 from druks.chat.models import Conversation, Reminder
 from druks.contrib.software_factory.workflows import Build
 from druks.durable.dbos_state import workflow_events, workflow_status
-from druks.durable.models import Artifact, Run
-from druks.events.models import Event
+from druks.notifications.models import Notification
 from druks.schedules.models import Schedule
 from druks.teams.models import Team
-from druks.testing import configure_app_for_test, make_settings, seed_call, seed_run
+from druks.testing import asgi_client, configure_app_for_test, make_settings, seed_run
 from druks.user_settings.models import SettingsOverride
 from druks_field_notes.models import Note
 from druks_field_notes.workflows import Summarize, Survey
 from fastapi.testclient import TestClient
-from uuid_utils import uuid7
+from sqlalchemy import update
+from test_manifest_apps import POST_LISTS, add_row, load_records, mount_app_files, seed_question
 
 
 @pytest.fixture
@@ -31,13 +31,6 @@ def client(tmp_path, druks_db):
         yield client
 
 
-def overview(client, app=None):
-    response = client.get("/api/dashboard/overview", params={"app": app} if app else {})
-    assert response.status_code == 200
-    assert response.headers["cache-control"] == "no-store"
-    return response.json()
-
-
 def waiting(client):
     response = client.get("/api/dashboard/waiting")
     assert response.status_code == 200
@@ -45,16 +38,35 @@ def waiting(client):
     return response.json()
 
 
-async def test_waiting_counts_all_workflows_of_each_app_beyond_the_preview(client, druks_db):
-    for kind in [Summarize.kind] * 4 + [Survey.kind, Build.kind, "uninstalled.sweep"]:
-        await seed_run(
+def inbox(client):
+    response = client.get("/api/dashboard/inbox")
+    assert response.status_code == 200
+    assert response.headers["cache-control"] == "no-store"
+    return response.json()
+
+
+async def test_inbox_lists_all_six_questions_counted_by_the_dock(client, druks_db):
+    runs = []
+    kinds = [Summarize.kind] * 4 + [Survey.kind, Build.kind]
+    for day, kind in enumerate(kinds, start=1):
+        run = await seed_run(
             druks_db,
             kind=kind,
             state="parked",
             input_gate="review",
             input_request={"presentation": "in_app"},
         )
+        run.input_requested_at = datetime(2026, 1, day, tzinfo=UTC)
+        runs.append(run.id)
+    await seed_run(
+        druks_db,
+        kind="uninstalled.sweep",
+        state="parked",
+        input_gate="review",
+        input_request={"presentation": "in_app"},
+    )
 
+    assert [item["run"] for item in inbox(client)] == list(reversed(runs))
     assert waiting(client) == {
         "total": 6,
         "byPage": {},
@@ -62,28 +74,101 @@ async def test_waiting_counts_all_workflows_of_each_app_beyond_the_preview(clien
     }
 
 
-async def test_waiting_total_matches_the_dashboard_with_the_callers_chat_questions(
-    client, druks_db
-):
-    await seed_run(
+async def test_inbox_orders_the_callers_chat_and_workflow_questions_together(client, druks_db):
+    run = await seed_run(
         druks_db,
         kind=Summarize.kind,
         state="parked",
         input_gate="review",
         input_request={"presentation": "in_app"},
     )
-    for username in ("op@example.com", "other@example.com"):
+    run.input_requested_at = datetime(2026, 1, 2, tzinfo=UTC)
+    for day, username in enumerate(("op@example.com", "other@example.com", "op@example.com"), 1):
         owner = await Account.get_or_create(druks_db, username)
-        chat = await Conversation.create(druks_db, account_id=owner.id, body="Plan the call")
-        await chat.create_message(
-            druks_db, "", role=MessageRole.ASSISTANT, question={"question": "When?"}
+        chat = await Conversation.create(druks_db, account_id=owner.id)
+        message = await chat.create_message(
+            druks_db, "", role=MessageRole.ASSISTANT, question={"question": f"Day {day}?"}
         )
+        message.created_at = datetime(2026, 1, day, tzinfo=UTC)
+    await druks_db.flush()
 
-    body = overview(client)
+    newest, middle, oldest = inbox(client)
+    assert (newest["title"], middle["run"], oldest["title"]) == ("Day 3?", run.id, "Day 1?")
+    assert waiting(client)["total"] == 3
 
-    total = body["needsYou"]["total"] + len(body["questions"])
-    assert total == 2
-    assert waiting(client)["total"] == total
+
+async def test_opening_a_question_marks_only_the_callers_notice_for_that_round(client, druks_db):
+    run = await seed_run(
+        druks_db,
+        kind=Summarize.kind,
+        state="parked",
+        input_gate="review",
+        input_request={"presentation": "in_app"},
+    )
+    other = await Account.get_or_create(druks_db, "other@example.com")
+    asked_at = run.input_requested_at
+    notices = [
+        await Notification.create(
+            druks_db,
+            account_id=account_id,
+            reason=reason,
+            body="Review the plan",
+            run_id=run.id,
+            run_parked_at=parked_at,
+        )
+        for account_id, reason, parked_at in (
+            (run.account_id, "gate.parked", asked_at),
+            (other.id, "gate.parked", asked_at),
+            (run.account_id, "gate.parked", asked_at - timedelta(days=1)),
+            (run.account_id, "workflow.started", asked_at),
+        )
+    ]
+    mine, theirs, *_ = notices
+    assert inbox(client)[0]["unreadNotification"] == mine.id
+    assert client.post(f"/api/notifications/{theirs.id}/read").status_code == 404
+    assert client.post(f"/api/notifications/{mine.id}/read").status_code == 204
+    assert not inbox(client)[0]["unreadNotification"]
+    for notice in notices:
+        await druks_db.refresh(notice)
+    assert mine.read_at
+    assert not any(notice.read_at for notice in notices[1:])
+
+
+async def test_inbox_keeps_both_questions_on_one_row(manifests, declared_services, druks_db):
+    records = await load_records(
+        manifests,
+        druks_db,
+        "post_inbox",
+        POST_LISTS
+        + """
+  - name: check
+    record: Post
+    steps: [{name: check, run: "true"}]
+""",
+    )
+    account = await Account.get_or_create(druks_db, "op@example.com")
+    post_id = await add_row(druks_db, records.Post, {"code": "video"})
+    post = await druks_db.get(records.Post, post_id)
+    first = await seed_question(druks_db, "post_inbox.publish", post, account)
+    second = await seed_question(druks_db, "post_inbox.check", post, account)
+    second.input_request = {**second.input_request, "label": "Approve the post"}
+    await druks_db.flush()
+    table = records.Post.__table__
+    await druks_db.execute(update(table).where(table.c.id == post_id).values(name="Launch video"))
+    await druks_db.refresh(post)
+
+    api = mount_app_files(account)
+    api.include_router(dashboard.router)
+    async with asgi_client(api) as client:
+        items = (await client.get("/api/dashboard/inbox")).json()
+        counts = (await client.get("/api/dashboard/waiting")).json()
+
+    assert [item["run"] for item in items] == [second.id, first.id]
+    assert items[0]["question"] == "Approve the post"
+    assert items[0]["subjectLabel"] == "Post"
+    assert items[0]["title"] == "Launch video"
+    assert [link["label"] for link in items[0]["parents"]] == ["Posts"]
+    assert counts == {"total": 2, "byApp": {"post_inbox": 1}, "byPage": {"/post_inbox/post": 1}}
 
 
 async def test_only_the_current_request_for_a_row_counts(client, druks_db):
@@ -116,9 +201,11 @@ async def test_a_workflow_file_counts_only_in_the_total(manifests, client, druks
         kind="check-stock-levels",
         state="parked",
         input_gate="review",
-        input_request={"presentation": "external"},
+        input_request={"presentation": "external", "label": "Check the order"},
     )
 
+    [question] = inbox(client)
+    assert (question["app"], question["question"]) == (None, "Check the order")
     assert waiting(client) == {"total": 1, "byPage": {}, "byApp": {}}
 
 
@@ -152,8 +239,8 @@ def test_dashboard_requires_the_existing_identity_gate(tmp_path, druks_db):
         authenticated=False,
     )
     with TestClient(app) as anonymous:
+        assert anonymous.get("/api/dashboard/inbox").status_code == 401
         assert anonymous.get("/api/dashboard/waiting").status_code == 401
-        assert anonymous.get("/api/dashboard/overview").status_code == 401
         assert anonymous.get("/api/dashboard/schedules").status_code == 401
         assert (
             anonymous.post("/api/dashboard/schedules/field_notes.summarize/run").status_code == 401
@@ -354,7 +441,6 @@ async def test_a_member_outside_the_apps_team_sees_none_of_its_work(client, druk
     await Account.get_or_create(druks_db, "op@example.com")
     await Team.create(druks_db, name="Notes", member_ids=[], apps=["field_notes"])
     monkeypatch.setattr(Summarize, "every", "0 9 * * *")
-    await seed_run(druks_db, kind=Summarize.kind)
     await seed_run(
         druks_db,
         kind=Survey.kind,
@@ -362,177 +448,10 @@ async def test_a_member_outside_the_apps_team_sees_none_of_its_work(client, druk
         input_gate="review",
         input_request={"presentation": "in_app"},
     )
-    build = await seed_run(druks_db, kind=Build.kind)
-
-    running = overview(client)["running"]
     schedules = client.get("/api/dashboard/schedules").json()["rows"]
-    hidden = client.get("/api/dashboard/overview?app=field_notes")
-
-    assert running["total"] == 1
-    assert [row["run"] for row in running["rows"]] == [build.id]
     assert Summarize.kind not in {schedule["kind"] for schedule in schedules}
-    assert hidden.status_code == 404
+    assert inbox(client) == []
     assert waiting(client) == {"total": 0, "byPage": {}, "byApp": {}}
-
-
-@pytest.mark.parametrize("has_artifact", [True, False])
-async def test_artifact_title_comes_from_the_latest_call(client, druks_db, has_artifact):
-    note = await Note.create(body="Confirm the delivery date")
-    run = await seed_run(
-        druks_db,
-        kind=Summarize.kind,
-        subject=note,
-        state="parked",
-        input_gate="review",
-        input_request={"presentation": "in_app", "controls": ["approve"]},
-    )
-    run.input_requested_at = datetime(2026, 1, 2, tzinfo=UTC)
-    first_call = await seed_call(druks_db, run=run, agent="summarize")
-    druks_db.add(
-        Artifact(
-            agent_call_id=first_call.id, kind="markdown", title="Older proposal", path="old.md"
-        )
-    )
-    first_call.created_at = datetime(2026, 1, 1, tzinfo=UTC)
-    latest_call = await seed_call(druks_db, run=run, agent="summarize")
-    if has_artifact:
-        druks_db.add(
-            Artifact(
-                agent_call_id=latest_call.id,
-                kind="markdown",
-                title="Reply with the confirmed date",
-                path="artifact.md",
-            )
-        )
-    await druks_db.flush()
-
-    response = client.get("/api/dashboard/overview")
-    assert response.status_code == 200
-    [row] = response.json()["needsYou"]["rows"]
-    assert row["requestLabel"] is None
-    assert row["artifactTitle"] == ("Reply with the confirmed date" if has_artifact else None)
-
-
-async def test_exact_totals_keep_old_requests_beyond_two_hundred_runs(client, druks_db):
-    request = await seed_run(
-        druks_db,
-        kind=Summarize.kind,
-        state="parked",
-        input_gate="review",
-        input_request={"presentation": "external", "label": "Confirm delivery"},
-    )
-    request.input_requested_at = datetime(2026, 1, 1, tzinfo=UTC)
-    for _ in range(205):
-        await seed_run(druks_db, kind=Summarize.kind)
-
-    body = overview(client)
-
-    assert body["needsYou"]["total"] == 1
-    assert body["needsYou"]["rows"][0]["run"] == request.id
-    assert body["running"]["total"] == 205
-    assert len(body["running"]["rows"]) == 4
-    assert body["failed"] == {"total": 0, "rows": []}
-
-
-@pytest.mark.parametrize(
-    "state,section", [("parked", "needsYou"), ("running", "running"), ("failed", "failed")]
-)
-async def test_previews_have_stable_time_and_id_order(client, druks_db, state, section):
-    timestamp = datetime(2026, 1, 1, tzinfo=UTC)
-    runs = []
-    for index in range(6):
-        run = await seed_run(
-            druks_db,
-            kind=Summarize.kind,
-            state=state,
-            input_gate="review" if state == "parked" else None,
-            input_request={"presentation": "in_app"} if state == "parked" else None,
-        )
-        run.created_at = timestamp
-        if state == "parked":
-            run.input_requested_at = timestamp + timedelta(hours=index // 2)
-        await druks_db.execute(
-            workflow_status.update()
-            .where(workflow_status.c.workflow_uuid == run.id)
-            .values(updated_at=int((timestamp + timedelta(hours=index // 2)).timestamp() * 1000))
-        )
-        runs.append(run.id)
-    await druks_db.flush()
-
-    result = overview(client)[section]
-
-    assert result["total"] == 6
-    expected = runs if state == "parked" else list(reversed(runs))
-    assert [row["run"] for row in result["rows"]] == expected[:4]
-
-
-async def test_newest_success_replaces_failure_and_non_requests_are_absent(client, druks_db):
-    note = await Note.create(body="Recovered")
-    failed = await seed_run(druks_db, kind=Summarize.kind, subject=note, state="failed")
-    failed.created_at = datetime(2026, 1, 1, tzinfo=UTC)
-    other = await Account.get_or_create(druks_db, "another@example.invalid")
-    await seed_run(
-        druks_db, kind=Summarize.kind, subject=note, state="finished", account_id=other.id
-    )
-    await seed_run(druks_db, kind=Summarize.kind, state="scheduled")
-    for request, requested_at in [
-        ({"presentation": "in_app"}, None),
-        ({"label": "Internal wait"}, datetime.now(UTC)),
-        ({"presentation": ""}, datetime.now(UTC)),
-    ]:
-        run = await seed_run(
-            druks_db, kind=Summarize.kind, state="parked", input_gate="wait", input_request=request
-        )
-        run.input_requested_at = requested_at
-    await druks_db.flush()
-
-    assert overview(client) == {
-        "needsYou": {"total": 0, "rows": []},
-        "running": {"total": 0, "rows": []},
-        "failed": {"total": 0, "rows": []},
-        "questions": [],
-        "lastFinishedAt": None,
-        "lastFailedAt": None,
-    }
-
-
-async def test_subjectless_runs_and_orphans_stay_visible(client, druks_db):
-    first = await seed_run(druks_db, kind=Summarize.kind)
-    second = await seed_run(druks_db, kind=Summarize.kind)
-    orphan = Run(
-        account_id=first.account_id,
-        id=str(uuid7()),
-        kind=Summarize.kind,
-        created_at=datetime.now(UTC) - timedelta(minutes=10),
-    )
-    druks_db.add(orphan)
-    await druks_db.flush()
-
-    body = overview(client)
-
-    assert body["running"]["total"] == 2
-    assert {row["run"] for row in body["running"]["rows"]} == {first.id, second.id}
-    assert body["failed"]["total"] == 1
-    assert body["failed"]["rows"][0]["run"] == orphan.id
-    assert body["failed"]["rows"][0]["state"] == "orphaned"
-    assert body["failed"]["rows"][0]["subjectId"] is None
-
-
-async def test_own_and_default_account_runs_count_before_preview_limits(client, druks_db):
-    service = await Account.get_or_create(druks_db, "service@example.invalid")
-    other = await Account.get_or_create(druks_db, "another@example.invalid")
-    operator = await Account.get_or_create(druks_db, "op@example.com")
-    my_runs = set()
-    for account in [other] * 6 + [operator] * 3 + [service] * 2:
-        run = await seed_run(druks_db, kind=Summarize.kind, account_id=account.id)
-        if account != other:
-            my_runs.add(run.id)
-
-    running = overview(client)["running"]
-
-    assert running["total"] == 5
-    assert len(running["rows"]) == 4
-    assert {row["run"] for row in running["rows"]} <= my_runs
 
 
 async def test_a_waiting_review_that_names_an_approver_needs_the_approver_alone(client, druks_db):
@@ -557,123 +476,8 @@ async def test_a_waiting_review_that_names_an_approver_needs_the_approver_alone(
             input_request={**review, "approver": other.username},
             account_id=starter.id,
         )
-    # A run that failed while it waited keeps its ask, and shows to its account.
-    failed = await seed_run(
-        druks_db,
-        kind=Summarize.kind,
-        state="failed",
-        input_gate="review",
-        input_request={**review, "approver": other.username},
-        account_id=operator.id,
-    )
-
-    body = overview(client)
-
-    assert [row["run"] for row in body["needsYou"]["rows"]] == [for_me.id]
+    assert [item["run"] for item in inbox(client)] == [for_me.id]
     assert waiting(client) == {"total": 1, "byPage": {}, "byApp": {"field_notes": 1}}
-    assert [row["run"] for row in body["failed"]["rows"]] == [failed.id]
-
-
-async def test_recorded_times_follow_the_run_account(client, druks_db):
-    operator = await Account.get_or_create(druks_db, "op@example.com")
-    other = await Account.get_or_create(druks_db, "another@example.invalid")
-    for account, day in [(operator, 1), (other, 2)]:
-        run = await seed_run(druks_db, kind=Summarize.kind, account_id=account.id, state="finished")
-        for event_type in ("workflow.finished", "workflow.failed"):
-            druks_db.add(
-                Event(
-                    type=event_type,
-                    payload={"run": run.id, "kind": run.kind},
-                    created_at=datetime(2026, 1, day, tzinfo=UTC),
-                )
-            )
-    await druks_db.flush()
-
-    body = overview(client)
-
-    assert body["lastFinishedAt"] == body["lastFailedAt"] == "2026-01-01T00:00:00Z"
-
-
-async def test_app_filter_scopes_counts_previews_and_recorded_times(client, druks_db):
-    run = await seed_run(druks_db, kind=Summarize.kind)
-    await seed_run(druks_db, kind="uninstalled.sweep")
-    timestamp = datetime(2026, 1, 1, tzinfo=UTC)
-    for kind, event_type, offset in [
-        ("field_notes.summarize", "workflow.finished", 0),
-        ("field_notes.summarize", "workflow.failed", 1),
-        ("field_notes.summarize", "agent.failed", 9),
-        ("software_factory.build", "workflow.finished", 2),
-        ("software_factory.build", "workflow.failed", 3),
-        ("uninstalled.sweep", "workflow.finished", 10),
-        ("uninstalled.sweep", "workflow.failed", 10),
-    ]:
-        druks_db.add(
-            Event(
-                type=event_type,
-                payload={"run": run.id, "kind": kind},
-                created_at=timestamp + timedelta(days=offset),
-            )
-        )
-    await druks_db.flush()
-
-    body = overview(client)
-    assert body["running"]["total"] == 1
-    assert body["lastFinishedAt"] == "2026-01-03T00:00:00Z"
-    assert body["lastFailedAt"] == "2026-01-04T00:00:00Z"
-    filtered = overview(client, "field_notes")
-    assert filtered["running"]["total"] == 1
-    assert filtered["running"]["rows"][0]["app"] == "field_notes"
-    assert filtered["lastFinishedAt"] == "2026-01-01T00:00:00Z"
-    assert filtered["lastFailedAt"] == "2026-01-02T00:00:00Z"
-    empty = overview(client, "software_factory")
-    assert empty["running"] == {"total": 0, "rows": []}
-    assert empty["lastFinishedAt"] == "2026-01-03T00:00:00Z"
-    assert client.get("/api/dashboard/overview?app=uninstalled").status_code == 404
-    assert client.get("/api/dashboard/overview?app=").status_code == 404
-
-
-async def test_a_failure_with_no_text_of_its_own_shows_the_last_error_of_its_agent(
-    client, druks_db
-):
-    note = await Note.create(body="Fan noise on rack 3.")
-    run = await seed_run(druks_db, kind=Summarize.kind, subject=note, state="failed")
-    call = await seed_call(druks_db, run=run, agent="summarize")
-    call.last_error = "The sandbox ran out of disk."
-    await druks_db.flush()
-
-    [row] = overview(client)["failed"]["rows"]
-
-    assert row["failure"] == "The sandbox ran out of disk."
-
-
-async def test_preview_bounds_text_and_preserves_request_identity(client, druks_db):
-    note = await Note.create(body="s" * 300)
-    run = await seed_run(
-        druks_db,
-        kind=Summarize.kind,
-        subject=note,
-        state="parked",
-        input_gate="review",
-        input_request={"presentation": "in_app", "label": "r" * 300, "questions": ["private"]},
-        failure="f" * 4000,
-    )
-    run.input_requested_at = datetime(2026, 1, 1, tzinfo=UTC)
-    call = await seed_call(druks_db, run=run, agent="summarize")
-    druks_db.add(
-        Artifact(agent_call_id=call.id, kind="markdown", title="a" * 300, path="private.md")
-    )
-    await druks_db.flush()
-
-    [row] = overview(client)["needsYou"]["rows"]
-
-    assert row["run"] == run.id
-    assert row["parkedAt"] == "2026-01-01T00:00:00Z"
-    assert row["requestLabel"] == "r" * 240
-    assert len(row["subjectKey"]) <= 240
-    assert row["artifactTitle"] == "a" * 240
-    assert row["failure"] == "f" * 2048
-    assert "private" not in str(row)
-    assert "transcript" not in str(row)
 
 
 async def test_an_open_question_of_a_web_chat_waits_until_the_person_writes(client, druks_db):
@@ -695,30 +499,17 @@ async def test_an_open_question_of_a_web_chat_waits_until_the_person_writes(clie
     chats[2].kind = ConversationKind.PREVIEW
     await druks_db.flush()
 
-    [question] = overview(client)["questions"]
+    [question] = inbox(client)
 
-    assert (question["conversation"], question["question"]) == (chats[0].id, "Price the renewal?")
+    assert (question["conversation"], question["title"]) == (chats[0].id, "Price the renewal?")
     assert waiting(client) == {"total": 1, "byPage": {}, "byApp": {}}
 
     reply = await chats[0].create_message(druks_db, "Use the annual price.")
     reply.created_at = datetime.now(UTC) + timedelta(minutes=2)
     await druks_db.flush()
 
+    assert inbox(client) == []
     assert waiting(client) == {"total": 0, "byPage": {}, "byApp": {}}
-
-
-async def test_a_newer_finish_of_its_workflow_ends_the_failure_of_a_run_with_no_subject(
-    client, druks_db
-):
-    failed = await seed_run(druks_db, kind=Summarize.kind, state="failed")
-    failed.created_at = datetime.now(UTC) - timedelta(hours=1)
-    coworker = await Account.get_or_create(druks_db, "another@example.invalid")
-    await seed_run(druks_db, kind=Summarize.kind, state="finished", account_id=coworker.id)
-    before = overview(client)["failed"]["total"]
-
-    await seed_run(druks_db, kind=Summarize.kind, state="finished")
-
-    assert (before, overview(client)["failed"]["total"]) == (1, 0)
 
 
 async def test_the_schedules_hold_the_agent_schedules_and_the_reminders_of_the_caller(

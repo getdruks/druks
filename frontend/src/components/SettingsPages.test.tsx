@@ -444,6 +444,7 @@ function stubFetch(
       }
       if (
         [
+          '/api/dashboard/inbox',
           '/api/oauth/connections',
           '/api/skills',
           '/api/mcp-servers',
@@ -1050,15 +1051,15 @@ describe('settings drafts and navigation', () => {
     fireEvent.change(await screen.findByRole('combobox', { name: 'Timezone' }), {
       target: { value: 'Europe/Madrid' },
     })
-    const home = within(screen.getByRole('navigation', { name: 'Dock' })).getByRole('link', { name: 'Home' })
-    fireEvent.click(home)
+    const inbox = within(screen.getByRole('navigation', { name: 'Dock' })).getByRole('link', { name: 'Inbox' })
+    fireEvent.click(inbox)
     let dialog = screen.getByRole('dialog', { name: 'Save your changes?' })
     fireEvent.click(within(dialog).getByRole('button', { name: 'Stay' }))
     expect(window.location.pathname).toBe('/settings/personal')
     expect((screen.getByRole('combobox', { name: 'Timezone' }) as HTMLSelectElement).value).toBe(
       'Europe/Madrid',
     )
-    fireEvent.click(home)
+    fireEvent.click(inbox)
     dialog = screen.getByRole('dialog', { name: 'Save your changes?' })
     fireEvent.click(within(dialog).getByRole('button', { name: 'Discard' }))
     await waitFor(() => expect(screen.queryByRole('navigation', { name: 'Settings' })).toBeNull())
@@ -1079,7 +1080,7 @@ describe('settings drafts and navigation', () => {
     })
     fireEvent.click(screen.getByRole('link', { name: 'Instructions' }))
     fireEvent.change(await screen.findByLabelText('Effort'), { target: { value: 'low' } })
-    fireEvent.click(within(screen.getByRole('navigation', { name: 'Dock' })).getByRole('link', { name: 'Home' }))
+    fireEvent.click(within(screen.getByRole('navigation', { name: 'Dock' })).getByRole('link', { name: 'Inbox' }))
     fireEvent.click(
       within(screen.getByRole('dialog', { name: 'Save your changes?' })).getByRole('button', {
         name: 'Save',
@@ -1602,18 +1603,18 @@ describe('canonical app settings', () => {
     stubFetch(false)
     renderSettings('/apps/field_notes/settings')
     fireEvent.change(await screen.findByLabelText('Notebook'), { target: { value: 'travel' } })
-    fireEvent.click(screen.getByRole('link', { name: 'Home' }))
+    fireEvent.click(screen.getByRole('link', { name: 'Inbox' }))
     const dialog = screen.getByRole('dialog', { name: 'Save your changes?' })
     fireEvent.click(within(dialog).getByRole('button', { name: 'Stay' }))
     expect(window.location.pathname).toBe('/apps/field_notes/settings')
     expect((screen.getByLabelText('Notebook') as HTMLInputElement).value).toBe('travel')
-    fireEvent.click(screen.getByRole('link', { name: 'Home' }))
+    fireEvent.click(screen.getByRole('link', { name: 'Inbox' }))
     fireEvent.click(
       within(screen.getByRole('dialog', { name: 'Save your changes?' })).getByRole('button', {
         name: 'Discard',
       }),
     )
-    await screen.findByRole('link', { name: 'Home', current: 'page' })
+    await screen.findByRole('link', { name: 'Inbox', current: 'page' })
     expect(window.location.pathname).toBe('/')
     expect(vi.mocked(fetch).mock.calls.some(([, init]) => init?.method === 'PATCH')).toBe(false)
   })
