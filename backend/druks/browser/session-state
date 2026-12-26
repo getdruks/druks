@@ -96,7 +96,7 @@ async function convert(profileId, statePath) {
 const getCookieDomain = ({ domain }) => domain.replace(/^\./, "").toLowerCase();
 const getOriginDomain = ({ origin }) => new URL(origin).hostname;
 const getStatePath = (profileId) => path.join(SESSION_ROOT, `${profileId}.json`);
-// The browser of a chat holds more than one login. This file has one line for each
+// A browser can hold more than one login. This file has one line for each
 // domain of a login with Read only on. The launcher drops each request to such a domain
 // that is not a GET, and it reads the file at each such request.
 const READ_ONLY_PATH = path.join(SESSION_ROOT, ".runtime", "read-only");

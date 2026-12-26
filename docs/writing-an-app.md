@@ -1162,7 +1162,8 @@ class BuildWorkspace(RepoWorkspace):
 ```
 
 The server names the vault row that the issuer answers from and what the token
-covers: here a connected GitHub service and its repo. Druks binds the server's
+covers: here a connected GitHub service and its repo. The token only reads. Give
+the server `access="write"` when its tools write. Druks binds the server's
 host and the variable `MCP_GITHUB_TOKEN` to the entry when it creates the
 sandbox. The harness configuration names the variable. The sandbox never holds
 the token.
