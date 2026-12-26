@@ -133,7 +133,7 @@ function Setup({ text, workflow, agents, isSaved, problems, onEdit, onYaml }: Pa
   if (file.instructions.some((item) => !file.steps.some((step) => step.instruction === item.name))) kept.push('instructions')
   return <>
     <label className="druks-field-group"><span className="druks-control-label">Name</span>
-      <span className="druks-field"><Name name={file.name} label="Name" placeholder="Say what it does in three words or more" problems={problems} field="name" disabled={isSaved}
+      <span className="druks-field"><Name name={file.name} label="Name" placeholder="Say what it does in two words or more" problems={problems} field="name" disabled={isSaved}
         onCommit={(words) => onEdit(writeValue(text, ['name'], fileName(words, [], '-')))} /></span>
       {isSaved && <span className="druks-field-help">The name stays, because its runs have it.</span>}
       <Errors problems={problems} field="name" />

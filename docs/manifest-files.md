@@ -128,7 +128,7 @@ First the check decides what one file can decide by itself:
 - A step with `actor` has `access`, and `run`, `instruction` or `call`. An
   `ask` step, a `uses` step and a Step file have no `actor`. The workflow has a
   `record`, so a Workflow file has no step with `actor`.
-- The `name` of a Step, Workflow or Watcher file is at least three lowercase
+- The `name` of a Step, Workflow or Watcher file is at least two lowercase
   words with hyphens between them, such as `wrangler-deploy-repo`. The `name`
   of a Service file is a slug, such as `mailgun`. The `name` of an App file is
   a slug too, such as `peer_tracker`.

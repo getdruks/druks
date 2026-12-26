@@ -710,9 +710,9 @@ def fields(manifest):
         ),
         (
             "wrangler-deploy-repo.yaml",
-            lambda manifest: manifest.update(name="wrangler-deploy"),
+            lambda manifest: manifest.update(name="wrangler"),
             "name",
-            "'wrangler-deploy' is not a pool name",
+            "'wrangler' is not a pool name",
         ),
         (
             "mailgun.yaml",
