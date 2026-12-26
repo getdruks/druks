@@ -70,8 +70,20 @@ def get_page_host(url: str) -> str:
 
 
 def _chat_key(conversation_id: str) -> str:
-    """The key of the record of the chat's one browser."""
+    """The key of the record of the chat's first browser."""
     return f"{constants.AGENT_BROWSER_KEY_PREFIX}chat:{conversation_id}"
+
+
+def _shared_key(record_key: str) -> str:
+    """The key of the record of the shared browser beside the first browser of a chat or
+    of a step, which has ``record_key``."""
+    return f"{record_key}:shared"
+
+
+def _last_key(record_key: str) -> str:
+    """The key that holds the key of the browser of the last browser_navigate, of the
+    browsers of the chat or of the step whose first browser has ``record_key``."""
+    return f"{record_key}:last"
 
 
 def _get_login(profile: BrowserProfile) -> dict:
@@ -100,8 +112,14 @@ def _get_screen_recording_fields(
 
 class AgentBrowser:
     """A browser that an agent drives through the browser tools: the borrowed
-    browser of one agent call, the one browser of a step of a manifest file, or the one
-    browser of a chat. Its record in Redis is all that ties the tools to it."""
+    browser of one agent call, a browser of a step of a manifest file, or a browser of
+    a chat. Its record in Redis is all that ties the tools to it.
+
+    A browser holds the logins of one owner. So the chat and the step of a person have
+    two browsers: the first one has the logins of the person, and it opens each page of
+    a site with no profile. The shared browser beside it has the logins of the shared
+    profiles. The step of a workflow that no person started has only the first one,
+    with the logins of the shared profiles."""
 
     def __init__(
         self,
@@ -174,8 +192,8 @@ class AgentBrowser:
         that person for a profile of that person. The session of an instruction of a
         manifest file names each host as its site. Its browser starts at the first
         browser_navigate, and its key also allows browser_sign_in. After the block,
-        Druks saves the logins of that browser, and raises when the agent asked its
-        person for a profile."""
+        Druks saves the logins of each browser of the step, and raises when the agent
+        asked its person for a profile."""
         is_multi_site = session.is_multi_site
         tools = constants.BROWSER_TOOLS
         if is_multi_site:
@@ -232,16 +250,15 @@ class AgentBrowser:
                     # A tool call that runs now ends first.
                     async with lock(f"lock:{record_key}"):
                         if is_multi_site:
-                            # The tools wrote the box and the logins to the record.
-                            browser = await cls._load(record_key) or browser
-                            await browser.close()
+                            needed_profile_id = await cls._close_for_step(record_key, browser)
                         else:
+                            needed_profile_id = None
                             await get_client().delete(record_key)
-                if browser.needed_profile_id:
+                if needed_profile_id:
                     # A step cannot wait for a person. The workflow waits, and then the
                     # step runs again.
                     async with session_scope() as db:
-                        profile = await db.get(BrowserProfile, browser.needed_profile_id)
+                        profile = await db.get(BrowserProfile, needed_profile_id)
                         raise exceptions.BrowserProfileNeededError(
                             profile.id, profile.site, is_ready=profile.is_ready
                         )
@@ -257,21 +274,48 @@ class AgentBrowser:
             return cls(record_key, **json.loads(record))
 
     @classmethod
+    async def _close_for_step(cls, record_key: str, browser: "AgentBrowser") -> str | None:
+        """Close each browser of the step whose first browser is ``browser``. Returns the
+        profile that the agent asked its person for, when it asked."""
+        # The tools wrote the box and the logins to the record.
+        browsers = [await cls._load(record_key) or browser]
+        if shared := await cls._load(_shared_key(record_key)):
+            browsers.append(shared)
+        await get_client().delete(_last_key(record_key))
+        needed_profile_id = None
+        for open_browser in browsers:
+            await open_browser.close()
+            needed_profile_id = needed_profile_id or open_browser.needed_profile_id
+        return needed_profile_id
+
+    @classmethod
     async def get_for_key(cls, key_prefix: str) -> "AgentBrowser":
-        """The browser that the key drives. Raises once its call has ended."""
+        """The first browser of the key's call. It has the settings of the call. Raises
+        once the call has ended."""
         if browser := await cls._load(f"{constants.AGENT_BROWSER_KEY_PREFIX}{key_prefix}"):
             return browser
         raise exceptions.AgentBrowserGoneError
+
+    async def get_last(self) -> "AgentBrowser":
+        """Of the browsers of the step whose first browser this is, the one of the last
+        browser_navigate: this one, or the shared browser beside it."""
+        last_key = await get_client().get(_last_key(self.record_key))
+        if last_key:
+            return await self._load(last_key.decode()) or self
+        return self
 
     @classmethod
     async def get_for_chat(
         cls, session: AsyncSession, conversation: "Conversation"
     ) -> "AgentBrowser":
-        """The open browser of the chat."""
+        """The open browser of the chat's last browser_navigate."""
         profiles = await BrowserProfile.list_usable(
             session, account=conversation.account, conversation=conversation
         )
-        if browser := await cls._load_in_chat(_chat_key(conversation.id), profiles):
+        last_key = await get_client().getex(
+            _last_key(_chat_key(conversation.id)), ex=constants.CHAT_BROWSER_IDLE_SECONDS
+        )
+        if last_key and (browser := await cls._load_in_chat(last_key.decode(), profiles)):
             return browser
         raise exceptions.AgentBrowserGoneError
 
@@ -280,14 +324,15 @@ class AgentBrowser:
         cls, session: AsyncSession, *, conversation: "Conversation", url: str
     ) -> tuple["AgentBrowser", BrowserProfile | None]:
         """The chat's browser for the page at ``url``, and the profile that the person who
-        asks has for the site of the page. A chat has one browser, which opens each public
-        address. It starts here, with the login of each Ready profile that the person
-        allowed in this chat. A login that the person allowed after the start, or signed
-        in to again, goes into the open browser here, and its open pages and its other
-        logins stay. Raises when the person has a Ready profile for the site and has not
-        allowed the agent on it in this chat. The answer names the card of the reply. A
-        page of a site with no profile, or with one that is not Ready, needs no
-        permission."""
+        asks has for the site of the page. The page of a site whose profile is the shared
+        one opens in the chat's shared browser. Each other page opens in the chat's first
+        browser. Each of the two opens each public address. It starts here, with the
+        login of each Ready profile of its owner that the person allowed in this chat. A
+        login that the person allowed after the start, or signed in to again, goes into
+        the open browser here, and its open pages and its other logins stay. Raises when
+        the person has a Ready profile for the site and has not allowed the agent on it
+        in this chat. The answer names the card of the reply. A page of a site with no
+        profile, or with one that is not Ready, needs no permission."""
         host = get_page_host(url)
         profiles = await BrowserProfile.list_usable(
             session, account=conversation.account, conversation=conversation
@@ -297,12 +342,17 @@ class AgentBrowser:
         if login and login not in profiles:
             ending = get_card_message(conversation, button="Allow", action="allows it")
             raise exceptions.BrowserNotAllowedError(login.site, ending)
-        record_key = _chat_key(conversation.id)
+        first_key = _chat_key(conversation.id)
+        is_shared = bool(profile and profile.is_shared)
+        record_key = first_key
+        if is_shared:
+            record_key = _shared_key(first_key)
+        logins = [usable for usable in profiles if usable.is_shared == is_shared]
         # A harness can call the tool twice at once: the second call waits for the
         # start, and gets the browser of the first. The add of a login opens a tab of its
         # own for a moment, so no tool uses the browser at that time.
         async with lock(f"lock:{record_key}"):
-            browser = await cls._load_in_chat(record_key, profiles)
+            browser = await cls._load_in_chat(record_key, logins)
             if not browser:
                 browser = cls(
                     record_key,
@@ -313,9 +363,47 @@ class AgentBrowser:
                     conversation_id=conversation.id,
                     is_multi_site=True,
                 )
-            await browser.open(profiles, login)
+            await browser.open(logins, login)
             await browser.save(constants.CHAT_BROWSER_IDLE_SECONDS)
+        await get_client().set(
+            _last_key(first_key), record_key, ex=constants.CHAT_BROWSER_IDLE_SECONDS
+        )
         return browser, profile
+
+    async def navigate_in_step(
+        self, profiles: list[BrowserProfile], login: BrowserProfile | None, *, is_shared: bool
+    ) -> "AgentBrowser":
+        """The browser of the step for a page whose site has ``login``, or has none. This
+        is the first browser of the step. With ``is_shared``, the page is that of a site
+        whose profile is the shared one, in the workflow of a person: it opens in the
+        shared browser beside this one, which gets the settings of this one. The browser
+        starts here, with the login of each Ready profile of ``profiles`` that its owner
+        has. The request holds the lock of the record of this browser."""
+        browser = self
+        if is_shared:
+            record_key = _shared_key(self.record_key)
+            browser = await self._load(record_key) or AgentBrowser(
+                record_key,
+                None,
+                secrets.token_urlsafe(32),
+                site=None,
+                recording_id=uuid7_str(),
+                agent_call_id=self.agent_call_id,
+                is_headless=self.is_headless,
+                is_read_only=self.is_read_only,
+                is_multi_site=True,
+                workflow=self.workflow,
+            )
+        # In the workflow of a person, the first browser has the logins of that person.
+        is_own = bool(self.workflow) and not is_shared
+        logins = [usable for usable in profiles if usable.is_shared != is_own]
+        await browser.open(logins, login)
+        # The record of the shared browser is new at its first page.
+        await browser.save(SANDBOX_HOST_LEASE_SECONDS)
+        await get_client().set(
+            _last_key(self.record_key), browser.record_key, ex=SANDBOX_HOST_LEASE_SECONDS
+        )
+        return browser
 
     @classmethod
     async def _load_in_chat(
@@ -345,7 +433,8 @@ class AgentBrowser:
     async def open(self, profiles: list[BrowserProfile], login: BrowserProfile | None) -> None:
         """Make the browser ready for a page whose site has ``login``, or has none. A
         browser with no box starts here, with the login of each Ready profile of
-        ``profiles``. No block holds the box, because each tool call is its own request.
+        ``profiles``, which have one owner. No block holds the box, because each tool
+        call is its own request.
         A login that the person allowed after the start, or signed in to again, goes
         into the open browser here, and its open pages and its other logins stay. The
         caller holds the lock of the record: the add of a login opens a tab of its own
@@ -382,8 +471,8 @@ class AgentBrowser:
             )
             # The browser holds more than one login, so Read only holds for each login by
             # itself: the launcher drops only the requests to the domains of these logins.
-            env["DRUKS_BROWSER_READ_ONLY_LOGINS"] = json.dumps(
-                {profile.id: profile.site for profile in new_logins if profile.is_read_only}
+            env["DRUKS_BROWSER_READ_ONLY_SITES"] = json.dumps(
+                [profile.site for profile in new_logins if profile.is_read_only]
             )
             self.host_id = await sessions.open_browser(
                 None,
@@ -426,21 +515,28 @@ class AgentBrowser:
     async def close(self) -> None:
         """Release the box of the browser and drop its record. The browser of a step
         first saves the state of each login that it holds back to its profile, but not
-        to a profile with Read only on. No lock holds a profile while the browser reads
-        its state: when two steps end at the same time, the later one wins. A login
-        that Druks cannot save keeps the state of its profile, because the agent has
-        finished its work. The state of the browser of a chat is never saved back."""
+        to a profile with Read only on. Each profile keeps only the part of the state
+        that its site uses, so the browser saves nothing to another owner and nothing
+        of a site that it has no login for. No lock holds a profile while the
+        browser reads its state: when two steps end at the same time, the later one
+        wins for a site that both saved. A login that Druks cannot save keeps the
+        state of its profile, because the agent has finished its work. The state of
+        the browser of a chat is never saved back."""
         await get_client().delete(self.record_key)
         if not self.host_id:
             return
+        # Druks reads the state of the browser only when a login can go back.
+        has_saved_login = any(not login["is_read_only"] for login in self.logins.values())
         try:
-            if self.logins and not self.conversation_id:
+            if has_saved_login and not self.conversation_id:
                 async with sandbox_client.attach(host_id=self.host_id) as box:
-                    for profile_id in self.logins:
-                        await self._save_login(box, profile_id)
+                    state = await sessions.export_state(box, sessions.EACH_HOST)
+                for profile_id in self.logins:
+                    await self._save_login(state, profile_id)
         # The sandbox service and the host raise a RuntimeError when the box has no
         # address or the service refuses the request.
         except (
+            exceptions.BrowserExportError,
             HarnessSandboxProvisioningError,
             HostGone,
             RuntimeError,
@@ -453,26 +549,16 @@ class AgentBrowser:
         finally:
             await sandbox_client.release(host_id=self.host_id)
 
-    async def _save_login(self, box, profile_id: str) -> None:
-        """Save the state of one login of the browser of a step back to its profile."""
-        # Each login has a session of its own: the save locks the row of the profile, and
-        # the lock must not stay while the browser reads the state of the next login.
+    async def _save_login(self, state: bytes, profile_id: str) -> None:
+        """Save the part of ``state``, the state of the browser of a step, that belongs
+        to one login back to its profile."""
+        # Each login has a session of its own, so the save of one login does not hold
+        # the row of its profile while the next one waits for another row.
         async with session_scope() as session:
             profile = await session.get(BrowserProfile, profile_id)
             # A profile that another step found signed out keeps that status. A profile
             # that the person signed in to again keeps the new state.
             if profile.is_ready and not profile.is_read_only and self.holds(profile):
-                try:
-                    state = await sessions.export_state(box, profile.site, profile)
-                except (exceptions.BrowserExportError, asyncssh.Error, OSError) as error:
-                    # The logins that Druks saved before this one stay saved.
-                    logger.warning(
-                        "Druks did not save the login for %s from sandbox host %s: %r",
-                        profile.site,
-                        self.host_id,
-                        error,
-                    )
-                    return
                 await profile.store_payload(state, is_sign_in=False)
 
     async def save(self, seconds: int | None = None) -> None:

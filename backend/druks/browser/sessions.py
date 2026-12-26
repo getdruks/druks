@@ -14,7 +14,7 @@ from druks.browser.constants import (
     SESSION_EXPORT_TIMEOUT_SECONDS,
     SESSION_LAUNCH_TIMEOUT_SECONDS,
 )
-from druks.browser.enums import BrowserClient, BrowserProfilePayloadFormat, BrowserSessionStatus
+from druks.browser.enums import BrowserClient, BrowserSessionStatus
 from druks.browser.exceptions import (
     BrowserClientMissingError,
     BrowserExportError,
@@ -25,7 +25,7 @@ from druks.browser.exceptions import (
     BrowserSessionSignedOutError,
     BrowserSessionWriterLockedError,
 )
-from druks.browser.models import BrowserProfile
+from druks.browser.models import BrowserProfile, BrowserState
 from druks.browser.pinchtab import PinchTab
 from druks.db import db_session
 from druks.exceptions import LockHeldError
@@ -268,7 +268,7 @@ class BrowserSession:
                     raise
                 if self.persist:
                     await profile.store_payload(
-                        await export_state(browser, self.site, profile), is_sign_in=False
+                        await export_state(browser, self.site), is_sign_in=False
                     )
 
 
@@ -315,13 +315,16 @@ async def open_browser(
     proxy: str,
     headless: bool = False,
     lease_seconds: int = SANDBOX_HOST_LEASE_SECONDS,
+    is_sign_in: bool = False,
 ) -> str:
-    """Start a browser with the state of each profile that no block holds, for a web
-    request or a tool call, and return its host id. ``name`` is the site of the browser.
-    An agent can open each site. The caller releases the host, and Drukbox
-    reaps it after ``lease_seconds``. A request is not a run, so it does not wait for a
-    template build. By default it runs headed, as the sign-in window does. A
-    site that sees one login from a headed and a headless browser can sign it out."""
+    """Start a browser with the login of each profile that no block holds, for a web
+    request or a tool call, and return its host id. The profiles have one owner.
+    ``name`` is the site of the browser. An agent can open each site. The caller
+    releases the host, and Drukbox reaps it after ``lease_seconds``. A request is not a
+    run, so it does not wait for a template build. By default it runs headed, as the
+    sign-in window does. A site that sees one login from a headed and a headless
+    browser can sign it out. With ``is_sign_in``, the browser is the window of a
+    sign-in, and it gets the whole state of the owner."""
     try:
         template = await get_template_id(BrowserSession.sandbox, wait=False)
         browser = await sandbox_client.provision(
@@ -333,7 +336,15 @@ async def open_browser(
     except Exception as error:
         raise BrowserLaunchError(name, str(error)) from error
     try:
-        await launch(browser, name, profiles, headless=headless, env=env, proxy=proxy)
+        await launch(
+            browser,
+            name,
+            profiles,
+            headless=headless,
+            env=env,
+            proxy=proxy,
+            is_sign_in=is_sign_in,
+        )
     except BaseException:
         await sandbox_client.release(host_id=browser.id)
         raise
@@ -342,40 +353,53 @@ async def open_browser(
     return browser.id
 
 
-async def seed_state(browser, profile: BrowserProfile) -> None:
-    """Put the storage state of the profile's login in the container, as
-    ``<profile id>.json``. A login saved as a profile directory becomes a storage state
-    the first time that a browser needs it: a browser in the container reads the state
-    out of the directory, and the profile stores it in place of the directory."""
-    # Another browser can convert the payload after this row was read, so the two are
-    # read together.
-    await profile.session.refresh(profile, ["payload", "payload_format"])
+async def _convert_profile_directory(browser, profile: BrowserProfile) -> None:
+    """Move a login that Druks saved as a Chrome profile directory to the state of its
+    owner. It happens the first time that a browser needs the login: a browser in the
+    container reads the state out of the directory, and the profile stores its part
+    of that state in place of the directory."""
+    # Another browser can read the directory after this row was read.
+    await profile.session.refresh(profile, ["payload"])
+    if not profile.payload:
+        return
     state_path = f"{SESSION_ROOT}/{profile.id}.json"
     with tempfile.TemporaryDirectory(prefix="druks-browser-") as staging:
         local_path = Path(staging) / "state"
         local_path.write_bytes(profile.payload.decrypt())
-        if profile.payload_format == BrowserProfilePayloadFormat.STORAGE_STATE:
-            await browser.upload_file(local=local_path, remote=state_path)
-        else:
-            await browser.upload_file(
-                local=local_path, remote=f"{SESSION_ROOT}/{profile.id}.tar.gz"
-            )
-            converted = await browser.exec(
-                [f"{SESSION_ROOT}/session-state", "convert", profile.id],
-                timeout=SESSION_EXPORT_TIMEOUT_SECONDS,
-            )
-            if converted.returncode:
-                raise BrowserLaunchError(profile.site, converted.stderr.strip())
-            await browser.download(remote=state_path, local=local_path)
-            await profile.convert_payload(local_path.read_bytes())
+        await browser.upload_file(local=local_path, remote=f"{SESSION_ROOT}/{profile.id}.tar.gz")
+        converted = await browser.exec(
+            [f"{SESSION_ROOT}/session-state", "convert", profile.id],
+            timeout=SESSION_EXPORT_TIMEOUT_SECONDS,
+        )
+        if converted.returncode:
+            raise BrowserLaunchError(profile.site, converted.stderr.strip())
+        await browser.download(remote=state_path, local=local_path)
+        # The file holds the state of each site of the directory, and the browser of
+        # an agent gets only the sites of its profiles.
+        await browser.exec(["rm", state_path], timeout=SESSION_EXPORT_TIMEOUT_SECONDS)
+        await profile.store_payload(local_path.read_bytes(), is_sign_in=False)
+
+
+async def _upload_state(
+    browser, name: str, profiles: list[BrowserProfile], *, is_sign_in: bool = False
+) -> None:
+    """Put the storage state of the logins of ``profiles`` in the container, as the
+    file ``name``. The script that reads the file deletes it."""
+    for profile in profiles:
+        await _convert_profile_directory(browser, profile)
+    state = await BrowserState.read(profiles[0].session, profiles, is_sign_in=is_sign_in)
+    with tempfile.TemporaryDirectory(prefix="druks-browser-") as staging:
+        local_path = Path(staging) / name
+        local_path.write_bytes(state)
+        await browser.upload_file(local=local_path, remote=f"{SESSION_ROOT}/{name}")
 
 
 async def add_login(browser, profile: BrowserProfile) -> None:
     """Add the profile's login to a browser that runs. The browser does not restart,
     and its open pages and its other logins stay. With Read only on, the browser then
     drops each request to a domain of the login that is not a GET."""
-    await seed_state(browser, profile)
-    command = [f"{SESSION_ROOT}/session-state", "add", profile.id]
+    await _upload_state(browser, "add.json", [profile])
+    command = [f"{SESSION_ROOT}/session-state", "add"]
     if profile.is_read_only:
         command.append(profile.site)
     added = await browser.exec(command, timeout=SESSION_LAUNCH_TIMEOUT_SECONDS)
@@ -391,11 +415,14 @@ async def launch(
     headless: bool,
     env: dict[str, str],
     proxy: str,
+    is_sign_in: bool = False,
 ) -> None:
     """Start the launcher and wait for Chrome to report ready. The browser starts with
-    the login of each profile of ``profiles``. ``env`` reaches the launcher's process; an
-    empty value is left unset. An empty ``proxy`` leaves the browser on the box IP.
-    ``name`` is what the error names the browser by: its site, or else its session."""
+    the login of each profile of ``profiles``, which have one owner. The window of a
+    sign-in starts with the whole state of the owner. ``env`` reaches the launcher's
+    process; an empty value is left unset. An empty ``proxy`` leaves the browser on the
+    box IP. ``name`` is what the error names the browser by: its site, or else its
+    session."""
     # The scripts ship with this code, so a change to them needs no template build.
     for script in ("session-launch", "session-state"):
         await browser.upload_file(
@@ -406,11 +433,8 @@ async def launch(
         # file:///proc/self/environ. The launcher reads this file and deletes it.
         await browser.write_secret(remote=f"{SESSION_ROOT}/proxy", secret=proxy)
     command = f"{SESSION_ROOT}/session-launch {'--headless' if headless else '--headed'}"
-    # A profile that nobody signed in to has no state, so its browser starts blank.
-    for profile in profiles:
-        if profile.status != BrowserSessionStatus.NEEDS_LOGIN:
-            await seed_state(browser, profile)
-            command += f" {profile.id}"
+    if profiles:
+        await _upload_state(browser, "state.json", profiles, is_sign_in=is_sign_in)
     assignments = " ".join(f"{key}={shlex.quote(value)}" for key, value in env.items() if value)
     env_prefix = f"env {assignments} " if assignments else ""
     ready = await browser.exec(
@@ -432,15 +456,12 @@ async def launch(
         raise BrowserLaunchError(name, ready.stderr.strip())
 
 
-async def export_state(browser, site: str, profile: BrowserProfile | None = None) -> bytes:
-    """Read the storage state back from the browser, which stays open. With ``profile``,
-    read the login of that profile only: the state of the domains that the login had
-    when Druks put it in the container. With none, read the state of each site, as a
-    sign-in window saves it. ``site`` is what the error names the browser by."""
-    command = [f"{SESSION_ROOT}/session-state", "export"]
-    if profile:
-        command.append(profile.id)
-    exported = await browser.exec(command, timeout=SESSION_EXPORT_TIMEOUT_SECONDS)
+async def export_state(browser, site: str) -> bytes:
+    """Read the storage state of the whole browser, which stays open. A profile keeps
+    its part of it. ``site`` is what the error names the browser by."""
+    exported = await browser.exec(
+        [f"{SESSION_ROOT}/session-state", "export"], timeout=SESSION_EXPORT_TIMEOUT_SECONDS
+    )
     if exported.returncode:
         raise BrowserExportError(site, exported.stderr.strip())
     with tempfile.TemporaryDirectory(prefix="druks-browser-") as staging:
