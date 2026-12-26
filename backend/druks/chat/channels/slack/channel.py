@@ -55,8 +55,8 @@ logger = logging.getLogger(__name__)
 
 def get_thread_id(message: dict) -> str:
     """Where a message lives, as the room and the thread in one id. A direct message
-    outside a thread has none. A message at the top of a room starts a thread at itself."""
-    if message["channel_type"] == "im" and not message.get("thread_ts"):
+    has none. A message at the top of a room starts a thread at itself."""
+    if message["channel_type"] == "im":
         return ""
     return f"{message['channel']}:{message.get('thread_ts') or message['ts']}"
 
@@ -156,7 +156,7 @@ class SlackChannel(Channel):
         thread_id = get_thread_id(message)
         mention = f"<@{row.identity['bot_user_id']}>"
         is_tagged = mention in message["text"]
-        is_addressed = message["channel_type"] == "im" or is_tagged
+        is_addressed = not thread_id or is_tagged
         if bot_id := message.get("bot_id"):
             automation = await Automation.get_or_none(
                 session, connection_id=row.id, source_id=bot_id
@@ -182,17 +182,18 @@ class SlackChannel(Channel):
                 if is_addressed:
                     await cls.send_link(message)
                 return
-        if (
-            message["channel_type"] == "im"
-            and thread_id
-            and not await Conversation.get_for_thread(
-                session, row, account_id=account.id, thread_id=thread_id
+        if not thread_id and message.get("thread_ts"):
+            # A reply in a thread of a direct message is for the direct conversation,
+            # which has the history. Only a thread that Druks started for a workflow is
+            # a conversation of its own.
+            workflow_conversation = await Conversation.get_for_thread(
+                session,
+                row,
+                account_id=account.id,
+                thread_id=f"{message['channel']}:{message['thread_ts']}",
             )
-        ):
-            # In a direct message, only a thread that Druks started for a workflow is a
-            # conversation of its own. A reply under each other message is for the
-            # direct conversation, which has the history.
-            thread_id = ""
+            if workflow_conversation:
+                thread_id = workflow_conversation.thread_id
         agent = None
         if is_tagged:
             # "@Druks, Security engineer" and "@Druks: Security engineer" name it too.
@@ -335,8 +336,8 @@ class SlackChannel(Channel):
             message["user"],
             LINK_MESSAGE.format(url=f"{endpoint}/api/chat/services/slack/link/{token}"),
         )
-        if message["channel_type"] != "im":
-            room, _, thread_ts = get_thread_id(message).partition(":")
+        if thread_id := get_thread_id(message):
+            room, _, thread_ts = thread_id.partition(":")
             await client.post_markdown(
                 room, UNLINKED_REPLY.format(user=message["user"]), thread_ts=thread_ts
             )
@@ -435,7 +436,7 @@ class SlackChannel(Channel):
         conversation.source = ConversationSource.SLACK
         conversation.connection_id = (await Slack.get()).id
         conversation.user_id = user_id
-        # The id of the first message is the id of its thread, as ``get_thread_id`` gives it.
+        # The id of the first message is the id of its thread.
         conversation.thread_id = message.source_id
         conversation.is_tag_required = False
 
