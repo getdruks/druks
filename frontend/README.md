@@ -79,13 +79,15 @@ path. They add up to the tile count. See [The home page of an App
 file](../docs/manifest-files.md#the-home-page-of-an-app-file) for the pages
 that Druks refreshes in this way, and for how it counts rows and questions.
 
-At first, the dock shows all your apps except the builtins in registration
-order. Use the pin beside the app name or in **All apps** to keep an app at
-the end of the dock or remove it. An open app without a pin has a temporary
-tile below a line. **All apps** lets you search both groups by name. Drag a
-row in **In your dock** or use **Move up** and **Move down**. **Other apps**
-lists the remaining apps in alphabetical order. Each change saves your full
-order in [personal settings](../docs/configuration.md#personal-and-installation-settings).
+The dock starts with no pins and one line before **All apps**. It shows the
+first five available apps in your saved order between two lines. Use the pin
+beside the app name or in **All apps** to add an app at the end or remove it.
+An open app without a pin has a temporary tile, even with five pins.
+**All apps** lets you search both groups by name. Drag a row in **In your dock**
+or use **Move up** and **Move down**. **Other apps** lists the rest in
+alphabetical order. Each change saves your order in
+[personal settings](../docs/configuration.md#personal-and-installation-settings).
+Unavailable apps keep their places only if the visible pins leave room.
 
 An app with two or more navigation links shows them in the column. Other
 apps show a link to the app home above the page title. Below 650 px, the

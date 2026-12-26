@@ -63,6 +63,8 @@ while Druks is pre-1.0, a minor bump may break compatibility.
 - Preferences shows one row for each setting. The new row Screen says if Druks
   keeps the screen on in this browser, and the dock has no screen icon.
 - Preferences has the row Notifications only where Slack is connected.
+- The dock of a person who pinned no app has no app tile, where it had every
+  app. The dock shows at most five pinned apps: pin an app in All apps.
 
 ## [0.16.0] — 2026-12-24
 

@@ -1468,6 +1468,7 @@ describe('canonical app settings', () => {
 
   it('does not create settings destinations for apps without controls', async () => {
     stubFetch(false)
+    vi.spyOn(api, 'getPersonalSettings').mockResolvedValue({ ...defaultPreferences, dockApps: ['software_factory'] })
     vi.spyOn(api, 'getAppSettings').mockResolvedValue({
       ...appSettings,
       apps: appSettings.apps.filter((entry) => entry.name !== 'software_factory'),
