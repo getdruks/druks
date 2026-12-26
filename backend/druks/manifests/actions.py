@@ -1352,6 +1352,8 @@ def is_changed(value, stored) -> bool:
     row reads a file as a new ``File``, so a file is the same when its id is."""
     if type(value) is File:
         return not stored or value.id != stored.id
+    if type(stored) is list:
+        return (value or []) != stored
     return value != stored
 
 

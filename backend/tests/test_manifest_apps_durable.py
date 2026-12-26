@@ -4748,6 +4748,19 @@ async def test_for_each_saves_a_many_field_and_can_return_its_input(runtime, box
     ]
 
 
+async def test_for_each_over_a_many_field_that_nobody_filled_starts_no_workflow(runtime, box):
+    answering_scripts(box)
+    review = get_workflow("follow_teams.review_team")
+    team = await add_row(runtime.engine, review.subject, name="unfilled")
+
+    run = await wait_for_the_end(runtime.engine, await review.start(subject=team))
+
+    assert (run.state, run.failure) == (RunState.FINISHED, None)
+    assert list_stdins(box, "assess") == []
+    [report] = list_stdins(box, "report")
+    assert report["workflow"]["reviewer"] == []
+
+
 async def retry_reviews(runtime, box, run_id):
     """Retry the run ``run_id`` with reviews that pass, and give the reviewer of each
     review that ran again, sorted."""
@@ -6613,7 +6626,7 @@ async def test_a_call_step_calls_as_its_actor_with_no_box_and_its_answer_goes_to
             f"token-{sign_in}",
             username,
             {"folder": "Inbox", "limit": 5, "labels": [username, True]},
-            None,
+            [],
         )
     ]
     table = letter.__table__
@@ -6668,13 +6681,13 @@ async def test_a_call_gets_a_list_from_a_many_field(runtime, inboxes, monkeypatc
     assert label_ids == [7, 42]
 
 
-async def test_a_call_keeps_a_text_id_and_a_null_list(runtime, inboxes, monkeypatch):
+async def test_a_call_keeps_a_text_id_and_an_empty_list(runtime, inboxes, monkeypatch):
     calls = answering_mail(monkeypatch, {"body": "Hello"})
 
     await read_letter(runtime, "0042", folder="42")
 
     [(_, mail_id, query, label_ids)] = calls
-    assert (mail_id, query["folder"], label_ids) == ("0042", "42", None)
+    assert (mail_id, query["folder"], label_ids) == ("0042", "42", [])
 
 
 async def test_a_wrong_item_type_fails_the_step_before_the_call(runtime, inboxes, monkeypatch):
@@ -6695,7 +6708,7 @@ async def test_a_wrong_item_type_fails_the_step_before_the_call(runtime, inboxes
     [
         (
             None,
-            'called mailhost.get_mail with {{"mail_id":"{mail}","label_ids":null,'
+            'called mailhost.get_mail with {{"mail_id":"{mail}","label_ids":[],'
             '"query":{{"folder":"Inbox",'
             '"limit":5,"labels":["{mail}",true]}}}}, and Mailhost has nothing for it, for '
             "example because a person deleted it.",
