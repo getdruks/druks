@@ -20,6 +20,7 @@ from druks.api.exceptions import (
     RunNotFound,
     RunNotLatest,
     SubjectBusy,
+    SubjectDeleted,
 )
 from druks.db import db_session
 from druks.durable.constants import RUN_QUEUE
@@ -507,15 +508,19 @@ async def test_retry_run_retries_a_failed_run(druks_db, monkeypatch):
     retry.assert_awaited_once_with()
 
 
-async def test_retry_run_names_only_the_workflow_when_its_row_is_gone(druks_db, monkeypatch):
+async def test_retry_run_refuses_a_run_whose_subject_is_deleted(druks_db, monkeypatch):
     item = await make_test_note()
     run = await seed_note_run(druks_db, note=item, state="failed")
     await item.delete()
-    monkeypatch.setattr(Run, "retry", mock.AsyncMock(return_value="retried-run"))
+    retry = mock.AsyncMock()
+    monkeypatch.setattr(Run, "retry", retry)
 
-    result = await runs.retry_run(druks_db, run.id)
+    with pytest.raises(SubjectDeleted) as error:
+        await runs.retry_run(druks_db, run.id)
 
-    assert result.message == "**Summarize** started again."
+    assert error.value.code == "SUBJECT_DELETED"
+    assert error.value.retryable is False
+    retry.assert_not_awaited()
 
 
 async def test_retry_run_ignores_the_runs_of_another_workflow(druks_db, monkeypatch):
