@@ -54,7 +54,10 @@ vi.mock('./pages/RunPage', () => ({ RunPage: ({ id }: { id: string }) => <h1>Run
 vi.mock('./pages/StepPage', () => ({ StepPage: ({ name }: { name: string }) => <h1>Step {name}</h1> }))
 vi.mock('./pages/UsagePage', () => ({ UsagePage: () => <h1>Usage report</h1> }))
 vi.mock('./pages/SchedulesPage', () => ({ SchedulesPage: () => <h1>Schedule list</h1> }))
-vi.mock('./pages/WorkflowsPage', () => ({ WorkflowsPage: () => <h1>Workflow list</h1> }))
+vi.mock('./pages/WorkflowsPage', () => ({
+  WorkflowsPage: () => <h1>Workflow list</h1>,
+  MapPage: () => <h1>Map</h1>,
+}))
 vi.mock('./pages/WorkflowPage', () => ({ WorkflowPage: ({ name }: { name: string }) => <h1>Workflow {name}</h1> }))
 vi.mock('./pages/WorkflowEditorPage', () => ({
   WorkflowEditorPage: () => <h1>Workflow editor</h1>,
@@ -571,23 +574,24 @@ describe('command center navigation', () => {
     expect(column.getByRole('link', { current: 'page' })).toBe(usage)
   })
 
-  it('opens Workflows from Studio and lists its pages with icons, which the pages of an app do not have', async () => {
+  it('opens Agents from Studio and shows an icon for each Studio page', async () => {
     renderApp('/')
     const dock = within(screen.getByRole('navigation', { name: 'Dock' }))
     const studio = dock.getByRole('link', { name: 'Studio' })
     expect(studio.querySelector('svg.lucide-pencil-ruler')?.getAttribute('width')).toBe('17')
     fireEvent.click(studio)
 
-    expect(window.location.pathname).toBe('/workflows')
-    expect(screen.getByRole('heading', { name: 'Workflow list' })).toBeTruthy()
+    expect(window.location.pathname).toBe('/agents')
+    expect(screen.getByRole('heading', { name: 'Agent list' })).toBeTruthy()
     expect(screen.getByRole('link', { name: 'Druks home' }).querySelector('.brand-mark')).toBeNull()
     const column = screen.getByRole('navigation', { name: 'Studio pages' })
     const links = within(column).getAllByRole('link')
     expect(Array.from(column.children)).toEqual(links)
     expect(links.map((link) => link.textContent)).toEqual([
-      'Workflows', 'Agents', 'Schedules', 'Browsers',
+      'Agents', 'Workflows', 'Map', 'Schedules', 'Browsers',
     ])
-    const icons = ['workflow', 'bot', 'calendar-days', 'app-window']
+    expect(within(column).getByRole('link', { name: 'Map' }).getAttribute('href')).toBe('/map')
+    const icons = ['bot', 'workflow', 'waypoints', 'calendar-days', 'app-window']
     for (const [index, link] of links.entries()) {
       expect(link.firstElementChild?.matches(`svg.lucide-${icons[index]}[width="17"]`)).toBe(true)
     }
@@ -595,6 +599,19 @@ describe('command center navigation', () => {
     fireEvent.click(await dock.findByRole('link', { name: 'Notes' }))
     const notesPages = within(await screen.findByRole('navigation', { name: 'Notes pages' }))
     expect(notesPages.getAllByRole('link').some((link) => link.querySelector('svg'))).toBe(false)
+  })
+
+  it('hides Map from a member in Studio and at its address', async () => {
+    const member: Identity = { ...identity, account: { ...account, role: 'member' } }
+    renderApp('/workflows', member)
+    const column = within(screen.getByRole('navigation', { name: 'Studio pages' }))
+    expect(column.getAllByRole('link').map((link) => link.textContent)).toEqual([
+      'Agents', 'Workflows', 'Schedules', 'Browsers',
+    ])
+    cleanup()
+
+    renderApp('/map', member)
+    expect(await screen.findByText(/No page matches this address/)).toBeTruthy()
   })
 
   it('keeps the dock and replaces the app column when Settings opens', async () => {
@@ -618,8 +635,9 @@ describe('command center navigation', () => {
     const dock = within(screen.getByRole('navigation', { name: 'Dock' }))
     const column = within(screen.getByRole('navigation', { name: 'Studio pages' }))
     for (const [name, heading] of [
-      ['Workflows', 'Workflow list'],
       ['Agents', 'Agent list'],
+      ['Workflows', 'Workflow list'],
+      ['Map', 'Map'],
       ['Schedules', 'Schedule list'],
       ['Browsers', 'Browser list'],
     ]) {
@@ -800,13 +818,13 @@ describe('command center navigation', () => {
     const drawer = screen.getByRole('dialog', { name: 'Druks navigation' })
     fireEvent.click(within(drawer).getByRole('link', { name: 'Studio' }))
     await waitFor(() => expect(drawer.hasAttribute('open')).toBe(false))
-    expect(window.location.pathname).toBe('/workflows')
+    expect(window.location.pathname).toBe('/agents')
 
     fireEvent.click(opener)
     const column = within(drawer).getByRole('navigation', { name: 'Studio pages' })
-    fireEvent.click(within(column).getByRole('link', { name: 'Agents' }))
+    fireEvent.click(within(column).getByRole('link', { name: 'Workflows' }))
     await waitFor(() => expect(drawer.hasAttribute('open')).toBe(false))
-    expect(window.location.pathname).toBe('/agents')
+    expect(window.location.pathname).toBe('/workflows')
   })
 
   it('gives the editor of a workflow to an admin and to no other account', async () => {

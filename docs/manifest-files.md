@@ -599,9 +599,12 @@ admin every workflow of the folder `<DRUKS_DATA_DIR>/manifests/`, with when it
 runs and its agent. It also shows a workflow that runs on a schedule, on an
 event, or only through a `uses` step. The page of that workflow has no form.
 
-An admin can switch between **List** and **Map**. The map shows how apps,
-workflows, agents, shared steps, watchers and services connect. Select a part
-to see who uses it, also through other parts. **Open** goes to the part.
+An admin has the page **Map** in the column of Studio, at `/map`. The map shows how apps,
+workflows, agents, shared steps, watchers and services connect. The links
+above the map show how many files are not valid and how many watchers do
+not run. Use **Search the map** to find a part by name or description.
+Select a part to see who uses it, also through other parts. **Open** goes
+to the part.
 **Close** or Escape clears the selection. **Needs attention** also lists
 local watchers whose events nothing takes. The map omits a watcher that comes
 with a service while nothing takes its event. **Watchers**, below the list,

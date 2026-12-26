@@ -199,7 +199,7 @@ export function Dock({
           <i aria-hidden="true"><Activity size={18} /></i>
           Activity
         </Link>
-        <Link href="/workflows" className="nv-tile" aria-current={isStudio ? 'page' : undefined}>
+        <Link href="/agents" className="nv-tile" aria-current={isStudio ? 'page' : undefined}>
           <i aria-hidden="true"><PencilRuler size={17} /></i>
           Studio
         </Link>

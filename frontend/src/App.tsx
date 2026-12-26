@@ -10,7 +10,7 @@ import {
 } from 'react'
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
 import {
-  Activity, AppWindow, ArrowLeft, Bot, CalendarDays, ChartNoAxesCombined, Settings, Workflow,
+  Activity, AppWindow, ArrowLeft, Bot, CalendarDays, ChartNoAxesCombined, Settings, Waypoints, Workflow,
   type LucideIcon,
 } from 'lucide-react'
 import { Link, Redirect, Route, Router, Switch, useLocation, useRouter, type RouterProps } from 'wouter'
@@ -40,7 +40,7 @@ import { SchedulesPage } from './pages/SchedulesPage'
 import { UsagePage } from './pages/UsagePage'
 import { WorkflowEditPage, WorkflowEditorPage } from './pages/WorkflowEditorPage'
 import { WorkflowPage } from './pages/WorkflowPage'
-import { WorkflowsPage } from './pages/WorkflowsPage'
+import { MapPage, WorkflowsPage } from './pages/WorkflowsPage'
 import { AgentPage } from './pages/AgentPage'
 import { AgentEditorPage } from './pages/AgentEditorPage'
 import { AgentsPage } from './pages/AgentsPage'
@@ -59,8 +59,9 @@ const ACTIVITY_PAGES: readonly ColumnLink[] = [
   ['/usage', 'Usage', ChartNoAxesCombined],
 ]
 const STUDIO_PAGES: readonly ColumnLink[] = [
-  ['/workflows', 'Workflows', Workflow],
   ['/agents', 'Agents', Bot],
+  ['/workflows', 'Workflows', Workflow],
+  ['/map', 'Map', Waypoints],
   ['/schedules', 'Schedules', CalendarDays],
   ['/browsers', 'Browsers', AppWindow],
 ]
@@ -313,14 +314,16 @@ function AppShell({
   // The address of an app is no page of these two columns, also before the apps load and after
   // that read fails.
   const isActivity = ACTIVITY_PAGES.some(([url]) => matchesPage(url))
-  const isStudio = STUDIO_PAGES.some(([url]) => matchesPage(url))
+  const canViewMap = account.role === 'admin'
+  const studioPages = STUDIO_PAGES.filter(([url]) => url !== '/map' || canViewMap)
+  const isStudio = studioPages.some(([url]) => matchesPage(url))
   let pages: readonly ColumnLink[] = []
   if (openApp) {
     pages = ui?.navigationFor?.(settingsQuery.data) ?? ui?.navigation ?? openApp.navigation
   } else if (isActivity) {
     pages = ACTIVITY_PAGES
   } else if (isStudio) {
-    pages = STUDIO_PAGES
+    pages = studioPages
   }
   const hasColumn = !isChat && !isChatSettings && pages.length > 1
   const pageUrls = pages.map(([url]) => url)
@@ -448,6 +451,11 @@ function AppShell({
             <Route path="/workflows">
               <WorkflowsPage isAdmin={account.role === 'admin'} />
             </Route>
+            {canViewMap && (
+              <Route path="/map">
+                <MapPage />
+              </Route>
+            )}
             {/* Only an admin saves a workflow, so no other account gets the editor. */}
             {account.role === 'admin' && (
               <Route path="/workflows/new">
