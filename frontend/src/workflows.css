@@ -108,7 +108,8 @@ button.wf-name { padding: 0; border: 0; background: none; font-family: inherit; 
 .wf-ask h2 { margin: 0; font-size: var(--druks-typography-section-size); font-weight: 500; line-height: var(--druks-typography-section-line-height); }
 
 .wf-when { margin: 12px 0 0; font-size: 15px; font-weight: 500; line-height: 1.45; }
-.wf-next { margin: 12px 0 18px; padding: 0; list-style: none; font-size: 13px; }
+.wf-when + .wf-note { margin-top: 12px; }
+.wf-next { margin: 6px 0 18px; padding: 0; list-style: none; font-size: 13px; }
 .wf-next li { display: flex; justify-content: space-between; gap: 12px; padding: 8px 0; border-top: 1px solid var(--druks-color-border-default); color: var(--druks-color-text-secondary); }
 .wf-next li:last-child { border-bottom: 1px solid var(--druks-color-border-default); }
 .wf-next span:last-child { color: var(--druks-color-text-tertiary); }

@@ -42,7 +42,7 @@ function WorkflowBody({ workflow, account }: { workflow: WorkflowDetail; account
   const isAdmin = account.role === 'admin'
   const queryClient = useQueryClient()
   const [, navigate] = useLocation()
-  const { absTimeCompact } = useFormatters()
+  const { absTimeCompact, timezone } = useFormatters()
   const remove = useRef<HTMLDialogElement>(null)
   const [menu, setMenu] = useState<HTMLButtonElement | null>(null)
   const closeMenu = () => setMenu(null)
@@ -165,11 +165,12 @@ function WorkflowBody({ workflow, account }: { workflow: WorkflowDetail; account
                 )}
               </div>
               {when.map((line) => <p key={line} className="wf-when">{line}</p>)}
-              {workflow.nextRuns.length > 0 && (
-                <ul className="wf-next">
+              {workflow.nextRuns.length > 0 && <>
+                <p className="wf-note" id="next-runs">Next runs in your timezone ({timezone})</p>
+                <ul className="wf-next" aria-labelledby="next-runs">
                   {workflow.nextRuns.map((at) => <li key={at}><span>{absTimeCompact(at)}</span><span>{timeAway(at)}</span></li>)}
                 </ul>
-              )}
+              </>}
               {isLoaded && workflow.schedule && (
                 <div className="wf-row-actions">
                   <Button size="compact" disabled={busy} onClick={() => void act(() => api.runSchedule(manifest.name))}>Run now</Button>
@@ -314,6 +315,7 @@ function SignIns({ slug, title, name, busy, act }: {
   slug: string; title: string; name: string; busy: boolean
   act: (action: () => Promise<unknown>, after: () => Promise<unknown>) => Promise<void>
 }) {
+  const { absDay } = useFormatters()
   const queryClient = useQueryClient()
   const services = useQuery({ queryKey: ['services'], queryFn: api.services })
   const service = services.data?.find((one) => one.slug === slug)
@@ -323,7 +325,7 @@ function SignIns({ slug, title, name, busy, act }: {
     <span>
       {title}
       {service?.signInApps.includes(name) && connections.map((connection) => {
-        const identity = connectionIdentity(connection) ?? new Date(connection.connectedAt).toLocaleDateString()
+        const identity = connectionIdentity(connection) ?? absDay(connection.connectedAt)
         const isOn = connection.apps.includes(name)
         return (
           <label key={connection.id} className="wf-sign-in">

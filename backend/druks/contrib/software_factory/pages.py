@@ -253,8 +253,10 @@ async def ticket(identifier: str):
     thread = [
         ui.Card(
             title=comment.author.username,
-            description=comment.created_at.isoformat(sep=" ", timespec="minutes"),
-            blocks=[ui.Markdown(comment.body)],
+            blocks=[
+                ui.Facts([ui.Fact("Posted", value=ui.TimeValue(comment.created_at))]),
+                ui.Markdown(comment.body),
+            ],
         )
         for comment in found.comments
     ] or [ui.EmptyState("No comments yet", description="Say something about this ticket.")]

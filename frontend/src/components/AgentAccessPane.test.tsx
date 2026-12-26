@@ -2,7 +2,9 @@ import { QueryClient, QueryClientProvider } from '@tanstack/react-query'
 import { act, cleanup, fireEvent, render, screen } from '@testing-library/react'
 import { afterEach, describe, expect, it, vi } from 'vitest'
 
+import { api } from '../api/client'
 import type { Pat } from '../api/types'
+import { UserPreferencesProvider } from '../lib/preferences'
 import { AgentAccessPane } from './SettingsPanes'
 
 function pat(overrides: Partial<Pat> = {}): Pat {
@@ -55,6 +57,7 @@ function renderPane() {
 afterEach(() => {
   cleanup()
   vi.unstubAllGlobals()
+  vi.restoreAllMocks()
 })
 
 async function flush() {
@@ -83,6 +86,20 @@ describe('AgentAccessPane', () => {
     expect(screen.getByText('active')).toBeTruthy()
     expect(screen.getByText('revoked')).toBeTruthy()
     expect(screen.getAllByText('Revoke')).toHaveLength(1)
+  })
+
+  it('shows when a token was last used in the timezone of the person', async () => {
+    stubFetch({ list: () => [pat({ lastUsedAt: '2026-07-19T20:30:00Z' })] })
+    vi.spyOn(api, 'getPersonalSettings').mockResolvedValue({ timezone: 'Asia/Tokyo', theme: 'system', notificationChannelId: null, chatSubscription: null, dockApps: null })
+    render(
+      <QueryClientProvider client={new QueryClient({ defaultOptions: { queries: { retry: false } } })}>
+        <UserPreferencesProvider accountId="a1">
+          <AgentAccessPane />
+        </UserPreferencesProvider>
+      </QueryClientProvider>,
+    )
+
+    expect(await screen.findByText('last used 2026-07-20 05:30:00')).toBeTruthy()
   })
 
   it('mints and keeps the copy-once secret visible across the list refetch', async () => {

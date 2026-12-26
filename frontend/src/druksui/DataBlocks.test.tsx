@@ -7,6 +7,7 @@ import { memoryLocation } from 'wouter/memory-location'
 import { api } from '../api/client'
 import type { Action, Block, Operation, PageEntry, SubjectStatus, SubjectStatusValue, TableRow, TextValue, Value } from '../api/types'
 import { ActionMessageProvider } from '../components/MessageBar'
+import { absTime } from '../lib/format'
 import { Blocks } from './Blocks'
 import { PagesContext } from './pages'
 
@@ -422,7 +423,7 @@ describe('values', () => {
     const ahead = new Date(Date.now() + 90 * 60 * 1000).toISOString()
     renderBlocks([{ block: 'list', title: '', items: [{ value: 'time', when: ahead, empty: '' }] }])
 
-    expect(screen.getByTitle(ahead).textContent).toBe('in 1h')
+    expect(screen.getByTitle(absTime(ahead)).textContent).toBe('in 1h')
   })
 
   it('names a value it does not know', () => {
