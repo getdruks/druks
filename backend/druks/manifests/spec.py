@@ -337,6 +337,7 @@ class Field(Entry):
             "markdown",
             "slug",
             "repository",
+            "agent",
             "number",
             "boolean",
             "time",
