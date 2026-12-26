@@ -50,6 +50,11 @@ while Druks is pre-1.0, a minor bump may break compatibility.
   and the tool `browser_sign_in`, and the workflow waits while its person
   selects Allow or signs in.
 
+### Changed
+
+- Activity and Usage move from the Studio column to a tile of their own in the
+  dock, Activity.
+
 ## [0.16.0] — 2026-12-24
 
 ### Breaking changes

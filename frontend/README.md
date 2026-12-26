@@ -59,10 +59,12 @@ that ships its own JavaScript sets `navigation` on the registration, or
 Import the module one time from `src/apps/index.ts`. The shell finds the
 registration and does not hardcode the app name.
 
-The dock links to Home, Chat, Studio, your apps, All apps, and Settings.
-Home opens the Dashboard at `/` without a column. Studio opens Workflows at
-`/workflows`. Its column lists Workflows, Agents, Schedules, Browsers, Activity,
-and Usage, each with its icon. The page of a run marks Activity.
+The dock links to Home, Chat, Activity, Studio, your apps, All apps, and Settings.
+Home opens the Dashboard at `/` without a column. Activity opens `/events`.
+Its column lists Activity and Usage (`/usage`). Both pages mark the Activity tile.
+At `/runs/:id`, Druks marks the Activity tile and the Activity row.
+Studio opens Workflows at `/workflows`. Its column lists Workflows, Agents,
+Schedules, and Browsers. Each page in these two columns has an icon.
 The column of an app has no icons. Chat uses its own conversation list.
 
 The dock and the column share one read of `/api/dashboard/waiting`. While the

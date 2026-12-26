@@ -52,15 +52,17 @@ import { appHome, appLabel, appOwning, getAppUI, registeredApps } from './apps/r
 
 const ROUTER_BASE = import.meta.env.BASE_URL.replace(/\/$/, '')
 const DOCK_SAVE_ERROR = 'Could not save your dock. Try again.'
-/** One link of the column: its address, its name, and for a page of Studio its icon. */
+/** One link of the column: its address, its name, and for a page of Druks itself its icon. */
 type ColumnLink = readonly [url: string, name: string, icon?: LucideIcon]
+const ACTIVITY_PAGES: readonly ColumnLink[] = [
+  ['/events', 'Activity', Activity],
+  ['/usage', 'Usage', ChartNoAxesCombined],
+]
 const STUDIO_PAGES: readonly ColumnLink[] = [
   ['/workflows', 'Workflows', Workflow],
   ['/agents', 'Agents', Bot],
   ['/schedules', 'Schedules', CalendarDays],
   ['/browsers', 'Browsers', AppWindow],
-  ['/events', 'Activity', Activity],
-  ['/usage', 'Usage', ChartNoAxesCombined],
 ]
 
 // Chat leads to Set up Druks until its steps are done.
@@ -305,24 +307,25 @@ function AppShell({
   if (isChat && chatReturnPath !== location) setChatReturnPath(location)
   const isChatSettings = location === '/apps/chat/settings' || location.startsWith('/apps/chat/settings/')
   const openApp = registered.find((entry) => entry.name === urlApp)
-  const isRun = location.startsWith('/runs/')
-  // The address of an app is no page of Studio, also before the apps load and after that read fails.
-  const isStudio = isRun
-    || STUDIO_PAGES.some(([url]) => location === url || location.startsWith(`${url}/`))
+  // Activity lists the runs, so the page of a run belongs to Activity.
+  const columnPath = location.startsWith('/runs/') ? '/events' : location
+  const matchesPage = (url: string) => columnPath === url || columnPath.startsWith(`${url}/`)
+  // The address of an app is no page of these two columns, also before the apps load and after
+  // that read fails.
+  const isActivity = ACTIVITY_PAGES.some(([url]) => matchesPage(url))
+  const isStudio = STUDIO_PAGES.some(([url]) => matchesPage(url))
   let pages: readonly ColumnLink[] = []
   if (openApp) {
     pages = ui?.navigationFor?.(settingsQuery.data) ?? ui?.navigation ?? openApp.navigation
+  } else if (isActivity) {
+    pages = ACTIVITY_PAGES
   } else if (isStudio) {
     pages = STUDIO_PAGES
   }
   const hasColumn = !isChat && !isChatSettings && pages.length > 1
   const pageUrls = pages.map(([url]) => url)
-  const matchingUrls = pageUrls
-    .filter((url) => location === url || location.startsWith(`${url}/`))
-    .sort((left, right) => right.length - left.length)
+  const matchingUrls = pageUrls.filter(matchesPage).sort((left, right) => right.length - left.length)
   let currentPage = matchingUrls[0]
-  // Activity lists the runs, so a run marks it.
-  if (isRun) currentPage = '/events'
   const openAppName = openApp?.name ?? ''
   // AppPage reads the open page and keeps it in the cache. The shell watches that entry
   // and reads nothing.
@@ -342,7 +345,7 @@ function AppShell({
     const listUrl = hrefForLink(listLink, openApp.name, openApp.pages)
     if (pageUrls.includes(listUrl)) currentPage = listUrl
   }
-  const title = openApp ? appLabel(openApp.name) : 'Studio'
+  const title = openApp ? appLabel(openApp.name) : isActivity ? 'Activity' : 'Studio'
   const pin = openApp && personalQuery.data && (
     <DockPin app={openApp} pinnedApps={pinnedApps} onChange={changeDock} hasLabel={!hasColumn} />
   )
@@ -523,6 +526,7 @@ function AppShell({
           roster={rosterQuery}
           openApp={openApp}
           isHome={location === '/'}
+          isActivity={isActivity}
           isStudio={isStudio}
           isChat={isChat || isChatSettings}
           isSettings={isSettings}

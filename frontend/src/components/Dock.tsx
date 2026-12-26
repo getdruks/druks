@@ -1,7 +1,7 @@
 import { useEffect, useRef, useState, type RefObject } from 'react'
 import type { UseQueryResult } from '@tanstack/react-query'
 import {
-  ChevronDown, ChevronUp, GripVertical, House, LayoutGrid, MessageSquare,
+  Activity, ChevronDown, ChevronUp, GripVertical, House, LayoutGrid, MessageSquare,
   Monitor, MonitorCheck, MonitorOff, PencilRuler, Pin, Search, Settings,
 } from 'lucide-react'
 import { Link, useLocation } from 'wouter'
@@ -72,6 +72,7 @@ export function Dock({
   openApp,
   isHome,
   isChat,
+  isActivity,
   isStudio,
   isSettings,
   chatPath,
@@ -87,6 +88,7 @@ export function Dock({
   openApp?: App
   isHome: boolean
   isChat: boolean
+  isActivity: boolean
   isStudio: boolean
   isSettings: boolean
   chatPath: string
@@ -192,6 +194,10 @@ export function Dock({
         <Link href={chatPath} className="nv-tile" aria-current={isChat ? 'page' : undefined}>
           <i aria-hidden="true"><MessageSquare size={17} /></i>
           Chat
+        </Link>
+        <Link href="/events" className="nv-tile" aria-current={isActivity ? 'page' : undefined}>
+          <i aria-hidden="true"><Activity size={18} /></i>
+          Activity
         </Link>
         <Link href="/workflows" className="nv-tile" aria-current={isStudio ? 'page' : undefined}>
           <i aria-hidden="true"><PencilRuler size={17} /></i>
