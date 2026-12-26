@@ -45,6 +45,7 @@ const disconnected: Service = {
   isOauth: false,
   scopes: [],
   identityScopes: [],
+  multipleAccounts: true,
   usedBy: [],
   signInApps: [],
   sharedApps: [],
@@ -93,6 +94,7 @@ const pasteOnly: Service = {
   isOauth: false,
   scopes: [],
   identityScopes: [],
+  multipleAccounts: true,
   usedBy: [],
   signInApps: [],
   sharedApps: [],
@@ -189,6 +191,7 @@ describe('ServicesPane', () => {
 
     const label = 'Digest runs on this sign-in and shares its items with the people who use Digest'
     expect(screen.getByRole('checkbox', { name: 'Reply to email runs on this sign-in' })).toBeTruthy()
+    expect(screen.getByRole('button', { name: 'Connect another' })).toBeTruthy()
     expect(screen.getByText('Reply to email.github')).toBeTruthy()
     fireEvent.click(screen.getByRole('checkbox', { name: label }))
     await flush()
@@ -198,6 +201,17 @@ describe('ServicesPane', () => {
       '/api/oauth/connections/sign-in-1/apps',
       JSON.stringify({ apps: ['digest'] }),
     ])
+  })
+
+  it('offers to replace the account of a service that keeps one account for a person', async () => {
+    const replaced = { ...signIn, id: 'sign-in-2', revokedAt: '2026-12-01T00:00:00Z', revokedReason: 'replaced' }
+    stubFetch([[{ ...connected, isOauth: true, multipleAccounts: false, connections: [signIn, replaced] }]])
+    renderPane(false)
+    fireEvent.click(await screen.findByRole('button', { name: 'View GitHub' }))
+
+    expect(screen.getByRole('button', { name: 'Replace account' })).toBeTruthy()
+    expect(screen.queryByRole('button', { name: 'Connect another' })).toBeNull()
+    expect(screen.getByText(/replaced by a new sign-in/)).toBeTruthy()
   })
 
   it('offers Reconnect on a live sign-in only when it lacks a permission of an app', async () => {

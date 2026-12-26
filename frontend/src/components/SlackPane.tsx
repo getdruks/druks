@@ -4,7 +4,7 @@ import { useQuery, useQueryClient } from '@tanstack/react-query'
 import { api } from '../api/client'
 import { Button } from './Control'
 
-/** The Slack workspace the bot answers in, the signed-in person's Slack account, and the
+/** The Slack workspace the bot answers in, the signed-in person's Slack accounts, and the
  * automations that tagged the bot. */
 export function SlackPane() {
   const queryClient = useQueryClient()
@@ -14,9 +14,10 @@ export function SlackPane() {
   const [isBusy, setIsBusy] = useState(false)
   const [error, setError] = useState<string | null>(null)
   const slack = services.data?.find((service) => service.slug === 'slack')
-  const account = connections.data?.find(
-    (connection) => connection.provider === 'slack' && !connection.revokedAt,
-  )
+  const accounts =
+    connections.data?.filter(
+      (connection) => connection.provider === 'slack' && !connection.revokedAt,
+    ) ?? []
 
   function disconnect(connectionId: string) {
     setIsBusy(true)
@@ -61,30 +62,40 @@ export function SlackPane() {
             <span className="svc-fact-key">Bot</span>
             <span className="svc-fact-val">{slack.facts.bot_name}</span>
           </div>
-          <div className="svc-fact">
-            <span className="svc-fact-key">Your account</span>
-            <span className="svc-fact-val">
-              {account ? (account.identity.name ?? account.identity.subject) : 'Not connected'}
-            </span>
-            <span className="svc-actions">
-              {account ? (
-                <button
-                  className="druks-button druks-button--danger"
-                  onClick={() => disconnect(account.id)}
-                  disabled={isBusy}
-                >
-                  Disconnect
-                </button>
-              ) : (
+          {accounts.length > 0 ? (
+            accounts.map((account) => {
+              const name = account.identity.name ?? account.identity.subject
+              return (
+                <div className="svc-fact" key={account.id}>
+                  <span className="svc-fact-key">Your account</span>
+                  <span className="svc-fact-val">{name}</span>
+                  <span className="svc-actions">
+                    <button
+                      className="druks-button druks-button--danger"
+                      aria-label={`Disconnect ${name}`}
+                      onClick={() => disconnect(account.id)}
+                      disabled={isBusy}
+                    >
+                      Disconnect
+                    </button>
+                  </span>
+                </div>
+              )
+            })
+          ) : (
+            <div className="svc-fact">
+              <span className="svc-fact-key">Your account</span>
+              <span className="svc-fact-val">Not connected</span>
+              <span className="svc-actions">
                 <a
                   className="druks-button druks-button--primary"
                   href={`/api/oauth/slack/connect?next=${encodeURIComponent(window.location.pathname)}`}
                 >
                   Connect Slack
                 </a>
-              )}
-            </span>
-          </div>
+              </span>
+            </div>
+          )}
         </div>
       )}
       {automations.data && automations.data.length > 0 && (

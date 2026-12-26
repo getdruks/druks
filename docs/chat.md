@@ -1507,6 +1507,9 @@ you to sign in. Druks saves your Slack token under your
 account, like a Gmail connection. Other apps can use that grant. **Disconnect**
 revokes it. Druks refuses a Slack account from another workspace.
 
+You have one Slack account in Druks. To change it, select **Replace account**
+and sign in as the other Slack user. Druks then ends the old sign-in.
+
 When you write to the bot before you connect, the bot answers with a private
 link. Open it, sign in to Druks, and connect Slack. Druks then answers the
 message you wrote. The link works for 10 minutes. A forwarded link is harmless.

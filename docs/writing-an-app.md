@@ -2782,6 +2782,11 @@ for GitHub. A fresh sign-in that matches a connection for the same
 owner updates that row and does not create a second one. A revoked row that
 matches becomes live again and keeps its id.
 
+A person can sign in with more than one provider account, and each account
+gets its own connection. `multiple_accounts=False` says that the service knows
+a person by one account. A sign-in then ends the other connections of that
+person at the service.
+
 Without `identity_key`, an `oauth`
 app only installs. The card then offers no sign-in. `identity_key` needs
 `identity_endpoint` or a `get_identity` override. `identity_endpoint` needs

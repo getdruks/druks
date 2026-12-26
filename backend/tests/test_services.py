@@ -1216,6 +1216,42 @@ async def test_fresh_sign_in_without_the_declared_identity_fact_creates_a_new_co
     assert oauth_events[-1][1]["reconsent"] is False
 
 
+@pytest.mark.parametrize(
+    ("multiple_accounts", "reasons"), [(True, ["", ""]), (False, ["replaced", ""])]
+)
+async def test_a_new_sign_in_ends_the_other_sign_ins_only_at_a_service_with_one_account(
+    tmp_path, keyed_acme, druks_db, oauth_events, monkeypatch, multiple_accounts, reasons
+):
+    sign_in = replace(keyed_acme.Authentication.sign_in, multiple_accounts=multiple_accounts)
+    monkeypatch.setattr(keyed_acme.Authentication, "sign_in", sign_in)
+    await connect_service(
+        keyed_acme.slug, identity={"client_id": "id-1"}, secrets={"client_secret": "sec-1"}
+    )
+    audience = Audience.service(keyed_acme.slug)
+    account = await Account.get_or_create(druks_db, "op@example.com")
+    colleague = await Account.get_or_create(druks_db, "bea@example.com")
+    for owner, subject in [(account, "account-0"), (colleague, "account-9")]:
+        await VaultSecret.connect(
+            db_session(),
+            audience,
+            account_id=owner.id,
+            refresh_token="rt-old",
+            scopes=["profile.read"],
+            identity={"sub": subject},
+        )
+    settings = make_settings(tmp_path, urls={"endpoint": "https://druks.example"})
+
+    with TestClient(configure_app_for_test(settings=settings)) as client:
+        _complete_oauth_sign_in(client, keyed_acme.slug)
+
+    db_session().expunge_all()
+    owned = await VaultSecret.list_owned_by(db_session(), account.id)
+    assert [row.identity["sub"] for row in owned] == ["account-0", "account-1"]
+    assert [row.revoked_reason for row in owned] == reasons
+    [kept] = await VaultSecret.list_owned_by(db_session(), colleague.id)
+    assert not kept.revoked_at
+
+
 async def test_fresh_sign_in_after_revoke_creates_a_new_connection(
     tmp_path, acme, druks_db, oauth_events
 ):
