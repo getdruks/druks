@@ -36,7 +36,7 @@ them, copy the same files from a newer release.
 
 - The dock, the page column, and the All apps list
 - Settings
-- Dashboard, Chat, Activity, Usage, Schedules, Agents, Browsers, and Workflows
+- Dashboard, Chat, Activity, Usage, Agents, Workflows, Map, Schedules, and Browsers
 - Shared routing and fallback behavior.
 
 `src/components/Page.tsx` owns page width, outer spacing, and scrolling. Use
@@ -63,8 +63,9 @@ The dock links to Home, Chat, Activity, Studio, your apps, All apps, and Setting
 Home opens the Dashboard at `/` without a column. Activity opens `/events`.
 Its column lists Activity and Usage (`/usage`). Both pages mark the Activity tile.
 At `/runs/:id`, Druks marks the Activity tile and the Activity row.
-Studio opens Workflows at `/workflows`. Its column lists Workflows, Agents,
-Schedules, and Browsers. Each page in these two columns has an icon.
+Studio opens Agents at `/agents`. Its column lists Agents, Workflows, Map,
+Schedules, and Browsers. Only an admin sees Map and can open `/map`.
+Each page in these two columns has an icon.
 The column of an app has no icons. Chat uses its own conversation list.
 
 The dock and the column share one read of `/api/dashboard/waiting`. While the
@@ -91,8 +92,8 @@ navigation button opens the dock and column in a drawer. Escape closes the
 open list or drawer and returns focus to its button.
 
 The Dashboard shows members the Workflows table with their own latest runs
-when no app filter is active. The Workflows page at `/workflows` adds List and
-Map tabs for an admin. The `tab` query selects the view. The map reads
+when no app filter is active. At `/workflows`, a member sees **Start a workflow**
+and an admin sees the table below the page title. The map at `/map` reads
 `/api/workflows/map` and links to shared steps at `/workflows/steps/<name>`.
 The **Steps** and **YAML** tabs edit the same text. The editor reads events at
 `/api/workflows/events`. See [Manifest files](../docs/manifest-files.md).

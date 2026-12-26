@@ -54,6 +54,8 @@ while Druks is pre-1.0, a minor bump may break compatibility.
 
 - Activity and Usage move from the Studio column to a tile of their own in the
   dock, Activity.
+- The Studio tile opens Agents. The map is a page of its own in the Studio
+  column, at `/map`, and the Workflows page has no tabs.
 
 ## [0.16.0] — 2026-12-24
 
