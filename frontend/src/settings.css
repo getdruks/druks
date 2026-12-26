@@ -11,6 +11,14 @@
 .settings-search-results a:hover { background: var(--druks-color-surface-subtle); }
 .settings-search-results small { color: var(--druks-color-text-tertiary); font-size: 13px; text-transform: capitalize; }
 .settings-search-results p { padding-inline: 16px; color: var(--druks-color-text-tertiary); }
+.nv-prefs { container-type: inline-size; max-width: 920px; margin-top: 16px; }
+.nv-pref { display: grid; grid-template-columns: minmax(0, 1fr) 300px; align-items: center; gap: 48px; padding: 22px 24px; }
+.nv-pref + .nv-pref { border-top: 1px solid var(--druks-color-border-default); }
+.nv-pref label { display: block; font-size: 15px; font-weight: 500; }
+.nv-pref p { margin: 4px 0 0; max-width: 520px; color: var(--druks-color-text-secondary); font-size: 13.5px; line-height: 1.5; overflow-wrap: anywhere; }
+@container (max-width: 620px) {
+  .nv-pref { grid-template-columns: minmax(0, 1fr); gap: 12px; padding: 18px 16px; }
+}
 .settings-pane .set-pane { padding: 0; max-width: none; }
 .settings-pane .mcp-pane > * { max-width: none; }
 .settings-pane .set-pane-sub { font-size: 15px; }

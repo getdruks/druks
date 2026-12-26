@@ -60,6 +60,9 @@ while Druks is pre-1.0, a minor bump may break compatibility.
   form of the username. It opens Settings on Preferences, in place of the
   Settings tile. In the Settings column, the username heads the pages of the
   person, which are now the first group.
+- Preferences shows one row for each setting. The new row Screen says if Druks
+  keeps the screen on in this browser, and the dock has no screen icon.
+- Preferences has the row Notifications only where Slack is connected.
 
 ## [0.16.0] — 2026-12-24
 

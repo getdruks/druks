@@ -2,7 +2,7 @@ import { useEffect, useRef, useState, type RefObject } from 'react'
 import type { UseQueryResult } from '@tanstack/react-query'
 import {
   Activity, ChevronDown, ChevronUp, GripVertical, House, LayoutGrid, MessageSquare,
-  Monitor, MonitorCheck, MonitorOff, PencilRuler, Pin, Search,
+  PencilRuler, Pin, Search,
 } from 'lucide-react'
 import { Link, useLocation } from 'wouter'
 
@@ -10,11 +10,9 @@ import type { App, DashboardWaitingCounts, PersonalSettings } from '../api/types
 import { appHome, appLabel } from '../apps/registry'
 import { MessageBar } from './MessageBar'
 import type { ActionMessage } from '../lib/shell'
-import { useScreenWakeLock } from '../lib/useScreenWakeLock'
 import { AppGlyph } from './AppGlyph'
 import { Button } from './Control'
 import { NotificationBell } from './NotificationBell'
-import { Tooltip } from './Tooltip'
 
 interface DockPreferences {
   pinnedApps: App[]
@@ -244,7 +242,6 @@ export function Dock({
           <span>{username.split('@', 1)[0]}</span>
         </Link>
         <div className="nv-account">
-          <WakeLockIndicator />
           <NotificationBell />
         </div>
       </nav>
@@ -318,31 +315,5 @@ export function Dock({
         </div>
       </dialog>
     </>
-  )
-}
-
-function WakeLockIndicator() {
-  const { active, supported, error } = useScreenWakeLock(true)
-  if (!supported) return null
-  let Icon = Monitor
-  let title = 'Screen wake lock is inactive while this tab is hidden.'
-  if (error) {
-    Icon = MonitorOff
-    title = `Screen wake lock failed: ${error}`
-  } else if (active) {
-    Icon = MonitorCheck
-    title = 'Keeps the screen awake.'
-  }
-  return (
-    <Tooltip label={title} placement="inline-end">
-      <span
-        className={active ? 'wake-lock wake-lock-active' : 'wake-lock'}
-        aria-label="Screen wake lock status"
-        role="img"
-        tabIndex={0}
-      >
-        <Icon size={18} aria-hidden="true" />
-      </span>
-    </Tooltip>
   )
 }

@@ -298,8 +298,10 @@ See [Harnesses](#harnesses) for what the switch changes in a sandbox.
 **Settings → Preferences** edits, on your `Account`, the timezone, the theme, where
 your notifications go, and the model of your own chats with Chat. Druks copies the
 installation timezone when it creates an account. Later installation changes do not
-change existing account preferences. Each page saves its own draft. See
-[Notifications](#notifications).
+change existing account preferences. Each page saves its own draft. The choice
+[Notifications](#notifications) shows only where Slack is connected. **Screen**
+keeps the screen on while Druks shows. It applies at once, and the browser
+keeps it, not your account.
 
 Set the installation timezone at the top level of `druks.toml`, before the first table:
 

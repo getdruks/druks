@@ -25,9 +25,6 @@ vi.mock('../pages/EventsPage', () => ({
     </>
   ),
 }))
-vi.mock('../lib/useScreenWakeLock', () => ({
-  useScreenWakeLock: () => ({ active: false, supported: false, error: null }),
-}))
 
 const harnesses = [
   { name: 'claude', provider: 'anthropic', billingOptions: ['api_key', 'subscription'], hasDirectoryProviders: false, hasChat: true },
@@ -283,6 +280,10 @@ function stubFetch(
   let savedSettings = { ...userSettings }
   let savedPersonal: PersonalSettings | null = null
   const savedApps = structuredClone(initialApps)
+  const slack = {
+    slug: 'slack', title: 'Slack', description: 'Chat in Slack.', connected: true,
+    connections: [], usedBy: [],
+  }
   vi.stubGlobal(
     'fetch',
     vi.fn(async (input: string | URL | Request, init?: RequestInit) => {
@@ -438,9 +439,11 @@ function stubFetch(
       if (path === '/api/browsers/profiles' || path === '/api/browsers/recordings') {
         return new Response('[]', { status: 200 })
       }
+      if (path === '/api/services') {
+        return new Response(JSON.stringify([slack]))
+      }
       if (
         [
-          '/api/services',
           '/api/oauth/connections',
           '/api/skills',
           '/api/mcp-servers',
@@ -458,6 +461,7 @@ function stubFetch(
       return new Response('{}', { status: 404 })
     }),
   )
+  return { slack }
 }
 
 const signedInUsername = 'sam@example.invalid'
@@ -495,6 +499,7 @@ afterEach(() => {
   personalPatched.length = 0
   rejectPersonalPatch = false
   window.localStorage.removeItem('druks:theme:operator')
+  window.localStorage.removeItem('druks:screen')
 })
 
 describe('SettingsPages app fields', () => {
@@ -1992,13 +1997,47 @@ it('keeps focus on another agent field after saving an app reached through searc
 })
 
 
+it('shows the five preferences together even when the Slack bot has no channels', async () => {
+  stubFetch()
+  vi.spyOn(api, 'listNotificationChannels').mockResolvedValue([])
+  renderSettings()
+
+  const heading = await screen.findByRole('heading', { name: 'Preferences' })
+  const header = heading.closest('header')!
+  expect(header.querySelector('.lucide-sliders-horizontal')).toBeTruthy()
+  expect(within(header).getByText('How Druks shows things to you, and where it sends your notifications.')).toBeTruthy()
+  const notifications = await screen.findByRole('combobox', { name: 'Notifications' })
+  expect(within(notifications).getByRole('option', { selected: true }).textContent).toBe('Slack direct message')
+  const box = notifications.closest('.nv-prefs')!
+  expect(Array.from(box.querySelectorAll('.nv-pref label'), (label) => label.textContent))
+    .toEqual(['Timezone', 'Theme', 'Notifications', 'Chat model', 'Screen'])
+})
+
+it('omits Notifications from Preferences and search when Slack is disconnected', async () => {
+  const { slack } = stubFetch()
+  slack.connected = false
+  const channels = vi.spyOn(api, 'listNotificationChannels')
+  renderSettings()
+  await screen.findByRole('combobox', { name: 'Timezone' })
+  expect(screen.queryByRole('combobox', { name: 'Notifications' })).toBeNull()
+  fireEvent.click(screen.getByRole('button', { name: 'Show settings search' }))
+  fireEvent.change(screen.getByLabelText('Search settings'), { target: { value: 'notifications' } })
+  expect(screen.getByText('No matching settings.')).toBeTruthy()
+  expect(channels).not.toHaveBeenCalled()
+})
+
 it('saves a personal timezone and keeps execution controls in Instructions', async () => {
+  vi.useFakeTimers({ toFake: ['Date'] })
+  vi.setSystemTime(new Date('2026-12-26T16:36:00Z'))
+  onTestFinished(() => { vi.useRealTimers() })
   stubFetch()
   renderSettings('/settings/personal')
   const timezone = await screen.findByRole('combobox', { name: 'Timezone' })
   expect(screen.queryByRole('heading', { name: 'Default execution' })).toBeNull()
   expect(screen.queryByRole('combobox', { name: 'Effort' })).toBeNull()
   fireEvent.change(timezone, { target: { value: 'Europe/Madrid' } })
+  expect(screen.getByText(/It is 17:36 there now\.$/)).toBeTruthy()
+  expect(screen.queryByText(/now ·/)).toBeNull()
   fireEvent.click(screen.getByRole('button', { name: 'Save changes' }))
   await waitFor(() => expect(personalPatched).toEqual([{ timezone: 'Europe/Madrid' }]))
   expect(patched).toEqual([])
@@ -2050,6 +2089,89 @@ it('lists the subscriptions that you connected, and saves a choice or a clear', 
     expect(personalPatched).toEqual([{ chatSubscription: 'anthropic' }, { chatSubscription: null }]),
   )
   expect((chatSubscription as HTMLSelectElement).value).toBe('')
+})
+
+describe('Screen', () => {
+  const request = vi.fn()
+  const release = vi.fn()
+
+  beforeEach(() => {
+    stubFetch()
+    release.mockReset().mockResolvedValue(undefined)
+    request.mockReset().mockResolvedValue({ addEventListener: vi.fn(), release })
+    vi.stubGlobal('navigator', { ...navigator, wakeLock: { request } })
+  })
+
+  it('keeps the screen on by default and resumes when the tab shows again', async () => {
+    const visibility = vi.spyOn(document, 'visibilityState', 'get').mockReturnValue('visible')
+    renderSettings()
+    const choice = await screen.findByRole('combobox', { name: 'Screen' })
+    expect(within(choice).getByRole('option', { selected: true }).textContent).toBe('Stays on')
+    expect(request).toHaveBeenCalledWith('screen')
+    await screen.findByText('Keep the screen on while Druks shows, in this browser. It is on now.')
+
+    visibility.mockReturnValue('hidden')
+    fireEvent(document, new Event('visibilitychange'))
+    expect(screen.getByText(/It is off now\. The browser turns it off while the tab does not show\./)).toBeTruthy()
+    visibility.mockReturnValue('visible')
+    fireEvent(document, new Event('visibilitychange'))
+    await screen.findByText(/It is on now\./)
+    expect(request).toHaveBeenCalledTimes(2)
+  })
+
+  it('releases the screen at once and keeps the choice in this browser only', async () => {
+    renderSettings()
+    await screen.findByText(/It is on now\./)
+    const choice = screen.getByRole('combobox', { name: 'Screen' })
+    fireEvent.change(choice, { target: { value: 'off' } })
+    expect(release).toHaveBeenCalledOnce()
+    expect(screen.getByText(/It is off now\.$/)).toBeTruthy()
+    expect(screen.getByRole('status').textContent).toBe('Saved')
+    expect(personalPatched).toEqual([])
+
+    cleanup()
+    renderSettings()
+    const saved = await screen.findByRole('combobox', { name: 'Screen' })
+    expect(within(saved).getByRole('option', { selected: true }).textContent).toBe('Can turn off')
+    expect(request).toHaveBeenCalledOnce()
+
+    cleanup()
+    vi.stubGlobal('localStorage', window.sessionStorage)
+    renderSettings()
+    await screen.findByText(/It is on now\./)
+  })
+
+  it('releases a lock granted after the person chose Can turn off', async () => {
+    let grant!: () => void
+    request.mockReturnValueOnce(new Promise((resolve) => {
+      grant = () => resolve({ release })
+    }))
+    renderSettings()
+    const choice = await screen.findByRole('combobox', { name: 'Screen' })
+    fireEvent.change(choice, { target: { value: 'off' } })
+    await act(async () => grant())
+    expect(release).toHaveBeenCalledOnce()
+    expect(screen.getByText(/It is off now\.$/)).toBeTruthy()
+  })
+
+  it('shows the cause of a refusal and tries again when the person selects Stays on', async () => {
+    request.mockRejectedValueOnce(new Error('Low battery'))
+    renderSettings()
+    await screen.findByText(/The browser refused: Low battery/)
+    const choice = screen.getByRole('combobox', { name: 'Screen' })
+    fireEvent.change(choice, { target: { value: 'off' } })
+    fireEvent.change(choice, { target: { value: 'on' } })
+    await screen.findByText(/It is on now\./)
+  })
+
+  it('disables the choice when the browser cannot keep the screen on', async () => {
+    vi.stubGlobal('navigator', { wakeLock: undefined })
+    renderSettings()
+    const choice = await screen.findByRole('combobox', { name: 'Screen' })
+    expect((choice as HTMLSelectElement).disabled).toBe(true)
+    expect(within(choice).getByRole('option', { selected: true }).textContent).toBe('Can turn off')
+    expect(screen.getByText(/This browser cannot keep the screen on\./)).toBeTruthy()
+  })
 })
 
 it('focuses a personal field after preferences finish loading', async () => {
