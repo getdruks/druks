@@ -3,9 +3,7 @@ from collections.abc import AsyncIterator
 from contextlib import AbstractAsyncContextManager, asynccontextmanager
 from pathlib import Path
 
-from fastapi import Depends, FastAPI, HTTPException, Request
-from fastapi.exceptions import RequestValidationError
-from fastapi.responses import HTMLResponse, JSONResponse
+from fastapi import Depends, FastAPI, HTTPException
 from fastmcp.utilities.lifespan import combine_lifespans
 from sqlalchemy import text
 from starlette.datastructures import MutableHeaders
@@ -13,28 +11,23 @@ from starlette.routing import Route
 from starlette.types import ASGIApp, Message, Receive, Scope, Send
 
 from druks.accounts.dependencies import current_account, resolve_single_operator
-from druks.accounts.exceptions import AuthConfigurationError
 from druks.accounts.routes import router as auth_router
 from druks.agents.routes import media_router as agents_media_router
 from druks.agents.routes import router as agents_router
 from druks.api.artifacts import router as artifacts_router
 from druks.api.dashboard import router as dashboard_router
 from druks.api.dependencies import commit_before_response
-from druks.api.exceptions import AgentApiError
+from druks.api.errors import add_error_handlers
 from druks.api.runs import router as runs_router
 from druks.api.subjects import router as subjects_router
 from druks.api.transcripts import router as transcripts_router
 from druks.apps.loader import load, load_installed_apps
 from druks.apps.routes import router as apps_router
-from druks.browser.exceptions import BrowserApiError
 from druks.browser.recording_routes import router as browser_recordings_router
 from druks.browser.routes import agent_browser_router
 from druks.browser.routes import router as browser_profiles_router
-from druks.chat.channels.calls.exceptions import CallsLinkError
-from druks.chat.channels.whatsapp.exceptions import WahaError, WhatsAppLinkError
 from druks.chat.dependencies import current_conversation
 from druks.chat.sockets import router as chat_sockets_router
-from druks.core.templates import render_page
 from druks.database import (
     configure_session,
     create_async_engine_from_url,
@@ -42,18 +35,13 @@ from druks.database import (
 )
 from druks.durable.constants import FILE_CHANGED_FAILURE
 from druks.durable.engine import configure_engine, get_dbos_client, init_dbos, launch, shutdown
-from druks.durable.exceptions import AgentCallNotFound
 from druks.durable.models import Run
 from druks.events.routes import router as events_router
-from druks.exceptions import ObjectNotFound, PermissionDenied, ValidationError
 from druks.files.routes import router as files_router
-from druks.harnesses.exceptions import AgentConfigError, CatalogError
 from druks.harnesses.routes import router as providers_router
-from druks.manifests.exceptions import ManifestError
 from druks.manifests.routes import router as workflows_router
 from druks.manifests.tables import check_file_tables
 from druks.mcp.catalog import load_mcp_catalog
-from druks.mcp.gateway import exceptions as gate_errors
 from druks.mcp.gateway.routes import router as gateway_router
 from druks.mcp.routes import router as mcp_router
 from druks.notifications.routes import external_router as notifications_external_router
@@ -64,10 +52,8 @@ from druks.sandbox.routes import agent_rig_router
 from druks.sandbox.routes import router as secrets_router
 from druks.schedules.routes import router as schedules_router
 from druks.services.base import Service
-from druks.services.exceptions import OauthPageError, ServiceManagedError, ServiceNotConnectedError
 from druks.services.routes import oauth_router
 from druks.services.routes import router as service_identities_router
-from druks.services.twilio.exceptions import TwilioError
 from druks.settings import (
     Settings,
     configure_settings,
@@ -78,7 +64,6 @@ from druks.settings import (
 )
 from druks.teams.routes import router as teams_router
 from druks.tracing import init_tracing, instrument_app
-from druks.ui.exceptions import PageReadError
 from druks.user_settings.routes import router as settings_router
 from druks.webhooks import router as webhooks_router
 
@@ -187,183 +172,7 @@ app = FastAPI(
 instrument_app(app)
 
 
-@app.exception_handler(HTTPException)
-async def _http_exception_handler(request: Request, error: HTTPException) -> JSONResponse:
-    return JSONResponse(
-        status_code=error.status_code,
-        content={"error": f"HTTP_{error.status_code}", "detail": error.detail},
-        headers=error.headers,
-    )
-
-
-# The one error shape of the agent surface. The messages are for the caller. The
-# handler never serializes tracebacks or internals.
-@app.exception_handler(AgentApiError)
-async def _agent_api_error_handler(request: Request, error: AgentApiError) -> JSONResponse:
-    return JSONResponse(
-        status_code=error.status_code,
-        content={"code": error.code, "message": str(error), "retryable": error.retryable},
-    )
-
-
-# The engine reports a missing agent call in its own words. Here it becomes the
-# wire error of the agent surface, serialized like every other one.
-@app.exception_handler(AgentCallNotFound)
-async def _agent_call_not_found_handler(request: Request, error: AgentCallNotFound) -> JSONResponse:
-    return await _agent_api_error_handler(
-        request, gate_errors.AgentCallNotFound(error.agent_call_id)
-    )
-
-
-# A missing subject is a 404 here, as it is on the platform's own subject reads.
-@app.exception_handler(ObjectNotFound)
-async def _object_not_found_handler(request: Request, error: ObjectNotFound) -> JSONResponse:
-    return await _http_exception_handler(request, HTTPException(404, str(error)))
-
-
-@app.exception_handler(ValidationError)
-async def _validation_error_handler(request: Request, error: ValidationError) -> JSONResponse:
-    return await _http_exception_handler(request, HTTPException(422, str(error)))
-
-
-# The refusals of a Workflow file that an admin saves or removes, one on each line. A
-# file of the manifests folder goes by its name, so no answer shows a path of the server.
-@app.exception_handler(ManifestError)
-async def _manifest_error_handler(request: Request, error: ManifestError) -> JSONResponse:
-    refusals = str(error).replace(f"{get_settings().manifests_dir}/", "")
-    return await _http_exception_handler(request, HTTPException(422, refusals))
-
-
-@app.exception_handler(PermissionDenied)
-async def _permission_denied_handler(request: Request, error: PermissionDenied) -> JSONResponse:
-    return await _http_exception_handler(request, HTTPException(403, str(error)))
-
-
-@app.exception_handler(PageReadError)
-async def _page_read_error_handler(request: Request, error: PageReadError) -> JSONResponse:
-    logging.getLogger(__name__).exception("page read failed: %s", error)
-    return JSONResponse(status_code=500, content={"error": "PAGE_FAILED", "detail": str(error)})
-
-
-# Auth-mode drift (e.g. none mode grew a second operator account) is an
-# operator problem, not a caller problem. The handler logs it loudly and answers 503.
-@app.exception_handler(AuthConfigurationError)
-async def _auth_configuration_handler(
-    request: Request, error: AuthConfigurationError
-) -> JSONResponse:
-    logging.getLogger(__name__).error("auth configuration failure: %s", error)
-    return JSONResponse(status_code=503, content={"error": "HTTP_503", "detail": str(error)})
-
-
-# A route that resolves a service identity that is not connected raises this,
-# directly or through a workflow dispatch. One map here turns it into a 409. No entry
-# point carries its own catch.
-@app.exception_handler(ServiceNotConnectedError)
-async def _service_not_connected_handler(
-    request: Request, error: ServiceNotConnectedError
-) -> JSONResponse:
-    return JSONResponse(status_code=409, content={"error": "HTTP_409", "detail": str(error)})
-
-
-@app.exception_handler(ServiceManagedError)
-async def _service_managed_handler(request: Request, error: ServiceManagedError) -> JSONResponse:
-    return JSONResponse(status_code=409, content={"error": "HTTP_409", "detail": str(error)})
-
-
-# A full-page browser navigation reaches the connect and callback doors. A failure
-# there renders an operator page, not the JSON envelope that every fetch gets.
-@app.exception_handler(OauthPageError)
-async def _oauth_page_error_handler(request: Request, error: OauthPageError) -> HTMLResponse:
-    # The page reaches only the browser that opened it. The query of a callback holds the
-    # code and the state, so the line names the path, not the URL.
-    logging.getLogger(__name__).warning(
-        "oauth page failure: %s %s: %s", error.status_code, request.url.path, error
-    )
-    return render_page(
-        "service_oauth_error.html", message=str(error), status_code=error.status_code
-    )
-
-
-@app.exception_handler(WhatsAppLinkError)
-async def _whatsapp_link_handler(request: Request, error: WhatsAppLinkError) -> JSONResponse:
-    return JSONResponse(status_code=409, content={"error": "HTTP_409", "detail": str(error)})
-
-
-@app.exception_handler(WahaError)
-async def _waha_error_handler(request: Request, error: WahaError) -> JSONResponse:
-    return JSONResponse(status_code=502, content={"error": "HTTP_502", "detail": str(error)})
-
-
-@app.exception_handler(CallsLinkError)
-async def _calls_link_handler(request: Request, error: CallsLinkError) -> JSONResponse:
-    return JSONResponse(status_code=409, content={"error": "HTTP_409", "detail": str(error)})
-
-
-@app.exception_handler(TwilioError)
-async def _twilio_error_handler(request: Request, error: TwilioError) -> JSONResponse:
-    return JSONResponse(status_code=502, content={"error": "HTTP_502", "detail": str(error)})
-
-
-@app.exception_handler(CatalogError)
-async def _catalog_error_handler(request: Request, error: CatalogError) -> JSONResponse:
-    detail = f"The provider directory is unreachable: {error.tag}."
-    return JSONResponse(status_code=503, content={"error": "HTTP_503", "detail": detail})
-
-
-@app.exception_handler(AgentConfigError)
-async def _profile_settings_handler(request: Request, error: AgentConfigError) -> JSONResponse:
-    return JSONResponse(status_code=422, content={"error": "HTTP_422", "detail": str(error)})
-
-
-# Browser routes raise their typed error and let this name the status. No route
-# maps a status by hand.
-@app.exception_handler(BrowserApiError)
-async def _browser_api_error_handler(request: Request, error: BrowserApiError) -> JSONResponse:
-    return JSONResponse(
-        status_code=error.status_code,
-        content={"error": f"HTTP_{error.status_code}", "detail": str(error)},
-    )
-
-
-@app.exception_handler(RequestValidationError)
-async def _validation_exception_handler(
-    request: Request,
-    error: RequestValidationError,
-) -> JSONResponse:
-    return JSONResponse(
-        status_code=422,
-        content={
-            "error": "VALIDATION_ERROR",
-            "detail": [
-                {
-                    "loc": list(problem.get("loc", [])),
-                    "msg": problem.get("msg", ""),
-                    "type": problem.get("type", ""),
-                }
-                for problem in error.errors()
-            ],
-        },
-    )
-
-
-@app.exception_handler(Exception)
-async def _unhandled_exception_handler(
-    request: Request,
-    error: Exception,
-) -> JSONResponse:
-    # Never leak internal error text in the body. Log it and return a generic
-    # envelope. Operators read the traceback from the process log. Clients get a
-    # stable, scannable code.
-    logging.getLogger(__name__).exception(
-        "Unhandled exception in %s %s",
-        request.method,
-        request.url.path,
-    )
-    return JSONResponse(
-        status_code=500,
-        content={"error": "INTERNAL_ERROR", "detail": "Internal server error"},
-    )
-
+add_error_handlers(app)
 
 # Platform-core routers, mounted by hand at their own prefixes. load() finds the app
 # routers (core, software_factory, usage, …) and mounts them under /api/<app>. /api

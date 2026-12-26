@@ -6,8 +6,10 @@
 import asyncio
 import json
 import os
+import socket
 import subprocess
 import sys
+from datetime import UTC, datetime, timedelta
 from importlib import import_module
 from types import SimpleNamespace
 from unittest.mock import AsyncMock, create_autospec
@@ -16,22 +18,33 @@ import psycopg
 import pytest
 from blinker import signal
 from conftest import (
+    IDENTITY_HEADER,
     PINNED,
     answering,
     connect_provider,
     connect_service,
     fake_hosts,
     snapshot_apps,
+    snapshot_webhooks,
 )
 from dbos import DBOS
-from druks.accounts.context import current_account_id
-from druks.accounts.models import Account
+from druks.accounts.context import (
+    Delivery,
+    current_account_id,
+    current_delivery,
+    current_start_confirmed,
+)
+from druks.accounts.models import Account, PersonalAccessToken
 from druks.agents.models import Agent
 from druks.api import runs
+from druks.apps_box import actions, routes, steps
 from druks.apps_box import client as box_client
-from druks.apps_box import steps
-from druks.apps_box.apps import declare_apps
+from druks.apps_box.apps import connect_box
 from druks.apps_box.client import BoxClient
+from druks.apps_box.exceptions import BoxDownError
+from druks.apps_box.models import Action, Receipt
+from druks.chat.constants import CONVERSATION_HEADER
+from druks.chat.models import Conversation
 from druks.chat.workflows import ImproveInstructions
 from druks.database import configure_session, get_session, session_scope
 from druks.durable import AgentCall, Run, RunState
@@ -51,6 +64,9 @@ from druks.files.models import FileRecord
 from druks.harnesses.config import get_config
 from druks.harnesses.exceptions import HarnessTimeoutError
 from druks.harnesses.providers import AnthropicProvider
+from druks.manifests.actions import enqueue_timer
+from druks.manifests.constants import TIMER_WORKFLOW
+from druks.mcp.server import create_mcp_app
 from druks.notifications.models import Notification
 from druks.notifications.services import validate_in_app_answer
 from druks.registry import (
@@ -65,18 +81,25 @@ from druks.registry import (
 )
 from druks.sandbox.layout import get_repo_root
 from druks.sandbox.models import SandboxIdentity, SecretRef
+from druks.schedules.service import list_answer_names
 from druks.secrets.datastructures import Audience
+from druks.secrets.enums import IdentityStatus
 from druks.secrets.models import VaultSecret
 from druks.services.cloudflare import Cloudflare
 from druks.services.github import Github
+from druks.services.github.exceptions import RepositoryNotFoundError
 from druks.services.routes import set_connection_apps
 from druks.settings import Settings, configure_settings, get_settings
-from druks.testing import init_db, worker_name
+from druks.teams.models import Team
+from druks.testing import asgi_client, init_db, worker_name
 from druks.user_settings.models import SettingsOverride
+from druks.webhooks.deliveries import release_delivery
 from druks.workflows import register_workflows
 from druks.workspaces import RepoWorkspace
-from sqlalchemy import NullPool, create_engine, select, text
+from fastapi import FastAPI, HTTPException
+from sqlalchemy import NullPool, create_engine, delete, select, text
 from sqlalchemy.ext.asyncio import create_async_engine
+from sqlalchemy.orm import Session
 from test_apps_box import (  # noqa: F401 — the fixtures of the box
     FILES,
     SECRET,
@@ -84,6 +107,7 @@ from test_apps_box import (  # noqa: F401 — the fixtures of the box
     box,
     counter,
     errand,
+    get_environment,
     get_free_port,
     place,
     post,
@@ -91,6 +115,8 @@ from test_apps_box import (  # noqa: F401 — the fixtures of the box
     serve,
     write_probe,
 )
+from uuid_utils.compat import uuid7
+from web_pages import APPS, make_api
 
 PG_BASE = os.environ.get("DRUKS_TEST_PG", "postgresql://druks:druks@localhost:5432")
 DB = worker_name("druks_apps_box_durable_test")
@@ -99,8 +125,14 @@ URL = f"{PG_BASE.replace('postgresql://', 'postgresql+psycopg://')}/{DB}"
 pytestmark = pytest.mark.asyncio(loop_scope="module")
 
 
+@pytest.fixture(scope="module")
+def web() -> FastAPI:
+    """The API of web, with the routes of the apps of the box and no others."""
+    return make_api()
+
+
 @pytest.fixture(scope="module", autouse=True)
-async def engine(box, tmp_path_factory):
+async def engine(box, apps_engine, tmp_path_factory, web):
     """A launched engine on a database of its own, with the workflows of ``box``."""
     original_settings = get_settings()
     found = [
@@ -113,6 +145,7 @@ async def engine(box, tmp_path_factory):
         )
     ]
     restore_apps = snapshot_apps()
+    restore_webhooks = snapshot_webhooks()
     with psycopg.connect(f"{PG_BASE}/postgres", autocommit=True) as admin:
         admin.execute(f"DROP DATABASE IF EXISTS {DB} WITH (FORCE)")
         admin.execute(f"CREATE DATABASE {DB}")
@@ -122,7 +155,15 @@ async def engine(box, tmp_path_factory):
     engine = create_async_engine(URL, poolclass=NullPool)
     configure_engine(engine)
     configure_session(engine)
-    configure_settings(Settings(database_url=URL, data_dir=tmp_path_factory.mktemp("data")))  # pyright: ignore[reportCallIssue]
+    web_apps_engine = create_async_engine(apps_engine.url, poolclass=NullPool)
+    actions.configure_apps_engine(web_apps_engine)
+    configure_settings(
+        Settings(  # pyright: ignore[reportCallIssue]
+            database_url=URL,
+            data_dir=tmp_path_factory.mktemp("data"),
+            identity={"mode": "header", "header": IDENTITY_HEADER},
+        )
+    )
     get_dbos_client.cache_clear()
     async with session_scope(engine) as session:
         session.add(Account(username="op@example.com", is_default=True, timezone="Asia/Kolkata"))
@@ -137,19 +178,23 @@ async def engine(box, tmp_path_factory):
     # The process of the tests has the proof app installed, and the box serves it too.
     app_registry._items.pop("field_notes", None)
     client = BoxClient(box.url, release="r1", secret=SECRET)
-    declare_apps(client, box.call("GET", "/_druks/manifest").json())
+    connect_box(web, client, box.call("GET", "/_druks/manifest").json())
+    create_mcp_app(web)
     # The box can come after the launch.
     register_workflows()
     try:
         yield engine
     finally:
         shutdown()
+        actions.configure_apps_engine(None)
+        await web_apps_engine.dispose()
         await engine.dispose()
         configure_settings(original_settings)
         for registry, items in found:
             registry._items.clear()
             registry._items.update(items)
         restore_apps()
+        restore_webhooks()
         service_registry._items.clear()
         service_registry._items.update(services)
         for name in [name for name in sys.modules if name.startswith("druks_box_")]:
@@ -207,7 +252,7 @@ def hang_once(answer) -> tuple[AsyncMock, asyncio.Event]:
 async def list_events(engine, run_id: str) -> dict[str, dict]:
     async with get_session(engine) as session:
         events = await session.scalars(
-            select(Event).where(Event.payload["run"].as_string() == run_id)
+            select(Event).where(Event.payload["run"].as_string() == run_id).order_by(Event.id)
         )
         return {event.type: event.payload for event in events}
 
@@ -530,11 +575,12 @@ async def wait_for_count(counter, count: int) -> None:
 
 @pytest.fixture
 def other_box(tmp_path, apps_engine, monkeypatch):
-    """Starts a box for the workflow ``probe.tuned``, always on one port."""
+    """Starts a box for ``probe.tuned`` and ``probe.leave``, always on one port."""
     write_probe(tmp_path / "site")
     port = get_free_port()
     client = BoxClient(f"http://127.0.0.1:{port}", release="r1", secret=SECRET)
-    monkeypatch.setattr(get_workflow("probe.tuned"), "box", client)
+    for kind in ("probe.tuned", "probe.leave"):
+        monkeypatch.setattr(get_workflow(kind), "box", client)
     database_url = apps_engine.url.render_as_string(hide_password=False)
     return lambda: serve(tmp_path, database_url, port)
 
@@ -1325,3 +1371,1158 @@ async def test_core_refuses_a_start_with_a_user_that_druks_does_not_have(engine,
         "Give the username of a user who can use the app.",
     )
     assert len(await list_runs(engine, "test-a-person")) == before
+
+
+@pytest.fixture
+def list_actions(apps_engine):
+    """Reads the actions that core did not do yet."""
+
+    def read() -> list[Action]:
+        with Session(apps_engine) as session:
+            return list(session.scalars(select(Action)))
+
+    yield read
+    with Session(apps_engine) as session, session.begin():
+        session.execute(delete(Action))
+
+
+def save_action(
+    apps_engine, account_id: str, op: str, name: str, fields: dict, *, minutes_ago: int = 2
+) -> None:
+    """Save an action that no run of web did."""
+    with Session(apps_engine) as session, session.begin():
+        session.add(
+            Action(
+                call_id="gone",
+                app="probe",
+                account_id=account_id,
+                op=op,
+                name=name,
+                fields=fields,
+                saved_at=datetime.now(UTC) - timedelta(minutes=minutes_ago),
+            )
+        )
+
+
+def save_start(
+    apps_engine, account_id: str, subject: dict, conversation_id: str | None = None
+) -> str:
+    run_id = str(uuid7())
+    caller = {"conversation_id": conversation_id, "schedule_id": None, "schedule_item": None}
+    fields = {
+        "input": {},
+        "subject": subject,
+        "subject_key": "key",
+        "account_id": None,
+        "caller": caller,
+    }
+    save_action(apps_engine, account_id, "start", "probe.ask", fields | {"run_id": run_id})
+    return run_id
+
+
+async def enqueue_remaining(engine) -> None:
+    async with session_scope(engine) as session:
+        await actions.enqueue_remaining(session)
+
+
+async def wait_until(is_true) -> None:
+    async with asyncio.timeout(30):
+        while not is_true():
+            await asyncio.sleep(0.05)
+
+
+@pytest.fixture
+async def account_id(engine) -> str:
+    async with get_session(engine) as session:
+        return await session.scalar(select(Account.id).where(Account.is_default))
+
+
+async def act(engine, counter, what: str, **input_) -> Run:
+    return await run_to_end(engine, "probe.act", id=int(counter.subject["id"]), what=what, **input_)
+
+
+async def list_lines(engine, topic: str, subject: dict) -> list[Event]:
+    async with get_session(engine) as session:
+        return list(
+            await session.scalars(
+                select(Event).where(
+                    Event.type == topic,
+                    Event.subject_type == subject["type"],
+                    Event.subject_id == str(subject["id"]),
+                )
+            )
+        )
+
+
+async def test_core_does_the_actions_of_a_step_before_the_run_goes_on(
+    engine, counter, list_actions
+):
+    asked_id = await start(engine, "probe.ask", counter.subject)
+    await park(engine, asked_id, "password")
+    run = await act(engine, counter, "password")
+    assert run.state == RunState.FINISHED, run.failure
+    asked = await wait_for(engine, asked_id, RunState.FINISHED, RunState.FAILED)
+    assert await get_output(asked) == "sesame"
+
+    cancelled_id = await start(engine, "probe.ask", counter.subject)
+    await park(engine, cancelled_id, "password")
+    # A step that fails keeps its writes, so core does its actions too.
+    run = await act(engine, counter, "cancel", is_failing=True)
+    assert (run.state, run.failure) == (RunState.FAILED, "No more.")
+    assert (await wait_for(engine, cancelled_id, RunState.CANCELLED)).failure == "enough"
+
+    listening_id = await start(engine, "probe.listen", counter.subject)
+    await wait_until_it_waits(listening_id, "checks")
+    await act(engine, counter, "checks")
+    heard = await wait_for(engine, listening_id, RunState.FINISHED, RunState.FAILED)
+    assert await get_output(heard) == "green"
+    assert list_actions() == []
+
+
+async def wait_until_it_waits(run_id: str, topic: str) -> None:
+    async with asyncio.timeout(15):
+        while await DBOS.get_event_async(run_id, "waiting_on", timeout_seconds=0) != topic:
+            await asyncio.sleep(0.05)
+
+
+async def test_a_step_announces_and_publishes_to_the_subscribers_in_web(engine, counter):
+    heard = []
+
+    async def hear(sender, **facts) -> None:
+        heard.append((sender, facts))
+
+    with (
+        signal("probe.acted").connected_to(hear),
+        signal("probe.published").connected_to(hear),
+    ):
+        await act(engine, counter, "announce")
+        await act(engine, counter, "publish")
+
+    [line] = await list_lines(engine, "probe.acted", counter.subject)
+    assert (line.app, line.payload) == ("probe", {"note": "hi"})
+    subject = {"type": "counter", "id": int(counter.subject["id"])}
+    assert heard == [
+        ("probe.acted", {"subject": subject, "note": "hi"}),
+        ("probe.published", {"note": "hi"}),
+    ]
+    run = await act(engine, counter, "object")
+    assert "cannot save announce probe.published as JSON" in run.failure
+
+
+async def test_a_refused_action_fails_the_run_and_a_retry_does_the_step_again(
+    engine, counter, list_actions
+):
+    run = await act(engine, counter, "password")
+
+    assert run.state == RunState.FAILED
+    assert "parked on gate 'password'" in run.failure
+    assert list_actions() == []
+
+    asked_id = await start(engine, "probe.ask", counter.subject)
+    await park(engine, asked_id, "password")
+    retried = await retry(engine, run)
+    assert retried.state == RunState.FINISHED, retried.failure
+    await wait_for(engine, asked_id, RunState.FINISHED)
+
+
+async def test_a_box_that_stops_after_the_write_of_a_step_loses_no_action(
+    engine, counter, other_box, list_actions
+):
+    listening_id = await start(engine, "probe.listen", counter.subject)
+    await wait_until_it_waits(listening_id, "checks")
+    with other_box() as box:
+        box.put_files(FILES)
+        run_id = await start(engine, "probe.leave", counter.subject)
+        await wait_for_count(counter, 1)
+        box.process.kill()
+        box.process.wait()
+    assert len(list_actions()) == 1
+    with other_box() as box:
+        box.put_files(FILES)
+        # The step runs again, and finds nothing to do.
+        await wait_for(engine, run_id, RunState.FINISHED)
+
+    assert (await wait_for(engine, listening_id, RunState.CANCELLED)).failure == "left"
+
+
+async def test_a_step_of_a_file_sets_a_timer_and_cancels_the_runs_of_a_removed_row(
+    engine, place, list_actions, monkeypatch
+):
+    [(visit_id,)] = place.execute(
+        "SELECT id FROM diary_visit WHERE _place_id = :id AND starts_at < now()"
+    )
+    cancel = AsyncMock(return_value=None)
+    monkeypatch.setattr(get_workflow("diary.guide"), "_cancel", cancel)
+
+    await run_to_end(engine, "diary.forget", place.subject)
+
+    cancel.assert_awaited_once()
+    assert cancel.await_args.args == ({"type": "visit", "id": visit_id},)
+    assert cancel.await_args.kwargs["failure"] == "The visit was removed."
+
+    await run_to_end(engine, "diary.postpone", place.subject)
+
+    timer_id = f"druks.manifest_timer:diary.open:{place.subject['id']}:2099-01-05T08:00:00+00:00"
+    assert (await DBOS.get_workflow_status_async(timer_id)).status == "DELAYED"
+    assert list_actions() == []
+
+
+OPEN = "diary.open"
+
+
+def get_timer_id(place, time: datetime) -> str:
+    return f"{TIMER_WORKFLOW}:{OPEN}:{place.subject['id']}:{time.astimezone(UTC).isoformat()}"
+
+
+async def let_timer_go_off(
+    engine, place, *, held: datetime, set_to: datetime, account_id: str | None = None
+) -> list[Run]:
+    """The runs that a timer for ``set_to`` started on the row, which holds ``held``."""
+    place.execute(f"UPDATE diary_place SET opens_at = '{held.isoformat()}' WHERE id = :id")
+    async with session_scope(engine) as session:
+        await enqueue_timer(
+            session,
+            OPEN,
+            row_id=place.subject["id"],
+            time=set_to.astimezone(UTC).isoformat(),
+            account_id=account_id,
+        )
+    handle = await DBOS.retrieve_workflow_async(get_timer_id(place, set_to))
+    await handle.get_result()
+    return await list_place_runs(engine, place)
+
+
+async def list_place_runs(engine, place) -> list[Run]:
+    async with get_session(engine) as session:
+        return await Run.list_for_subject(
+            session, subject_type="place", subject_id=str(place.subject["id"]), kind=OPEN
+        )
+
+
+async def test_a_timer_starts_a_run_as_the_account_that_wrote_the_time(engine, place):
+    async with session_scope(engine) as session:
+        writer = await Account.get_or_create(session, "writer@example.com")
+        writer_id = writer.id
+    passed = datetime.now(UTC) - timedelta(minutes=1)
+
+    [run] = await let_timer_go_off(engine, place, held=passed, set_to=passed, account_id=writer_id)
+
+    assert run.account_id == writer_id
+    await wait_for(engine, run.id, RunState.FINISHED)
+    assert place.execute("SELECT log FROM diary_place WHERE id = :id") == [("open",)]
+
+
+async def test_a_timer_starts_nothing_when_the_row_holds_another_time(engine, place):
+    passed = datetime.now(UTC) - timedelta(minutes=1)
+
+    runs = await let_timer_go_off(engine, place, held=passed + timedelta(days=9), set_to=passed)
+
+    assert runs == []
+
+
+async def test_a_start_of_web_sets_the_timers_of_the_rows_that_hold_a_time_ahead(
+    engine, place, account_id
+):
+    due = (datetime.now(UTC) + timedelta(seconds=4)).replace(microsecond=0)
+    place.execute(f"UPDATE diary_place SET opens_at = '{due.isoformat()}' WHERE id = :id")
+
+    await get_app("diary").on_startup()
+    await get_app("diary").on_startup()
+
+    await (await DBOS.retrieve_workflow_async(get_timer_id(place, due))).get_result()
+    [run] = await list_place_runs(engine, place)
+    assert run.account_id == account_id
+    assert run.created_at >= due
+
+
+async def test_a_start_that_core_refuses_to_a_timer_is_a_line_on_the_row(
+    engine, place, monkeypatch, request
+):
+    monkeypatch.setattr(Account, "can_use_workflow", AsyncMock(return_value=False))
+    passed = datetime.now(UTC) - timedelta(minutes=1)
+
+    runs = await let_timer_go_off(engine, place, held=passed, set_to=passed)
+
+    assert runs == []
+    [line] = await list_lines(engine, "workflow.not_started", place.subject)
+    assert (line.app, line.subject_key) == ("diary", request.node.name)
+    assert line.payload["summary"].startswith(f"open on row {place.subject['id']}: ")
+
+
+async def test_a_timer_fails_when_the_box_gives_no_answer(engine, place, monkeypatch, caplog):
+    monkeypatch.setattr(box_client, "GIVE_UP_SECONDS", 1)
+    monkeypatch.setattr(box_client, "READ_SECONDS", 0.2)
+    passed = datetime.now(UTC) - timedelta(minutes=1)
+    # This box takes a call and never answers it.
+    with socket.create_server(("127.0.0.1", 0)) as silent:
+        url = f"http://127.0.0.1:{silent.getsockname()[1]}"
+        monkeypatch.setattr(get_workflow(OPEN), "box", BoxClient(url, release="r1", secret=SECRET))
+        with pytest.raises(BoxDownError):
+            await let_timer_go_off(engine, place, held=passed, set_to=passed)
+
+    assert await list_place_runs(engine, place) == []
+    assert (
+        f"started no run on the row {place.subject['id']}: no answer in 0.2 seconds" in caplog.text
+    )
+
+
+@pytest.fixture
+def stop_before_delete(monkeypatch):
+    """Web stops after it did an action, and before it deletes the row."""
+    hang, is_working = hang_once(actions._delete)
+    monkeypatch.setattr(actions, "_delete", hang)
+    return is_working
+
+
+async def test_a_start_goes_on_after_a_stop_of_web_with_one_run_and_one_line(
+    engine, counter, apps_engine, account_id, list_actions, stop_before_delete
+):
+    run_id = save_start(apps_engine, account_id, counter.subject)
+    await enqueue_remaining(engine)
+    await asyncio.wait_for(stop_before_delete.wait(), 20)
+
+    await restart()
+    # The task comes again before the row is gone.
+    await enqueue_remaining(engine)
+    await wait_until(lambda: not list_actions())
+
+    await park(engine, run_id, "password")
+    assert len(await list_lines(engine, "workflow.scheduled", counter.subject)) == 1
+
+
+async def test_a_start_that_joined_a_run_starts_no_other_after_a_stop_of_web(
+    engine, counter, apps_engine, account_id, list_actions, stop_before_delete
+):
+    live_id = await start(engine, "probe.ask", counter.subject)
+    asked = await park(engine, live_id, "password")
+    run_id = save_start(apps_engine, account_id, counter.subject)
+    await enqueue_remaining(engine)
+    await asyncio.wait_for(stop_before_delete.wait(), 20)
+    await asked.resume(word="sesame")
+    await wait_for(engine, live_id, RunState.FINISHED)
+
+    await restart()
+    await wait_until(lambda: not list_actions())
+
+    async with get_session(engine) as session:
+        assert not await session.get(Run, run_id)
+    assert len(await list_lines(engine, "workflow.scheduled", counter.subject)) == 1
+
+
+async def test_a_cancel_and_an_answer_reach_no_later_run_after_a_stop_of_web(
+    engine, counter, list_actions, stop_before_delete
+):
+    first_id = await start(engine, "probe.ask", counter.subject)
+    await park(engine, first_id, "password")
+    run_id = await start(engine, "probe.act", id=int(counter.subject["id"]), what="cancel")
+    await asyncio.wait_for(stop_before_delete.wait(), 20)
+    second_id = await start(engine, "probe.ask", counter.subject)
+    await park(engine, second_id, "password")
+
+    await restart()
+
+    await wait_for(engine, run_id, RunState.FINISHED)
+    assert (await wait_for(engine, first_id, RunState.CANCELLED)).failure == "enough"
+    assert (await park(engine, second_id, "password")).state == RunState.PARKED
+
+
+async def test_an_answer_goes_on_after_a_stop_of_web(
+    engine, counter, list_actions, stop_before_delete
+):
+    asked_id = await start(engine, "probe.ask", counter.subject)
+    await park(engine, asked_id, "password")
+    run_id = await start(engine, "probe.act", id=int(counter.subject["id"]), what="password")
+    await asyncio.wait_for(stop_before_delete.wait(), 20)
+    # Nobody waits at the gate any more, and that is no refusal.
+    await wait_for(engine, asked_id, RunState.FINISHED)
+
+    await restart()
+
+    run = await wait_for(engine, run_id, RunState.FINISHED, RunState.FAILED)
+    assert run.state == RunState.FINISHED, run.failure
+
+
+async def test_a_late_action_reaches_no_run_that_started_after_it(
+    engine, counter, apps_engine, account_id, list_actions
+):
+    asked_id = await start(engine, "probe.ask", counter.subject)
+    await park(engine, asked_id, "password")
+    cancel = {"subject": counter.subject, "failure": "late"}
+    save_action(apps_engine, account_id, "cancel", "probe.ask", cancel)
+    answer = {"subject": counter.subject, "kind": "probe.ask", "reply": {"word": "late"}}
+    save_action(apps_engine, account_id, "answer_gate", "password", answer)
+
+    await enqueue_remaining(engine)
+    await wait_until(lambda: not list_actions())
+
+    assert (await park(engine, asked_id, "password")).state == RunState.PARKED
+
+
+async def test_an_action_that_fails_gets_another_try_and_after_a_day_a_notification(
+    engine, counter, apps_engine, account_id, list_actions, monkeypatch
+):
+    monkeypatch.setattr(actions, "_RETRIES", {})
+    cancel = AsyncMock(side_effect=[RuntimeError("no database"), None])
+    monkeypatch.setattr(get_workflow("probe.ask"), "_cancel", cancel)
+    fields = {"subject": counter.subject, "failure": None}
+    save_action(apps_engine, account_id, "cancel", "probe.ask", fields)
+
+    await enqueue_remaining(engine)
+    await wait_until(lambda: [action.tries for action in list_actions()] == [1])
+    await enqueue_remaining(engine)
+    await wait_until(lambda: not list_actions())
+    assert cancel.await_count == 2
+
+    cancel.side_effect = RuntimeError("no database")
+    save_action(apps_engine, account_id, "cancel", "probe.ask", fields, minutes_ago=25 * 60)
+    await enqueue_remaining(engine)
+    await wait_until(lambda: not list_actions())
+
+    async with get_session(engine) as session:
+        [notification] = await Notification.list_for_account(
+            session,
+            account_id,
+            reason="apps_box.action_failed",
+            since=datetime.now(UTC) - timedelta(hours=1),
+            limit=5,
+        )
+    assert notification.body == (
+        "Druks tried for a day and could not cancel the runs of probe.ask for the app probe: "
+        "no database"
+    )
+
+
+async def test_an_action_waits_for_an_apps_database_that_is_away(
+    engine, counter, apps_engine, account_id, list_actions, monkeypatch
+):
+    monkeypatch.setitem(actions._ROW_RETRIES, "interval_seconds", 0.01)
+    fields = {"subject": counter.subject, "failure": None}
+    save_action(apps_engine, account_id, "cancel", "probe.ask", fields)
+    open_session = actions.get_session
+    failures = iter(range(8))
+
+    def fail(engine):
+        # The first call is the read of the task.
+        if next(failures, None):
+            raise ConnectionError("away")
+        return open_session(engine)
+
+    monkeypatch.setattr(actions, "get_session", fail)
+
+    await enqueue_remaining(engine)
+
+    await wait_until(lambda: not list_actions())
+    assert next(failures, None) is None
+
+
+@pytest.fixture
+async def client(engine, web):
+    async with asgi_client(web) as client:
+        client.headers[IDENTITY_HEADER] = "op@example.com"
+        yield client
+
+
+def list_posts(apps_engine, *titles: str) -> list[int]:
+    with apps_engine.connect() as connection:
+        return list(
+            connection.scalars(
+                text("SELECT id FROM bulletin_post WHERE title = ANY(:titles) ORDER BY id"),
+                {"titles": list(titles)},
+            )
+        )
+
+
+async def test_a_route_saves_its_rows_with_their_starts_and_a_failed_route_saves_neither(
+    engine, client, apps_engine, receiver, list_actions, monkeypatch
+):
+    # Core does no action here, so the test reads what the box saved.
+    sent = AsyncMock(return_value=[])
+    monkeypatch.setattr(routes, "do_actions", lambda actions: sent(actions))
+    sent.side_effect = lambda actions: [{} for _ in actions]
+
+    answer = await client.post(
+        "/api/bulletin/posts/import", json={"titles": ["May", "June"], "address": receiver.url}
+    )
+
+    assert answer.status_code == 201, answer.text
+    may, june = list_posts(apps_engine, "May", "June")
+    saved = list_actions()
+    assert [(each.op, each.name, each.fields["subject"]["id"]) for each in saved] == [
+        ("start", "bulletin.deliver", may),
+        ("start", "bulletin.deliver", june),
+    ]
+    assert [each.fields["run_id"] for each in saved] == list(answer.json().values())
+    assert [each["id"] for each in sent.call_args.args[0]] == [each.id for each in saved]
+
+    # The first title is new, so the route wrote its row and its start before it failed.
+    answer = await client.post(
+        "/api/bulletin/posts/import", json={"titles": ["July", "May"], "address": receiver.url}
+    )
+
+    assert (answer.status_code, answer.json()) == (
+        409,
+        {"error": "HTTP_409", "detail": "The post May exists."},
+    )
+    assert list_posts(apps_engine, "July") == []
+    assert [each.id for each in list_actions()] == [each.id for each in saved]
+
+
+ADD_POST = "/api/bulletin/actions/records/post/add"
+
+
+async def test_a_person_adds_a_post_and_starts_edits_and_removes_it(
+    engine, client, apps_engine, hosts, list_actions
+):
+    hosts.run_agent = answering({"text": "# Draft"}, agent="bulletin.draft")
+
+    added = await client.post(ADD_POST, json={"title": "Autumn", "brief": "Leaves"})
+
+    assert added.status_code == 201, added.text
+    [post_id] = list_posts(apps_engine, "Autumn")
+    [started] = added.json()["started"]
+    assert (added.json()["id"], started["workflow"]) == (post_id, "write")
+    await wait_for(engine, started["run"], RunState.PARKED)
+    assert list_prompts(hosts) == ["Write the post Autumn from this brief: Leaves"]
+
+    # The first start waits in line, and a second one joins it.
+    path = f"/api/bulletin/actions/records/post/{post_id}"
+    waiting = await client.post(f"{path}/workflows/write/start")
+    joined = await client.post(f"{path}/workflows/write/start")
+    assert (waiting.status_code, joined.status_code) == (202, 202), joined.text
+    assert waiting.json()["id"] != started["run"]
+    assert joined.json() == waiting.json()
+
+    edited = await client.post(f"{path}/edit", json={"brief": "Rain"})
+    assert (edited.status_code, edited.json()["message"]) == (200, "**Autumn** saved.")
+
+    removed = await client.delete(path)
+    assert removed.status_code == 200, removed.text
+    assert list_posts(apps_engine, "Autumn") == []
+    for run_id in (started["run"], waiting.json()["id"]):
+        cancelled = await wait_for(engine, run_id, RunState.CANCELLED)
+        assert cancelled.failure == "The post was removed."
+    assert list_actions() == []
+
+
+async def test_the_errors_of_a_route_are_those_of_web(engine, client, apps_engine, hosts):
+    hosts.run_agent = answering({"text": "# Draft"}, agent="bulletin.draft")
+    added = await client.post(ADD_POST, json={"title": "Winter"})
+    assert added.status_code == 201, added.text
+    # A run that still works would take the answer of the agent from the next test.
+    await wait_for(engine, added.json()["started"][0]["run"], RunState.PARKED)
+
+    again = await client.post(ADD_POST, json={"title": "Winter"})
+    empty = await client.post(ADD_POST, json={})
+    unknown = await client.delete("/api/bulletin/actions/records/post/999999")
+
+    assert (again.status_code, again.json()) == (
+        409,
+        {
+            "error": "HTTP_409",
+            "detail": "A post with the key 'Winter' exists. Give another key.",
+        },
+    )
+    assert (empty.status_code, empty.json()) == (
+        422,
+        {
+            "error": "VALIDATION_ERROR",
+            "detail": [{"loc": ["body", "title"], "msg": "Field required", "type": "missing"}],
+        },
+    )
+    assert (unknown.status_code, unknown.json()["error"]) == (404, "HTTP_404")
+    assert len(list_posts(apps_engine, "Winter")) == 1
+
+
+@pytest.fixture
+def requests(monkeypatch):
+    """The requests that core sent to the box."""
+    requests = []
+    send_request = BoxClient.send_request
+
+    async def send(self, request: dict) -> dict:
+        requests.append(request)
+        return await send_request(self, request)
+
+    monkeypatch.setattr(BoxClient, "send_request", send)
+    return requests
+
+
+async def test_a_person_who_cannot_use_the_app_does_not_reach_the_box(engine, client, requests):
+    async with session_scope(engine) as session:
+        team = Team(name="Editors", members=[], apps=["bulletin"])
+        session.add(team)
+        await Account.get_or_create(session, "reader@example.com")
+    try:
+        answer = await client.post(
+            ADD_POST, json={"title": "Spring"}, headers={IDENTITY_HEADER: "reader@example.com"}
+        )
+    finally:
+        async with session_scope(engine) as session:
+            await session.delete(await session.get(Team, team.id))
+
+    assert (answer.status_code, requests) == (403, []), answer.text
+
+
+async def make_key(engine, account_id: str, **limits) -> str:
+    async with session_scope(engine) as session:
+        _, key = await PersonalAccessToken.create(
+            session, account_id=account_id, name="test", **limits
+        )
+    return key
+
+
+async def test_no_credential_of_the_caller_reaches_the_box(engine, client, account_id, requests):
+    key = await make_key(engine, account_id)
+    async with session_scope(engine) as session:
+        conversation = await Conversation.create(session, account_id=account_id)
+
+    answer = await client.get(
+        "/api/probe/reads/headers?q=a%20b",
+        headers={
+            "Authorization": f"Bearer {key}",
+            "Cookie": "edge=secret-1",
+            "Cf-Access-Jwt-Assertion": "secret-2",
+            CONVERSATION_HEADER: conversation.id,
+            "X-Color": "red",
+        },
+    )
+
+    assert answer.status_code == 200, answer.text
+    assert (answer.json()["color"], answer.json()["q"]) == ("red", "a b")
+    [request] = requests
+    names = {name for name, _ in request["headers"]}
+    assert names == set(answer.json()["names"])
+    assert names <= {"accept", "accept-language", "content-type", "host", "user-agent", "x-color"}
+    sent = json.dumps(request)
+    assert not [secret for secret in (key, "secret-1", "secret-2") if secret in sent]
+    assert answer.headers["x-probe"] == "yes"
+    assert "set-cookie" not in answer.headers
+
+
+async def test_a_path_with_slashes_reaches_its_route(client):
+    answer = await client.get("/api/probe/reads/files/a/b%20c")
+
+    assert answer.json() == "a/b c"
+
+
+async def test_a_key_of_one_tool_opens_no_other_route_of_the_box(
+    engine, client, account_id, requests
+):
+    key = await make_key(engine, account_id, allowed_tools=["bulletin_list_post"])
+    client.headers["Authorization"] = f"Bearer {key}"
+
+    listed = await client.get("/api/bulletin/actions/records/post")
+    assert (listed.status_code, len(requests)) == (200, 1), listed.text
+
+    for path in (ADD_POST, "/api/bulletin/posts/import", "/api/workflows/greet-new-person/start"):
+        answer = await client.post(path, json={})
+        assert answer.status_code == 403, answer.text
+    assert len(requests) == 1
+
+
+async def test_core_checks_a_repository_a_user_and_a_sign_in_before_the_box(
+    engine, client, requests, ana, monkeypatch
+):
+    async def get_repository(repo: str) -> dict:
+        if repo.lower() == "acme/site":
+            return {"full_name": "Acme/site"}
+        raise RepositoryNotFoundError(repo, app="")
+
+    monkeypatch.setattr(Github, "get_repository", get_repository)
+    client.headers[IDENTITY_HEADER] = "ana@example.com"
+
+    for name, body, reason in (
+        ("survey-a-repo", {"repo": "acme/gone"}, "acme/gone"),
+        ("test-a-person", {"person": "nobody"}, "no user of Druks has it"),
+        ("open-a-mailbox", {"mailbox": "bob@example.com"}, "You have no sign-in to gmail"),
+    ):
+        answer = await client.post(f"/api/workflows/{name}/start", json=body)
+        assert (answer.status_code, reason in answer.json()["detail"]) == (422, True), answer.text
+    assert requests == []
+
+    # GitHub gets no text that is no repository, and the box says what is wrong with it.
+    answer = await client.post("/api/workflows/survey-a-repo/start", json={"repo": "../../user"})
+    assert (answer.status_code, answer.json()["error"]) == (422, "VALIDATION_ERROR")
+
+    answer = await client.post(
+        "/api/workflows/open-a-mailbox/start", json={"mailbox": "Ana@example.com"}
+    )
+    assert answer.status_code == 202, answer.text
+    run = await wait_for(engine, answer.json()["id"], RunState.FINISHED, RunState.FAILED)
+    async with session_scope(engine) as session:
+        account = await Account.get_for_username(session, "ana@example.com")
+        [sign_in] = await service_registry.get("gmail").list_for_account(account.id)
+    assert await get_output(run) == {"opened": sign_in.id}
+
+
+@pytest.fixture
+async def conversation(engine, account_id):
+    """A chat whose starts the person confirms."""
+    async with session_scope(engine) as session:
+        return await Conversation.create(session, account_id=account_id)
+
+
+async def test_a_start_from_a_chat_writes_nothing_before_the_person_confirms_it(
+    engine, client, apps_engine, hosts, list_actions, conversation, monkeypatch
+):
+    hosts.run_agent = answering({"text": "# Draft"}, agent="bulletin.draft")
+    keep_start = AsyncMock()
+    monkeypatch.setattr("druks.chat.service.keep_start", keep_start)
+    client.headers[CONVERSATION_HEADER] = conversation.id
+
+    refused = await client.post(ADD_POST, json={"title": "Harvest"})
+
+    assert (refused.status_code, refused.json()["code"]) == (409, "START_CONFIRMATION_REQUIRED")
+    keep_start.assert_awaited_once()
+    assert (list_posts(apps_engine, "Harvest"), list_actions()) == ([], [])
+
+    token = current_start_confirmed.set(True)
+    try:
+        added = await client.post(ADD_POST, json={"title": "Harvest"})
+    finally:
+        current_start_confirmed.reset(token)
+
+    assert added.status_code == 201, added.text
+    assert len(list_posts(apps_engine, "Harvest")) == 1
+    keep_start.assert_awaited_once()
+    [started] = added.json()["started"]
+    run = await wait_for(engine, started["run"], RunState.PARKED)
+    assert run.conversation_id == conversation.id
+
+
+async def test_an_agent_that_names_no_chat_starts_nothing(
+    engine, client, apps_engine, account_id, list_actions
+):
+    key = await make_key(engine, account_id, scoped_to="chat")
+    client.headers["Authorization"] = f"Bearer {key}"
+
+    answer = await client.post(ADD_POST, json={"title": "Orphan"})
+
+    assert (answer.status_code, answer.json()["message"]) == (
+        409,
+        "Nothing started. Use this tool from a chat.",
+    )
+    assert (list_posts(apps_engine, "Orphan"), list_actions()) == ([], [])
+
+
+async def test_a_start_goes_on_after_a_stop_of_web_when_its_chat_was_deleted(
+    engine, counter, apps_engine, account_id, list_actions, stop_before_delete, conversation
+):
+    run_id = save_start(apps_engine, account_id, counter.subject, conversation.id)
+    await enqueue_remaining(engine)
+    await asyncio.wait_for(stop_before_delete.wait(), 20)
+    async with session_scope(engine) as session:
+        (await session.get(Conversation, conversation.id)).deleted_at = datetime.now(UTC)
+
+    await restart()
+
+    await wait_until(lambda: not list_actions())
+    async with get_session(engine) as session:
+        assert (await session.get(Run, run_id)).conversation_id == conversation.id
+
+
+async def test_a_start_that_core_refuses_after_the_write_says_that_the_change_is_saved(
+    client, apps_engine, list_actions, monkeypatch
+):
+    monkeypatch.setattr(Account, "can_use_workflow", AsyncMock(return_value=False))
+
+    answer = await client.post(ADD_POST, json={"title": "Refused"})
+
+    assert answer.status_code == 403, answer.text
+    assert answer.json()["detail"].startswith(
+        "The change is saved, and Druks did not start bulletin.write for the app bulletin: "
+    )
+    assert len(list_posts(apps_engine, "Refused")) == 1
+    assert list_actions() == []
+
+
+async def test_a_box_that_is_away_is_a_503_and_a_lost_answer_a_502(client, monkeypatch, requests):
+    monkeypatch.setattr(box_client.BoxClient, "_post", AsyncMock(side_effect=BoxDownError("gone")))
+    lost = await client.post(ADD_POST, json={"title": "Lost"})
+    monkeypatch.undo()
+
+    away_box = BoxClient(f"http://127.0.0.1:{get_free_port()}", release="r1", secret=SECRET)
+    with pytest.raises(HTTPException) as refused:
+        await routes.send(away_box.send_request, get_app("bulletin"), {})
+
+    assert (lost.status_code, len(requests)) == (502, 1)
+    assert "The change can be saved already" in lost.json()["detail"]
+    assert refused.value.status_code == 503
+
+
+async def test_a_route_that_uses_what_only_core_has_says_so(client, box):
+    for name, reason in (
+        ("status", "The apps box has no runs, so get_status()"),
+        ("open", "The apps box has no runs, so get_status()"),
+        ("account", "A route in the apps box has no current_account"),
+    ):
+        answer = await client.get(f"/api/probe/reads/{name}")
+        assert (answer.status_code, answer.json()["error"]) == (500, "INTERNAL_ERROR")
+        assert f"NotInAppsBoxError: {reason}" in box.log.read_text()
+
+    streamed = await client.get("/api/probe/reads/stream")
+    assert (streamed.status_code, "streams its answer" in streamed.json()["detail"]) == (502, True)
+
+
+async def add_rows(apps_engine, account_id: str) -> SimpleNamespace:
+    """A row of ``probe`` with an owner, and one with none."""
+    with apps_engine.begin() as connection:
+        diary_id, counter_id = [
+            connection.scalar(text(f"INSERT INTO {into} RETURNING id"), {"owner": account_id})
+            for into in (
+                "probe_diary (owner_id, created_at, updated_at) VALUES (:owner, now(), now())",
+                "probe_counter (count, created_at, updated_at) VALUES (3, now(), now())",
+            )
+        ]
+    return SimpleNamespace(diary_id=diary_id, counter_id=counter_id)
+
+
+async def read_in_web(box, apps_engine, paths: list[str], username: str) -> dict:
+    """What a web process with the apps in it answers to ``paths``, and its tools."""
+    given = {
+        "files": FILES,
+        "rows_url": apps_engine.url.render_as_string(hide_password=False),
+        "paths": paths,
+        "headers": {IDENTITY_HEADER: username},
+    }
+    ended = await asyncio.to_thread(
+        subprocess.run,
+        [sys.executable, "-m", "web_pages"],
+        env=get_environment(box.log.parent, URL),
+        input=json.dumps(given),
+        capture_output=True,
+        text=True,
+    )
+    assert ended.returncode == 0, ended.stderr
+    return json.loads(ended.stdout.splitlines()[-1])
+
+
+async def test_the_pages_the_boards_and_the_counts_are_those_of_web(
+    engine, client, box, apps_engine, hosts, place, errand, account_id
+):
+    hosts.run_agent = answering({"text": "# Draft"}, agent="bulletin.draft")
+    rows = await add_rows(apps_engine, account_id)
+    added = await client.post(ADD_POST, json={"title": "Compared", "brief": "Same"})
+    post_id = added.json()["id"]
+    await wait_for(engine, added.json()["started"][0]["run"], RunState.PARKED)
+    failed = await run_to_end(engine, "diary.refuse", place.subject)
+    assert failed.state == RunState.FAILED
+    asking = await start(engine, "probe.converse", {"type": "counter", "id": str(rows.counter_id)})
+    await park(engine, asking, "review")
+    paths = [
+        "/api/bulletin/pages",
+        "/api/bulletin/pages/post/add",
+        f"/api/bulletin/pages/post/{post_id}",
+        f"/api/bulletin/pages/post/{post_id}?edit=true",
+        "/api/bulletin/pages/post/999999",
+        "/api/bulletin/pages/post/word",
+        "/api/bulletin/pages/nothing",
+        "/api/bulletin/post",
+        f"/api/bulletin/post/{post_id}",
+        "/api/bulletin/post/999999",
+        "/api/diary/pages",
+        "/api/diary/pages/place",
+        f"/api/diary/pages/place/{place.subject['id']}",
+        f"/api/diary/pages/place/{place.subject['id']}/visits",
+        "/api/errands/pages",
+        f"/api/errands/pages/errand/{errand.subject['id']}",
+        "/api/probe/pages",
+        f"/api/probe/pages/counters/{rows.counter_id}?note=a%20b",
+        "/api/probe/pages/counters/999999",
+        "/api/probe/counter",
+        f"/api/probe/counter/{rows.counter_id}",
+        "/api/probe/diary",
+        f"/api/probe/diary/{rows.diary_id}",
+        "/api/dashboard/waiting",
+        "/api/apps",
+    ]
+
+    for username in ("op@example.com", "second@example.com"):
+        expected = (await read_in_web(box, apps_engine, paths, username))["answers"]
+
+        for path, (status, body) in zip(paths, expected, strict=True):
+            answer = await client.get(path, headers={IDENTITY_HEADER: username})
+            found = answer.json()
+            if path == "/api/apps":
+                body, found = (
+                    {app["name"]: app for app in roster if app["name"] in APPS}
+                    for roster in (body, found)
+                )
+                assert set(found) == set(APPS)
+            assert (answer.status_code, found) == (status, body), (username, path)
+        if username == "op@example.com":
+            # The pages hold a question, a failure and a status to compare.
+            pages = json.dumps(expected)
+            assert "Draft" in pages and "is closed." in pages
+            counts = expected[paths.index("/api/dashboard/waiting")][1]
+            assert counts["byPage"]["/bulletin/post"] and counts["byApp"]["probe"]
+
+
+@pytest.fixture
+def set_box(monkeypatch):
+    """Give the apps of the box another address."""
+
+    def set_url(port: int) -> None:
+        other = BoxClient(f"http://127.0.0.1:{port}", release="r1", secret=SECRET)
+        for name in APPS:
+            monkeypatch.setattr(get_app(name), "box", other)
+
+    return set_url
+
+
+@pytest.mark.parametrize("is_silent", [False, True])
+async def test_an_app_whose_box_does_not_answer_shows_no_counts_and_says_so(
+    engine, client, hosts, set_box, monkeypatch, is_silent
+):
+    hosts.run_agent = answering({"text": "# Draft"}, agent="bulletin.draft")
+    added = await client.post(ADD_POST, json={"title": f"Away {is_silent}"})
+    await wait_for(engine, added.json()["started"][0]["run"], RunState.PARKED)
+    before = (await client.get("/api/dashboard/waiting")).json()
+    monkeypatch.setattr(box_client, "COUNT_SECONDS", 0.2)
+    monkeypatch.setattr(box_client, "READ_SECONDS", 0.2)
+
+    # The silent box takes a call and never answers it.
+    with socket.create_server(("127.0.0.1", 0)) as silent:
+        set_box(silent.getsockname()[1] if is_silent else get_free_port())
+        counts = await client.get("/api/dashboard/waiting")
+        page = await client.get("/api/bulletin/pages")
+        board = await client.get("/api/bulletin/post")
+
+    assert before["byPage"]["/bulletin/post"]
+    assert counts.status_code == 200, counts.text
+    assert (counts.json()["total"], counts.json()["byPage"]) == (before["total"], {})
+    for answer in (page, board):
+        assert answer.status_code == 503
+        assert answer.json()["detail"].startswith("The app bulletin does not answer now.")
+
+
+async def test_a_page_that_reads_the_runs_says_that_the_box_has_none(client, counter):
+    answer = await client.get(f"/api/probe/pages/counters/{counter.subject['id']}/state")
+
+    assert answer.status_code == 500
+    assert "The apps box has no runs, so get_status()" in answer.text
+
+
+async def test_only_the_owner_of_a_row_sees_the_line_of_a_route(
+    engine, client, apps_engine, account_id
+):
+    rows = await add_rows(apps_engine, account_id)
+    answer = await client.post(f"/api/probe/reads/diaries/{rows.diary_id}/announce")
+    assert answer.status_code == 200, answer.text
+    [line] = await list_lines(engine, "diary.opened", {"type": "diary", "id": rows.diary_id})
+
+    seen = []
+    for username in ("op@example.com", "second@example.com"):
+        headers = {IDENTITY_HEADER: username}
+        feed = (await client.get("/api/events", headers=headers)).json()
+        links = await client.get(f"/api/events/{line.id}/destinations", headers=headers)
+        seen.append((line.id in [each["seq"] for each in feed["items"]], links.status_code))
+    assert seen == [(True, 200), (False, 404)]
+
+    path = f"/api/events/{line.id}/destinations"
+    assert (await client.get(path)).json()["isSubjectAvailable"]
+    with apps_engine.begin() as connection:
+        connection.execute(text("DELETE FROM probe_diary WHERE id = :id"), {"id": rows.diary_id})
+    assert not (await client.get(path)).json()["isSubjectAvailable"]
+
+
+async def test_core_shows_what_the_file_of_a_workflow_says(engine, client, hosts):
+    hosts.run_agent = answering({"text": "# Draft"}, agent="bulletin.draft")
+    write, survey = get_workflow("bulletin.write"), get_workflow("survey-a-repo")
+
+    assert write.get_label() == write._box_file["label"]
+    assert survey.get_agent_slug() == survey._box_file["agent"] == "surveyor"
+    assert list_answer_names("greet-new-person") == ["greeting"]
+
+    run = await run_to_end(engine, "greet-new-person", person="Ada")
+    answer = await client.get(f"/api/runs/{run.id}")
+    assert answer.status_code == 200, answer.text
+    assert answer.json()["texts"] == {"greeting": "Hello Ada"}
+
+
+async def test_the_tools_and_the_chat_commands_are_those_of_web(web, box, apps_engine):
+    expected = await read_in_web(box, apps_engine, [], "op@example.com")
+    # The box gives each schema the name of its app, which the document of web does not.
+    text = json.dumps({"openapi": web.openapi(), "tools": web.state.tool_parameters})
+    for owner in (*APPS, "workflows"):
+        text = text.replace(f'"#/components/schemas/{owner}__', '"#/components/schemas/')
+        text = text.replace(f'"#/$defs/{owner}__', '"#/$defs/').replace(f'"{owner}__', '"')
+    found = json.loads(text)
+    # The process of the tests has the proof app too.
+    tools = {name: tool for name, tool in found["tools"].items() if "field_notes" not in name}
+    # A Workflow file that another test module loaded stays in the registry, with no route here.
+    commands = {name: tool for name, tool in web.state.chat_commands.items() if tool in tools}
+
+    assert commands == expected["commands"]
+    assert {"bulletin.write", "greet-new-person"} < set(expected["commands"])
+    assert tools == expected["tools"]
+    assert "bulletin_add_post" in tools
+    # Web has one route for all pages, and no tool reads a page.
+    paths = {
+        path: operations
+        for path, operations in expected["openapi"]["paths"].items()
+        if path.startswith("/api/") and "/pages" not in path
+    }
+    assert {path: found["openapi"]["paths"][path] for path in paths} == paths
+
+
+PINGS = "/_external/github/pings"
+
+
+async def ping(client, counter, action: str, *, signature="right", **fields) -> object:
+    """Send a delivery to the webhook of ``probe``. ``delivery`` is its key."""
+    headers = {"X-Probe-Signature": signature}
+    if key := fields.pop("delivery", ""):
+        headers["X-Delivery"] = key
+    return await client.post(
+        f"{PINGS}/{counter.subject['id']}", json={"action": action, **fields}, headers=headers
+    )
+
+
+async def test_the_answers_of_a_webhook_are_those_of_its_code(client, counter, caplog):
+    wrong = await ping(client, counter, "start", signature="wrong")
+    blocked = await ping(client, counter, "start", signature="blocked")
+    check = await client.get(f"{PINGS}/{counter.subject['id']}?challenge=a%20b")
+    unhandled = await ping(client, counter, "other")
+    empty = await ping(client, counter, "count")
+
+    assert wrong.status_code == 401
+    assert wrong.json()["detail"].startswith("The webhook signature is not correct.")
+    assert (blocked.status_code, blocked.json()["detail"]) == (403, "This sender is blocked.")
+    assert blocked.headers["x-reason"] == "blocked"
+    assert (check.status_code, check.text) == (200, "a b")
+    assert unhandled.json() == {"accepted": True, "handled": False}
+    # FastAPI answers for a handler that returns nothing.
+    assert (empty.status_code, empty.json(), counter.read()) == (200, None, 1)
+
+
+async def test_a_delivery_runs_one_time_as_its_person_and_a_repeat_gets_its_answer(
+    engine, client, counter, list_actions
+):
+    async with session_scope(engine) as session:
+        person = await Account.get_or_create(session, "sender@example.com")
+        await VaultSecret.connect(
+            session,
+            audience=Audience.mcp("sender"),
+            account_id=person.id,
+            refresh_token="token",
+            scopes=[],
+            identity={"authority": "https://github.com", "subject": "person-1"},
+            identity_status=IdentityStatus.RESOLVED,
+        )
+    key = str(uuid7())
+
+    first = await ping(client, counter, "start", delivery=key, person="person-1")
+    again = await ping(client, counter, "start", delivery=key, person="person-1")
+
+    assert (first.status_code, first.headers["x-probe"]) == (202, "yes"), first.text
+    assert again.json() == {"count": 1}
+    run = await park(engine, first.json()["run"], "password")
+    assert run.account_id == person.id
+    async with get_session(engine) as session:
+        attributes = await session.scalar(
+            text("SELECT attributes FROM dbos.workflow_status WHERE workflow_uuid = :id"),
+            {"id": run.id},
+        )
+    assert attributes["started_by"] == "webhook"
+    assert attributes["delivery"] == {"provider": "github", "key": key}
+    assert list_actions() == []
+
+
+async def test_a_handler_that_fails_saves_nothing_and_runs_again(client, counter, list_actions):
+    key = str(uuid7())
+
+    failed = await ping(client, counter, "fail", delivery=key)
+    assert (failed.status_code, failed.json()["detail"]) == (409, "Not now.")
+    assert (counter.read(), list_actions()) == (0, [])
+
+    again = await ping(client, counter, "count", delivery=key)
+    assert (again.status_code, counter.read()) == (200, 1)
+
+
+async def test_a_refused_person_gets_an_acknowledgement(client, counter, monkeypatch):
+    key = str(uuid7())
+    denied = await ping(client, counter, "deny", delivery=key)
+    repeated = await ping(client, counter, "deny", delivery=key)
+    assert (denied.status_code, denied.json()) == (200, {"accepted": False, "refused": True})
+    assert repeated.json() == {"count": 0}
+
+    # Core refuses the start after the box saved the writes, so the handler must not run again.
+    monkeypatch.setattr(Account, "can_use_workflow", AsyncMock(return_value=False))
+    key = str(uuid7())
+    refused = await ping(client, counter, "start", delivery=key)
+    repeated = await ping(client, counter, "start", delivery=key)
+    assert (refused.status_code, refused.json()) == (200, {"accepted": False, "refused": True})
+    assert repeated.json() == {"count": 1}
+
+
+async def test_a_delivery_whose_answer_got_lost_runs_its_handler_one_time(
+    engine, client, counter, monkeypatch, list_actions
+):
+    ask_webhook = BoxClient.ask_webhook
+
+    async def lose_answer(self, request: dict) -> dict:
+        answer = await ask_webhook(self, request)
+        if request["asks"] == "handler":
+            raise BoxDownError("gone")
+        return answer
+
+    monkeypatch.setattr(BoxClient, "ask_webhook", lose_answer)
+    key = str(uuid7())
+    lost = await ping(client, counter, "start", delivery=key)
+    assert (lost.status_code, len(list_actions())) == (502, 1)
+    monkeypatch.undo()
+
+    again = await ping(client, counter, "start", delivery=key)
+
+    assert (again.status_code, counter.read()) == (202, 1), again.text
+    await park(engine, again.json()["run"], "password")
+    assert len(await list_lines(engine, "workflow.scheduled", counter.subject)) == 1
+    assert list_actions() == []
+
+
+async def test_two_calls_for_one_delivery_save_the_writes_of_one(client, counter, apps_engine):
+    key = str(uuid7())
+    first = asyncio.create_task(ping(client, counter, "wait", delivery=key))
+    await asyncio.sleep(0.5)
+    # Web lost the first call, and the sender sends the delivery again while the box works.
+    await release_delivery("github", key)
+    second = await ping(client, counter, "wait", delivery=key)
+
+    for answer in (await first, second):
+        assert (answer.status_code, answer.json()) == (200, {"waited": True})
+    with apps_engine.connect() as connection:
+        written = connection.scalar(
+            text("SELECT count(*) FROM probe_counter WHERE count = :id"),
+            {"id": counter.subject["id"]},
+        )
+    assert written == 1
+
+
+async def test_a_subscriber_of_an_event_of_a_webhook_knows_the_delivery(client, counter):
+    heard = []
+
+    async def hear(sender, **facts) -> None:
+        heard.append((facts, current_delivery.get()))
+
+    key = str(uuid7())
+    with signal("probe.pinged").connected_to(hear):
+        await ping(client, counter, "publish", delivery=key, person="person-2")
+
+    assert heard == [({"note": "hi"}, Delivery("github", key, "person-2"))]
+
+
+async def test_core_deletes_only_the_receipts_of_old_deliveries(apps_engine):
+    now = datetime.now(UTC)
+    expiries = {"old": now - timedelta(minutes=1), "new": now + timedelta(days=1), "step": None}
+    with Session(apps_engine) as session, session.begin():
+        for run_id, expires_at in expiries.items():
+            session.add(
+                Receipt(run_id=run_id, position=0, name="x", result={}, expires_at=expires_at)
+            )
+
+    await actions.delete_expired_receipts()
+
+    with Session(apps_engine) as session:
+        found = select(Receipt.run_id).where(Receipt.run_id.in_(expiries))
+        assert set(session.scalars(found)) == {"new", "step"}

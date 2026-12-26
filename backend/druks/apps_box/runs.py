@@ -4,24 +4,27 @@ import asyncio
 import logging
 
 from druks.accounts.context import current_account_id
+from druks.durable.engine import step_session
 from druks.durable.exceptions import FatalError
 from druks.harnesses.exceptions import HarnessError
 from druks.workflows import Workflow, _bind_instance, current_workflow
 
+from .calls import to_json_value
 from .exceptions import OperationFailedError
-from .replay import Replay, current_replay, to_json_value
+from .models import Action
+from .replay import Replay, current_replay
 from .schemas import StepCall
 
 logger = logging.getLogger(__name__)
 
 
 async def take_step(workflow: type[Workflow], run_id: str, call: StepCall) -> dict:
-    """The next operation of the run. A cancel stops the step that runs, and waits for its
-    end."""
+    """The next operation of the run, with the actions of the run that core did not do yet. A
+    cancel stops the step that runs, and waits for its end."""
     replay = Replay(run_id, call)
     body = asyncio.create_task(_run_body(workflow, replay))
     try:
-        return await replay.answer
+        answer = await replay.answer
     finally:
         tasks = {body, replay.operation_task or body}
         for task in tasks:
@@ -29,6 +32,12 @@ async def take_step(workflow: type[Workflow], run_id: str, call: StepCall) -> di
         # The next call of the run must find no step of this one.
         if replay.answer.cancelled():
             await asyncio.wait(tasks)
+    # A body that core still asks about has not ended its operation.
+    if not call.question:
+        async with step_session() as session:
+            if actions := await Action.list_for_call(session, run_id):
+                answer["actions"] = [action.dump() for action in actions]
+    return answer
 
 
 async def _run_body(workflow: type[Workflow], replay: Replay) -> None:
@@ -40,7 +49,7 @@ async def _run_body(workflow: type[Workflow], replay: Replay) -> None:
             workflow, subject=call.subject, input_=call.input, account=None
         )
         instance.account_id = call.account_id
-        instance._workflow_id = replay.run_id
+        instance._workflow_id = replay.id
         current_workflow.set(instance)
         replay.finish(await getattr(instance, workflow._body_method)(**run_kwargs))
     except FatalError as error:

@@ -11,13 +11,17 @@ import httpx
 from druks.durable.exceptions import FatalError
 
 from . import signature
-from .exceptions import BoxDownError
+from .exceptions import BoxDownError, BoxNotReachedError
 
 logger = logging.getLogger(__name__)
 
 # How long the box can give no answer before the run fails.
 GIVE_UP_SECONDS = 10 * 60
 MAX_WAIT_SECONDS = 30
+# A read of rows is short, so a box that gives no answer in this time does not work.
+READ_SECONDS = 30
+# The dashboard of all apps waits for the counts of each one.
+COUNT_SECONDS = 5
 # A step can take hours, and a box that goes away with no word closes no connection. The
 # system then asks after a minute, and ends the connection after three asks with no reply.
 KEEPALIVE = [
@@ -38,32 +42,76 @@ class BoxClient:
         self.secret = secret
 
     async def take_step(self, run_id: str, call: dict) -> dict:
-        """The answer of the box to ``call``, a ``StepCall``. While the box does not answer,
-        this calls again. It gives up when a call fails ``GIVE_UP_SECONDS`` after the first
-        one that failed. The time starts again after a call that went on for as long as that,
-        because the box was up. This does not stop a call that goes on."""
+        """The answer of the box to ``call``, a ``StepCall``. This does not stop a call that
+        goes on."""
+        try:
+            return await self._post_until_answered(f"/_druks/runs/{run_id}/step", call)
+        except BoxDownError as error:
+            raise FatalError(
+                f"The apps box does not answer: {error}. Retry the run when the box is up again."
+            ) from error
+
+    async def list_timer_starts(self, timer: dict) -> list[dict]:
+        """What ``timer``, a ``TimerRequest``, starts."""
+        answer = await self._post_until_answered("/_druks/starts", timer, timeout=READ_SECONDS)
+        return answer["starts"]
+
+    async def list_held_timers(self, app: str) -> dict[str, list[dict]]:
+        """The timers of the rows of ``app`` that hold a time ahead, by workflow. This calls
+        one time, because the start of web waits for it."""
+        request = {"release": self.release, "app": app}
+        return (await self._post("/_druks/timers", request, timeout=READ_SECONDS))["timers"]
+
+    async def _post_until_answered(
+        self, path: str, call: dict, *, timeout: float | None = None
+    ) -> dict:
+        """The answer of the box to ``call``. While the box does not answer, this calls again.
+        It gives up when a call fails ``GIVE_UP_SECONDS`` after the first one that failed. The
+        time starts again after a call that went on for as long as that, because the box was
+        up."""
         first_failure = None
         wait = 1
         while True:
             started = time.monotonic()
             try:
-                return await self._post_step(run_id, call)
+                return await self._post(path, call, timeout=timeout)
             except BoxDownError as error:
-                logger.warning("Run %s: the apps box did not answer. %s", run_id, error)
+                logger.warning("The apps box did not answer %s. %s", path, error)
                 now = time.monotonic()
                 if not first_failure or now - started >= GIVE_UP_SECONDS:
                     first_failure = now
                     wait = 1
                 if now - first_failure >= GIVE_UP_SECONDS:
-                    raise FatalError(
-                        f"The apps box does not answer: {error}. Retry the run when the box is "
-                        "up again."
-                    ) from error
+                    raise
             await asyncio.sleep(wait)
             wait = min(wait * 2, MAX_WAIT_SECONDS)
 
-    async def _post_step(self, run_id: str, call: dict) -> dict:
-        path = f"/_druks/runs/{run_id}/step"
+    async def send_request(self, request: dict) -> dict:
+        """The answer of the box to ``request``, a ``RouteRequest``. This calls one time: the
+        route can have saved its writes also when no answer comes."""
+        return await self._post("/_druks/requests", request)
+
+    async def ask_webhook(self, request: dict) -> dict:
+        """The answer of the box to ``request``, a ``WebhookRequest``. This calls one time,
+        because the sender of a delivery sends it again."""
+        return await self._post("/_druks/webhooks", request)
+
+    async def read_page(self, request: dict) -> dict:
+        """The answer of the box to ``request``, a ``RouteRequest`` for a page."""
+        return await self._post("/_druks/pages", request, timeout=READ_SECONDS)
+
+    async def list_summaries(self, request: dict) -> list[dict]:
+        """The subjects that ``request``, a ``SummariesRequest``, asks for."""
+        answer = await self._post("/_druks/summaries", request, timeout=READ_SECONDS)
+        return answer["summaries"]
+
+    async def count_pages(self, request: dict) -> dict[str, int]:
+        """The number beside each page, for ``request``, a ``CountsRequest``."""
+        return (await self._post("/_druks/counts", request, timeout=COUNT_SECONDS))["counts"]
+
+    async def _post(self, path: str, call: dict, *, timeout: float | None = None) -> dict:
+        """The answer of the box to ``call``. The whole call can take ``timeout`` seconds. With
+        none, a step and a route take as long as they need."""
         body = json.dumps(call).encode()
         headers = {
             "Content-Type": "application/json",
@@ -71,12 +119,18 @@ class BoxClient:
             signature.SIGNATURE_HEADER: signature.sign(self.secret, "POST", path, body),
         }
         try:
-            # A step has no time limit.
-            async with httpx.AsyncClient(
-                timeout=httpx.Timeout(None, connect=5),
-                transport=httpx.AsyncHTTPTransport(socket_options=KEEPALIVE),
-            ) as http:
+            async with (
+                asyncio.timeout(timeout),
+                httpx.AsyncClient(
+                    timeout=httpx.Timeout(None, connect=5),
+                    transport=httpx.AsyncHTTPTransport(socket_options=KEEPALIVE),
+                ) as http,
+            ):
                 response = await http.post(f"{self.url}{path}", content=body, headers=headers)
+        except (httpx.ConnectError, httpx.ConnectTimeout) as error:
+            raise BoxNotReachedError(f"{type(error).__name__} {error}".strip()) from error
+        except TimeoutError as error:
+            raise BoxDownError(f"no answer in {timeout} seconds") from error
         except httpx.TransportError as error:
             raise BoxDownError(f"{type(error).__name__} {error}".strip()) from error
         signed = response.headers.get(signature.SIGNATURE_HEADER, "")
@@ -94,6 +148,8 @@ class BoxClient:
         if response.status_code == 500:
             raise BoxDownError("the box had an error, which its log shows")
         refusal = response.json()
-        if refusal.get("code") in ("no_files", "replaced"):
+        if refusal.get("code") == "no_files":
+            raise BoxNotReachedError(refusal["detail"])
+        if refusal.get("code") == "replaced":
             raise BoxDownError(refusal["detail"])
         raise FatalError(f"The apps box refused the call: {refusal['detail']}")

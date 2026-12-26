@@ -1,6 +1,7 @@
 """The steps of a manifest file of the apps box in web. The box reads the row and fills the
 templates, and core has the sandbox, the clients of the services and the sign-ins."""
 
+from dbos import DBOS, StepOptions
 from fastapi import HTTPException
 
 from druks import registry
@@ -8,9 +9,16 @@ from druks.durable.engine import autocommit_session, step_session
 from druks.durable.exceptions import FatalError
 from druks.files import File
 from druks.manifests import actions, steps
-from druks.workflows import Workflow
+from druks.workflows import _IO_RETRIES, Workflow
 
 from .instructions import ask_box, describe_files, set_workspace
+
+# A read that can refuse. Another try of a refusal gives the same one.
+CHECK_RETRIES: StepOptions = {
+    **_IO_RETRIES,
+    # ast-grep-ignore: rule-3 -- DBOS gives each error of the step.
+    "should_retry": lambda error: not isinstance(error, FatalError),
+}
 
 
 async def run_script(run: Workflow, operation: dict, call: dict) -> dict:
@@ -64,6 +72,24 @@ async def find_sign_ins(run: Workflow, operation: dict) -> dict:
             actor=operation["actor"],
             access=operation["access"],
             username=operation["username"],
+        )
+
+
+def find_workflow(kind: str) -> type[Workflow]:
+    if workflow := registry.get_workflow(kind):
+        return workflow
+    raise FatalError(f"Druks has no workflow {kind}. Install the app or the file that declares it.")
+
+
+async def check_start_input(workflow: type[Workflow], input_: dict) -> None:
+    """Refuse a start that names a user or a file that ``workflow`` cannot take. The box
+    checked the rest of ``input_``."""
+    if any(input_.get(name) for name in workflow._checked_inputs):
+        await DBOS.run_step_async(
+            StepOptions(name=f"{workflow.kind}.check_input", **CHECK_RETRIES),
+            check_input,
+            workflow.kind,
+            input_,
         )
 
 

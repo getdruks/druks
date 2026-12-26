@@ -164,18 +164,24 @@ async def check_start_confirmation(
 ) -> None:
     """Refuse a start by a chat's agent until the person confirms it. Druks asks them
     ``question`` when the turn ends."""
-    if not conversation:
-        # An agent has the key of its box, so it left out the header of its chat.
-        if current_key_scope.get():
-            raise StartConfirmationRequired("Nothing started. Use this tool from a chat.")
+    if not refuses_starts(conversation):
         return
-    if conversation.workflows_need_confirmation and not current_start_confirmed.get():
-        await keep_start(session, conversation, question)
-        raise StartConfirmationRequired(
-            "Nothing started. Druks asks the person to confirm when your turn ends. Its "
-            "question takes the place of a question of yours. End your turn now, and never say "
-            "that it runs."
-        )
+    if not conversation:
+        raise StartConfirmationRequired("Nothing started. Use this tool from a chat.")
+    await keep_start(session, conversation, question)
+    raise StartConfirmationRequired(
+        "Nothing started. Druks asks the person to confirm when your turn ends. Its "
+        "question takes the place of a question of yours. End your turn now, and never say "
+        "that it runs."
+    )
+
+
+def refuses_starts(conversation: Conversation | None) -> bool:
+    """Whether ``check_start_confirmation`` refuses a start of the request that runs now."""
+    if conversation:
+        return conversation.workflows_need_confirmation and not current_start_confirmed.get()
+    # An agent has the key of its box, so it left out the header of its chat.
+    return bool(current_key_scope.get())
 
 
 async def keep_start(session: AsyncSession, conversation: Conversation, question: str) -> None:

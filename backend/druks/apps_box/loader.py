@@ -13,13 +13,16 @@ from sqlalchemy.orm import configure_mappers
 from druks import registry
 from druks.apps import App
 from druks.apps.loader import collect_error, discover_apps, load_installed_apps
-from druks.manifests.actions import get_checked_inputs
+from druks.manifests.actions import get_checked_inputs, get_start_operation
 from druks.manifests.exceptions import ManifestError
+from druks.manifests.pages import list_form_types
 from druks.manifests.spec import list_user_sign_ins
+from druks.manifests.workflow_pages import list_text_outputs
 from druks.services.base import ScopedService
 from druks.workflows import Workflow
 
 from .exceptions import AppRefusedError, FilesRefusedError
+from .requests import describe_openapi, describe_routes, describe_webhooks
 
 logger = logging.getLogger(__name__)
 
@@ -66,11 +69,23 @@ def get_manifest(errors: dict[str, Exception]) -> dict:
             check_app(app)
             apps[app.name] = {
                 "name": app.name,
+                "icon": app.icon,
+                "description": app.description,
+                "has_app_file": app.has_app_file,
                 "version": get_version(app),
                 "status": "loaded",
                 "workflows": [describe_workflow(workflow) for workflow in app.workflows.all()],
                 "instructions": describe_instructions(app.instructions),
                 "services": describe_services(app),
+                "routes": describe_routes(app),
+                "openapi": describe_openapi(app),
+                "webhooks": describe_webhooks(app),
+                "subject_types": app.subject_types(),
+                "navigation": [page.name for page in app.navigation_pages()],
+                "pages": describe_pages(app),
+                "operations": [operation.model_dump() for operation in app.operations().values()],
+                # What core sends with a page of an App file depends on them.
+                "form_types": sorted(list_form_types(app.manifest)) if app.manifest else [],
             }
     for name, error in errors.items():
         logger.error("The app %s does not load in the apps box.", name, exc_info=error)
@@ -89,6 +104,9 @@ def get_manifest(errors: dict[str, Exception]) -> dict:
             # The workflow of a Watcher file has no manifest.
             if workflow.manifest
         ],
+        # The starts of the Workflow files.
+        "routes": describe_routes(None),
+        "openapi": describe_openapi(None),
         # Those of the Workflow files and of the Step files.
         "instructions": describe_instructions(registry.instruction_registry),
     }
@@ -100,6 +118,21 @@ def get_version(app: type[App]) -> str | None:
         return app.manifest.version
     [entry] = entry_points(group="druks.apps", name=app.name)
     return entry.dist.version
+
+
+def describe_pages(app: type[App]) -> list[dict]:
+    """The pages of ``app``, in route-match order."""
+    return [
+        {
+            "name": page.name,
+            "label": page.label,
+            "path": page.path,
+            "parent": page.parent.name if page.parent else None,
+            "subject_type": page.subject.subject_type if page.subject else None,
+            "order": page.order,
+        }
+        for page in app.pages()
+    ]
 
 
 def describe_workflow(workflow: type[Workflow]) -> dict:
@@ -124,6 +157,8 @@ def describe_workflow(workflow: type[Workflow]) -> dict:
         else None,
         "input_schema": input_model.model_json_schema() if input_model else None,
         "every": workflow.every,
+        # Whether a time field of a row starts it.
+        "has_timers": hasattr(workflow, "schedule.time"),
         "fingerprint": workflow._fingerprint,
         "runs_wait_in_line": workflow._runs_wait_in_line,
         "steps_reuse_sandbox": workflow.steps_reuse_sandbox,
@@ -132,6 +167,20 @@ def describe_workflow(workflow: type[Workflow]) -> dict:
         # step acts as a user, for whom the run can wait.
         "checked_inputs": get_checked_inputs(workflow) if workflow.manifest else {},
         "acts_as_user": bool(workflow.manifest and list_user_sign_ins(workflow.manifest)),
+        "text_answers": workflow.text_answers,
+        "file": {
+            "label": workflow.get_label(),
+            "description": workflow.manifest.description,
+            "agent": workflow.manifest.agent,
+            # A person can start it from a chat with its kind.
+            "start_operation": get_start_operation(workflow.manifest)
+            if workflow.manifest.runs.on_demand
+            else None,
+            # Only a Workflow file has a schedule that shows its answer.
+            "text_outputs": [] if workflow.app else list_text_outputs(workflow.manifest),
+        }
+        if workflow.manifest
+        else None,
     }
 
 

@@ -166,8 +166,7 @@ async def list_agent_details(
                 "workflows": [
                     workflow.kind
                     for workflow in usable_workflows
-                    # Only the workflow of a manifest file names an agent.
-                    if workflow.manifest and workflow.manifest.agent == agent.slug
+                    if workflow.get_agent_slug() == agent.slug
                 ],
             }
         )

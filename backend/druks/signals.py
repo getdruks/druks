@@ -95,5 +95,13 @@ async def publish(name: str, /, **kwargs: Any) -> None:
     and the provider redelivers; the durable publish steps (run lifecycle,
     ``announce`` fan-out) enable DBOS retries. Delivery is therefore
     at-least-once — subscribers must be idempotent. The name is the sender, so one
-    receiver of many signals knows which one it got."""
+    receiver of many signals knows which one it got. In the apps box, core publishes the
+    signal after the step or the route."""
+    # The apps box imports the workflows, which import this module.
+    from druks.apps_box.replay import get_box_call
+    from druks.db import db_session
+
+    if call := get_box_call():
+        await call.save_action(db_session(), "announce", name, facts=kwargs)
+        return
     await signal(name).send_async(name, **kwargs)

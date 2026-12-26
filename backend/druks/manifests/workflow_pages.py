@@ -333,7 +333,15 @@ async def list_texts(workflow: type[Workflow], run_id: str) -> dict[str, str]:
     by name, as ``spec.list_text_answers`` names them."""
     names = workflow.text_answers
     answers = {}
-    if names:
+    if names and workflow._box_file:
+        # A checkpoint of the apps box holds the operation, with its name in the box.
+        for checkpoint in await DBOS.list_workflow_steps_async(run_id):
+            match checkpoint["output"]:
+                case {"op": "step", "name": str(name), "result": {"answer": dict(answer)}} if (
+                    name.endswith(".write")
+                ):
+                    answers |= answer
+    elif names:
         writes = {f"{workflow.kind}.step.{step.name}.write" for step in workflow.manifest.steps}
         for checkpoint in await DBOS.list_workflow_steps_async(run_id):
             if checkpoint["function_name"] in writes and checkpoint["output"]:

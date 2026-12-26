@@ -26,8 +26,9 @@ from druks.accounts.enums import AccountKind
 from druks.accounts.models import Account, PersonalAccessToken
 from druks.agents.constants import PRIVATE_AGENT_MESSAGE
 from druks.agents.models import Agent
+from druks.api.errors import agent_api_error_handler
 from druks.api.exceptions import AgentApiError
-from druks.api.server import _agent_api_error_handler, mcp_app
+from druks.api.server import mcp_app
 from druks.apps import App, loader
 from druks.browser.constants import BROWSER_TOOLS
 from druks.chat import service as chat
@@ -1526,7 +1527,7 @@ async def test_a_workflow_file_waits_for_the_person_unless_they_name_it(
     )
     loader.load_installed_apps()
     api = FastAPI()
-    api.add_exception_handler(AgentApiError, _agent_api_error_handler)
+    api.add_exception_handler(AgentApiError, agent_api_error_handler)
     loader.load(api)
     mcp = create_mcp_app(api)
     api.router.routes.append(

@@ -59,7 +59,7 @@ def declare_body(manifest: spec.Watcher, service: type[Service]) -> dict[str, Ca
         takers = {
             app.name
             for app in registry.app_registry.all()
-            if app.has_app_file
+            if app.manifest
             and any(
                 record.saves and manifest.emits.name in record.saves.on_event
                 for record in app.manifest.records

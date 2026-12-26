@@ -4,25 +4,43 @@ import dataclasses
 import re
 import sys
 from collections.abc import Iterator, Sequence
-from datetime import datetime
 from types import ModuleType
 
 import pydantic
 import pydantic_core
-from sqlalchemy import CTE, Select, Subquery, Text, case, cast, func, literal, null, select
+from sqlalchemy import (
+    CTE,
+    Boolean,
+    Select,
+    Subquery,
+    Text,
+    case,
+    cast,
+    func,
+    literal,
+    null,
+    select,
+    union_all,
+)
+from sqlalchemy import column as table_column
+from sqlalchemy.dialects.postgresql import JSONB
 from sqlalchemy.orm import load_only, raiseload, selectinload
-from sqlalchemy.sql import ColumnElement
+from sqlalchemy.sql import ColumnElement, FromClause
+from sqlalchemy.types import TypeEngine
 
 from druks import models, registry, ui
 from druks.accounts.context import current_account_id
 from druks.accounts.models import Account
 from druks.apps import App
+from druks.apps_box.calls import get_page_needs
+from druks.apps_box.schemas import OpenQuestion, RowRun
 from druks.db import db_session
 from druks.durable.enums import STOPPED_STATES, RunState
 from druks.durable.models import AgentCall, Run
 from druks.exceptions import ObjectNotFound
 from druks.files.constants import INLINE_CONTENT_TYPES
 from druks.files.models import FileRecord
+from druks.services.base import ScopedService, Service
 from druks.ui.page import PageFunction, PageRoute
 
 from . import actions, python_types, spec
@@ -92,6 +110,16 @@ async def get_runs_needing_attention(
 ) -> Subquery:
     """The rows that need the caller or have stopped. A question for someone else
     still takes precedence over a failure on the same row."""
+    if needs := get_page_needs():
+        runs = [
+            run.model_dump(mode="json")
+            for run in needs.row_runs
+            if run.subject_type in subject_types and row_id in (None, int(run.subject_id))
+        ]
+        rows = get_sent_rows(
+            runs, run_id=Text, subject_type=Text, subject_id=Text, needs_answer=Boolean
+        )
+        return select(rows).subquery()
     account = await get_caller()
     identities = None
     if row_id:
@@ -107,6 +135,104 @@ async def get_runs_needing_attention(
         )
         .subquery()
     )
+
+
+def get_sent_rows(rows: list[dict], **columns: type[TypeEngine]) -> FromClause:
+    """``rows``, which core sent to the apps box, as a table with ``columns``."""
+    # A VALUES list cannot be empty, and each of its values is a parameter of the statement.
+    return (
+        func.jsonb_to_recordset(literal(rows, JSONB))
+        .table_valued(*(table_column(name, type_) for name, type_ in columns.items()))
+        .render_derived(with_types=True)
+    )
+
+
+async def list_row_runs(app: type[App], subject_types: Sequence[str]) -> list[RowRun]:
+    """The run of each row of ``get_runs_needing_attention``, longest wait first."""
+    if needs := get_page_needs():
+        return [run for run in needs.row_runs if run.subject_type in subject_types]
+    work = await get_runs_needing_attention(app, subject_types)
+    since = case((work.c.needs_answer, work.c.input_requested_at), else_=work.c.updated_at)
+    statement = (
+        select(work.c.subject_type, work.c.subject_id, work.c.needs_answer, since, Run)
+        .join_from(work, Run, Run.id == work.c.run_id)
+        .options(
+            raiseload("*"),
+            load_only(Run.kind, Run.state, Run.failure),
+            selectinload(Run.agent_calls).load_only(AgentCall.last_error),
+        )
+        .order_by(since, work.c.run_id)
+    )
+    return [
+        RowRun(
+            run_id=run.id,
+            kind=run.kind,
+            subject_type=subject_type,
+            subject_id=subject_id,
+            needs_answer=needs_answer,
+            since=since,
+            failure=run.failure_message or "",
+        )
+        for subject_type, subject_id, needs_answer, since, run in await db_session().execute(
+            statement
+        )
+    ]
+
+
+async def list_open_questions(app: type[App], subject_types: Sequence[str]) -> list[OpenQuestion]:
+    """The questions for the caller about nothing, or about a row whose type is not in
+    ``subject_types``."""
+    if needs := get_page_needs():
+        return [
+            question for question in needs.questions if question.subject_type not in subject_types
+        ]
+    account = await get_caller()
+    open_work = (
+        Run.get_open_subjects(
+            workflows=[workflow.kind for workflow in app.workflows.all()],
+            states=(RunState.PARKED,),
+            include_subjectless=True,
+            account=account,
+        )
+        .order_by(None)
+        .subquery()
+    )
+    statement = select(
+        open_work.c.run_id,
+        open_work.c.kind,
+        open_work.c.subject_type,
+        open_work.c.subject_key,
+        open_work.c.input_requested_at.label("since"),
+    ).where(open_work.c.needs_answer, has_no_row_page(open_work, subject_types))
+    return [
+        OpenQuestion.model_validate(dict(row))
+        for row in (await db_session().execute(statement)).mappings()
+    ]
+
+
+async def list_usernames(app: type[App] | None) -> list[str]:
+    """The users that a form offers."""
+    if needs := get_page_needs():
+        return needs.usernames
+    return [user.username for user in await actions.list_users(db_session(), app)]
+
+
+async def list_logins(service: type[Service] | ScopedService) -> list[str]:
+    """The live sign-ins of the caller to ``service`` that a form offers. A body takes the
+    login of a sign-in, so a sign-in with no login is no option."""
+    if needs := get_page_needs():
+        return needs.logins.get(service.slug, [])
+    connections = await service.list_for_account(current_account_id.get())
+    return [connection.login for connection in connections if connection.login]
+
+
+def list_form_types(manifest: spec.App) -> set[str]:
+    """The types of the values that the forms of the app can ask for."""
+    values = [field for record in manifest.records for field in record.fields]
+    for workflow in manifest.workflows:
+        for entry in workflow.inputs:
+            values += [entry, *entry.fields]
+    return {value.type for value in values if value.type}
 
 
 def list_owners(manifest: spec.App, record: spec.Record) -> Iterator[tuple[spec.Record, str]]:
@@ -133,7 +259,7 @@ def has_no_row_page(work: CTE | Subquery, subject_types: Sequence[str]) -> Colum
 
 async def list_rows_needing_attention(
     app: type[App], manifest: spec.App
-) -> list[tuple[models.StoredSubject, str, bool, datetime, Run]]:
+) -> list[tuple[models.StoredSubject, str, RowRun]]:
     """The rows that need the caller, longest wait first, and the rows that failed.
     Each title starts with the title of the row that lists it, if one does.
     Only the work that gives a row its status counts. Skip a row whose
@@ -142,22 +268,10 @@ async def list_rows_needing_attention(
     session = db_session()
     module = sys.modules[f"{app.package}.manifest"]
     records = get_records_by_model(module, manifest)
-    work = await get_runs_needing_attention(app, [model.subject_type for model in records])
-    since = case((work.c.needs_answer, work.c.input_requested_at), else_=work.c.updated_at)
-    statement = (
-        select(work.c.subject_type, work.c.subject_id, work.c.needs_answer, since, Run)
-        .join_from(work, Run, Run.id == work.c.run_id)
-        .options(
-            raiseload("*"),
-            load_only(Run.kind, Run.state, Run.failure),
-            selectinload(Run.agent_calls).load_only(AgentCall.last_error),
-        )
-        .order_by(since, work.c.run_id)
-    )
-    runs = (await session.execute(statement)).all()
+    runs = await list_row_runs(app, [model.subject_type for model in records])
     row_ids = {}
-    for subject_type, subject_id, *_ in runs:
-        row_ids.setdefault(subject_type, []).append(int(subject_id))
+    for run in runs:
+        row_ids.setdefault(run.subject_type, []).append(int(run.subject_id))
 
     visible_rows = {}
     for model, record in records.items():
@@ -182,10 +296,9 @@ async def list_rows_needing_attention(
             visible_rows[model.subject_type, str(row.id)] = row, " / ".join([*labels, row.key])
 
     rows = []
-    for subject_type, subject_id, needs_answer, since, run in runs:
-        if visible := visible_rows.get((subject_type, subject_id)):
-            row, title = visible
-            rows.append((row, title, needs_answer, since, run))
+    for run in runs:
+        if visible := visible_rows.get((run.subject_type, run.subject_id)):
+            rows.append((*visible, run))
     return rows
 
 
@@ -201,51 +314,32 @@ async def get_overview_rows(
     failures = []
     rows = await list_rows_needing_attention(app, manifest)
 
-    for row, title, needs_answer, since, run in rows:
+    for row, title, run in rows:
         link = ui.Link(subject=row)
-        if needs_answer:
-            questions.append((since, run.id, title, run.workflow.get_label(), link))
+        if run.needs_answer:
+            label = app.workflows.get(run.kind).get_label()
+            questions.append((run.since, run.run_id, title, label, link))
         else:
             failures.append(
                 ui.TableRow(
                     [
                         ui.TextValue(title),
-                        ui.TextValue(run.failure_message or ""),
-                        ui.TimeValue(since),
+                        ui.TextValue(run.failure),
+                        ui.TimeValue(run.since),
                         ui.TextValue("Open", link=link),
                     ]
                 )
             )
 
-    session = db_session()
     module = sys.modules[f"{app.package}.manifest"]
     records = get_records_by_model(module, manifest)
-    subject_types = [model.subject_type for model in records]
-    account = await get_caller()
-    open_work = (
-        Run.get_open_subjects(
-            workflows=[workflow.kind for workflow in app.workflows.all()],
-            states=(RunState.PARKED,),
-            include_subjectless=True,
-            account=account,
-        )
-        .order_by(None)
-        .subquery()
-    )
-    statement = select(
-        open_work.c.input_requested_at,
-        open_work.c.run_id,
-        open_work.c.subject_key,
-        open_work.c.kind,
-    ).where(open_work.c.needs_answer, has_no_row_page(open_work, subject_types))
-
-    for moment, run_id, key, kind in await session.execute(statement):
-        label = app.workflows.get(kind).get_label()
-        link = ui.Link(url=f"/runs/{run_id}")
-        if key:
-            questions.append((moment, run_id, key, label, link))
+    for asked in await list_open_questions(app, [model.subject_type for model in records]):
+        label = app.workflows.get(asked.kind).get_label()
+        link = ui.Link(url=f"/runs/{asked.run_id}")
+        if asked.subject_key:
+            questions.append((asked.since, asked.run_id, asked.subject_key, label, link))
         else:
-            questions.append((moment, run_id, label, "", link))
+            questions.append((asked.since, asked.run_id, label, "", link))
 
     question_rows = [
         ui.TableRow(
@@ -321,6 +415,25 @@ def list_page_count_queries(app: type[App], waiting: CTE, account_id: str) -> li
                 rows.c.page
             )
         )
+    return counts
+
+
+async def count_waiting_rows(
+    app: type[App], waiting: list[dict], account_id: str
+) -> dict[str, int]:
+    """The count of each page of ``app`` in the apps box, by its address. ``waiting`` holds the
+    ``subject_type`` and the ``subject_id`` of each question of the app for the account."""
+    rows = get_sent_rows(
+        [{**subject, "app": app.name} for subject in waiting],
+        app=Text,
+        subject_type=Text,
+        subject_id=Text,
+    )
+    queries = list_page_count_queries(app, select(rows).cte(), account_id)
+    counts = {}
+    for _, page, count in await db_session().execute(union_all(*queries)):
+        # The home and the lists count apart, and both can have one address.
+        counts[page] = counts.get(page, 0) + count
     return counts
 
 
@@ -504,8 +617,7 @@ async def get_form_field(module, entry: BodyEntry, records: dict, services: dict
     if declaration.type == "user":
         # The Workflows page has no module, because a Workflow file has no app.
         app = registry.get_app_by_module(module.__name__) if module else None
-        users = await actions.list_users(db_session(), app)
-        options = [ui.Option(user.username, value=user.username) for user in users]
+        options = [ui.Option(name, value=name) for name in await list_usernames(app)]
         return ui.SelectField(**shared, options=options, value=default or "")
     if declaration.type == "file":
         return ui.UploadField(**shared)
@@ -595,14 +707,8 @@ def list_form_starts(
 
 async def get_sign_in_field(service, shared: dict, value: str) -> ui.SelectField:
     """A select of the live sign-ins of the caller to ``service``, on the sign-in named
-    ``value``. A body takes the login of a sign-in, so a sign-in with no login is no
-    option. ``shared`` holds what each field of the form takes."""
-    connections = await service.list_for_account(current_account_id.get())
-    options = [
-        ui.Option(connection.login, value=connection.login)
-        for connection in connections
-        if connection.login
-    ]
+    ``value``. ``shared`` holds what each field of the form takes."""
+    options = [ui.Option(login, value=login) for login in await list_logins(service)]
     if not options:
         shared = {
             **shared,
@@ -1157,7 +1263,7 @@ async def get_record_page(
         work = await get_runs_needing_attention(app, [model.subject_type], row_id=row.id)
         if await db_session().scalar(select(work.c.needs_answer)):
             attention = await list_rows_needing_attention(app, manifest)
-            questions = [subject for subject, _, needs_answer, *_ in attention if needs_answer]
+            questions = [subject for subject, _, run in attention if run.needs_answer]
             # Another person can answer between the two reads.
             if row in questions:
                 question_links = [ui.Link(subject=each) for each in questions]

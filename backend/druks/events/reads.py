@@ -31,17 +31,17 @@ async def list_topics(
 
 async def get_destinations(session: AsyncSession, event: Event) -> FeedDestinations:
     """Whether the subject, run, and artifact that one Activity row recorded still exist."""
-    subject_classes = {subject.subject_type: subject for subject in get_app(event.app).subjects()}
-    subject_class = subject_classes.get(event.subject_type)
-    subject = None
-    if subject_class and event.subject_id:
-        subject = await subject_class.get_or_none(id=event.subject_id)
+    has_subject = False
+    if event.subject_id:
+        has_subject = await get_app(event.app).has_subject(
+            session, event.subject_type, event.subject_id
+        )
     run_id = await session.scalar(select(Run.id).where(Run.id == event.payload.get("run")))
     artifact_id = await session.scalar(
         select(Artifact.id).where(Artifact.id == event.payload.get("artifact_id"))
     )
     return FeedDestinations(
-        is_subject_available=bool(subject),
+        is_subject_available=has_subject,
         is_run_available=bool(run_id),
         is_artifact_available=bool(artifact_id),
     )

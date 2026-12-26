@@ -50,8 +50,7 @@ async def get_run(
         subject=await run.get_subject(),
         run=await get_run_response(run),
         documents=await Artifact.list_for_run(session, run.id),
-        # Only the workflow of a manifest file names the types of its steps' answers.
-        texts=await list_texts(workflow, run.id) if workflow and workflow.manifest else {},
+        texts=await list_texts(workflow, run.id) if workflow else {},
     )
 
 
