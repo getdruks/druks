@@ -2030,7 +2030,7 @@ export function ProviderConnect({
         <section className="hr-block" aria-label={`${provider.label} API key`}>
           <div className="provider-method-head">
             <h4 className="hr-block-title">API key</h4>
-            {isAdmin && <div className="hr-conn-actions">
+            {isAdmin && !apiKey?.managed && <div className="hr-conn-actions">
               {apiKey ? (
                 <>
                   <button
@@ -2075,7 +2075,9 @@ export function ProviderConnect({
                 </code>
               ))}
               <span>
-                set by {apiKey.updatedBy.username} · {relTimeFromIso(apiKey.updatedAt)}
+                {apiKey.updatedBy ? `set by ${apiKey.updatedBy.username}` : 'Managed by configuration'}
+                {' · '}
+                {relTimeFromIso(apiKey.updatedAt)}
                 {keySpendToday !== null && ` · ${money(keySpendToday)} today`}
               </span>
             </div>

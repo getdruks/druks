@@ -7,6 +7,7 @@ import pytest
 from conftest import connect_provider
 from druks.accounts.models import Account
 from druks.harnesses import providers as pbase
+from druks.harnesses.config import check_config
 from druks.harnesses.directory import (
     add_provider,
     list_providers,
@@ -17,7 +18,10 @@ from druks.harnesses.exceptions import CatalogError
 from druks.harnesses.models import ProviderCatalog
 from druks.harnesses.providers import AnthropicProvider, OpenAiProvider
 from druks.secrets.datastructures import Audience
+from druks.secrets.enums import SecretKind
 from druks.secrets.models import VaultSecret
+from druks.settings import configure_settings
+from druks.testing import make_settings
 
 _LLAMA = {"id": "groq/llama-4", "label": "Llama 4"}
 _GROQ = {
@@ -366,3 +370,24 @@ async def test_added_catalogs_refresh_from_the_directory(monkeypatch, druks_db):
     assert [call["url"] for call in calls] == ["https://models.dev/api.json"]
     [stored] = await ProviderCatalog.list_all(druks_db)
     assert (stored.provider, stored.label) == ("groq", "Groq")
+
+
+async def test_the_refresh_keeps_the_model_that_druks_toml_configures(
+    tmp_path, monkeypatch, druks_db
+):
+    providers = {"groq": {"model": "llama-5", "api_key": "gsk"}}
+    configure_settings(make_settings(tmp_path, providers=providers))
+    await VaultSecret.store(
+        druks_db,
+        SecretKind.STATIC,
+        Audience.provider("groq"),
+        secrets={"value": "gsk"},
+        identity={"settings": {}, "managed": True},
+    )
+    _mock_get(monkeypatch, _resp(200, {"groq": _GROQ}))
+
+    await refresh_added_catalogs(druks_db)
+
+    catalog = await druks_db.get(ProviderCatalog, "groq")
+    assert catalog.models == [_LLAMA, {"id": "groq/llama-5", "label": "llama-5"}]
+    await check_config(druks_db, "opencode", "groq/llama-5", "api_key")

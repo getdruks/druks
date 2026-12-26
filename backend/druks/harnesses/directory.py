@@ -8,6 +8,8 @@ from drukbox_sdk import Secret
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from druks.secrets.models import VaultSecret
+from druks.settings import get_settings
+from druks.user_settings.models import InstallationSettings
 
 from . import exceptions
 from .constants import MODELS_DEV_URL
@@ -289,9 +291,41 @@ async def refresh_added_catalogs(session: AsyncSession) -> None:
     except exceptions.CatalogError as exc:
         logger.warning("directory refresh failed: %s", exc)
         return
-    for provider in list_providers():
-        provider_id = provider["provider"]
-        if provider_id in added and provider_id in catalogs:
-            await ProviderCatalog.create(
-                session, provider_id, catalogs[provider_id], label=provider["label"]
-            )
+    for provider_id in added & catalogs.keys():
+        await save_models(session, provider_id, catalogs[provider_id])
+
+
+async def add_configured_model(session: AsyncSession, provider_id: str, model_id: str) -> None:
+    """Put the model that druks.toml names in the provider's list. A list that lacks it is
+    read again from Models.dev."""
+    catalog = await session.get(ProviderCatalog, provider_id)
+    models = catalog.models if catalog else []
+    if model_id not in {model["id"] for model in models}:
+        try:
+            models = (await fetch_catalogs()).get(provider_id, models)
+        except exceptions.CatalogError as error:
+            # A start does not depend on Models.dev. The daily refresh reads the full list.
+            logger.warning("Druks could not read the models of %s: %s", provider_id, error)
+        await save_models(session, provider_id, models)
+
+
+async def save_models(session: AsyncSession, provider_id: str, models: list[dict]) -> None:
+    """Save the provider's model list. A model that the list lacks runs no agent, and
+    Models.dev can lack a model that a configured provider runs, so the list keeps it."""
+    used_ids = []
+    if entry := get_settings().providers.configured.get(provider_id):
+        settings = await InstallationSettings.get_or_create(session)
+        used_ids = [f"{provider_id}/{entry.model}", settings.default_model]
+    prefix = f"{provider_id}/"
+    used_models = [
+        {"id": model_id, "label": model_id.removeprefix(prefix)}
+        for model_id in used_ids
+        if model_id.startswith(prefix)
+    ]
+    models_by_id = {model["id"]: model for model in [*used_models, *models]}
+    await ProviderCatalog.create(
+        session,
+        provider_id,
+        sorted(models_by_id.values(), key=lambda model: model["label"]),
+        label=_PROVIDERS[provider_id]["label"],
+    )

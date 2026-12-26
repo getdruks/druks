@@ -692,10 +692,12 @@ def is_registered(provider_id: str) -> bool:
 
 async def provider_label(session: AsyncSession, provider_id: str) -> str:
     """What to call a provider: the registry's name, or the one its catalog
-    carries for a provider the operator added by key."""
+    carries for a provider the operator added by key. A model can name a removed
+    provider, which has only its ID."""
     if is_registered(provider_id):
         return get_provider(provider_id).label
-    return (await session.get(ProviderCatalog, provider_id)).label
+    catalog = await session.get(ProviderCatalog, provider_id)
+    return catalog.label if catalog else provider_id
 
 
 def _utc_now() -> datetime:

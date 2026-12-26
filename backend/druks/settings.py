@@ -135,6 +135,12 @@ class _TomlSource(TomlConfigSettingsSource):
                 raise ValueError(
                     f"druks.toml: [services.{slug}] is disabled and holds a card field. Remove it."
                 )
+        for provider_id, table in document.get("providers", {}).items():
+            if "api_key" in table:
+                raise ValueError(
+                    f"druks.toml: providers.{provider_id}.api_key is a secret. Write the file "
+                    f"providers.{provider_id}.api_key in DRUKS_SECRETS_DIR."
+                )
         return document
 
 
@@ -173,7 +179,7 @@ class _SecretsSource(NestedSecretsSettingsSource):
     def __call__(self) -> dict:
         # Each file in the table of a configured service is a secret of its card.
         tables = tuple(f"services.{slug}" for slug in self.current_state.get("services", {}))
-        values = _pick(super().__call__(), (*Settings.secret_keys(), *tables))
+        values = _pick(super().__call__(), (*Settings.secret_keys(), *tables, "providers"))
         # Each file apps.<name>.<field> is a secret setting of an app, and its value is
         # the text it holds: decoded as JSON, 12345 or a key file in JSON is no string.
         apps: dict[str, dict[str, str]] = {}
@@ -189,6 +195,10 @@ class _SecretsSource(NestedSecretsSettingsSource):
             apps.setdefault(table, {})[field] = text
         if apps:
             values["apps"] = apps
+        # The merge keeps the order of this source, and the first provider of druks.toml sets
+        # the shared defaults.
+        providers = self.current_state.get("providers", {})
+        values["providers"] = dict.fromkeys(providers, {}) | values.get("providers", {})
         return values
 
 
@@ -406,13 +416,36 @@ class Browser(BaseModel):
 
 
 class Anthropic(BaseModel):
+    model_config = {"extra": "forbid"}
+
     # How a person signs in with a subscription: the OAuth login on the Connect page, or
     # a pasted ``claude setup-token``.
     sign_in: Literal["oauth", "setup_token"] = "oauth"
 
 
+class DirectoryProvider(BaseModel):
+    """A provider that druks.toml gives the installation."""
+
+    model_config = {"extra": "forbid"}
+
+    # The provider's own ID of the model, such as anthropic/claude-sonnet-5.6.
+    model: str
+    # The secret file providers.<id>.api_key.
+    api_key: SecretStr = Field(min_length=1)
+
+
 class Providers(BaseModel):
+    """``anthropic`` holds how a person signs in with a subscription. Each other table
+    configures a provider, under its Models.dev ID."""
+
+    model_config = {"extra": "allow"}
+
     anthropic: Anthropic = Anthropic()
+    __pydantic_extra__: dict[str, DirectoryProvider] = Field(init=False)
+
+    @property
+    def configured(self) -> dict[str, DirectoryProvider]:
+        return self.model_extra
 
 
 class Traces(BaseModel):

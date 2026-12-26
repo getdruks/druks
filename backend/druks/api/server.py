@@ -47,6 +47,7 @@ from druks.durable.models import Run
 from druks.events.routes import router as events_router
 from druks.exceptions import ObjectNotFound, PermissionDenied, ValidationError
 from druks.files.routes import router as files_router
+from druks.harnesses import connections
 from druks.harnesses.exceptions import AgentConfigError, CatalogError
 from druks.harnesses.routes import router as providers_router
 from druks.inbox.routes import router as inbox_router
@@ -115,9 +116,11 @@ async def lifespan(app: FastAPI) -> AsyncIterator[None]:
             # the check for drift that happens while Druks runs.
             async with session_scope(app.state.engine) as session:
                 await resolve_single_operator(session)
-        # This runs before DBOS launches, because a recovered workflow reads a card at once.
+        # This runs before DBOS launches, because a recovered workflow reads a card or a
+        # provider key at once.
         async with session_scope(app.state.engine) as session:
             await Service.sync_configuration(session)
+            await connections.sync_configuration(session)
         # Before DBOS launches: a recovered run must not read a table that does not
         # match its App file. web changes no table; only druks init-db does.
         async with app.state.engine.connect() as connection:

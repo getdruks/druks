@@ -53,6 +53,8 @@ class ProviderKeyResponse(Schema):
     settings: dict[str, str] = Field(
         default_factory=dict, validation_alias=AliasPath("identity", "settings")
     )
+    # Whether druks.toml installed the key. Settings → Providers cannot replace or remove it.
+    managed: bool = Field(validation_alias="is_managed")
 
 
 class CatalogModel(Schema):

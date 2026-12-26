@@ -13,7 +13,7 @@ from druks.signals import publish
 
 from . import directory
 from .connections import connect_key, connect_subscription, connect_token
-from .constants import CONNECTED_SIGNAL
+from .constants import CONNECTED_SIGNAL, MANAGED_KEY_MESSAGE
 from .datastructures import CompletedConnect
 from .exceptions import ConnectError, KeyCheckError
 from .models import ProviderCatalog
@@ -214,6 +214,10 @@ async def create_key(
             await publish(CONNECTED_SIGNAL, provider=provider_id, account_id=account.id)
             return stored
         raise HTTPException(status_code=422, detail=f"{provider.label} does not accept API keys.")
+    audience = Audience.provider(provider_id)
+    stored = await VaultSecret.lookup(session, SecretKind.STATIC, audience)
+    if stored and stored.is_managed:
+        raise HTTPException(status_code=409, detail=MANAGED_KEY_MESSAGE)
     try:
         entry = await directory.add_provider(session, provider_id)
     except KeyError as error:
@@ -226,7 +230,7 @@ async def create_key(
             raise HTTPException(status_code=422, detail=str(error)) from error
         return await VaultSecret.paste(
             session,
-            Audience.provider(provider_id),
+            audience,
             key,
             pasted_by=account,
             identity={"settings": settings},
@@ -246,6 +250,8 @@ async def remove_key(session: SessionDep, provider_id: str) -> None:
     if stored := await VaultSecret.lookup(
         session, SecretKind.STATIC, Audience.provider(provider_id)
     ):
+        if stored.is_managed:
+            raise HTTPException(status_code=409, detail=MANAGED_KEY_MESSAGE)
         await stored.revoke("user")
     if is_registered(provider_id):
         return

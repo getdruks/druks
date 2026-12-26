@@ -50,6 +50,7 @@ host-run development template for that environment plane.
 | `[browser]` | Browser egress proxy scope and timezone |
 | `[traces]` | The OTLP endpoint that takes the [traces](#traces) |
 | `[providers.anthropic]` | The Claude sign-in method the installation offers |
+| `[providers.<id>]` | A [configured provider](#configured-providers): a provider of **Add provider** and the model that the installation runs on its key |
 | `[env]` | Additional deployment environment settings rendered verbatim |
 
 A blank string means unset. The installer omits it from `.env`. Use `[env]` for
@@ -140,6 +141,9 @@ Druks does not start when a file `apps.<app>.<field>` names one of these:
 
 The error names the file. When the app's settings refuse a value, the read of the
 settings fails with an error that does not show the value.
+
+A file `providers.<id>.api_key` holds the key of a
+[configured provider](#configured-providers).
 
 ## Managed services
 
@@ -617,7 +621,9 @@ A subscription is always one person's. An API key is the installation's:
 one per provider, owned by no account. Every account sees it in
 **Settings → Providers** with the name of the person who last pasted it. A
 paste from an admin replaces it. Disconnect clears the secret and retains
-the credential identity for historical agent-call billing references.
+the credential identity for historical agent-call billing references. The key
+of a [configured provider](#configured-providers) comes from a file, and shows
+no person.
 
 Before you enable `jwt` mode, make sure that the edge uses the configured header,
 claims, and rotation process.
@@ -1535,6 +1541,58 @@ Shared execution settings select subscription or API key billing. Subscription
 billing uses the run account's subscription. API key billing uses the
 installation key. If its selected credential is missing, a call refuses before
 Druks provisions a VM.
+
+### Configured providers
+
+`druks.toml` can give the installation a provider of **Add provider**, so that
+nobody opens **Settings → Providers**. The table name is the Models.dev ID of the
+provider. `model` is the provider's own ID of the model:
+
+```toml
+[providers.openrouter]
+model = "anthropic/claude-sonnet-5.6"
+```
+
+The key is the secret file `providers.openrouter.api_key` in `DRUKS_SECRETS_DIR`.
+Druks puts the provider ID before the model, so the agents run
+`openrouter/anthropic/claude-sonnet-5.6`.
+
+A table can name each provider of **Add provider** that has no setting. The API
+URLs of `amazon-bedrock`, `azure`, `cloudflare-workers-ai`, and `infomaniak` need
+settings, so add them in **Settings → Providers**. The keys of `anthropic` and
+`openai` also come only from **Settings → Providers**. `[providers.anthropic]`
+keeps only `sign_in`.
+
+At startup, before DBOS launches, Druks stores the key as the installation's key
+at the provider, and adds the provider. The key from the file replaces a key that
+an admin pasted. Druks reads the model list from Models.dev when the provider has
+no list, or when its list does not have the model. When Models.dev does not
+answer, Druks logs it and starts, and the list holds the configured model. The
+daily refresh then reads the full list. The list always keeps the configured
+model and the model of the shared defaults. A start with the same files changes
+nothing.
+
+While the shared defaults run on no credential of the installation, the first
+table in `druks.toml` sets them: its model on `opencode`, with API key billing.
+When they run on a credential, such as the subscription of an admin, they stay.
+They also stay when you change `model`, because they run on the key already. An
+admin selects the new model in **Settings → Instructions**.
+
+**Settings → Providers** shows the key as **Managed by configuration**. It offers
+no **Replace** and no **Remove**. To change the key, change the file and restart
+Druks. When you remove the table and the file, the next start removes the key and
+the provider. A key that an admin pasted for another provider stays. The shared
+defaults then run on no credential, so the next model that an admin connects
+becomes the shared default.
+
+Druks does not start for one of these entries. The error names the entry and
+never shows the key.
+
+- A model and no key file, or a key file and no model.
+- A provider that **Add provider** does not list, or that needs settings.
+- A `model` or an `api_key` for `anthropic` or `openai`.
+- An `api_key` in `druks.toml`. Write it in the secret file.
+- A field other than `model` and `api_key`.
 
 ## Sandboxes
 
