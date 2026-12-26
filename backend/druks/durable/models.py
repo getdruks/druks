@@ -21,7 +21,14 @@ from sqlalchemy import (
 from sqlalchemy.dialects.postgresql import JSONB
 from sqlalchemy.dialects.postgresql import insert as pg_insert
 from sqlalchemy.ext.asyncio import AsyncSession
-from sqlalchemy.orm import Mapped, column_property, mapped_column, relationship, selectinload
+from sqlalchemy.orm import (
+    Mapped,
+    aliased,
+    column_property,
+    mapped_column,
+    relationship,
+    selectinload,
+)
 
 from druks.accounts.models import Account
 from druks.chat.constants import POST_CANCEL_WORKFLOW
@@ -368,17 +375,83 @@ class Run(Base):
     @classmethod
     def needs_answer_from(cls, account: Account) -> sqlalchemy.ColumnElement:
         """The waiting rule of the Inbox, including unattended work of the default account."""
-        approver = cls.input_request["approver"].as_string()
         return sqlalchemy.and_(
-            cls.is_visible_to(account),
             cls.state == RunState.PARKED,
             cls.input_requested_at.is_not(None),
-            cls.input_request["presentation"].as_string() != "",
+            cls.is_question_for(account, cls.input_request),
+        )
+
+    @classmethod
+    def is_question_for(
+        cls, account: Account, request: sqlalchemy.ColumnElement
+    ) -> sqlalchemy.ColumnElement:
+        """The same audience sees the question before and after the answer."""
+        approver = request["approver"].as_string()
+        return sqlalchemy.and_(
+            cls.is_visible_to(account),
+            request["presentation"].as_string() != "",
             sqlalchemy.case(
                 (approver.is_not(None), approver == account.username),
                 else_=cls.is_owned_by(account),
             ),
         )
+
+    @classmethod
+    def select_answers(
+        cls,
+        account: Account,
+        workflows: Sequence[str],
+        before: tuple[datetime, str] | None,
+        limit: int,
+    ) -> Select:
+        """Match each answer to its own question. A workflow can ask again at the same gate."""
+        question = aliased(Event)
+        request = question.payload["input_request"]
+        asked_at = question.payload["input_requested_at"].astext
+        result = Event.payload["result"]
+        # Events have whole-second times. Their ids must sort numerically beside notice ids.
+        answer_id = func.lpad(Event.id.cast(String), 20, "0")
+        moment = asked_at.cast(sqlalchemy.DateTime(timezone=True))
+        statement = (
+            select(
+                answer_id.label("id"),
+                cls.id.label("run"),
+                cls.kind,
+                question.subject_type,
+                question.subject_id,
+                question.subject_key,
+                moment.label("asked_at"),
+                request.label("ask"),
+                Artifact.id.label("artifact_id"),
+                Artifact.title.label("artifact_title"),
+                Event.created_at.label("done_at"),
+                func.nullif(result["answered_by"].astext, "").label("username"),
+                result["action"].astext.label("action"),
+                func.nullif(result["note"].astext, "").label("note"),
+                result["answers"].label("answers"),
+            )
+            .select_from(cls)
+            .join(question, question.payload["run"].astext == cls.id)
+            .join(
+                Event,
+                sqlalchemy.and_(
+                    Event.payload["run"].astext == cls.id,
+                    Event.payload["input_requested_at"].astext == asked_at,
+                ),
+            )
+            .outerjoin(Artifact, Artifact.id == request["artifact_id"].astext)
+            .where(
+                cls.kind.in_(workflows),
+                question.type == WorkflowEvent.PARKED,
+                Event.type == WorkflowEvent.RUNNING,
+                Event.payload.has_key("result"),
+                cls.is_question_for(account, request),
+            )
+        )
+
+        if before:
+            statement = statement.where(tuple_(Event.created_at, answer_id) < before)
+        return statement.order_by(Event.created_at.desc(), answer_id.desc()).limit(limit)
 
     @classmethod
     def is_owned_by(cls, account: Account) -> sqlalchemy.ColumnElement:

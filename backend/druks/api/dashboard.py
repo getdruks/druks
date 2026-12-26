@@ -8,19 +8,24 @@ from pathlib import Path
 from zoneinfo import ZoneInfo
 
 from croniter import CroniterBadDateError, croniter
-from fastapi import APIRouter, Depends, HTTPException, Request, Response
+from fastapi import APIRouter, Depends, HTTPException, Query, Request, Response
+from pydantic import AwareDatetime
 from sqlalchemy import and_, case, func, null, or_, select, union_all
 
+from druks import ui
 from druks.accounts.dependencies import current_account
 from druks.accounts.models import Account
 from druks.api.dependencies import SessionDep
 from druks.api.schemas import (
+    ClosedNotice,
     DashboardReminder,
     DashboardSchedule,
     DashboardSchedules,
     DashboardWaitingCounts,
     FileUpdate,
+    InboxAnswer,
     InboxChatQuestion,
+    InboxDonePage,
     InboxItem,
     InboxNotice,
     InboxUpdate,
@@ -194,6 +199,73 @@ async def list_inbox_items(
     )
     items.extend(InboxNotice.model_validate(row) for row in await session.execute(notices))
     return sorted(items, key=attrgetter("asked_at"), reverse=True)
+
+
+@router.get("/done", response_model=InboxDonePage)
+async def list_done(
+    session: SessionDep,
+    response: Response,
+    account: Account = Depends(current_account),
+    before: AwareDatetime | None = None,
+    before_id: str | None = None,
+    limit: int = Query(30, ge=1, le=100),
+) -> InboxDonePage:
+    response.headers["Cache-Control"] = "no-store"
+    if bool(before) != bool(before_id):
+        raise HTTPException(422, "Send both the time and the id of the last item.")
+    cursor = (before, before_id) if before and before_id else None
+    workflows = {workflow.kind: workflow for workflow in await account.list_usable_workflows()}
+    answers = Run.select_answers(account, list(workflows), cursor, limit + 1)
+    notices = Notification.select_closed_notices(account, cursor, limit + 1)
+    items: list[InboxAnswer | ClosedNotice] = [
+        ClosedNotice.model_validate(row) for row in await session.execute(notices)
+    ]
+    by_app = defaultdict(list)
+    for row in await session.execute(answers):
+        by_app[workflows[row.kind].app].append(row)
+    app_files = {app.name: app for app in iter_apps() if app.has_app_file}
+    for name, answered in by_app.items():
+        app = app_files.get(name)
+        rows = {}
+        if app:
+            identities = [(row.subject_type, row.subject_id) for row in answered if row.subject_id]
+            rows = await get_rows_by_identity(app, identities, account)
+        for row in answered:
+            workflow = workflows[row.kind]
+            subject_id = row.subject_id
+            parents = []
+            if app and subject_id:
+                # The row can disappear after the answer. The item keeps the name it had.
+                if subject := rows.get((row.subject_type, subject_id)):
+                    parents = await list_parent_links(app, subject)
+                else:
+                    subject_id = None
+            ask = row.ask
+            context = ask.get("context")
+            # A saved question must not offer the actions of its context again.
+            if context and (stack := ui.Stack.from_context(context)):
+                context = stack.to_markdown()
+            items.append(
+                InboxAnswer.model_validate(
+                    {
+                        **row._asdict(),
+                        "app": name,
+                        "title": row.subject_key or workflow.get_label(),
+                        "subject_type": row.subject_type if subject_id else None,
+                        "subject_id": subject_id,
+                        "subject_label": workflow.get_subject_label(),
+                        "parents": parents,
+                        "question": ask.get("label"),
+                        "context": context or None,
+                        "questions": ask.get("questions", []),
+                        "editable_texts": ask.get("editable_texts", []),
+                        "is_approval": bool(ask.get("approves")) or row.action == "approve",
+                        "answers": row.answers or {},
+                    }
+                )
+            )
+    items.sort(key=attrgetter("done_at", "id"), reverse=True)
+    return InboxDonePage.model_validate({"items": items[:limit], "has_more": len(items) > limit})
 
 
 @router.get("/updates", response_model=list[InboxUpdate])

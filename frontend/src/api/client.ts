@@ -74,6 +74,8 @@ import type {
   SkillCollection,
   InstallationSettings,
   LinkedNumber,
+  InboxDone,
+  InboxDonePage,
   InboxItem,
   InboxUpdate,
   FeedItem,
@@ -303,6 +305,10 @@ export const api = {
   dashboardWaiting: () => getJSON<DashboardWaitingCounts>('/api/dashboard/waiting'),
   inboxUpdates: () => getJSON<InboxUpdate[]>('/api/dashboard/updates'),
   inboxItems: () => getJSON<InboxItem[]>('/api/dashboard/inbox'),
+  inboxDone: (last?: Pick<InboxDone, 'doneAt' | 'id'>) => {
+    const query = last ? new URLSearchParams({ before: last.doneAt, before_id: last.id }) : null
+    return getJSON<InboxDonePage>(`/api/dashboard/done${query ? `?${query}` : ''}`)
+  },
   dashboardSchedules: () => getJSON<DashboardSchedules>('/api/dashboard/schedules'),
   runSchedule: (kind: string) => postJSON<{ run: string | null }>(`/api/dashboard/schedules/${encodeURIComponent(kind)}/run`, undefined),
   listApps: () => getJSON<App[]>('/api/apps'),

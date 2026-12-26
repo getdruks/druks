@@ -14,6 +14,7 @@ from druks.chat.models import Conversation, Reminder
 from druks.contrib.software_factory.workflows import Build
 from druks.core.tasks import warn_before_logins_expire
 from druks.durable.dbos_state import workflow_events, workflow_status
+from druks.durable.models import Artifact, Run
 from druks.events.models import Event
 from druks.harnesses.connections import connect_subscription
 from druks.harnesses.datastructures import CompletedConnect
@@ -24,6 +25,7 @@ from druks.schedules.models import Schedule
 from druks.teams.models import Team
 from druks.testing import asgi_client, configure_app_for_test, make_settings, seed_call, seed_run
 from druks.user_settings.models import SettingsOverride
+from druks.workflows import AskReply, current_workflow
 from druks_field_notes.models import Note
 from druks_field_notes.workflows import Summarize, Survey
 from fastapi.testclient import TestClient
@@ -56,6 +58,113 @@ def updates(client):
     response = client.get("/api/dashboard/updates")
     assert response.status_code == 200
     return response.json()
+
+
+def done(client, **params):
+    response = client.get("/api/dashboard/done", params=params)
+    assert response.status_code == 200
+    assert response.headers["cache-control"] == "no-store"
+    return response.json()
+
+
+async def test_done_pairs_each_answer_with_its_question_and_document(
+    client, druks_db, summarize, monkeypatch
+):
+    run = await druks_db.get(Run, summarize.workflow_id)
+    coworker = await Account.get_or_create(druks_db, "lee@example.com")
+    replies = [
+        {"action": "request_changes", "answered_by": coworker.username, "note": "Add the date."},
+        {"action": "approve", "answered_by": run.account.username},
+    ]
+    monkeypatch.setattr(DBOS, "recv_async", AsyncMock(side_effect=replies))
+    for version in ("First", "Second"):
+        call = await seed_call(druks_db, run, "summarize")
+        druks_db.add(
+            Artifact(agent_call_id=call.id, title=version, kind="markdown", path="gist.md")
+        )
+        await druks_db.flush()
+        await summarize.review(context=f"{version} draft")
+
+    page = done(client, limit=1)
+    [latest] = page["items"]
+    assert page["hasMore"]
+    assert latest["isApproval"]
+    assert (latest["action"], latest["username"]) == ("approve", "op@example.com")
+    assert (latest["context"], latest["artifactTitle"]) == ("Second draft", "Second")
+    assert latest["title"] == (await summarize.subject).key
+    earlier = done(client, before=latest["doneAt"], before_id=latest["id"], limit=1)
+    [first] = earlier["items"]
+    assert not earlier["hasMore"]
+    assert (first["context"], first["artifactTitle"]) == ("First draft", "First")
+    assert (first["action"], first["username"], first["note"]) == (
+        "request_changes",
+        coworker.username,
+        "Add the date.",
+    )
+    assert datetime.fromisoformat(first["doneAt"]) <= datetime.fromisoformat(latest["doneAt"])
+
+
+async def test_done_uses_the_approver_of_each_round(client, druks_db, summarize, monkeypatch):
+    other = await Account.get_or_create(druks_db, "other@example.com")
+    replies = [
+        {"action": "approve", "answered_by": other.username},
+        {"action": "approve", "answered_by": "op@example.com"},
+    ]
+    monkeypatch.setattr(DBOS, "recv_async", AsyncMock(side_effect=replies))
+    await summarize.review(context="Their draft", approver=other.username)
+    await summarize.review(context="My draft", approver="op@example.com")
+
+    [answer] = done(client)["items"]
+    assert answer["context"] == "My draft"
+
+
+async def test_done_pages_past_a_notice_and_an_unnamed_answer_in_the_same_second(
+    client, druks_db, summarize, monkeypatch
+):
+    account = await Account.get_for_username(druks_db, "op@example.com")
+    admin = await Account.get_or_create(druks_db, "admin@example.com")
+    monkeypatch.setattr(DBOS, "recv_async", AsyncMock(return_value={"action": "approve"}))
+    await summarize.review()
+    [answer] = done(client)["items"]
+    notice = await Notification.create(
+        druks_db,
+        account_id=account.id,
+        reason="subscription.disconnected",
+        body="Sign in again.",
+        login_name="OpenAI",
+    )
+    notice.closed_by = admin.id
+    notice.closed_at = datetime.fromisoformat(answer["doneAt"])
+    await druks_db.flush()
+
+    [closed] = done(client, limit=1)["items"]
+    assert (closed["id"], closed["username"]) == (notice.id, admin.username)
+    [earlier] = done(client, before=closed["doneAt"], before_id=closed["id"])["items"]
+    assert (earlier["id"], earlier["username"]) == (answer["id"], None)
+
+
+async def test_done_includes_a_workflow_file_without_a_row(
+    manifests, client, druks_db, direct_steps, monkeypatch
+):
+    (manifests / "check-stock-levels.yaml").write_text(
+        "apiVersion: druks/v1\nkind: Workflow\nname: check-stock-levels\n"
+        'runs: {onDemand: true}\nsteps: [{name: check, run: "true"}]\n'
+    )
+    loader.load_installed_apps()
+    run = await seed_run(druks_db, kind="check-stock-levels")
+    workflow = run.workflow()
+    workflow._workflow_id = run.id
+    token = current_workflow.set(workflow)
+    reply = {"action": "continue", "answered_by": run.account.username}
+    monkeypatch.setattr(DBOS, "recv_async", AsyncMock(return_value=reply))
+    try:
+        await AskReply.wait(input_request={"presentation": "in_app", "label": "Check now?"})
+    finally:
+        current_workflow.reset(token)
+
+    [item] = done(client)["items"]
+    assert (item["run"], item["app"], item["title"]) == (run.id, None, "Check stock levels")
+    assert (item["question"], item["action"]) == ("Check now?", "continue")
 
 
 async def test_updates_keep_only_my_current_failure_and_its_notice(client, druks_db):
@@ -233,6 +342,9 @@ async def test_a_login_notice_counts_until_its_owner_signs_in_again(client, druk
     notice = await druks_db.get(Notification, item["id"])
     assert notice.closed_by == account.id
     assert notice.closed_at
+    [closed] = done(client)["items"]
+    assert (closed["id"], closed["username"]) == (notice.id, account.username)
+    assert datetime.fromisoformat(closed["doneAt"]) == notice.closed_at
 
 
 async def test_a_second_login_has_its_own_warning_and_reconnect(

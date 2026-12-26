@@ -1023,9 +1023,7 @@ async def _emit_run_event(
             # columns of the row. A read of one of them is then implicit IO.
             key = run.subject_key
             gate = run.input_gate if state == RunState.RUNNING and result else None
-            approves = None
-            if gate and run.input_request:
-                approves = run.input_request.get("approves")
+            answered = run.input_request if gate else None
             # A run that leaves its question closes the question's messages. A park whose
             # step runs again already finds its own gate. A park then never closes one.
             if run.input_gate and state != RunState.PARKED:
@@ -1040,20 +1038,22 @@ async def _emit_run_event(
                 await status.follow(run, state=state)
                 await queue_status_send(status)
             # A framework cron with no subject is plumbing. It gets no feed entry. A routine
-            # start records none either. Its signal still publishes.
+            # start records none either. Its signal still publishes. The Inbox lists each
+            # answer, so a question and its answer are events also without a subject.
+            question = run.input_request if state == RunState.PARKED else answered
+            payload = {"run": run.id, "kind": run.kind}
+            if question or (subject and (result or state != RunState.RUNNING)):
+                payload = await _log_run_event(
+                    session,
+                    run,
+                    state=state,
+                    subject=subject,
+                    key=key,
+                    result=result,
+                    gate=gate,
+                    approves=answered.get("approves") if answered else None,
+                )
             if subject:
-                payload = {"run": run.id, "kind": run.kind}
-                if result or state != RunState.RUNNING:
-                    payload = await _log_run_event(
-                        session,
-                        run,
-                        state=state,
-                        subject=subject,
-                        key=key,
-                        result=result,
-                        gate=gate,
-                        approves=approves,
-                    )
                 return {"kind": run.kind, "subject": subject, "payload": payload}
 
     transition = await DBOS.run_step_async(
@@ -1085,7 +1085,7 @@ async def _log_run_event(
     session: AsyncSession,
     run: Run,
     state: RunState,
-    subject: dict,
+    subject: dict | None,
     key: str | None,
     result=None,
     gate: str | None = None,
@@ -1112,6 +1112,14 @@ async def _log_run_event(
     elif isinstance(result, dict):  # ast-grep-ignore: rule-3
         facts["result"] = result
     payload = {"run": run.id, "kind": run.kind, **facts}
+    # A later round can replace the document that the person reviewed.
+    if (
+        (ask := facts.get("input_request"))
+        and ask.get("presentation") == "in_app"
+        and "artifact_id" not in ask
+        and (document := await Artifact.get_latest_for_run(session, run.id))
+    ):
+        facts["input_request"] = {**ask, "artifact_id": document.id}
     if approves:
         # The question is another event, so the answer keeps the approval that it asked
         # for. Only the feed reads it, so the payload of a subscriber does not hold it.
@@ -1124,7 +1132,8 @@ async def _log_run_event(
         run=run.id,
         kind=run.kind,
         facts=facts,
-        app=run.app,
+        # A question without a row has no entry in the app's Activity.
+        app=run.app if subject else None,
     )
     return payload
 
