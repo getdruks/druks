@@ -1,7 +1,9 @@
-"""Keep one browser state for each owner. A browser profile keeps no state of its own.
+"""Keep one browser state for each owner, the workflows that a person lets use a
+browser profile, and the access level of each sandbox secret. A browser profile keeps no
+state of its own.
 
 Revision ID: d2b7f41c9e38
-Revises: ab649c38ef20
+Revises: c41e7a9d2b60
 Create Date: 2026-12-26 18:00:00.000000
 
 """
@@ -11,18 +13,27 @@ from collections.abc import Sequence
 
 import sqlalchemy as sa
 from alembic import op
+from sqlalchemy.dialects import postgresql
 from sqlalchemy_encrypted_field import utils
 
 from druks.core.models import uuid7_str
 
 # revision identifiers, used by Alembic.
 revision: str = "d2b7f41c9e38"
-down_revision: str | Sequence[str] | None = "ab649c38ef20"
+down_revision: str | Sequence[str] | None = "c41e7a9d2b60"
 branch_labels: str | Sequence[str] | None = None
 depends_on: str | Sequence[str] | None = None
 
 
 def upgrade() -> None:
+    op.add_column(
+        "browser_profiles",
+        sa.Column("workflows", postgresql.JSONB(), server_default="[]", nullable=False),
+    )
+    op.add_column(
+        "sandbox_secret_refs", sa.Column("access", sa.String(), nullable=False, server_default="")
+    )
+    op.alter_column("sandbox_secret_refs", "access", server_default=None)
     op.create_table(
         "browser_states",
         sa.Column("id", sa.String(), primary_key=True),
@@ -102,3 +113,5 @@ def downgrade() -> None:
         "WHERE length(payload) = 0 AND status <> 'needs_login'"
     )
     op.drop_table("browser_states")
+    op.drop_column("sandbox_secret_refs", "access")
+    op.drop_column("browser_profiles", "workflows")
