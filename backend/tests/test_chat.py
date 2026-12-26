@@ -24,6 +24,7 @@ from conftest import (
     header_app,
     installation_key,
     make_jwt,
+    publish_turn_text,
     read_model_card,
     set_endpoint,
 )
@@ -46,6 +47,7 @@ from druks.chat.constants import (
     CONVERSATION_HEADER,
     DELIVER_REPLY_WORKFLOW,
     DELIVERY_FAILED_MESSAGE,
+    EVENTS_KEY,
     INTERNAL_MESSAGES_PROMPT,
     INTERRUPTED_MESSAGE,
     MODEL_MESSAGE,
@@ -812,7 +814,7 @@ async def test_delivered_turn_is_sent_again_when_the_bridge_never_got_the_prompt
     with pytest.raises(ChatBridgeError):
         await service.deliver_pending(druks_db, conversation)
     [message] = await list_messages(druks_db, conversation)
-    assert message.state == MessageState.DELIVERED
+    assert (message.state, message.harness) == (MessageState.DELIVERED, "claude")
 
     await service.deliver_pending(druks_db, conversation)
 
@@ -820,6 +822,42 @@ async def test_delivered_turn_is_sent_again_when_the_bridge_never_got_the_prompt
     assert message.state == MessageState.REPLIED
     _, identity = sandbox
     assert service.sandbox_client.set_expiry.await_args.kwargs["expires_at"] == identity.expires_at
+
+
+async def test_a_message_after_a_failed_delivery_stops_the_turn_that_the_sandbox_still_runs(
+    druks_db, conversation, sandbox, monkeypatch
+):
+    state = {"status": "running", "sessionId": "one", "messageId": "ended", "harness": "claude"}
+    requests = []
+
+    async def request(self, method, **values):
+        if method in ("cancel", "prompt"):
+            requests.append((method, values["messageId"]))
+        if method == "cancel":
+            state["status"] = "cancelled"
+        elif method == "prompt":
+            state.update(
+                status="replied",
+                messageId=values["messageId"],
+                epoch="one",
+                sequence=0,
+                archivePath="",
+                cost=0,
+                costBefore=0,
+                usage={},
+            )
+        elif method == "events":
+            return {"events": []}
+        return state
+
+    monkeypatch.setattr(Bridge, "request", request)
+    with pytest.raises(ChatBridgeError):
+        await service.deliver_pending(druks_db, conversation)
+    [message] = await list_messages(druks_db, conversation)
+    await service.deliver_pending(druks_db, conversation)
+
+    assert requests == [("cancel", "ended"), ("prompt", message.id)]
+    assert message.state == MessageState.REPLIED
 
 
 async def test_missing_sandbox_interrupts_delivered_turn_without_provisioning(
@@ -835,6 +873,27 @@ async def test_missing_sandbox_interrupts_delivered_turn_without_provisioning(
 
     assert message.state == "interrupted"
     get_turn_sandbox.assert_awaited_once_with(druks_db, conversation)
+
+
+@pytest.mark.parametrize(
+    ("texts", "expected_replies"), [(["Found ", "it."], [("Found it.", "claude")]), ([], [])]
+)
+async def test_a_turn_whose_sandbox_is_gone_keeps_the_text_of_its_live_events(
+    druks_db, conversation, monkeypatch, texts, expected_replies
+):
+    [message] = await list_messages(druks_db, conversation)
+    assert await message.mark_delivered(druks_db)
+    message.harness = "claude"
+    await druks_db.commit()
+    await publish_turn_text(conversation.id, message.id, texts)
+    monkeypatch.setattr(
+        service, "get_turn_sandbox", AsyncMock(side_effect=ChatSandboxGone("expired"))
+    )
+
+    await service.deliver_pending(druks_db, conversation)
+
+    replies = await druks_db.scalars(select(Message).where(Message.reply_to == message.id))
+    assert [(reply.body, reply.harness) for reply in replies] == expected_replies
 
 
 @pytest.mark.usefixtures("tmp_data_dir")
@@ -890,7 +949,8 @@ async def test_recovery_reads_live_events_then_saves_reply_and_replaces_archive(
         if method == "status":
             statuses += 1
             if statuses > 1:
-                assert await get_client().xlen(service.events_key(conversation.id)) == len(events)
+                key = EVENTS_KEY.format(conversation_id=conversation.id)
+                assert await get_client().xlen(key) == len(events)
             return {
                 "cost": 0,
                 "costBefore": 0,
@@ -930,7 +990,7 @@ async def test_recovery_reads_live_events_then_saves_reply_and_replaces_archive(
             "textOffset": 9,
         }
     ]
-    assert await get_client().xlen(service.events_key(conversation.id)) == 1
+    assert await get_client().xlen(EVENTS_KEY.format(conversation_id=conversation.id)) == 1
     assert previous.deleted_at
     archive = await druks_db.get(FileRecord, conversation.session_file.id)
     assert not archive.agent_call_id
@@ -996,17 +1056,27 @@ async def test_a_channel_turn_with_no_answer_is_asked_once(druks_db, conversatio
     assert not await conversation.get_unanswered_message(druks_db)
 
 
-async def _follow_interrupted(druks_db, conversation, monkeypatch, *, error, **status):
-    """Follow a turn that the bridge reports interrupted, carrying ``error``. ``status``
-    replaces fields of the bridge's status. Returns the replies whose send the turn queued
-    and the turn's message."""
+async def _follow_interrupted(druks_db, conversation, monkeypatch, *, error, updates=(), **status):
+    """Follow a turn that the bridge reports interrupted, carrying ``error``. The bridge
+    holds ``updates`` as the turn's events. ``status`` replaces fields of the bridge's
+    status. Returns the replies whose send the turn queued and the turn's message."""
     message = await conversation.get_unanswered_message(druks_db)
     assert await message.mark_delivered(druks_db)
+    message.harness = "claude"
     await druks_db.commit()
+    events = [
+        {
+            "sequence": sequence,
+            "epoch": "sandbox-one",
+            "messageId": message.id,
+            "notification": {"sessionId": "session-one", "update": update},
+        }
+        for sequence, update in enumerate(updates, 1)
+    ]
 
     async def request(self, method, **values):
         if method == "events":
-            return {"events": []}
+            return {"events": [event for event in events if event["sequence"] > values["after"]]}
         return {
             "cost": 0,
             "costBefore": 0,
@@ -1040,6 +1110,86 @@ async def test_an_interrupted_channel_turn_tells_the_person(
         message.id,
         MessageRole.ASSISTANT,
     )
+
+
+async def test_an_interrupted_turn_keeps_what_the_bridge_holds_and_sends_only_the_notice(
+    druks_db, slack_conversation, monkeypatch
+):
+    tool_call = {
+        "sessionUpdate": "tool_call",
+        "toolCallId": "tool-1",
+        "title": "Get ticket",
+        "status": "in_progress",
+    }
+    updates = [
+        {"sessionUpdate": "agent_message_chunk", "content": {"type": "text", "text": "Found "}},
+        tool_call,
+        {"sessionUpdate": "agent_message_chunk", "content": {"type": "text", "text": "it."}},
+    ]
+    queued, message = await _follow_interrupted(
+        druks_db, slack_conversation, monkeypatch, error="", updates=updates
+    )
+
+    partial_reply, notice = await druks_db.scalars(
+        select(Message)
+        .where(Message.reply_to == message.id)
+        .order_by(Message.created_at, Message.id)
+    )
+    assert (partial_reply.body, partial_reply.harness, partial_reply.tool_calls) == (
+        "Found it.",
+        "claude",
+        [{**tool_call, "textOffset": 6}],
+    )
+    assert (notice.body, notice.harness) == (INTERRUPTED_MESSAGE, None)
+    assert queued == [notice]
+
+
+async def test_a_turn_with_no_bridge_state_keeps_the_text_of_its_live_events(
+    druks_db, conversation, monkeypatch
+):
+    message = await conversation.get_unanswered_message(druks_db)
+    await publish_turn_text(conversation.id, message.id, ["Found it."])
+
+    await _follow_interrupted(
+        druks_db, conversation, monkeypatch, error="", status="missing", messageId="", harness=""
+    )
+
+    reply = await druks_db.scalar(select(Message).where(Message.reply_to == message.id))
+    assert (reply.body, reply.harness) == ("Found it.", "claude")
+
+
+async def test_a_failed_delivery_to_a_deleted_chat_ends_its_messages_and_saves_no_reply(
+    druks_db, slack_conversation, monkeypatch
+):
+    delivered = await slack_conversation.get_unanswered_message(druks_db)
+    assert await delivered.mark_delivered(druks_db)
+    pending = await slack_conversation.create_message(druks_db, "And its logs")
+    await publish_turn_text(slack_conversation.id, delivered.id, ["Found it."])
+    slack_conversation.deleted_at = Base.utc_now()
+    await druks_db.commit()
+    monkeypatch.setattr(service, "step_session", session_scope)
+
+    await service.end_turns(slack_conversation.id, "The agent cannot run.")
+
+    await druks_db.refresh(delivered)
+    await druks_db.refresh(pending)
+    assert (delivered.state, pending.state) == (MessageState.INTERRUPTED, MessageState.FAILED)
+    assert not await druks_db.scalar(select(Message).where(Message.role == MessageRole.ASSISTANT))
+
+
+async def test_a_failed_note_for_the_agent_keeps_its_reason_and_sends_nothing(
+    druks_db, slack_conversation, monkeypatch
+):
+    note = await slack_conversation.get_unanswered_message(druks_db)
+    note.is_internal = True
+    await druks_db.commit()
+    monkeypatch.setattr(service, "step_session", session_scope)
+
+    await service.end_turns(slack_conversation.id, "The agent cannot run.")
+
+    reply = await druks_db.scalar(select(Message).where(Message.reply_to == note.id))
+    assert reply.body == "The agent cannot run."
+    assert await list_queued_replies(druks_db) == []
 
 
 async def test_a_usage_limit_interrupt_names_the_limit_and_links_providers(
@@ -1185,6 +1335,41 @@ async def test_an_interrupted_turn_that_closed_on_an_internal_note_tells_the_per
 
     [reply] = await list_queued_replies(druks_db)
     assert (reply.body, reply.reply_to) == (INTERRUPTED_MESSAGE, person.id)
+
+
+async def test_a_turn_that_a_newer_message_replaced_keeps_its_text_and_tells_nobody(
+    druks_db, slack_conversation, monkeypatch
+):
+    message = await slack_conversation.get_unanswered_message(druks_db)
+    assert await message.mark_delivered(druks_db)
+    message.harness = "claude"
+    await druks_db.commit()
+    update = {"sessionUpdate": "agent_message_chunk", "content": {"type": "text", "text": "Found"}}
+    event = {
+        "sequence": 1,
+        "epoch": "sandbox-one",
+        "messageId": message.id,
+        "notification": {"sessionId": "session-one", "update": update},
+    }
+    # The bridge runs this turn, and then a newer message's turn.
+    statuses = iter([message.id, "newer-message"])
+
+    async def request(self, method, **values):
+        if method == "events":
+            return {"events": [event] if values["after"] < 1 else []}
+        return {"status": "running", "messageId": next(statuses), "epoch": "sandbox-one"}
+
+    monkeypatch.setattr(Bridge, "request", request)
+
+    await service.follow_turn(druks_db, slack_conversation, message, Bridge(None))
+
+    [reply] = await druks_db.scalars(select(Message).where(Message.reply_to == message.id))
+    assert (message.state, reply.body, reply.harness) == (
+        MessageState.INTERRUPTED,
+        "Found",
+        "claude",
+    )
+    assert await list_queued_replies(druks_db) == []
 
 
 CHOICES_CALL = {

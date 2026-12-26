@@ -31,6 +31,8 @@ export interface Message {
   createdAt: string
   deliveredAt: string | null
   toolCalls: Array<ToolCall & { textOffset: number }>
+  /** The harness that wrote the reply, or that ran the turn of the message. A reply that Druks wrote itself has none. */
+  harness: string | null
   /** The question that the agent asked with its reply. The web chat draws it in a web conversation. */
   question: Question | null
   /** The lesson that the reply refers to. */
@@ -110,17 +112,15 @@ export interface ConversationState {
   conversation: Conversation | null
   turns: Record<string, LiveTurn>
   turnCosts: Record<string, number>
-  error: { detail: string } | null
 }
 
 export type ConversationAction =
   | ({ type: 'snapshot' } & Conversation)
   | { type: 'event'; messageId: string; sequence: number; epoch: string; notification: SessionNotification }
-  | { type: 'error'; detail: string }
   | { type: 'saved'; message: Message }
   | { type: 'cost'; messageId: string; costUsd: number }
 
-export const initialConversation: ConversationState = { conversation: null, turns: {}, turnCosts: {}, error: null }
+export const initialConversation: ConversationState = { conversation: null, turns: {}, turnCosts: {} }
 
 /** The steps of Set up Druks, in order. Druks counts the steps that are done. A teammate
  * comes after the team set up Druks. Their steps are fewer. */
@@ -260,7 +260,7 @@ export function conversationReducer(state: ConversationState, action: Conversati
       const turnCosts = Object.fromEntries(Object.entries(state.turnCosts).filter(([id]) =>
         action.messages.some((message) => message.id === id && (message.state === 'pending' || message.state === 'delivered')),
       ))
-      return { conversation: action, turns, turnCosts, error: null }
+      return { conversation: action, turns, turnCosts }
     }
     case 'saved': {
       const conversation = state.conversation
@@ -273,8 +273,6 @@ export function conversationReducer(state: ConversationState, action: Conversati
         messageCount: conversation.messageCount + 1,
       } }
     }
-    case 'error':
-      return { ...state, error: { detail: action.detail } }
     case 'cost':
       if (state.conversation?.messages.some((message) => message.id === action.messageId && message.state !== 'pending' && message.state !== 'delivered')) return state
       return { ...state, turnCosts: { ...state.turnCosts, [action.messageId]: action.costUsd } }
@@ -284,9 +282,12 @@ export function conversationReducer(state: ConversationState, action: Conversati
       const isSameEpoch = previous?.epoch === action.epoch
       if (isSameEpoch && previous.sequence >= action.sequence) return state
       const rows = replyRows(isSameEpoch ? previous.rows : [], action.notification.update)
-      return { ...state, error: null, turns: { ...state.turns, [action.messageId]: {
+      return { ...state, turns: { ...state.turns, [action.messageId]: {
         epoch: action.epoch, sequence: action.sequence, rows,
       } } }
     }
+    default:
+      // The live events that an older Druks published can hold a type that this page does not know.
+      return state
   }
 }

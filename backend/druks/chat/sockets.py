@@ -11,9 +11,10 @@ from druks.browser.login import is_same_origin
 from druks.database import get_session, session_scope
 from druks.redis import get_client
 
+from .constants import EVENTS_KEY
 from .models import Conversation
 from .schemas import ConversationDetailResponse
-from .service import deliver, events_key
+from .service import deliver
 
 # The server mounts this router itself: the app loader's identity gate reads an HTTP
 # request, and a WebSocket upgrade has none.
@@ -70,7 +71,7 @@ async def stream_conversation(websocket: WebSocket, conversation_id: str, accoun
             else:
                 await websocket.send_json(event)
         batches = await get_client().xread(
-            {events_key(conversation_id): position}, count=128, block=1000
+            {EVENTS_KEY.format(conversation_id=conversation_id): position}, count=128, block=1000
         )
         events = []
         for _key, entries in batches:

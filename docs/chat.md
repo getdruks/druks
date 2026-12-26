@@ -782,23 +782,28 @@ Otherwise, the sandbox expires with its lease.
 A cancelled turn shows **Cancelled**. Druks keeps the text that the agent
 already sent. **Send again** saves a new message with the same text and file.
 
-If a turn dies, Druks shows **Interrupted**. When the provider refused its key or
+If a turn dies, Druks shows **Interrupted**. Druks keeps the text and the tool calls
+that the agent already sent, and the Chat page shows them after a reload. Slack,
+GitHub, and WhatsApp do not get that text. When the provider refused its key or
 sign-in, or hit its usage or rate limit, an operator also reads that cause and a link to
 **Settings → Providers**. Druks never sends that turn again by itself. **Send again** saves a new message with the same text and file. Such a
 message can cause the agent to do an external action again.
 
 Druks tries a delivery up to five times. It stops at the first attempt when a
 person must change the Chat agent's settings or provider credentials. When the
-delivery fails, the pending messages show **Failed**. Druks never sends them
-again by itself. **Send again** saves a new message with the same text and file.
-A turn that the agent already runs keeps running. The next delivery saves
-its reply. In a Slack, GitHub, or WhatsApp conversation, Druks also says in the
-channel that the message failed. It does not say so in a paused conversation, or
-after someone removes its connection. When a person must change a setting or
-credential, the reply names it, except in a Bot's conversation. When the provider
-is not connected, the reply also gives the link to **Settings → Providers**
-when `urls.endpoint` is set. Connect the provider first. For any other failure,
-send the message again in the channel to retry.
+delivery fails, the pending messages show **Failed**. Druks saves a reply that
+says why, and the Chat page shows that reason below the message. Druks never sends
+the messages again by itself. **Send again** saves a new message with the same
+text and file. A turn that the agent already runs ends as **Interrupted**,
+because nothing follows it after the failed delivery. Druks keeps the text that
+arrived before then. If the sandbox still runs, Druks does not save the rest of
+that reply, and the next message stops that turn. In a Slack, GitHub, or WhatsApp
+conversation, Druks also sends the reason to the channel. Druks does not save the
+reason in a paused conversation, or after someone removes its connection. When a
+person must change a setting or credential, the reason names it, except in a Bot's
+conversation. When the provider is not connected, the reason also gives the link to
+**Settings → Providers** when `urls.endpoint` is set. Connect the provider first.
+For any other failure, send the message again to retry.
 
 A browser connection loss does not send the message again. The page connects
 again and reads the saved messages and available live events.

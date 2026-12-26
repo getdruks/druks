@@ -112,7 +112,7 @@ async def test_turns_keep_their_cost_and_increase_the_agents_weekly_cost(druks_d
             "error": "",
         }
         if state == "interrupted":
-            bridge.request = AsyncMock(side_effect=[status])
+            bridge.request = AsyncMock(side_effect=[status, {"events": []}])
             await service.follow_turn(druks_db, conversation, message, bridge)
         else:
             bridge.request = AsyncMock(side_effect=[{"events": []}])
@@ -265,7 +265,7 @@ async def test_a_finished_turn_keeps_its_tokens_its_harness_and_when_it_settled(
     assert before <= message.turn_finished_at <= Base.utc_now()
 
 
-async def test_a_turn_that_the_bridge_never_got_loses_its_model_and_sign_in(druks_db):
+async def test_a_turn_that_the_bridge_never_got_loses_its_model_harness_and_sign_in(druks_db):
     subscription = await connect_anthropic_subscription("person@example.com")
     person = await Account.get_or_create(druks_db, "person@example.com")
     conversation = await Conversation.create(druks_db, account_id=person.id, body="Find the facts")
@@ -273,9 +273,15 @@ async def test_a_turn_that_the_bridge_never_got_loses_its_model_and_sign_in(druk
     assert await message.mark_delivered(druks_db)
     message.model = "anthropic/claude-opus-4-7"
     message.subscription_id = subscription.id
+    message.harness = "claude"
     bridge = Bridge(None)
     bridge.request = AsyncMock(side_effect=[{"status": "idle", "messageId": ""}])
 
     await service.follow_turn(druks_db, conversation, message, bridge)
 
-    assert (message.state, message.model, message.subscription_id) == ("pending", None, None)
+    assert (message.state, message.model, message.harness, message.subscription_id) == (
+        "pending",
+        None,
+        None,
+        None,
+    )

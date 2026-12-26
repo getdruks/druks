@@ -114,10 +114,6 @@ from .services import SpeechToText
 logger = logging.getLogger(__name__)
 
 
-def events_key(conversation_id: str) -> str:
-    return f"chat:{conversation_id}:events"
-
-
 def question_key(conversation_id: str, message_id: str) -> str:
     """The key that holds the question of the turn of ``message_id`` until the turn ends."""
     return f"chat:{conversation_id}:question:{message_id}"
@@ -182,7 +178,7 @@ def blocks_key(conversation_id: str, message_id: str) -> str:
 
 
 async def publish(conversation_id: str, event: dict) -> None:
-    key = events_key(conversation_id)
+    key = constants.EVENTS_KEY.format(conversation_id=conversation_id)
     async with get_client().pipeline(transaction=True) as transaction:
         transaction.xadd(key, {"event": json.dumps(event)})
         transaction.expire(key, SANDBOX_HOST_LEASE_SECONDS)
@@ -457,7 +453,7 @@ async def attach_sandbox(session: AsyncSession, identity: SandboxIdentity) -> Ho
 
 async def reset_live_stream(conversation_id: str) -> None:
     """Drop the live events; open pages reload the saved messages."""
-    await get_client().delete(events_key(conversation_id))
+    await get_client().delete(constants.EVENTS_KEY.format(conversation_id=conversation_id))
     await publish(conversation_id, {"type": "messages"})
 
 
@@ -553,28 +549,44 @@ async def deliver_turns(conversation_id: str) -> None:
 
 
 async def end_turns(conversation_id: str, error_message: str) -> None:
-    """Give the pending messages the failed state; a delivered turn runs on. On a
-    live channel, also save a reply that says so and queue its send."""
+    """End the delivered turn as interrupted: nobody follows it after the failed delivery.
+    Give the pending messages the failed state, and save a reply that says why, unless the
+    chat's turns wait. When a person's message failed on a channel, also queue the send of
+    that reply."""
     async with step_session() as session:
         conversation = await session.get(Conversation, conversation_id)
+        turn = await conversation.get_unanswered_message(session)
         messages = await conversation.end_pending_messages(session, MessageState.FAILED)
-        person_messages = [message for message in messages if not message.is_internal]
-        if person_messages and conversation.connection and not await conversation.is_held(session):
-            newest_message = max(
-                person_messages, key=lambda message: (message.created_at, message.id)
+        if turn and turn.state == MessageState.DELIVERED:
+            # The reason that a person's failed message gets below is the one notice for both.
+            if any(not message.is_internal for message in messages):
+                await conversation.interrupt_turn(session, turn)
+                await session.commit()
+            else:
+                await _interrupt_and_notify(session, conversation, turn)
+            await release_old_sandboxes(session, conversation)
+            # A retry can fail before it follows the turn, so the channel still shows that
+            # the agent works.
+            if channel := conversation.channel:
+                await channel.show_working(session, conversation, turn, is_working=False)
+        conversation = await Conversation.get_locked(session, conversation_id)
+        # A deleted conversation takes no message.
+        if messages and conversation.is_active and not await conversation.is_held(session):
+            # The person's newest message, or else the newest note that Druks wrote for the agent.
+            failed_message = max(
+                messages,
+                key=lambda message: (not message.is_internal, message.created_at, message.id),
             )
             # Only an operator can change a setting or credential.
             if conversation.account.kind == AccountKind.OPERATOR:
-                message = error_message
+                body = error_message
             else:
-                message = constants.DELIVERY_FAILED_MESSAGE
+                body = constants.DELIVERY_FAILED_MESSAGE
             reply = await conversation.create_message(
-                session,
-                body=message,
-                role=MessageRole.ASSISTANT,
-                reply_to=newest_message,
+                session, body, role=MessageRole.ASSISTANT, reply_to=failed_message
             )
-            await queue_reply(session, reply)
+            if conversation.connection and not failed_message.is_internal:
+                await queue_reply(session, reply)
 
 
 async def send_reply(conversation_id: str, reply_id: str) -> None:
@@ -624,7 +636,6 @@ async def record_failed(conversation_id: str, error_message: str) -> None:
         StepOptions(name="chat.deliver.failed"), end_turns, conversation_id, error_message
     )
     await reset_live_stream(conversation_id)
-    await publish(conversation_id, {"type": "error", "detail": error_message})
 
 
 async def acknowledge_pending(session: AsyncSession, conversation: Conversation) -> list[Message]:
@@ -968,7 +979,7 @@ async def deliver_pending(session: AsyncSession, conversation: Conversation) -> 
         try:
             host = await get_turn_sandbox(session, conversation)
         except ChatSandboxGone:
-            await _interrupt_turn(session, conversation)
+            await _interrupt_and_notify(session, conversation, message)
             # The worker died while it followed the turn, so the channel still shows that
             # the agent works.
             if channel := conversation.channel:
@@ -999,7 +1010,12 @@ async def send_turn(
     host = bridge.host
     status = await bridge.request("status", conversationId=conversation.id)
     if status["status"] == "running":
-        raise ChatBridgeError("The bridge has a turn that Druks did not expect.")
+        # A failed delivery ended the turn in Druks, and the sandbox still runs it. The retry
+        # of this delivery sends the messages when the turn has stopped.
+        await bridge.request(
+            "cancel", conversationId=conversation.id, messageId=status["messageId"]
+        )
+        raise ChatBridgeError("The bridge still runs a turn that Druks ended.")
     sandbox_home = get_remote_home(host.ssh_username)
     conversation_root = f"{get_work_root(host.ssh_username)}/chat/{conversation.id}"
     archive_path = ""
@@ -1130,6 +1146,7 @@ async def send_turn(
         turn = delivered_messages[-1]
         turn.model = config.model
         turn.subscription_id = config.subscription.id if config.subscription else None
+        turn.harness = config.harness_class.name
         turn.lessons_used = list(lesson_ids)
     # What the person writes answers the agent's open questions, so their buttons go.
     if any(not delivered_message.is_internal for delivered_message in delivered_messages):
@@ -1239,22 +1256,27 @@ async def get_turn_content(
     return content
 
 
-async def _interrupt_turn(
-    session: AsyncSession, conversation: Conversation, *, error: str = "", harness: str = ""
+async def _interrupt_and_notify(
+    session: AsyncSession,
+    conversation: Conversation,
+    turn: Message,
+    *,
+    error: str = "",
+    bridge_reply: tuple[str, list[dict]] | None = None,
 ) -> None:
     """End the turn as interrupted and, on a live channel that runs turns, tell the person it
     stopped before it finished — otherwise they wait for a reply that never comes. A usage or
     rate limit, and a refused key or sign-in, name themselves and point an operator at
     Providers, like the disconnected-provider reply; everyone else gets the plain line. The
-    web chat shows its own Interrupted state, and the reply only when it names the cause."""
-    messages = await conversation.end_turn(session, MessageState.INTERRUPTED)
+    web chat shows its own Interrupted state, and the notice only when it names the cause."""
+    messages = await conversation.interrupt_turn(session, turn, bridge_reply)
     person_messages = [message for message in messages if not message.is_internal]
-    if person_messages and not await conversation.is_held(session):
+    if person_messages and conversation.is_active and not await conversation.is_held(session):
         newest_message = max(person_messages, key=lambda message: (message.created_at, message.id))
         # Only an operator can change a credential, so only they get the cause and its link.
         is_operator = conversation.account.kind == AccountKind.OPERATOR
-        # A missing bridge state names no harness.
-        harness_class = get_harness(harness)
+        # A turn that an older Druks sent names no harness.
+        harness_class = get_harness(turn.harness)
         failure = harness_class and harness_class.classify_failure(error)
         cause = None
         # A usage limit and a rate limit are the two QUOTA failures.
@@ -1307,6 +1329,7 @@ async def follow_turn(
     conversation gets its name as soon as the harness's naming call answers. The channel
     shows that the agent works until the turn ends, however it ends."""
     redis = get_client()
+    events_key = constants.EVENTS_KEY.format(conversation_id=conversation.id)
     position_key = f"chat:{conversation.id}:position"
     last_cost = None
     if channel := conversation.channel:
@@ -1323,13 +1346,16 @@ async def follow_turn(
                 # own, so they wait for the person's message.
                 for pending in await conversation.end_turn(session, MessageState.PENDING):
                     # The next send can end on another message, which then runs the turn.
-                    pending.model = pending.subscription_id = None
+                    pending.model = pending.subscription_id = pending.harness = None
                     pending.lessons_used = []
                     if pending.is_internal and pending.reply_to:
                         pending.state = MessageState.DEFERRED
                 await session.commit()
                 return
             if status["status"] in ("missing", "interrupted"):
+                error, bridge_reply = "", None
+                # The bridge keeps the error of its last turn until the next one begins, so the
+                # error counts only when it belongs to this turn's message.
                 if status["status"] == "interrupted" and status["messageId"] == message.id:
                     cost, tokens = await get_turn_usage(session, status)
                     message.save_turn_usage(
@@ -1338,14 +1364,16 @@ async def follow_turn(
                         token_count=status.get("tokenCount", 0),
                         harness=status["harness"],
                     )
-                # The bridge keeps the error of its last turn until the next one begins, so the
-                # error counts only when it belongs to this turn's message.
-                error = status.get("error", "") if status["messageId"] == message.id else ""
-                await _interrupt_turn(session, conversation, error=error, harness=status["harness"])
+                    error = status.get("error", "")
+                    # The live events can miss what arrived after the last poll.
+                    bridge_reply = await bridge.reply(message)
+                await _interrupt_and_notify(
+                    session, conversation, message, error=error, bridge_reply=bridge_reply
+                )
                 return
             if status["messageId"] != message.id:
                 # The bridge moved on to a newer message, which runs its own turn; end this one.
-                await conversation.end_turn(session, MessageState.INTERRUPTED)
+                await conversation.interrupt_turn(session, message)
                 await session.commit()
                 await reset_live_stream(conversation.id)
                 return
@@ -1366,10 +1394,9 @@ async def follow_turn(
                 async with redis.pipeline(transaction=True) as transaction:
                     for event in events:
                         transaction.xadd(
-                            events_key(conversation.id),
-                            {"event": json.dumps({"type": "event", **event})},
+                            events_key, {"event": json.dumps({"type": "event", **event})}
                         )
-                    transaction.expire(events_key(conversation.id), SANDBOX_HOST_LEASE_SECONDS)
+                    transaction.expire(events_key, SANDBOX_HOST_LEASE_SECONDS)
                     transaction.set(
                         position_key, json.dumps(position), ex=SANDBOX_HOST_LEASE_SECONDS
                     )
@@ -1407,7 +1434,7 @@ async def finish_turn(
     with inputs gets a form's fields as inputs. Elsewhere the reply ends with the text form
     of the blocks, then the question and its numbered choices with their descriptions, or
     its numbered fields."""
-    body, tool_calls = await bridge.reply(conversation.id, message.id)
+    body, tool_calls = await bridge.reply(message)
     cost, tokens = await get_turn_usage(session, status)
     message.save_turn_usage(
         cost_usd=cost,
