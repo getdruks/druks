@@ -126,6 +126,22 @@ class BrowserProfile(Base, Uuid7Pk, SoftDelete):
             raise BrowserProfileSharedError(site) from error
         return profile
 
+    @classmethod
+    async def get_or_create_own(
+        cls, session: AsyncSession, *, account: Account, host: str
+    ) -> "BrowserProfile":
+        """The profile of ``account`` itself that serves ``host``, which the person signs
+        in to when an agent needs their login. With none, make one with Read only on. It
+        gets the site of the shared profile for the host, so that it serves the same
+        hosts, or else the site of the host."""
+        profile = await cls.lookup(session, account=account, host=host)
+        if profile and not profile.is_shared:
+            return profile
+        site = cls.get_site(host)
+        if profile:
+            site = profile.site
+        return await cls.create(session, account=account, site=site, is_read_only=True)
+
     async def update(self, *, is_read_only: bool) -> None:
         self.is_read_only = is_read_only
         await self.session.flush()

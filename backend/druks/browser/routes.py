@@ -451,13 +451,8 @@ async def browser_sign_in(
             return {"result": NO_PROFILE_MESSAGE.format(site=site, ending=ending)}
         if not person:
             return {"result": NO_PERSON_MESSAGE}
-        if not profile or profile.is_shared:
-            # The person signs in to a profile of their own, as from the card of a chat.
-            # The same site as the shared profile, so that the new one serves the same hosts.
-            site = profile.site if profile else BrowserProfile.get_site(host)
-            profile = await BrowserProfile.create(
-                session, account=person, site=site, is_read_only=True
-            )
+        # The person signs in to a profile of their own, as from the card of a chat.
+        profile = await BrowserProfile.get_or_create_own(session, account=person, host=host)
         return await browser.request_profile(profile)
     # A site can send its page to the sign-in page of another site. The profile and the
     # card are those of the site that the agent opened.

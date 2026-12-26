@@ -196,12 +196,11 @@ class BrowserSession:
         profile = await self._get_profile()
         # The shared profile belongs to no person, so it needs no Allow.
         if workflow and not (profile and profile.is_shared and profile.is_ready):
-            if not profile or profile.is_shared:
-                # The person signs in to a profile of their own, as from the card of a chat.
-                account = await db_session().get(Account, current_account_id.get())
-                profile = await BrowserProfile.create(
-                    db_session(), account=account, site=self.site, is_read_only=True
-                )
+            # The person signs in to a profile of their own, as from the card of a chat.
+            account = await db_session().get(Account, current_account_id.get())
+            profile = await BrowserProfile.get_or_create_own(
+                db_session(), account=account, host=self.site
+            )
             if not profile.is_ready or workflow not in profile.workflows:
                 raise BrowserProfileNeededError(profile.id, profile.site, is_ready=profile.is_ready)
         if profile and profile.is_ready:

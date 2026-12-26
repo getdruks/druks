@@ -1636,11 +1636,8 @@ async def accept_browser_card(
             )
             await session.commit()
             await DBOS.start_workflow_async(deliver, conversation.id)
-        elif not profile or profile.is_shared:
-            site = profile.site if profile else BrowserProfile.get_site(host)
-            profile = await BrowserProfile.create(
-                session, account=account, site=site, is_read_only=True
-            )
+        else:
+            profile = await BrowserProfile.get_or_create_own(session, account=account, host=host)
             await session.commit()
     return profile
 
