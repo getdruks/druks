@@ -78,13 +78,10 @@ from druks.manifests.workflow_pages import list_texts
 from druks.mcp.gateway import routes as gate_routes
 from druks.models import Base
 from druks.notifications.buttons import decode_button
+from druks.notifications.clicks import take_choice
 from druks.notifications.exceptions import AnswerNotAllowedError, InvalidChoiceError
 from druks.notifications.models import Notification
-from druks.notifications.services import (
-    get_rendered_ask,
-    respond_to_notification,
-    validate_in_app_answer,
-)
+from druks.notifications.services import get_rendered_ask, validate_in_app_answer
 from druks.registry import app_registry, get_workflow, service_registry
 from druks.sandbox.datastructures import McpServer
 from druks.sandbox.exceptions import SandboxDownloadError
@@ -3875,6 +3872,86 @@ async def test_approve_gives_the_next_step_the_edited_draft_and_its_approval(run
     assert approval["values"] == {"title": "edited", "message": "Second line."}
 
 
+async def get_reply(engine, run_id: str) -> dict:
+    """The answer that resumed the run, as the event of the answer holds it."""
+    async with get_session(engine) as session:
+        return await session.scalar(
+            select(Event.payload["result"]).where(
+                Event.type == "workflow.running",
+                Event.payload["run"].astext == run_id,
+                Event.payload.has_key("result"),
+            )
+        )
+
+
+async def change_row(engine, row, **values):
+    table = type(row).__table__
+    async with session_scope(engine) as session:
+        await session.execute(update(table).where(table.c.id == row.id).values(**values))
+
+
+async def test_approve_after_a_change_of_the_row_says_that_the_approval_is_not_valid(runtime, box):
+    memo, run, _ = await review_memo(runtime, box, "stale")
+    await change_row(runtime.engine, memo, message="Changed")
+
+    answer = await answer_gate(run, "continue")
+
+    assert answer["message"] == (
+        "The approval of **stale** is not valid: Reply changed while the question was open."
+    )
+    assert (await wait_for_the_end(runtime.engine, run.id)).state == RunState.FINISHED
+    assert (await get_reply(runtime.engine, run.id))["changed_fields"] == {"message": "Reply"}
+    assert (await list_activity(memo))[0]["text"] == (
+        "op@example.com chose Approve. The approval is not valid: Reply changed while the "
+        "question was open."
+    )
+    # The step saves the approval, which reads as empty, so the step that needs it is skipped.
+    [(approval,)] = await list_rows(runtime.engine, type(memo), "approval", id=memo.id)
+    assert approval["by"] == "op@example.com"
+    assert not list_stdins(box, "send")
+
+
+async def test_approve_in_a_message_says_that_the_approval_is_not_valid(runtime, box):
+    memo, run, _ = await review_memo(runtime, box, "stale message")
+    await list_asked(runtime.engine, run.id, 1)
+    await change_row(runtime.engine, memo, message="Changed")
+
+    async with session_scope(runtime.engine) as session:
+        notice = await session.scalar(
+            select(Notification).where(
+                Notification.run_id == run.id, Notification.reason == "gate.parked"
+            )
+        )
+        _, outcome = await take_choice(
+            session,
+            notice.correlation_token,
+            "continue",
+            user="U1",
+            account_id=run.account_id,
+            values={"edit:message": "First"},
+            person="Ana",
+            escape=str,
+        )
+
+    assert outcome.startswith(
+        "Ana chose Approve. The approval is not valid: Reply changed while the question was open."
+    )
+    await wait_for_the_end(runtime.engine, run.id)
+
+
+async def test_approve_names_no_changed_field_when_the_person_changed_its_text(runtime, box):
+    memo, run, _ = await review_memo(runtime, box, "own text")
+    await change_row(runtime.engine, memo, message="Changed")
+
+    answer = await answer_gate(run, "continue", edits={"message": "Mine"})
+
+    assert answer["message"] == "**own text** approved."
+    await wait_for_the_end(runtime.engine, run.id)
+    assert (await get_reply(runtime.engine, run.id))["changed_fields"] == {}
+    [sent] = list_stdins(box, "send")
+    assert sent["record"]["approval"]["by"] == "op@example.com"
+
+
 async def test_reject_names_the_row_in_the_answer(runtime, box):
     memo, run, _ = await review_memo(runtime, box, "Launch video")
     answer = await answer_gate(run, "stop")
@@ -4208,23 +4285,25 @@ async def test_approve_in_a_message_needs_the_text_and_saves_it_with_the_last_an
             values = {}
         token, control = decode_button(button_id)
         with pytest.raises(InvalidChoiceError, match="Reply"):
-            await respond_to_notification(
+            await take_choice(
                 session,
                 token,
-                {"control": control},
-                user_id=None,
+                control,
+                user="U1",
                 account_id=run.account_id,
                 values=values,
-                has_inputs=True,
+                person="Ana",
+                escape=str,
             )
-        await respond_to_notification(
+        await take_choice(
             session,
             token,
-            {"control": control},
-            user_id=None,
+            control,
+            user="U1",
             account_id=run.account_id,
             values={"question:1": "Noon", "edit:message": "See you there."},
-            has_inputs=True,
+            person="Ana",
+            escape=str,
         )
 
     await wait_for_the_end(runtime.engine, run.id)
@@ -4260,23 +4339,25 @@ async def test_a_request_in_a_message_needs_a_note_and_starts_the_next_draft(run
         assert labels == ["Approve", "Request changes", "Reject"]
         token, control = decode_button(button_id)
         with pytest.raises(InvalidChoiceError, match="needs a note"):
-            await respond_to_notification(
+            await take_choice(
                 session,
                 token,
-                {"control": control},
-                user_id=None,
+                control,
+                user="U1",
                 account_id=first.account_id,
                 values={},
-                has_inputs=True,
+                person="Ana",
+                escape=str,
             )
-        await respond_to_notification(
+        await take_choice(
             session,
             token,
-            {"control": control},
-            user_id=None,
+            control,
+            user="U1",
             account_id=first.account_id,
             values={"note": "Shorten it."},
-            has_inputs=True,
+            person="Ana",
+            escape=str,
         )
 
     _, ask = await wait_for_the_ask(runtime.engine, first.id, after=first.input_requested_at)
@@ -7518,6 +7599,17 @@ async def test_an_edit_while_the_run_waits_leaves_the_approval_empty(runtime, bo
     assert not read["record"]["approval"]
     assert "signed" not in read["workflow"]
     assert not await list_ended_runs(runtime, "post_creatives.check_post", post)
+
+
+async def test_approve_names_a_changed_value_that_the_question_cannot_edit(runtime, box):
+    post, run_id, _ = await review_post(runtime, box, "made public")
+    await change_row(runtime.engine, post, public=True)
+
+    await answer_the_ask(runtime.engine, run_id, "continue", {})
+    await wait_for_the_end(runtime.engine, run_id)
+
+    # The cover is still the same file, so it is no changed value.
+    assert (await get_reply(runtime.engine, run_id))["changed_fields"] == {"public": "Public"}
 
 
 async def test_the_cell_and_the_list_show_only_the_person_and_time_while_the_values_match(

@@ -779,6 +779,12 @@ class SubjectActivity(PageBlock):
                 text = f"{person} requested changes."
             elif is_approval and action == "stop":
                 text = f"{person} rejected the {record}."
+            elif is_approval and (changed_fields := answer.get("changed_fields")):
+                labels = ", ".join(changed_fields.values())
+                text = (
+                    f"{person} chose Approve. The approval is not valid: {labels} changed "
+                    "while the question was open."
+                )
             elif is_approval:
                 text = f"{person} approved the {record}."
             elif action == "stop":

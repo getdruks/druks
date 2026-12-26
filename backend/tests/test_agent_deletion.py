@@ -20,9 +20,10 @@ from druks.exceptions import ObjectNotFound, PermissionDenied
 from druks.files import File
 from druks.notifications import constants as notification_constants
 from druks.notifications import outbox
+from druks.notifications.clicks import take_choice
 from druks.notifications.exceptions import AnswerNotAllowedError
 from druks.notifications.models import Notification
-from druks.notifications.services import get_action_request, respond_to_notification
+from druks.notifications.services import get_action_request
 from druks.schedules import service as schedule_service
 from druks.schedules.models import Schedule
 from sqlalchemy import select
@@ -411,12 +412,15 @@ async def test_deleted_chats_close_posted_questions_and_status_but_post_nothing_
     assert "cancel" in show.call_args.kwargs["body"].lower()
     post.assert_not_awaited()
     with pytest.raises(AnswerNotAllowedError, match="agent was deleted"):
-        await respond_to_notification(
+        await take_choice(
             druks_db,
             question.correlation_token,
-            {"control": "1"},
-            user_id="U1",
+            "1",
+            user="U1",
             account_id=owner.id,
+            values={},
+            person="Ana",
+            escape=str,
         )
     with pytest.raises(AnswerNotAllowedError, match="agent was deleted"):
         await get_action_request(druks_db, status.correlation_token, [0], user_id="U1", values={})

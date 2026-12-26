@@ -333,7 +333,7 @@ async def test_click_that_is_not_the_clickers_to_answer_explains_it_to_the_click
     tmp_path, druks_db, slack_card, started, monkeypatch
 ):
     monkeypatch.setattr(
-        "druks.notifications.services.respond_to_notification",
+        "druks.notifications.services.get_open_notification",
         AsyncMock(side_effect=AnswerNotAllowedError("Only the person who started it answers.")),
     )
     body = _interactivity_body(encode_button("token", "approve"))

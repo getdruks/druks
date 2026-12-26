@@ -430,6 +430,7 @@ class Run(Base):
                 result["action"].astext.label("action"),
                 func.nullif(result["note"].astext, "").label("note"),
                 result["answers"].label("answers"),
+                result["changed_fields"].label("changed_fields"),
             )
             .select_from(cls)
             .join(question, question.payload["run"].astext == cls.id)

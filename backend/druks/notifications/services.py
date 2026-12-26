@@ -1,15 +1,11 @@
 import contextlib
 
-from dbos import DBOS
-from pydantic_core import to_json
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from druks import ui
 from druks.accounts.models import Account
-from druks.chat.constants import CLICK_ANSWER_MESSAGE
 from druks.chat.forms import get_answer
 from druks.chat.models import Conversation
-from druks.chat.service import deliver
 from druks.durable.enums import RunState
 from druks.durable.exceptions import ArtifactContentMissing
 from druks.durable.models import Artifact, Run
@@ -20,6 +16,7 @@ from druks.notifications.constants import (
     ACCOUNT_ONLY_MESSAGE,
     APPROVER_ONLY_MESSAGE,
     EDIT_FIELD_PREFIX,
+    NO_ANSWER_MESSAGE,
     NOTE_FIELD,
     NOTE_REQUIRED_MESSAGE,
     OWNER_ONLY_MESSAGE,
@@ -394,6 +391,11 @@ async def validate_in_app_answer(
                 changes[name] = text
         if changes:
             reply["edits"] = changes
+    if control == "continue" and (covered := ask.get("covered_values")):
+        edited = reply.get("edits", {})
+        shown = {name: value for name, value in covered.items() if name not in edited}
+        if changed_fields := await run.workflow.list_changed_fields(session, run, shown):
+            reply["changed_fields"] = changed_fields
     return reply
 
 
@@ -435,108 +437,45 @@ async def get_open_notification(
     return notification, conversation, run
 
 
-async def respond_to_notification(
-    session: AsyncSession,
-    token: str,
-    choice: dict,
-    *,
-    user_id: str | None,
-    account_id: str | None,
-    values: dict | None = None,
-    has_inputs: bool = False,
-) -> Notification:
-    """Answer the notification with a click by ``user_id``, whose account is
-    ``account_id``, or with a link, which names nobody. In a chat, only its person answers.
-    A click on the question of the chat's agent goes to the agent as the person's message.
-    So does a click on a run's control that needs more, when its message shows no inputs.
-    The chat's channel then has none, or the notification holds none.
+async def check_ask(run: Run) -> dict:
+    """The ask that ``run`` waits on, when a notification answers it. Raises
+    InvalidChoiceError when a person answers it on its source."""
+    ask = await run.get_ask()
+    if ask.get("presentation") != "in_app":
+        # A person answers an external gate on its source (a PR review, a ticket
+        # comment), through the webhook paths, never through a notification. An
+        # ask that does not declare in_app takes no answer here either. get_ask
+        # dispatches on the same declared key.
+        raise InvalidChoiceError("This notification is informational. Answer it on its source.")
+    return ask
 
-    A click carries ``values``, the answers in the inputs of its message keyed by field name.
-    A form takes them only when its fields take them. With ``has_inputs``, the click
-    comes from a channel that shows a run's inputs. The answers and the note are then
-    those of the inputs that the notification holds. When it holds a note input, a
-    control that needs a note takes no empty note."""
-    notification, conversation, run = await get_open_notification(session, token, user_id=user_id)
-    ask = {}
-    if run:
-        ask = await run.get_ask()
-        if ask.get("presentation") != "in_app":
-            # A person answers an external gate on its source (a PR review, a ticket
-            # comment), through the webhook paths, never through this path. An
-            # ask that does not declare in_app takes no answer here either. get_ask
-            # dispatches on the same declared key.
-            raise InvalidChoiceError("This notification is informational. Answer it on its source.")
-    elif not conversation or not (notification.actions or notification.fields):
-        # Without a run, only the question of a chat's agent takes an answer.
-        raise InvalidChoiceError(
-            "This notification takes no answer. Answer only a notification that offers a "
-            "choice or a field."
-        )
-    control = choice["control"]
-    if conversation:
-        # Druks checks the answers before the claim. A wrong answer thus leaves the form open.
-        if not run and notification.fields:
-            answer = get_answer(notification.fields, values or {})
-        else:
-            answer = notification.get_action(control)["label"]
-        if not run or (
-            not (conversation.channel.has_inputs and notification.fields)
-            and ((await get_offered_control(ask, control))["note_required"] or ask["questions"])
-        ):
-            # A click on the agent's question goes to the chat's agent as the person's
-            # message. So does a click on a control that needs more, from a message with no
-            # inputs.
-            if not await notification.mark_acknowledged():
-                raise AlreadyAcknowledgedError()
-            await conversation.create_message(session, answer)
-            await session.commit()
-            await DBOS.start_workflow_async(deliver, conversation.id)
-            return notification
-        # The person of the chat answers its run as the chat's account.
-        account_id = conversation.account_id
-    answers, note = choice.get("answers", {}), choice.get("note", "")
-    edits = {}
-    has_note_input = False
-    if has_inputs:
-        names = [field["name"] for field in notification.fields or []]
-        if control == "continue":
-            # A channel can leave an empty input out of a click, so a text that the click
-            # lacks is empty. The answer that the message kept is the text of the question.
-            edits = {
-                name.removeprefix(EDIT_FIELD_PREFIX): values.get(name, "")
-                for name in names
-                if name.startswith(EDIT_FIELD_PREFIX)
-            }
-        values = notification.get_values(values)
-        answers = {
-            name.removeprefix(QUESTION_FIELD_PREFIX): value
-            for name in names
-            if name.startswith(QUESTION_FIELD_PREFIX) and (value := values.get(name, "").strip())
-        }
-        has_note_input = NOTE_FIELD in names
-        if has_note_input:
-            note = values.get(NOTE_FIELD, "").strip()
-    resume_payload = await validate_in_app_answer(
-        session,
-        run,
-        account_id=account_id,
-        control=control,
-        answers=answers,
-        edits=edits,
-        note=note,
-        has_note_input=has_note_input,
-    )
+
+async def answer_run(notification: Notification, run: Run, reply: dict) -> None:
+    """Claim the notification, then answer its run with ``reply``. Raises when the
+    notification or the round of the run has an answer already."""
     # Claim first. After the run resumes, close_notifications closes each message of the
-    # question that is still open. This one must show the click instead.
+    # question that is still open. This one must show the answer instead.
     if not await notification.mark_acknowledged():
         raise AlreadyAcknowledgedError()
-    if not await run.resume(**resume_payload):
+    if not await run.resume(**reply):
         # An answer from another place took the round, so this message closes.
         raise StaleRoundError()
-    if notification.conversation_id:
-        await conversation.create_message(
-            session,
-            CLICK_ANSWER_MESSAGE.format(run=run.id, answer=to_json(resume_payload).decode()),
-            is_internal=True,
-        )
-    return notification
+
+
+async def respond_to_notification(session: AsyncSession, token: str, choice: dict) -> None:
+    """Answer the notification of ``token`` through its link. A link names nobody, so it
+    answers a run and never a chat."""
+    notification, _, run = await get_open_notification(session, token, user_id=None)
+    if not run:
+        raise InvalidChoiceError(NO_ANSWER_MESSAGE)
+    await check_ask(run)
+    reply = await validate_in_app_answer(
+        session,
+        run,
+        account_id=None,
+        control=choice["control"],
+        answers=choice.get("answers", {}),
+        edits={},
+        note=choice.get("note", ""),
+    )
+    await answer_run(notification, run, reply)

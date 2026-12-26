@@ -141,6 +141,23 @@ async def test_done_pages_past_a_notice_and_an_unnamed_answer_in_the_same_second
     assert (earlier["id"], earlier["username"]) == (answer["id"], None)
 
 
+async def test_done_names_the_changed_fields_of_an_approval_that_is_not_valid(
+    client, summarize, monkeypatch
+):
+    reply = {
+        "action": "continue",
+        "answered_by": "op@example.com",
+        "changed_fields": {"body": "Body"},
+    }
+    monkeypatch.setattr(DBOS, "recv_async", AsyncMock(return_value=reply))
+    await AskReply.wait(
+        input_request={"presentation": "in_app", "label": "Approve?", "approves": "approval"}
+    )
+
+    [item] = done(client)["items"]
+    assert item["changedFields"] == {"body": "Body"}
+
+
 async def test_done_includes_a_workflow_file_without_a_row(
     manifests, client, druks_db, direct_steps, monkeypatch
 ):

@@ -2360,9 +2360,12 @@ save no text and no approval. Druks compares files by id.
 While the values match, a template reads `record.approval.by` as the username
 and `record.approval.at` as the time in UTC. A script reads the same two
 values. If any value differs, the approval reads as empty, even if the change
-came while the person read the question. A change to or from an empty
-approval counts as a change of `Placement.approval`. Put `needs` on the step
-too so that Druks checks the approval again when the step starts.
+came while the person read the question. If a value of the row changed while
+the question was open, and the person did not change that text in the question,
+Approve tells the person that the approval is not valid and names each field
+that changed. Activity and **Done** in the Inbox say the same. A change to or
+from an empty approval counts as a change of `Placement.approval`. Put `needs`
+on the step too so that Druks checks the approval again when the step starts.
 
 Only the answer can give the field an approval. A script can empty it with
 an output named `approval` and the answer `{"approval": null}`.

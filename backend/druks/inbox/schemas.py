@@ -88,6 +88,7 @@ class InboxAnswer(Schema):
     action: str | None
     note: str | None
     answers: dict[str, str]
+    changed_fields: dict[str, str]
 
 
 class InboxDonePage(Schema):

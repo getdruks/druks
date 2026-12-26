@@ -354,6 +354,7 @@ async def list_answers(
                     "editable_texts": ask.get("editable_texts", []),
                     "is_approval": bool(ask.get("approves")) or row.action == "approve",
                     "answers": row.answers or {},
+                    "changed_fields": row.changed_fields or {},
                 }
             )
         )

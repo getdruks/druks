@@ -35,6 +35,7 @@ from druks.durable.engine import (
 from druks.durable.enums import RunState
 from druks.models import StoredSubject
 from druks.notifications import constants, outbox
+from druks.notifications.clicks import take_choice
 from druks.notifications.constants import CLOSE_QUESTION_WORKFLOW, CLOSED_MESSAGE
 from druks.notifications.exceptions import (
     AlreadyAcknowledgedError,
@@ -1069,17 +1070,28 @@ async def test_a_cancelled_run_closes_the_question_s_message(runtime, deliver_sp
 
 
 async def _respond_in_own_session(
-    runtime, token, choice, *, user_id=None, account_id=None, **click
+    runtime, token, choice, *, user=None, account_id=None, values=None
 ) -> None:
+    """Answer through the link, or with the click of ``user`` when the test names one."""
     # The answer binds a session of its own in the scoped registry, as a request has. A
     # TestClient portal loop poisons the module's shared executor when it drives DBOS's
     # send.
     session = get_session(runtime.engine)
     db_session.registry.set(session)
     try:
-        await respond_to_notification(
-            session, token, choice, user_id=user_id, account_id=account_id, **click
-        )
+        if user:
+            await take_choice(
+                session,
+                token,
+                choice["control"],
+                user=user,
+                account_id=account_id,
+                values=values or {},
+                person="Ana",
+                escape=str,
+            )
+        else:
+            await respond_to_notification(session, token, choice)
         await session.commit()
     finally:
         await db_session.remove()
@@ -1174,9 +1186,8 @@ async def test_a_slack_chat_s_review_offers_its_buttons_in_its_thread(runtime, d
         runtime,
         in_thread.correlation_token,
         {"control": "request_changes"},
-        user_id="U1",
+        user="U1",
         values={"question:q1": "postgres", "note": "Use a queue."},
-        has_inputs=True,
     )
     await _wait_run(runtime, workflow_id, lambda run: run.state == RunState.FINISHED)
     # The person of the chat answers as the chat's account.
@@ -1241,10 +1252,10 @@ async def test_a_review_asks_its_approver_and_only_their_answer_resumes_it(runti
     token = notification.correlation_token
     with pytest.raises(AnswerNotAllowedError):
         await _respond_in_own_session(
-            runtime, token, {"control": "approve"}, user_id="U1", account_id=requester_id
+            runtime, token, {"control": "approve"}, user="U1", account_id=requester_id
         )
     await _respond_in_own_session(
-        runtime, token, {"control": "approve"}, user_id="U2", account_id=approver_id
+        runtime, token, {"control": "approve"}, user="U2", account_id=approver_id
     )
 
     await _wait_run(runtime, workflow_id, lambda run: run.state == RunState.FINISHED)
@@ -1278,7 +1289,7 @@ async def test_a_chat_of_the_approver_s_own_account_asks_in_the_chat(runtime, de
     ]
     assert (notification.account_id, notification.conversation_id) == (None, conversation_id)
     await _respond_in_own_session(
-        runtime, notification.correlation_token, {"control": "approve"}, user_id="U1"
+        runtime, notification.correlation_token, {"control": "approve"}, user="U1"
     )
     await _wait_run(runtime, workflow_id, lambda run: run.state == RunState.FINISHED)
 
