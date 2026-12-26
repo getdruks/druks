@@ -22,7 +22,7 @@ def _provider(tmp_path, *, payload, headers=None):
 def _issue(*, key="IT-12", status="Open", project="acme-app", labels=()):
     return {
         "issue": {
-            "id": "10042",
+            "id": 10042,
             "key": key,
             "fields": {
                 "status": {"name": status},
