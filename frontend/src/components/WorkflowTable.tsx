@@ -8,10 +8,8 @@ import { STATE_NOTES, workflowLabel } from '../lib/workflows'
 import { RunStateLabel, StartWhen } from './WorkflowParts'
 import '../workflows.css'
 
-/** The workflows that a person starts. With ``personal``, each row has their own last run. */
-export function StartWorkflows({ rows, personal = false }: { rows: WorkflowRow[], personal?: boolean }) {
-  const shown = personal ? rows.map((row) => ({ ...row, runs: row.yourLastRun ? [row.yourLastRun] : [] })) : rows
-  return <WorkflowTable id="yours" title="Start a workflow" rows={shown} columns={[['Workflow', 52], ['Inputs', 24], [personal ? 'Your last run' : 'Latest run', 20.5]]} cells={(row) => [
+export function StartWorkflows({ rows }: { rows: WorkflowRow[] }) {
+  return <WorkflowTable id="yours" title="Start a workflow" rows={rows} columns={[['Workflow', 52], ['Inputs', 24], ['Latest run', 20.5]]} cells={(row) => [
     <td key="inputs">{row.manifest.inputs?.map((input) => (input.label ?? workflowLabel(input.name)) + (input.optional ? ' (optional)' : '')).join(', ') || 'None'}</td>,
     <LatestRun key="latest" row={row} />,
   ]} />

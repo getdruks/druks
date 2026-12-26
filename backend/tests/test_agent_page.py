@@ -41,7 +41,7 @@ async def page_agent(druks_db):
     return agent, owner
 
 
-async def test_waiting_matches_the_dashboard(tmp_path: Path, druks_db, page_agent):
+async def test_waiting_matches_the_inbox(tmp_path: Path, druks_db, page_agent):
     agent, default = page_agent
     viewer = await Account.get_or_create(druks_db, "viewer@example.com")
     other = await Account.get_or_create(druks_db, "other@example.com")
@@ -78,11 +78,11 @@ async def test_waiting_matches_the_dashboard(tmp_path: Path, druks_db, page_agen
     await druks_db.flush()
     headers = {IDENTITY_HEADER: viewer.username}
     with header_client(tmp_path) as client:
-        overview = client.get("/api/dashboard/overview", headers=headers).json()
+        inbox = client.get("/api/dashboard/inbox", headers=headers).json()
         waiting = client.get(f"/api/agents/{agent.id}/waiting", headers=headers).json()
     assert {row["id"] for row in waiting} == expected
     assert all(row["inputRequest"]["label"] == "Approve?" for row in waiting)
-    assert {row["run"] for row in overview["needsYou"]["rows"]} == expected
+    assert {row["run"] for row in inbox} == expected
 
 
 async def test_each_item_of_a_schedule_shows_its_latest_result_and_pages_its_runs(

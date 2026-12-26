@@ -17,12 +17,12 @@ export const PagesContext = createContext<{
   editHref?: string
   cancelHref?: string
   question?: {
-    position: number
-    total: number
+    position?: number
+    total?: number
     previous?: string
     next?: string
     /** Called after Druks accepts an answer, with the sentence that Druks gives for it. */
-    onAnswer: (message: string) => Promise<void>
+    onAnswer: (message: string) => void | Promise<void>
   }
   /** The path of the page, when the browser's address is not the page's own. */
   path?: string

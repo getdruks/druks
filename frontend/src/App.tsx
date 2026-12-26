@@ -33,7 +33,7 @@ import { useRawLocation } from './lib/useRawLocation'
 import { ScreenWakeLockContext, useScreenWakeLock } from './lib/useScreenWakeLock'
 import { EventsPage } from './pages/EventsPage'
 import { RunPage } from './pages/RunPage'
-import { DashboardPage } from './pages/DashboardPage'
+import { InboxPage } from './pages/InboxPage'
 import { ChatPage } from './pages/ChatPage'
 import { LoginWindowPage } from './pages/LoginWindowPage'
 import { StepPage } from './pages/StepPage'
@@ -204,7 +204,6 @@ function AppShell({
   })
   const onboardingPath = unfinishedOnboardingPath(identity.data)
   const chatPath = onboardingPath ?? '/chat'
-  // The Dashboard has nothing for a person with no model, so it opens Set up Druks.
   const setupPath = identity.data?.onboardedAt ? undefined : onboardingPath
   const waitingQuery = useQuery({ ...dashboardWaitingQuery, ...dashboardPoll })
   const rosterQuery = useQuery({
@@ -392,14 +391,7 @@ function AppShell({
         <AppPathContext.Provider value={appPath}>
           <Switch>
             <Route path="/">
-              {setupPath ? <Redirect to={setupPath} replace /> : (
-                <DashboardPage
-                  isAdmin={account.role === 'admin'}
-                  apps={
-                    rosterQuery.data?.filter((entry) => !entry.builtin).map((entry) => entry.name) ?? []
-                  }
-                />
-              )}
+              {setupPath ? <Redirect to={setupPath} replace /> : <InboxPage apps={rosterQuery.data} />}
             </Route>
             <Route path="/apps/:name/settings/:tab?">
               {(params) => (
@@ -532,7 +524,7 @@ function AppShell({
           waiting={waitingQuery.data}
           roster={rosterQuery}
           openApp={openApp}
-          isHome={location === '/'}
+          isInbox={location === '/'}
           isActivity={isActivity}
           isStudio={isStudio}
           isChat={isChat || isChatSettings}

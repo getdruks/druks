@@ -93,9 +93,7 @@ START_RESULTS_MESSAGE = (
     "[Internal: Druks used these tools for the person. Do not use them again for the same "
     "request.\n{results}]"
 )
-UNKNOWN_START_MESSAGE = (
-    "Druks does not know if this started. Look at the Dashboard before you try again."
-)
+UNKNOWN_START_MESSAGE = "Druks does not know if this started. Check Activity before you try again."
 # Druks tells a run's conversation how the run ended with one of these templates.
 RESULT_MESSAGE = "[Internal: Run {run} ended. Its result:\n{result}]"
 NO_RESULT_MESSAGE = "[Internal: Run {run} ended with no result. Tell the person it is done.]"

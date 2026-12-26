@@ -9,7 +9,12 @@ export const dashboardWaitingQuery = {
   queryFn: () => api.dashboardWaiting(),
 }
 
+export const inboxQuery = {
+  queryKey: ['dashboard', 'inbox'],
+  queryFn: () => api.inboxQuestions(),
+}
+
 export function refreshDashboard(client: QueryClient) {
   void client.invalidateQueries({ queryKey: dashboardWaitingQuery.queryKey })
-  void client.invalidateQueries({ queryKey: ['dashboard', 'overview'] })
+  void client.invalidateQueries({ queryKey: inboxQuery.queryKey })
 }

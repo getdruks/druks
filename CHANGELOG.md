@@ -52,6 +52,8 @@ while Druks is pre-1.0, a minor bump may break compatibility.
 
 ### Changed
 
+- Druks opens on the Inbox, in place of Home and the Dashboard. The tab Needs
+  you lists each question for you, and you answer a question on its card.
 - Activity and Usage move from the Studio column to a tile of their own in the
   dock, Activity.
 - The Studio tile opens Agents. The map is a page of its own in the Studio

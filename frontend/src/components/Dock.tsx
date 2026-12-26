@@ -1,7 +1,7 @@
 import { useEffect, useRef, useState, type RefObject } from 'react'
 import type { UseQueryResult } from '@tanstack/react-query'
 import {
-  Activity, ChevronDown, ChevronUp, GripVertical, House, LayoutGrid, MessageSquare,
+  Activity, ChevronDown, ChevronUp, GripVertical, Inbox, LayoutGrid, MessageSquare,
   PencilRuler, Pin, Search,
 } from 'lucide-react'
 import { Link, useLocation } from 'wouter'
@@ -70,7 +70,7 @@ export function Dock({
   waiting,
   roster,
   openApp,
-  isHome,
+  isInbox,
   isChat,
   isActivity,
   isStudio,
@@ -86,7 +86,7 @@ export function Dock({
   waiting: DashboardWaitingCounts | undefined
   roster: UseQueryResult<App[]>
   openApp?: App
-  isHome: boolean
+  isInbox: boolean
   isChat: boolean
   isActivity: boolean
   isStudio: boolean
@@ -185,9 +185,9 @@ export function Dock({
   return (
     <>
       <nav className="nv-dock" aria-label="Dock">
-        <Link href="/" className="nv-tile" aria-current={isHome ? 'page' : undefined}>
-          <i aria-hidden="true"><House size={18} /></i>
-          Home
+        <Link href="/" className="nv-tile" aria-current={isInbox ? 'page' : undefined}>
+          <i aria-hidden="true"><Inbox size={18} /></i>
+          Inbox
           <WaitingCount count={waiting?.total} />
         </Link>
         <Link href={chatPath} className="nv-tile" aria-current={isChat ? 'page' : undefined}>

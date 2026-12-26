@@ -367,7 +367,7 @@ class Run(Base):
 
     @classmethod
     def needs_answer_from(cls, account: Account) -> sqlalchemy.ColumnElement:
-        """The Dashboard's waiting rule, including unattended work of the default account."""
+        """The waiting rule of the Inbox, including unattended work of the default account."""
         approver = cls.input_request["approver"].as_string()
         return sqlalchemy.and_(
             cls.is_visible_to(account),
@@ -751,7 +751,7 @@ class Run(Base):
 
     @classmethod
     def get_dashboard_runs(cls, account: Account, workflows: Sequence[str]) -> sqlalchemy.Subquery:
-        """The runs of ``workflows`` that the Dashboard of ``account`` counts and lists:
+        """The runs of ``workflows`` that the Inbox of ``account`` counts and lists:
         each question for them, and the work and the failures that ``is_owned_by``
         gives them."""
         runs = cls.get_open_subjects(
