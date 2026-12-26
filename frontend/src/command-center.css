@@ -35,7 +35,7 @@
   flex: none;
   height: 67px;
   gap: 3px;
-  width: 70px;
+  width: 72px;
   padding-top: 3px;
   border-radius: 10px;
   font-size: 10.5px;
@@ -45,11 +45,11 @@
   text-decoration: none;
 }
 .nv-tile > i { flex: none; display: grid; place-items: center; width: 36px; height: 36px; border-radius: 10px; }
-.nv-tile > span { display: -webkit-box; -webkit-box-orient: vertical; -webkit-line-clamp: 2; overflow: hidden; overflow-wrap: anywhere; max-width: 100%; }
+.nv-tile > span { display: -webkit-box; -webkit-box-orient: vertical; -webkit-line-clamp: 2; overflow: hidden; text-overflow: ellipsis; max-width: 100%; }
 .nv-tile > .nv-count {
   position: absolute;
   top: -2px;
-  right: -2px;
+  right: -1px;
   box-sizing: content-box;
   min-width: 16px;
   height: 16px;

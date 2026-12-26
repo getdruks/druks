@@ -9,7 +9,7 @@
 
 .ib > div { min-width: 0; overflow: auto; }
 .ib .druks-tabs { display: flex; margin: 0; padding: 0 8px; }
-.ib-n { color: var(--druks-color-text-tertiary); font-weight: 400; }
+.ib-n { margin-left: 4px; color: var(--druks-color-text-tertiary); font-weight: 400; }
 .ib .dim { margin: 0; padding: 16px; font-size: 13px; }
 .ib-item {
   display: block;
