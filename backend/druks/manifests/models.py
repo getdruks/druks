@@ -2,7 +2,7 @@ import sys
 from collections.abc import Sequence
 from datetime import UTC, datetime, timedelta
 from decimal import Decimal
-from typing import Any, ClassVar, Self
+from typing import ClassVar, Self
 
 from sqlalchemy import (
     ColumnElement,
@@ -46,7 +46,7 @@ class WatcherPosition(Base):
     secret_id: Mapped[str] = mapped_column(
         ForeignKey("vault.id", ondelete="CASCADE"), primary_key=True
     )
-    position: Mapped[Any] = mapped_column(JSONB(none_as_null=True), nullable=True)
+    position = mapped_column(JSONB(none_as_null=True), nullable=True)
     run_id: Mapped[str]
     updated_at: Mapped[datetime] = mapped_column(default=Base.utc_now, onupdate=Base.utc_now)
 

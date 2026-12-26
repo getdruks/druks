@@ -28,7 +28,7 @@ const STEP_RECORDING_SECONDS = 60;
 const PAUSE_RECORDING_SECONDS = 10;
 // A long scroll stops this many times at most, so it ends before Druks stops waiting.
 const SCROLL_STOPS = 20;
-// The egress proxy. druks writes it for the launches its proxy scope covers.
+// The egress proxy. Druks writes it for the launches its proxy scope covers.
 // It can hold a password, so it comes as a file and never enters an environment.
 // With no file, the browser uses the box IP.
 const PROXY_PATH = path.join(SESSION_ROOT, "proxy");
@@ -44,7 +44,7 @@ const isReadOnly = process.env.DRUKS_BROWSER_READ_ONLY === "1";
 // for such a browser: the site of each read-only login that the browser starts with.
 // session-state adds the domains of a read-only login that the browser gets later.
 const readOnlySites = JSON.parse(process.env.DRUKS_BROWSER_READ_ONLY_SITES || "null");
-// The client druks starts beside Chrome for a borrow. It answers only this token
+// The client Druks starts beside Chrome for a borrow. It answers only this token
 // and opens only the session's site. The site "*" is each host, for a session with no site.
 const client = process.env.DRUKS_BROWSER_CLIENT;
 const clientToken = process.env.DRUKS_BROWSER_CLIENT_TOKEN;
@@ -65,7 +65,7 @@ if (!["--headed", "--headless"].includes(mode)) {
   console.error("usage: session-launch --headed|--headless");
   process.exit(2);
 }
-const headless = mode === "--headless";
+const isHeadless = mode === "--headless";
 
 let requestShutdown;
 const shutdownRequested = new Promise((resolve) => {
@@ -84,11 +84,11 @@ function startProxyRelay(proxy) {
       `Chrome cannot send a password to a ${proxy.protocol}// proxy. Use an http or https proxy.`,
     );
   }
-  const client = proxy.protocol === "https:" ? https : http;
+  const transport = proxy.protocol === "https:" ? https : http;
   const credentials = `${decodeURIComponent(proxy.username)}:${decodeURIComponent(proxy.password)}`;
   const authorization = `Basic ${Buffer.from(credentials).toString("base64")}`;
   const forward = (request) =>
-    client.request({
+    transport.request({
       host: proxy.hostname,
       port: proxy.port,
       method: request.method,
@@ -154,12 +154,12 @@ async function startDisplay() {
   }
 }
 
-async function debuggerVersion(chrome) {
+async function waitForChrome(chrome) {
   const deadline = Date.now() + 20000;
   while (Date.now() < deadline && chrome.exitCode === null && chrome.signalCode === null) {
     const response = await fetch(`${CDP_URL}/json/version`).catch(() => undefined);
     if (response?.ok) {
-      return response.json();
+      return;
     }
     await new Promise((resolve) => setTimeout(resolve, 100));
   }
@@ -250,7 +250,7 @@ function sendCdp(webSocketUrl, method, params) {
   });
 }
 
-const sleep = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
+const sleep = (milliseconds) => new Promise((resolve) => setTimeout(resolve, milliseconds));
 
 // The part of the screen that shows the page. The window must show a blank page, which
 // has no scrollbars. The address bar is not recorded: an address can hold a secret.
@@ -324,9 +324,10 @@ async function startScreenRecording(area, seconds) {
     }
     const data = fs.readFileSync(file);
     fs.rmSync(file);
-    const last = (name) => Number(progress.slice(progress.lastIndexOf(`${name}=`)).match(/\d+/)[0]);
-    if (last("frame") > 1) {
-      const duration = last("out_time_us") / 1e6;
+    const getLastValue = (name) =>
+      Number(progress.slice(progress.lastIndexOf(`${name}=`)).match(/\d+/)[0]);
+    if (getLastValue("frame") > 1) {
+      const duration = getLastValue("out_time_us") / 1e6;
       return { startedAt, duration, data: data.toString("base64") };
     }
   }
@@ -338,7 +339,7 @@ async function startScreenRecording(area, seconds) {
 // since the last one.
 async function startRecorder() {
   // A browser without a screen has no pointer and nothing to record.
-  const area = headless
+  const area = isHeadless
     ? undefined
     : await getPageArea().catch((error) => console.error(error.stack));
   // Xvfb starts with the pointer in the middle.
@@ -360,12 +361,12 @@ async function startRecorder() {
     // The screen shows only Chrome's blank tab until the first page opens. PinchTab loads
     // that page in a tab behind it.
     if (area && tabId) {
-      const last = current;
+      const previous = current;
       // The next one runs before the last one stops, so no moment is lost.
       current = await startScreenRecording(area, seconds);
-      if (last) {
+      if (previous) {
         // A lost screen recording must not end the browser.
-        finished.push(last.stop().catch((error) => console.error(error.stack)));
+        finished.push(previous.stop().catch((error) => console.error(error.stack)));
       }
     }
   }
@@ -617,7 +618,7 @@ async function main() {
       // The read-only route cannot reach a shared worker, so it never starts.
       args.push("--disable-shared-workers");
     }
-    if (headless) {
+    if (isHeadless) {
       args.push("--headless=new");
     } else {
       await startDisplay();
@@ -653,7 +654,7 @@ async function main() {
       chrome.once("exit", resolve);
     });
     chromeExit.then(requestShutdown);
-    await debuggerVersion(chrome);
+    await waitForChrome(chrome);
 
     // Playwright attaches here, before a site opens. session-state attaches again
     // for the moment that it adds or reads a login. At each other time, the window
@@ -718,7 +719,7 @@ async function main() {
 
     fs.writeFileSync(
       READY_PATH,
-      `${JSON.stringify({ cdp: CDP_URL, headless })}\n`,
+      `${JSON.stringify({ cdp: CDP_URL, headless: isHeadless })}\n`,
       { mode: 0o600 },
     );
 

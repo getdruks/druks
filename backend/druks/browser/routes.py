@@ -252,9 +252,9 @@ async def save_login_window(
     account: Account = Depends(current_session_account),
 ) -> None:
     """Store the window's state as the login of the profile. ``messageId`` names the
-    reply whose card opened the window: the person then accepts that card again, now with a Ready
-    profile, so its agent goes on. ``runId`` names the workflow whose question opened
-    the window: the save is the answer, so the workflow goes on."""
+    reply whose card opened the window: the person then accepts that card again, now
+    with a Ready profile, so its agent goes on. ``runId`` names the workflow whose
+    question opened the window: the save is the answer, so the workflow goes on."""
     profile = await BrowserProfile.get_for_account(session, profile_id, account)
     window = await LoginWindow.get_for_profile(profile.id)
     await window.save(profile)
@@ -398,9 +398,8 @@ async def browser_navigate(
     async with browser.pinchtab() as pinchtab:
         page = await pinchtab.navigate(url)
         address = urlsplit(page["url"])
-        page |= await browser.record(
-            pinchtab, f"Opened {address.hostname or browser.site or ''}{address.path}"
-        )
+        host = address.hostname or browser.site or ""
+        page |= await browser.record(pinchtab, f"Opened {host}{address.path}")
     if profile and profile.is_ready and profile.is_read_only:
         page["readOnly"] = READ_ONLY_MESSAGE
     if profile and not profile.is_ready:

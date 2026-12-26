@@ -363,10 +363,10 @@ async def get_sandbox(
                 return await attach_sandbox(session, identity), identity
         # One sandbox per account and scope: a sandbox with other secrets gives way to
         # the new one.
-        if previous := await SandboxIdentity.lookup(
+        if previous_identity := await SandboxIdentity.lookup(
             session, account_id=account_id, run_id=None, scoped_to=scoped_to
         ):
-            await sandbox_client.release(host_id=previous.host_id)
+            await sandbox_client.release(host_id=previous_identity.host_id)
         template = await get_template_id(Bridge.sandbox)
         identity, entries = await SandboxIdentity.create(
             session,
@@ -864,14 +864,14 @@ async def send_turn(
         # left, so only this record says it must leave the box. Nothing else in the
         # folder is touched.
         record = f"{folder}.delivered"
-        delivered = {
+        delivered_skills = {
             name for name in (await host.exec(["cat", record])).stdout.splitlines() if name
         }
-        if dropped := delivered - set(skills):
-            await host.exec(["rm", "-rf", *(f"{folder}/{name}" for name in sorted(dropped))])
+        if dropped_skills := delivered_skills - set(skills):
+            await host.exec(["rm", "-rf", *(f"{folder}/{name}" for name in sorted(dropped_skills))])
         if skills:
             await host.upload_dir(local=get_settings().skills_dir, remote=folder, members=skills)
-        if delivered != set(skills):
+        if delivered_skills != set(skills):
             await host.exec(["sh", "-c", 'printf "%s\\n" "$@" > "$0"', record, *skills])
     server = get_druks_mcp_server(allowed_tools=())
     account_type = conversation.account.kind
@@ -934,17 +934,17 @@ async def send_turn(
     messages = []
     # A web turn takes one message of the person. A channel's turn takes all that wait, up to
     # the next command, which Druks answers itself.
-    collect_pending = bool(conversation.connection)
+    is_collecting = bool(conversation.connection)
     for pending in await conversation.list_pending_messages(session):
         if pending.state == MessageState.DEFERRED or pending.id == message.id:
             messages.append(pending)
-        elif collect_pending:
+        elif is_collecting:
             if (
                 account_type == AccountKind.OPERATOR
                 and not pending.is_internal
                 and pending.body.lstrip().startswith("!")
             ):
-                collect_pending = False
+                is_collecting = False
             else:
                 messages.append(pending)
     notes = []
@@ -978,7 +978,7 @@ async def send_turn(
         turn.model = config.model
         turn.subscription_id = config.subscription.id if config.subscription else None
     # What the person writes answers the agent's open questions, so their buttons go.
-    if any(not delivered.is_internal for delivered in delivered_messages):
+    if any(not delivered_message.is_internal for delivered_message in delivered_messages):
         await close_questions(session, conversation.id)
     await session.commit()
     if delivered_messages:
@@ -1020,13 +1020,13 @@ async def upload_file(
     try:
         conversation_root = f"{get_work_root(host.ssh_username)}/chat/{conversation.id}"
         # The poster names the file. Only the base name joins the sandbox path.
-        remote = f"{conversation_root}/files/{file_id}/{PurePosixPath(name).name}"
-        with tempfile.NamedTemporaryFile() as staged:
-            await asyncio.to_thread(Path(staged.name).write_bytes, content)
-            await host.upload_file(local=Path(staged.name), remote=remote)
+        remote_path = f"{conversation_root}/files/{file_id}/{PurePosixPath(name).name}"
+        with tempfile.NamedTemporaryFile() as staged_file:
+            await asyncio.to_thread(Path(staged_file.name).write_bytes, content)
+            await host.upload_file(local=Path(staged_file.name), remote=remote_path)
     finally:
         await host.aclose()
-    return remote
+    return remote_path
 
 
 async def get_turn_content(
@@ -1061,12 +1061,12 @@ async def get_turn_content(
             elif not file.content_type.startswith("audio/"):
                 # The sender names the file. Only the base name joins the sandbox path.
                 name = PurePosixPath(file.name).name
-                remote = f"{conversation_root}/files/{file.id}/{name}"
-                await host.upload_file(local=get_file_storage().path(file.id), remote=remote)
+                remote_path = f"{conversation_root}/files/{file.id}/{name}"
+                await host.upload_file(local=get_file_storage().path(file.id), remote=remote_path)
                 blocks.append(
                     {
                         "type": "resource_link",
-                        "uri": PurePosixPath(remote).as_uri(),
+                        "uri": PurePosixPath(remote_path).as_uri(),
                         "name": name,
                         "mimeType": file.content_type,
                     }
@@ -1095,7 +1095,7 @@ async def _interrupt_turn(
     messages = await conversation.end_turn(session, MessageState.INTERRUPTED)
     person_messages = [message for message in messages if not message.is_internal]
     if person_messages and not await conversation.is_held(session):
-        newest = max(person_messages, key=lambda message: (message.created_at, message.id))
+        newest_message = max(person_messages, key=lambda message: (message.created_at, message.id))
         # Only an operator can change a credential, so only they get the cause and its link.
         is_operator = conversation.account.kind == AccountKind.OPERATOR
         # A missing bridge state names no harness.
@@ -1114,7 +1114,7 @@ async def _interrupt_turn(
                 session,
                 body=cause or INTERRUPTED_MESSAGE,
                 role=MessageRole.ASSISTANT,
-                reply_to=newest,
+                reply_to=newest_message,
             )
             if conversation.connection:
                 await queue_reply(session, reply)
@@ -1190,8 +1190,8 @@ async def follow_turn(
                 await session.commit()
                 await reset_live_stream(conversation.id)
                 return
-            saved = await redis.get(position_key)
-            position = json.loads(saved) if saved else {}
+            saved_position = await redis.get(position_key)
+            position = json.loads(saved_position) if saved_position else {}
             after = position["sequence"] if position.get("epoch") == status["epoch"] else 0
             events = await bridge.events(conversation.id, after)
             if conversation.kind == ConversationKind.PREVIEW:
@@ -1276,19 +1276,19 @@ async def finish_turn(
     state = MessageState(status["status"])
     await conversation.end_turn(session, state)
     redis = get_client()
-    saved = await redis.get(question_key(conversation.id, message.id))
-    shown = await redis.get(blocks_key(conversation.id, message.id))
+    saved_question = await redis.get(question_key(conversation.id, message.id))
+    saved_blocks = await redis.get(blocks_key(conversation.id, message.id))
     ask, blocks = {}, None
-    unconfirmed = []
+    unconfirmed_entries = []
     # A turn that the person stopped asks nothing and shows nothing.
     if state == MessageState.REPLIED:
-        unconfirmed = [json.loads(entry) for entry in await redis.lrange(starts_key, 0, -1)]
-        if unconfirmed:
-            limit = START_QUESTION_LIMIT // len(unconfirmed)
+        unconfirmed_entries = [json.loads(entry) for entry in await redis.lrange(starts_key, 0, -1)]
+        if unconfirmed_entries:
+            limit = START_QUESTION_LIMIT // len(unconfirmed_entries)
             questions = []
-            if len(unconfirmed) > 1:
-                questions.append(f"One answer is for all {len(unconfirmed)} of these.")
-            for entry in unconfirmed:
+            if len(unconfirmed_entries) > 1:
+                questions.append(f"One answer is for all {len(unconfirmed_entries)} of these.")
+            for entry in unconfirmed_entries:
                 text = entry["question"]
                 questions.append(text if len(text) <= limit else text[:limit] + "…")
             ask = {
@@ -1296,11 +1296,11 @@ async def finish_turn(
                 "choices": [{"label": label, "description": ""} for label in ("Start", "Not now")],
                 "fields": [],
             }
-        elif saved:
+        elif saved_question:
             # A question that the release before forms staged has no fields.
-            ask = {"fields": [], **json.loads(saved)}
-        if shown:
-            blocks = json.loads(shown)
+            ask = {"fields": [], **json.loads(saved_question)}
+        if saved_blocks:
+            blocks = json.loads(saved_blocks)
     channel = conversation.channel
     question = None
     # A web conversation has no channel. Its reply keeps the question for the web chat.
@@ -1318,8 +1318,8 @@ async def finish_turn(
         question=question,
         blocks=blocks if is_stored else None,
     )
-    if unconfirmed:
-        reply.unconfirmed_starts = [entry["start"] for entry in unconfirmed]
+    if unconfirmed_entries:
+        reply.unconfirmed_starts = [entry["start"] for entry in unconfirmed_entries]
         # A yes is for the newest question, so no older question keeps its buttons.
         await close_questions(session, conversation.id)
     if (
@@ -1353,7 +1353,7 @@ async def finish_turn(
     is_shown = False
     if ask and channel:
         is_shown = channel.has_inputs if ask["fields"] else channel.has_buttons
-    if unconfirmed and channel and not is_shown:
+    if unconfirmed_entries and channel and not is_shown:
         reply.body += separator + ask["question"] + "\n\nReply yes to start."
     elif ask and channel and not is_shown:
         # The person answers in their own words, with a choice's number or field by field.

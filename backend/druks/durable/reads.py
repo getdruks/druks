@@ -159,8 +159,8 @@ async def list_active_runs_for_conversation(
 
 
 async def _timeline(runs: list[Run]) -> list[RunResponse]:
-    ordered = sorted(runs, key=lambda run: (run.created_at, run.id))
-    return [await get_run_response(run) for run in ordered]
+    ordered_runs = sorted(runs, key=lambda run: (run.created_at, run.id))
+    return [await get_run_response(run) for run in ordered_runs]
 
 
 async def read_ask(session: AsyncSession, run: Run) -> dict:

@@ -368,8 +368,8 @@ class FakeBox(FakeBrowser):
         self.cookies = []
         # Each login that the open browser got: its cookies, and the site when the login
         # is read only.
-        self.added = []
-        self.exported = 0
+        self.added_logins = []
+        self.export_count = 0
 
     def take_cookies(self, name):
         """The cookies of the state file ``name``, which the browser takes and deletes."""
@@ -389,9 +389,9 @@ class FakeBox(FakeBrowser):
             self.launch = command[2]
             self.take_cookies("state.json")
         elif command[:2] == ["/work/session/session-state", "add"]:
-            self.added.append((self.take_cookies("add.json"), command[2:]))
+            self.added_logins.append((self.take_cookies("add.json"), command[2:]))
         elif command[:2] == ["/work/session/session-state", "export"]:
-            self.exported += 1
+            self.export_count += 1
             # The browser changed each cookie that it holds.
             self.files["/work/session/out/state.json"] = make_state(
                 [(domain, self.id) for domain, _ in self.cookies]
@@ -589,10 +589,10 @@ async def test_one_allow_opens_a_signed_in_page_and_a_public_page_in_one_step(
             assert not boxes.boxes
             return make_agent_result({})
         assert page.json()["readOnly"] == READ_ONLY_MESSAGE
-        public = await chat.post(
+        public_page = await chat.post(
             "/api/browser/navigate", headers=headers, json={"url": "https://news.example/"}
         )
-        assert public.json()["url"] == "https://news.example/"
+        assert public_page.json()["url"] == "https://news.example/"
         return make_agent_result({"summary": "News"})
 
     monkeypatch.setattr(DBOS, "recv_async", answer)
@@ -607,7 +607,7 @@ async def test_one_allow_opens_a_signed_in_page_and_a_public_page_in_one_step(
     assert boxes.egress == ["public"]
     assert "DRUKS_BROWSER_SITE='*'" in box.launch
     assert box.cookies == [("linkedin.com", "login")]
-    assert not box.exported
+    assert not box.export_count
     assert boxes.released == [box.id]
 
 
@@ -648,20 +648,20 @@ async def test_two_workflows_share_a_login_and_the_last_step_saves_its_state(
 
     assert await browser_step(news, read) == {"summary": "read-the-news.read"}
 
-    first, second = boxes.boxes
+    first_box, second_box = boxes.boxes
     for box in boxes.boxes:
         assert box.cookies == [("atlas.example", "login")]
-        assert box.exported == 1
-    assert await read_login(druks_db, profile) == [first.id]
-    assert boxes.released == [second.id, first.id]
+        assert box.export_count == 1
+    assert await read_login(druks_db, profile) == [first_box.id]
+    assert boxes.released == [second_box.id, first_box.id]
 
 
 async def test_a_step_of_a_person_opens_a_shared_login_in_a_browser_of_its_own(
     druks_db, browser_step, news, account, boxes, chat
 ):
-    own = await make_profile(druks_db, account, is_read_only=False)
-    shared = await make_profile(druks_db, None, "ledger.example", is_read_only=False)
-    await own.allow(news.kind)
+    own_profile = await make_profile(druks_db, account, is_read_only=False)
+    shared_profile = await make_profile(druks_db, None, "ledger.example", is_read_only=False)
+    await own_profile.allow(news.kind)
 
     async def read(headers, **kwargs):
         for site in ("atlas.example", "ledger.example"):
@@ -674,15 +674,15 @@ async def test_a_step_of_a_person_opens_a_shared_login_in_a_browser_of_its_own(
 
     assert await browser_step(news, read) == {"summary": "News"}
 
-    first, second = boxes.boxes
-    assert first.cookies == [("atlas.example", "login")]
-    assert second.cookies == [("ledger.example", "login")]
+    first_box, second_box = boxes.boxes
+    assert first_box.cookies == [("atlas.example", "login")]
+    assert second_box.cookies == [("ledger.example", "login")]
     # The other tools act on the browser of the last page.
-    assert boxes.requests[-1].headers["authorization"] == token_of(second)
+    assert boxes.requests[-1].headers["authorization"] == token_of(second_box)
     # Each browser saves its logins to its own owner.
-    assert await read_login(druks_db, own) == [first.id]
-    assert await read_login(druks_db, shared) == [second.id]
-    assert sorted(boxes.released) == [first.id, second.id]
+    assert await read_login(druks_db, own_profile) == [first_box.id]
+    assert await read_login(druks_db, shared_profile) == [second_box.id]
+    assert sorted(boxes.released) == [first_box.id, second_box.id]
     assert not await get_client().keys("agent_browser:*")
 
 
@@ -736,7 +736,7 @@ async def test_a_watcher_gets_only_shared_logins_even_when_the_person_allowed_th
     druks_db, browser_step, news, account, boxes, chat
 ):
     profile = await make_profile(druks_db, account, value="own")
-    shared = await make_profile(druks_db, None, is_read_only=False, value="shared")
+    shared_profile = await make_profile(druks_db, None, is_read_only=False, value="shared")
     await profile.allow(news.kind)
     await druks_db.execute(
         workflow_status.update()
@@ -760,14 +760,14 @@ async def test_a_watcher_gets_only_shared_logins_even_when_the_person_allowed_th
     [box] = boxes.boxes
     assert box.cookies == [("atlas.example", "shared")]
     # The step does not save the state of the login that it reported as signed out.
-    assert await read_login(druks_db, shared) == ["shared"]
+    assert await read_login(druks_db, shared_profile) == ["shared"]
 
 
-@pytest.mark.parametrize("signed_out", [False, True])
+@pytest.mark.parametrize("is_signed_out", [False, True])
 async def test_the_step_starts_again_after_the_person_signs_in(
-    druks_db, browser_step, news, account, boxes, chat, monkeypatch, signed_out
+    druks_db, browser_step, news, account, boxes, chat, monkeypatch, is_signed_out
 ):
-    if signed_out:
+    if is_signed_out:
         profile = await make_profile(druks_db, account, is_read_only=False)
         await profile.allow(news.kind)
     url = "https://www.atlas.example/feed"
@@ -776,7 +776,7 @@ async def test_the_step_starts_again_after_the_person_signs_in(
         await druks_db.refresh(news)
         ask = news.input_request
         profile = await druks_db.get(BrowserProfile, ask["allows"], populate_existing=True)
-        assert profile.status == ("stale" if signed_out else "needs_login")
+        assert profile.status == ("stale" if is_signed_out else "needs_login")
         [link] = ask["context"]
         assert link["url"] == f"/browsers/profiles/{profile.id}/login?run={news.id}"
         await profile.store_payload(make_state([("atlas.example", "new login")]))
@@ -796,8 +796,8 @@ async def test_the_step_starts_again_after_the_person_signs_in(
 
     assert await browser_step(news, read) == {"summary": "News"}
 
-    second = boxes.boxes[1]
-    assert second.cookies == [("atlas.example", "new login")]
+    second_box = boxes.boxes[1]
+    assert second_box.cookies == [("atlas.example", "new login")]
 
 
 async def test_a_chat_turn_opens_the_page_with_the_person_s_profile(
@@ -851,11 +851,11 @@ async def test_a_chat_uses_the_proxy_for_all_browsers_even_on_a_public_page(
 async def test_a_chat_has_one_browser_for_the_person_s_logins_and_one_for_the_shared_logins(
     druks_db, account, turn, boxes, chat
 ):
-    first = await make_profile(druks_db, account)
-    second = await make_profile(druks_db, account, "beacon.example", is_read_only=False)
-    shared = await make_profile(druks_db, None, "ledger.example", value="shared")
+    first_profile = await make_profile(druks_db, account)
+    second_profile = await make_profile(druks_db, account, "beacon.example", is_read_only=False)
+    shared_profile = await make_profile(druks_db, None, "ledger.example", value="shared")
     await make_profile(druks_db, account, "other.example")
-    for profile in (first, second, shared):
+    for profile in (first_profile, second_profile, shared_profile):
         await allow(druks_db, turn, profile)
 
     async def navigate(site):
@@ -870,11 +870,11 @@ async def test_a_chat_has_one_browser_for_the_person_s_logins_and_one_for_the_sh
     assert sorted(box.cookies) == [("atlas.example", "login"), ("beacon.example", "login")]
     assert """DRUKS_BROWSER_READ_ONLY_SITES='["atlas.example"]'""" in box.launch
     assert "DRUKS_BROWSER_READ_ONLY=1" not in box.launch
-    public = await navigate("forms.example")
+    public_page = await navigate("forms.example")
     beacon = await navigate("beacon.example")
 
     assert atlas["readOnly"] == READ_ONLY_MESSAGE
-    assert "readOnly" not in public and "readOnly" not in beacon
+    assert "readOnly" not in public_page and "readOnly" not in beacon
     assert boxes.boxes == [box]
     assert {request.headers["authorization"] for request in boxes.requests} == {token_of(box)}
     listed = await chat.get("/api/browsers/recordings", headers={"X-User": account.username})
@@ -1042,20 +1042,20 @@ async def test_a_failed_tool_keeps_the_box_of_an_agent_call(boxes):
 async def test_a_person_with_no_profile_of_their_own_uses_the_shared_one(
     druks_db, account, turn, boxes, chat
 ):
-    shared = await make_profile(druks_db, None)
+    shared_profile = await make_profile(druks_db, None)
     turn.conversation.agent_id = None
     await druks_db.commit()
 
-    await allow(druks_db, turn, shared)
+    await allow(druks_db, turn, shared_profile)
     opened = await chat.post(
         "/api/browser/navigate", headers=turn.headers, json={"url": "https://atlas.example/"}
     )
 
     assert opened.status_code == 200
     # Each person sees the chats that they allowed, and not those of another person.
-    [permission] = await read_permissions(chat, account.username, shared)
+    [permission] = await read_permissions(chat, account.username, shared_profile)
     assert permission["conversationId"] == turn.conversation.id
-    assert await read_permissions(chat, "other@example.com", shared) == []
+    assert await read_permissions(chat, "other@example.com", shared_profile) == []
 
 
 async def test_a_permission_holds_in_its_chat_only(druks_db, account, turn, boxes, chat):
@@ -1096,8 +1096,8 @@ async def test_a_page_of_a_site_whose_profile_is_stale_opens_with_nobody_signed_
 ):
     # The person's own profile comes before the shared one, which is Ready.
     await make_profile(druks_db, None)
-    own = await make_profile(druks_db, account)
-    await own.mark_stale()
+    own_profile = await make_profile(druks_db, account)
+    await own_profile.mark_stale()
     await druks_db.commit()
     url = "https://www.atlas.example/news"
 
@@ -1169,9 +1169,9 @@ async def test_a_signed_out_profile_of_the_person_s_own_turns_stale(
     druks_db, account, turn, boxes, chat
 ):
     profile = await make_profile(druks_db, account)
-    other = await make_profile(druks_db, account, "beacon.example")
+    other_profile = await make_profile(druks_db, account, "beacon.example")
     await allow(druks_db, turn, profile)
-    await allow(druks_db, turn, other)
+    await allow(druks_db, turn, other_profile)
 
     async def navigate():
         return await chat.post(
@@ -1191,21 +1191,21 @@ async def test_a_signed_out_profile_of_the_person_s_own_turns_stale(
     }
     await druks_db.refresh(profile)
     assert profile.status == BrowserSessionStatus.STALE
-    await druks_db.refresh(other)
-    assert other.is_ready
+    await druks_db.refresh(other_profile)
+    assert other_profile.is_ready
     assert after.status_code == 200
     assert not boxes.released
     # The person signs in again, and the open browser gets the new login.
     [box] = boxes.boxes
-    stale = await navigate()
-    assert "notSignedIn" in stale.json() and not box.added
+    stale_page = await navigate()
+    assert "notSignedIn" in stale_page.json() and not box.added_logins
     await profile.store_payload(make_state([("atlas.example", "new login")]))
     # The time of a sign-in keeps no part of a second, and no person signs in twice in
     # one second.
     profile.last_refreshed_at += timedelta(seconds=1)
     await druks_db.commit()
     await navigate()
-    assert box.added == [([("atlas.example", "new login")], ["atlas.example"])]
+    assert box.added_logins == [([("atlas.example", "new login")], ["atlas.example"])]
     assert boxes.boxes == [box]
 
 
@@ -1233,8 +1233,8 @@ async def test_a_signed_out_shared_profile_tells_the_admins_once_a_day(
 ):
     # The first account of an installation is an admin.
     assert account.is_admin
-    shared = await make_profile(druks_db, None)
-    await allow(druks_db, turn, shared)
+    shared_profile = await make_profile(druks_db, None)
+    await allow(druks_db, turn, shared_profile)
 
     for _ in range(2):
         await chat.post(
@@ -1247,10 +1247,13 @@ async def test_a_signed_out_shared_profile_tells_the_admins_once_a_day(
         )
         assert reported.status_code == 200
 
-    await druks_db.refresh(shared)
-    assert shared.status == BrowserSessionStatus.READY
+    await druks_db.refresh(shared_profile)
+    assert shared_profile.status == BrowserSessionStatus.READY
     [notification] = await Notification.list_for_account(druks_db, account.id)
-    assert notification.deep_link == f"https://druks.example/browsers/profiles/{shared.id}/login"
+    assert (
+        notification.deep_link
+        == f"https://druks.example/browsers/profiles/{shared_profile.id}/login"
+    )
     assert "atlas.example" in notification.body
     assert account.username not in notification.body
 
@@ -1597,7 +1600,7 @@ async def test_a_login_that_the_person_allows_later_goes_into_the_open_browser(
 
     assert (allowed.status_code, opened.status_code) == (200, 200)
     assert opened.json()["readOnly"] == READ_ONLY_MESSAGE
-    assert box.added == [([("journal.example", "login")], ["journal.example"])]
+    assert box.added_logins == [([("journal.example", "login")], ["journal.example"])]
     assert boxes.boxes == [box]
     assert boxes.requests[-1].headers["authorization"] == token_of(box)
 
@@ -1605,24 +1608,24 @@ async def test_a_login_that_the_person_allows_later_goes_into_the_open_browser(
 async def test_sign_in_makes_the_person_s_profile_and_opens_its_window(
     druks_db, account, turn, chat, monkeypatch, started
 ):
-    shared = await make_profile(druks_db, None)
-    await shared.mark_stale()
+    shared_profile = await make_profile(druks_db, None)
+    await shared_profile.mark_stale()
     await druks_db.commit()
     asked = browser_calls("https://atlas.example/", tool=SIGN_IN_TOOL)
     reply = await finish(druks_db, monkeypatch, turn, [asked["claude"]])
 
-    first = await click(chat, account.username, reply)
-    second = await click(chat, account.username, reply)
+    first_click = await click(chat, account.username, reply)
+    second_click = await click(chat, account.username, reply)
     await turn.conversation.create_message(druks_db, "Never mind")
     await druks_db.commit()
 
-    own = await BrowserProfile.lookup(druks_db, account=account, host="atlas.example")
-    window = f"https://druks.example/browsers/profiles/{own.id}/login?message={reply.id}"
-    assert first.json() == second.json() == {"url": window}
-    assert (own.account_id, own.is_read_only) == (account.id, True)
+    own_profile = await BrowserProfile.lookup(druks_db, account=account, host="atlas.example")
+    window = f"https://druks.example/browsers/profiles/{own_profile.id}/login?message={reply.id}"
+    assert first_click.json() == second_click.json() == {"url": window}
+    assert (own_profile.account_id, own_profile.is_read_only) == (account.id, True)
     # The save of the window gives the permission, not the click that opens it.
     assert not await BrowserPermission.exists(
-        druks_db, conversation_id=turn.conversation.id, profile_id=own.id
+        druks_db, conversation_id=turn.conversation.id, profile_id=own_profile.id
     )
     started.assert_not_awaited()
     assert (await read_card(chat, account.username, reply))["buttons"] == []
@@ -1640,9 +1643,9 @@ async def test_sign_in_opens_the_window_at_the_host_of_the_click_when_druks_has_
         headers={"X-User": account.username, "Host": "druks.test:8001"},
     )
 
-    own = await BrowserProfile.lookup(druks_db, account=account, host="atlas.example")
+    own_profile = await BrowserProfile.lookup(druks_db, account=account, host="atlas.example")
     assert answer.json() == {
-        "url": f"https://druks.test:8001/browsers/profiles/{own.id}/login?message={reply.id}"
+        "url": f"https://druks.test:8001/browsers/profiles/{own_profile.id}/login?message={reply.id}"
     }
 
 
@@ -1675,8 +1678,8 @@ async def test_an_agent_that_turned_private_gets_no_profile_from_its_card(
     reply = await finish(
         druks_db, monkeypatch, turn, [browser_calls("https://atlas.example/")["claude"]]
     )
-    other = await Account.get_or_create(druks_db, "other@example.com")
-    turn.conversation.agent.owner_id = other.id
+    other_account = await Account.get_or_create(druks_db, "other@example.com")
+    turn.conversation.agent.owner_id = other_account.id
     await druks_db.commit()
 
     clicked = await click(chat, account.username, reply)
@@ -1714,9 +1717,9 @@ async def test_the_save_of_a_card_s_sign_in_lets_the_agent_go_on(
     asked = browser_calls("https://atlas.example/", "completed", tool=SIGN_IN_TOOL)
     reply = await finish(druks_db, monkeypatch, turn, [asked["claude"]])
     await click(chat, account.username, reply)
-    own = await BrowserProfile.lookup(druks_db, account=account, host="atlas.example")
+    own_profile = await BrowserProfile.lookup(druks_db, account=account, host="atlas.example")
 
-    saved = await save(chat, account.username, own, reply.id)
+    saved = await save(chat, account.username, own_profile, reply.id)
 
     assert saved.status_code == 204
     started.assert_awaited_once_with(chat_service.deliver, turn.conversation.id)
@@ -1727,7 +1730,7 @@ async def test_the_save_of_a_card_s_sign_in_lets_the_agent_go_on(
     )
     assert newest == BROWSER_ALLOWED_MESSAGE.format(site="atlas.example")
     assert await BrowserPermission.exists(
-        druks_db, conversation_id=turn.conversation.id, profile_id=own.id
+        druks_db, conversation_id=turn.conversation.id, profile_id=own_profile.id
     )
 
 
@@ -1737,7 +1740,7 @@ async def test_the_save_of_a_question_s_sign_in_answers_only_the_workflow_that_a
     """The save answers the run whose question names the profile. A run that waits for
     another profile, or for another person, gets no answer."""
     profile = await make_profile(druks_db, account)
-    other = await Account.get_or_create(druks_db, "other@example.com")
+    other_account = await Account.get_or_create(druks_db, "other@example.com")
     ask = {"presentation": "in_app", "allows": profile.id, "approver": account.username}
     run_ids = [
         (
@@ -1750,13 +1753,17 @@ async def test_the_save_of_a_question_s_sign_in_answers_only_the_workflow_that_a
                 input_request=request,
             )
         ).id
-        for request in (ask, {**ask, "allows": "another"}, {**ask, "approver": other.username})
+        for request in (
+            ask,
+            {**ask, "allows": "another"},
+            {**ask, "approver": other_account.username},
+        )
     ]
     await druks_db.commit()
-    answered = []
+    resumes = []
 
     async def resume(self, **fields):
-        answered.append((self.id, fields))
+        resumes.append((self.id, fields))
         return True
 
     monkeypatch.setattr(Run, "resume", resume)
@@ -1769,7 +1776,7 @@ async def test_the_save_of_a_question_s_sign_in_answers_only_the_workflow_that_a
         )
         assert saved.status_code == 204
 
-    assert answered == [(run_ids[0], {"action": "continue", "answered_by": account.username})]
+    assert resumes == [(run_ids[0], {"action": "continue", "answered_by": account.username})]
 
 
 async def test_a_page_opens_with_the_profile_after_the_sign_in_of_its_card(
@@ -1793,7 +1800,7 @@ async def test_a_page_opens_with_the_profile_after_the_sign_in_of_its_card(
     assert (opened.status_code, reopened.status_code) == (200, 200)
     assert reopened.json()["readOnly"] == READ_ONLY_MESSAGE
     [box] = boxes.boxes
-    assert box.added == [([("atlas.example", "login")], ["atlas.example"])]
+    assert box.added_logins == [([("atlas.example", "login")], ["atlas.example"])]
 
 
 async def test_a_save_lets_no_agent_go_on_with_no_card_or_after_a_later_message(
@@ -1802,12 +1809,12 @@ async def test_a_save_lets_no_agent_go_on_with_no_card_or_after_a_later_message(
     asked = browser_calls("https://atlas.example/", "completed", tool=SIGN_IN_TOOL)
     reply = await finish(druks_db, monkeypatch, turn, [asked["claude"]])
     await click(chat, account.username, reply)
-    own = await BrowserProfile.lookup(druks_db, account=account, host="atlas.example")
+    own_profile = await BrowserProfile.lookup(druks_db, account=account, host="atlas.example")
 
-    answers = [await save(chat, account.username, own, None)]
+    answers = [await save(chat, account.username, own_profile, None)]
     await turn.conversation.create_message(druks_db, "Never mind")
     await druks_db.commit()
-    answers.append(await save(chat, account.username, own, reply.id))
+    answers.append(await save(chat, account.username, own_profile, reply.id))
 
     assert [answer.status_code for answer in answers] == [204, 204]
     started.assert_not_awaited()
@@ -1854,12 +1861,12 @@ async def test_steps_keep_the_field_name_and_drop_secrets(
 async def test_simultaneous_tools_commit_one_recording(druks_db, account, turn, boxes):
     profile = await make_profile(druks_db, account)
     await allow(druks_db, turn, profile)
-    first, _ = await AgentBrowser.navigate_in_chat(
+    first_browser, _ = await AgentBrowser.navigate_in_chat(
         druks_db, conversation=turn.conversation, url="https://atlas.example/"
     )
-    second = await AgentBrowser.get_for_chat(druks_db, turn.conversation)
+    second_browser = await AgentBrowser.get_for_chat(druks_db, turn.conversation)
 
-    await asyncio.gather(routes.browser_text(first), routes.browser_text(second))
+    await asyncio.gather(routes.browser_text(first_browser), routes.browser_text(second_browser))
 
     recording = (await druks_db.scalars(select(BrowserRecording))).one()
     entries = await BrowserEntry.list_for_recording(druks_db, recording.id)

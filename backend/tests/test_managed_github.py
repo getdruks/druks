@@ -399,7 +399,7 @@ async def test_install_binds_at_the_manager_and_links_the_installer(
     assert connection.identity["login"] == "paulo"
 
 
-async def test_a_personal_link_and_its_refresh_go_through_the_manager(
+async def test_a_personal_link_its_refresh_and_its_scoped_token_go_through_the_manager(
     managed_github, manager, github_identity, githubkit
 ):
     async with asgi_client(configure_app_for_test(settings=managed_github)) as client:

@@ -63,7 +63,7 @@ class Channel:
         """The room names available at this read, grouped by channel."""
         names = {}
         for channel in channel_registry.all():
-            found = [
+            found_conversations = [
                 conversation
                 for conversation in conversations
                 if conversation.source == channel.name
@@ -72,18 +72,18 @@ class Channel:
                 names.update(
                     {
                         conversation.id: conversation.title
-                        for conversation in found
+                        for conversation in found_conversations
                         if conversation.kind == ConversationKind.SCHEDULE
                     }
                 )
-                found = [
+                found_conversations = [
                     conversation
-                    for conversation in found
+                    for conversation in found_conversations
                     if conversation.kind != ConversationKind.SCHEDULE
                 ]
-            if found:
+            if found_conversations:
                 try:
-                    names.update(await channel.list_conversation_rooms(found))
+                    names.update(await channel.list_conversation_rooms(found_conversations))
                 except ServiceNotConnectedError:
                     pass
                 except Exception:

@@ -243,16 +243,16 @@ class SlackChannel(Channel):
         client = SlackClient(token=await Slack.get_bot_token())
         shares = message.get("files", [])
         # Every download first: a failed one then leaves no file on disk.
-        contents = [await client.download(shared["url_private_download"]) for shared in shares]
+        contents = [await client.download(share["url_private_download"]) for share in shares]
         files = [
             await File.create(
-                name=shared["name"],
-                content_type=shared["mimetype"],
+                name=share["name"],
+                content_type=share["mimetype"],
                 content=content,
                 app="chat",
                 uploaded_by=account.id,
             )
-            for shared, content in zip(shares, contents, strict=True)
+            for share, content in zip(shares, contents, strict=True)
         ]
         conversation = await Conversation.get_or_create_for_user(
             session,
@@ -271,9 +271,9 @@ class SlackChannel(Channel):
         source_id = f"{message['channel']}:{message['ts']}"
         if files:
             await conversation.create_message(session, text, source_id=source_id, file=files[0])
-            for shared, file in zip(shares[1:], files[1:], strict=True):
+            for share, file in zip(shares[1:], files[1:], strict=True):
                 await conversation.create_message(
-                    session, body="", source_id=f"{source_id}:{shared['id']}", file=file
+                    session, body="", source_id=f"{source_id}:{share['id']}", file=file
                 )
         elif text:
             await conversation.create_message(session, text, source_id=source_id)
@@ -424,10 +424,9 @@ class SlackChannel(Channel):
             account=account,
             **await cls.get_sender(conversation),
         )
+        rooms = [room for room in (account.notification_channel_id, user_id) if room]
         try:
-            message.source_id = await cls._post_to_rooms(
-                [room for room in (account.notification_channel_id, user_id) if room], post
-            )
+            message.source_id = await cls._post_to_rooms(rooms, post)
         except DeliveryError as error:
             # A post that Slack refuses does not stop the workflow. The web chat has the
             # message.
@@ -470,7 +469,7 @@ class SlackChannel(Channel):
                 f"The person is not in #{found_room['name']}. Ask them to join the channel "
                 "first, or choose a channel that they are in."
             )
-        created = await Conversation.get_or_create_for_user(
+        room_conversation = await Conversation.get_or_create_for_user(
             session,
             await Slack.get(),
             account_id,
@@ -481,9 +480,9 @@ class SlackChannel(Channel):
             thread_id=found_room["id"],
             agent_id=agent_id,
         )
-        created.title = f"#{found_room['name']}"
-        created.kind = ConversationKind.SCHEDULE
-        return created
+        room_conversation.title = f"#{found_room['name']}"
+        room_conversation.kind = ConversationKind.SCHEDULE
+        return room_conversation
 
     @classmethod
     def validate_fields(cls, fields: list[dict]) -> None:
@@ -808,11 +807,11 @@ class SlackChannel(Channel):
                 "A direct message outside a thread has no thread to read."
             )
         client = SlackClient(token=await Slack.get_bot_token())
-        shared = (await client.files_info(file=file_id))["file"]
-        if room not in shared["channels"] + shared["groups"] + shared["ims"]:
+        shared_file = (await client.files_info(file=file_id))["file"]
+        if room not in shared_file["channels"] + shared_file["groups"] + shared_file["ims"]:
             raise FileNotInThreadError(
                 f"File {file_id} is not shared where this thread lives. "
                 "Give the id of a file that the thread lists."
             )
-        content = await client.download(shared["url_private_download"])
-        return content, shared["name"], shared["mimetype"]
+        content = await client.download(shared_file["url_private_download"])
+        return content, shared_file["name"], shared_file["mimetype"]

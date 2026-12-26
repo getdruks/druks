@@ -44,7 +44,7 @@ function ResultText({ result }: { result: ScheduleResult | null }) {
 }
 
 function ScheduleRow({ schedule, index, result }: { schedule: AgentSchedule; index: number; result: ScheduleResult | null }) {
-  const [open, setOpen] = useState(false)
+  const [isOpen, setIsOpen] = useState(false)
   const timezone = useTimezone()
   const item = schedule.forEach[index]
   const name = item && Object.values(item).filter((value) => typeof value !== 'object').join(' · ')
@@ -53,17 +53,17 @@ function ScheduleRow({ schedule, index, result }: { schedule: AgentSchedule; ind
     queryFn: ({ pageParam }) => api.scheduleRuns(schedule.id, index, pageParam),
     initialPageParam: undefined as string | undefined,
     getNextPageParam: (page) => page.nextCursor,
-    enabled: open,
+    enabled: isOpen,
     refetchInterval: 30_000,
   })
-  const mark = open ? <ChevronDown size={16} aria-hidden="true" /> : <ChevronRight size={16} aria-hidden="true" />
+  const mark = isOpen ? <ChevronDown size={16} aria-hidden="true" /> : <ChevronRight size={16} aria-hidden="true" />
   return <li>
-    <button className="agents-schedule-row" type="button" disabled={!result} aria-expanded={open} onClick={() => setOpen(!open)}>
+    <button className="agents-schedule-row" type="button" disabled={!result} aria-expanded={isOpen} onClick={() => setIsOpen(!isOpen)}>
       {item && <code>{name || `Call ${index + 1}`}</code>}
       <ResultText result={result} />
       {result && <><time dateTime={result.createdAt}>{dayLabel(result.createdAt, timezone, true)}</time>{mark}</>}
     </button>
-    {open && <div className="agents-history">
+    {isOpen && <div className="agents-history">
       {history.isPending && <p role="status">Loading runs…</p>}
       {history.isError && <p role="alert">Could not load the runs. <Button onClick={() => void (history.isFetchNextPageError ? history.fetchNextPage() : history.refetch())}>Try again</Button></p>}
       <ul>{history.data?.pages.flatMap((page) => page.runs).map((run) => {
@@ -141,30 +141,30 @@ export function AgentPage({ id, account }: { id: string; account: Account }) {
   const [, navigate] = useLocation()
   const search = useSearch()
   const [createdId] = useState(() => new URLSearchParams(search).get('created') === '1' ? id : null)
-  const created = createdId === id
+  const isCreated = createdId === id
   const timezone = useTimezone()
   const agentQuery = useQuery({ queryKey: ['agents', id], queryFn: () => api.agent(id), refetchInterval: 30_000 })
-  const enabled = agentQuery.isSuccess
-  const schedulesQuery = useQuery({ queryKey: ['agentSchedules', id], queryFn: () => api.agentSchedules(id), enabled, refetchInterval: 30_000 })
-  const servicesQuery = useQuery({ queryKey: ['agentServices'], queryFn: api.agentServices, enabled })
-  const waitingQuery = useQuery({ queryKey: ['agentWaiting', id], queryFn: () => api.agentWaiting(id), enabled, refetchInterval: 30_000 })
-  const chats = useQuery({ queryKey: ['agentConversations', id], queryFn: () => api.agentConversations(id), enabled, refetchInterval: 30_000 })
+  const hasAgent = agentQuery.isSuccess
+  const schedulesQuery = useQuery({ queryKey: ['agentSchedules', id], queryFn: () => api.agentSchedules(id), enabled: hasAgent, refetchInterval: 30_000 })
+  const servicesQuery = useQuery({ queryKey: ['agentServices'], queryFn: api.agentServices, enabled: hasAgent })
+  const waitingQuery = useQuery({ queryKey: ['agentWaiting', id], queryFn: () => api.agentWaiting(id), enabled: hasAgent, refetchInterval: 30_000 })
+  const chats = useQuery({ queryKey: ['agentConversations', id], queryFn: () => api.agentConversations(id), enabled: hasAgent, refetchInterval: 30_000 })
   const current = chats.data?.find((chat) => chat.isCurrent)
   const older = chats.data?.filter((chat) => !chat.isCurrent) ?? []
-  const [showOlder, setShowOlder] = useState(false)
-  const [open, setOpen] = useState('')
-  const [busy, setBusy] = useState<string | null>(null)
+  const [isShowingOlder, setIsShowingOlder] = useState(false)
+  const [openId, setOpenId] = useState('')
+  const [busyId, setBusyId] = useState<string | null>(null)
   const [error, setError] = useState<string | null>(null)
   const [menu, setMenu] = useState<HTMLButtonElement | null>(null)
-  const [deleting, setDeleting] = useState(false)
-  const [showAll, setShowAll] = useState(false)
-  const [copied, setCopied] = useState(false)
+  const [isDeleting, setIsDeleting] = useState(false)
+  const [isShowingAll, setIsShowingAll] = useState(false)
+  const [isCopied, setIsCopied] = useState(false)
   const [isFolded, setIsFolded] = useState(false)
   const instructionText = useRef<HTMLDivElement>(null)
   const agent = agentQuery.data
   const waiting = waitingQuery.data ?? []
   const schedules = schedulesQuery.data ?? []
-  const opened = schedules.find((schedule) => schedule.id === open)
+  const openSchedule = schedules.find((schedule) => schedule.id === openId)
   const canEdit = agent && canEditAgent(account, agent)
   const chatPath = `/chat?agent=${encodeURIComponent(id)}`
   const handle = `@Druks ${agent?.name ?? ''}`
@@ -187,7 +187,7 @@ export function AgentPage({ id, account }: { id: string; account: Account }) {
       return () => observer.disconnect()
     }
     return undefined
-  }, [agent?.instructions, showAll])
+  }, [agent?.instructions, isShowingAll])
 
   function closeMenu() {
     menu?.focus()
@@ -195,7 +195,7 @@ export function AgentPage({ id, account }: { id: string; account: Account }) {
   }
 
   async function toggleSchedule(schedule: AgentSchedule) {
-    setBusy(schedule.id)
+    setBusyId(schedule.id)
     setError(null)
     try {
       await api.setScheduleEnabled(schedule.id, !schedule.isEnabled)
@@ -203,14 +203,14 @@ export function AgentPage({ id, account }: { id: string; account: Account }) {
       setError(caught instanceof Error ? caught.message : String(caught))
     } finally {
       await refreshSchedules(queryClient)
-      setBusy(null)
+      setBusyId(null)
     }
   }
 
   async function copyHandle() {
     try {
       await navigator.clipboard.writeText(handle)
-      setCopied(true)
+      setIsCopied(true)
     } catch {
       setError('Could not copy the handle. Select it and copy it.')
     }
@@ -234,25 +234,25 @@ export function AgentPage({ id, account }: { id: string; account: Account }) {
           <span className="druks-badge druks-badge--tinted">{agent.isPrivate ? <Lock size={16} aria-hidden="true" /> : <Users size={16} aria-hidden="true" />}{agent.isPrivate ? 'Only you' : 'Everyone'}</span>
           {agent.channelName && <span className="druks-badge druks-badge--tinted"><Hash size={16} aria-hidden="true" />{agent.channelName}</span>}
           {agent.ownerId !== account.id && <span className="agents-person"><span className="druks-avatar druks-avatar--small" aria-hidden="true">{initials(agent.owner.username)}</span><span>Owned by {agent.owner.username}</span></span>}
-          <span className="agents-week">{created && !agent.activity.lastAskAt ? 'New · no runs yet' : <>Last 7 days: <strong>{agent.activity.runs}</strong> {agent.activity.runs === 1 ? 'run' : 'runs'} · <strong>{money(agent.activity.costUsd)}</strong> · <strong>{agent.activity.people}</strong> {agent.activity.people === 1 ? 'person' : 'people'}</>}</span>
+          <span className="agents-week">{isCreated && !agent.activity.lastAskAt ? 'New · no runs yet' : <>Last 7 days: <strong>{agent.activity.runs}</strong> {agent.activity.runs === 1 ? 'run' : 'runs'} · <strong>{money(agent.activity.costUsd)}</strong> · <strong>{agent.activity.people}</strong> {agent.activity.people === 1 ? 'person' : 'people'}</>}</span>
         </div>
       </div>
       <div className="agents-detail-actions">
         <Link className="druks-button druks-button--primary" href={chatPath}><MessageSquare size={16} aria-hidden="true" />Chat</Link>
         {canEdit && <>
           <Link className="druks-button" href={`/agents/${id}/edit`}><Pencil size={16} aria-hidden="true" />Edit</Link>
-          <Button variant="quiet" iconOnly aria-label="More" title="More" aria-expanded={Boolean(menu)} disabled={Boolean(busy)} onClick={(event) => setMenu(menu ? null : event.currentTarget)}><Ellipsis size={16} aria-hidden="true" /></Button>
+          <Button variant="quiet" iconOnly aria-label="More" title="More" aria-expanded={Boolean(menu)} disabled={Boolean(busyId)} onClick={(event) => setMenu(menu ? null : event.currentTarget)}><Ellipsis size={16} aria-hidden="true" /></Button>
         </>}
         {!canEdit && <Link className="druks-button" href={`/agents/new?duplicate=${encodeURIComponent(id)}`}><Copy size={16} aria-hidden="true" />Duplicate</Link>}
         {menu && <Menu anchor={menu} onClose={closeMenu} className="agents-menu">
           <Link className="druks-button druks-button--quiet" href={`/agents/new?duplicate=${encodeURIComponent(id)}`} onClick={closeMenu}>Duplicate</Link>
-          <Button variant="danger" onClick={() => { closeMenu(); setDeleting(true) }}>Delete</Button>
+          <Button variant="danger" onClick={() => { closeMenu(); setIsDeleting(true) }}>Delete</Button>
         </Menu>}
       </div>
     </header>
     {error && <p role="alert" className="mcp-error">{error}</p>}
     {agentQuery.isError && <p role="alert">Could not refresh this agent. {agentQuery.error.message} <Button onClick={() => void agentQuery.refetch()}>Try again</Button></p>}
-    {created && <div className="druks-callout druks-callout--success agents-callout agents-detail-callout" role="status">
+    {isCreated && <div className="druks-callout druks-callout--success agents-callout agents-detail-callout" role="status">
       <CircleCheck size={20} aria-hidden="true" /><div><strong>{agent.name} is ready</strong><span>Talk to it in Chat, or write {handle} in any Slack channel.{agent.channelName && ` In #${agent.channelName}, @Druks alone reaches it.`}</span></div>
       <Link className="druks-button druks-button--primary druks-button--compact" href={chatPath}>Chat now</Link>
     </div>}
@@ -265,7 +265,7 @@ export function AgentPage({ id, account }: { id: string; account: Account }) {
       <section className="druks-panel agents-card" aria-labelledby="agent-schedules">
         <div className="druks-section-header">
           <h2 id="agent-schedules">Schedules</h2>
-          <Button size="compact" aria-label="New schedule" onClick={() => setOpen('new')}><Plus size={16} aria-hidden="true" />New</Button>
+          <Button size="compact" aria-label="New schedule" onClick={() => setOpenId('new')}><Plus size={16} aria-hidden="true" />New</Button>
         </div>
         {schedulesQuery.isPending && <p role="status">Loading schedules…</p>}
         {schedulesQuery.isError && <p role="alert">Could not load the schedules. <Button onClick={() => void schedulesQuery.refetch()}>Try again</Button></p>}
@@ -276,10 +276,10 @@ export function AgentPage({ id, account }: { id: string; account: Account }) {
           return <Fragment key={schedule.id}>
             <div className="agents-schedule-title">
               <div>
-                <button type="button" onClick={() => setOpen(schedule.id)}>{title}</button>
+                <button type="button" onClick={() => setOpenId(schedule.id)}>{title}</button>
                 <span>{cronWords(schedule.cron)} · reports in {reportPlace(schedule)}{!isOwner && ` · set by ${schedule.accountUsername}`}{schedule.timezone !== timezone && ` · ${schedule.timezone}`}{!schedule.isEnabled && ' · Paused'}</span>
               </div>
-              {(isOwner || account.role === 'admin') && <input type="checkbox" role="switch" className="druks-switch" checked={schedule.isEnabled} disabled={Boolean(busy)} aria-label={`Run ${title} on its schedule`} onChange={() => void toggleSchedule(schedule)} />}
+              {(isOwner || account.role === 'admin') && <input type="checkbox" role="switch" className="druks-switch" checked={schedule.isEnabled} disabled={Boolean(busyId)} aria-label={`Run ${title} on its schedule`} onChange={() => void toggleSchedule(schedule)} />}
             </div>
             {schedule.results.length > 0 && <ul className="agents-schedule-rows">
               {schedule.results.map((result, index) => <ScheduleRow key={JSON.stringify(schedule.forEach[index]) ?? 'single'} schedule={schedule} index={index} result={result} />)}
@@ -298,20 +298,20 @@ export function AgentPage({ id, account }: { id: string; account: Account }) {
         {chats.isSuccess && !current && <p className="agents-card-empty">You have no chat with this agent in Druks yet.</p>}
         {current && <ul className="agents-list"><ChatRow chat={current} /></ul>}
         {older.length > 0 && <>
-          <p className="agents-more"><button type="button" className={showOlder ? 'agents-older' : 'druks-action-link'} aria-expanded={showOlder} onClick={() => setShowOlder(!showOlder)}>Older chats</button></p>
-          {showOlder && <ul className="agents-list">{older.map((chat) => <ChatRow key={chat.id} chat={chat} />)}</ul>}
+          <p className="agents-more"><button type="button" className={isShowingOlder ? 'agents-older' : 'druks-action-link'} aria-expanded={isShowingOlder} onClick={() => setIsShowingOlder(!isShowingOlder)}>Older chats</button></p>
+          {isShowingOlder && <ul className="agents-list">{older.map((chat) => <ChatRow key={chat.id} chat={chat} />)}</ul>}
         </>}
       </section>
       <section className="druks-panel agents-card" aria-labelledby="agent-instructions">
         <div className="druks-section-header"><h2 id="agent-instructions">Instructions</h2>{canEdit && <div className="druks-section-header__actions"><Link className="druks-action-link" href={`/agents/${id}/edit`}>Edit</Link></div>}</div>
-        <div ref={instructionText} id="agent-instruction-text" className={`agents-instruction-text${showAll ? '' : ' agents-clamp'}`} data-folded={isFolded}><Markdown source={agent.instructions} /></div>
-        {isFolded && !showAll && <p className="agents-more"><button className="druks-action-link" aria-expanded={false} aria-controls="agent-instruction-text" onClick={() => setShowAll(true)}>Show all</button></p>}
+        <div ref={instructionText} id="agent-instruction-text" className={`agents-instruction-text${isShowingAll ? '' : ' agents-clamp'}`} data-folded={isFolded}><Markdown source={agent.instructions} /></div>
+        {isFolded && !isShowingAll && <p className="agents-more"><button className="druks-action-link" aria-expanded={false} aria-controls="agent-instruction-text" onClick={() => setIsShowingAll(true)}>Show all</button></p>}
       </section>
     </div><aside className="agents-detail-aside">
       <section className="druks-panel agents-about" aria-labelledby="agent-slack">
         <h2 id="agent-slack">Talk to it in Slack</h2>
-        <div className="agents-handle"><code>{handle}</code><Button variant="quiet" size="compact" iconOnly aria-label={`Copy ${handle}`} title={copied ? 'Copied' : 'Copy'} onClick={() => void copyHandle()}>{copied ? <Check size={16} aria-hidden="true" /> : <Copy size={16} aria-hidden="true" />}</Button></div>
-        {copied && <span className="mcp-sr-only" role="status">Copied</span>}
+        <div className="agents-handle"><code>{handle}</code><Button variant="quiet" size="compact" iconOnly aria-label={`Copy ${handle}`} title={isCopied ? 'Copied' : 'Copy'} onClick={() => void copyHandle()}>{isCopied ? <Check size={16} aria-hidden="true" /> : <Copy size={16} aria-hidden="true" />}</Button></div>
+        {isCopied && <span className="mcp-sr-only" role="status">Copied</span>}
         <p className="agents-about-note">Write it before your ask, in any channel.{agent.channelName && ` In #${agent.channelName}, @Druks alone reaches it.`}</p>
       </section>
       <section className="druks-panel agents-about" aria-labelledby="agent-setup">
@@ -333,9 +333,9 @@ export function AgentPage({ id, account }: { id: string; account: Account }) {
         {!canEdit && <p className="agents-about-note">Only {agent.owner.username} and the admins can change it. Duplicate it to make your own version.</p>}
       </section>
     </aside></div>
-    {(opened || open === 'new') && <ScheduleWindow key={open} agentId={id}
-      entry={opened ? scheduleEntry(opened, account.id === opened.accountId || account.role === 'admin') : undefined}
-      onClose={() => setOpen('')} />}
-    {deleting && <AgentDeleteDialog agent={agent} account={account} onClose={() => setDeleting(false)} onDeleted={() => navigate('/agents')} />}
+    {(openSchedule || openId === 'new') && <ScheduleWindow key={openId} agentId={id}
+      entry={openSchedule ? scheduleEntry(openSchedule, account.id === openSchedule.accountId || account.role === 'admin') : undefined}
+      onClose={() => setOpenId('')} />}
+    {isDeleting && <AgentDeleteDialog agent={agent} account={account} onClose={() => setIsDeleting(false)} onDeleted={() => navigate('/agents')} />}
   </Page>
 }

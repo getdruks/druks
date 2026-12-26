@@ -7,7 +7,6 @@ import secrets
 from collections.abc import Awaitable, Callable
 from contextlib import AsyncExitStack
 from datetime import UTC, datetime, timedelta
-from typing import Any
 from urllib.parse import urlencode
 
 import httpx
@@ -164,7 +163,7 @@ class OauthClient:
         redirect_uri: str,
         scopes: tuple[str, ...] = (),
         consent_query: dict[str, str] | None = None,
-        context: dict[str, Any] | None = None,
+        context: dict | None = None,
         extra_authorize_params: dict[str, str] | None = None,
         extra_token_params: dict[str, str] | None = None,
         authorization_endpoint: str = "",
@@ -246,30 +245,30 @@ class OauthClient:
             raise OauthRefreshError(
                 self.provider, "the connection is revoked; sign in again to restore it"
             )
-        requested = tuple(sorted(scopes))
-        granted = set(connection.scopes or [])
-        if requested and not set(requested) <= granted:
-            missing = ", ".join(sorted(set(requested) - granted))
+        requested_scopes = tuple(sorted(scopes))
+        granted_scopes = set(connection.scopes or [])
+        if requested_scopes and not set(requested_scopes) <= granted_scopes:
+            missing = ", ".join(sorted(set(requested_scopes) - granted_scopes))
             raise OauthRefreshError(
                 self.provider, f"the connection does not grant scope(s) {missing}"
             )
         if not self.supports_narrow_tokens:
-            requested = ()
+            requested_scopes = ()
         # The id of the grant alone keys its kept tokens, so the row can revoke them.
         parts = [connection.id]
         lock_key = f"{self.provider}:refresh_lock:{connection.id}"
-        if requested:
+        if requested_scopes:
             # A down-scoped token must never serve a full-scope caller, or the reverse.
-            scope_hash = hashlib.sha256(" ".join(requested).encode()).hexdigest()[:16]
+            scope_hash = hashlib.sha256(" ".join(requested_scopes).encode()).hexdigest()[:16]
             parts.append(scope_hash)
             lock_key += f":{scope_hash}"
         audience = Audience.oauth(*parts)
         refresh_lock = AsyncExitStack()
         for _ in range(self.mint_wait_attempts):
-            if kept := await VaultSecret.get_token(
+            if kept_token := await VaultSecret.get_token(
                 session, audience, min_ttl_seconds=min_ttl_seconds
             ):
-                return kept
+                return kept_token
             try:
                 await refresh_lock.enter_async_context(lock(lock_key, blocking=False))
             except LockHeldError:
@@ -284,7 +283,7 @@ class OauthClient:
             return await VaultSecret.get_or_mint_token(
                 session,
                 audience,
-                on_miss=functools.partial(self._refresh, session, connection, requested),
+                on_miss=functools.partial(self._refresh, session, connection, requested_scopes),
                 min_ttl_seconds=min_ttl_seconds,
             )
 
@@ -311,7 +310,7 @@ class OauthClient:
         return response.json()
 
     async def _refresh(
-        self, session: AsyncSession, connection: VaultSecret, requested: tuple[str, ...]
+        self, session: AsyncSession, connection: VaultSecret, requested_scopes: tuple[str, ...]
     ) -> tuple[str, datetime | None]:
         """A fresh access token from the grant, and its expiry. A grant without a
         refresh token is one access token that never expires."""
@@ -323,8 +322,8 @@ class OauthClient:
             "refresh_token": grant["refresh_token"],
             **self.extra_token_params,
         }
-        if requested:
-            data["scope"] = " ".join(requested)
+        if requested_scopes:
+            data["scope"] = " ".join(requested_scopes)
         async with _http() as http:
             try:
                 response = await self.post_token(
@@ -350,8 +349,8 @@ class OauthClient:
             # Presenting the grant again can never succeed. The revoke commits on
             # its own: the caller's step session rolls back when this error propagates.
             async with get_session(session.bind) as own:
-                revoked = await own.get(VaultSecret, connection.id)
-                await revoked.revoke("invalid_grant")
+                revoked_row = await own.get(VaultSecret, connection.id)
+                await revoked_row.revoke("invalid_grant")
                 await own.commit()
             raise OauthRefreshError(
                 self.provider,
@@ -365,11 +364,15 @@ class OauthClient:
             raise OauthRefreshError(self.provider, "the token endpoint returned no access token")
         if tokens.get("refresh_token"):
             await connection.update_refresh_token(tokens["refresh_token"])
-        if requested and tokens.get("scope") and set(tokens["scope"].split()) != set(requested):
+        if (
+            requested_scopes
+            and tokens.get("scope")
+            and set(tokens["scope"].split()) != set(requested_scopes)
+        ):
             # The provider ignored the narrowing. The sandbox must never hold this token.
             raise OauthRefreshError(
                 self.provider,
-                f"asked for scope(s) {' '.join(requested)}; "
+                f"asked for scope(s) {' '.join(requested_scopes)}; "
                 f"the token came back with {tokens['scope']!r}",
             )
         try:

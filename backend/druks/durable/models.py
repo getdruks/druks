@@ -356,11 +356,13 @@ class Run(Base):
             .options(selectinload(cls.agent_calls))
         )
         if waiting:
-            current = cls.get_open_subjects(
+            open_runs = cls.get_open_subjects(
                 workflows=workflows, include_subjectless=True, account=account
             )
-            current = current.with_only_columns(current.selected_columns.run_id).order_by(None)
-            statement = statement.where(cls.id.in_(current), cls.needs_answer_from(account))
+            open_runs = open_runs.with_only_columns(open_runs.selected_columns.run_id).order_by(
+                None
+            )
+            statement = statement.where(cls.id.in_(open_runs), cls.needs_answer_from(account))
         return list(await session.scalars(statement))
 
     @classmethod
@@ -480,13 +482,13 @@ class Run(Base):
         still has to look at a failure, so the cancellation of another workflow
         does not hide it. For successes, use the last finish.
         The newest start breaks ties, then the highest run id."""
-        ranked = cls._get_ranked_runs(workflows, account)
+        ranked_runs = cls._get_ranked_runs(workflows, account)
         # ast-grep-ignore: rule-2 -- An empty list selects no subjects. None selects all.
         if identities is not None:
-            columns = ranked.selected_columns
+            columns = ranked_runs.selected_columns
             subject = tuple_(columns.subject_type, columns.subject_id)
-            ranked = ranked.where(subject.in_(identities))
-        runs = ranked.subquery()
+            ranked_runs = ranked_runs.where(subject.in_(identities))
+        runs = ranked_runs.subquery()
         run = runs.c
         identity = (run.subject_type, run.subject_id)
         priority = sqlalchemy.case(
@@ -521,7 +523,7 @@ class Run(Base):
         """The ``limit`` newest runs of each workflow of ``workflows`` that ``account``
         may see, newest first, keyed by kind, in one statement. A workflow with no record
         has no subject, so its newest run speaks for it."""
-        latest = (
+        ranked_runs = (
             select(
                 cls.id.label("run_id"),
                 func.row_number()
@@ -533,9 +535,9 @@ class Run(Base):
         )
         statement = (
             select(cls)
-            .join_from(cls, latest, latest.c.run_id == cls.id)
-            .where(latest.c.rank <= limit)
-            .order_by(latest.c.rank)
+            .join_from(cls, ranked_runs, ranked_runs.c.run_id == cls.id)
+            .where(ranked_runs.c.rank <= limit)
+            .order_by(ranked_runs.c.rank)
         )
         runs = {}
         for run in await session.scalars(statement):
@@ -571,7 +573,7 @@ class Run(Base):
         """The newest run that waits in the line ``queue_partition_key`` and has recorded no
         step, so it has not read its record yet. A run that recovery or a retry put back
         in the line has recorded steps. With ``account``, only a run of that account."""
-        waiting = (
+        statement = (
             select(workflow_status.c.workflow_uuid)
             .where(
                 workflow_status.c.queue_partition_key == queue_partition_key,
@@ -585,10 +587,10 @@ class Run(Base):
             .limit(1)
         )
         if account:
-            waiting = waiting.join(cls, cls.id == workflow_status.c.workflow_uuid).where(
+            statement = statement.join(cls, cls.id == workflow_status.c.workflow_uuid).where(
                 cls.account_id == account.id
             )
-        return await session.scalar(waiting)
+        return await session.scalar(statement)
 
     @classmethod
     async def list_changed(cls, session: AsyncSession) -> list["Run"]:
@@ -629,7 +631,7 @@ class Run(Base):
                 )
             )
         )
-        step_changed = []
+        step_changed_runs = []
         # DBOS reads an empty list of ids as no filter, and lists every workflow.
         if runs:
             workflows = await DBOS.list_workflows_async(
@@ -639,8 +641,8 @@ class Run(Base):
             for run in runs:
                 match errors[run.id]:
                     case dbos_error.DBOSUnexpectedStepError(inputs=(run.id, *_)):
-                        step_changed.append(run)
-        return step_changed
+                        step_changed_runs.append(run)
+        return step_changed_runs
 
     @classmethod
     def open_subject_ids(cls, subject_type: str, *, workflows: Sequence[str]) -> Select:
@@ -679,7 +681,7 @@ class Run(Base):
         subject_type = attributes["subject_type"].as_string().label("subject_type")
         subject_id = attributes["subject_id"].as_string().label("subject_id")
         subject_key = attributes["subject_key"].as_string().label("subject_key")
-        ranked = select(
+        ranked_runs = select(
             subject_type,
             subject_id,
             subject_key,
@@ -710,10 +712,10 @@ class Run(Base):
         )
         # ast-grep-ignore: rule-2 -- An empty list permits no workflow. None permits all.
         if workflows is not None:
-            ranked = ranked.where(cls.kind.in_(workflows))
+            ranked_runs = ranked_runs.where(cls.kind.in_(workflows))
         if not include_subjectless:
-            ranked = ranked.where(subject_id.is_not(None))
-        return ranked
+            ranked_runs = ranked_runs.where(subject_id.is_not(None))
+        return ranked_runs
 
     @classmethod
     def get_open_subjects(
@@ -726,23 +728,25 @@ class Run(Base):
     ) -> Select:
         """Current runs per kind and subject that ``account`` sees, as
         ``is_visible_to`` says. The query ranks them before it filters by state."""
-        ranked = cls._get_ranked_runs(workflows, account, include_subjectless=include_subjectless)
-        visible = ranked.where(cls.is_visible_to(account)).subquery()
+        ranked_runs = cls._get_ranked_runs(
+            workflows, account, include_subjectless=include_subjectless
+        )
+        visible_runs = ranked_runs.where(cls.is_visible_to(account)).subquery()
         latest_call_id = (
             select(AgentCall.id)
-            .where(AgentCall.run_id == visible.c.run_id)
+            .where(AgentCall.run_id == visible_runs.c.run_id)
             .order_by(AgentCall.created_at.desc(), AgentCall.id.desc())
             .limit(1)
             .scalar_subquery()
             .label("latest_call_id")
         )
         return (
-            select(visible, latest_call_id)
+            select(visible_runs, latest_call_id)
             .where(
-                visible.c.rank == 1,
-                visible.c.state.in_([run_state.value for run_state in states]),
+                visible_runs.c.rank == 1,
+                visible_runs.c.state.in_([run_state.value for run_state in states]),
             )
-            .order_by(visible.c.created_at.desc(), visible.c.run_id.desc())
+            .order_by(visible_runs.c.created_at.desc(), visible_runs.c.run_id.desc())
         )
 
     @classmethod

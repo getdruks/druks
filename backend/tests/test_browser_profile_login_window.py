@@ -219,12 +219,12 @@ def make_login_cookie(site: str) -> dict:
 
 
 async def test_add_login_keeps_the_open_page_and_the_export_has_each_login(chrome, window_runtime):
-    first = await create_session()
+    first_profile = await create_session()
     owner = await Account.get_or_create(db_session(), "owner@example.com")
-    second = await BrowserProfile.create(
+    second_profile = await BrowserProfile.create(
         db_session(), account=owner, site="journal.example", is_read_only=False
     )
-    for profile in (first, second):
+    for profile in (first_profile, second_profile):
         cookie = make_login_cookie(profile.site)
         origin = {
             "origin": f"https://{profile.site}",
@@ -232,7 +232,7 @@ async def test_add_login_keeps_the_open_page_and_the_export_has_each_login(chrom
         }
         await profile.store_payload(json.dumps({"cookies": [cookie], "origins": [origin]}).encode())
 
-    await sessions.open_browser(first.site, [first], env={}, proxy="")
+    await sessions.open_browser(first_profile.site, [first_profile], env={}, proxy="")
     [browser] = window_runtime.browsers
     login_cookie = chrome("""
         await page.goto("https://acme.example");
@@ -244,7 +244,7 @@ async def test_add_login_keeps_the_open_page_and_the_export_has_each_login(chrom
     """)
     assert login_cookie == "login=acme.example"
 
-    await sessions.add_login(browser, second)
+    await sessions.add_login(browser, second_profile)
 
     pages = chrome("""
         const first = context.pages().find(tab => tab.url() === "https://acme.example/");
@@ -256,9 +256,9 @@ async def test_add_login_keeps_the_open_page_and_the_export_has_each_login(chrom
     """)
     assert pages == [
         ["unsaved", "login=acme.example", "updated"],
-        ["login=journal.example", second.site],
+        ["login=journal.example", second_profile.site],
     ]
-    state = json.loads(await sessions.export_state(browser, first.site))
+    state = json.loads(await sessions.export_state(browser, first_profile.site))
     assert {cookie["domain"] for cookie in state["cookies"]} == {
         ".acme.example",
         ".journal.example",
@@ -439,6 +439,8 @@ async def test_open_seeds_a_blank_profile_and_records_the_container(window_runti
 
     browser = client.browsers[0]
     assert "session-launch --headed >" in browser.launch_command
+    state = json.loads(browser.files["/work/session/state.json"])
+    assert state == {"cookies": [], "origins": []}
     assert (await LoginWindow.get_for_profile(session.id)).host_id == browser.id
     assert client.provisions == [
         {"machine": Machine(provider="docker"), "template": "browser-template", "egress": "public"}

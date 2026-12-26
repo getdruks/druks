@@ -77,12 +77,12 @@ class BrowserSessionNotReadyError(DruksError):
 
 
 class BrowserSessionSignedOutError(FatalError):
-    # Raised by app code inside a borrow when the site bounced the login.
-    # The door stamps which profile; the run fails under this code and announces
-    # the bounce, and a subscriber marks that profile stale. Nothing to catch.
+    # App code raises this inside a borrow when the site refuses the login. Druks
+    # puts the profile of the borrow on it. The workflow fails with this code, and a
+    # subscriber marks that profile stale. App code does not catch it.
     code = "browser_session_signed_out"
     broadcast_topic = SESSION_SIGNED_OUT_SIGNAL
-    # An anonymous borrow has no profile, so its bounce stamps none.
+    # An anonymous borrow has no profile, so this stays empty.
     profile_id: str = ""
 
     @property

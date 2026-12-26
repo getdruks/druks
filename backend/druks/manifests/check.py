@@ -675,15 +675,15 @@ class Installation:
     def check_access_name(self, slug, name, key):
         """``name`` is what an entry of ``access`` writes after the service ``slug``, or
         empty for the service alone. A service that gives names takes one of them."""
-        known = self.access_names[slug]
-        listed = f"Its names are: {', '.join(sorted(known))}."
-        if name and name not in known:
+        service_names = self.access_names[slug]
+        listed = f"Its names are: {', '.join(sorted(service_names))}."
+        if name and name not in service_names:
             yield (
                 key,
                 f"The service '{slug}' has no access named '{name}'. "
-                + (listed if known else f"It gives no names. Write only '{slug}'."),
+                + (listed if service_names else f"It gives no names. Write only '{slug}'."),
             )
-        elif known and not name:
+        elif service_names and not name:
             yield (
                 key,
                 f"'{slug}' alone names no access, so the token would permit each thing "
@@ -1881,19 +1881,19 @@ class Installation:
                         )
                 continue
             # A workflow on an unknown record takes its own refusal, and gives no type.
-            placed = [
+            placed_workflows = [
                 workflow for workflow in users if not workflow.record or workflow.record in records
             ]
-            if not placed:
+            if not placed_workflows:
                 continue
             givers = [
                 spec.list_typed_values(workflow, records, by_name, self.steps, self.workflows)
-                for workflow in placed
+                for workflow in placed_workflows
             ]
             # The record and the values of each step that uses the instruction.
             uses = [
                 (records.get(workflow.record), values)
-                for workflow in placed
+                for workflow in placed_workflows
                 for step, values in zip(
                     workflow.steps, self.list_values(workflow, instructions), strict=False
                 )
@@ -2149,23 +2149,25 @@ class Installation:
         fields = {field.name for field in record.fields} if record else set()
         no_field = f", which is no field of '{record.name}'" if record else ""
         the_workflow = f"The workflow '{workflow.name}'"
-        required = [
+        required_inputs = [
             (f"{place}inputs.{index}", entry)
             for index, entry in enumerate(workflow.inputs)
             if entry.is_required and entry.name not in fields
         ]
         # A need reads its first name, and only an input that is no field can be empty.
-        unfilled = {entry.name for entry in workflow.inputs} - fields
-        needed = [
-            (need, need.split(".")[0]) for need in workflow.needs if need.split(".")[0] in unfilled
+        unfilled_inputs = {entry.name for entry in workflow.inputs} - fields
+        input_needs = [
+            (need, need.split(".")[0])
+            for need in workflow.needs
+            if need.split(".")[0] in unfilled_inputs
         ]
         # The add form gives each input but rows.
         rows = {
             entry.name
-            for _, entry in required
+            for _, entry in required_inputs
             if runs.on_record_add and entry.many and entry.type in records
         }
-        for key, entry in required:
+        for key, entry in required_inputs:
             if entry.name in rows:
                 yield (
                     key,
@@ -2187,7 +2189,7 @@ class Installation:
         ):
             word, start = "onSchedule", "start at the time"
         if word:
-            for key, entry in required:
+            for key, entry in required_inputs:
                 if entry.name not in rows:
                     yield (
                         key,
@@ -2196,7 +2198,7 @@ class Installation:
                         "can start the workflow. Make the input optional, or remove "
                         f"'{word}'.",
                     )
-            for need, first in needed:
+            for need, first in input_needs:
                 yield (
                     f"{place}needs",
                     f"{the_workflow} runs '{word}' and needs '{need}' from the input "
@@ -2212,9 +2214,9 @@ class Installation:
             for event, run in runs.on_event.items()
             if event in self.events
         ]
-        saved = []
+        saved_starts = []
         if runs.on_record_add and record.saves:
-            saved = [
+            saved_starts = [
                 (
                     f"runs 'onRecordAdd' on '{record.name}', which the event '{event}' saves,",
                     f"remove '{event}' from the 'saves' of '{record.name}'",
@@ -2227,16 +2229,16 @@ class Installation:
         # An event gives an agent only through a line of ``inputs``, never by name.
         agent_inputs = {entry.name for entry in workflow.inputs if entry.type == "agent"}
         # The event of a watcher on a sign-in also gives the input typed with its service.
-        given = {
+        event_values = {
             event: (self.events[event] - agent_inputs)
             | {
                 entry.name
                 for entry in workflow.inputs
                 if event in self.sign_in_events and entry.type == self.sign_in_events[event].watches
             }
-            for _, _, event, _ in [*on_event, *saved]
+            for _, _, event, _ in [*on_event, *saved_starts]
         }
-        for key, entry in required:
+        for key, entry in required_inputs:
             if runs.on_workflow_finished:
                 # This refusal covers each other start of the input.
                 yield (
@@ -2249,9 +2251,9 @@ class Installation:
                 continue
             # The refusal of the add covers an input that holds rows.
             for how, removal, event, inputs in (
-                on_event if entry.name in rows else [*on_event, *saved]
+                on_event if entry.name in rows else [*on_event, *saved_starts]
             ):
-                if entry.name not in given[event] and entry.name not in (inputs or {}):
+                if entry.name not in event_values[event] and entry.name not in (inputs or {}):
                     reason = f"The event has no field '{entry.name}'"
                     fix = "Make the input optional"
                     if entry.name in agent_inputs:
@@ -2265,9 +2267,9 @@ class Installation:
                         f"{no_field}. {reason}, so no '{event}' can start the workflow. "
                         f"{fix}, or {removal}.",
                     )
-        for how, _, event, inputs in [*on_event, *saved]:
-            for need, first in needed:
-                if first not in given[event] and first not in (inputs or {}):
+        for how, _, event, inputs in [*on_event, *saved_starts]:
+            for need, first in input_needs:
+                if first not in event_values[event] and first not in (inputs or {}):
                     reason = f"The event has no field '{first}'"
                     if first in agent_inputs:
                         reason = "An event gives an agent only through a line of 'inputs'"
@@ -2280,7 +2282,8 @@ class Installation:
                     )
 
     def check_repositories(self, workflow, place, fields):
-        """A run works in one repository. A list gives it no checkout."""
+        """A run works in one repository. A list gives it no checkout. Return whether the
+        workflow has a repository."""
         # An input named like a field is that field.
         repositories = [
             f"the field '{name}'"
@@ -2562,13 +2565,13 @@ class Installation:
                         [(record, values)],
                         listed=records[field.type],
                     )
-            approved = fields.get(step.approves)
-            if approved and approved.type == "approval":
-                for name in approved.covers:
+            approval_field = fields.get(step.approves)
+            if approval_field and approval_field.type == "approval":
+                for name in approval_field.covers:
                     if name not in step.ask:
                         yield (
                             f"{key}.ask",
-                            f"The approval '{approved.name}' covers '{name}'. "
+                            f"The approval '{approval_field.name}' covers '{name}'. "
                             f"Add '{name}' to 'ask'.",
                         )
             elif step.approves:
@@ -2580,7 +2583,7 @@ class Installation:
             for name in step.ask:
                 refused = list(check_read(name, f"{key}.ask", record, records, values))
                 yield from refused
-                if refused or (approved and name in approved.covers):
+                if refused or (approval_field and name in approval_field.covers):
                     continue
                 declaration = spec.find_asked(name, workflow, records, givers)
                 if not (declaration and spec.get_asked_form(declaration, records)):
@@ -2592,18 +2595,18 @@ class Installation:
                     )
             for secret in step.secrets:
                 yield from self.check_secret(secret, f"{key}.secrets")
-            held = sign_ins
+            step_sign_ins = sign_ins
             if step.actor:
                 yield from self.check_actor(step, f"{key}.actor", workflow, record, records)
                 # The user gives the step a sign-in to each service that people sign in to.
-                held = {slug: slug for slug in self.sign_in_services}
+                step_sign_ins = {slug: slug for slug in self.sign_in_services}
             signature = None
 
             if step.call:
-                signature = yield from self.check_call(step, key, held)
+                signature = yield from self.check_call(step, key, step_sign_ins)
             else:
                 yield from self.check_access(
-                    step.access, f"{key}.access", held, has_repository=has_repository
+                    step.access, f"{key}.access", step_sign_ins, has_repository=has_repository
                 )
             for name, value in step.arguments.items():
                 argument_key = f"{key}.with.{name}"
@@ -2724,8 +2727,8 @@ class Installation:
                     "its instructions, or add the instruction.",
                 )
             step_file = self.steps.get(step.uses)
-            used = named.get(step.instruction) or step_file
-            if workflow.agent and used and used.skills:
+            used_file = named.get(step.instruction) or step_file
+            if workflow.agent and used_file and used_file.skills:
                 if step_file:
                     holder, holder_key = f"the Step file '{step.uses}'", f"{key}.uses"
                 else:
@@ -2906,7 +2909,7 @@ class Installation:
         the key of the record gives each sign-in that a Step file takes, and something
         gives each input that the file needs."""
         step_file = self.steps.get(step.uses)
-        used = step_file or self.workflows.get(step.uses)
+        used_file = step_file or self.workflows.get(step.uses)
         if step.for_each:
             [(name, text)] = step.for_each.items()
             if step_file:
@@ -2914,7 +2917,7 @@ class Installation:
                     f"{key}.forEach",
                     "Only a 'uses' step on a Workflow file takes 'forEach'. Remove 'forEach'.",
                 )
-            elif used and name not in {entry.name for entry in used.inputs}:
+            elif used_file and name not in {entry.name for entry in used_file.inputs}:
                 yield (
                     f"{key}.forEach",
                     f"The Workflow file '{step.uses}' has no input '{name}'. Name one of "
@@ -2922,9 +2925,9 @@ class Installation:
                 )
             yield from check_template(text, f"{key}.forEach.{name}", records, [(record, values)])
         if step_file:
-            asked = {each.partition(".")[0] for each in step_file.access}
+            asked_services = {each.partition(".")[0] for each in step_file.access}
             if (
-                Github.slug in asked
+                Github.slug in asked_services
                 and not has_repository
                 and not any(entry.type == Github.slug for entry in step_file.inputs)
             ):
@@ -2934,7 +2937,7 @@ class Installation:
                     "Give the workflow a field or input of type 'repository'.",
                 )
             for entry in step_file.inputs:
-                if entry.type in asked and sign_ins.get(entry.name) != entry.type:
+                if entry.type in asked_services and sign_ins.get(entry.name) != entry.type:
                     yield (
                         f"{key}.uses",
                         f"The Step file '{step.uses}' gives its box the sign-in "
@@ -2943,8 +2946,8 @@ class Installation:
                         "key of the row holds. Use it in a workflow whose record has "
                         "that key.",
                     )
-        if used:
-            for entry in used.inputs:
+        if used_file:
+            for entry in used_file.inputs:
                 if entry.name in step.for_each:
                     continue
                 yield from check_stored_field(record, records, entry.name, f"{key}.uses")
@@ -2955,12 +2958,15 @@ class Installation:
                 ):
                     yield (
                         f"{key}.uses",
-                        f"The {used.kind} file '{step.uses}' needs the input "
+                        f"The {used_file.kind} file '{step.uses}' needs the input "
                         f"'{entry.name}', and no input, field or earlier output has that "
                         "name. Give the workflow an input, a field of its record or an "
                         f"output of an earlier step with the name '{entry.name}'.",
                     )
-            if used.kind == "Workflow" and self.sign_in_events.keys() & used.runs.on_event:
+            if (
+                used_file.kind == "Workflow"
+                and self.sign_in_events.keys() & used_file.runs.on_event
+            ):
                 yield (
                     f"{key}.uses",
                     f"Each run of the Workflow file '{step.uses}' is on the sign-in of a "

@@ -2502,8 +2502,8 @@ def test_github_access_needs_a_name_and_adds_no_consent_scope(tmp_path, source):
 
 
 def test_a_step_file_can_ask_for_the_github_token_of_its_callers_repository(tmp_path):
-    script = tmp_path / "push-a-fix.yaml"
-    script.write_text(
+    step_file = tmp_path / "push-a-fix.yaml"
+    step_file.write_text(
         """apiVersion: druks/v1
 kind: Step
 name: push-a-fix
@@ -2511,18 +2511,18 @@ access: [github.write]
 run: git push origin HEAD
 """
     )
-    check_manifests([script])
+    check_manifests([step_file])
     caller = write_manifest(
         tmp_path,
         "osv-scan-dependencies.yaml",
         lambda manifest: manifest.update(steps=[{"name": "push", "uses": "push-a-fix"}]),
     )
     with pytest.raises(ManifestError, match="needs the GitHub token of a repository"):
-        check_manifests([script, caller])
+        check_manifests([step_file, caller])
     workflow = yaml.safe_load(caller.read_text())
     workflow["inputs"] = [{"name": "repo", "type": "repository"}]
     caller.write_text(yaml.safe_dump(workflow))
-    check_manifests([script, caller])
+    check_manifests([step_file, caller])
 
 
 def test_the_check_refuses_a_step_file_whose_sign_in_is_no_key_of_the_row(tmp_path):

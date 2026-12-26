@@ -8,7 +8,6 @@ import urllib.error
 import urllib.parse
 import urllib.request
 from pathlib import Path
-from typing import Any
 
 
 def parse_args() -> argparse.Namespace:
@@ -42,9 +41,9 @@ def request_json(
     method: str = "GET",
     data: bytes | None = None,
     content_type: str = "application/json",
-) -> Any:
+):
     request_headers = {"Accept": "application/json", **headers}
-    if data is not None:
+    if data:
         request_headers["Content-Type"] = content_type
     request = urllib.request.Request(
         f"{base_url.rstrip('/')}{path}",
@@ -74,7 +73,7 @@ def request_json(
         ) from error
 
 
-def load_playwright() -> Any:
+def load_playwright():
     try:
         return importlib.import_module("playwright.sync_api").sync_playwright
     except ModuleNotFoundError as error:
@@ -92,7 +91,10 @@ def main() -> int:
         if not separator or not name.strip() or not value:
             raise ValueError(f"Header must be NAME=VALUE, got {raw_header!r}.")
         if name.strip().lower() == "authorization":
-            raise ValueError("Browser-profile mutations reject Authorization bearer tokens.")
+            raise ValueError(
+                "Druks takes no Authorization header to change a browser profile. "
+                "Give the Cookie header of your session."
+            )
         headers[name.strip()] = value
 
     sync_playwright = load_playwright()

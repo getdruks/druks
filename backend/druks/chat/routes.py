@@ -542,10 +542,12 @@ async def connect(
     services and the settings."""
     if not conversation or conversation.kind != ConversationKind.ONBOARDING:
         raise HTTPException(409, "Only Set up Druks shows the tools card. Call this tool there.")
-    if unknown := [service.slug for service in services if service.slug not in service_registry]:
+    if unknown_slugs := [
+        service.slug for service in services if service.slug not in service_registry
+    ]:
         raise HTTPException(
             422,
-            f"These slugs name no service: {', '.join(unknown)}. Name each service by its "
+            f"These slugs name no service: {', '.join(unknown_slugs)}. Name each service by its "
             "slug in your instruction.",
         )
     for setting in settings:
@@ -619,7 +621,7 @@ async def start_conversation(
     if not conversation.channel:
         raise HTTPException(409, "A web conversation has no number to start a chat on.")
     try:
-        started = await conversation.channel.start_conversation(
+        started_conversation = await conversation.channel.start_conversation(
             session, conversation, phone=phone, name=name
         )
     except ChannelStartsNoConversationsError as error:
@@ -629,8 +631,8 @@ async def start_conversation(
     except WahaError as error:
         raise HTTPException(502, str(error)) from error
     await session.commit()
-    await session.refresh(started)
-    return started
+    await session.refresh(started_conversation)
+    return started_conversation
 
 
 @router.post(

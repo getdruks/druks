@@ -177,8 +177,8 @@ class Message(Base, Uuid7Pk):
         one. So a send that runs again after a refusal posts no piece twice."""
         key = f"chat:{self.conversation_id}:sent-pieces:{self.id}"
         redis = get_client()
-        taken = int(await redis.get(key) or 0)
-        for start in range(taken * size, len(self.answer), size):
+        taken_count = int(await redis.get(key) or 0)
+        for start in range(taken_count * size, len(self.answer), size):
             yield self.answer[start : start + size]
             await redis.set(key, start // size + 1, ex=SENT_PIECES_SECONDS)
 
@@ -750,14 +750,14 @@ class Conversation(Base, Uuid7Pk, SoftDelete):
     def is_visible_to(cls, account: Account) -> sqlalchemy.ColumnElement[bool]:
         """The account's own conversations. A number's admin also has the direct chats
         of everyone who wrote to the number."""
-        own = cls.account_id == account.id
+        is_own = cls.account_id == account.id
         if account.kind == AccountKind.BOT_ADMIN:
-            admin_numbers = select(cls.connection_id).where(own, cls.is_active)
+            admin_numbers = select(cls.connection_id).where(is_own, cls.is_active)
             direct_chats = sqlalchemy.and_(
                 cls.connection_id.in_(admin_numbers), cls.thread_id == ""
             )
-            return sqlalchemy.or_(own, direct_chats)
-        return own
+            return sqlalchemy.or_(is_own, direct_chats)
+        return is_own
 
     async def create_message(
         self,
@@ -914,7 +914,7 @@ class Conversation(Base, Uuid7Pk, SoftDelete):
         cls, session: AsyncSession, account_id: str, agent_id: str
     ) -> list[dict]:
         """The chats of this person with the agent, newest first, each with the last reply."""
-        current = (
+        current_id = (
             cls.current_for_agent(account_id, agent_id)
             .with_only_columns(cls.id)
             .correlate(None)
@@ -939,7 +939,7 @@ class Conversation(Base, Uuid7Pk, SoftDelete):
                 cls.title,
                 cls.source,
                 cls.last_message_at.label("last_message_at"),
-                func.coalesce(cls.id == current, False).label("is_current"),
+                func.coalesce(cls.id == current_id, False).label("is_current"),
                 reply,
             )
             .outerjoin_from(cls, reply, reply.id == last_reply)
@@ -1117,8 +1117,8 @@ class Conversation(Base, Uuid7Pk, SoftDelete):
     async def set_session_file(self, session: AsyncSession, file: File) -> None:
         """Keep the agent's latest session files. The file reaper removes the previous ones."""
         if self.session_file:
-            previous = await session.get(FileRecord, self.session_file.id)
-            previous.deleted_at = Base.utc_now()
+            previous_file = await session.get(FileRecord, self.session_file.id)
+            previous_file.deleted_at = Base.utc_now()
         self.session_file = file
 
 

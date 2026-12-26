@@ -5,7 +5,7 @@ class GitHubAppNotInstalledError(DruksError):
     """The GitHub App has no installation covering the repo — it was never
     installed there, the repo isn't in the installation's selected
     repositories, or the repo doesn't exist. The message names the App and the
-    repo so a run failure surfaces the actionable cause, not githubkit's response repr."""
+    repo, so a failed run says what to fix."""
 
     def __init__(self, repo: str, *, app: str) -> None:
         super().__init__(

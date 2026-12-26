@@ -474,17 +474,16 @@ class AgentBrowser:
             env["DRUKS_BROWSER_READ_ONLY_SITES"] = json.dumps(
                 [profile.site for profile in new_logins if profile.is_read_only]
             )
+            lease_seconds = SANDBOX_HOST_LEASE_SECONDS
+            if self.conversation_id:
+                lease_seconds = constants.CHAT_BROWSER_LEASE_SECONDS
             self.host_id = await sessions.open_browser(
                 None,
                 new_logins,
                 env=env,
                 proxy=proxy,
                 headless=self.is_headless,
-                lease_seconds=(
-                    constants.CHAT_BROWSER_LEASE_SECONDS
-                    if self.conversation_id
-                    else SANDBOX_HOST_LEASE_SECONDS
-                ),
+                lease_seconds=lease_seconds,
             )
             self.logins = {}
         for profile in new_logins:
@@ -532,7 +531,16 @@ class AgentBrowser:
                 async with sandbox_client.attach(host_id=self.host_id) as box:
                     state = await sessions.export_state(box, sessions.EACH_HOST)
                 for profile_id in self.logins:
-                    await self._save_login(state, profile_id)
+                    # Each login has a session of its own, so the save of one login does
+                    # not hold the row of its profile while the next one waits for
+                    # another row.
+                    async with session_scope() as session:
+                        profile = await session.get(BrowserProfile, profile_id)
+                        # A profile that another step found signed out keeps that
+                        # status. A profile that the person signed in to again keeps
+                        # the new state.
+                        if profile.is_ready and not profile.is_read_only and self.holds(profile):
+                            await profile.store_payload(state, is_sign_in=False)
         # The sandbox service and the host raise a RuntimeError when the box has no
         # address or the service refuses the request.
         except (
@@ -548,18 +556,6 @@ class AgentBrowser:
             )
         finally:
             await sandbox_client.release(host_id=self.host_id)
-
-    async def _save_login(self, state: bytes, profile_id: str) -> None:
-        """Save the part of ``state``, the state of the browser of a step, that belongs
-        to one login back to its profile."""
-        # Each login has a session of its own, so the save of one login does not hold
-        # the row of its profile while the next one waits for another row.
-        async with session_scope() as session:
-            profile = await session.get(BrowserProfile, profile_id)
-            # A profile that another step found signed out keeps that status. A profile
-            # that the person signed in to again keeps the new state.
-            if profile.is_ready and not profile.is_read_only and self.holds(profile):
-                await profile.store_payload(state, is_sign_in=False)
 
     async def save(self, seconds: int | None = None) -> None:
         """Write the record, which lasts ``seconds``. Without them, a record that is still
@@ -595,9 +591,12 @@ class AgentBrowser:
         once, and both would open a tab. The request of a key of an agent call holds the
         lock of its record already. When Chrome or its box dies, a chat's
         browser closes, and the next browser_navigate starts a new one."""
+        record_lock = nullcontext()
+        if self.conversation_id:
+            record_lock = lock(f"lock:{self.record_key}")
         try:
             async with (
-                lock(f"lock:{self.record_key}") if self.conversation_id else nullcontext(),
+                record_lock,
                 sandbox_client.attach(host_id=self.host_id) as browser,
                 PinchTab.connect(browser, self.token) as pinchtab,
             ):

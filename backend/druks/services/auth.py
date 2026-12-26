@@ -5,7 +5,7 @@ carries the provider's authentication behavior as classmethods."""
 
 from dataclasses import dataclass, field
 from datetime import datetime
-from typing import TYPE_CHECKING, Any, ClassVar
+from typing import TYPE_CHECKING, ClassVar
 
 import httpx
 from pydantic import Field, SecretStr
@@ -29,7 +29,7 @@ class Way:
     """A way a service authenticates. ``fields`` are what the operator pastes for it."""
 
     @property
-    def fields(self) -> dict[str, tuple[Any, FieldInfo]]:
+    def fields(self) -> dict[str, tuple[type, FieldInfo]]:
         return {}
 
 
@@ -43,7 +43,7 @@ class ApiKey(Way):
     header: str = ""
 
     @property
-    def fields(self) -> dict[str, tuple[Any, FieldInfo]]:
+    def fields(self) -> dict[str, tuple[type, FieldInfo]]:
         return {"api_key": (SecretStr, Field(title="API key"))}
 
 
@@ -52,7 +52,7 @@ class Jwt(Way):
     """An app's private key. The service signs a JWT with it and mints its own tokens."""
 
     @property
-    def fields(self) -> dict[str, tuple[Any, FieldInfo]]:
+    def fields(self) -> dict[str, tuple[type, FieldInfo]]:
         return {
             "private_key": (
                 SecretStr,
@@ -98,7 +98,7 @@ class Client(Way):
         return tuple(dict.fromkeys(scope for name in names if name for scope in self.access[name]))
 
     @property
-    def fields(self) -> dict[str, tuple[Any, FieldInfo]]:
+    def fields(self) -> dict[str, tuple[type, FieldInfo]]:
         return {
             "client_id": (str, Field(title="Client ID")),
             "client_secret": (SecretStr, Field(title="Client secret")),
@@ -173,7 +173,7 @@ class Authentication:
         return f"Bearer {login.secrets['api_key']}"
 
     @classmethod
-    async def get_identity(cls, access_token: str) -> dict[str, Any]:
+    async def get_identity(cls, access_token: str) -> dict:
         """The signed-in account's facts, read from the client's ``identity_endpoint``.
         Override when the provider needs a different call."""
         client = cls.get_client()
@@ -188,7 +188,7 @@ class Authentication:
         return {"scope": " ".join(scopes)}
 
     @classmethod
-    def read_grant(cls, tokens: dict[str, Any]) -> dict[str, Any]:
+    def read_grant(cls, tokens: dict) -> dict:
         """The grant in the token endpoint's answer: its access token, its refresh
         token, and its scopes. Override for a provider that shapes the answer
         differently. A grant whose refresh token is empty is one access token that
@@ -243,7 +243,7 @@ class Authentication:
         return cls.oauth.authorization_endpoint if cls.oauth else ""
 
     @classmethod
-    async def complete_install(cls, tokens: dict[str, Any]) -> dict[str, Any] | None:
+    async def complete_install(cls, tokens: dict) -> dict | None:
         """Record what the install proves. When the grant keeps other secrets than the access
         token of ``tokens``, return them. The default records nothing."""
 

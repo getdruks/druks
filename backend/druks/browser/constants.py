@@ -95,8 +95,8 @@ CHANNEL_PLACE_MESSAGE = (
 )
 # A person allows the agent of one chat on a profile. The permission ends after this long.
 PERMISSION_DAYS = 30
-# A Chat turn's answers of browser_sign_in, and the notification to the admins about a
-# shared profile that an agent found signed out.
+# The answers of browser_sign_in, and the notification to the admins about a shared
+# profile that an agent found signed out.
 NO_PROFILE_MESSAGE = "The person has no browser profile for {site}. {ending}"
 # The answer in a step of a workflow that no person started.
 NO_PERSON_MESSAGE = (

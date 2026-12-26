@@ -22,10 +22,9 @@ if TYPE_CHECKING:
 
 logger = logging.getLogger(__name__)
 
-# Delivery retries on its own schedule, fully decoupled from run lifecycles: a
-# flaky provider endpoint must never retry (or wedge) a run's steps, so the
-# outbox gets its own queue + workflow instead of riding RUN_QUEUE. The
-# workflow must exist before DBOS.launch(); the queue is registered after.
+# Delivery has its own queue and workflow: a provider endpoint that fails must
+# never retry or block a run's steps. The workflow must exist before
+# DBOS.launch(). Druks registers the queue after the launch.
 
 _SEND_RETRIES: StepOptions = {"retries_allowed": True, "max_attempts": 5}
 

@@ -3404,7 +3404,11 @@ async def test_a_run_pins_the_head_of_its_repository_once_and_each_box_clones_it
 
 @pytest_asyncio.fixture(loop_scope="module")
 async def github_app(runtime, box, monkeypatch):
-    """A GitHub App connected for one test, which covers each repository."""
+    """A GitHub App connected for one test, which covers each repository. ``id`` is the
+    id of its vault row. ``permissions`` holds the repositories and the permissions of
+    each App token for a box. ``requests`` holds each request for a token of a person,
+    ``tokens`` each token that a box read, and ``hooks`` each command that set the git
+    configuration of a box."""
     app = SimpleNamespace(permissions=[], requests=[], tokens=[], hooks=[])
     api = FastAPI()
     api.include_router(secrets_router)
@@ -4732,6 +4736,8 @@ async def test_for_each_saves_a_many_field_and_can_return_its_input(runtime, box
 
 
 async def retry_reviews(runtime, box, run_id):
+    """Retry the run ``run_id`` with reviews that pass, and give the reviewer of each
+    review that ran again, sorted."""
     answering_scripts(box, assess={"findings": "retried"})
     async with session_scope(runtime.engine) as session:
         retry_id = await (await session.get(Run, run_id)).retry()
@@ -5129,6 +5135,8 @@ async def link_github_user(runtime, username, user_id):
 
 
 async def deliver_pull_request(monkeypatch, payload):
+    """Deliver ``payload`` to the GitHub webhook, and give the facts of the event that it
+    published."""
     monkeypatch.setattr(GitHubEvents, "request_is_authentic", AsyncMock(return_value=True))
     api = FastAPI()
     api.include_router(webhooks_router)

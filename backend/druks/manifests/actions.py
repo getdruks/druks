@@ -109,8 +109,8 @@ def list_add_entries(
         entries.append(BodyEntry(field.name, field, field.get_label(), field.help, True, None))
     for entry in inputs:
         declaration = fields.get(entry.name, entry)
-        seen = any(each.name == entry.name for each in entries)
-        if seen or declaration is key or (declaration.many and declaration.type in records):
+        is_listed = any(each.name == entry.name for each in entries)
+        if is_listed or declaration is key or (declaration.many and declaration.type in records):
             continue
         same_name = [other for other in inputs if other.name == entry.name]
         default = next(
@@ -152,7 +152,7 @@ def list_start_entries(
     entries = []
     for entry in workflow.inputs:
         declaration = spec.find_declaration(entry, fields)
-        optional = entry.optional or entry.name in field_names
+        is_optional = entry.optional or entry.name in field_names
         default = entry.default
         if entry.name in field_names:
             default = None
@@ -162,7 +162,7 @@ def list_start_entries(
                 declaration=declaration,
                 label=entry.label or declaration.get_label(),
                 help=entry.help or declaration.help,
-                is_required=not optional,
+                is_required=not is_optional,
                 default=default,
             )
         )
@@ -1188,7 +1188,7 @@ async def get_row(
 async def check_agents(session: AsyncSession, record: spec.Record, row: dict) -> None:
     """Refuse ``row``, the values that a save gives a row of ``record``, when a field of
     the type ``agent`` holds a slug that is not the slug of a public agent."""
-    named = {}
+    field_by_slug = {}
     for field in record.fields:
         # Null empties the field, and an empty text is the slug of no agent.
         # ast-grep-ignore: rule-2
@@ -1196,11 +1196,11 @@ async def check_agents(session: AsyncSession, record: spec.Record, row: dict) ->
             slugs = value if field.many else [value]
             # A ``forEach`` step gives null for a call that left the output out.
             # ast-grep-ignore: rule-2
-            named |= {slug: field.name for slug in slugs if slug is not None}
-    if named:
-        public = {agent.slug for agent in await Agent.list_public(session)}
-        for slug, name in named.items():
-            if slug not in public:
+            field_by_slug |= {slug: field.name for slug in slugs if slug is not None}
+    if field_by_slug:
+        public_slugs = {agent.slug for agent in await Agent.list_public(session)}
+        for slug, name in field_by_slug.items():
+            if slug not in public_slugs:
                 raise HTTPException(
                     status.HTTP_422_UNPROCESSABLE_CONTENT,
                     f"'{name}' names '{slug}', which is not the slug of a public agent. "
@@ -1320,9 +1320,10 @@ async def get_user_columns(
     for field in record.fields:
         if field.type == "user" and field.name in row:
             username = row[field.name]
-            columns[field.name] = (
-                (await get_user(session, app, field.name, username)).id if username else None
-            )
+            columns[field.name] = None
+            if username:
+                account = await get_user(session, app, field.name, username)
+                columns[field.name] = account.id
     return columns
 
 

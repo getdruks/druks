@@ -461,21 +461,24 @@ async def list_agent_schedules(
     ]
     states = await Schedule.list_enabled(schedules)
     rooms = await Channel.list_room_names([schedule.conversation for schedule in schedules])
-    readable = [
+    readable_schedules = [
         schedule for schedule in schedules if schedule_service.can_read_calls(schedule, account)
     ]
-    latest = {
+    latest_results = {
         (result["schedule_id"], json.dumps(result["schedule_item"], sort_keys=True)): result
         for result in await schedule_service.describe_results(
-            await Schedule.list_latest_results(session, account, readable)
+            await Schedule.list_latest_results(session, account, readable_schedules)
         )
     }
     rows = []
     for schedule in schedules:
+        conversation_id = None
+        if schedule.account_id == account.id:
+            conversation_id = schedule.conversation_id
         results = []
-        if schedule in readable:
+        if schedule in readable_schedules:
             results = [
-                latest.get((schedule.id, json.dumps(item, sort_keys=True)))
+                latest_results.get((schedule.id, json.dumps(item, sort_keys=True)))
                 for item in schedule.items
             ]
         rows.append(
@@ -484,9 +487,7 @@ async def list_agent_schedules(
                 **schedule_service.get_details(
                     schedule, account, request.app.state.tool_parameters
                 ),
-                "conversation_id": schedule.conversation_id
-                if schedule.account_id == account.id
-                else None,
+                "conversation_id": conversation_id,
                 "results": results,
                 "next_run_at": schedule.next_run_at if states[schedule.schedule_name] else None,
                 "is_enabled": states[schedule.schedule_name],
