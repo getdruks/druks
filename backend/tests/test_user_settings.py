@@ -244,28 +244,28 @@ def test_coerce_maps_a_submitted_string_back_to_the_literal_member_type():
 
 def test_validate_setting_override_accepts_a_coerced_numeric_enum():
     value = coerce_setting_value(_Declared, "numeric_choice", "2")
-    validate_setting_override(_Declared, _resolved(), "numeric_choice", value)
+    validate_setting_override("review", _Declared, _resolved(), "numeric_choice", value)
 
 
 def test_validate_setting_override_runs_against_resolved_state_not_a_blank_shell():
     # The unset optional secret must not fail an unrelated change.
-    validate_setting_override(_Declared, _resolved(), "count", 3)
+    validate_setting_override("review", _Declared, _resolved(), "count", 3)
 
 
 def test_validate_setting_override_never_echoes_the_submitted_value():
     with pytest.raises(ValueError) as enum_error:
-        validate_setting_override(_Declared, _resolved(), "choice", "GALAXY-SECRET")
+        validate_setting_override("review", _Declared, _resolved(), "choice", "GALAXY-SECRET")
     assert "choice" in str(enum_error.value)
     assert "GALAXY-SECRET" not in str(enum_error.value)
 
     with pytest.raises(ValueError) as secret_error:
-        validate_setting_override(_Declared, _resolved(), "secret", "skRAW")
+        validate_setting_override("review", _Declared, _resolved(), "secret", "skRAW")
     assert "secret" in str(secret_error.value)
     assert "skRAW" not in str(secret_error.value)
 
 
 def test_secret_field_custom_validator_message_is_not_echoed():
     with pytest.raises(ValueError) as error:
-        validate_setting_override(_Declared, _resolved(), "secret", "forbidden-key-1")
+        validate_setting_override("review", _Declared, _resolved(), "secret", "forbidden-key-1")
     assert "secret" in str(error.value)
     assert "forbidden-key-1" not in str(error.value)

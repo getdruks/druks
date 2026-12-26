@@ -212,6 +212,17 @@ def test_the_card_takes_only_an_https_address(postiz, api_url):
         postiz.Postiz.settings_model(api_url=api_url, api_key=KEY)
 
 
+async def test_connecting_an_http_address_says_why_the_card_refuses_it(postiz, druks_client):
+    response = await druks_client.post(
+        "/api/services/postiz", json={"api_url": "http://postiz.example.com/api", "api_key": KEY}
+    )
+
+    assert response.status_code == 422
+    assert response.json()["detail"] == (
+        "API URL: The API URL must be an https:// address, such as https://api.postiz.com."
+    )
+
+
 async def test_a_box_sends_the_key_only_to_the_host_of_the_api_url(postiz, card):
     assert await postiz.Postiz.get_host() == "postiz.example.com"
 

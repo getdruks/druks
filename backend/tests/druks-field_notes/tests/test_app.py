@@ -41,9 +41,11 @@ def test_saving_a_notebook_the_source_does_not_list_is_rejected(tmp_path):
             "/api/settings/apps", json={"appSettings": {"field_notes": {"notebook": "kitchen"}}}
         )
     assert response.status_code == 422
-    assert response.json()["detail"] == (
-        "notebook: 'kitchen' is not one of the listed choices. Select a listed choice."
-    )
+    assert response.json()["detail"] == {
+        "field_notes": {
+            "notebook": "'kitchen' is not one of the listed choices. Select a listed choice."
+        }
+    }
 
 
 def test_the_signing_key_declares_the_multiline_secret_presentation():

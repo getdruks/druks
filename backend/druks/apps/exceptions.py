@@ -15,6 +15,17 @@ class SettingsDeclarationError(DruksError):
     operator PATCH."""
 
 
+class InvalidSettingsError(DruksError, ValueError):
+    """Druks refused the value of a setting. ``owner`` is the name of the app, or the kind of
+    the workflow. ``problems`` has a reason for each refused field, and no reason holds a
+    secret. It is a ``ValueError`` too, for the callers that show only its text."""
+
+    def __init__(self, owner: str, problems: dict[str, str]) -> None:
+        super().__init__("; ".join(f"{field}: {reason}" for field, reason in problems.items()))
+        self.owner = owner
+        self.problems = problems
+
+
 class SecretFileError(DruksError):
     """A file ``apps.<name>.<field>`` in DRUKS_SECRETS_DIR names an app that is not
     enabled, a field the app does not declare, or a field that is not a ``Secret``.

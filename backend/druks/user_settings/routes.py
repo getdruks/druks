@@ -3,6 +3,7 @@ from fastapi import APIRouter, Depends, HTTPException
 from druks.accounts.dependencies import current_account, current_admin_account
 from druks.accounts.models import Account
 from druks.api.dependencies import SessionDep
+from druks.apps.exceptions import InvalidSettingsError
 from druks.chat.channels.slack.channel import SlackChannel
 from druks.chat.models import Reminder
 from druks.durable.engine import apply_schedules
@@ -225,6 +226,8 @@ async def update_app_settings(
         for app in changed_apps:
             if problems := (await app.settings()).clean():
                 settings_problems[app.name] = problems
+    except InvalidSettingsError as error:
+        raise HTTPException(status_code=422, detail={error.owner: error.problems}) from error
     except ValueError as error:
         # Druks answers 422 for a domain rejection. override_setting and App.settings() redact each
         # value that they refuse. No secret thus gets into the message.

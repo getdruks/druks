@@ -382,6 +382,8 @@ export function SettingsPages({
     setAppProblems((current) => {
       const next = { ...current }
       delete next[page.slice(5)]
+      for (const workflow of apps.find((entry) => page === `apps/${entry.name}`)?.workflows ?? [])
+        delete next[workflow.kind]
       return next
     })
   }
@@ -476,8 +478,13 @@ export function SettingsPages({
         typeof caught.detail === 'object' &&
         !Array.isArray(caught.detail)
       ) {
-        setAppProblems(caught.detail as AppSettingsProblems)
-        message = 'Check the highlighted fields.'
+        const problems = caught.detail as AppSettingsProblems
+        const owner = apps.find((entry) => page === `apps/${entry.name}`)!
+        const labels = [{ kind: owner.name, fields: owner.settings }, ...owner.workflows].flatMap(
+          ({ kind, fields }) => fields.filter((field) => problems[kind]?.[field.name]).map((field) => field.label),
+        )
+        setAppProblems(problems)
+        message = `Check ${labels.join(', ')} under Options.`
       }
       setErrors((current) => ({
         ...current,
@@ -490,6 +497,14 @@ export function SettingsPages({
     } finally {
       setSaving(false)
     }
+  }
+
+  function clearProblem(owner: string, field: string) {
+    setAppProblems((current) => {
+      const next = { ...current[owner] }
+      delete next[field]
+      return { ...current, [owner]: next }
+    })
   }
 
   function editApp(
@@ -898,7 +913,7 @@ export function SettingsPages({
                       liveChoices={choicesQuery.data ?? {}}
                       section={paneSection}
                       edits={appEdits[entry.name] ?? {}}
-                      fieldErrors={appProblems[entry.name] ?? {}}
+                      problems={appProblems}
                       catalog={catalog}
                       harnessByName={harnessByName}
                       defaults={savedDefaults}
@@ -934,7 +949,7 @@ export function SettingsPages({
                           instructionTimeouts: { ...current.instructionTimeouts, [name]: value },
                         }))
                       }
-                      onWorkflowField={(kind, field, value) =>
+                      onWorkflowField={(kind, field, value) => {
                         editApp(entry.name, (current) => ({
                           ...current,
                           workflowSettings: {
@@ -942,7 +957,8 @@ export function SettingsPages({
                             [kind]: withField(current.workflowSettings?.[kind], field, value),
                           },
                         }))
-                      }
+                        clearProblem(kind, field)
+                      }}
                       onAppSetting={(name, field, value) => {
                         editApp(entry.name, (current) => ({
                           ...current,
@@ -951,11 +967,7 @@ export function SettingsPages({
                             [name]: withField(current.appSettings?.[name], field, value),
                           },
                         }))
-                        setAppProblems((current) => {
-                          const next = { ...current[name] }
-                          delete next[field]
-                          return { ...current, [name]: next }
-                        })
+                        clearProblem(name, field)
                       }}
                       onAddProvider={() => navigate('/settings/providers')}
                     />

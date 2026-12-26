@@ -21,13 +21,18 @@ from druks.registry import Registry, autodiscover, register_app
 from druks.settings import get_settings
 from druks.ui.exceptions import PageContractError, PageReadError, PageRouteError
 
-from .exceptions import AppRouteConflict, AppSubjectContractError, SettingsDeclarationError
+from .exceptions import (
+    AppRouteConflict,
+    AppSubjectContractError,
+    InvalidSettingsError,
+    SettingsDeclarationError,
+)
 from .schemas import Operation
 from .settings import (
     coerce_setting_value,
     field_kind,
     field_live_choices,
-    redacted_validation_message,
+    get_redacted_problems,
     validate_setting_override,
     validate_settings_declaration,
 )
@@ -240,9 +245,10 @@ class App:
             return model.model_validate(values)
         except ValidationError as error:
             # A validator can quote the value that it refuses. A value can be a secret.
+            problems = get_redacted_problems(model, error)
+            reasons = "; ".join(f"{field}: {reason}" for field, reason in problems.items())
             raise ValueError(
-                f"The settings of {cls.name} are invalid: "
-                f"{redacted_validation_message(model, error)}. Fix the settings that this "
+                f"The settings of {cls.name} are invalid: {reasons}. Fix the settings that this "
                 "message names."
             ) from None
 
@@ -258,7 +264,7 @@ class App:
     async def override_setting(cls, field: str, value) -> None:
         """Save an operator's override of one declared setting. ``None`` removes the
         override. The declared default then applies. Raises ``ValueError``, which the API
-        answers with 422."""
+        answers with 422. An ``InvalidSettingsError`` names the field that it refuses."""
         from druks.db import db_session
         from druks.user_settings.models import SettingsOverride
 
@@ -268,19 +274,20 @@ class App:
                 f"{cls.name} has no setting {field!r}. Set a field that its Settings declares."
             )
         if field in cls.configured_settings():
-            raise ValueError(
-                f"Configuration sets {field}. Change the file apps.{cls.name}.{field} in "
+            reason = (
+                f"Configuration sets this setting. Change the file apps.{cls.name}.{field} in "
                 "DRUKS_SECRETS_DIR."
             )
+            raise InvalidSettingsError(cls.name, {field: reason})
         # ast-grep-ignore: rule-2 -- False, 0 and "" are values. None removes the override.
         if value is not None:
             value = coerce_setting_value(model, field, value)
-            validate_setting_override(model, (await cls.settings()).model_dump(), field, value)
+            current = (await cls.settings()).model_dump()
+            validate_setting_override(cls.name, model, current, field, value)
             live = field_live_choices(model.model_fields[field])
             if live and not await live.accepts(value):
-                raise ValueError(
-                    f"{field}: {value!r} is not one of the listed choices. Select a listed choice."
-                )
+                reason = f"{value!r} is not one of the listed choices. Select a listed choice."
+                raise InvalidSettingsError(cls.name, {field: reason})
         await SettingsOverride.set_app_setting(
             db_session(),
             cls.name,
