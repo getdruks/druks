@@ -93,7 +93,8 @@ class VaultSecret(Base, Uuid7Pk):
     # sign-in.
     apps: Mapped[list[str]] = mapped_column(JSONB, default=list, server_default="[]")
     created_at: Mapped[datetime] = mapped_column(default=Base.utc_now)
-    updated_at: Mapped[datetime] = mapped_column(default=Base.utc_now, onupdate=Base.utc_now)
+    # When the value came in. A refresh of its token does not move it.
+    updated_at: Mapped[datetime] = mapped_column(default=Base.utc_now)
     expires_at: Mapped[datetime | None]
     # A refresh moves expires_at. Only a new sign-in moves this.
     refresh_token_expires_at: Mapped[datetime | None]
@@ -469,6 +470,23 @@ class VaultSecret(Base, Uuid7Pk):
                 )
                 .order_by(cls.created_at, cls.id)
             )
+        )
+
+    @classmethod
+    async def get_last_connection(
+        cls, session: AsyncSession, audience: str, account_id: str | None
+    ) -> "VaultSecret | None":
+        """The account's first live connection at an audience, or else the one that ended
+        last."""
+        return await session.scalar(
+            select(cls)
+            .where(
+                cls.kind == SecretKind.OAUTH,
+                cls.audience == audience,
+                cls.account_id == account_id,
+            )
+            .order_by(cls.revoked_at.desc().nulls_first(), cls.created_at, cls.id)
+            .limit(1)
         )
 
     @classmethod

@@ -3,7 +3,6 @@ import json
 import logging
 import secrets
 from datetime import datetime
-from typing import Any
 from urllib.parse import urlparse
 
 import httpx
@@ -454,7 +453,7 @@ def read_id_token(tokens: dict, pending: dict) -> dict:
     return dict(claims)
 
 
-async def read_userinfo(tokens: dict, pending: dict) -> Any:
+async def read_userinfo(tokens: dict, pending: dict) -> dict:
     """The userinfo response body, fetched with the grant's access token."""
     try:
         async with _http() as client:
@@ -475,7 +474,7 @@ async def read_userinfo(tokens: dict, pending: dict) -> Any:
         raise IdentityLookupError("UserInfo response is not JSON.") from error
 
 
-def get_identity_facts(payload: Any, *, authority: str, source: str) -> dict[str, Any]:
+def get_identity_facts(payload: dict, *, authority: str, source: str) -> dict:
     """A nonblank OpenID subject establishes identity. Profile fields are optional."""
     if not isinstance(payload, dict):
         raise IdentityLookupError("Identity response must be a JSON object.")
@@ -499,7 +498,9 @@ async def complete_connect(session: AsyncSession, *, state: str, code: str) -> s
     try:
         tokens, pending = await complete_oauth_exchange(state=state, code=code)
     except OauthExchangeError as error:
-        raise OauthConnectError(error.context.get("name", "unknown"), error.reason) from error
+        if error.context:
+            raise OauthConnectError(error.context["name"], error.reason) from error
+        raise
     name = pending["name"]
     admin_client = await get_client(session, name)
     generation = admin_client.identity["generation"] if admin_client else ""

@@ -1696,6 +1696,8 @@ export interface McpServerDirectoryEntry {
   title: string
   description: string
   url: string
+  // People sign in at the Druks service that owns the host, not at the server.
+  usesServiceSignIn: boolean
 }
 
 // A personal access token that an agent sends as `Authorization: Bearer …` to call
@@ -1717,7 +1719,7 @@ export interface McpServer {
   url: string
   isEnabled: boolean
   isOauth: boolean
-  identityMode: string | null
+  identityMode: 'shared' | 'per_user' | null
   // The scopes that a connect requests. Null requests what the server advertises.
   scopes: string[] | null
   // A server from the catalog. Druks manages it. A person can disable it but not
@@ -1726,10 +1728,15 @@ export interface McpServer {
   // The raw token never leaves the backend. ``hasToken`` only tells whether a token
   // is set.
   hasToken: boolean
+  // The live sign-in, or else the one that ended last.
+  connection: Connection | null
+  keyHeader: string | null
   // The source of the credential that this account uses for the server.
   credential: McpCredential
   // The service that owns the server's host.
   service: string | null
+  // People sign in at that service, not at the server.
+  usesServiceSignIn: boolean
   // The OAuth client that an admin set. Null when Connect registers one.
   clientId: string | null
   // The redirect URI to register with a client at the provider.

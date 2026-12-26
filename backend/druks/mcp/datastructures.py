@@ -1,5 +1,4 @@
 from dataclasses import dataclass
-from typing import Any
 
 from druks.mcp.constants import OAUTH_CALLBACK_PATH
 from druks.mcp.enums import Credential
@@ -20,16 +19,23 @@ class McpServerAccess:
     identity_mode: str | None
     # The scopes a connect requests. None requests what the server advertises.
     scopes: list[str] | None
-    headers: dict[str, Any]
+    headers: dict
     secret_headers: dict[str, VaultSecret]
     # The service that owns the server's host.
     service: str | None
+    uses_service_sign_in: bool
     credential: Credential
     # The account's grant, its sign-in at the service, or the service's login.
     # None for a header server, and for an account that has not connected.
     secret: VaultSecret | None
+    # The live sign-in, or else the one that ended last.
+    connection: VaultSecret | None
     # The OAuth client that an admin set for the server. None when Connect registers one.
     client_id: str | None
+
+    @property
+    def key_header(self) -> str | None:
+        return next(iter(self.secret_headers), None)
 
     @property
     def has_token(self) -> bool:
@@ -41,7 +47,7 @@ class McpServerAccess:
     @property
     def supports_scope_selection(self) -> bool:
         """Whether Druks runs the server's OAuth flow itself, and so can choose its scopes."""
-        return self.is_oauth and self.credential != Credential.SERVICE_CONNECTION
+        return self.is_oauth and not self.uses_service_sign_in
 
     @property
     def redirect_uri(self) -> str | None:

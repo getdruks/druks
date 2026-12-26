@@ -780,8 +780,8 @@ An operator's Chat key permits every tool of the Druks toolkit: the routes tagge
 tool list lists and calls only those tools. The agents of a public WhatsApp number
 have such keys: see [WhatsApp](#whatsapp).
 
-An operator's agent also reaches every MCP server that is enabled in **Settings → MCP
-servers**, with the same credentials as a workflow agent. Chat leaves out a server that
+An operator's agent also reaches every MCP server that is on in **Settings → MCP**,
+with the same credentials as a workflow agent. Chat leaves out a server that
 cannot authenticate for you, such as an OAuth server that you did not connect. The
 agent of a public number reaches only the Druks server. When you enable, disable, or
 connect a server, the next turn replaces the sandbox.

@@ -411,12 +411,8 @@ class OauthClient:
             )
 
 
-async def complete_connect(
-    *, state: str, code: str, installation_id: str = ""
-) -> tuple[dict, dict]:
-    """Consume the single-use state and exchange the code. Returns ``(tokens,
-    pending)``; the caller stores the grant, because only it knows the account. The
-    exchange forwards the callback's ``installation_id``."""
+async def consume_connect(state: str) -> dict:
+    """The context of the connect that ``state`` began. A state works once."""
     raw = await get_client().getdel(f"oauth:connect:{state}")
     if not raw:
         raise OauthExchangeError(
@@ -424,7 +420,16 @@ async def complete_connect(
             "unknown or expired state; start the connect flow again",
             context={},
         )
-    pending = json.loads(raw)
+    return json.loads(raw)
+
+
+async def complete_connect(
+    *, state: str, code: str, installation_id: str = ""
+) -> tuple[dict, dict]:
+    """Consume the single-use state and exchange the code. Returns ``(tokens,
+    pending)``; the caller stores the grant, because only it knows the account. The
+    exchange forwards the callback's ``installation_id``."""
+    pending = await consume_connect(state)
     provider = pending["provider"]
     # A manager answers as RFC 6749 says, for each provider that it manages.
     service = service_registry.get(provider)
