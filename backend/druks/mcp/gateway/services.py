@@ -10,7 +10,7 @@ from druks.durable.exceptions import AgentCallNotFound
 from druks.durable.models import AgentCall, Artifact, Run
 from druks.durable.reads import read_ask, read_slice
 from druks.durable.schemas import AgentCallResponse
-from druks.harnesses.providers import get_providers
+from druks.harnesses.providers import Provider, get_providers
 from druks.mcp.gateway import exceptions, schemas
 from druks.notifications.exceptions import AnswerNotAllowedError, InvalidChoiceError
 from druks.notifications.services import validate_in_app_answer
@@ -184,25 +184,26 @@ async def get_usage(session: AsyncSession, account: Account) -> schemas.AgentUsa
         tokens_today=tokens,
         runs_today=len(calls),
         providers=[
-            await _provider_usage(session, provider.id, account.id, now=now)
+            await _provider_usage(session, provider, account.id, now=now)
             for provider in get_providers()
         ],
     )
 
 
 async def _provider_usage(
-    session: AsyncSession, provider_id: str, account_id: str, *, now: datetime
+    session: AsyncSession, provider: Provider, account_id: str, *, now: datetime
 ) -> schemas.AgentProviderUsage:
-    is_connected = bool(
-        await VaultSecret.lookup(
-            session, SecretKind.SUBSCRIPTION, Audience.provider(provider_id), account_id
-        )
+    subscription = await VaultSecret.lookup(
+        session, SecretKind.SUBSCRIPTION, Audience.provider(provider.id), account_id
     )
-    row = await UsageScrape.latest_for(session, provider_id, account_id)
+    row = None
+    # The readings of a login stay after it, and a pasted token has none.
+    if subscription and provider.has_usage(subscription):
+        row = await UsageScrape.latest_for(session, provider.id, account_id)
     if not row:
-        return schemas.AgentProviderUsage(id=provider_id, is_connected=is_connected)
+        return schemas.AgentProviderUsage(id=provider.id, is_connected=bool(subscription))
     history = await UsageScrape.history_for(
-        session, provider_id, account_id, since=now - WEEK_RANGE
+        session, provider.id, account_id, since=now - WEEK_RANGE
     )
     five_hour_cutoff = now - FIVE_HOUR_RANGE
     five_hour = [
@@ -218,8 +219,8 @@ async def _provider_usage(
     ]
     binding_week = row.binding_week() or {}
     return schemas.AgentProviderUsage(
-        id=provider_id,
-        is_connected=is_connected,
+        id=provider.id,
+        is_connected=True,
         plan_tier=row.plan_tier,
         five_hour_percent_left=row.five_hour_percent_left,
         five_hour_resets_at=row.five_hour_resets_at,

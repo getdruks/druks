@@ -6,6 +6,7 @@ import { App } from '../App'
 import { api } from '../api/client'
 import { UserPreferencesProvider } from '../lib/preferences'
 import { acme } from '../test/connections'
+import { AuthedApp } from './AuthedApp'
 import { SETTINGS_FIELDS } from './settings'
 import type {
   InstructionSetting,
@@ -1833,6 +1834,36 @@ describe('settings resource read failures', () => {
       expect(request).toHaveBeenCalledTimes(2)
     },
   )
+
+  it('shows a key that another tab added when this tab shows again', async () => {
+    stubFetch()
+    vi.stubGlobal('matchMedia', vi.fn(() => ({ matches: true, addEventListener: vi.fn(), removeEventListener: vi.fn() })))
+    vi.spyOn(api, 'providerKeys').mockResolvedValueOnce([]).mockResolvedValue([
+      { provider: 'groq', keyTail: '4f2a', updatedBy: null, updatedAt: '2026-09-05T08:00:00Z', settings: {}, managed: false },
+    ])
+    window.history.replaceState(null, '', '/settings/providers')
+    const account = { id: 'operator', username: signedInUsername, isDefault: true, role: 'admin' as const }
+    render(<AuthedApp identity={{ authMode: 'none', account, onboardingConversationId: null, onboardingStepsDone: null, onboardedAt: null }} />)
+    await screen.findByRole('article', { name: 'Anthropic' })
+    expect(screen.queryByRole('article', { name: 'Groq' })).toBeNull()
+
+    fireEvent(window, new Event('visibilitychange'))
+
+    expect(await screen.findByRole('article', { name: 'Groq' })).toBeTruthy()
+  })
+
+  it('keeps Instructions when a later read of the keys fails', async () => {
+    stubFetch()
+    const keys = vi.spyOn(api, 'providerKeys').mockResolvedValueOnce([]).mockRejectedValue(new Error('Offline'))
+    renderSettings('/settings/instructions')
+    await screen.findByText('Default execution')
+
+    fireEvent(window, new Event('visibilitychange'))
+    await waitFor(() => expect(keys).toHaveBeenCalledTimes(2))
+    await act(async () => { await new Promise((resolve) => setTimeout(resolve)) })
+
+    expect(screen.getByText('Default execution')).toBeTruthy()
+  })
 
   it('gates app Instructions on failed model reads and retains its Options draft', async () => {
     stubFetch(false)

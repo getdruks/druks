@@ -169,12 +169,14 @@ export function SettingsPages({
   const harnessesQuery = useQuery({ queryKey: ['harnesses'], queryFn: api.harnesses })
   const accountsQuery = useQuery({ queryKey: ['accounts'], queryFn: api.accounts })
   const providersQuery = useQuery({ queryKey: ['providers'], queryFn: api.providers })
+  // Another tab, or another admin, can change these.
   const subscriptionsQuery = useQuery({
     queryKey: ['providerSubscriptions'],
     queryFn: api.providerSubscriptions,
+    refetchOnWindowFocus: 'always',
   })
-  const keysQuery = useQuery({ queryKey: ['providerKeys'], queryFn: api.providerKeys })
-  const catalogsQuery = useQuery({ queryKey: ['providerCatalogs'], queryFn: api.providerCatalogs })
+  const keysQuery = useQuery({ queryKey: ['providerKeys'], queryFn: api.providerKeys, refetchOnWindowFocus: 'always' })
+  const catalogsQuery = useQuery({ queryKey: ['providerCatalogs'], queryFn: api.providerCatalogs, refetchOnWindowFocus: 'always' })
   const executionQueries = [
     settingsQuery,
     appsQuery,
@@ -185,7 +187,7 @@ export function SettingsPages({
     catalogsQuery,
     ...(!appName ? [accountsQuery] : []),
   ]
-  const executionReady = executionQueries.every((query) => query.isSuccess)
+  const executionReady = executionQueries.every((query) => query.data)
   const executionFailed = executionQueries.some((query) => query.isError)
   const apps = appsQuery.data?.apps ?? []
   const harnesses = harnessesQuery.data ?? []

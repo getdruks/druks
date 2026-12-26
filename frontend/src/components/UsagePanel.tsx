@@ -608,5 +608,7 @@ function describeIdle(usage: UsageProviderSummary): string {
   if (usage.error === 'parse_failed') return 'Druks could not read the /status output.'
   if (usage.error === 'crashed') return 'The read failed. See the Druks logs.'
   if (usage.error) return `Error: ${usage.error}`
+  // A setup token names no email.
+  if (!usage.providerEmail) return 'Druks cannot read the quota of a setup token.'
   return 'No reading yet. Refresh to get one.'
 }
