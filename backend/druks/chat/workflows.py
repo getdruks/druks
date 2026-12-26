@@ -83,7 +83,9 @@ class DraftAgent(Workflow):
     async def run(self, prompt: str, harness: str, model: str, is_private: bool) -> dict:
         session = db_session()
         choices = []
-        for catalog in await ProviderCatalog.list_all(session):
+        catalogs = await ProviderCatalog.list_all(session, self.account)
+        planned = {catalog.provider for catalog in catalogs if catalog.billing == "subscription"}
+        for catalog in catalogs:
             if not catalog.models:
                 continue
             for installed_harness in get_harnesses():
@@ -96,8 +98,14 @@ class DraftAgent(Workflow):
                     )
                     try:
                         await Agent.check_harness(session, candidate.harness, candidate.model)
-                        await candidate.get_config(session)
+                        config = await candidate.get_config(session)
                     except (HarnessError, ValidationError):
+                        continue
+                    billing = "subscription" if config.subscription else "api_key"
+                    # A plan with no list of its own runs the models of the shared list.
+                    if catalog.billing != billing and (
+                        billing == "api_key" or catalog.provider in planned
+                    ):
                         continue
                     choices.extend(
                         {

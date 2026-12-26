@@ -129,7 +129,7 @@ async def list_agent_details(
         )
     }
     labels = {}
-    for catalog in await ProviderCatalog.list_all(session):
+    for catalog in await ProviderCatalog.list_all(session, account):
         labels.update({model["id"]: model["label"] for model in catalog.models})
     channels = [channel for agent in agents for channel in agent.channels]
     rooms = {}

@@ -37,9 +37,12 @@ from druks.usage.models import UsageScrape
 
 from . import exceptions
 from .constants import (
+    API_KEY,
     CONNECT_PENDING_PREFIX,
+    LOGIN,
     MODELS_DEV_URL,
     REFRESH_LOCK_PREFIX,
+    SETUP_TOKEN,
     SIGN_IN_PREFIX,
     SIGN_IN_TTL,
     SUBSCRIPTION_DISCONNECTED_MESSAGE,
@@ -69,6 +72,8 @@ _DEAD_REFRESH_TOKEN_CODES = (
 )
 _USAGE_TIMEOUT_SECONDS = 20.0
 _CATALOG_TIMEOUT_SECONDS = 20.0
+# Why a fetch of the model list fails when its login is at fault, not the provider.
+_REFUSED_LOGIN_TAGS = {"no_token", "token_expired", "unauthorized", "forbidden_scope"}
 _OPENAI_MODELS_URL = "https://api.openai.com/v1/models"
 # The platform lists every model on the account; only these run a coding agent.
 _OPENAI_CHAT_MODEL = re.compile(r"^(gpt-|o\d)")
@@ -287,6 +292,12 @@ class Provider:
         return dict(subscription.identity)
 
     @classmethod
+    def get_credential_type(cls, credential: VaultSecret) -> str:
+        """The type of ``credential``. Credentials of one type get the same models, so they
+        share one model list."""
+        return LOGIN if credential.kind == SecretKind.SUBSCRIPTION else API_KEY
+
+    @classmethod
     def load_token(cls, subscription: VaultSecret, *, now: datetime | None = None) -> Token:
         """Read + validate ``subscription``'s access token, or raise
         :class:`OAuthTokenError`. Read-only; never refreshes."""
@@ -400,6 +411,7 @@ class Provider:
                     cls.id, "fresh", expires_at=expires_at, subscription_id=row.id
                 )
 
+            credential_type = cls.get_credential_type(row)
             try:
                 grant = await _post_grant(cls._TOKEN_URL, cls._grant_body(refresh_token))
                 new_expiry = cls._apply_refresh(data, grant, moment)
@@ -446,9 +458,11 @@ class Provider:
             # The refresh requests go out before the lock releases: a rotation
             # ends the value every box on this subscription holds.
             await sandbox_client.request_refreshes(session, row.id, except_host_id=except_host_id)
-            return RotationResult(
-                cls.id, "refreshed", expires_at=new_expiry, subscription_id=row.id
-            )
+        if row.is_live and cls.get_credential_type(row) != credential_type:
+            # The person changed plan, and Druks can have no list for a login of the new type.
+            await cls.refresh_catalog(session, row)
+            await session.commit()
+        return RotationResult(cls.id, "refreshed", expires_at=new_expiry, subscription_id=row.id)
 
     @classmethod
     def refresh_is_due(cls, subscription: VaultSecret) -> bool:
@@ -625,23 +639,48 @@ class Provider:
         )
 
     @classmethod
-    async def refresh_catalog(cls, session: AsyncSession) -> None:
-        """Store a fresh catalog, read over a subscription before the key. A
-        failed fetch logs and keeps the stored one."""
-        subscriptions = await VaultSecret.list_subscriptions(session, Audience.provider(cls.id))
-        key = await VaultSecret.lookup(session, SecretKind.STATIC, Audience.provider(cls.id))
-        if subscriptions:
-            fetch = cls.fetch_catalog(subscriptions[0])
-        elif key:
-            fetch = cls.fetch_catalog(key=key.secrets["value"])
+    async def refresh_catalog(
+        cls, session: AsyncSession, credential: VaultSecret | None = None
+    ) -> list[ProviderCatalog]:
+        """Store fresh model lists, and return them: the shared list, read over the key, and
+        the list of each type of login, read over one login of that type. ``credential``
+        refreshes only the list read over it. A failed fetch logs and keeps the stored
+        list."""
+        audience = Audience.provider(cls.id)
+        if credential:
+            credentials = [credential]
         else:
-            return
-        try:
-            models = await fetch
-        except (exceptions.CatalogError, exceptions.OAuthTokenError) as exc:
-            logger.warning("catalog refresh for %s failed: %s", cls.id, exc.tag)
-        else:
-            await ProviderCatalog.create(session, cls.id, list(models), label=cls.label)
+            key = await VaultSecret.lookup(session, SecretKind.STATIC, audience)
+            subscriptions = await VaultSecret.list_subscriptions(session, audience)
+            credentials = [key, *subscriptions] if key else subscriptions
+        # The writes wait for every fetch, because a written row keeps its lock.
+        fetched = {}
+        for source in credentials:
+            credential_type = cls.get_credential_type(source)
+            if credential_type in fetched:
+                continue
+            try:
+                if source.kind == SecretKind.SUBSCRIPTION:
+                    fetched[credential_type] = await cls.fetch_catalog(source)
+                else:
+                    fetched[credential_type] = await cls.fetch_catalog(key=source.secrets["value"])
+            except (exceptions.CatalogError, exceptions.OAuthTokenError) as exc:
+                logger.warning("catalog refresh for %s failed: %s", cls.id, exc.tag)
+                # Another login of the type helps only when this one is at fault.
+                if exc.tag not in _REFUSED_LOGIN_TAGS:
+                    fetched[credential_type] = ()
+        if not credential and not await VaultSecret.lookup(session, SecretKind.STATIC, audience):
+            # An admin can remove the key during the fetch.
+            fetched.pop(API_KEY, None)
+            if shared := await ProviderCatalog.lookup(session, cls.id):
+                await shared.delete()
+        return [
+            await ProviderCatalog.create(
+                session, cls.id, list(models), label=cls.label, credential_type=credential_type
+            )
+            for credential_type, models in fetched.items()
+            if models
+        ]
 
     @classmethod
     async def check_key(cls, key: str) -> None:
@@ -696,7 +735,7 @@ async def provider_label(session: AsyncSession, provider_id: str) -> str:
     provider, which has only its ID."""
     if is_registered(provider_id):
         return get_provider(provider_id).label
-    catalog = await session.get(ProviderCatalog, provider_id)
+    catalog = await ProviderCatalog.lookup(session, provider_id)
     return catalog.label if catalog else provider_id
 
 
@@ -946,6 +985,13 @@ class AnthropicProvider(Provider):
         return token.scopes != ("user:inference",)
 
     @classmethod
+    def get_credential_type(cls, credential: VaultSecret) -> str:
+        credential_type = super().get_credential_type(credential)
+        if credential_type == LOGIN and not cls.has_usage(credential):
+            return SETUP_TOKEN
+        return credential_type
+
+    @classmethod
     def _token_from_credentials(cls, data: dict) -> OAuthToken:
         block = _oauth_block(data)
         if access := block.get("accessToken") or block.get("access_token"):
@@ -1192,6 +1238,14 @@ class OpenAiProvider(Provider):
         return identity
 
     @classmethod
+    def get_credential_type(cls, credential: VaultSecret) -> str:
+        # ChatGPT offers some models only to some plan types.
+        credential_type = super().get_credential_type(credential)
+        if credential_type == LOGIN:
+            return cls.get_identity(credential).get("plan", LOGIN)
+        return credential_type
+
+    @classmethod
     def _token_from_credentials(cls, data: dict) -> CodexToken:
         tokens = data.get("tokens") if isinstance(data.get("tokens"), dict) else {}
         if access := tokens.get("access_token"):
@@ -1395,15 +1449,21 @@ class OpenAiProvider(Provider):
         )
 
     @classmethod
-    async def refresh_catalog(cls, session: AsyncSession) -> None:
-        """Store the catalog, and what its models cost: Codex reports tokens and no cost. A
-        failed fetch logs and keeps the stored one."""
-        await super().refresh_catalog(session)
-        if catalog := await session.get(ProviderCatalog, cls.id):
+    async def refresh_catalog(
+        cls, session: AsyncSession, credential: VaultSecret | None = None
+    ) -> list[ProviderCatalog]:
+        """Store the lists, and what their models cost: Codex reports tokens and no cost. A
+        failed fetch logs and keeps the stored ones."""
+        catalogs = await super().refresh_catalog(session, credential)
+        if catalogs:
             try:
-                catalog.prices = await cls.fetch_prices()
+                prices = await cls.fetch_prices()
             except exceptions.CatalogError as exc:
                 logger.warning("price refresh for %s failed: %s", cls.id, exc.tag)
+            else:
+                for catalog in catalogs:
+                    catalog.prices = prices
+        return catalogs
 
     @classmethod
     async def fetch_prices(cls) -> dict[str, dict]:

@@ -730,6 +730,7 @@ class Conversation(Base, Uuid7Pk, SoftDelete):
         _, model, billing = await get_agent_execution(
             session,
             get_app("chat").bot.id,
+            self.account_id,
             settings=settings,
             subscription_provider=self.account.chat_subscription,
         )

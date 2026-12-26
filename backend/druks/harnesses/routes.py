@@ -67,10 +67,11 @@ async def list_keys(session: SessionDep) -> list[VaultSecret]:
     "/catalogs",
     response_model=list[ProviderCatalogResponse],
     response_model_by_alias=True,
-    dependencies=[Depends(current_session_account)],
 )
-async def list_catalogs(session: SessionDep) -> list[ProviderCatalog]:
-    return await ProviderCatalog.list_all(session)
+async def list_catalogs(
+    session: SessionDep, account: Account = Depends(current_session_account)
+) -> list[ProviderCatalog]:
+    return await ProviderCatalog.list_all(session, account)
 
 
 @router.get(
@@ -242,19 +243,18 @@ async def create_key(
 
 @router.delete("/{provider_id}/key", status_code=204, dependencies=[Depends(current_admin_account)])
 async def remove_key(session: SessionDep, provider_id: str) -> None:
-    """Removing a directory provider's key also removes the provider."""
+    """Removing a key also removes the shared model list read over it. A directory
+    provider's key also removes the provider."""
     if stored := await VaultSecret.lookup(
         session, SecretKind.STATIC, Audience.provider(provider_id)
     ):
         if stored.is_managed:
             raise HTTPException(status_code=409, detail=MANAGED_KEY_MESSAGE)
         await stored.revoke("user")
-    if is_registered(provider_id):
-        return
-    if catalog := await session.get(ProviderCatalog, provider_id):
+    if catalog := await ProviderCatalog.lookup(session, provider_id):
         await catalog.delete()
-        return
-    raise HTTPException(status_code=404, detail=f"Unknown provider: {provider_id!r}")
+    elif not is_registered(provider_id):
+        raise HTTPException(status_code=404, detail=f"Unknown provider: {provider_id!r}")
 
 
 @router.delete("/{provider_id}/connection", status_code=204)

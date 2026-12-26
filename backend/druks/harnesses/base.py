@@ -96,10 +96,16 @@ class Harness(ABC):
         available cost sidecar before a run failure raises."""
 
     @classmethod
-    async def get_default_model(cls, session: AsyncSession) -> str:
+    async def get_default_model(cls, session: AsyncSession, credential: VaultSecret | None) -> str:
         """``default_model`` when the catalog of the harness's provider lists it, else the
-        catalog's first model. A provider with no catalog keeps ``default_model``."""
-        catalog = await session.get(ProviderCatalog, cls.provider)
+        catalog's first model. The catalog is the list that ``credential`` reads, or the shared
+        list without one. A provider with no catalog keeps ``default_model``."""
+        catalog = None
+        if credential:
+            credential_type = get_provider(cls.provider).get_credential_type(credential)
+            catalog = await ProviderCatalog.lookup(session, cls.provider, credential_type)
+        if not catalog:
+            catalog = await ProviderCatalog.lookup(session, cls.provider)
         if not catalog or cls.default_model in {entry["id"] for entry in catalog.models}:
             return cls.default_model
         return catalog.models[0]["id"]

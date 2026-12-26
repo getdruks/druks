@@ -2,6 +2,12 @@ from datetime import timedelta
 
 MODELS_DEV_URL = "https://models.dev/api.json"
 
+# The credential types that read a provider's model list. The type of a ChatGPT login
+# that names its plan is that plan.
+API_KEY = "api_key"
+LOGIN = "login"
+SETUP_TOKEN = "setup_token"
+
 # Redis keys for provider subscriptions: a pending connect flow's state while the
 # operator completes it, and the per-subscription SET NX lock that serializes refresh.
 CONNECT_PENDING_PREFIX = "druks:harness:connect:pending:"

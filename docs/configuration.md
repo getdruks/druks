@@ -1436,9 +1436,15 @@ that permits only AI.
 
 Provider rows show the access state, and the weekly quota when Druks has it. Open
 **Manage** for the credential controls and the last refresh of the subscription token.
-**Manage** also shows the 5-hour quota when Druks has it, and the timestamp of the
-model catalog. The weekly quota stays in the provider row.
-Anthropic and OpenAI fetch separate model lists.
+**Manage** also shows the 5-hour quota when Druks has it, and the timestamp of each
+model list that you see. The weekly quota stays in the provider row.
+Anthropic and OpenAI fetch separate model lists. Druks reads one shared list over
+the API key, and one list for each type of login. People with the same type of login
+use the same list, so Druks asks the provider once for all of them. All Claude logins
+are one type, and pasted setup tokens are another. For ChatGPT, each plan, such as
+Plus, is a type. A person with a login chooses from the list of its type. When the
+provider has no key, a person with no login sees the list of the unattended account's
+login.
 A ChatGPT plan gets the list for the Codex version in the lock of the
 [agent toolchain](writing-an-app.md#declare-the-sandbox-environment). ChatGPT
 refuses a model that is not in the list of the Codex version that runs it. So a

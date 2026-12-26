@@ -3,7 +3,8 @@ import { expect, test as setup } from '@playwright/test'
 import { API_KEY as ANTHROPIC_KEY, TOKEN } from './anthropic'
 import { API_KEY as OPENAI_KEY } from './openai'
 
-// Druks checks a setup token's prefix only, so the fake token needs no network call.
+// Druks checks a setup token's prefix only. Its request for the models of the plan fails,
+// because the mock does not run yet.
 setup('the test account signs in to Anthropic', async ({ request }) => {
   const response = await request.post('/api/providers/anthropic/sign-in/token', { data: { token: TOKEN } })
   expect(response.status(), await response.text()).toBe(200)

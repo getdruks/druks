@@ -1878,6 +1878,7 @@ async def write_model_message(session: AsyncSession, account_id: str) -> str | N
             _, model, billing = await get_agent_execution(
                 session,
                 bot.id,
+                account_id,
                 settings=settings,
                 subscription_provider=onboarding.account.chat_subscription,
             )

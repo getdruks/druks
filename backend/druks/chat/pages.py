@@ -33,7 +33,11 @@ async def model_card():
     settings = await InstallationSettings.get_or_create(session)
     bot = get_app("chat").bot
     _, model, billing = await get_agent_execution(
-        session, bot.id, settings=settings, subscription_provider=account.chat_subscription
+        session,
+        bot.id,
+        account.id,
+        settings=settings,
+        subscription_provider=account.chat_subscription,
     )
     provider_id = model.partition("/")[0]
     onboarding = await Conversation.get_onboarding(session, account.id)
@@ -71,7 +75,9 @@ async def model_card():
     )
     if not account.is_default:
         choices = []
-        _, team_model, team_billing = await get_agent_execution(session, bot.id, settings=settings)
+        _, team_model, team_billing = await get_agent_execution(
+            session, bot.id, account.id, settings=settings
+        )
         if team_billing == "api_key" and await has_credential(session, team_model, team_billing):
             label = await providers.provider_label(session, team_model.partition("/")[0])
             choices.append(
@@ -79,7 +85,11 @@ async def model_card():
             )
         for subscription_provider in PLANS:
             _, subscription_model, subscription_billing = await get_agent_execution(
-                session, bot.id, settings=settings, subscription_provider=subscription_provider
+                session,
+                bot.id,
+                account.id,
+                settings=settings,
+                subscription_provider=subscription_provider,
             )
             name = f"Your {PLANS[subscription_provider]} plan"
             if await has_credential(

@@ -61,7 +61,7 @@ async def test_a_start_installs_the_key_and_the_provider_and_runs_the_defaults_o
     )
     assert key.secrets == {"value": "sk-or-file"}
     assert key.identity == {"settings": {}, "managed": True}
-    catalog = await druks_db.get(ProviderCatalog, "openrouter")
+    catalog = await ProviderCatalog.lookup(druks_db, "openrouter")
     assert (catalog.label, catalog.models) == ("OpenRouter", [_SONNET])
     assert await _get_defaults(druks_db) == ("opencode", _MODEL, "api_key")
 
@@ -72,7 +72,7 @@ async def test_a_start_with_the_same_files_changes_nothing(
     _configure(tmp_path, _openrouter())
     await connections.sync_configuration(druks_db)
     [key] = await VaultSecret.list_keys(druks_db)
-    catalog = await druks_db.get(ProviderCatalog, "openrouter")
+    catalog = await ProviderCatalog.lookup(druks_db, "openrouter")
     installed = (key.secrets, key.updated_at, catalog.models, catalog.fetched_at)
     models_dev.reset_mock()
     # The clock reads whole seconds, so a write in the next start shows only an hour later.
@@ -109,7 +109,7 @@ async def test_a_model_that_the_list_lacks_reads_the_list_again(tmp_path, druks_
     await connections.sync_configuration(druks_db)
 
     models_dev.assert_awaited_once()
-    catalog = await druks_db.get(ProviderCatalog, "openrouter")
+    catalog = await ProviderCatalog.lookup(druks_db, "openrouter")
     assert catalog.models == [_SONNET, _GPT]
 
 
@@ -148,7 +148,7 @@ async def test_defaults_that_run_on_a_credential_stay(tmp_path, druks_db, models
         SecretKind.SUBSCRIPTION,
         Audience.provider("anthropic"),
         account_id=admin.id,
-        secrets={},
+        secrets={"claudeAiOauth": {"accessToken": "x"}},
         identity={"email": "admin@example.com"},
     )
     defaults = await _get_defaults(druks_db)
@@ -157,7 +157,7 @@ async def test_defaults_that_run_on_a_credential_stay(tmp_path, druks_db, models
     await connections.sync_configuration(druks_db)
 
     assert [key.audience_name for key in await VaultSecret.list_keys(druks_db)] == ["openrouter"]
-    assert await druks_db.get(ProviderCatalog, "openrouter")
+    assert await ProviderCatalog.lookup(druks_db, "openrouter")
     assert await _get_defaults(druks_db) == defaults
 
 
@@ -174,7 +174,8 @@ async def test_a_removed_entry_takes_its_key_and_its_provider_with_it(
     await connections.sync_configuration(druks_db)
 
     assert [key.audience_name for key in await VaultSecret.list_keys(druks_db)] == ["groq"]
-    assert [catalog.provider for catalog in await ProviderCatalog.list_all(druks_db)] == ["groq"]
+    catalogs = await ProviderCatalog.list_all(druks_db, admin)
+    assert [catalog.provider for catalog in catalogs] == ["groq"]
     assert not await has_credential(druks_db, _MODEL, "api_key")
     assert await provider_label(druks_db, "openrouter") == "openrouter"
     monkeypatch.setattr(AnthropicProvider, "refresh_catalog", AsyncMock())
@@ -193,7 +194,7 @@ async def test_a_start_that_cannot_read_models_dev_keeps_the_configured_model(
     with caplog.at_level(logging.WARNING, logger=directory.__name__):
         await connections.sync_configuration(druks_db)
 
-    catalog = await druks_db.get(ProviderCatalog, "openrouter")
+    catalog = await ProviderCatalog.lookup(druks_db, "openrouter")
     assert catalog.models == [{"id": _MODEL, "label": "anthropic/claude-sonnet-5.6"}]
     await check_config(druks_db, "opencode", _MODEL, "api_key")
     assert "network" in caplog.text
@@ -234,7 +235,8 @@ async def test_each_entry_installs_and_the_first_in_druks_toml_runs_the_defaults
         "groq": "gsk-file",
         "openrouter": "sk-or-file",
     }
-    catalogs = await ProviderCatalog.list_all(druks_db)
+    admin = await Account.get_or_create(druks_db, "admin@example.com")
+    catalogs = await ProviderCatalog.list_all(druks_db, admin)
     assert [catalog.provider for catalog in catalogs] == ["groq", "openrouter"]
     assert await _get_defaults(druks_db) == ("opencode", _MODEL, "api_key")
 

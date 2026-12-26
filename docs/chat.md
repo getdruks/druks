@@ -109,7 +109,9 @@ an admin becomes the shared default:
 - A ChatGPT plan or an OpenAI key sets the `codex` harness and its default model.
 
 The default model of a harness is its own default when the provider's model list has
-it. Else it is the first model of that list.
+it. Else it is the first model of that list. On a plan, the list is the one of
+[that type of login](configuration.md#harnesses). On a key, and until Druks has the
+list of the login, it is the list that Druks reads over the key.
 
 The billing is the billing of the connect: subscription for a plan, and API key for a
 key. Druks changes the defaults only when the settings of every instruction and Bot

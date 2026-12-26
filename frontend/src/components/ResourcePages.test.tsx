@@ -68,8 +68,19 @@ function renderProviders(snapshot: UsageProviderSummary = usage) {
           {
             provider: provider.id,
             label: provider.label,
+            billing: 'api_key',
             models: [
               { id: 'anthropic/long-model', label: 'A long model name for a specific capability' },
+            ],
+            fetchedAt: '2026-09-05T08:00:00Z',
+          },
+          {
+            provider: provider.id,
+            label: provider.label,
+            billing: 'subscription',
+            models: [
+              { id: 'anthropic/plan-model', label: 'Plan model' },
+              { id: 'anthropic/other-plan-model', label: 'Other plan model' },
             ],
             fetchedAt: '2026-09-05T08:00:00Z',
           },
@@ -141,7 +152,8 @@ describe('Provider resource rows', () => {
     expect(screen.getByLabelText('82% remaining')).toBeTruthy()
     expect(screen.getByRole('region', { name: 'Anthropic subscription login' })).toBeTruthy()
     expect(screen.getByRole('region', { name: 'Anthropic API key' })).toBeTruthy()
-    expect(screen.getByText(/1 model · Catalog fetched/)).toBeTruthy()
+    expect(screen.getByText(/API key: 1 model · Catalog fetched/)).toBeTruthy()
+    expect(screen.getByText(/Your plan: 2 models · Catalog fetched/)).toBeTruthy()
     expect(screen.getByRole('button', { name: 'Add API key' })).toBeTruthy()
   })
 

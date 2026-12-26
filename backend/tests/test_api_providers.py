@@ -4,9 +4,10 @@ from unittest.mock import AsyncMock
 
 import httpx
 import pytest
-from conftest import connect_provider
+from conftest import IDENTITY_HEADER, connect_provider, header_client
 from druks.accounts.models import Account
 from druks.harnesses import directory
+from druks.harnesses.constants import API_KEY, LOGIN, SETUP_TOKEN
 from druks.harnesses.models import ProviderCatalog
 from druks.harnesses.providers import AnthropicProvider
 from druks.secrets.datastructures import Audience
@@ -15,6 +16,8 @@ from druks.secrets.models import VaultSecret
 from druks.testing import configure_app_for_test, make_settings
 from druks.workflows import Instruction
 from fastapi.testclient import TestClient
+
+_OPUS = {"id": "anthropic/claude-opus-4-7", "label": "Claude Opus 4.7"}
 
 
 def _build_client(tmp_path: Path) -> TestClient:
@@ -158,7 +161,9 @@ async def test_disconnect_removes_only_the_requesting_accounts_login_and_chat_su
     assert account.chat_subscription is None
 
 
-async def test_removing_the_key_leaves_every_subscription(tmp_path: Path, druks_db):
+async def test_removing_the_key_removes_its_model_list_and_leaves_every_login(
+    tmp_path: Path, druks_db
+):
     mine = await connect_provider(AnthropicProvider, {"claudeAiOauth": {"accessToken": "x"}})
     await Account.get_or_create(druks_db, "op@example.com")
     await VaultSecret.paste(
@@ -167,12 +172,18 @@ async def test_removing_the_key_leaves_every_subscription(tmp_path: Path, druks_
         "sk-shared",
         pasted_by=await Account.get_or_create(druks_db, "ops@example.com"),
     )
+    for credential_type in (API_KEY, LOGIN):
+        await ProviderCatalog.create(
+            druks_db, "anthropic", [_OPUS], label="Anthropic", credential_type=credential_type
+        )
     mine_id = mine.id
     with _build_client(tmp_path) as client:
         response = client.delete("/api/providers/anthropic/key")
     assert response.status_code == 204
     assert await VaultSecret.list_keys(druks_db) == []
     assert await VaultSecret.reload(druks_db, mine_id)
+    assert not await ProviderCatalog.lookup(druks_db, "anthropic")
+    assert await ProviderCatalog.lookup(druks_db, "anthropic", LOGIN)
 
 
 async def test_a_key_from_druks_toml_cannot_be_replaced_or_removed(tmp_path: Path, druks_db):
@@ -195,7 +206,7 @@ async def test_a_key_from_druks_toml_cannot_be_replaced_or_removed(tmp_path: Pat
     assert (key["managed"], key["updatedBy"]) == (True, None)
     [row] = await VaultSecret.list_keys(druks_db)
     assert row.secrets == {"value": "sk-or-file"}
-    assert await druks_db.get(ProviderCatalog, "openrouter")
+    assert await ProviderCatalog.lookup(druks_db, "openrouter")
 
 
 def _stub_directory(monkeypatch, catalogs: dict[str, list[dict]]) -> None:
@@ -302,20 +313,75 @@ def test_unknown_provider_is_404(tmp_path: Path):
         assert client.delete("/api/providers/nope/key").status_code == 404
 
 
-async def test_catalogs_list_what_each_provider_offers(tmp_path: Path, druks_db):
+async def test_catalogs_list_the_shared_lists_and_the_ones_of_the_requesting_accounts_logins(
+    tmp_path: Path, druks_db
+):
+    await Account.get_or_create(druks_db, "op@example.com")
     await ProviderCatalog.create(
         druks_db,
         "anthropic",
         [{"id": "anthropic/claude-fable-5", "label": "Claude Fable 5", "efforts": []}],
         label="Anthropic",
     )
+    login = {"claudeAiOauth": {"accessToken": "x"}}
+    for email in ("member@example.com", "other@example.com"):
+        await connect_provider(AnthropicProvider, login, provider_email=email)
+    await ProviderCatalog.create(
+        druks_db, "anthropic", [_OPUS], label="Anthropic", credential_type=LOGIN
+    )
+    # A list of a type of login that no reader has.
+    await ProviderCatalog.create(
+        druks_db, "anthropic", [], label="Anthropic", credential_type=SETUP_TOKEN
+    )
     await druks_db.commit()
-    with _build_client(tmp_path) as client:
-        [catalog] = client.get("/api/providers/catalogs").json()
-    assert catalog["provider"] == "anthropic"
-    assert catalog["label"] == "Anthropic"
-    assert catalog["models"] == [{"id": "anthropic/claude-fable-5", "label": "Claude Fable 5"}]
-    assert catalog["fetchedAt"]
+    with header_client(tmp_path) as client:
+        catalogs = {
+            email: client.get("/api/providers/catalogs", headers={IDENTITY_HEADER: email}).json()
+            for email in ("op@example.com", "member@example.com", "other@example.com")
+        }
+        other = {IDENTITY_HEADER: "other@example.com"}
+        client.delete("/api/providers/anthropic/connection", headers=other)
+        disconnected = client.get("/api/providers/catalogs", headers=other).json()
+    [shared] = catalogs["op@example.com"]
+    assert shared["provider"] == "anthropic"
+    assert shared["label"] == "Anthropic"
+    assert shared["billing"] == "api_key"
+    assert shared["models"] == [{"id": "anthropic/claude-fable-5", "label": "Claude Fable 5"}]
+    assert shared["fetchedAt"]
+    member_catalogs = catalogs["member@example.com"]
+    assert [(catalog["billing"], catalog["models"]) for catalog in member_catalogs] == [
+        ("api_key", shared["models"]),
+        ("subscription", [_OPUS]),
+    ]
+    assert catalogs["other@example.com"] == member_catalogs
+    assert disconnected == [shared]
+
+
+async def test_an_account_with_no_login_sees_the_unattended_accounts_list_only_without_a_shared_one(
+    tmp_path: Path, druks_db
+):
+    fable = {"id": "anthropic/claude-fable-5", "label": "Claude Fable 5"}
+    token = {"accessToken": "sk-ant-oat01-x", "scopes": ["user:inference"]}
+    await connect_provider(AnthropicProvider, {"claudeAiOauth": {"accessToken": "x"}})
+    await connect_provider(
+        AnthropicProvider, {"claudeAiOauth": token}, provider_email="token@example.com"
+    )
+    for credential_type, model in ((LOGIN, _OPUS), (SETUP_TOKEN, fable)):
+        await ProviderCatalog.create(
+            druks_db, "anthropic", [model], label="Anthropic", credential_type=credential_type
+        )
+    await druks_db.commit()
+
+    def list_models(client, email):
+        catalogs = client.get("/api/providers/catalogs", headers={IDENTITY_HEADER: email}).json()
+        return [(catalog["billing"], catalog["models"]) for catalog in catalogs]
+
+    with header_client(tmp_path) as client:
+        assert list_models(client, "member@example.com") == [("subscription", [_OPUS])]
+        assert list_models(client, "token@example.com") == [("subscription", [fable])]
+        await ProviderCatalog.create(druks_db, "anthropic", [fable], label="Anthropic")
+        await druks_db.commit()
+        assert list_models(client, "member@example.com") == [("api_key", [fable])]
 
 
 def _sign_in_with(monkeypatch, tmp_path: Path, method: str) -> None:
@@ -327,6 +393,7 @@ async def test_a_pasted_setup_token_is_the_requesting_accounts_subscription(
     tmp_path: Path, druks_db, monkeypatch
 ):
     _sign_in_with(monkeypatch, tmp_path, "setup_token")
+    monkeypatch.setattr(AnthropicProvider, "refresh_catalog", AsyncMock())
     with _build_client(tmp_path) as client:
         response = client.post(
             "/api/providers/anthropic/sign-in/token", json={"token": " sk-ant-oat01-pasted \n"}
@@ -351,6 +418,7 @@ def test_a_pasted_token_wakes_the_runs_waiting_out_a_quota(tmp_path: Path, monke
     _sign_in_with(monkeypatch, tmp_path, "setup_token")
     wake = AsyncMock()
     monkeypatch.setattr(Instruction, "wake_runs_waiting_for_quota", wake)
+    monkeypatch.setattr(AnthropicProvider, "refresh_catalog", AsyncMock())
     with _build_client(tmp_path) as client:
         client.post("/api/providers/anthropic/sign-in/token", json={"token": "sk-ant-oat01-x"})
     wake.assert_awaited_once()

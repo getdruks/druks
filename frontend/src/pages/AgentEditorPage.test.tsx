@@ -53,8 +53,8 @@ beforeEach(() => {
     { id: 'openai', label: 'OpenAI', billingOptions: ['api_key', 'subscription'], signIn: '' },
   ])
   vi.spyOn(api, 'providerCatalogs').mockResolvedValue([
-    { provider: 'anthropic', label: 'Anthropic', models: [{ id: 'anthropic/opus', label: 'Claude Opus' }], fetchedAt: '' },
-    { provider: 'openai', label: 'OpenAI', models: [{ id: 'openai/gpt', label: 'GPT' }], fetchedAt: '' },
+    { provider: 'anthropic', label: 'Anthropic', billing: 'api_key', models: [{ id: 'anthropic/opus', label: 'Claude Opus' }], fetchedAt: '' },
+    { provider: 'openai', label: 'OpenAI', billing: 'api_key', models: [{ id: 'openai/gpt', label: 'GPT' }], fetchedAt: '' },
   ])
   vi.spyOn(api, 'agentBilling').mockImplementation(async (input) => {
     if (input.isPrivate && input.harness === 'opencode') throw new Error('add the Anthropic API key in Settings → Providers.')
@@ -372,7 +372,7 @@ it.each([
   ['opencode', 'Model: Choose a model'],
 ])('starts a new agent on the Settings default model only when its owner can run it (%s)', async (harness, trigger) => {
   vi.mocked(api.getSettings).mockResolvedValue({ ...settings, defaultHarness: harness })
-  vi.mocked(api.providerCatalogs).mockResolvedValue([{ provider: 'anthropic', label: 'Anthropic', models: [{ id: 'anthropic/fable', label: 'Claude Fable' }, { id: 'anthropic/opus', label: 'Claude Opus' }], fetchedAt: '' }])
+  vi.mocked(api.providerCatalogs).mockResolvedValue([{ provider: 'anthropic', label: 'Anthropic', billing: 'api_key', models: [{ id: 'anthropic/fable', label: 'Claude Fable' }, { id: 'anthropic/opus', label: 'Claude Opus' }], fetchedAt: '' }])
   renderEditor()
   expect(await screen.findByRole('button', { name: trigger })).toBeTruthy()
 })
@@ -388,6 +388,23 @@ it('lists only the models that can run the agent, and its current pick', async (
   expect((within(screen.getByRole('group', { name: 'Claude Code' })).getByRole('button') as HTMLButtonElement).disabled).toBe(false)
   expect(screen.queryByRole('group', { name: 'Codex' })).toBeNull()
   expect(screen.queryByRole('group', { name: 'pi' })).toBeNull()
+})
+
+const keyList = { provider: 'anthropic', label: 'Anthropic', billing: 'api_key' as const, models: [{ id: 'anthropic/opus', label: 'Claude Opus' }], fetchedAt: '' }
+const planList = { ...keyList, billing: 'subscription' as const, models: [{ id: 'anthropic/fable', label: 'Claude Fable' }] }
+
+it.each([
+  ['a private agent', true, [keyList, planList], /Claude Fable/],
+  ['a public agent', false, [keyList, planList], /Claude Opus/],
+  ['a public agent with no key', false, [planList], /Claude Fable/],
+])('offers %s the models of the list that pays for it', async (_, isPrivate, catalogs, model) => {
+  vi.mocked(api.agent).mockResolvedValue({ ...agent, isPrivate, channels: isPrivate ? [] : agent.channels })
+  vi.mocked(api.providerCatalogs).mockResolvedValue(catalogs)
+  renderEditor(member, agent.id)
+  fireEvent.click(await screen.findByRole('button', { name: /^Model:/ }))
+  const group = await screen.findByRole('group', { name: 'Claude Code' })
+  expect(within(group).getAllByRole('button')).toHaveLength(1)
+  expect(within(group).getByRole('button', { name: model })).toBeTruthy()
 })
 
 it('says that a private agent on a tool that takes no plan runs on the shared key', async () => {

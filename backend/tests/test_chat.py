@@ -81,6 +81,7 @@ from druks.files.models import FileRecord
 from druks.harnesses import providers
 from druks.harnesses.claude import ClaudeHarness
 from druks.harnesses.codex import CodexHarness
+from druks.harnesses.constants import LOGIN
 from druks.harnesses.datastructures import CompletedConnect
 from druks.harnesses.models import ProviderCatalog
 from druks.harnesses.opencode import OpenCodeHarness
@@ -3073,7 +3074,7 @@ async def test_the_model_step_counts_only_a_credential_that_runs_the_chat_bot(dr
         SecretKind.SUBSCRIPTION,
         Audience.provider("openai"),
         account_id=owner.id,
-        secrets={},
+        secrets={"tokens": {"access_token": "x"}},
     )
     assert await onboarding.get_onboarding_steps_done(druks_db) == 0
     subscription = await connect_anthropic_subscription(owner.username)
@@ -3420,7 +3421,7 @@ async def test_a_teammate_who_uses_their_own_subscription_starts_set_up_druks_on
         SecretKind.SUBSCRIPTION,
         Audience.provider("openai"),
         account_id=teammate.id,
-        secrets={},
+        secrets={"tokens": {"access_token": "x"}},
     )
     await druks_db.commit()
     headers = {IDENTITY_HEADER: "teammate@example.com"}
@@ -3831,7 +3832,7 @@ async def test_a_repeated_connect_writes_the_model_message_once(druks_db):
         SecretKind.SUBSCRIPTION,
         Audience.provider("anthropic"),
         account_id=owner.id,
-        secrets={},
+        secrets={"claudeAiOauth": {"accessToken": "x"}},
     )
 
     # While the message waits for its turn, a repeated connect starts it again.
@@ -4714,13 +4715,25 @@ async def test_a_subscription_keeps_the_model_of_chats_row_only_on_the_harness_o
     ]
 
 
-async def test_a_plan_on_another_harness_than_chats_row_runs_a_model_of_the_catalog(druks_db):
-    catalog = [{"id": "openai/gpt-6.1-sol", "label": "GPT-6.1-Sol"}]
-    await ProviderCatalog.create(druks_db, "openai", catalog, label="OpenAI")
+async def test_a_plan_on_another_harness_than_chats_row_runs_a_model_of_the_plans_list(
+    druks_db,
+):
     subscription = await connect_provider(
         OpenAiProvider,
         {"tokens": {"access_token": make_jwt({"exp": 4_102_444_800}), "account_id": "a"}},
         provider_email="teammate@example.com",
+    )
+    # The key's list lacks the model of the plan.
+    key_list = [{"id": "openai/gpt-5.4", "label": "gpt-5.4"}]
+    await ProviderCatalog.create(druks_db, "openai", key_list, label="OpenAI")
+    # Until Druks reads the list of the plan, the plan runs a model of the shared list.
+    config = await service.get_config(
+        druks_db, Chat.bot.id, subscription.account_id, subscription_provider="openai"
+    )
+    assert config.model == "openai/gpt-5.4"
+    plan_list = [{"id": "openai/gpt-6.1-sol", "label": "GPT-6.1-Sol"}]
+    await ProviderCatalog.create(
+        druks_db, "openai", plan_list, label="OpenAI", credential_type=LOGIN
     )
 
     config = await service.get_config(
