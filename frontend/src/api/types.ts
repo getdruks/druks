@@ -46,6 +46,39 @@ export type InboxItem = InboxNotice | {
   title: string
 }
 
+export interface WorkflowUpdate {
+  run: string
+  workflow: string | null
+  startedAt: string
+  startedBy: string | null
+  app: string | null
+  title: string
+  subjectType: string | null
+  subjectId: string | null
+  parents: Link[]
+  at: string
+  unreadNotification: string | null
+  failure: string | null
+  reconnect: WorkflowRow['reconnect']
+  canRetry: boolean
+  provider: string | null
+  resumesAt: string | null
+}
+
+export type InboxUpdate = WorkflowUpdate | {
+  file: string
+  kind: string | null
+  title: string
+  at: string
+  problems: string[]
+} | {
+  collection: string
+  title: string
+  at: string
+  unreadNotification: string | null
+  syncFailure: string
+}
+
 export interface DashboardWaitingCounts {
   total: number
   byApp: Record<string, number>
@@ -780,7 +813,6 @@ export interface WorkflowRow {
 
 export interface WorkflowList {
   workflows: WorkflowRow[]
-  invalid: string[]
 }
 
 export interface WorkflowStart {
@@ -1260,14 +1292,6 @@ export interface PersonalSettings {
 export interface NotificationChannel {
   id: string
   name: string
-}
-
-export interface NotificationResponse {
-  id: string
-  body: string
-  deepLink: string | null
-  readAt: string | null
-  createdAt: string
 }
 
 export interface InstallationSettings {

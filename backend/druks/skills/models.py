@@ -2,16 +2,17 @@ from collections.abc import Collection
 from datetime import datetime
 from pathlib import Path
 
-from sqlalchemy import Boolean, ForeignKey, String, select
+from sqlalchemy import Boolean, ForeignKey, String, select, update
 from sqlalchemy.ext.asyncio import AsyncSession
 from sqlalchemy.orm import Mapped, mapped_column, relationship
 
 from druks.core.models import Uuid7Pk
 from druks.locks import lock
 from druks.models import Base
+from druks.notifications.models import Notification
 from druks.skills.constants import COLLECTION_LOCK_PREFIX
 from druks.skills.datastructures import InstalledSkill
-from druks.skills.install import fetch_collection, parse_source, remove_files
+from druks.skills.install import FETCH_ERRORS, fetch_collection, parse_source, remove_files
 
 # The source of a collection that an admin uploaded, before the name of its folder.
 UPLOAD_SOURCE_PREFIX = "upload:"
@@ -22,6 +23,10 @@ class SkillCollection(Base, Uuid7Pk):
 
     name: Mapped[str] = mapped_column(String)
     source: Mapped[str] = mapped_column(String, unique=True)
+    # The cause and the time of the last sync, when it failed. The Inbox lists the
+    # collection for as long as it has them.
+    sync_failure: Mapped[str | None]
+    sync_failed_at: Mapped[datetime | None]
     created_at: Mapped[datetime] = mapped_column(default=Base.utc_now)
     updated_at: Mapped[datetime] = mapped_column(default=Base.utc_now, onupdate=Base.utc_now)
 
@@ -67,7 +72,24 @@ class SkillCollection(Base, Uuid7Pk):
                 reserved_names = await Skill.installed_names(session) - {
                     skill.name for skill in collection.skills
                 }
-                contents = await fetch_collection(collection.source, skills_dir, reserved_names)
+                try:
+                    contents = await fetch_collection(collection.source, skills_dir, reserved_names)
+                except FETCH_ERRORS as error:
+                    collection.sync_failure = str(error)
+                    collection.sync_failed_at = cls.utc_now()
+                    await session.commit()
+                    raise
+                if collection.sync_failed_at:
+                    collection.sync_failure = None
+                    collection.sync_failed_at = None
+                    await session.execute(
+                        update(Notification)
+                        .where(
+                            Notification.collection_id == collection_id,
+                            Notification.closed_at.is_(None),
+                        )
+                        .values(closed_at=cls.utc_now(), updated_at=cls.utc_now())
+                    )
                 await collection.replace_skills(contents.skills)
                 await session.commit()
         return collection

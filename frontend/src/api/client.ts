@@ -42,7 +42,6 @@ import type {
   Harness,
   Identity,
   NotificationChannel,
-  NotificationResponse,
   Pat,
   PersonalSettings,
   SubjectResponse,
@@ -76,6 +75,8 @@ import type {
   InstallationSettings,
   LinkedNumber,
   InboxItem,
+  InboxUpdate,
+  FeedItem,
   DashboardSchedules,
   DashboardWaitingCounts,
   UnlinkedNumber,
@@ -300,6 +301,7 @@ export function eventQuery(params: EventFilters & { limit?: number; before?: str
 
 export const api = {
   dashboardWaiting: () => getJSON<DashboardWaitingCounts>('/api/dashboard/waiting'),
+  inboxUpdates: () => getJSON<InboxUpdate[]>('/api/dashboard/updates'),
   inboxItems: () => getJSON<InboxItem[]>('/api/dashboard/inbox'),
   dashboardSchedules: () => getJSON<DashboardSchedules>('/api/dashboard/schedules'),
   runSchedule: (kind: string) => postJSON<{ run: string | null }>(`/api/dashboard/schedules/${encodeURIComponent(kind)}/run`, undefined),
@@ -345,6 +347,7 @@ export const api = {
     runId: string,
     body: Omit<GateAnswer, 'parkedAt'>,
   ) => postNoContent(`/api/runs/${runId}/resume`, body),
+  runEvents: (run: string) => getJSON<FeedItem[]>(`/api/runs/${run}/events`),
   getRun: (runId: string) => getJSON<RunDetail>(`/api/runs/${runId}`),
   // Cancel is a run-level action, not a review verdict — it ends any active run.
   cancelRun: (runId: string, reason: string) =>
@@ -547,10 +550,8 @@ export const api = {
     getJSON<AppSettingChoices>(`/api/settings/apps/choices?app=${encodeURIComponent(name)}`),
   updateAppSettings: (body: UpdateAppsSettingsRequest) =>
     patchJSON<AppsSettingsResponse>('/api/settings/apps', body),
-  listNotifications: () => getJSON<NotificationResponse[]>('/api/notifications'),
   listNotificationChannels: () =>
     getJSON<NotificationChannel[]>('/api/notifications/channels'),
-  markNotificationsRead: () => postNoContent('/api/notifications/read', undefined),
   markNotificationRead: (id: string) => postNoContent(`/api/notifications/${id}/read`, undefined),
   usage: () => getJSON<UsageResponse>('/api/usage'),
   refreshUsage: () => postJSON<void>('/api/usage/refresh', {}),

@@ -14,6 +14,7 @@ from druks.chat.models import Conversation, Reminder
 from druks.contrib.software_factory.workflows import Build
 from druks.core.tasks import warn_before_logins_expire
 from druks.durable.dbos_state import workflow_events, workflow_status
+from druks.events.models import Event
 from druks.harnesses.connections import connect_subscription
 from druks.harnesses.datastructures import CompletedConnect
 from druks.harnesses.providers import AnthropicProvider, OpenAiProvider
@@ -21,7 +22,7 @@ from druks.models import Base
 from druks.notifications.models import Notification
 from druks.schedules.models import Schedule
 from druks.teams.models import Team
-from druks.testing import asgi_client, configure_app_for_test, make_settings, seed_run
+from druks.testing import asgi_client, configure_app_for_test, make_settings, seed_call, seed_run
 from druks.user_settings.models import SettingsOverride
 from druks_field_notes.models import Note
 from druks_field_notes.workflows import Summarize, Survey
@@ -49,6 +50,98 @@ def inbox(client):
     assert response.status_code == 200
     assert response.headers["cache-control"] == "no-store"
     return response.json()
+
+
+def updates(client):
+    response = client.get("/api/dashboard/updates")
+    assert response.status_code == 200
+    return response.json()
+
+
+async def test_updates_keep_only_my_current_failure_and_its_notice(client, druks_db):
+    mine = await Note.create(body="Review the plan")
+    failed = await seed_run(
+        druks_db, kind=Summarize.kind, subject=mine, state="failed", failure="Disk full."
+    )
+    notice = await Notification.create(
+        druks_db,
+        account_id=failed.account_id,
+        run_id=failed.id,
+        reason="run.failed",
+        body="Failed.",
+    )
+    other = await Account.get_or_create(druks_db, "other@example.com")
+    await seed_run(
+        druks_db,
+        kind=Summarize.kind,
+        account_id=other.id,
+        state="failed",
+        subject=await Note.create(body="Other note"),
+        failure="Other failure.",
+    )
+
+    [item] = updates(client)
+    assert (item["run"], item["title"], item["failure"]) == (failed.id, mine.key, "Disk full.")
+    assert item["unreadNotification"] == notice.id
+    assert item["canRetry"]
+    assert waiting(client)["total"] == 0
+    assert client.post(f"/api/notifications/{notice.id}/read").status_code == 204
+    assert updates(client) == [{**item, "unreadNotification": None}]
+
+    await seed_run(druks_db, kind=Summarize.kind, subject=mine, state="finished")
+    assert updates(client) == []
+
+
+async def test_a_workflow_without_a_row_has_only_its_own_events_and_latest_failure(
+    manifests, client, druks_db
+):
+    (manifests / "check-stock-levels.yaml").write_text(
+        "apiVersion: druks/v1\nkind: Workflow\nname: check-stock-levels\n"
+        'runs: {onDemand: true}\nsteps: [{name: check, run: "true"}]\n'
+    )
+    loader.load_installed_apps()
+    first = await seed_run(druks_db, kind="check-stock-levels", state="failed")
+    last = await seed_run(druks_db, kind=first.kind, state="failed")
+    for run, topic in [(first, "old"), (last, "started"), (last, "checked")]:
+        await Event.emit(druks_db, type=topic, run=run.id, kind=run.kind)
+
+    [item] = updates(client)
+    assert (item["run"], item["workflow"], item["unreadNotification"]) == (last.id, last.kind, None)
+    events = client.get(f"/api/runs/{last.id}/events").json()
+    assert [event["topic"] for event in events] == ["checked", "started"]
+
+    await seed_run(druks_db, kind=last.kind, state="finished")
+    assert updates(client) == []
+
+
+async def test_a_quota_wait_leaves_updates_when_the_phase_changes(client, druks_db):
+    run = await seed_run(druks_db, kind=Summarize.kind, subject=await Note.create(body="A note"))
+    await seed_call(druks_db, run, "summarize", model="anthropic/claude", status="failed")
+    resumes = Base.utc_now() + timedelta(hours=2)
+    for key, value in [("phase", "waiting_for_quota"), ("phase_ends_at", resumes.isoformat())]:
+        await druks_db.execute(
+            workflow_events.insert().values(
+                workflow_uuid=run.id,
+                key=key,
+                value=json.dumps(value),
+                serialization="portable_json",
+            )
+        )
+    notice = await Notification.create(
+        druks_db, account_id=run.account_id, reason="run.quota_wait", body="Wait.", run_id=run.id
+    )
+
+    [item] = updates(client)
+    assert item["provider"] == "Anthropic"
+    assert datetime.fromisoformat(item["resumesAt"]) == resumes
+    assert item["unreadNotification"] == notice.id
+
+    await druks_db.execute(
+        update(workflow_events)
+        .where(workflow_events.c.workflow_uuid == run.id, workflow_events.c.key == "phase")
+        .values(value=json.dumps("agent_running"))
+    )
+    assert updates(client) == []
 
 
 async def test_inbox_lists_all_six_questions_counted_by_the_dock(client, druks_db):

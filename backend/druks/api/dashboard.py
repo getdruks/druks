@@ -1,13 +1,15 @@
+import asyncio
 import contextlib
 from collections import Counter, defaultdict
 from datetime import datetime
 from itertools import groupby
 from operator import attrgetter
+from pathlib import Path
 from zoneinfo import ZoneInfo
 
 from croniter import CroniterBadDateError, croniter
 from fastapi import APIRouter, Depends, HTTPException, Request, Response
-from sqlalchemy import case, func, null, select, union_all
+from sqlalchemy import and_, case, func, null, or_, select, union_all
 
 from druks.accounts.dependencies import current_account
 from druks.accounts.models import Account
@@ -17,11 +19,15 @@ from druks.api.schemas import (
     DashboardSchedule,
     DashboardSchedules,
     DashboardWaitingCounts,
+    FileUpdate,
     InboxChatQuestion,
     InboxItem,
     InboxNotice,
+    InboxUpdate,
     InboxWorkflowQuestion,
     ScheduledRun,
+    SkillUpdate,
+    WorkflowUpdate,
 )
 from druks.chat.channels.base import Channel
 from druks.chat.models import Message, Reminder
@@ -29,7 +35,9 @@ from druks.durable.dbos_state import latest_invocations
 from druks.durable.engine import trigger_schedule
 from druks.durable.enums import RunState
 from druks.durable.exceptions import ScheduleUnavailable
-from druks.durable.models import Artifact, Run
+from druks.durable.models import AgentCall, Artifact, Run
+from druks.harnesses.providers import provider_label
+from druks.manifests import actions, folder, spec, workflow_map, workflow_pages
 from druks.manifests.pages import get_rows_by_identity, list_page_count_queries, list_parent_links
 from druks.notifications.models import Notification
 from druks.registry import get_workflow, iter_apps, workflow_registry
@@ -37,6 +45,8 @@ from druks.schedules.models import Schedule
 from druks.schedules.schemas import ScheduleResponse
 from druks.schedules.service import get_details
 from druks.settings import get_settings
+from druks.skills.constants import SYNC_FAILED_REASON
+from druks.skills.models import SkillCollection
 from druks.teams.dependencies import require_schedule_access
 
 router = APIRouter(prefix="/api/dashboard", tags=["dashboard"])
@@ -99,18 +109,11 @@ async def list_inbox_items(
     response.headers["Cache-Control"] = "no-store"
     workflows = {workflow.kind: workflow for workflow in await account.list_usable_workflows()}
     current = Run.get_dashboard_runs(account, list(workflows))
-    unread = (
-        select(Notification.id)
-        .where(
-            Notification.account_id == account.id,
-            Notification.reason == "gate.parked",
-            Notification.run_id == current.c.run_id,
-            Notification.run_parked_at == current.c.input_requested_at,
-            Notification.read_at.is_(None),
-        )
-        .order_by(Notification.id.desc())
-        .limit(1)
-        .scalar_subquery()
+    unread = Notification.get_unread_id(
+        account,
+        Notification.reason == "gate.parked",
+        Notification.run_id == current.c.run_id,
+        Notification.run_parked_at == current.c.input_requested_at,
     )
     waiting = (
         select(
@@ -191,6 +194,161 @@ async def list_inbox_items(
     )
     items.extend(InboxNotice.model_validate(row) for row in await session.execute(notices))
     return sorted(items, key=attrgetter("asked_at"), reverse=True)
+
+
+@router.get("/updates", response_model=list[InboxUpdate])
+async def list_updates(
+    session: SessionDep,
+    response: Response,
+    account: Account = Depends(current_account),
+) -> list[InboxUpdate]:
+    response.headers["Cache-Control"] = "no-store"
+    workflows = {workflow.kind: workflow for workflow in await account.list_usable_workflows()}
+    current = Run.get_dashboard_runs(account, list(workflows))
+    # A later start of a workflow with no row replaces its failure, whoever started it.
+    latest = (
+        select(Run.id)
+        .where(Run.kind == current.c.kind, Run.is_visible_to(account))
+        .order_by(Run.created_at.desc(), Run.id.desc())
+        .limit(1)
+        .correlate(current)
+        .scalar_subquery()
+    )
+    waiting = and_(current.c.state == RunState.RUNNING, Run.phase == "waiting_for_quota")
+    failed = and_(
+        current.c.state.in_((RunState.FAILED, RunState.ORPHANED)),
+        or_(current.c.subject_id.is_not(None), current.c.run_id == latest),
+    )
+    reason = case((current.c.state == RunState.RUNNING, "run.quota_wait"), else_="run.failed")
+    unread = Notification.get_unread_id(
+        account,
+        Notification.run_id == current.c.run_id,
+        Notification.reason == reason,
+    )
+    statement = (
+        select(
+            Run,
+            current.c.subject_type,
+            current.c.subject_id,
+            current.c.subject_key,
+            AgentCall.model,
+            AgentCall.last_error,
+            AgentCall.finished_at,
+            unread.label("unread_notification"),
+        )
+        .select_from(Run)
+        .join(current, current.c.run_id == Run.id)
+        .outerjoin(AgentCall, AgentCall.id == current.c.latest_call_id)
+        .where(or_(waiting, failed))
+    )
+    updates = (await session.execute(statement)).all()
+    retryable = await Run.list_retryable_ids(session, [row.Run for row in updates], account)
+    pages = {workflow.kind for workflow, _ in actions.list_workflow_files()}
+    if account.is_admin:
+        pages.update(
+            kind for kind, workflow in workflows.items() if not workflow.app and workflow.manifest
+        )
+    failures = {
+        row.Run.kind: [row.Run]
+        for row in updates
+        if row.Run.kind in pages
+        and row.Run.state == RunState.FAILED
+        and row.Run.workflow.manifest.inputs
+    }
+    reconnects = {}
+    if failures:
+        reconnects = await workflow_pages.list_reconnects(
+            session, account, [workflows[kind].manifest for kind in failures], failures
+        )
+
+    by_app = defaultdict(list)
+    for row in updates:
+        by_app[row.Run.app].append(row)
+    app_files = {app.name: app for app in iter_apps() if app.has_app_file}
+    items: list[InboxUpdate] = []
+    for name, entries in by_app.items():
+        app = app_files.get(name)
+        rows = {}
+        if app:
+            identities = [(row.subject_type, row.subject_id) for row in entries if row.subject_id]
+            rows = await get_rows_by_identity(app, identities, account)
+        for run, subject_type, subject_id, title, model, last_error, finished_at, notice in entries:
+            parents = []
+            if app and subject_id:
+                # The row can change or disappear after its workflow fails.
+                if row := rows.get((subject_type, subject_id)):
+                    title = row.key
+                    parents = await list_parent_links(app, row)
+                else:
+                    title = None
+                    subject_id = None
+            provider = None
+            if run.is_running and model:
+                provider = await provider_label(session, model.partition("/")[0])
+            items.append(
+                WorkflowUpdate.model_validate(
+                    {
+                        "run": run.id,
+                        "workflow": run.kind if run.kind in pages else None,
+                        "started_at": run.created_at,
+                        "started_by": run.started_by,
+                        "app": name,
+                        "title": title or run.label,
+                        "subject_type": subject_type if subject_id else None,
+                        "subject_id": subject_id,
+                        "parents": parents,
+                        "at": (finished_at or run.updated_at) if run.is_running else run.updated_at,
+                        "unread_notification": notice,
+                        "failure": None if run.is_running else run.failure or last_error,
+                        "reconnect": reconnects.get(run.kind),
+                        "can_retry": run.id in retryable,
+                        "provider": provider,
+                        "resumes_at": run.phase_ends_at if run.is_running else None,
+                    }
+                )
+            )
+
+    if account.is_admin:
+        manifests, problems = await asyncio.to_thread(folder.read_manifest_files)
+        identities = await asyncio.to_thread(folder.get_identities, problems)
+        files = [
+            (file, kind, spec.make_label(name or file.removesuffix(".yaml")), problems[file])
+            for file, (kind, name) in identities.items()
+        ]
+        if any(
+            part.kind == "Watcher" and not Path(file).is_absolute()
+            for file, part in manifests.items()
+        ):
+            parts = await workflow_map.get_workflow_map(session, account)
+            files.extend(
+                (part.file, "Watcher", part.title, []) for part in parts.values() if part.is_idle
+            )
+        for file, kind, title, messages in files:
+            items.append(
+                FileUpdate.model_validate(
+                    {
+                        "file": file,
+                        "kind": kind,
+                        "title": title,
+                        "at": folder.get_changed_at(file),
+                        "problems": messages,
+                    }
+                )
+            )
+        unread_sync = Notification.get_unread_id(
+            account,
+            Notification.reason == SYNC_FAILED_REASON,
+            Notification.collection_id == SkillCollection.id,
+        )
+        collections = select(
+            SkillCollection.id.label("collection"),
+            SkillCollection.name.label("title"),
+            SkillCollection.sync_failed_at.label("at"),
+            SkillCollection.sync_failure,
+            unread_sync.label("unread_notification"),
+        ).where(SkillCollection.sync_failure.is_not(None))
+        items.extend(SkillUpdate.model_validate(row) for row in await session.execute(collections))
+    return sorted(items, key=attrgetter("at"), reverse=True)
 
 
 @router.get("/schedules", response_model=DashboardSchedules)

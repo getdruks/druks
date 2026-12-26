@@ -1,5 +1,5 @@
 import { useQuery } from '@tanstack/react-query'
-import { CircleHelp, CircleX, FileWarning, Plus, Radar, Search, Waypoints, Workflow } from 'lucide-react'
+import { Plus, Search, Waypoints, Workflow } from 'lucide-react'
 import { useState } from 'react'
 import { Link } from 'wouter'
 
@@ -10,8 +10,8 @@ import { PageHeading } from '../components/PageHeading'
 import { WorkflowMap } from '../components/WorkflowMap'
 import { ExampleCards, RunBars, StartWhen } from '../components/WorkflowParts'
 import { LatestRun, StartWorkflows, WorkflowTable } from '../components/WorkflowTable'
-import { connectPath, editPath, isFailed, workflowLabel, workflowMapQuery } from '../lib/workflows'
-import { initials, relTimeFromIso } from '../lib/format'
+import { workflowMapQuery } from '../lib/workflows'
+import { initials } from '../lib/format'
 import '../agents.css'
 import '../workflows.css'
 
@@ -50,40 +50,10 @@ export function MapPage() {
  * each other account the workflows that it can start. */
 export function WorkflowsPage({ isAdmin }: { isAdmin: boolean }) {
   const listed = useQuery({ queryKey: ['page', '', 'workflows'], queryFn: api.listWorkflows })
-  const map = useQuery({ ...workflowMapQuery, enabled: isAdmin })
-  const parts = isAdmin ? Object.values(map.data ?? {}) : []
   const [search, setSearch] = useState('')
   const workflows = listed.data?.workflows ?? []
-  const invalid = new Set([...(listed.data?.invalid ?? []),
-    ...workflows.filter((row) => row.state === 'invalid').map((row) => row.file!),
-    ...parts.filter((part) => part.problems).map((part) => part.file!),
-  ])
   const shown = workflows.filter((row) => `${row.manifest.name} ${row.manifest.description ?? ''}`.toLowerCase().includes(search.toLowerCase()))
-  const attention = [
-    ...workflows.filter((row) => row.question).map((row) => ({
-      key: row.question!, look: 'waits', Icon: CircleHelp, name: workflowLabel(row.manifest.name), href: `/workflows/${row.manifest.name}`, action: 'Answer',
-      what: <><b>Waits for your answer.</b> {row.runs.find((run) => run.id === row.question)?.requestLabel} · {relTimeFromIso(row.runs.find((run) => run.id === row.question)?.updatedAt)}</>,
-    })),
-    ...workflows.flatMap((row) => row.runs.slice(0, 1).filter((run) => !row.question && isFailed(run)).map((run) => ({
-      key: run.id, look: 'failed', Icon: CircleX, name: workflowLabel(row.manifest.name), href: row.reconnect ? connectPath(row.reconnect.slug, row.manifest.name) : `/runs/${run.id}`,
-      action: row.reconnect ? `Sign in to ${row.reconnect.title}` : 'Open the run',
-      what: <><b>Failed.</b> {run.failure} · {relTimeFromIso(run.updatedAt)}</>,
-    }))),
-    ...[...invalid].map((file) => {
-      const part = parts.find((one) => one.file === file)
-      const editable = !part || ['Workflow', 'Step'].includes(part.kind)
-      return {
-        key: file, look: 'failed', Icon: FileWarning, name: part?.title ?? file,
-        href: editPath(file), action: editable ? 'Fix the file' : 'Open the file',
-        what: <><b>Not valid.</b> {file} has {part?.problems === 1 ? '1 problem' : `${part?.problems ?? 'some'} problems`}. Druks cannot start again until you fix it</>,
-      }
-    }),
-    ...parts.filter((part) => part.isIdle).map((part) => ({
-      key: part.file!, look: 'failed', Icon: Radar, name: part.title, href: editPath(part.file!), action: 'Open the file',
-      what: <><b>Does not run.</b> This watcher has the event <code>{part.event}</code>, and no workflow or record takes it</>,
-    })),
-  ]
-  const isEmpty = listed.isSuccess && !workflows.length && !attention.length
+  const isEmpty = listed.isSuccess && !workflows.length
   return (
     <Page inset className="wf-page" header={
       <PageHeading
@@ -99,7 +69,6 @@ export function WorkflowsPage({ isAdmin }: { isAdmin: boolean }) {
         )}
       />
     }>
-      {isAdmin && map.isError && <p role="alert">{map.error.message} <Button onClick={() => void map.refetch()}>Try again</Button></p>}
       {listed.isPending && <p role="status">Loading workflows…</p>}
       {listed.isError && <p role="alert">Could not load the workflows. <Button onClick={() => void listed.refetch()}>Try again</Button></p>}
       {isEmpty && (
@@ -114,22 +83,6 @@ export function WorkflowsPage({ isAdmin }: { isAdmin: boolean }) {
             </div>
           )}
         </div>
-      )}
-      {attention.length > 0 && (
-        <section className="wf-group" aria-labelledby="attention">
-          <header className="wf-group-head"><h2 id="attention">Needs attention <span>{attention.length}</span></h2></header>
-          <ul className="wf-attention">
-            {attention.map(({ key, look, Icon, name, href, action, what }) => (
-              <li key={key}>
-                <span className={`wf-mark wf-mark--${look}`} aria-hidden="true"><Icon size={18} /></span>
-                <div><strong>{name}</strong><p className={`wf-what wf-what--${look}`}>{what}</p></div>
-                {href.startsWith('/api/')
-                  ? <a className="druks-button druks-button--compact" href={href}>{action}</a>
-                  : <Link className="druks-button druks-button--compact" href={href}>{action}</Link>}
-              </li>
-            ))}
-          </ul>
-        </section>
       )}
       {workflows.length > 0 && (isAdmin ? (
         <WorkflowTable id="all" rows={shown} columns={[['Workflow', 34.5], ['When it runs', 22.5], ['Agent', 15], ['Latest run', 16.5], ['Last runs', 8.5]]} cells={(row) => [

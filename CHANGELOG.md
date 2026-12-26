@@ -73,6 +73,12 @@ while Druks is pre-1.0, a minor bump may break compatibility.
 - Watchers is a page of its own in the Studio column, at `/watchers`, in place of
   the list on the Workflows page. An admin sees the latest poll of each watcher
   there, and can pause a watcher.
+- The Inbox has the tab Updates. It lists your workflows that failed and your
+  work that waits for a usage limit. For an admin, it also lists each file that
+  is not valid, each watcher whose event no workflow takes, and each skill
+  collection that did not sync. An item leaves when its cause is gone.
+- The dock has no bell, and Workflows has no list "Needs attention": the Inbox
+  shows what they showed. `POST /api/notifications/read` is removed.
 
 ## [0.16.0] — 2026-12-24
 

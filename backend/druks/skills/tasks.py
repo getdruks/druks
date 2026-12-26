@@ -26,6 +26,7 @@ async def sync_skill_collection(collection_id: str) -> None:
                 await notify_account(
                     session,
                     admin.id,
+                    collection_id=collection_id,
                     reason=skills.SYNC_FAILED_REASON,
                     body=skills.SYNC_FAILED_NOTIFICATION.format(repo=collection.name, reason=error),
                     path="/settings/skills",

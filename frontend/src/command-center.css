@@ -82,7 +82,6 @@
   font-style: normal;
 }
 .nv-tile[aria-current] .nv-me { box-shadow: 0 0 0 2px var(--druks-color-surface), 0 0 0 4px var(--druks-color-accent); }
-.nv-account { display: flex; align-items: center; justify-content: space-evenly; width: 100%; min-height: 44px; margin-top: 8px; }
 
 .nv-panel { display: flex; flex-direction: column; gap: 2px; padding: 0 12px 16px 8px; overflow-y: auto; }
 .nv-panel-title { display: flex; align-items: center; min-height: 36px; padding-left: 12px; margin: 3px 0 10px; font-weight: 600; }
@@ -139,16 +138,6 @@
   .nv-row:not(:hover, :focus-within) .nv-move { opacity: 0; }
 }
 
-.notification-bell { position: relative; display: inline-flex; align-items: center; justify-content: center; width: 32px; height: 32px; padding: 0; border: 0; border-radius: 5px; background: transparent; color: var(--druks-color-text-secondary); cursor: pointer; }
-.notification-bell:hover, .notification-bell[aria-expanded="true"] { color: var(--druks-color-text-primary); background: var(--druks-color-surface-raised); }
-.notification-count { position: absolute; top: 1px; right: 1px; min-width: 16px; height: 16px; padding: 0 4px; border-radius: 8px; background: var(--druks-color-accent); color: var(--druks-color-on-accent); font-size: 11px; line-height: 16px; text-align: center; }
-.set-menu.notification-menu { width: 360px; max-width: calc(100vw - 24px); max-height: calc(100dvh - 120px); padding: 4px; }
-.notification-menu ul { margin: 0; padding: 0; list-style: none; }
-.notification-menu li { display: flex; flex-direction: column; gap: 2px; padding: 10px 12px; border-radius: 5px; color: var(--druks-color-text-secondary); }
-.notification-menu li.notification-unread { color: var(--druks-color-text-primary); background: var(--druks-color-surface-subtle); }
-.notification-menu li a { color: inherit; }
-.notification-menu time { color: var(--druks-color-text-tertiary); font-size: 12px; }
-.notification-empty { margin: 0; padding: 10px 12px; color: var(--druks-color-text-tertiary); }
 .app-main { display: flex; flex: 1; flex-direction: column; min-width: 0; min-height: 0; overflow: hidden; }
 .app-main[hidden] { display: none; }
 
@@ -213,7 +202,6 @@
   .nv-pop > div { max-height: calc(100dvh - 26px); }
   .nv-two { grid-template-columns: minmax(0, 1fr); }
   .nv-panel .sidebar-link, .nv-row { min-height: 44px; }
-  .notification-bell { width: 44px; height: 44px; }
   .navigation-close { position: absolute; top: 16px; right: 12px; }
   .active-page-head { flex-direction: column; align-items: stretch; gap: 16px; }
   .command-center :is(input, select, textarea) { font-size: 16px; }

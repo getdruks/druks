@@ -24,6 +24,7 @@ from druks.manifests.routes import router
 from druks.manifests.workflow_map import get_workflow_map
 from druks.manifests.workflow_pages import list_texts
 from druks.registry import app_registry, event_registry, get_workflow, service_registry
+from druks.secrets.datastructures import Audience
 from druks.secrets.models import VaultSecret
 from druks.services import Connection, Service, auth
 from druks.services.github.webhooks import PullRequestOpened
@@ -190,7 +191,6 @@ async def test_an_admin_sees_each_workflow_of_the_folder_with_its_state(manifest
         ("osv-scan-deps.yaml", "loaded", "osv-scan-deps", None),
         (None, "removed", "weekly-count-repos", None),
     ]
-    assert listed["invalid"] == ["half-a-file.yaml", "no-yaml.yaml"]
 
 
 async def test_an_invalid_file_keeps_the_workflow_that_druks_runs(manifests, druks_db):
@@ -208,7 +208,72 @@ async def test_an_invalid_file_keeps_the_workflow_that_druks_runs(manifests, dru
         "invalid",
         "osv-scan-deps",
     )
-    assert listed["invalid"] == []
+
+
+async def test_updates_show_each_problem_until_the_file_is_valid(manifests, tmp_path, druks_db):
+    file = manifests / "scan.yaml"
+    file.write_text(SCAN.replace("steps:", "stops:"))
+    step = manifests / "half-a-step.yaml"
+    step.write_text("kind: Step\nname: half-a-step\n")
+    async with asgi_client(header_app(tmp_path)) as client:
+        items = (await client.get("/api/dashboard/updates", headers=ADMIN)).json()
+        by_file = {item["file"]: item for item in items}
+        assert by_file[step.name]["kind"] == "Step"
+        item = by_file[file.name]
+        assert item["kind"] == "Workflow"
+        assert any("stops" in problem for problem in item["problems"])
+        file.write_text(SCAN)
+        step.unlink()
+        assert (await client.get("/api/dashboard/updates", headers=ADMIN)).json() == []
+
+
+async def test_only_admins_see_an_idle_watcher_until_a_workflow_takes_its_event(
+    manifests, mailgun, tmp_path, druks_db
+):
+    (manifests / "watch.yaml").write_text(BOUNCES)
+    member = {IDENTITY_HEADER: "member@example.com"}
+    async with asgi_client(header_app(tmp_path)) as client:
+        [item] = (await client.get("/api/dashboard/updates", headers=ADMIN)).json()
+        assert (item["file"], item["kind"], item["problems"]) == ("watch.yaml", "Watcher", [])
+        assert (await client.get("/api/dashboard/updates", headers=member)).json() == []
+
+        (manifests / "scan.yaml").write_text(
+            SCAN.replace("onDemand: true", "onEvent: {mailgun.bounced: {}}")
+        )
+        assert (await client.get("/api/dashboard/updates", headers=ADMIN)).json() == []
+
+
+async def test_updates_offer_the_revoked_sign_in_that_the_workflow_used(
+    manifests, declared_services, tmp_path, druks_db, monkeypatch
+):
+    for module in ("druks.services.gmail", "druks.services.gmail.services"):
+        monkeypatch.delitem(sys.modules, module, raising=False)
+    loader.register_enabled_services({"gmail"})
+    (manifests / "scan.yaml").write_text(
+        SCAN.replace("steps:", "inputs: [{name: mailbox, type: gmail}]\nsteps:")
+    )
+    loader.load_installed_apps()
+    admin = await Account.get_or_create(druks_db, ADMIN[IDENTITY_HEADER])
+    login = await VaultSecret.connect(
+        druks_db, Audience.service("gmail"), account_id=admin.id, refresh_token="token", scopes=[]
+    )
+    await login.revoke("invalid_grant")
+    failed = await seed_run(druks_db, kind="osv-scan-deps", account_id=admin.id, state="failed")
+    monkeypatch.setattr(
+        DBOS,
+        "list_workflows_async",
+        AsyncMock(
+            return_value=[
+                SimpleNamespace(
+                    workflow_id=failed.id, input={"args": [None, {"mailbox": login.id}]}
+                )
+            ]
+        ),
+    )
+
+    async with asgi_client(header_app(tmp_path)) as client:
+        [item] = (await client.get("/api/dashboard/updates", headers=ADMIN)).json()
+    assert item["reconnect"] == {"slug": "gmail", "title": "Gmail"}
 
 
 async def test_each_event_of_a_webhook_or_a_watcher_has_its_label(

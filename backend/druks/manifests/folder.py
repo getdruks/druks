@@ -6,6 +6,7 @@ import asyncio
 import os
 import re
 import tempfile
+from collections.abc import Iterable
 from datetime import UTC, datetime
 from pathlib import Path
 
@@ -25,12 +26,17 @@ FOLDER_LOCK = "manifests"
 
 
 def read_folder() -> tuple[dict[str, spec.Manifest], dict[str, int]]:
+    manifests, problems = read_manifest_files()
+    return manifests, {name: len(messages) for name, messages in problems.items()}
+
+
+def read_manifest_files() -> tuple[dict[str, spec.Manifest], dict[str, list[str]]]:
     """Local manifests by file name and the watchers of services by absolute path. Then the
-    number of problems of each invalid file, by file name. A file with the right shape is
+    problems of each invalid file, by file name. A file with the right shape is
     invalid too when a name in it is taken or points to nothing. A file that is no UTF-8
     text is in neither, because no editor holds it."""
     manifests = {}
-    problems = {}
+    problems: dict[str, list[str]] = {}
     for path in sorted(get_settings().manifests_dir.glob("*.yaml")):
         if path.is_symlink() or not path.is_file():
             continue
@@ -39,9 +45,11 @@ def read_folder() -> tuple[dict[str, spec.Manifest], dict[str, int]]:
                 yaml.load(path.read_text(), Loader=check.UniqueKeyLoader)
             )
         except pydantic.ValidationError as error:
-            problems[path.name] = error.error_count()
-        except (RecursionError, yaml.YAMLError):
-            problems[path.name] = 1
+            problems[path.name] = check.list_shape_refusals(error)
+        except RecursionError:
+            problems[path.name] = ["The file has too many levels."]
+        except yaml.YAMLError as error:
+            problems[path.name] = [" ".join(str(error).split())]
         except UnicodeDecodeError:
             continue
     check.register_named_services(manifests)
@@ -49,9 +57,9 @@ def read_folder() -> tuple[dict[str, spec.Manifest], dict[str, int]]:
     if manifests:
         installation = check.Installation(manifests, lint=False)
         for refusal in installation.list_refusals():
-            name = refusal.partition(": ")[0]
+            name, _, message = refusal.partition(": ")
             if not Path(name).is_absolute():
-                problems[name] = problems.get(name, 0) + 1
+                problems.setdefault(name, []).append(message)
     return {str(path): part for path, part in manifests.items()}, problems
 
 
@@ -72,11 +80,15 @@ def get_identity(text: str) -> tuple[str | None, str | None]:
     return fields.get("kind"), fields.get("name")
 
 
+def get_identities(files: Iterable[str]) -> dict[str, tuple[str | None, str | None]]:
+    """The kind and the name that each file of ``files`` gives, by file name."""
+    return {file: get_identity(get_file(file).read_text()) for file in files}
+
+
 def list_files() -> list[dict]:
-    """Each file of the folder that the Workflows page shows, by file name: each Workflow
-    file, and each invalid file that gives the kind Workflow or no kind. Then each
-    workflow that this process loaded from a file that the folder no longer has. Each has
-    three keys.
+    """Each Workflow file by file name, then each workflow whose file is gone.
+    An invalid file appears only if it names a workflow that this process runs.
+    Each entry has three keys.
 
     ``file`` is the name of the file, or ``None`` when the folder no longer has it.
 
@@ -87,9 +99,7 @@ def list_files() -> list[dict]:
     invalid.
 
     ``workflow`` is the workflow that this process runs, or else the workflow of the
-    file. It is empty for an invalid file that names no workflow that this process
-    runs."""
-    folder = get_settings().manifests_dir
+    file."""
     manifests, invalid = read_folder()
     step_files = {
         manifest.name: manifest for manifest in manifests.values() if manifest.kind == "Step"
@@ -111,14 +121,12 @@ def list_files() -> list[dict]:
             files.append({"file": file_name, "workflow": running.manifest, "state": state})
         elif manifest.kind == "Workflow":
             files.append({"file": file_name, "workflow": manifest, "state": "new"})
-    for file_name in invalid:
-        kind, name = get_identity((folder / file_name).read_text())
-        if kind and kind != "Workflow":
-            continue
-        workflow = loaded[name].manifest if name in loaded else None
-        files.append({"file": file_name, "workflow": workflow, "state": "invalid"})
+    for file_name, (kind, name) in get_identities(invalid).items():
+        # A file that gives no kind can be a Workflow file.
+        if kind in (None, "Workflow") and name in loaded:
+            files.append({"file": file_name, "workflow": loaded[name].manifest, "state": "invalid"})
     files.sort(key=lambda file: file["file"])
-    names = {file["workflow"].name for file in files if file["workflow"]}
+    names = {file["workflow"].name for file in files}
     return files + [
         {"file": None, "workflow": workflow.manifest, "state": "removed"}
         for name, workflow in loaded.items()

@@ -19,10 +19,12 @@ vi.mock('./api/client', () => ({
   api: {
     dashboardWaiting: vi.fn(),
     inboxItems: vi.fn(),
+    inboxUpdates: vi.fn(),
+    runEvents: vi.fn(),
+    retryRun: vi.fn(),
     getGate: vi.fn(),
     answerGate: vi.fn(),
     listApps: vi.fn(),
-    listNotifications: vi.fn().mockResolvedValue([]),
     markNotificationRead: vi.fn().mockResolvedValue(undefined),
     getAppSettings: vi.fn(),
     getPersonalSettings: vi.fn(),
@@ -203,6 +205,8 @@ beforeEach(() => {
     return preferences
   })
   vi.mocked(api.inboxItems).mockReset().mockResolvedValue([])
+  vi.mocked(api.inboxUpdates).mockReset().mockResolvedValue([])
+  vi.mocked(api.runEvents).mockReset().mockResolvedValue([])
   vi.mocked(api.dashboardWaiting).mockReset().mockResolvedValue({ total: 0, byPage: {}, byApp: {} })
   vi.mocked(identityApi.me).mockResolvedValue(identity)
   vi.mocked(api.listApps).mockResolvedValue(roster)
@@ -235,6 +239,17 @@ describe('Inbox', () => {
     subjectType: 'post', subjectId: '4', subjectLabel: 'Post', unreadNotification: null,
     parents: [{ block: 'link' as const, label: 'Posts', page: 'posts', arguments: {}, url: '', subject: null }],
   }
+  const failure = {
+    run: 'digest', app: null, workflow: 'summarize-mail', title: 'Summarize mail',
+    subjectType: null, subjectId: null, parents: [], startedBy: 'schedule',
+    startedAt: '2026-12-17T08:30:00Z', at: parkedAt, unreadNotification: 'failed',
+    failure: 'Gmail refused the sign-in.', reconnect: { slug: 'gmail', title: 'Gmail' },
+    provider: null, resumesAt: null, canRetry: true,
+  }
+  const failedPost = {
+    ...failure, run: post.run, app: post.app, title: post.title, subjectType: post.subjectType,
+    subjectId: post.subjectId, parents: post.parents, workflow: null, reconnect: null, unreadNotification: null,
+  }
 
   beforeEach(() => {
     vi.mocked(api.markNotificationRead).mockClear()
@@ -262,6 +277,77 @@ describe('Inbox', () => {
         : control === 'stop' ? '**Launch video** rejected.' : '**Launch video** approved.'
       return { run, parkedAt, result: 'answered', message }
     })
+  })
+
+  it('counts Updates separately and opens only the selected notice', async () => {
+    vi.mocked(api.inboxUpdates).mockResolvedValue([
+      { ...failedPost, failure: null, provider: 'Anthropic', resumesAt: '2026-12-17T19:00:00Z', canRetry: false },
+      failure,
+    ])
+    renderApp('/')
+    const tab = await screen.findByRole('tab', { name: 'Updates 2' })
+    expect(screen.getByRole('tab', { name: 'Needs you' })).toBeTruthy()
+    expect(screen.getByRole('link', { name: 'Inbox' }).textContent).toBe('Inbox')
+    fireEvent.click(tab)
+    const list = within(screen.getByRole('tabpanel'))
+    expect(list.getByText('Waits for the usage limit of Claude, until 19:00')).toBeTruthy()
+    await waitFor(() => expect(screen.getByRole('link', { name: 'Open the workflow' }).getAttribute('href'))
+      .toBe('/marketing/post/4?run=review'))
+    expect(list.getByLabelText('Not read')).toBeTruthy()
+    expect(api.markNotificationRead).not.toHaveBeenCalled()
+
+    fireEvent.click(list.getByText('Failed. Gmail refused the sign-in.'))
+    await waitFor(() => expect(list.queryByLabelText('Not read')).toBeNull())
+    expect(vi.mocked(api.markNotificationRead).mock.calls.map(([id]) => id)).toEqual(['failed'])
+    expect(screen.getByRole('heading', { name: 'The workflow failed' })).toBeTruthy()
+    expect(screen.getByRole('link', { name: 'Open the workflow' }).getAttribute('href')).toBe('/workflows/summarize-mail')
+    expect(screen.getByRole('link', { name: 'Sign in to Gmail' }).getAttribute('href'))
+      .toBe('/api/oauth/gmail/connect?next=%2Fworkflows%2Fsummarize-mail')
+    expect(await screen.findByText('Druks started the workflow on its schedule.')).toBeTruthy()
+    vi.mocked(api.retryRun).mockResolvedValue({ run: 'new', message: '**Summarize mail** started again.' })
+    vi.mocked(api.inboxUpdates).mockResolvedValue([])
+    fireEvent.click(screen.getByRole('button', { name: 'Start it again' }))
+    await screen.findByRole('heading', { name: 'No updates' })
+    expect(api.retryRun).toHaveBeenCalledWith(failure.run)
+  })
+
+  it('shows the events of a failed row and refreshes Updates after Start it again', async () => {
+    vi.mocked(api.inboxUpdates).mockResolvedValueOnce([failedPost])
+    vi.mocked(api.runEvents).mockResolvedValue([
+      { id: 'event:2', seq: 2, at: parkedAt, topic: 'workflow.failed', payload: { failure: failure.failure } },
+      { id: 'event:1', seq: 1, at: failure.startedAt, topic: 'workflow.scheduled', payload: { kind: 'publish' } },
+    ])
+    vi.mocked(api.retryRun).mockResolvedValue({ run: 'new', message: '**Publish** started again.' })
+    renderApp('/')
+    fireEvent.click(await screen.findByRole('tab', { name: 'Updates 1' }))
+    await screen.findByText('Publish queued')
+    expect(api.runEvents).toHaveBeenCalledWith(post.run)
+    const events = screen.getByRole('heading', { name: 'What happened' }).closest('section')!
+    expect(within(events).getAllByRole('listitem')[0]!.textContent).toContain(failure.failure)
+    fireEvent.click(screen.getByRole('button', { name: 'Start it again' }))
+    await screen.findByRole('heading', { name: 'No updates' })
+    expect(api.retryRun).toHaveBeenCalledWith(post.run)
+    expect(screen.getByRole('tab', { name: 'Updates' })).toBeTruthy()
+  })
+
+  it('opens the files and Skills from their cards without a notice', async () => {
+    vi.mocked(api.inboxUpdates).mockResolvedValue([
+      { file: 'rotate.yaml', kind: 'Workflow', at: parkedAt, title: 'Rotate keys', problems: ['Missing name.', 'Missing steps.'] },
+      { file: 'incident.yaml', kind: 'Watcher', at: parkedAt, title: 'Incidents', problems: [] },
+      { collection: 'shared', at: parkedAt, title: 'Shared', syncFailure: 'Offline.', unreadNotification: null },
+    ])
+    renderApp('/')
+    fireEvent.click(await screen.findByRole('tab', { name: 'Updates 3' }))
+    expect(screen.getByText('Not valid. rotate.yaml has 2 problems.')).toBeTruthy()
+    const file = screen.getByRole('heading', { name: 'The file is not valid' }).closest('section')!
+    expect(within(file).getAllByRole('listitem').map(item => item.textContent)).toEqual(['Missing name.', 'Missing steps.'])
+    expect(screen.getByRole('link', { name: 'Open the file' }).getAttribute('href')).toBe('/workflows/edit?file=rotate.yaml')
+    fireEvent.click(screen.getByText('Does not run. No workflow takes its event.'))
+    expect(screen.getByRole('link', { name: 'Open the file' }).getAttribute('href')).toBe('/workflows/edit?file=incident.yaml')
+    fireEvent.click(screen.getByText('Did not sync. Offline.'))
+    expect(screen.getByText('A push to Shared did not update its skills, so they stay as they were. Offline.')).toBeTruthy()
+    expect(screen.getByRole('link', { name: 'Open Skills' }).getAttribute('href')).toBe('/settings/skills')
+    expect(api.markNotificationRead).not.toHaveBeenCalled()
   })
 
   it('answers the selected question of six and opens its successor on the same row', async () => {
@@ -1197,7 +1283,8 @@ describe('command center navigation', () => {
     expect(screen.getByText('When a workflow or an agent asks you something, the question shows here, and you answer it here.')).toBeTruthy()
     expect(screen.getByRole('link', { name: 'Start a workflow' }).getAttribute('href')).toBe('/workflows')
     expect(screen.getByRole('link', { name: 'Open Chat' }).getAttribute('href')).toBe('/chat')
-    expect(screen.getByRole('tab').textContent).toBe('Needs you')
+    expect(screen.getByRole('tab', { selected: true }).textContent).toBe('Needs you')
+    expect(screen.getByRole('tab', { name: 'Updates' })).toBeTruthy()
     expect(screen.getAllByRole('navigation')).toHaveLength(1)
     expect(screen.getByRole('link', { current: 'page' }).textContent).toBe('Inbox')
   })
