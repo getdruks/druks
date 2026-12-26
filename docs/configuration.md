@@ -358,9 +358,11 @@ page of a workflow name the installation timezone with the time of a schedule, s
 as `Every day at 11:45 (UTC)`.
 
 **Next run** estimates the next invocation from the saved cadence. It does not
-confirm scheduler health. **Last run** shows the newest recorded schedule
-invocation from DBOS, including a dispatch tick. It does not show the downstream
-work that dispatch starts.
+confirm scheduler health. For the schedule of a workflow, **Last run** shows the
+newest recorded schedule invocation from DBOS, including a dispatch tick. It does
+not show the downstream work that dispatch starts. For the schedule of an agent, it
+shows the newest result of its items, and **Failed** when the last run of an item
+failed.
 
 **Run now** queues one invocation through DBOS without a change to the cadence or
 pause state. The window then links to the run. A workflow with `dispatch()` starts

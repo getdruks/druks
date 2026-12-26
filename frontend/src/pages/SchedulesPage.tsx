@@ -9,7 +9,7 @@ import { Button } from '../components/Control'
 import { Page } from '../components/Page'
 import { PageHeading } from '../components/PageHeading'
 import { ScheduleWindow } from '../components/ScheduleWindow'
-import { dayWords, scheduleEntry, type Entry } from '../lib/schedules'
+import { dayWords, isFailedResult, scheduleEntry, type Entry } from '../lib/schedules'
 import { workflowLabel } from '../lib/workflows'
 import { readCron, repeatWords } from '../lib/cron'
 import { dashboardPoll } from '../lib/dashboard'
@@ -54,6 +54,7 @@ function listEntries(data: DashboardSchedules, isAdmin: boolean, pages: Set<stri
 }
 
 const isFailedRun = (run: ScheduledRun) => RUN_LABELS[run.status] === 'Failed'
+const isToday = (at: string, timezone: string) => calendarDaysSince(new Date(at), timezone) === 0
 
 /** Each thing that runs at a set time, by the day of its next run. A schedule that runs
  * every few minutes runs all day, and a paused one has no next run. */
@@ -76,7 +77,9 @@ export function SchedulesPage({ isAdmin }: { isAdmin: boolean }) {
   // The days come first, in order, and then the schedules that have no day.
   const LAST = ['All day', 'No next run', 'Paused']
   const ordered = [...sections.values()].sort((first, second) => LAST.indexOf(first.title) - LAST.indexOf(second.title))
-  const failed = entries.filter(({ runs: [last], timezone }) => last && isFailedRun(last) && calendarDaysSince(new Date(last.createdAt), timezone) === 0)
+  const failed = entries.filter(({ runs: [last], schedule, timezone }) => schedule
+    ? schedule.results.some((result) => result && isFailedResult(result) && isToday(result.createdAt, timezone))
+    : last && isFailedRun(last) && isToday(last.createdAt, timezone))
   const opened = entries.find((entry) => entry.key === open)
   const create = <Button variant="primary" size="compact" onClick={() => setOpen('new')}><Plus size={16} aria-hidden="true" />New schedule</Button>
   return (

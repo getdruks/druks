@@ -7,7 +7,7 @@ from druks.chat.schemas import ReminderResponse
 from druks.durable.enums import RunState
 from druks.durable.schemas import ArtifactDescriptor, RunResponse
 from druks.manifests.schemas import RunStep
-from druks.schedules.schemas import ScheduleResponse, ToolField
+from druks.schedules.schemas import ScheduleResponse, ScheduleResult, ToolField
 from druks.schemas import Schema
 
 
@@ -157,7 +157,7 @@ class DashboardAgentSchedule(ScheduleResponse):
     timezone: str
     next_run_at: datetime | None
     is_enabled: bool
-    runs: list[ScheduledRun]
+    results: list[ScheduleResult | None]
 
 
 class DashboardReminder(ReminderResponse):

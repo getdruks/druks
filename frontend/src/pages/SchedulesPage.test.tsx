@@ -4,7 +4,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { Router } from 'wouter'
 
 import { api } from '../api/client'
-import type { DashboardAgentSchedule, DashboardReminder, DashboardSchedule } from '../api/types'
+import type { DashboardAgentSchedule, DashboardReminder, DashboardSchedule, ScheduleResult } from '../api/types'
 import { SchedulesPage } from './SchedulesPage'
 
 vi.mock('../api/client', () => ({ api: {
@@ -32,8 +32,10 @@ const news: DashboardAgentSchedule = {
   id: 's1', conversationId: 'c1', agent: 'Sales researcher', tool: 'chat_run_task',
   task: 'Find news about the companies I call today', fields: [], forEach: [], channel: null, room: null,
   arguments: { task: 'Find news about the companies I call today' }, cron: '30 8 * * 1-5',
-  timezone: 'Europe/Madrid', nextRunAt: '2026-12-16T07:30:00Z', isEnabled: true, runs: [],
+  timezone: 'Europe/Madrid', nextRunAt: '2026-12-16T07:30:00Z', isEnabled: true, results: [null],
 }
+const finished: ScheduleResult = { runId: 'r1', createdAt: '2026-12-15T06:00:00Z', state: 'finished', text: null }
+const failure: ScheduleResult = { ...finished, runId: 'r2', state: 'failed', text: 'The model is down.' }
 const call: DashboardReminder = {
   id: 'm1', conversationId: 'c2', agent: null, body: 'Call Fabrikam about the renewal', cron: '',
   timezone: 'Europe/Madrid', nextSendAt: '2026-12-15T10:00:00Z',
@@ -94,6 +96,35 @@ describe('SchedulesPage', () => {
 
     expect(await screen.findByText('Daily Digest failed today.')).toBeTruthy()
     expect(screen.getByText('Failed today')).toBeTruthy()
+  })
+
+  it('names an agent schedule when the newest result of one of its items failed today, and not one whose runs finished', async () => {
+    const listed = { ...news, forEach: [{ item: 'Contoso' }, { item: 'Fabrikam' }], results: [finished, failure] }
+    const tool: DashboardAgentSchedule = { ...news, id: 's2', tool: 'list_work', task: null, arguments: { repository: 'acme/api' }, results: [finished] }
+    vi.mocked(api.dashboardSchedules).mockResolvedValue({ rows: [], schedules: [listed, tool], reminders: [] })
+    mount()
+
+    expect(await screen.findByText('Find news about the companies I call today failed today.')).toBeTruthy()
+    expect(screen.getByRole('button', { name: /Find news/ }).textContent).toContain('Failed today')
+    expect(screen.getByRole('button', { name: /list_work/ }).textContent).not.toContain('Failed today')
+  })
+
+  it('names two schedules of one tool apart by the values of their calls', async () => {
+    const tool: DashboardAgentSchedule = { ...news, tool: 'start_qa_echo', task: null, arguments: { repository: 'acme/api', options: ['open'] }, results: [failure] }
+    const listed = { ...tool, id: 's2', arguments: {}, forEach: [{ repository: 'acme/web' }, { repository: 'acme/docs' }] }
+    vi.mocked(api.dashboardSchedules).mockResolvedValue({ rows: [], schedules: [tool, listed], reminders: [] })
+    mount()
+
+    expect(await screen.findByText('start_qa_echo · acme/api, start_qa_echo · acme/web · acme/docs failed today.')).toBeTruthy()
+  })
+
+  it('gives the time of the newest result of an agent schedule, and says Failed when an item failed', async () => {
+    const listed = { ...news, forEach: [{ item: 'Contoso' }, { item: 'Fabrikam' }], results: [{ ...failure, createdAt: '2026-12-14T06:00:00Z' }, finished] }
+    vi.mocked(api.dashboardSchedules).mockResolvedValue({ rows: [], schedules: [listed], reminders: [] })
+    mount()
+    const dialog = await open('Find news')
+
+    expect(within(dialog).getByText('Last run').closest('div')!.textContent).toBe('Last run1h agoFailed')
   })
 
   it('counts the rows of the last tick of a workflow on a record, and names each that it did not start', async () => {

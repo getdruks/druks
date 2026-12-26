@@ -309,3 +309,98 @@ async def test_the_schedules_hold_the_agent_schedules_and_the_reminders_of_the_c
     assert (schedule["tool"], schedule["fields"]) == ("removed_app_scan", [])
     [reminder] = answer["reminders"]
     assert (reminder["body"], reminder["cron"]) == ("Call Fabrikam", "30 8 * * *")
+
+
+async def test_an_agent_schedule_gives_the_newest_result_of_each_item_not_its_due_time(
+    client, druks_db, monkeypatch
+):
+    account = await Account.get_or_create(druks_db, "op@example.com")
+    chat = await Conversation.create(druks_db, account_id=account.id, body="Review")
+    items = [{"item": "acme/api"}, {"item": "acme/web"}]
+    schedule = await Schedule.create(
+        druks_db,
+        account=account,
+        conversation_id=chat.id,
+        tool="chat_run_task",
+        tool_names=["chat_run_task"],
+        arguments={"task": "Review"},
+        for_each=items,
+        cron="0 9 * * *",
+    )
+    await druks_db.execute(
+        workflow_status.insert().values(
+            workflow_uuid="tick",
+            schedule_name=schedule.schedule_name,
+            status="SUCCESS",
+            created_at=int(datetime(2026, 1, 1, tzinfo=UTC).timestamp() * 1000),
+        )
+    )
+    run = await seed_run(
+        druks_db,
+        kind="chat.run_task",
+        account_id=account.id,
+        state="failed",
+        failure="The model is down.",
+    )
+    run.schedule_id = schedule.id
+    run.conversation_id = chat.id
+    run.schedule_item = items[0]
+    monkeypatch.setattr(DBOS, "list_schedules_async", AsyncMock(return_value=[]))
+    await druks_db.flush()
+
+    [shown] = client.get("/api/dashboard/schedules").json()["schedules"]
+
+    failed, waiting = shown["results"]
+    assert (failed["runId"], failed["state"], failed["text"]) == (
+        run.id,
+        "failed",
+        "The model is down.",
+    )
+    assert waiting is None
+
+
+@pytest.mark.parametrize(
+    ("status", "has_older_run", "state"),
+    [("SUCCESS", False, "finished"), ("ERROR", True, "failed"), ("SUCCESS", True, "parked")],
+)
+async def test_an_agent_schedule_gives_the_outcome_of_a_due_time_that_left_no_result(
+    client, druks_db, monkeypatch, status, has_older_run, state
+):
+    account = await Account.get_or_create(druks_db, "op@example.com")
+    chat = await Conversation.create(druks_db, account_id=account.id, body="Review")
+    schedule = await Schedule.create(
+        druks_db,
+        account=account,
+        conversation_id=chat.id,
+        tool="chat_run_task",
+        tool_names=["chat_run_task"],
+        arguments={"task": "Review"},
+        cron="0 9 * * *",
+    )
+    due_at = datetime(2026, 1, 2, tzinfo=UTC)
+    await druks_db.execute(
+        workflow_status.insert().values(
+            workflow_uuid="tick",
+            schedule_name=schedule.schedule_name,
+            status=status,
+            created_at=int(due_at.timestamp() * 1000),
+        )
+    )
+    if has_older_run:
+        run = await seed_run(
+            druks_db,
+            kind="chat.run_task",
+            account_id=account.id,
+            state="parked",
+            input_gate="approve",
+        )
+        run.schedule_id = schedule.id
+        run.conversation_id = chat.id
+        run.created_at = due_at - timedelta(days=1)
+    monkeypatch.setattr(DBOS, "list_schedules_async", AsyncMock(return_value=[]))
+    await druks_db.flush()
+
+    [shown] = client.get("/api/dashboard/schedules").json()["schedules"]
+
+    [result] = shown["results"]
+    assert result["state"] == state

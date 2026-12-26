@@ -4,12 +4,13 @@ import { CircleX, Plus, X } from 'lucide-react'
 import { Link } from 'wouter'
 
 import { api } from '../api/client'
-import type { ScheduleArguments, ScheduleCalls } from '../api/types'
+import type { RunState, ScheduleArguments, ScheduleCalls } from '../api/types'
 import { readCron, writeCron } from '../lib/cron'
 import { clockTime, relTimeFromIso, zonedInput, zonedToUtc } from '../lib/format'
 import { useTimezone } from '../lib/preferences'
-import { dayWords, refreshSchedules, reportPlace, splitCalls, type Entry } from '../lib/schedules'
+import { dayWords, isFailedResult, refreshSchedules, reportPlace, splitCalls, type Entry } from '../lib/schedules'
 import { RUN_LABELS } from '../lib/states'
+import { LOOKS } from '../lib/workflows'
 import { Button, Select, TextInput } from './Control'
 import '../agents.css'
 import '../workflows.css'
@@ -71,6 +72,9 @@ export function ScheduleWindow({ entry: saved, agentId, onClose }: {
   const changed = problem ? '' : isOnce ? zonedToUtc(`${date}T${time}`, entry.timezone)
     : isDays ? writeCron({ time, days }) : isMinutes ? writeCron({ minutes: Number(minutes) }) : cron
   const last = entry.runs[0]
+  const results = (schedule?.results ?? []).filter((result) => result !== null)
+    .sort((first, second) => Date.parse(second.createdAt) - Date.parse(first.createdAt))
+  const newest = results[0]
 
   useEffect(() => { dialog.current!.showModal() }, [])
 
@@ -252,6 +256,12 @@ export function ScheduleWindow({ entry: saved, agentId, onClose }: {
               {/* Only a record with a repository has unchanged rows, so a count of none says nothing. */}
               <p>{RUN_LABELS[last.status] === 'Failed' ? <b>Failed</b> : RUN_LABELS[last.status] ?? last.status}{last.rows && ` · ${last.rows.started.length} started, ${last.rows.emptyNeeds.length} not started${last.rows.upToDate.length ? `, ${last.rows.upToDate.length} unchanged` : ''}`}</p>
               {last.rows?.emptyNeeds.length ? <ul>{last.rows.emptyNeeds.map((row) => <li key={row.id}><code>{row.key}</code> · empty: {row.needs.join(', ')}</li>)}</ul> : null}
+            </dd></div>
+          )}
+          {newest && (
+            <div><dt>Last run</dt><dd>
+              {relTimeFromIso(newest.createdAt)}
+              <p>{results.some(isFailedResult) ? <b>Failed</b> : LOOKS[newest.state as RunState][2]}</p>
             </dd></div>
           )}
         </dl>}
