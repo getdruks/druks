@@ -118,10 +118,10 @@ PERMISSION_DAYS = 30
 # The answers of browser_sign_in, and the notification to the admins about a shared
 # profile that an agent found signed out.
 NO_PROFILE_MESSAGE = "The person has no browser profile for {site}. {ending}"
-# The answer in a step of a workflow that no person started.
+# The answer in a step of a workflow that no person stands behind.
 NO_PERSON_MESSAGE = (
-    "No person started this workflow, so Druks can ask nobody to sign in. Do the task "
-    "without the sign-in, or say in your answer that the site needs one."
+    "No person stands behind this workflow, so Druks can ask nobody to sign in. Do the "
+    "task without the sign-in, or say in your answer that the site needs one."
 )
 HAS_PROFILE_MESSAGE = (
     "The person has a browser profile for {site}, and the page did not open with it. Open "

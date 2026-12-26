@@ -3032,16 +3032,35 @@ workflow can use. They are the Ready [browser profiles](configuration.md#browser
 of the account of the workflow that allow the workflow, and each Ready shared
 profile for a site where that person has no profile of their own. A person who
 starts the workflow, also with the tool `start_<file name>`, is the account of
-the workflow. A workflow that no person started uses only the shared profiles.
-A [schedule](chat.md#schedules) is no person, also when a person made it in a
-chat with `create_schedule`, so a start by such a schedule uses only the shared
-profiles. A start on a row by a cron of `onSchedule`, or by the time of a
+the workflow.
+
+A workflow that no person stands behind uses only the shared profiles. When
+nothing names an account for the start of a workflow, the workflow starts as
+the default account, and Druks marks it. These workflows get the mark:
+
+- A workflow that an event of a webhook starts, when the event names no person
+  or a person with no account. The event of a watcher on a card is such an
+  event.
+- A workflow that a cron of `onSchedule` starts with no row, as the cron of a
+  Workflow file does, and a start with **Run now** on that cron.
+
+Each other workflow has a person behind it: the person of the account that it
+starts as. Its agent asks that person to allow the workflow, and it then uses
+the profiles of that person. A workflow that a [schedule](chat.md#schedules)
+starts has the person who made the schedule in a chat with `create_schedule`.
+A workflow that an event of a watcher on a sign-in starts has the person who
+signed in. A workflow that an event of a webhook starts has the person that the
+event names. A start on a row by a cron of `onSchedule`, or by the time of a
 `time` field, has the account that it starts as, so it uses the profiles of
 that account, after that person allows the workflow.
-[A start by a schedule](#a-start-by-a-schedule) says which account that is. A
-workflow that a person starts again with **Retry** is a workflow that a person
-started. So is a called workflow that a **Retry** of a `forEach` step starts
-again.
+[A start by a schedule](#a-start-by-a-schedule) says which account that is.
+The account of a bot is no person, so its workflow uses only the shared
+profiles.
+
+A workflow that another workflow starts, with `uses`, `forEach`,
+`onWorkflowFinished` or `onEvent`, gets what the workflow that started it
+gets. So each workflow that a run of a cron with no row starts also uses only
+the shared profiles. A **Retry** gets what the first try got.
 
 A person allows a workflow on a profile one time. When the agent opens a page
 of a site where the person has a Ready profile that does not allow the

@@ -382,7 +382,7 @@ async def browser_navigate(
         browser = await AgentBrowser.get_for_key(key.token_prefix)
         # The browser of a step of a manifest file takes logins, as that of a chat.
         if not browser.site:
-            # Only a workflow that a person started gets a login of a person.
+            # Only a workflow with a person behind it gets a login of a person.
             account = key.account if browser.workflow else None
             profile = await BrowserProfile.lookup(session, account=account, host=get_page_host(url))
             try:
@@ -436,14 +436,14 @@ async def browser_sign_in(
     answer says what to tell the person, and you end your turn. In a step of a workflow,
     the answer tells you to end your turn when Druks can ask the person of the workflow:
     the step then starts again after the sign-in. For a shared profile that the site
-    signed out, and when no person started the workflow, Druks asks nobody, and the
-    answer says so."""
+    signed out, and when no person stands behind the workflow, Druks asks nobody, and
+    the answer says so."""
     host = get_page_host(url)
     if conversation:
         person = conversation.account
         ending = get_card_message(conversation, button="Sign in", action="signs in")
     else:
-        # Only a run that a person started has a person to ask.
+        # Only a run with a person behind it has a person to ask.
         person = account if browser.workflow else None
     profile = await BrowserProfile.lookup(session, account=person, host=host)
     if not browser.login_site:

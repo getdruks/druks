@@ -40,6 +40,7 @@ from druks.contrib.software_factory.app import SoftwareFactory
 from druks.contrib.software_factory.models import Project, ProjectRepo, Ticket
 from druks.contrib.software_factory.ticketing.base import Tracker
 from druks.contrib.software_factory.workflows import Build
+from druks.durable.engine import enqueue_in_transaction
 from druks.durable.models import Artifact, Run
 from druks.manifests.tables import change_file_tables
 from druks.mcp import server
@@ -57,7 +58,7 @@ from druks.services.github import Github
 from druks.teams.models import Team
 from druks.testing import asgi_client, configure_app_for_test, make_settings
 from druks.usage.models import UsageScrape
-from druks.workflows import Workflow, current_workflow
+from druks.workflows import _UNATTENDED_INPUT_KEY, Workflow, current_workflow
 from druks_field_notes.models import Note
 from druks_field_notes.workflows import Summarize
 from fastapi import APIRouter, FastAPI
@@ -1205,6 +1206,13 @@ async def test_a_schedule_calls_its_tool_as_its_owner_from_its_chat(
     apply = AsyncMock()
     monkeypatch.setattr("druks.schedules.service.apply_schedule", apply)
     monkeypatch.setattr("dbos.DBOS.list_schedules_async", AsyncMock(return_value=[]))
+    inputs = []
+
+    async def enqueue(session, options, subject, input_):
+        inputs.append(input_)
+        return await enqueue_in_transaction(session, options, subject, input_)
+
+    monkeypatch.setattr("druks.workflows.enqueue_in_transaction", enqueue)
     conversation = await Conversation.create(druks_db, account_id=account.id, body="Nudge me")
     message = await conversation.get_unanswered_message(druks_db)
     assert await message.mark_delivered(druks_db)
@@ -1251,6 +1259,9 @@ async def test_a_schedule_calls_its_tool_as_its_owner_from_its_chat(
         account.id,
         schedule.id,
     )
+    # The person who made the schedule stands behind its run.
+    [input_] = inputs
+    assert _UNATTENDED_INPUT_KEY not in input_
 
 
 async def test_a_schedule_whose_tool_refuses_the_call_says_why(app, account, druks_db):

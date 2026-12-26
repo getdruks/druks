@@ -133,8 +133,8 @@ class AgentBrowser:
     A browser holds the logins of one owner. So the chat and the step of a person have
     two browsers: the first one has the logins of the person, and it opens each page of
     a site with no profile. The shared browser beside it has the logins of the shared
-    profiles. The step of a workflow that no person started has only the first one,
-    with the logins of the shared profiles."""
+    profiles. The step of a workflow that no person stands behind has only the first
+    one, with the logins of the shared profiles."""
 
     def __init__(
         self,
@@ -172,7 +172,7 @@ class AgentBrowser:
         # With this on, the browser of a step drops each request that is not a GET, to
         # each site.
         self.is_read_only = is_read_only
-        # For the browser of a step, the kind of its workflow when a person started it.
+        # For the browser of a step, the kind of its workflow when a person stands behind it.
         self.workflow = workflow
         # The profile that the agent of a step needs from its person before the step can
         # run again: an Allow, or a sign-in.
@@ -202,7 +202,7 @@ class AgentBrowser:
         """Borrow ``session`` for the call under a key that allows the browser
         tools. Yields the server and the secret that the call's box gets. After
         the block, the key is revoked and the browser is released. ``workflow`` is
-        the kind of a workflow that a person started: its agent needs the Allow of
+        the kind of a workflow with a person behind it: its agent needs the Allow of
         that person for a profile of that person. The session of an instruction of a
         manifest file has no site. Its browser starts at the first
         browser_navigate, and its key also allows browser_sign_in. After the block,
@@ -384,8 +384,8 @@ class AgentBrowser:
     ) -> "AgentBrowser":
         """The browser of the step for a page whose site has ``profile``, or has none.
         This is the first browser of the step. ``account`` is the person of the workflow,
-        and a workflow that no person started has none: only the workflow of a person gets
-        a login of a person. In the workflow of a person, the page of a site whose profile
+        and a workflow that no person stands behind has none: only the workflow of a person
+        gets a login of a person. In the workflow of a person, the page of a site whose profile
         is the shared one opens in the shared browser beside this one, which gets the
         settings of this one. The browser starts here, with the login of each Ready
         profile that the workflow can use and that its owner has. Raises

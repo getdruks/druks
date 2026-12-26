@@ -345,6 +345,7 @@ async def runtime():
 
         async def run(self) -> None:
             SINK.append("swept")
+            SINK.append(f"sweep-unattended:{self._is_unattended}")
 
     class ScheduledDispatch(Workflow):
         subject = Widget
@@ -1713,6 +1714,8 @@ async def test_apply_schedules_resolves_operator_overrides(runtime):
     handle = await DBOS.retrieve_workflow_async(invocation)
     await asyncio.wait_for(handle.get_result(), timeout=15)
     assert "swept" in SINK
+    # No person stands behind a run of a cron.
+    assert "sweep-unattended:True" in SINK
     async with session_scope(runtime.engine) as session:
         history = await session.execute(latest_invocations(["durable_sdk.daily_sweep"], limit=8))
     assert [row.run for row in history] == [invocation]
