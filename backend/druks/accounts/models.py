@@ -72,8 +72,7 @@ class Account(Model, Uuid7Pk, ordering=("created_at", "id")):
     # The provider of the subscription that runs this person's own chats with Chat. None
     # runs them as Chat's row says.
     chat_subscription: Mapped[str | None] = mapped_column(String, default=None)
-    # The apps in this person's dock, in order. None follows the app list as it changes.
-    # An empty list keeps the dock empty.
+    # None means the person has never changed the dock.
     dock_apps: Mapped[list[str] | None] = mapped_column(JSONB(none_as_null=True), default=None)
     # When the person finished the step that Set up Druks requires: a model that runs
     # their chats. None before that, and for an account with no Set up Druks.

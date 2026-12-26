@@ -14,6 +14,8 @@ import { AppGlyph } from './AppGlyph'
 import { Button } from './Control'
 import { NotificationBell } from './NotificationBell'
 
+export const MAX_DOCK_APPS = 5
+
 interface DockPreferences {
   pinnedApps: App[]
   onChange?: (apps: App[]) => void
@@ -24,6 +26,7 @@ export function DockPin({ app, pinnedApps, onChange, hasLabel }: DockPreferences
   hasLabel?: boolean
 }) {
   const isPinned = pinnedApps.includes(app)
+  const isAtLimit = !isPinned && pinnedApps.length === MAX_DOCK_APPS
   const label = isPinned ? 'Pinned to the dock' : 'Keep in dock'
   const isLabelShown = hasLabel && !isPinned
   return (
@@ -33,11 +36,11 @@ export function DockPin({ app, pinnedApps, onChange, hasLabel }: DockPreferences
       iconOnly={!isLabelShown}
       aria-label={`Keep ${appLabel(app.name)} in the dock`}
       aria-pressed={isPinned}
-      title={label}
-      aria-disabled={!onChange || undefined}
+      title={isAtLimit ? 'The dock holds five apps. Remove one first.' : label}
+      aria-disabled={isAtLimit || !onChange || undefined}
       onClick={() => {
         if (isPinned) onChange?.(pinnedApps.filter((entry) => entry !== app))
-        else onChange?.([...pinnedApps, app])
+        else if (!isAtLimit) onChange?.([...pinnedApps, app])
       }}
     >
       <Pin size={15} fill={isPinned ? 'currentColor' : 'none'} aria-hidden="true" />
@@ -215,7 +218,7 @@ export function Dock({
             </Link>
           ))}
         </div>
-        <hr className="nv-rule" />
+        {pinnedApps.length > 0 && <hr className="nv-rule" />}
         <button
           ref={opener}
           type="button"

@@ -20,7 +20,7 @@ import { api, identityApi } from './api/client'
 import type { Account, Identity, App as InstalledApp, PageSnapshot } from './api/types'
 import { onboardingSteps } from './chat/state'
 import type { UnsavedForm } from './components/settings'
-import { Dock, DockPin, WaitingCount } from './components/Dock'
+import { Dock, DockPin, MAX_DOCK_APPS, WaitingCount } from './components/Dock'
 import { EmptyState } from './components/EmptyState'
 import { ActionMessageProvider } from './components/MessageBar'
 import { Page } from './components/Page'
@@ -235,12 +235,16 @@ function AppShell({
   const { message, showMessage } = useContext(ActionMessageContext)
   const allAppsDialog = useRef<HTMLDialogElement>(null)
   const [saveError, setSaveError] = useState<ActionMessage | null>(null)
-  const dockApps = personalQuery.data?.dockApps
+  const dockApps = personalQuery.data?.dockApps ?? []
+  const pinnedApps = dockApps
+    .flatMap((name) => registered.find((app) => app.name === name) ?? [])
+    .slice(0, MAX_DOCK_APPS)
   const saveDock = useMutation({
     mutationFn(apps: InstalledApp[]) {
       const names = apps.map(({ name }) => name)
-      // An app that is not available now keeps its place in the saved dock.
-      for (const [index, name] of (dockApps ?? []).entries()) {
+      // An unavailable app keeps its place only if the visible pins leave room.
+      for (const [index, name] of dockApps.entries()) {
+        if (names.length === MAX_DOCK_APPS) break
         const isAvailable = registered.some((app) => app.name === name)
         if (!isAvailable) names.splice(index, 0, name)
       }
@@ -258,13 +262,6 @@ function AppShell({
       else showMessage(error)
     },
   })
-  let pinnedApps: InstalledApp[] = []
-  if (dockApps) {
-    pinnedApps = dockApps.flatMap((name) => registered.find((app) => app.name === name) ?? [])
-  } else if (dockApps === null || personalQuery.isError) {
-    // A person who made no change has every app, and so does a dock that Druks could not read.
-    pinnedApps = registered
-  }
   const changeDock = personalQuery.data && !saveDock.isPending ? saveDock.mutate : undefined
   const defaultApp = registered[0]?.name
   const [lastApp, setLastApp] = useState<string | null>(null)

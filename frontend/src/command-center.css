@@ -23,10 +23,10 @@
 }
 .nv-dock { padding-bottom: 16px; box-shadow: inset -1px 0 var(--druks-color-border-default); }
 .nv-apps { width: 100%; min-height: 67px; }
-.nv-apps:empty, .nv-apps:empty + .nv-rule { display: none; }
+.nv-apps:empty { display: none; }
 .nv-rule { flex: none; width: 36px; height: 1px; margin: 10px 0; border: 0; background: var(--druks-color-border-default); }
-.nv-temporary { margin-top: 16px; }
-.nv-temporary::before { content: ''; position: absolute; top: -10px; width: 36px; border-top: 1px solid var(--druks-color-border-default); }
+.nv-tile + .nv-temporary { margin-top: 16px; }
+.nv-tile + .nv-temporary::before { content: ''; position: absolute; top: -10px; width: 36px; border-top: 1px solid var(--druks-color-border-default); }
 .nv-tile {
   position: relative;
   display: flex;
