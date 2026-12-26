@@ -4200,15 +4200,7 @@ async def test_a_run_tells_the_person_itself_once_the_agent_no_longer_answers_th
         druks_db, account_id=other.id, body="Review the pull request", agent_id=agent.id
     )
     conversation.source = "slack"
-    await agent.replace(
-        druks_db,
-        editor=owner,
-        owner_id=owner.id,
-        parent_id=None,
-        channels=[],
-        picture=None,
-        **{**AGENT, "is_private": True},
-    )
+    await agent.update(druks_db, editor=owner, is_private=True)
     run = await seed_run(druks_db, kind=RunTask.kind, account_id=other.id)
     inputs = {run.id: {"task": "Review the pull request.", "item": "acme/api"}}
     monkeypatch.setattr(Run, "list_inputs", AsyncMock(return_value=inputs))
@@ -4535,14 +4527,7 @@ async def test_each_agent_turn_answers_by_the_agents_instructions_at_that_turn(
             # The owner edits the agent while the next message waits in this delivery. The
             # save reads the sign-ins of the services through the ambient session.
             bind_ambient_session(druks_db)
-            await agent.replace(
-                druks_db,
-                editor=owner,
-                parent_id=None,
-                channels=[],
-                picture=None,
-                **{**AGENT, "owner_id": owner.id, "instructions": "Answer as a release manager."},
-            )
+            await agent.update(druks_db, editor=owner, instructions="Answer as a release manager.")
             await conversation.create_message(druks_db, "And now?")
             await druks_db.commit()
             bind_ambient_session(session)
@@ -5036,15 +5021,7 @@ async def test_a_task_run_refuses_once_a_public_agent_turns_private(druks_db, mo
     conversation = await Conversation.create(
         druks_db, account_id=other.id, body="Get the price", agent_id=agent.id
     )
-    await agent.replace(
-        druks_db,
-        editor=owner,
-        owner_id=owner.id,
-        parent_id=None,
-        channels=[],
-        picture=None,
-        **{**AGENT, "is_private": True},
-    )
+    await agent.update(druks_db, editor=owner, is_private=True)
     await druks_db.commit()
     run_task = AsyncMock()
     monkeypatch.setattr(Chat, "run_task", run_task)

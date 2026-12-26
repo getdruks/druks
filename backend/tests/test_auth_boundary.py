@@ -63,7 +63,7 @@ SESSION_ONLY_API_ROUTES = {
     ("POST", "/api/agents/draft"),
     ("POST", "/api/agents/improve-instructions"),
     ("GET", "/api/agents/{agent_id}"),
-    ("PUT", "/api/agents/{agent_id}"),
+    ("PATCH", "/api/agents/{agent_id}"),
     ("DELETE", "/api/agents/{agent_id}"),
     ("GET", "/api/agents/{agent_id}/conversations"),
     ("GET", "/api/agents/{agent_id}/lessons"),

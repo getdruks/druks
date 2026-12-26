@@ -15,6 +15,9 @@ while Druks is pre-1.0, a minor bump may break compatibility.
   `roomId` for Slack, a `sid` for a free phone number, or a `connectionId`
   for a linked number. `/api/agents/rooms` lists the Slack channels, in place of
   `/api/agents/channels`.
+- **`PUT /api/agents/{id}` is now `PATCH /api/agents/{id}`.** A field that the
+  body leaves out keeps its saved value. A field that Druks does not know is
+  refused.
 - **An agent with a channel stays for Everyone.** A save no longer removes the
   channels of an agent that changes to **Only you**: it refuses the change. An
   admin removes the channels first.
@@ -138,6 +141,9 @@ while Druks is pre-1.0, a minor bump may break compatibility.
 - The dock has no bell, and Workflows has no list "Needs attention": the Inbox
   shows what they showed. `GET /api/notifications` and
   `POST /api/notifications/read` are removed.
+- The agent editor saves only the fields that you changed, so a save keeps what
+  another person changed in the other fields. It reads the agent again each time
+  it opens. Your unsaved text stays when another person changes the agent.
 
 ### Fixed
 

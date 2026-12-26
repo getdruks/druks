@@ -67,11 +67,25 @@ class AgentRequest(BaseModel):
     picture: NonBlank | None = None
 
 
-class AgentUpdateRequest(AgentRequest):
-    owner_id: NonBlank | None = Field(alias="ownerId")
-    parent_id: NonBlank | None = Field(alias="parentId")
-    channels: list[AgentChannelRequest]
-    picture: NonBlank | None
+class AgentUpdateRequest(BaseModel):
+    """The fields of an agent that a person changed. Pydantic does not check a default, so
+    a field that the body leaves out stays unset and keeps its saved value. A null is
+    refused, except where it clears the field."""
+
+    model_config = ConfigDict(extra="forbid")
+
+    name: NonBlank = None
+    description: str = None
+    instructions: str = None
+    skills: list[str] = None
+    services: list[str] = None
+    harness: str = None
+    model: str = None
+    is_private: bool = Field(default=None, alias="isPrivate")
+    owner_id: NonBlank | None = Field(default=None, alias="ownerId")
+    parent_id: NonBlank | None = Field(default=None, alias="parentId")
+    channels: list[AgentChannelRequest] = Field(default_factory=list)
+    picture: NonBlank | None = None
 
 
 class AgentPreviewRequest(AgentDraft):

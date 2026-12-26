@@ -402,8 +402,8 @@ export const api = {
     getJSON<AgentUsage>(`/api/agents/${encodeURIComponent(agentId)}/usage`),
   createAgent: (body: Omit<AgentInput, 'ownerId'>) =>
     postJSON<SavedAgent>('/api/agents', body),
-  updateAgent: (agentId: string, body: AgentInput) =>
-    postJSON<SavedAgent>(`/api/agents/${encodeURIComponent(agentId)}`, body, 'PUT'),
+  updateAgent: (agentId: string, body: Partial<AgentInput>) =>
+    patchJSON<SavedAgent>(`/api/agents/${encodeURIComponent(agentId)}`, body),
   deleteAgent: (agentId: string) =>
     deleteRequest(`/api/agents/${encodeURIComponent(agentId)}`),
   agent: (agentId: string) =>
