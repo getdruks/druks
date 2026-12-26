@@ -171,20 +171,20 @@ class BrowserProfile(Base, Uuid7Pk, SoftDelete):
         )
 
     @classmethod
-    async def list_allowed(
+    async def list_usable(
         cls,
         session: AsyncSession,
         *,
         account: Account | None,
         conversation: Conversation | None = None,
         workflow: str | None = None,
-    ) -> dict[str, "BrowserProfile"]:
-        """The profiles that an agent of ``account`` can use now, by id. In a chat, they
-        are the profiles that have a permission in ``conversation``. In a step, they are
-        each shared profile, which needs no Allow, and each profile of the person that
-        allows the kind ``workflow``. A run that no person started has no account and no
-        workflow. A shared profile is not one of them when the person now has a profile
-        of their own for its site."""
+    ) -> list["BrowserProfile"]:
+        """The profiles that an agent of ``account`` can use now. In a chat, they are the
+        profiles that have a permission in ``conversation``. In a step, they are each
+        shared profile, which needs no Allow, and each profile of the person that
+        allows the workflow ``workflow``. A workflow that no person started has no
+        account and no ``workflow``. A shared profile is not one of them when the person
+        now has a profile of their own for its site."""
         statement = (
             select(cls).options(defer(cls.payload)).where(cls.is_active, cls.is_visible_to(account))
         )
@@ -199,14 +199,12 @@ class BrowserProfile(Base, Uuid7Pk, SoftDelete):
             statement = statement.where(
                 sqlalchemy.or_(cls.is_shared, cls.workflows.contains([workflow]))
             )
-        allowed = {}
-        for profile in await session.scalars(statement):
-            if (
-                not profile.is_shared
-                or await cls.lookup(session, account=account, host=profile.site) == profile
-            ):
-                allowed[profile.id] = profile
-        return allowed
+        return [
+            profile
+            for profile in await session.scalars(statement)
+            if not profile.is_shared
+            or await cls.lookup(session, account=account, host=profile.site) == profile
+        ]
 
     @classmethod
     async def get_for_account(
@@ -254,11 +252,15 @@ class BrowserProfile(Base, Uuid7Pk, SoftDelete):
     async def store_payload(self, payload: bytes, *, is_sign_in: bool = True) -> None:
         """Keep ``payload`` as the state of the login. A sign-in moves
         ``last_refreshed_at``. The save of a step keeps it: a browser that holds the
-        login then knows that no person signed in again."""
-        # A delete can land while a borrow or a sign-in window holds this row.
-        # The locked read sees it, so a deleted profile never gets its state back.
-        await self.session.refresh(self, ["deleted_at"], with_for_update=True)
-        if self.is_active:
+        login then knows that no person signed in again. The save of a step stores
+        nothing when a person signed in after the step read the profile."""
+        signed_in_at = self.last_refreshed_at
+        # A delete or a sign-in can land while a borrow or a sign-in window holds this
+        # row. The locked read sees it, so a deleted profile never gets its state back,
+        # and the state of a step never replaces a newer sign-in.
+        await self.session.refresh(self, ["deleted_at", "last_refreshed_at"], with_for_update=True)
+        is_newest = is_sign_in or self.last_refreshed_at == signed_in_at
+        if self.is_active and is_newest:
             self.payload = payload  # type: ignore[assignment] — the column takes plaintext in, hands SecretBytes back
             self.payload_format = BrowserProfilePayloadFormat.STORAGE_STATE.value
             self.status = BrowserSessionStatus.READY.value
