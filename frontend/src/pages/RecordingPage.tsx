@@ -140,6 +140,7 @@ function Player({ recording }: { recording: BrowserRecordingDetail }) {
   const { entries, duration, isOpen } = recording
   const [position, setPosition] = useState(0)
   const [speed, setSpeed] = useState(1)
+  const [chosenStep, setChosenStep] = useState<BrowserEntry>()
   const [playing, setPlaying] = useState(() => !isOpen && !window.matchMedia?.('(prefers-reduced-motion: reduce)').matches)
   const screen = useRef<HTMLDivElement>(null)
   const current = useRef<HTMLLIElement>(null)
@@ -152,15 +153,18 @@ function Player({ recording }: { recording: BrowserRecordingDetail }) {
   const next = shots.find(entry => entry.elapsed > time)
   const nextScreenshot = next && !next.screenRecording ? next.screenshot : null
   const isPlaying = playing && position < duration
+  const isShowingScreenshot = !!shot?.screenshot && (shot === chosenStep || position >= duration)
 
   function toggle() {
     if (position >= duration) setPosition(0)
     setPlaying(!isPlaying)
+    setChosenStep(undefined)
   }
 
-  function jump(at: number) {
+  function jump(at: number, choice?: BrowserEntry) {
     setPosition(at)
     setPlaying(false)
+    setChosenStep(choice)
   }
 
   useEffect(() => {
@@ -220,9 +224,11 @@ function Player({ recording }: { recording: BrowserRecordingDetail }) {
         if (event.target instanceof HTMLElement && event.target.closest('button')) return
         toggle()
       } else if (event.key === 'ArrowLeft') {
-        jump(steps[steps.indexOf(step!) - 1]?.elapsed ?? 0)
+        const previousStep = steps[steps.indexOf(step!) - 1]
+        jump(previousStep?.elapsed ?? 0, previousStep)
       } else if (event.key === 'ArrowRight') {
-        jump(steps[steps.indexOf(step!) + 1]?.elapsed ?? duration)
+        const nextStep = steps[steps.indexOf(step!) + 1]
+        jump(nextStep?.elapsed ?? duration, nextStep)
       } else return
       event.preventDefault()
     }
@@ -235,11 +241,11 @@ function Player({ recording }: { recording: BrowserRecordingDetail }) {
       <div className="br-screen" ref={screen}>
         <div className="br-address"><AppWindow size={15} aria-hidden="true" /><span>{step?.address || recording.site}</span></div>
         {recording.hasScreen ? <LiveScreen id={recording.id} />
-          : shot?.screenRecording && !isOpen ? null
+          : shot?.screenRecording && !isOpen && !isShowingScreenshot ? null
           : shot?.screenshot ? <BrowserScreenshot src={shot.screenshot.url} alt={step?.step ?? recording.site ?? 'The page'} />
           : <p className="br-missing">No screenshot for this step.</p>}
         {!isOpen && [shot, next].map(entry => entry?.screenRecording && (
-          <ScreenRecording key={entry.screenRecording.id} entry={entry} time={time} ref={entry === shot ? video : undefined} hidden={entry === next} />
+          <ScreenRecording key={entry.screenRecording.id} entry={entry} time={time} ref={entry === shot ? video : undefined} hidden={entry === next || isShowingScreenshot} />
         ))}
         <div className="br-controls">
           {isOpen ? <>
@@ -272,7 +278,7 @@ function Player({ recording }: { recording: BrowserRecordingDetail }) {
               <li key={index} ref={entry === step ? current : undefined}>
                 {isOpen
                   ? <div className="br-step" aria-current={entry === step || undefined}>{words}</div>
-                  : <button type="button" className="br-step" aria-current={entry === step || undefined} onClick={() => jump(entry.elapsed)}>{words}</button>}
+                  : <button type="button" className="br-step" aria-current={entry === step || undefined} onClick={() => jump(entry.elapsed, entry)}>{words}</button>}
               </li>
             )
           })}

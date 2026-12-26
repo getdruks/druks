@@ -31,6 +31,10 @@ const recording: BrowserRecordingDetail = {
   ],
 }
 
+const screenRecording: FileSummary = { id: 'click', name: 'browser.mp4', contentType: 'video/mp4', size: 1, url: '/api/files/click' }
+const [opened, clicked] = recording.entries
+const recorded = { ...recording, duration: 5, entries: [opened!, { ...clicked!, screenRecording }] }
+
 function renderPage(row: BrowserRecordingDetail) {
   const client = new QueryClient()
   vi.stubGlobal('matchMedia', () => ({ matches: true }))
@@ -60,9 +64,7 @@ it('jumps to the screenshot and address of a step and uses played time', async (
 })
 
 it('shows the screen recording of a step at the time of its click', async () => {
-  const screenRecording = { id: 'click', name: 'browser.mp4', contentType: 'video/mp4', size: 1, url: '/api/files/click' }
   const click = { elapsed: 1, x: 20, y: 30, pageWidth: 1904, pageHeight: 990 }
-  const [opened, clicked] = recording.entries
   renderPage({ ...recording, duration: 5, entries: [opened!, { ...clicked!, screenRecording, click }] })
   const slider = await screen.findByRole('slider')
   expect(document.querySelector('.br-video')).toHaveProperty('hidden', true)
@@ -73,6 +75,37 @@ it('shows the screen recording of a step at the time of its click', async () => 
   expect(document.querySelector('.br-click')?.getAttribute('cx')).toBe('20')
   fireEvent.change(slider, { target: { value: '5' } })
   expect(document.querySelector('.br-click')).toBeNull()
+})
+
+it('shows the page that a chosen step opened until a scrub goes into its video', async () => {
+  renderPage(recorded)
+  fireEvent.click(await screen.findByRole('button', { name: /Clicked Invoices/ }))
+  expect(screen.getByAltText('Clicked Invoices').getAttribute('src')).toBe('/api/files/last')
+  expect(document.querySelector('.br-video')).toHaveProperty('hidden', true)
+  fireEvent.change(screen.getByRole('slider'), { target: { value: '4.2' } })
+  expect(document.querySelector('.br-video')).toHaveProperty('hidden', false)
+  expect(screen.getByLabelText<HTMLVideoElement>('Clicked Invoices').currentTime).toBeCloseTo(1.2)
+  expect(screen.queryByAltText('Clicked Invoices')).toBeNull()
+})
+
+it('shows the page that a step opened when an arrow key moves onto the step', async () => {
+  const invoice = { ...clicked!, startedAt: '2026-12-16T11:05:00Z', elapsed: 5, step: 'Opened the invoice', screenshot: screenshot('invoice'), address: 'atlas.example/invoices/1' }
+  renderPage({ ...recorded, duration: 6, entries: [...recorded.entries, invoice] })
+  await screen.findByRole('slider')
+  fireEvent.keyDown(window, { key: 'ArrowRight' })
+  expect(screen.getByAltText('Clicked Invoices').getAttribute('src')).toBe('/api/files/last')
+  expect(document.querySelector('.br-video')).toHaveProperty('hidden', true)
+  fireEvent.keyDown(window, { key: 'ArrowRight' })
+  fireEvent.keyDown(window, { key: 'ArrowLeft' })
+  expect(screen.getByAltText('Clicked Invoices').getAttribute('src')).toBe('/api/files/last')
+  expect(document.querySelector('.br-video')).toHaveProperty('hidden', true)
+})
+
+it('shows the last page at the end of the recording', async () => {
+  renderPage(recorded)
+  fireEvent.change(await screen.findByRole('slider'), { target: { value: '5' } })
+  expect(screen.getByAltText('Clicked Invoices').getAttribute('src')).toBe('/api/files/last')
+  expect(document.querySelector('.br-video')).toHaveProperty('hidden', true)
 })
 
 it('disconnects the view-only screen and shows the player when the browser closes', async () => {
