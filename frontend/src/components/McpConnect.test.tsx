@@ -1,5 +1,5 @@
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query'
-import { act, cleanup, fireEvent, render, screen, waitFor } from '@testing-library/react'
+import { act, cleanup, fireEvent, render, screen, waitFor, within } from '@testing-library/react'
 import { afterEach, expect, it, vi } from 'vitest'
 
 import { api } from '../api/client'
@@ -47,8 +47,35 @@ it.each(['success', 'failure'])('shows pending sign-in and handles %s', async (o
     expect(popup.close).not.toHaveBeenCalled()
   } else {
     expect(popup.close).toHaveBeenCalledOnce()
-    expect(screen.getByRole('alert').textContent).toContain('client registration timed out')
+    const row = within(screen.getByText('jira').closest('.mcp-row') as HTMLElement)
+    expect(row.getByRole('alert').textContent).toContain('client registration timed out')
   }
+})
+
+it('shows a failed Connect in the row of that server and in no other row', async () => {
+  const jira = {
+    name: 'jira', url: 'https://jira.test/mcp', isEnabled: true,
+    isOauth: true, identityMode: 'shared', builtin: false, hasToken: false,
+    credential: 'grant' as const, service: null, scopes: null, clientId: null, redirectUri: null,
+  }
+  vi.spyOn(api, 'mcpServers').mockResolvedValue([jira, { ...jira, name: 'linear', url: 'https://linear.test/mcp' }])
+  vi.spyOn(api, 'mcpServerDirectory').mockResolvedValue([])
+  vi.spyOn(api, 'connectMcpServer').mockRejectedValue(new Error('linear refused the client registration.'))
+  const popup = {
+    document: document.implementation.createHTMLDocument(),
+    location: { assign: vi.fn() }, close: vi.fn(),
+  }
+  vi.spyOn(window, 'open').mockReturnValue(popup as unknown as Window)
+  const client = new QueryClient({ defaultOptions: { queries: { retry: false } } })
+  render(<QueryClientProvider client={client}><McpServersPane isAdmin /></QueryClientProvider>)
+
+  const firstRow = within((await screen.findByText('jira')).closest('.mcp-row') as HTMLElement)
+  const secondRow = within(screen.getByText('linear').closest('.mcp-row') as HTMLElement)
+  fireEvent.click(secondRow.getByRole('button', { name: 'Connect' }))
+
+  expect((await secondRow.findByRole('alert')).textContent).toContain('linear refused')
+  expect(firstRow.queryByRole('alert')).toBeNull()
+  expect(popup.close).toHaveBeenCalledOnce()
 })
 
 it('offers Connect beside the service login', async () => {

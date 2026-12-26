@@ -57,7 +57,7 @@ it('keeps the typed key when the save fails', async () => {
   fireEvent.change(row.getByLabelText(/Header value/), { target: { value: 'k-1' } })
   fireEvent.click(row.getByRole('button', { name: 'Save key' }))
 
-  expect((await screen.findByRole('alert')).textContent).toContain('Invalid header name')
+  expect((await row.findByRole('alert')).textContent).toContain('Invalid header name')
   expect((row.getByLabelText(/Header value/) as HTMLInputElement).value).toBe('k-1')
 })
 

@@ -1,5 +1,5 @@
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query'
-import { cleanup, fireEvent, render, screen } from '@testing-library/react'
+import { cleanup, fireEvent, render, screen, within } from '@testing-library/react'
 import { afterEach, expect, it, vi } from 'vitest'
 
 import { api } from '../api/client'
@@ -60,4 +60,17 @@ it('adds a custom OAuth server without a key', async () => {
     url: 'https://blog.example/mcp',
     is_oauth: true,
   })
+})
+
+it('shows a failed add in the custom form', async () => {
+  vi.spyOn(api, 'createMcpServer').mockRejectedValue(new Error("An MCP server named 'linear' already exists."))
+  renderPane()
+
+  fireEvent.change(await screen.findByLabelText(/^Name/), { target: { value: 'linear' } })
+  fireEvent.change(screen.getByLabelText(/^URL/), { target: { value: 'https://mcp.linear.app/mcp' } })
+  fireEvent.click(screen.getByLabelText('OAuth'))
+  fireEvent.click(screen.getByRole('button', { name: 'Add server' }))
+
+  const form = within(screen.getByText('Add a custom server').closest('.mcp-custom') as HTMLElement)
+  expect((await form.findByRole('alert')).textContent).toContain('already exists')
 })
