@@ -460,7 +460,10 @@ function stubFetch(
   )
 }
 
-function renderSettings(workPath?: string, role: AccountRole = 'admin', width = 1280) {
+const signedInUsername = 'sam@example.invalid'
+const settingsLink = `Settings for ${signedInUsername}`
+
+function renderSettings(workPath?: string, role: AccountRole = 'admin', width = 1280, username = signedInUsername) {
   window.history.replaceState(null, '', workPath ?? '/settings/personal')
   vi.stubGlobal('matchMedia', vi.fn(() => ({
     matches: width >= 650,
@@ -474,7 +477,7 @@ function renderSettings(workPath?: string, role: AccountRole = 'admin', width = 
         <App
           account={{
             id: 'operator',
-            username: 'operator@example.invalid',
+            username,
             isDefault: true,
             role,
           }}
@@ -495,23 +498,38 @@ afterEach(() => {
 })
 
 describe('SettingsPages app fields', () => {
+  it('opens Preferences at /settings and shows operator without sign-in', async () => {
+    stubFetch()
+    renderSettings('/settings', 'admin', 1280, 'operator')
+
+    await screen.findByRole('heading', { name: 'Preferences' })
+    expect(window.location.pathname).toBe('/settings/personal')
+    const tile = screen.getByRole('link', { name: 'Settings for operator', current: 'page' })
+    expect(within(tile).getByText('operator')).toBeTruthy()
+    const group = screen.getByRole('group', { name: 'operator' })
+    expect(within(group).getByText('operator')).toBeTruthy()
+  })
+
   it('shows the sections in their groups, with their icons, in the column beside the dock', () => {
     stubFetch()
     renderSettings('/settings/providers')
     const sidebar = within(screen.getByRole('complementary', { name: 'Druks navigation' }))
     const dock = within(sidebar.getByRole('navigation', { name: 'Dock' }))
-    expect(dock.getByRole('link', { current: 'page' }).textContent).toBe('Settings')
+    expect(dock.getByRole('link', { name: settingsLink, current: 'page' })).toBeTruthy()
     const column = within(sidebar.getByRole('navigation', { name: 'Settings' }))
     expect(column.getByRole('heading', { name: 'Settings' })).toBeTruthy()
     expect(screen.queryByRole('link', { name: 'Back to Druks' })).toBeNull()
+    const personal = within(column.getByRole('group', { name: signedInUsername }))
+    expect(personal.getByText(signedInUsername).title).toBe(signedInUsername)
+    expect(column.queryByText(/admin/i)).toBeNull()
     expect(column.getAllByRole('group').map((group) => [
       group.getAttribute('aria-label'),
       ...within(group).getAllByRole('link').map((link) => link.textContent),
     ])).toEqual([
+      [signedInUsername, 'Preferences', 'API tokens', 'Phones'],
       ['AI execution', 'Providers', 'Instructions'],
       ['Tools & access', 'Connections', 'MCP servers', 'Skills'],
       ['Organization', 'People', 'Teams'],
-      ['Personal', 'Preferences', 'API tokens', 'Phones'],
     ])
     for (const link of column.getAllByRole('link')) {
       expect(link.firstElementChild?.tagName).toBe('svg')
@@ -525,7 +543,7 @@ describe('SettingsPages app fields', () => {
     expect(await screen.findByRole('heading', { name: 'Services' })).toBeTruthy()
     const column = within(screen.getByRole('navigation', { name: 'Settings' }))
     expect(column.getAllByRole('link').map((link) => link.textContent)).toEqual([
-      'Providers', 'Connections', 'MCP servers', 'People', 'Preferences', 'API tokens', 'Phones',
+      'Preferences', 'API tokens', 'Phones', 'Providers', 'Connections', 'MCP servers', 'People',
     ])
     fireEvent.change(screen.getByLabelText('Search settings'), {
       target: { value: 'Field Notes' },
@@ -1023,8 +1041,7 @@ describe('settings drafts and navigation', () => {
     stubFetch(false)
     renderSettings('/events?app=field_notes#recent')
     await screen.findByRole('heading', { name: 'Current work' })
-    fireEvent.click(screen.getByRole('link', { name: 'Settings' }))
-    fireEvent.click(screen.getByRole('link', { name: 'Preferences' }))
+    fireEvent.click(screen.getByRole('link', { name: settingsLink }))
     fireEvent.change(await screen.findByRole('combobox', { name: 'Timezone' }), {
       target: { value: 'Europe/Madrid' },
     })
@@ -1051,8 +1068,7 @@ describe('settings drafts and navigation', () => {
       .spyOn(api, 'updateSettings')
       .mockRejectedValueOnce(new Error('Could not save the agent defaults.'))
     renderSettings('/events')
-    fireEvent.click(await screen.findByRole('link', { name: 'Settings' }))
-    fireEvent.click(screen.getByRole('link', { name: 'Preferences' }))
+    fireEvent.click(await screen.findByRole('link', { name: settingsLink }))
     fireEvent.change(await screen.findByLabelText('Timezone'), {
       target: { value: 'Europe/Madrid' },
     })
@@ -1088,19 +1104,18 @@ describe('settings drafts and navigation', () => {
       window.location.hash = 'main-content'
     })
     await waitFor(() => expect(window.history.state?.druksPosition).toBe(1))
-    fireEvent.click(await screen.findByRole('link', { name: 'Settings' }))
-    fireEvent.click(screen.getByRole('link', { name: 'Preferences' }))
+    fireEvent.click(await screen.findByRole('link', { name: settingsLink }))
     fireEvent.change(await screen.findByRole('combobox', { name: 'Timezone' }), {
       target: { value: 'Europe/Madrid' },
     })
     await act(async () => {
-      window.history.go(-3)
+      window.history.go(-2)
     })
     await screen.findByRole('dialog', { name: 'Save your changes?' })
     await waitFor(() => expect(window.location.pathname).toBe('/settings/personal'))
     fireEvent.click(screen.getByRole('button', { name: 'Stay' }))
     await act(async () => {
-      window.history.go(-3)
+      window.history.go(-2)
     })
     const dialog = await screen.findByRole('dialog', { name: 'Save your changes?' })
     await waitFor(() => expect(window.location.pathname).toBe('/settings/personal'))
@@ -1178,7 +1193,7 @@ describe('settings resource and keyboard behavior', () => {
     renderSettings('/settings/personal', 'admin', 375)
     fireEvent.click(screen.getByRole('button', { name: 'Open navigation' }))
     const drawer = screen.getByRole('dialog', { name: 'Druks navigation' })
-    expect(within(drawer).getByRole('link', { name: 'Settings', current: 'page' })).toBeTruthy()
+    expect(within(drawer).getByRole('link', { name: settingsLink, current: 'page' })).toBeTruthy()
     const column = within(within(drawer).getByRole('navigation', { name: 'Settings' }))
     expect(column.getAllByRole('link')).toHaveLength(10)
     fireEvent.click(column.getByRole('link', { name: 'Instructions' }))

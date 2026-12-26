@@ -61,17 +61,30 @@
   font-weight: 500;
   line-height: 16px;
 }
-.nv-tile:hover > i { background: var(--druks-color-surface-subtle); }
+.nv-tile:hover > i:not(:has(.nv-me)) { background: var(--druks-color-surface-subtle); }
 .nv-dock:not(:has(> [aria-expanded="true"])) .nv-tile[aria-current],
 .nv-tile[aria-expanded="true"] { color: var(--druks-color-text-primary); font-weight: var(--druks-typography-selected-weight); }
-.nv-dock:not(:has(> [aria-expanded="true"])) .nv-tile[aria-current] > i,
+.nv-dock:not(:has(> [aria-expanded="true"])) .nv-tile[aria-current] > i:not(:has(.nv-me)),
 .nv-tile[aria-expanded="true"] > i { background: var(--druks-color-selection-surface); }
 .nv-dock:not(:has(> [aria-expanded="true"])) .nv-apps .nv-tile[aria-current] > i { background: var(--druks-color-accent); color: var(--druks-color-on-accent); }
 .nv-dock > a:last-of-type { margin-top: auto; }
+.nv-me {
+  display: grid;
+  place-items: center;
+  width: 32px;
+  height: 32px;
+  border: 1px solid var(--druks-color-border-default);
+  border-radius: 50%;
+  background: var(--druks-color-surface-subtle);
+  color: var(--druks-color-text-primary);
+  font-size: 13px;
+  font-weight: 600;
+  font-style: normal;
+}
+.nv-tile[aria-current] .nv-me { box-shadow: 0 0 0 2px var(--druks-color-surface), 0 0 0 4px var(--druks-color-accent); }
 .nv-account { display: flex; align-items: center; justify-content: space-evenly; width: 100%; min-height: 44px; margin-top: 8px; }
-.nv-avatar { display: grid; place-items: center; width: 28px; height: 28px; border-radius: 50%; background: var(--druks-color-surface-subtle); border: 1px solid var(--druks-color-border-default); font-size: 12.5px; font-weight: 600; }
 @media (min-width: 650px) {
-  .nv-account:has(.wake-lock) :is(.notification-bell, .nv-avatar) { width: 24px; height: 24px; }
+  .nv-account:has(.wake-lock) .notification-bell { width: 24px; height: 24px; }
 }
 
 .nv-panel { display: flex; flex-direction: column; gap: 2px; padding: 0 12px 16px 8px; overflow-y: auto; }
@@ -81,6 +94,7 @@
 .nv-panel-title .druks-button { color: var(--druks-color-text-tertiary); }
 .nv-panel .sidebar-link { flex: none; min-height: 40px; padding: 8px 12px; font-size: 14px; overflow-wrap: anywhere; }
 .nv-panel .nv-count { margin-left: auto; color: var(--druks-color-text-tertiary); font-size: 12.5px; font-weight: 400; }
+.nv-who { margin: 0 12px 4px; font-size: 13px; font-weight: 500; color: var(--druks-color-text-primary); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
 /* The settings button needs a larger target without making the path taller. */
 .nv-path { display: flex; align-items: center; gap: 8px; flex: none; height: 15px; margin: 0 0 12px; font-size: var(--druks-typography-meta-size); }
 .nv-path > span { color: var(--druks-color-text-tertiary); }
