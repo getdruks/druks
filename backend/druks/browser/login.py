@@ -23,9 +23,9 @@ from druks.settings import get_settings
 class LoginWindow:
     """The browser that a person signs into by hand for a profile: their own, or a
     shared one for an admin. The person opens it, watches it over a WebSocket, then
-    saves or cancels — each a separate request, so it lives in Redis (and its
-    container on the Druks box) between them, and frees itself on the record's TTL
-    if the person walks away."""
+    saves or cancels. Each is a separate request, so Redis keeps a record of the
+    window between them, and its container runs on the Druks box. When the person
+    walks away, the record lapses."""
 
     def __init__(self, profile_id: str, host_id: str) -> None:
         self.profile_id = profile_id
@@ -95,8 +95,8 @@ def _key(profile_id: str) -> str:
 def is_same_origin(websocket: WebSocket) -> bool:
     # The browser reaches Druks at urls.endpoint. An edge can rewrite Host to its
     # upstream address, so Host is the fallback only when no endpoint is set.
-    # A TLS edge leaves us seeing ws while the browser's Origin says https, so
-    # only the host is comparable — and it's the boundary that matters.
+    # Behind a TLS edge Druks sees ws while the Origin of the browser says https, so
+    # only the host compares, and the host is the boundary that matters.
     endpoint = get_settings().urls.endpoint
     origins = websocket.headers.getlist("origin")
     hosts = [urlsplit(endpoint).netloc] if endpoint else websocket.headers.getlist("host")

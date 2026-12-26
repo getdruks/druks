@@ -148,13 +148,17 @@ class IssuedSandboxSecret(Base, Uuid7Pk):
         if value:
             key = get_settings().secrets_key.get_secret_value().encode()
             fingerprint = hmac.new(key, value.encode(), hashlib.sha256).hexdigest()
-        last = await session.scalar(
+        last_issued = await session.scalar(
             select(cls)
             .where(cls.identity_id == identity_id, cls.name == name)
             .order_by(cls.id.desc())
             .limit(1)
         )
-        if not last or (last.fingerprint, last.expires_at, last.error) != (
+        if not last_issued or (
+            last_issued.fingerprint,
+            last_issued.expires_at,
+            last_issued.error,
+        ) != (
             fingerprint,
             expires_at,
             error,
@@ -306,14 +310,14 @@ class SandboxIdentity(Base, Uuid7Pk):
             )
             .order_by(cls.id.desc())
         )
-        wanted = {ref.key for ref in secret_refs} if secret_refs is not None else None
+        wanted_keys = {ref.key for ref in secret_refs} if secret_refs is not None else None
         return next(
             (
                 row
                 for row in rows
                 if row.is_live
                 and (not row.run or row.run.is_active)
-                and (wanted is None or {ref.key for ref in row.secret_refs} == wanted)
+                and (wanted_keys is None or {ref.key for ref in row.secret_refs} == wanted_keys)
                 and (secrets_hash is None or row.secrets_hash == secrets_hash)
             ),
             None,
@@ -362,12 +366,12 @@ class SandboxIdentity(Base, Uuid7Pk):
         # Drukbox fetches from the issuer while it makes the box, when no refresh can
         # name the box yet. A vault row that changed since that fetch is refreshed now,
         # after the commit, so a change from here on finds the box by its host.
-        fetched = await self.session.scalars(
+        fetched_refs = await self.session.scalars(
             select(SecretRef)
             .where(SecretRef.identity_id == self.id, SecretRef.fingerprint.is_not(None))
             .execution_options(populate_existing=True)
         )
-        for ref in fetched:
+        for ref in fetched_refs:
             await self.session.refresh(ref.secret)
             if ref.is_stale:
                 await ref.secret.refresh_sandbox_secrets()

@@ -457,6 +457,8 @@ export function renameValue(text: string, path: FilePath, name: string, { giver,
     values.forEach((value, index) => updateText([...path, 'outputs', index, 'value'], value.value))
   }
 
+  // The workflow reads the agent before its first step, so the read is of the input, also when a
+  // step gives the same name.
   if (giver === undefined) updateText(['agent'], agent)
   if (isShared) return next
   if (giver === undefined) updateReads(['needs'], needs)

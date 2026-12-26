@@ -1,12 +1,12 @@
 import asyncio
 import functools
 import json
+import pickle
 from collections.abc import AsyncIterator
 from dataclasses import dataclass, field
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
 from types import SimpleNamespace
-from typing import Any
 
 import asyncssh
 import pytest
@@ -49,13 +49,13 @@ _MANIFEST = Manifest(model="", harness="", mcp_servers=(), skills=())
 class _FakeRun:
     run_id: str = "rid"
     run_dir: str = "/work/runs/rid"
-    host: Any = field(default_factory=lambda: SimpleNamespace(id="host-abc"))
+    host: SimpleNamespace = field(default_factory=lambda: SimpleNamespace(id="host-abc"))
     stdout_chunks: list[bytes] = field(default_factory=list)
     stderr_chunks: list[bytes] = field(default_factory=list)
     exit_code: int = 0
     wait_delay: float = 0.0
     kill_calls: int = 0
-    hooks: Any = None
+    hooks: dict | None = None
     unasked_hooks: tuple[str, ...] = ()
 
     async def tail(self, stream: str, *, from_offset: int = 0) -> AsyncIterator[bytes]:
@@ -65,7 +65,7 @@ class _FakeRun:
             yield chunk
             await asyncio.sleep(0)
 
-    async def wait(self, *, hooks: Any = None) -> int:
+    async def wait(self, *, hooks=None) -> int:
         self.hooks = hooks
         if self.wait_delay:
             await asyncio.sleep(self.wait_delay)
@@ -77,7 +77,7 @@ class _FakeRun:
 
 @dataclass
 class _LifecycleCall:
-    kwargs: dict[str, Any]
+    kwargs: dict
 
 
 def _fake_sandbox(run: _FakeRun) -> SimpleNamespace:
@@ -89,14 +89,14 @@ def _fake_sandbox(run: _FakeRun) -> SimpleNamespace:
     every start's kwargs; ``downloads`` the artifact pulls.
     """
     calls: list[_LifecycleCall] = []
-    downloads: list[dict[str, Any]] = []
+    downloads: list[dict] = []
 
-    async def _start_instruction(**kwargs: Any) -> _FakeRun:
+    async def _start_instruction(**kwargs) -> _FakeRun:
         calls.append(_LifecycleCall(kwargs=kwargs))
         return run
 
     async def _download_artifacts(
-        run_: Any,
+        run_,
         local_dir: Path,
         *,
         extra_filenames: tuple[str, ...] = (),
@@ -124,8 +124,8 @@ def ctx(tmp_path: Path) -> SimpleNamespace:
 _DEFAULT_RUN_ID = "claude-implement-42-1"
 
 
-def _inv(args: tuple[str, ...], **overrides: Any) -> AgentInvocation:
-    fields: dict[str, Any] = {
+def _inv(args: tuple[str, ...], **overrides) -> AgentInvocation:
+    fields: dict = {
         "name": "claude",
         "args": args,
         "stdin": b"prompt-bytes",
@@ -260,13 +260,13 @@ async def test_a_cancelled_wait_kills_the_run_and_parses_what_it_left(ctx: Simpl
     waiting = asyncio.Event()
 
     class _StoppableRun(_FakeRun):
-        async def wait(self, *, hooks: Any = None) -> int:
+        async def wait(self, *, hooks=None) -> int:
             if not self.kill_calls:
                 waiting.set()
                 await asyncio.Event().wait()
             return 143
 
-    def parse(result: HarnessRunResult, **_kwargs: Any) -> Any:
+    def parse(result: HarnessRunResult, **_kwargs):
         parsed.append(result)
         raise HarnessError("claude exited with code 143")
 
@@ -309,7 +309,7 @@ async def test_a_cancelled_wait_ends_when_the_killed_run_writes_no_exit_code(ctx
             await asyncio.Event().wait()
             yield b""
 
-        async def wait(self, *, hooks: Any = None) -> int:
+        async def wait(self, *, hooks=None) -> int:
             if self.kill_calls:
                 raise OSError("the helper wrote no exit code")
             waiting.set()
@@ -340,7 +340,7 @@ async def test_a_cancel_outranks_a_first_byte_kill(ctx: SimpleNamespace):
     of the run retry the call."""
 
     class _SilentRun(_FakeRun):
-        async def wait(self, *, hooks: Any = None) -> int:
+        async def wait(self, *, hooks=None) -> int:
             while self.kill_calls < 2:
                 await asyncio.sleep(0.01)
             return 143
@@ -372,7 +372,7 @@ async def test_wait_answers_hooks_in_the_waiting_task():
         tasks.append(asyncio.current_task())
         return ""
 
-    async def wait(*, hooks: dict[str, Any]) -> int:
+    async def wait(*, hooks: dict) -> int:
         await hooks["after_agent"]()
         return 0
 
@@ -414,12 +414,12 @@ async def test_first_byte_killer_reports_a_failed_kill(error: Exception, caplog)
 async def test_sandbox_unreachable_translates_to_harness_error(
     ctx: SimpleNamespace,
 ):
-    async def boom(**_kwargs: Any) -> Any:
+    async def boom(**_kwargs):
         raise SandboxUnreachable("host vanished mid-run")
 
-    downloads: list[Any] = []
+    downloads: list = []
 
-    async def _download_artifacts(*args: Any, **kwargs: Any) -> None:
+    async def _download_artifacts(*args, **kwargs) -> None:
         downloads.append((args, kwargs))
 
     sandbox = SimpleNamespace(id="host-abc", ssh_username="root")
@@ -447,9 +447,9 @@ async def test_run_prompt_builds_executes_and_parses(
     the harness never sees the live sandbox, only ``ssh_username``."""
     run = _FakeRun(stdout_chunks=[b"streamed\n"], exit_code=0)
     sandbox = _fake_sandbox(run)
-    seen: dict[str, Any] = {}
+    seen: dict = {}
 
-    async def execute(*args: Any, **kwargs: Any) -> HarnessRunResult:
+    async def execute(*args, **kwargs) -> HarnessRunResult:
         seen["exec"] = kwargs
         return await Host._start_run(sandbox, *args, **kwargs)
 
@@ -464,11 +464,11 @@ async def test_run_prompt_builds_executes_and_parses(
         def mint_run_id(call_id: str | None) -> str:
             return call_id or "minted-id"
 
-        async def build_invocation(self, _manifest: Any, **kwargs: Any) -> AgentInvocation:
+        async def build_invocation(self, _manifest, **kwargs) -> AgentInvocation:
             seen["build"] = kwargs
             return _inv(("claude", "--print"))
 
-        def parse(self, result: Any, *, artifact_dir: Path, run_id: str) -> Any:
+        def parse(self, result, *, artifact_dir: Path, run_id: str):
             seen["parse"] = {"result": result, "artifact_dir": artifact_dir, "run_id": run_id}
             return {"answer": 42}
 
@@ -529,7 +529,7 @@ async def test_resume_prompt_watches_a_running_call_from_its_recorded_start(
     )
     attached = []
 
-    async def attach(*, host: Any, run_id: str) -> _FakeRun:
+    async def attach(*, host, run_id: str) -> _FakeRun:
         attached.append((host, run_id))
         return run
 
@@ -573,10 +573,10 @@ async def test_run_prompt_fails_a_finished_run_whose_hook_never_ran(ctx: SimpleN
         def mint_run_id(call_id: str) -> str:
             return call_id
 
-        async def build_invocation(self, _manifest: Any, **_kwargs: Any) -> AgentInvocation:
+        async def build_invocation(self, _manifest, **_kwargs) -> AgentInvocation:
             return _inv(("claude", "--print"))
 
-        def parse(self, result: Any, *, artifact_dir: Path, run_id: str) -> Any:
+        def parse(self, result, *, artifact_dir: Path, run_id: str):
             parsed.append(run_id)
             return {"answer": 42}
 
@@ -807,7 +807,7 @@ def test_agent_result_names_the_agent_in_its_failure():
     assert result.error.code == "overloaded"
 
 
-def _run_agent(sandbox: Any, config: AgentConfig, **kwargs: Any) -> Any:
+def _run_agent(sandbox, config: AgentConfig, **kwargs):
     # What Workspace.run_agent hands the host for ``config``.
     harness = config.harness_class(
         model=config.model, fast_mode=config.fast_mode, effort=config.effort
@@ -848,13 +848,11 @@ async def test_run_agent_carries_foreign_failures_as_harness_errors(
     """The result's error is always from the taxonomy: a foreign failure is
     wrapped unclassified, keeps its traceback via the chain, and — unlike an
     asyncssh or httpx error — survives DBOS's pickled step record."""
-    import pickle
-
     sandbox = SimpleNamespace(id="host-abc", ssh_username="root")
     sandbox._capture_result = functools.partial(Host._capture_result, sandbox)
     original = RuntimeError("kaboom")
 
-    async def run_prompt(harness: Any, _manifest: Any, **_kwargs: Any) -> Any:
+    async def run_prompt(harness, _manifest, **_kwargs):
         raise original
 
     sandbox.run_prompt = run_prompt
@@ -881,7 +879,7 @@ async def test_run_agent_carries_a_taxonomy_failure_as_itself(ctx: SimpleNamespa
     sandbox._capture_result = functools.partial(Host._capture_result, sandbox)
     timeout = HarnessTimeoutError("claude timed out after 60s.")
 
-    async def run_prompt(harness: Any, _manifest: Any, **_kwargs: Any) -> Any:
+    async def run_prompt(harness, _manifest, **_kwargs):
         raise timeout
 
     sandbox.run_prompt = run_prompt

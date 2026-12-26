@@ -3,7 +3,7 @@ import re
 from dataclasses import dataclass
 from datetime import datetime
 from types import SimpleNamespace
-from typing import TYPE_CHECKING, Any, ClassVar, Self
+from typing import TYPE_CHECKING, ClassVar, Self
 
 from pydantic import BaseModel, ConfigDict, ValidationError, create_model
 from pydantic.fields import FieldInfo
@@ -97,8 +97,8 @@ class Connection(Subject):
         cls, subject_id: ColumnElement[str], account: Account | None
     ) -> ColumnElement[bool]:
         """Whether ``subject_id`` names a sign-in of ``account`` or an item of that sign-in."""
-        owned = select(VaultSecret.id).where(VaultSecret.account_id == (account and account.id))
-        return func.split_part(subject_id, "/", 1).in_(owned)
+        owned_ids = select(VaultSecret.id).where(VaultSecret.account_id == (account and account.id))
+        return func.split_part(subject_id, "/", 1).in_(owned_ids)
 
     @property
     def scopes(self) -> list[str] | None:
@@ -251,9 +251,9 @@ class Service:
     mcp_host: ClassVar[str] = ""
     # The app that the create page registers at the provider. A service with one
     # offers that page on its card; without one, the person pastes credentials.
-    manifest: ClassVar[dict[str, Any]] = {}
+    manifest: ClassVar[dict] = {}
 
-    def __init_subclass__(cls, **kwargs: Any) -> None:
+    def __init_subclass__(cls, **kwargs) -> None:
         super().__init_subclass__(**kwargs)
         if "name" in cls.__dict__:
             raise TypeError(
@@ -276,10 +276,10 @@ class Service:
                 f"service slug {slug!r} must match {NAME_RE.pattern!r}. It keys the "
                 "service_identities row and the connect wire."
             )
-        declared = getattr(cls, "Settings", None)
-        if not declared:
-            declared = create_model(f"{cls.__name__}Settings")
-        if not isinstance(declared, type) or not issubclass(declared, BaseModel):
+        settings_base = getattr(cls, "Settings", None)
+        if not settings_base:
+            settings_base = create_model(f"{cls.__name__}Settings")
+        if not isinstance(settings_base, type) or not issubclass(settings_base, BaseModel):
             raise TypeError(f"{cls.__name__}.Settings must be a pydantic model")
         authentication = cls.__dict__.get("Authentication")
         if not authentication:
@@ -320,13 +320,13 @@ class Service:
         cls.secret_kind = SecretKind.APP_KEY if authentication.jwt else SecretKind.STATIC
         # The card: ``Settings``, then each way's fields. With two acting ways, each is
         # pasted whole or left out.
-        exclusive = len(authentication.get_acting_ways()) > 1
-        pieces: dict[str, Any] = {}
+        is_exclusive = len(authentication.get_acting_ways()) > 1
+        pieces: dict = {}
         for name, way in authentication.get_ways():
             for field_name, (annotation, info) in way.fields.items():
-                if field_name in pieces or field_name in declared.model_fields:
+                if field_name in pieces or field_name in settings_base.model_fields:
                     raise TypeError(f"{cls.__name__} declares the field {field_name!r} twice")
-                if exclusive and name != "sign_in":
+                if is_exclusive and name != "sign_in":
                     pieces[field_name] = (
                         annotation | None,
                         FieldInfo.merge_field_infos(info, default=None),
@@ -338,7 +338,9 @@ class Service:
         cls.slug = slug
         if "title" not in cls.__dict__:
             cls.title = slug.replace("_", " ").title()
-        cls.settings_model = create_model(f"{cls.__name__}Settings", __base__=declared, **pieces)
+        cls.settings_model = create_model(
+            f"{cls.__name__}Settings", __base__=settings_base, **pieces
+        )
         cls.fields = SimpleNamespace(
             **{name: ServiceField(cls, name) for name in cls.settings_model.model_fields}
         )
@@ -350,7 +352,7 @@ class Service:
         service_registry.register(cls)
 
     @classmethod
-    async def verify(cls, settings: Any) -> dict[str, Any]:
+    async def verify(cls, settings: BaseModel) -> dict:
         """Identity facts proven against the live provider, merged into the
         stored ``identity``. Receives an instance of the subclass's own
         ``Settings``. Raise ``ServiceConnectError`` to reject the paste; the
@@ -358,7 +360,7 @@ class Service:
         return {}
 
     @classmethod
-    def connect_fields(cls) -> list[dict[str, Any]]:
+    def connect_fields(cls) -> list[dict]:
         """The connect form's fields, read off ``Settings`` — what the card
         renders and the wire serves, in the settings-form field vocabulary."""
         return [
@@ -489,12 +491,11 @@ class Service:
                 session,
                 settings,
                 proven_facts={name: value for name, value in facts.items() if name not in entry},
-                kept_secrets={},
             )
 
     @classmethod
     async def _store(
-        cls, session: AsyncSession, settings: BaseModel, proven_facts: dict, kept_secrets: dict
+        cls, session: AsyncSession, settings: BaseModel, proven_facts: dict
     ) -> VaultSecret:
         """Store the card. When a plain field of the card changes, such as the client ID or
         the organisation that the card names, every connection of the service ends first:
@@ -512,18 +513,18 @@ class Service:
         } | proven_facts
         audience = Audience.service(cls.slug)
         if cls.Authentication.get_client():
-            previous = await VaultSecret.lookup(session, cls.secret_kind, audience)
-            stored = previous.identity if previous else {}
+            previous_row = await VaultSecret.lookup(session, cls.secret_kind, audience)
+            stored_identity = previous_row.identity if previous_row else {}
             # A field that the stored card lacks holds its default, so a release that adds a
             # field with a default keeps the connections.
-            changed = {
+            changed_fields = {
                 name
                 for name, field in cls.settings_model.model_fields.items()
                 if field_kind(field) != "secret"
-                and identity.get(name) != stored.get(name, field.get_default() or None)
+                and identity.get(name) != stored_identity.get(name, field.get_default() or None)
             }
-            if changed:
-                reason = "client_replaced" if "client_id" in changed else "card_changed"
+            if changed_fields:
+                reason = "client_replaced" if "client_id" in changed_fields else "card_changed"
                 for connection in await VaultSecret.list_connections(session, audience):
                     await connection.revoke(reason)
         return await VaultSecret.store(
@@ -531,7 +532,7 @@ class Service:
             cls.secret_kind,
             audience,
             identity=identity,
-            secrets={**kept_secrets, **secrets},
+            secrets=secrets,
         )
 
     @classmethod
@@ -592,7 +593,7 @@ class Service:
         return tuple(sorted(scopes))
 
     @classmethod
-    def get_profile(cls, identity: dict[str, Any]) -> dict[str, Any]:
+    def get_profile(cls, identity: dict) -> dict:
         """The facts that name the person at the provider: login, email, name. Not the
         authority or the identity key, which only match the sign-in to its account."""
         client = cls.Authentication.get_client()
@@ -611,15 +612,15 @@ class Service:
         client = cls.Authentication.get_client()
         if not client:
             raise TypeError(f"{cls.__name__} declares no OAuth client")
-        connected = await cls.get()
-        authorization_endpoint = client.authorization_endpoint.format(**connected.identity)
+        row = await cls.get()
+        authorization_endpoint = client.authorization_endpoint.format(**row.identity)
         if cls.is_managed():
             manager = get_settings().manager
             return OauthClient(
                 provider=cls.slug,
                 authorization_endpoint=authorization_endpoint,
-                token_endpoint=f"{connected.identity['url'].rstrip('/')}/oauth/token",
-                client_id=connected.identity["client_id"],
+                token_endpoint=f"{row.identity['url'].rstrip('/')}/oauth/token",
+                client_id=row.identity["client_id"],
                 extra_authorize_params=client.extra_authorize_params,
                 token_headers={"Authorization": f"Bearer {manager.token.get_secret_value()}"},
                 state_prefix=f"{manager.audience}.",
@@ -630,10 +631,10 @@ class Service:
         return OauthClient(
             provider=cls.slug,
             authorization_endpoint=authorization_endpoint,
-            token_endpoint=client.token_endpoint.format(**connected.identity),
-            revocation_endpoint=client.revocation_endpoint.format(**connected.identity),
-            client_id=connected.identity["client_id"],
-            client_secret=connected.secrets["client_secret"],
+            token_endpoint=client.token_endpoint.format(**row.identity),
+            revocation_endpoint=client.revocation_endpoint.format(**row.identity),
+            client_id=row.identity["client_id"],
+            client_secret=row.secrets["client_secret"],
             basic_auth=client.basic_auth,
             extra_authorize_params=client.extra_authorize_params,
             is_grant_revoked=cls.Authentication.is_grant_revoked,
@@ -642,7 +643,7 @@ class Service:
         )
 
     @classmethod
-    async def install(cls, session: AsyncSession, tokens: dict[str, Any]) -> None:
+    async def install(cls, session: AsyncSession, tokens: dict) -> None:
         """Record what the install proves. With an ``oauth`` way, keep its grant as the
         service's own in place of the previous one, and drop a pasted key: a service holds
         one way at a time. The grant keeps the secrets that ``complete_install`` returns, or
@@ -650,8 +651,8 @@ class Service:
         secrets = await cls.Authentication.complete_install(tokens)
         if cls.Authentication.oauth:
             audience = Audience.service(cls.slug)
-            if previous := await VaultSecret.get_service_grant(session, audience):
-                await previous.revoke("reinstalled")
+            if previous_grant := await VaultSecret.get_service_grant(session, audience):
+                await previous_grant.revoke("reinstalled")
             refresh_token = tokens.get("refresh_token", "")
             if not secrets and not refresh_token:
                 secrets = {"access_token": tokens["access_token"]}
@@ -701,10 +702,10 @@ class Service:
         row = await VaultSecret.lookup(db_session(), cls.secret_kind, Audience.service(cls.slug))
         if not row:
             return False
-        acting = cls.Authentication.get_acting_ways()
-        if not acting:
+        acting_ways = cls.Authentication.get_acting_ways()
+        if not acting_ways:
             return True
-        for name, way in acting:
+        for name, way in acting_ways:
             if name == "oauth":
                 if await cls.get_grant():
                     return True
@@ -735,8 +736,10 @@ class Service:
             raise ServiceManagedError(cls.slug)
         fields = cls.settings_model.model_fields
         session = db_session()
-        previous = await VaultSecret.lookup(session, cls.secret_kind, Audience.service(cls.slug))
-        pasted = dict(previous.secrets) if previous else {}
+        previous_row = await VaultSecret.lookup(
+            session, cls.secret_kind, Audience.service(cls.slug)
+        )
+        pasted = dict(previous_row.secrets) if previous_row else {}
         for name, value in payload.items():
             if name in fields:
                 if field_kind(fields[name]) != "secret":
@@ -758,14 +761,14 @@ class Service:
         proven_facts = await cls.verify(settings)
         # The store ends the grants of another client first, so a key with a new client keeps
         # the reason client_replaced. A grant that is still live was made with this client.
-        row = await cls._store(session, settings, proven_facts=proven_facts, kept_secrets={})
-        pasted_key = any(
+        row = await cls._store(session, settings, proven_facts=proven_facts)
+        has_pasted_key = any(
             payload.get(field_name)
             for name, way in cls.Authentication.get_acting_ways()
             if name != "oauth"
             for field_name in way.fields
         )
-        if pasted_key and (
+        if has_pasted_key and (
             grant := await VaultSecret.get_service_grant(session, Audience.service(cls.slug))
         ):
             await grant.revoke("key_pasted")

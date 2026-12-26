@@ -102,10 +102,10 @@ function Values({ text, workflow, problems, onEdit, path, entries, giver }: Pane
                 ? { undo: `The name has changed. Look for “${entry.name}” in ${readers.join(', ')}.` } : {})
             }} /></span>
           <Select aria-label={`Type of ${label}`} value={type} {...invalid(problems, typeField)} onChange={(event) => {
-            const selected = event.target.value
-            const isShort = selected === 'list' || (selected === 'markdown' && hasLongText)
-            const next = writeValue(text, [...current, 'type'], isShort ? 'text' : selected)
-            onEdit(writeValue(next, [...current, 'many'], selected === 'list' ? true : null))
+            const choice = event.target.value
+            const isShort = choice === 'list' || (choice === 'markdown' && hasLongText)
+            const next = writeValue(text, [...current, 'type'], isShort ? 'text' : choice)
+            onEdit(writeValue(next, [...current, 'many'], choice === 'list' ? true : null))
           }}>
             {!Object.hasOwn(types, type) && <option value={type}>{entry.many ? 'List of ' : ''}{workflowLabel(entry.type ?? 'inherited')}</option>}
             {Object.entries(types).map(([name, title]) => <option key={name} value={name}>{title}</option>)}
@@ -123,19 +123,19 @@ function Values({ text, workflow, problems, onEdit, path, entries, giver }: Pane
   </fieldset>
 }
 
-function Setup({ text, workflow, agents, saved, problems, onEdit, onYaml }: PanelProps & { agents: AgentListEntry[], saved: boolean }) {
+function Setup({ text, workflow, agents, isSaved, problems, onEdit, onYaml }: PanelProps & { agents: AgentListEntry[], isSaved: boolean }) {
   const { file } = workflow
-  const inputs = file.inputs.filter((input) => input.type === 'agent' && !input.many)
+  const inputReads = file.inputs.filter((input) => input.type === 'agent' && !input.many)
     .map((input) => `{{ workflow.${input.name} }}`)
-  const selected = file.agent?.startsWith('{{') ? `{{ ${file.agent.slice(2, -2).trim()} }}` : file.agent
+  const agentChoice = file.agent?.startsWith('{{') ? `{{ ${file.agent.slice(2, -2).trim()} }}` : file.agent
   const kept = extraKeys(file, ['apiVersion', 'kind', 'name', 'description', 'agent', 'runs', 'inputs', 'steps', 'instructions', 'outputs'])
   if (file.outputs.length) kept.push('outputs')
   if (file.instructions.some((item) => !file.steps.some((step) => step.instruction === item.name))) kept.push('instructions')
   return <>
     <label className="druks-field-group"><span className="druks-control-label">Name</span>
-      <span className="druks-field"><Name name={file.name} label="Name" placeholder="Say what it does in three words or more" problems={problems} field="name" disabled={saved}
+      <span className="druks-field"><Name name={file.name} label="Name" placeholder="Say what it does in three words or more" problems={problems} field="name" disabled={isSaved}
         onCommit={(words) => onEdit(writeValue(text, ['name'], fileName(words, [], '-')))} /></span>
-      {saved && <span className="druks-field-help">The name stays, because its runs have it.</span>}
+      {isSaved && <span className="druks-field-help">The name stays, because its runs have it.</span>}
       <Errors problems={problems} field="name" />
     </label>
     <label className="druks-field-group"><span className="druks-control-label">Description</span>
@@ -144,11 +144,11 @@ function Setup({ text, workflow, agents, saved, problems, onEdit, onYaml }: Pane
       <Errors problems={problems} field="description" />
     </label>
     <label className="druks-field-group"><span className="druks-control-label">Agent</span>
-      <Select aria-label="Agent" value={selected ?? ''} {...invalid(problems, 'agent')}
+      <Select aria-label="Agent" value={agentChoice ?? ''} {...invalid(problems, 'agent')}
         onChange={(event) => onEdit(writeValue(text, ['agent'], event.target.value || null))}>
         <option value="">No saved agent</option>
-        {selected && !inputs.includes(selected) && !agents.some((agent) => agent.slug === selected) && <option value={selected}>{workflowAgent(selected, agents)}</option>}
-        {inputs.map((value) => <option key={value} value={value}>{workflowAgent(value, agents)}</option>)}
+        {agentChoice && !inputReads.includes(agentChoice) && !agents.some((agent) => agent.slug === agentChoice) && <option value={agentChoice}>{workflowAgent(agentChoice, agents)}</option>}
+        {inputReads.map((value) => <option key={value} value={value}>{workflowAgent(value, agents)}</option>)}
         {agents.filter((agent) => !agent.isPrivate || agent.slug === file.agent).map((agent) => <option key={agent.slug} value={agent.slug}>{agent.name}</option>)}
       </Select>
       <span className="druks-field-help">It does each Agent step, with its own instructions, skills and model.</span>
@@ -403,7 +403,7 @@ function AddStep({ text, workflow, index, onEdit }: PanelProps & { index: number
 }
 
 export function WorkflowPanels({ panel, onBack, ...props }: PanelProps & {
-  panel: Panel, saved: boolean, agents: AgentListEntry[], events: WorkflowEvents, timezone?: string, onBack: () => void
+  panel: Panel, isSaved: boolean, agents: AgentListEntry[], events: WorkflowEvents, timezone?: string, onBack: () => void
 }) {
   const { workflow, text, onEdit, problems } = props
   const { steps, file } = workflow

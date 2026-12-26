@@ -143,8 +143,8 @@ class VaultSecret(Base, Uuid7Pk):
         cls, session: AsyncSession, audience: str | None = None
     ) -> list["VaultSecret"]:
         """The MCP bearer tokens and secret headers: one server's, or every server's."""
-        where = cls.audience == audience if audience else cls.audience.startswith("mcp:")
-        return await cls._list(session, SecretKind.STATIC, where)
+        clause = cls.audience == audience if audience else cls.audience.startswith("mcp:")
+        return await cls._list(session, SecretKind.STATIC, clause)
 
     @classmethod
     async def list_installation_tokens(cls, session: AsyncSession) -> list["VaultSecret"]:
@@ -286,12 +286,14 @@ class VaultSecret(Base, Uuid7Pk):
         else a fresh one from ``on_miss``, kept with its expiry. A token without an expiry
         is not kept. A fresh token that lasts less is the longest the provider gives, so
         it serves, with a warning."""
-        if kept := await cls.get_token(session, audience, min_ttl_seconds=min_ttl_seconds):
-            return kept
+        if kept_token := await cls.get_token(session, audience, min_ttl_seconds=min_ttl_seconds):
+            return kept_token
         # Callers that miss together mint once: a waiter reads the row the holder kept.
         async with lock(audience):
-            if kept := await cls.get_token(session, audience, min_ttl_seconds=min_ttl_seconds):
-                return kept
+            if kept_token := await cls.get_token(
+                session, audience, min_ttl_seconds=min_ttl_seconds
+            ):
+                return kept_token
             token, expires_at = await on_miss()
             if expires_at:
                 lifetime = (expires_at - Base.utc_now()).total_seconds()
@@ -304,15 +306,15 @@ class VaultSecret(Base, Uuid7Pk):
                     )
                 # Callers in other sessions read the row, and a later rollback of the
                 # enclosing transaction must not lose it, so this commits on its own.
-                async with get_session(session.bind) as own:
+                async with get_session(session.bind) as own_session:
                     await cls.store(
-                        own,
+                        own_session,
                         SecretKind.STATIC,
                         audience,
                         secrets={"value": token},
                         expires_at=expires_at,
                     )
-                    await own.commit()
+                    await own_session.commit()
         return token, expires_at
 
     @classmethod
@@ -396,12 +398,12 @@ class VaultSecret(Base, Uuid7Pk):
         """A fresh consent on a live or revoked connection. The stored client
         stays unless the consent registered a new one."""
         await self.refresh_sandbox_secrets()
-        kept = secrets or {
+        kept_secrets = secrets or {
             key: value
             for key, value in self.secrets.items()
             if key not in ("refresh_token", "revocation")
         }
-        self.secrets = {**kept, "refresh_token": refresh_token}
+        self.secrets = {**kept_secrets, "refresh_token": refresh_token}
         self.scopes = scopes
         self.identity = identity
         self.identity_status = identity_status
@@ -503,8 +505,8 @@ class VaultSecret(Base, Uuid7Pk):
     async def get_grant(self) -> dict:
         """The live row's grant, read past the identity map, so a refresher never
         presents a token that a peer already rotated."""
-        if fresh := await VaultSecret.reload(self.session, self.id):
-            return fresh.secrets
+        if fresh_row := await VaultSecret.reload(self.session, self.id):
+            return fresh_row.secrets
         # The services package imports the vault.
         from druks.services.exceptions import OauthRefreshError
 
@@ -513,17 +515,17 @@ class VaultSecret(Base, Uuid7Pk):
     async def update_refresh_token(self, rotated: str) -> None:
         # The provider already invalidated the old token. A later rollback of the
         # enclosing transaction must not lose the new one, so this commits on its own.
-        async with get_session(self.session.bind) as own:
-            fresh = await own.get(VaultSecret, self.id)
-            stored = (
-                await own.execute(
+        async with get_session(self.session.bind) as own_session:
+            fresh_row = await own_session.get(VaultSecret, self.id)
+            stored_count = (
+                await own_session.execute(
                     update(VaultSecret)
                     .where(VaultSecret.id == self.id, VaultSecret.revoked_at.is_(None))
-                    .values(secrets={**dict(fresh.secrets), "refresh_token": rotated})
+                    .values(secrets={**dict(fresh_row.secrets), "refresh_token": rotated})
                 )
             ).rowcount
-            await own.commit()
-        if stored:
+            await own_session.commit()
+        if stored_count:
             # Expire, never assign: the enclosing commit must not rewrite secrets
             # over a revoke that lands between the two commits.
             self.session.expire(self, ["secrets"])
@@ -594,11 +596,11 @@ class VaultSecret(Base, Uuid7Pk):
         from druks.durable.engine import enqueue_in_transaction
 
         now = Base.utc_now()
-        kept = {}
+        kept_secrets = {}
         if self.is_live:
             await self.refresh_sandbox_secrets()
             if reason != "invalid_grant" and (revocation := await self.get_revocation()):
-                kept = {"revocation": revocation}
+                kept_secrets = {"revocation": revocation}
                 # The task is queued before the row changes, so the two commit together.
                 await enqueue_in_transaction(
                     self.session,
@@ -609,17 +611,17 @@ class VaultSecret(Base, Uuid7Pk):
                     },
                     self.id,
                 )
-        revoked = (
+        revoked_count = (
             await self.session.execute(
                 update(VaultSecret)
                 .where(VaultSecret.id == self.id, VaultSecret.revoked_at.is_(None))
-                .values(revoked_at=now, revoked_reason=reason, secrets=kept)
+                .values(revoked_at=now, revoked_reason=reason, secrets=kept_secrets)
             )
         ).rowcount
         self.revoked_at = self.revoked_at or now
         self.revoked_reason = self.revoked_reason or reason
-        if revoked:
-            self.secrets = kept
+        if revoked_count:
+            self.secrets = kept_secrets
             if self.kind == SecretKind.OAUTH:
                 await VaultSecret.revoke_tokens(self.session, Audience.oauth(self.id))
                 await publish(

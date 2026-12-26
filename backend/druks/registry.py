@@ -105,9 +105,9 @@ def autodiscover(package: str) -> list[ModuleType]:
     each one defines self-registers. Returns the imported modules so the loader
     can read routers off the ``routes`` ones; everything else works purely
     through the import side effect."""
-    pkg = importlib.import_module(package)
+    root = importlib.import_module(package)
     modules: list[ModuleType] = []
-    for info in pkgutil.walk_packages(pkg.__path__, prefix=f"{package}."):
+    for info in pkgutil.walk_packages(root.__path__, prefix=f"{package}."):
         if info.ispkg or info.name.split(".")[-1] not in _ROLES:
             continue
         modules.append(importlib.import_module(info.name))

@@ -44,8 +44,9 @@ while Druks is pre-1.0, a minor bump may break compatibility.
 - A workflow of a manifest file that no chat started tells its result in a
   conversation with its agent, in a Slack thread when the person signed in to
   Slack, or else in the web chat.
-- A chat has one browser, which holds each login that the person allowed in the
-  chat. The agent of an instruction of a manifest file gets the same browser
+- A chat has two browsers: one with the logins of the person, and one with the
+  shared logins. Each holds only the logins that the person allowed in the
+  chat. The agent of an instruction of a manifest file gets the same browsers
   and the tool `browser_sign_in`, and the workflow waits while its person
   selects Allow or signs in.
 

@@ -506,15 +506,11 @@ class Agent(Model, Uuid7Pk, SoftDelete):
     async def get_billing(self, session: AsyncSession) -> dict:
         await self.check_harness(session, self.harness, self.model)
         config = await self.get_config(session)
-        return {
-            "method": config.billing,
-            "provider_label": await provider_label(session, self.model.partition("/")[0]),
-            "account": (
-                await session.get(Account, config.charged_account_id)
-                if config.charged_account_id
-                else None
-            ),
-        }
+        label = await provider_label(session, self.model.partition("/")[0])
+        account = None
+        if config.charged_account_id:
+            account = await session.get(Account, config.charged_account_id)
+        return {"method": config.billing, "provider_label": label, "account": account}
 
     async def get_usage(self, session: AsyncSession, account: Account) -> dict:
         counts = (
@@ -560,26 +556,26 @@ class Agent(Model, Uuid7Pk, SoftDelete):
         """Each of ``workflows`` that works as one of ``agents``, by the id of the agent. A
         workflow whose file names an agent works as that agent. A workflow that reads its
         agent from a value works as each agent that it recorded."""
-        agent_ids = {agent.slug: agent.id for agent in agents}
-        found = {agent.id: [] for agent in agents}
+        ids_by_slug = {agent.slug: agent.id for agent in agents}
+        workflows_by_agent = {agent.id: [] for agent in agents}
         readers = {}
         for workflow in workflows:
             # Only the workflow of a manifest file names an agent.
             manifest = workflow.manifest
             if manifest and manifest.agent_read:
                 readers[workflow.kind] = workflow
-            elif manifest and manifest.agent in agent_ids:
-                found[agent_ids[manifest.agent]].append(workflow)
+            elif manifest and manifest.agent in ids_by_slug:
+                workflows_by_agent[ids_by_slug[manifest.agent]].append(workflow)
         agent_id = event_expression(Run.id, AGENT_EVENT)
-        recorded = await session.execute(
+        records = await session.execute(
             select(Run.kind, agent_id)
-            .where(Run.kind.in_(readers), agent_id.in_(found))
+            .where(Run.kind.in_(readers), agent_id.in_(workflows_by_agent))
             .distinct()
             .order_by(Run.kind)
         )
-        for kind, recorded_id in recorded:
-            found[recorded_id].append(readers[kind])
-        return found
+        for kind, recorded_id in records:
+            workflows_by_agent[recorded_id].append(readers[kind])
+        return workflows_by_agent
 
     @staticmethod
     def _select_agent_workflow_runs(
@@ -746,8 +742,8 @@ class Agent(Model, Uuid7Pk, SoftDelete):
 
     async def list_enabled_skills(self, session: AsyncSession) -> list[str]:
         """The picked skills that are still enabled in Settings → Skills."""
-        enabled = {skill.name for skill in await Skill.list_enabled(session)}
-        return [name for name in self.skills if name in enabled]
+        enabled_names = {skill.name for skill in await Skill.list_enabled(session)}
+        return [name for name in self.skills if name in enabled_names]
 
     async def _build_config(
         self, session: AsyncSession, *, account_id: str | None, billing: str
@@ -785,9 +781,9 @@ class Agent(Model, Uuid7Pk, SoftDelete):
     @staticmethod
     async def get_skills(session: AsyncSession, names: list[str]) -> list[str]:
         """The names, each one time. Each skill must be enabled in Settings → Skills."""
-        enabled = {skill.name for skill in await Skill.list_enabled(session)}
+        enabled_names = {skill.name for skill in await Skill.list_enabled(session)}
         for name in names:
-            if name not in enabled:
+            if name not in enabled_names:
                 raise ValidationError(
                     f"Skill {name!r} is not enabled. Enable it in Settings → Skills."
                 )
@@ -797,9 +793,9 @@ class Agent(Model, Uuid7Pk, SoftDelete):
     async def get_services(session: AsyncSession, account: Account, names: list[str]) -> list[str]:
         """The names, each one time. An agent lists only what ``list_sign_ins`` names: a
         service with a sign-in, or an enabled MCP server."""
-        known = {sign_in["name"] for sign_in in await list_sign_ins(session, account)}
+        known_names = {sign_in["name"] for sign_in in await list_sign_ins(session, account)}
         for name in names:
-            if name not in known:
+            if name not in known_names:
                 raise ValidationError(
                     f"An agent cannot list {name!r}. It is not a service with a sign-in or "
                     "an enabled MCP server. Remove it from the agent's services."

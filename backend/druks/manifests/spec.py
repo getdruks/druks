@@ -247,13 +247,13 @@ class Entry(Part):
 
     @model_validator(mode="after")
     def refuse_many_of_a_single_type(self) -> "Entry":
-        held = {"user": "one user of Druks", "file": "one file", "approval": "one approval"}
-        if self.many and self.type in held:
+        contents = {"user": "one user of Druks", "file": "one file", "approval": "one approval"}
+        if self.many and self.type in contents:
             raise PydanticCustomError(
                 "many_of_a_single_type",
                 "'{name}' has the type '{type}' and 'many'. A value of the type '{type}' "
                 "holds {held}. Remove 'many'.",
-                {"name": self.name, "type": self.type, "held": held[self.type]},
+                {"name": self.name, "type": self.type, "held": contents[self.type]},
             )
         return self
 

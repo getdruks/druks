@@ -4,7 +4,6 @@ import subprocess
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
 from types import SimpleNamespace
-from typing import Any
 from unittest.mock import ANY, AsyncMock, call
 
 import pytest
@@ -44,7 +43,7 @@ class _RecordingHost:
     ssh_username = "exedev"
 
     def __init__(self) -> None:
-        self.events: list[tuple[Any, ...]] = []
+        self.events: list[tuple] = []
 
 
 async def test_every_agent_call_gets_the_workspace_env(druks_db):
@@ -52,10 +51,10 @@ async def test_every_agent_call_gets_the_workspace_env(druks_db):
         def get_env(self) -> dict[str, str]:
             return {"DEPLOY_TOKEN": "token"}
 
-    calls: list[dict[str, Any]] = []
+    calls: list[dict] = []
 
     class _Host:
-        async def run_agent(self, harness, manifest, **kwargs: Any) -> str:
+        async def run_agent(self, harness, manifest, **kwargs) -> str:
             calls.append(kwargs)
             return "result"
 
@@ -104,7 +103,7 @@ async def test_repo_workspace_prepares_the_clone_and_the_identity(
     workspace.host = host  # type: ignore[assignment]
 
     async def _ensure(
-        _host: Any, *, repo_url: str, ref: str | None, target_path: str, commit: None
+        _host, *, repo_url: str, ref: str | None, target_path: str, commit: None
     ) -> None:
         host.events.append(("clone", repo_url, ref, target_path))
 
@@ -307,7 +306,7 @@ def _refuse_checkouts(monkeypatch: pytest.MonkeyPatch, *answers: str) -> list[st
     asked: list[str] = []
 
     async def _ensure(
-        _host: Any, *, repo_url: str, ref: str | None, target_path: str, commit: None
+        _host, *, repo_url: str, ref: str | None, target_path: str, commit: None
     ) -> None:
         asked.append(repo_url)
         if answer := answers[len(asked) - 1]:

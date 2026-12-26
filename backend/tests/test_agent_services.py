@@ -76,9 +76,6 @@ async def _park(druks_db, note, *, ask=None):
     return run
 
 
-# ---- read_slice -----------------------------------------------------------
-
-
 def test_read_slice_paginates_a_window(tmp_path: Path):
     path = tmp_path / "log.txt"
     path.write_bytes(b"hello world")
@@ -110,9 +107,6 @@ def test_read_slice_missing_file_is_an_empty_eof(tmp_path: Path):
     assert piece.text == ""
     assert piece.eof is True
     assert piece.has_earlier is False
-
-
-# ---- gates ----------------------------------------------------------------
 
 
 async def test_get_gate_returns_the_ask_and_parked_at(druks_db):
@@ -220,11 +214,6 @@ async def test_get_gate_reads_an_external_gate(druks_db):
     assert view.ask == ask
 
 
-# The answered and already-answered happy paths are pinned at both doors —
-# test_agent_routes (REST) and test_mcp_endpoint (MCP); this file keeps the
-# taxonomy arms those tests don't reach.
-
-
 async def test_answer_gate_error_taxonomy(druks_db, resume_spy, account):
     with pytest.raises(RunNotFound):
         await services.answer_gate(
@@ -318,9 +307,6 @@ async def test_answer_gate_reports_the_answer_that_took_the_round(druks_db, monk
     )
 
 
-# ---- agent calls ----------------------------------------------------------
-
-
 async def test_agent_call_get_returns_the_call_or_raises(druks_db):
     run = await seed_note_run(druks_db)
     call = await seed_call(druks_db, run, "summarize")
@@ -381,9 +367,6 @@ async def test_artifact_content_omits_an_unknown_call(druks_db):
     )
 
     assert await services._artifact_content(druks_db, artifact) is None
-
-
-# ---- cancel ---------------------------------------------------------------
 
 
 async def test_cancel_run_paths(druks_db):
@@ -553,9 +536,6 @@ async def test_retry_run_refuses_a_missing_run(druks_db):
 
     assert error.value.code == "RUN_NOT_FOUND"
     assert error.value.retryable is False
-
-
-# ---- usage ----------------------------------------------------------------
 
 
 async def test_get_usage_is_a_bounded_pure_read(druks_db, account):

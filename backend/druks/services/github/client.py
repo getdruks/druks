@@ -6,7 +6,7 @@ from collections.abc import Sequence
 from dataclasses import dataclass
 from datetime import datetime
 from functools import partial
-from typing import Any, Literal
+from typing import Literal
 
 import httpx2
 from githubkit import AppAuthStrategy, GitHub, TokenAuthStrategy
@@ -44,9 +44,7 @@ class ReviewComment:
 _ANNOTATIONS_PER_REQUEST = 50
 
 
-# Where-druks-may-act is derived from the App's installations. Module-level
-# so it survives the per-call-site client construction; keyed by app id;
-# serves the last-known set when GitHub hiccups.
+# Module-level, because each call site builds its own client. The key is the app id.
 _INSTALLATION_ACCOUNTS_TTL_SECONDS = 600.0
 _INSTALLATION_ACCOUNTS_CACHE: dict[str, tuple[float, tuple[str, ...]]] = {}
 
@@ -107,8 +105,10 @@ class GitHubAppClient:
             # ast-grep-ignore: rule-2 -- None grants all permissions. An empty map does not.
             permissions=permissions if permissions is not None else UNSET,
         )
-        minted = response.parsed_data
-        return str(minted.token), ensure_utc(datetime.fromisoformat(str(minted.expires_at)))
+        installation_token = response.parsed_data
+        return str(installation_token.token), ensure_utc(
+            datetime.fromisoformat(str(installation_token.expires_at))
+        )
 
     async def get_bot_user_id(self) -> int:
         """The user id of the App's bot user, ``<slug>[bot]``. The users endpoint
@@ -134,10 +134,10 @@ class GitHubAppClient:
         druks works there; uninstall and it stops. Cached ~10 min per app
         id, serving the last-known set when GitHub hiccups. ``cached=False``
         asks now, after an install."""
-        known = _INSTALLATION_ACCOUNTS_CACHE.get(self._app_id)
+        cached_entry = _INSTALLATION_ACCOUNTS_CACHE.get(self._app_id)
         now = time.monotonic()
-        if cached and known and now - known[0] < _INSTALLATION_ACCOUNTS_TTL_SECONDS:
-            return known[1]
+        if cached and cached_entry and now - cached_entry[0] < _INSTALLATION_ACCOUNTS_TTL_SECONDS:
+            return cached_entry[1]
         try:
             accounts: list[str] = []
             page = 1
@@ -155,12 +155,12 @@ class GitHubAppClient:
                     break
                 page += 1
         except Exception:
-            if known:
+            if cached_entry:
                 logger.warning(
                     "Could not refresh App installations; serving the last-known set.",
                     exc_info=True,
                 )
-                return known[1]
+                return cached_entry[1]
             raise
         result = tuple(dict.fromkeys(accounts))
         _INSTALLATION_ACCOUNTS_CACHE[self._app_id] = (now, result)
@@ -173,8 +173,7 @@ class GitHubAppClient:
 
     async def get_authenticated_app_slug(self) -> str:
         """The slug GitHub reports for these credentials — a live App-JWT call,
-        so it proves the App ID matches the PEM. The connect flow's validation;
-        mention resolution reads the stored slug instead."""
+        so it proves the App ID matches the PEM."""
         response = await self._app.rest.apps.async_get_authenticated()
         return str(getattr(response.parsed_data, "slug", None) or "")
 
@@ -192,10 +191,10 @@ class GitHubClient:
             auto_retry=RETRY_SERVER_ERROR,
         )
 
-    async def list_repos(self) -> list[dict[str, Any]]:
+    async def list_repos(self) -> list[dict]:
         """The repositories the installation can see, as
         ``[{"full_name": "<owner>/<name>", "description": ...}, ...]``."""
-        repos: list[dict[str, Any]] = []
+        repos: list[dict] = []
         page = 1
         while True:
             response = await self._github.rest.apps.async_list_repos_accessible_to_installation(
@@ -233,7 +232,7 @@ class GitHubClient:
             raise
         return full_name
 
-    async def get_repository(self, repo: str) -> dict[str, Any]:
+    async def get_repository(self, repo: str) -> dict:
         owner, name = repo.split("/", 1)
         response = await self._github.rest.repos.async_get(owner, name)
         return response.parsed_data.model_dump()
@@ -244,12 +243,12 @@ class GitHubClient:
         response = await self._github.rest.repos.async_get_commit(owner, name, "HEAD")
         return response.parsed_data.sha
 
-    async def get_issue(self, repo: str, issue_number: int) -> dict[str, Any]:
+    async def get_issue(self, repo: str, issue_number: int) -> dict:
         owner, name = repo.split("/", 1)
         response = await self._github.rest.issues.async_get(owner, name, issue_number)
         return response.parsed_data.model_dump()
 
-    async def list_comments(self, repo: str, issue_number: int) -> list[dict[str, Any]]:
+    async def list_comments(self, repo: str, issue_number: int) -> list[dict]:
         """Every top-level comment on the issue or pull request, oldest first."""
         owner, name = repo.split("/", 1)
         comments = self._github.rest.paginate(
@@ -261,7 +260,7 @@ class GitHubClient:
         )
         return [comment.model_dump() async for comment in comments]
 
-    async def list_review_comments(self, repo: str, pr_number: int) -> list[dict[str, Any]]:
+    async def list_review_comments(self, repo: str, pr_number: int) -> list[dict]:
         """Every inline comment on the pull request, oldest first."""
         owner, name = repo.split("/", 1)
         comments = self._github.rest.paginate(
@@ -273,7 +272,7 @@ class GitHubClient:
         )
         return [comment.model_dump() async for comment in comments]
 
-    async def create_comment(self, repo: str, issue_number: int, body: str) -> dict[str, Any]:
+    async def create_comment(self, repo: str, issue_number: int, body: str) -> dict:
         owner, name = repo.split("/", 1)
         response = await self._github.rest.issues.async_create_comment(
             owner, name, issue_number, body=body
@@ -299,7 +298,7 @@ class GitHubClient:
 
     async def reply_to_review_comment(
         self, repo: str, pr_number: int, comment_id: int, body: str
-    ) -> dict[str, Any]:
+    ) -> dict:
         """A reply in the inline thread that ``comment_id`` starts. GitHub takes the
         thread's first comment only, never a reply in it."""
         owner, name = repo.split("/", 1)
@@ -322,7 +321,7 @@ class GitHubClient:
                 if error.response.status_code != 404:
                     raise
 
-    async def list_blocked_by(self, repo: str, issue_number: int) -> list[dict[str, Any]]:
+    async def list_blocked_by(self, repo: str, issue_number: int) -> list[dict]:
         owner, name = repo.split("/", 1)
         issues = self._github.rest.paginate(
             self._github.rest.issues.async_list_dependencies_blocked_by,
@@ -333,7 +332,7 @@ class GitHubClient:
         )
         return [issue.model_dump() async for issue in issues]
 
-    async def list_blocking(self, repo: str, issue_number: int) -> list[dict[str, Any]]:
+    async def list_blocking(self, repo: str, issue_number: int) -> list[dict]:
         owner, name = repo.split("/", 1)
         issues = self._github.rest.paginate(
             self._github.rest.issues.async_list_dependencies_blocking,
@@ -350,7 +349,7 @@ class GitHubClient:
             owner, name, issue_number, state="closed", state_reason="completed"
         )
 
-    async def get_pull_request(self, repo: str, pr_number: int) -> dict[str, Any]:
+    async def get_pull_request(self, repo: str, pr_number: int) -> dict:
         owner, name = repo.split("/", 1)
         response = await self._github.rest.pulls.async_get(owner, name, pr_number)
         return response.parsed_data.model_dump()
@@ -433,7 +432,7 @@ class GitHubClient:
             raise GitHubRebaseError(f"{branch} does not sit on {since[:7]}")
         tip = (await git.async_get_ref(owner, name, f"heads/{branch}")).parsed_data.object_.sha
         onto_tree = (await git.async_get_commit(owner, name, onto_tip)).parsed_data.tree.sha
-        original = (await git.async_get_commit(owner, name, tip)).parsed_data
+        tip_commit = (await git.async_get_commit(owner, name, tip)).parsed_data
         anchor = await git.async_create_commit(
             owner, name, message=f"Base of {branch}", tree=onto_tree, parents=[since]
         )
@@ -455,13 +454,13 @@ class GitHubClient:
             commit = await git.async_create_commit(
                 owner,
                 name,
-                message=original.message,
+                message=tip_commit.message,
                 tree=merge.parsed_data.commit.tree.sha,
                 parents=[onto_tip],
                 author={
-                    "name": original.author.name,
-                    "email": original.author.email,
-                    "date": original.author.date,
+                    "name": tip_commit.author.name,
+                    "email": tip_commit.author.email,
+                    "date": tip_commit.author.date,
                 },
             )
             await git.async_update_ref(
@@ -492,7 +491,7 @@ class GitHubClient:
         repo: str,
         pr_number: int,
         body: str,
-    ) -> dict[str, Any]:
+    ) -> dict:
         owner, name = repo.split("/", 1)
         response = await self._github.rest.pulls.async_update(owner, name, pr_number, body=body)
         return response.parsed_data.model_dump()
@@ -602,16 +601,18 @@ class GitHubClient:
         event: Literal["APPROVE", "REQUEST_CHANGES", "COMMENT"],
         body: str,
         comments: list[ReviewComment] | None = None,
-    ) -> dict[str, Any]:
+    ) -> dict:
         owner, name = repo.split("/", 1)
-        raw_comments = _build_review_comments(comments) if comments else None
+        review_comments = []
+        for comment in comments or []:
+            entry = {"path": comment.path, "line": comment.line, "body": comment.body}
+            if comment.start_line:
+                entry["start_line"] = comment.start_line
+            review_comments.append(entry)
+        kwargs: dict = {"event": event, "body": body}
+        if review_comments:
+            kwargs["comments"] = review_comments
         try:
-            kwargs: dict[str, Any] = {
-                "event": event,
-                "body": body,
-            }
-            if raw_comments:
-                kwargs["comments"] = raw_comments
             response = await self._github.rest.pulls.async_create_review(
                 owner,
                 name,
@@ -620,20 +621,25 @@ class GitHubClient:
             )
             return response.parsed_data.model_dump()
         except RequestFailed as error:
-            if error.response.status_code != 422 or not raw_comments:
+            if error.response.status_code != 422 or not review_comments:
                 raise
             logger.warning(
                 "Review with inline comments rejected (422) for %s#%d; retrying body-only.",
                 repo,
                 pr_number,
             )
-            fallback_body = _fold_comments_into_body(body, comments or [])
+            lines = [body, "", "---", ""]
+            for comment in comments:
+                location = f"`{comment.path}:{comment.line}`"
+                if comment.start_line:
+                    location = f"`{comment.path}:{comment.start_line}-{comment.line}`"
+                lines.append(f"**{location}**\n{comment.body}\n")
             response = await self._github.rest.pulls.async_create_review(
                 owner,
                 name,
                 pr_number,
                 event=event,
-                body=fallback_body,  # type: ignore[arg-type]
+                body="\n".join(lines),  # type: ignore[arg-type]
             )
             return response.parsed_data.model_dump()
 
@@ -647,20 +653,20 @@ class GitHubClient:
         conclusion: str = "",
         title: str,
         summary: str,
-        annotations: Sequence[dict[str, Any]] = (),
+        annotations: Sequence[dict] = (),
     ) -> None:
         """Create the check run ``name`` on ``head_sha``, or update the one this App
         already posted there. An annotation is GitHub's shape: ``path``, ``start_line``,
         ``end_line``, ``annotation_level``, ``message``."""
         owner, repo_name = repo.split("/", 1)
         checks = self._github.rest.checks
-        posted = await checks.async_list_for_ref(
+        listing = await checks.async_list_for_ref(
             owner, repo_name, head_sha, check_name=name, app_id=int(self._app_id)
         )
-        check_run_id = next((run.id for run in posted.parsed_data.check_runs), None)
+        check_run_id = next((run.id for run in listing.parsed_data.check_runs), None)
         limit = _ANNOTATIONS_PER_REQUEST
         output = {"title": title, "summary": summary}
-        body: dict[str, Any] = {
+        body: dict = {
             "name": name,
             "status": status,
             "output": {**output, "annotations": list(annotations[:limit])},
@@ -679,7 +685,7 @@ class GitHubClient:
             await checks.async_update(owner, repo_name, check_run_id, data=body)
 
     async def dispatch_workflow(
-        self, repo: str, workflow: str, *, ref: str, inputs: dict[str, Any] | None = None
+        self, repo: str, workflow: str, *, ref: str, inputs: dict | None = None
     ) -> int:
         """Start ``workflow``, a file name such as ``deploy.yml``, on ``ref`` with
         ``inputs``, and return the id of the run it started."""
@@ -689,7 +695,7 @@ class GitHubClient:
         )
         return response.parsed_data.workflow_run_id
 
-    async def get_workflow_run(self, repo: str, run_id: int) -> dict[str, Any]:
+    async def get_workflow_run(self, repo: str, run_id: int) -> dict:
         """The run ``run_id``: its ``status``, its ``conclusion`` once ``status`` is
         ``completed``, and its ``html_url``."""
         owner, name = repo.split("/", 1)
@@ -704,7 +710,7 @@ class GitHubClient:
         )
         return response.parsed_data.permission in ("admin", "write")
 
-    async def list_check_suites(self, repo: str, ref: str) -> list[dict[str, Any]]:
+    async def list_check_suites(self, repo: str, ref: str) -> list[dict]:
         """The check suites on ``ref``: one per Actions workflow run, or per other app."""
         owner, name = repo.split("/", 1)
         suites = self._github.rest.paginate(
@@ -717,7 +723,7 @@ class GitHubClient:
         )
         return [suite.model_dump() async for suite in suites]
 
-    async def list_commit_statuses(self, repo: str, ref: str) -> list[dict[str, Any]]:
+    async def list_commit_statuses(self, repo: str, ref: str) -> list[dict]:
         """The latest status of each context on ``ref``."""
         owner, name = repo.split("/", 1)
         response = await self._github.rest.repos.async_get_combined_status_for_ref(
@@ -787,23 +793,3 @@ async def get_public_head_commit(repo: str) -> str:
     async with GitHub(timeout=DEFAULT_TIMEOUT, auto_retry=RETRY_SERVER_ERROR) as github:
         response = await github.rest.repos.async_get_commit(owner, name, "HEAD")
         return response.parsed_data.sha
-
-
-def _build_review_comments(comments: list[ReviewComment]) -> list[dict[str, Any]]:
-    result: list[dict[str, Any]] = []
-    for comment in comments:
-        entry: dict[str, Any] = {"path": comment.path, "line": comment.line, "body": comment.body}
-        if comment.start_line:
-            entry["start_line"] = comment.start_line
-        result.append(entry)
-    return result
-
-
-def _fold_comments_into_body(body: str, comments: list[ReviewComment]) -> str:
-    lines = [body, "", "---", ""]
-    for comment in comments:
-        location = f"`{comment.path}:{comment.line}`"
-        if comment.start_line:
-            location = f"`{comment.path}:{comment.start_line}-{comment.line}`"
-        lines.append(f"**{location}**\n{comment.body}\n")
-    return "\n".join(lines)

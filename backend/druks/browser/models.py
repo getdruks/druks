@@ -1,8 +1,9 @@
-from collections.abc import Sequence
+import json
+from collections.abc import Collection, Sequence
 from datetime import datetime, timedelta
 from typing import TYPE_CHECKING
+from urllib.parse import urlsplit
 
-import pydantic
 import sqlalchemy
 from sqlalchemy import ForeignKey, Index, func, select, text
 from sqlalchemy.dialects.postgresql import JSONB, insert
@@ -16,7 +17,6 @@ from druks.accounts.models import Account
 from druks.agents.models import Agent
 from druks.browser import constants, exceptions
 from druks.browser.enums import BrowserSessionStatus
-from druks.browser.schemas import StorageState
 from druks.chat.models import Conversation
 from druks.core.models import SoftDelete, Uuid7Pk, uuid7_str
 from druks.durable.models import AgentCall, Run
@@ -297,12 +297,40 @@ class BrowserProfile(Base, Uuid7Pk, SoftDelete):
         await self.session.flush()
 
 
-def _get_storage_state(payload: SecretBytes | None) -> StorageState:
-    """The storage state in a stored payload. An owner with no sign-in has an empty
-    one."""
-    if not payload:
-        return StorageState()
-    return StorageState.model_validate_json(payload.decrypt())
+def _get_storage_state(payload: SecretBytes | None) -> dict:
+    """The storage state in a stored payload, as Playwright keeps it: the cookies, and
+    the storage of each origin. An owner with no sign-in has an empty one."""
+    if payload:
+        return json.loads(payload.decrypt())
+    return {"cookies": [], "origins": []}
+
+
+def _is_served(host: str, site: str) -> bool:
+    """Whether the site serves the host: the host is the site, or a subdomain of it."""
+    return host == site or host.endswith(f".{site}")
+
+
+def _split(state: dict, sites: Collection[str]) -> tuple[dict, dict]:
+    """The part of a storage state that the sites use, and the rest of it. A site uses
+    each cookie that a page of it gets, and the storage of each origin that it
+    serves."""
+    used = {"cookies": [], "origins": []}
+    rest = {"cookies": [], "origins": []}
+    for cookie in state["cookies"]:
+        domain = cookie["domain"].removeprefix(".").lower()
+        # A page of a subdomain of a site is a page of that site, and a cookie of a
+        # parent domain goes to each page below that domain.
+        if any(_is_served(domain, site) or _is_served(site, domain) for site in sites):
+            used["cookies"].append(cookie)
+        else:
+            rest["cookies"].append(cookie)
+    for origin in state["origins"]:
+        host = urlsplit(origin["origin"]).hostname or ""
+        if any(_is_served(host, site) for site in sites):
+            used["origins"].append(origin)
+        else:
+            rest["origins"].append(origin)
+    return used, rest
 
 
 class BrowserState(Base, Uuid7Pk):
@@ -365,8 +393,8 @@ class BrowserState(Base, Uuid7Pk):
         )
         state = _get_storage_state(payload)
         if not is_sign_in:
-            state, _ = state.split({profile.site for profile in profiles})
-        return state.model_dump_json().encode()
+            state, _ = _split(state, {profile.site for profile in profiles})
+        return json.dumps(state).encode()
 
     @classmethod
     async def write(
@@ -377,9 +405,12 @@ class BrowserState(Base, Uuid7Pk):
         whole browser. With ``has_rest``, as a sign-in needs, what no profile of the
         owner uses is replaced too. What only the other profiles of the owner use
         stays."""
+        # Only an upload gives a payload that no browser of Druks wrote. A state with no
+        # cookies or no storage leaves that part out.
         try:
-            new = StorageState.model_validate_json(payload)
-        except pydantic.ValidationError as error:
+            uploaded = {"cookies": [], "origins": [], **json.loads(payload)}
+            login, rest = _split(uploaded, [profile.site])
+        except (ValueError, KeyError, TypeError, AttributeError, RecursionError) as error:
             raise exceptions.BrowserStateInvalidError from error
         # Two writers can make the row of an owner at the same moment. The constraint
         # keeps one row, and the lock then gives it to one writer at a time.
@@ -389,15 +420,18 @@ class BrowserState(Base, Uuid7Pk):
             .on_conflict_do_nothing()
         )
         state = await cls._get_for_update(session, profile.account_id)
-        _, kept = _get_storage_state(state.payload).split([profile.site])
-        login, rest = new.split([profile.site])
-        merged = kept + login
+        _, kept = _split(_get_storage_state(state.payload), [profile.site])
+        parts = [kept, login]
         if has_rest:
             other_sites = await cls._list_other_sites(session, profile)
-            kept, _ = kept.split(other_sites)
-            _, rest = rest.split(other_sites)
-            merged = kept + login + rest
-        state.payload = merged.model_dump_json().encode()  # type: ignore[assignment] — the column takes plaintext in, hands SecretBytes back
+            kept, _ = _split(kept, other_sites)
+            _, rest = _split(rest, other_sites)
+            parts = [kept, login, rest]
+        merged = {
+            "cookies": [cookie for part in parts for cookie in part["cookies"]],
+            "origins": [origin for part in parts for origin in part["origins"]],
+        }
+        state.payload = json.dumps(merged).encode()  # type: ignore[assignment] — the column takes plaintext in, hands SecretBytes back
         await session.flush()
 
     @classmethod
@@ -408,8 +442,8 @@ class BrowserState(Base, Uuid7Pk):
         state = await cls._get_for_update(session, profile.account_id)
         if state:
             other_sites = await cls._list_other_sites(session, profile)
-            kept, _ = _get_storage_state(state.payload).split(other_sites)
-            state.payload = kept.model_dump_json().encode()  # type: ignore[assignment] — the column takes plaintext in, hands SecretBytes back
+            kept, _ = _split(_get_storage_state(state.payload), other_sites)
+            state.payload = json.dumps(kept).encode()  # type: ignore[assignment] — the column takes plaintext in, hands SecretBytes back
             await session.flush()
 
 

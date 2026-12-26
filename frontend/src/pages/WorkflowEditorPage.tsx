@@ -27,14 +27,14 @@ runs:
 steps: []
 `
 
-function FileEditor({ text, kind, busy, problems, onChange }: {
-  text: string, kind: string, busy: boolean, problems: WorkflowCheck['problems'], onChange: (value: string) => void
+function FileEditor({ text, kind, isBusy, problems, onChange }: {
+  text: string, kind: string, isBusy: boolean, problems: WorkflowCheck['problems'], onChange: (value: string) => void
 }) {
   const lines = text.split(/\r?\n/)
   const rows = useRef<HTMLDivElement>(null)
   const [selection, setSelection] = useState<[number, number]>([0, 0])
   const [left, setLeft] = useState(0)
-  const inline = problems.some((problem) => problem.line)
+  const isInline = problems.some((problem) => problem.line)
   const [start, end] = selection
   const offsets = [0]
   for (const line of lines) offsets.push(offsets.at(-1)! + line.length + 1)
@@ -46,9 +46,9 @@ function FileEditor({ text, kind, busy, problems, onChange }: {
     if (index >= 0) input.style.top = `${(items[index] as HTMLElement).offsetTop - index * 22 - rows.current!.offsetTop}px`
   }
 
-  return <div className={`wf-code-edit${inline ? ' wf-marked' : ''}`}
-    onPointerDownCapture={inline ? (event) => align(event.currentTarget.querySelector('textarea')!, event.clientY) : undefined}
-    onPointerMove={inline ? (event) => align(event.currentTarget.querySelector('textarea')!, event.clientY) : undefined}>
+  return <div className={`wf-code-edit${isInline ? ' wf-marked' : ''}`}
+    onPointerDownCapture={isInline ? (event) => align(event.currentTarget.querySelector('textarea')!, event.clientY) : undefined}
+    onPointerMove={isInline ? (event) => align(event.currentTarget.querySelector('textarea')!, event.clientY) : undefined}>
     <div ref={rows}>
       {lines.map((line, index) => {
         const messages = problems.filter((problem) => problem.line === index + 1)
@@ -58,15 +58,15 @@ function FileEditor({ text, kind, busy, problems, onChange }: {
         const caret = start === end && start >= offset && from <= line.length
         return <div key={index} className={messages.length ? 'at' : undefined}>
           <span aria-hidden="true">{index + 1}</span>
-          {inline && <span aria-hidden="true" style={{ textIndent: -left }}>
+          {isInline && <span aria-hidden="true" style={{ textIndent: -left }}>
             {line.slice(0, from)}{caret && <i />}<mark>{line.slice(from, to)}</mark>{line.slice(to)}
           </span>}
           {messages.map(({ message }) => <p role="alert" key={message}>{message}</p>)}
         </div>
       })}
     </div>
-    <textarea aria-label={kind} value={lines.join('\n')} rows={lines.length + 1} wrap="off" spellCheck={false} disabled={busy}
-      style={inline ? undefined : { top: 0 }}
+    <textarea aria-label={kind} value={lines.join('\n')} rows={lines.length + 1} wrap="off" spellCheck={false} disabled={isBusy}
+      style={isInline ? undefined : { top: 0 }}
       onSelect={({ currentTarget }) => setSelection([currentTarget.selectionStart, currentTarget.selectionEnd])}
       onScroll={({ currentTarget }) => setLeft(currentTarget.scrollLeft)}
       onChange={({ currentTarget }) => {
@@ -117,7 +117,7 @@ function Editor({ file, watcher }: { file?: string, watcher?: string }) {
   // ``changedAt`` is of the text that the edit began from: a refetch can bring a newer one.
   const [edited, setEdited] = useState<{ text: string, changedAt?: string } | null>(null)
   const [failure, setFailure] = useState<string | null>(null)
-  const [busy, setBusy] = useState(false)
+  const [isBusy, setIsBusy] = useState(false)
   const [checked, setChecked] = useState<{ text: string, result: WorkflowCheck } | null>(null)
   // The preview keeps the last valid file while a person types.
   const [valid, setValid] = useState<WorkflowCheck | null>(null)
@@ -138,11 +138,11 @@ function Editor({ file, watcher }: { file?: string, watcher?: string }) {
   const general = marks.filter(({ line }) => !line || line > lineCount)
   const badLines = new Set(problems.map(({ line }) => line))
   const kind = saved.data?.kind ?? preview?.kind ?? 'Workflow'
-  const readOnly = Boolean(watcher) || (Boolean(file) && kind !== 'Workflow' && kind !== 'Step')
+  const isReadOnly = Boolean(watcher) || (Boolean(file) && kind !== 'Workflow' && kind !== 'Step')
   const isStep = kind === 'Step'
-  const kept = saved.data?.name
+  const savedName = saved.data?.name
   const base = isStep ? '/workflows/steps' : '/workflows'
-  const hasTabs = !readOnly && kind === 'Workflow'
+  const hasTabs = !isReadOnly && kind === 'Workflow'
   const events = useQuery({ ...workflowEventsQuery, enabled: hasTabs })
   const map = useQuery({ ...workflowMapQuery, enabled: hasTabs })
   const draft = hasTabs ? readWorkflow(text) : null
@@ -150,14 +150,14 @@ function Editor({ file, watcher }: { file?: string, watcher?: string }) {
   const workflow = draft && events.data && map.data ? workflowSteps(draft, events.data, map.data) : null
   const issues = workflow ? stepProblems(workflow, problems) : []
   const first = issues[0]
-  const yaml = !hasTabs || search.get('tab') === 'yaml' || (!draft && search.get('tab') !== 'steps')
+  const isYaml = !hasTabs || search.get('tab') === 'yaml' || (!draft && search.get('tab') !== 'steps')
   const [selection, setSelection] = useState<Selection | null>(null)
-  const [open, setOpen] = useState(false)
+  const [isOpen, setIsOpen] = useState(false)
   const [undo, setUndo] = useState<{ text: string, panel: Panel, message: string } | null>(null)
   const focus = useRef<'panel' | 'name' | 'row' | null>(null)
   const firstPanel = file && draft?.steps.length ? 0 : 'start'
-  const selected = draft && selection ? findPanel(draft, selection) : selection?.panel ?? firstPanel
-  const panel = typeof selected === 'number' && !draft?.steps[selected] ? 'start' : selected
+  const selectedPanel = draft && selection ? findPanel(draft, selection) : selection?.panel ?? firstPanel
+  const panel = typeof selectedPanel === 'number' && !draft?.steps[selectedPanel] ? 'start' : selectedPanel
   const title = typeof first?.panel === 'number' ? workflow?.steps[first.panel]?.title : null
 
   function tab(name: string) {
@@ -169,12 +169,12 @@ function Editor({ file, watcher }: { file?: string, watcher?: string }) {
   function show(panel: Panel, file = draft) {
     focus.current = 'panel'
     setSelection(select(file, panel))
-    setOpen(true)
+    setIsOpen(true)
   }
 
   useLayoutEffect(() => {
     const target = focus.current
-    if (!target || yaml) return
+    if (!target || isYaml) return
     focus.current = null
     if (target === 'row') document.getElementById(`wf-row-${panel}`)?.focus()
     // This button shows only where the panel takes the place of the list.
@@ -197,7 +197,7 @@ function Editor({ file, watcher }: { file?: string, watcher?: string }) {
   }
 
   const editForm: ComponentProps<typeof WorkflowPanels>['onEdit'] = (value, options = {}) => {
-    if (text === value || busy) return
+    if (text === value || isBusy) return
     const next = readWorkflow(value)
     const updated = next && workflowSteps(next, events.data ?? {}, map.data ?? {})
     edit(updated ? declareInputs(value, workflow!, updated) : value)
@@ -209,7 +209,7 @@ function Editor({ file, watcher }: { file?: string, watcher?: string }) {
   const starts = preview?.kind === 'Workflow' ? Object.entries(preview.runs?.onEvent ?? {}) : []
 
   useEffect(() => {
-    if (!isReady || readOnly) return
+    if (!isReady || isReadOnly) return
     let isCurrent = true
     const timer = setTimeout(() => {
       api.checkWorkflowFile(text, file ?? null).then((result) => {
@@ -222,10 +222,10 @@ function Editor({ file, watcher }: { file?: string, watcher?: string }) {
       isCurrent = false
       clearTimeout(timer)
     }
-  }, [text, file, isReady, readOnly])
+  }, [text, file, isReady, isReadOnly])
 
   async function save() {
-    setBusy(true)
+    setIsBusy(true)
     setFailure(null)
     try {
       if (file) await api.updateWorkflowFile(file, text, (edited ?? saved.data!).changedAt!)
@@ -238,7 +238,7 @@ function Editor({ file, watcher }: { file?: string, watcher?: string }) {
     } catch (caught) {
       setFailure(caught instanceof Error ? caught.message : String(caught))
     } finally {
-      setBusy(false)
+      setIsBusy(false)
     }
   }
 
@@ -248,7 +248,7 @@ function Editor({ file, watcher }: { file?: string, watcher?: string }) {
       <>
       <Link className="agents-crumb" href="/workflows"><ArrowLeft size={16} aria-hidden="true" />Workflows</Link>
       <PageHeading
-        title={readOnly ? file ?? workflowLabel(watcher!) : copy ? 'New watcher' : !file ? 'New workflow' : isStep ? `Edit ${kept ? workflowLabel(kept) : 'step'}` : kept ? workflowLabel(kept) : file}
+        title={isReadOnly ? file ?? workflowLabel(watcher!) : copy ? 'New watcher' : !file ? 'New workflow' : isStep ? `Edit ${savedName ? workflowLabel(savedName) : 'step'}` : savedName ? workflowLabel(savedName) : file}
         description={file ? draft?.description : watcherName
           ? 'This watcher comes with its service, so it does not change here. A copy is a new file of the manifests folder.'
           : 'A workflow does the same steps each time. For work that changes each time, make an agent and talk to it.'}
@@ -262,29 +262,29 @@ function Editor({ file, watcher }: { file?: string, watcher?: string }) {
         setUndo(null)
         setFailure(null)
         setSelection(null)
-        setOpen(false)
+        setIsOpen(false)
       }} /></>}
       {(file || duplicate || watcherName) && saved.isPending && <p role="status">Loading the file…</p>}
       {saved.isError && !saved.data && <p className="mcp-error" role="alert">{saved.error.message}</p>}
-      {isReady && readOnly && <div className="wf-file"><FileText text={text} /></div>}
+      {isReady && isReadOnly && <div className="wf-file"><FileText text={text} /></div>}
       {isReady && hasTabs && <nav className="druks-tabs wf-tabs" aria-label="Workflow editor">
-        <Link className="druks-tab" href={tab('steps')} aria-current={!yaml ? 'page' : undefined}>Steps</Link>
-        <Link className="druks-tab" href={tab('yaml')} aria-current={yaml ? 'page' : undefined}>YAML</Link>
+        <Link className="druks-tab" href={tab('steps')} aria-current={!isYaml ? 'page' : undefined}>Steps</Link>
+        <Link className="druks-tab" href={tab('yaml')} aria-current={isYaml ? 'page' : undefined}>YAML</Link>
       </nav>}
-      {isReady && !yaml && [events, map, agents].map((query, index) => query.isError && <p key={index} role="alert">{query.error.message}
+      {isReady && !isYaml && [events, map, agents].map((query, index) => query.isError && <p key={index} role="alert">{query.error.message}
         {' '}<Button onClick={() => void query.refetch()}>Try again</Button></p>)}
-      {isReady && !yaml && (workflow ? <div inert={busy} className={`wf-step-editor ${open ? 'wf-open' : 'wf-shut'}`}>
+      {isReady && !isYaml && (workflow ? <div inert={isBusy} className={`wf-step-editor ${isOpen ? 'wf-open' : 'wf-shut'}`}>
           <WorkflowStepList workflow={workflow} agents={agents.data ?? []} events={events.data ?? {}} panel={panel} problems={issues} timezone={valid?.timezone} onOpen={show} />
           <WorkflowPanels workflow={workflow} events={events.data ?? {}} panel={panel} agents={agents.data ?? []} timezone={valid?.timezone}
-            saved={Boolean(file && kept)} text={text} problems={issues.filter((issue) => issue.panel === panel)}
+            isSaved={Boolean(file && savedName)} text={text} problems={issues.filter((issue) => issue.panel === panel)}
             onEdit={editForm} onYaml={() => navigate(tab('yaml'))} onBack={() => {
               focus.current = 'row'
-              setOpen(false)
+              setIsOpen(false)
             }} />
         </div>
         : !draft ? <p className="wf-note">Fix the YAML first.</p>
           : (events.isPending || map.isPending) && <p role="status">Loading the steps…</p>)}
-      {isReady && !readOnly && yaml && (
+      {isReady && !isReadOnly && isYaml && (
         <div className="wf-editor">
           <div>
             <div className="wf-file">
@@ -295,7 +295,7 @@ function Editor({ file, watcher }: { file?: string, watcher?: string }) {
                   ? <span className="wf-valid wf-bad"><CircleX size={16} aria-hidden="true" />Not valid</span>
                   : <span className="wf-valid"><CircleCheck size={16} aria-hidden="true" />Valid</span>)}
               </div>
-              <FileEditor kind={kind} text={text} busy={busy} problems={marks} onChange={editYaml} />
+              <FileEditor kind={kind} text={text} isBusy={isBusy} problems={marks} onChange={editYaml} />
             </div>
             {general.length > 0 && (
               <ul className="wf-problems" role="alert">
@@ -318,8 +318,8 @@ function Editor({ file, watcher }: { file?: string, watcher?: string }) {
             </section>}
             {preview?.kind === 'Workflow' && <>
               {preview.inputs?.length ? <section><h3>Inputs</h3><ul>{preview.inputs.map((input) => {
-                const start = starts.find(([event, run]) => input.type === 'agent'
-                  ? Object.hasOwn(run.inputs ?? {}, input.name)
+                const start = starts.find(([event, options]) => input.type === 'agent'
+                  ? Object.hasOwn(options.inputs ?? {}, input.name)
                   : events.data?.[event]?.inputs.some((entry) => entry.name === input.name))
                 const service = start && events.data?.[start[0]]?.service
                 return <li key={input.name}>{input.label ?? workflowLabel(input.name)}{service && ` (from ${service})`}</li>
@@ -331,19 +331,19 @@ function Editor({ file, watcher }: { file?: string, watcher?: string }) {
       )}
     </Page>
     {/* Outside the page's scroll, so that the bar never covers the file. */}
-    {isReady && !readOnly && (
+    {isReady && !isReadOnly && (
         <footer className="settings-save-bar wf-save-bar">
           {failure ? <p className="wf-note wf-feedback" role="alert">
             <CircleX className="wf-bad" size={16} aria-hidden="true" />{failure}
           </p>
-            : !yaml && undo ? <p className="wf-note wf-feedback">
+            : !isYaml && undo ? <p className="wf-note wf-feedback">
             <CircleCheck size={16} aria-hidden="true" />{undo.message}
-            <span><button type="button" className="wf-quiet" disabled={busy} onClick={() => {
+            <span><button type="button" className="wf-quiet" disabled={isBusy} onClick={() => {
               edit(undo.text)
               show(undo.panel, readWorkflow(undo.text))
             }}>Undo</button></span>
           </p>
-            : !yaml && first ? <p className="wf-note wf-feedback">
+            : !isYaml && first ? <p className="wf-note wf-feedback">
               {first.wrong ? <CircleAlert className="wf-bad" size={16} aria-hidden="true" /> : <CircleDashed size={16} aria-hidden="true" />}
               {first.panel !== null ? <button type="button" onClick={() => show(first.panel!)}>
                 {title && `${title}: `}{firstSentence(first.message)}
@@ -361,8 +361,8 @@ function Editor({ file, watcher }: { file?: string, watcher?: string }) {
             </>
             : <><CircleCheck size={16} aria-hidden="true" />Ready to save. {file ? STATE_NOTES.changed : STATE_NOTES.new}</>}</p>}
           <div>
-            <Button onClick={() => navigate(file && kept ? `${base}/${kept}` : '/workflows')} disabled={busy}>Cancel</Button>
-            <Button variant="primary" onClick={() => void save()} disabled={busy || !check?.manifest || Boolean(problems.length) || hasRun}>Save</Button>
+            <Button onClick={() => navigate(file && savedName ? `${base}/${savedName}` : '/workflows')} disabled={isBusy}>Cancel</Button>
+            <Button variant="primary" onClick={() => void save()} disabled={isBusy || !check?.manifest || Boolean(problems.length) || hasRun}>Save</Button>
           </div>
         </footer>
     )}

@@ -274,7 +274,7 @@ async def test_an_agent_browser_gets_its_own_box_and_the_browser_server(
 
 
 @pytest.fixture
-async def person_s_workflow(druks_db, summarize, monkeypatch):
+async def person_asks(druks_db, summarize, monkeypatch):
     """A workflow that a person started. Its agent call needs a browser profile one
     time. The fixture returns the questions that the workflow asks, each as the
     parked run keeps it."""
@@ -292,7 +292,7 @@ async def person_s_workflow(druks_db, summarize, monkeypatch):
 
 
 async def test_a_workflow_waits_for_the_allow_of_its_person_and_then_runs_the_step_again(
-    druks_db, monkeypatch, summarize, person_s_workflow
+    druks_db, monkeypatch, summarize, person_asks
 ):
     """The agent of the step needs a Ready profile of the person. The workflow asks
     with one Allow button, keeps the answer on the profile, and calls the agent again."""
@@ -306,7 +306,7 @@ async def test_a_workflow_waits_for_the_allow_of_its_person_and_then_runs_the_st
 
     assert await BROWSER_INSTRUCTION() == DummyOutput(ok=True)
 
-    [ask] = person_s_workflow
+    [ask] = person_asks
     assert ask["label"] == "Allow Summarize to use your browser profile for atlas.example?"
     assert ask["controls"] == [{"id": "continue", "label": "Allow", "note_required": False}]
     assert (ask["approver"], ask["allows"]) == (summarize.account.username, profile.id)
@@ -315,7 +315,7 @@ async def test_a_workflow_waits_for_the_allow_of_its_person_and_then_runs_the_st
 
 
 async def test_a_workflow_asks_its_person_to_sign_in_when_the_profile_is_not_ready(
-    druks_db, monkeypatch, summarize, person_s_workflow
+    druks_db, monkeypatch, summarize, person_asks
 ):
     """The question has no button. It links to the sign-in window of the profile, and
     the save of that window is the answer."""
@@ -328,7 +328,7 @@ async def test_a_workflow_asks_its_person_to_sign_in_when_the_profile_is_not_rea
 
     assert await BROWSER_INSTRUCTION() == DummyOutput(ok=True)
 
-    [ask] = person_s_workflow
+    [ask] = person_asks
     assert ask["label"] == (
         "Sign in to atlas.example, so that Summarize can use your browser profile."
     )

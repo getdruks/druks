@@ -1,5 +1,5 @@
 from datetime import UTC, datetime
-from typing import Any, ClassVar
+from typing import ClassVar
 
 from fastapi import HTTPException, status
 from fastapi.responses import JSONResponse, Response
@@ -159,8 +159,7 @@ class RepoPushed(WebhookEvent):
 
 
 class GitHubEvents(Webhook):
-    """Verifies the GitHub HMAC, then publishes each event as a normalized fact.
-    It knows nothing about work items."""
+    """Verifies the GitHub HMAC, then publishes each event as a normalized fact."""
 
     provider = "github"
     category = "events"
@@ -169,9 +168,8 @@ class GitHubEvents(Webhook):
     DELIVERY_HEADER: ClassVar[str] = "x-github-delivery"
 
     async def request_is_authentic(self) -> bool:
-        # The delivery secret lives on the GitHub service-identity row — the
-        # same paste that connected the App. No identity, no secret to verify
-        # against: reject before any event dispatch.
+        # The delivery secret is on the row of the connected App. Without it, Druks cannot
+        # verify a delivery, so it refuses the delivery before any handler runs.
         try:
             identity = await Github.get()
         except ServiceNotConnectedError as error:
@@ -266,7 +264,7 @@ class GitHubEvents(Webhook):
             review_thread_id=review_thread_id,
         ).publish()
 
-    async def _comment(self) -> dict[str, Any]:
+    async def _comment(self) -> dict:
         """The fields of each comment event, for the comment in this delivery."""
         sender, comment = self.data["sender"], self.data["comment"]
         return {
@@ -277,7 +275,7 @@ class GitHubEvents(Webhook):
             "author_can_write": await self._can_write(sender, comment["author_association"]),
         }
 
-    async def _can_write(self, user: dict[str, Any], association: str) -> bool:
+    async def _can_write(self, user: dict, association: str) -> bool:
         """Whether ``user`` can write to the delivery's repo."""
         # A member or a collaborator does not always have write access.
         if association == "OWNER":
@@ -325,7 +323,7 @@ class GitHubEvents(Webhook):
         await event(**self._ticket(issue)).publish()
         return _accepted()
 
-    def _ticket(self, issue: dict[str, Any]) -> dict[str, Any]:
+    def _ticket(self, issue: dict) -> dict:
         """The fields of each ticket event, for one issue."""
         repo = _repo_name(self.data)
         return {
@@ -473,5 +471,5 @@ def _accepted() -> Response:
     return JSONResponse({"accepted": True})
 
 
-def _repo_name(payload: dict[str, Any]) -> str:
+def _repo_name(payload: dict) -> str:
     return payload["repository"]["full_name"]

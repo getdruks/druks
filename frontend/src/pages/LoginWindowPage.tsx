@@ -30,7 +30,7 @@ export function LoginWindowPage({ id }: Props) {
   const openingId = useRef(id)
   const opening = useRef<ReturnType<typeof api.openBrowserProfileLoginWindow> | null>(null)
   const [connection, setConnection] = useState<ConnectionState>('opening')
-  const [windowOpen, setWindowOpen] = useState(false)
+  const [isWindowOpen, setIsWindowOpen] = useState(false)
   const [action, setAction] = useState<'save' | 'cancel' | null>(null)
   const [error, setError] = useState<string | null>(null)
   const [closeReason, setCloseReason] = useState('')
@@ -44,7 +44,7 @@ export function LoginWindowPage({ id }: Props) {
   const site = profiles.data?.find((profile) => profile.id === id)?.site
 
   useEffect(() => {
-    let active = true
+    let isCurrent = true
 
     async function connect() {
       try {
@@ -54,8 +54,8 @@ export function LoginWindowPage({ id }: Props) {
         }
         opening.current ??= api.openBrowserProfileLoginWindow(id)
         await opening.current
-        if (!active || !canvas.current) return
-        setWindowOpen(true)
+        if (!isCurrent || !canvas.current) return
+        setIsWindowOpen(true)
         setConnection('connecting')
         const scheme = window.location.protocol === 'https:' ? 'wss' : 'ws'
         const path = `/api/browsers/profiles/${encodeURIComponent(id)}/login-window/ws`
@@ -63,18 +63,18 @@ export function LoginWindowPage({ id }: Props) {
         const socket = new WebSocket(socketUrl)
         // noVNC does not pass on the reason with which Druks closes the socket.
         socket.addEventListener('close', (event) => {
-          if (active) setCloseReason(event.reason)
+          if (isCurrent) setCloseReason(event.reason)
         })
         const client = new RFB(canvas.current, socket)
         client.scaleViewport = true
         client.resizeSession = false
         client.addEventListener('connect', () => setConnection('connected'))
         client.addEventListener('disconnect', () => {
-          if (active) setConnection('disconnected')
+          if (isCurrent) setConnection('disconnected')
         })
         rfb.current = client
       } catch (caught) {
-        if (!active) return
+        if (!isCurrent) return
         setConnection('error')
         setError(caught instanceof Error ? caught.message : String(caught))
       }
@@ -82,7 +82,7 @@ export function LoginWindowPage({ id }: Props) {
 
     void connect()
     return () => {
-      active = false
+      isCurrent = false
       rfb.current?.disconnect()
       rfb.current = null
     }
@@ -112,7 +112,7 @@ export function LoginWindowPage({ id }: Props) {
     }
   }
 
-  const busy = action !== null
+  const isBusy = action !== null
 
   return (
     <Page className="page-login-window" scroll="internal">
@@ -134,7 +134,7 @@ export function LoginWindowPage({ id }: Props) {
             type="button"
             className="druks-button"
             onClick={() => void cancel()}
-            disabled={!windowOpen || busy}
+            disabled={!isWindowOpen || isBusy}
           >
             {action === 'cancel' ? 'Cancelling…' : 'Cancel'}
           </button>
@@ -142,7 +142,7 @@ export function LoginWindowPage({ id }: Props) {
             type="button"
             className="druks-button druks-button--primary"
             onClick={() => void save()}
-            disabled={!windowOpen || busy}
+            disabled={!isWindowOpen || isBusy}
           >
             {action === 'save' ? 'Saving…' : 'Save'}
           </button>

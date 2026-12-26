@@ -1579,7 +1579,8 @@ def get_value_cell(
         # A step with ``forEach`` saves a null for an item with no value. False and 0 are
         # values.
         # ast-grep-ignore: rule-2
-        return ui.TextValue(", ".join("" if each is None else str(each) for each in value))
+        texts = ["" if each is None else str(each) for each in value]
+        return ui.TextValue(", ".join(texts))
     match field.type:
         case "approval":
             approved_at = get_time_text(datetime.fromisoformat(value["at"]), zone, day)

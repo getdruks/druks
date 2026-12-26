@@ -114,17 +114,23 @@ async def test_list_holds_own_and_shared_profiles_and_no_profile_of_another(
 ):
     """A person sees their own profiles and the shared ones. An admin too sees no
     profile of another person."""
-    own = await make_profile(admin, "archive.example")
-    shared = await make_profile(None, "www.journal.example")
+    own_profile = await make_profile(admin, "archive.example")
+    shared_profile = await make_profile(None, "www.journal.example")
     await make_profile(member, "private.example")
 
     listed = client.get("/api/browsers/profiles").json()
 
     profiles = {entry["id"]: entry for entry in listed if entry["id"]}
-    assert set(profiles) == {own.id, shared.id}
-    assert (profiles[own.id]["isOwn"], profiles[own.id]["isShared"]) == (True, False)
-    assert profiles[own.id]["apps"] == ["notebook"]
-    assert (profiles[shared.id]["isOwn"], profiles[shared.id]["isShared"]) == (False, True)
+    assert set(profiles) == {own_profile.id, shared_profile.id}
+    assert (profiles[own_profile.id]["isOwn"], profiles[own_profile.id]["isShared"]) == (
+        True,
+        False,
+    )
+    assert profiles[own_profile.id]["apps"] == ["notebook"]
+    assert (profiles[shared_profile.id]["isOwn"], profiles[shared_profile.id]["isShared"]) == (
+        False,
+        True,
+    )
     # The shared profile is for a subdomain, so it does not serve journal.example.
     assert [
         entry["site"] for entry in listed if not entry["id"] and entry["apps"] == ["notebook"]
@@ -159,16 +165,16 @@ async def test_create_refuses_a_site_that_is_not_a_bare_host(client, admin):
 
 
 async def test_only_an_admin_makes_the_one_shared_profile_of_a_site(people, admin, member):
-    shared = {"site": "pad.example", "isShared": True}
+    shared_body = {"site": "pad.example", "isShared": True}
 
-    by_member = people.post("/api/browsers/profiles", json=shared, headers=as_person(member))
-    created = people.post("/api/browsers/profiles", json=shared, headers=as_person(admin))
-    again = people.post("/api/browsers/profiles", json=shared, headers=as_person(admin))
-    own = people.post(
+    by_member = people.post("/api/browsers/profiles", json=shared_body, headers=as_person(member))
+    created = people.post("/api/browsers/profiles", json=shared_body, headers=as_person(admin))
+    again = people.post("/api/browsers/profiles", json=shared_body, headers=as_person(admin))
+    created_own = people.post(
         "/api/browsers/profiles", json={"site": "pad.example"}, headers=as_person(member)
     )
 
-    answers = [by_member, created, again, own]
+    answers = [by_member, created, again, created_own]
     assert [answer.status_code for answer in answers] == [403, 201, 409, 201]
     assert (created.json()["isShared"], created.json()["isOwn"]) == (True, False)
     assert "has a shared browser profile for 'pad.example'" in again.json()["detail"]
@@ -180,9 +186,9 @@ async def test_another_persons_profile_is_hidden_and_a_shared_one_is_refused_to_
     people, admin, member, login_window
 ):
     hidden = await make_profile(admin, "private.example")
-    shared = await make_profile(None, "shared.example")
+    shared_profile = await make_profile(None, "shared.example")
 
-    for profile, status in ((hidden, 404), (shared, 403)):
+    for profile, status in ((hidden, 404), (shared_profile, 403)):
         base = f"/api/browsers/profiles/{profile.id}"
         answers = [
             people.patch(base, json={"isReadOnly": False}, headers=as_person(member)),
@@ -238,9 +244,9 @@ async def test_the_sign_in_window_socket_says_why_it_closes(people, member, capl
 async def test_an_admin_keeps_the_shared_profile_and_no_profile_of_another(
     people, admin, member, login_window
 ):
-    shared = await make_profile(None, "shared.example")
+    shared_profile = await make_profile(None, "shared.example")
     hidden = await make_profile(member, "private.example")
-    base = f"/api/browsers/profiles/{shared.id}"
+    base = f"/api/browsers/profiles/{shared_profile.id}"
 
     switched = people.patch(base, json={"isReadOnly": False}, headers=as_person(admin))
     opened = people.post(f"{base}/login-window", headers=as_person(admin))
@@ -250,7 +256,7 @@ async def test_an_admin_keeps_the_shared_profile_and_no_profile_of_another(
     answers = [switched, opened, deleted, of_another]
     assert [answer.status_code for answer in answers] == [200, 204, 204, 404]
     assert switched.json()["isReadOnly"] is False
-    assert login_window.opened == [shared.id]
+    assert login_window.opened == [shared_profile.id]
 
 
 async def test_a_member_makes_a_profile_signs_in_and_turns_read_only_off(
@@ -326,15 +332,15 @@ async def read_values(profile, *, is_sign_in=False) -> list[str]:
 async def test_a_profile_keeps_the_state_of_its_site_and_only_a_sign_in_keeps_the_rest(admin):
     atlas = await make_profile(admin, "atlas.example")
     journal = await make_profile(admin, "journal.example")
-    shared = await make_profile(None, "atlas.example")
+    shared_profile = await make_profile(None, "atlas.example")
     # Each sign-in went through one sign-in service.
     await atlas.store_payload(make_state([(".atlas.example", "a"), ("id.example", "id-a")]))
     await journal.store_payload(make_state([("journal.example", "j"), ("id.example", "id-j")]))
-    await shared.store_payload(make_state([("atlas.example", "s"), ("id.example", "id-s")]))
+    await shared_profile.store_payload(make_state([("atlas.example", "s"), ("id.example", "id-s")]))
 
     # The browser of an agent gets the state of the sites of its profiles only.
     assert await read_values(atlas) == ["a"]
-    assert await read_values(shared) == ["s"]
+    assert await read_values(shared_profile) == ["s"]
     # The sign-in window gets the whole state of its owner.
     assert await read_values(atlas, is_sign_in=True) == ["a", "id-j", "j"]
 
@@ -343,7 +349,7 @@ async def test_a_profile_keeps_the_state_of_its_site_and_only_a_sign_in_keeps_th
     await atlas.store_payload(make_state(state), is_sign_in=False)
 
     assert await read_values(atlas, is_sign_in=True) == ["a2", "id-j", "j"]
-    assert await read_values(shared, is_sign_in=True) == ["id-s", "s"]
+    assert await read_values(shared_profile, is_sign_in=True) == ["id-s", "s"]
 
     # A page of a site also gets the cookies of a parent domain of the site.
     hub = await make_profile(admin, "app.hub.example")
@@ -380,13 +386,13 @@ async def test_import_stores_the_login_encrypted_and_it_survives_restart(
     wrong_key = base64.b64encode(b"1" * 32).decode()
     wrong_settings = make_settings(tmp_path / "wrong", secrets_key=wrong_key)
     db_session().expunge_all()
-    restarted = await db_session().scalar(select(BrowserState))
+    stored_state = await db_session().scalar(select(BrowserState))
     with monkeypatch.context() as patch:
         # The plane reads its keys through druks.database at each use.
         patch.setattr(database, "get_settings", lambda: wrong_settings)
         with pytest.raises(SecretDecryptError):
-            restarted.payload.decrypt()
-    assert json.loads(restarted.payload.decrypt())["cookies"][0]["value"] == "secret"
+            stored_state.payload.decrypt()
+    assert json.loads(stored_state.payload.decrypt())["cookies"][0]["value"] == "secret"
 
 
 async def test_upload_rejects_payloads_above_the_cap(client, admin, monkeypatch):

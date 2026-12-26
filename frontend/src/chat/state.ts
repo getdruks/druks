@@ -275,9 +275,9 @@ export function conversationReducer(state: ConversationState, action: Conversati
     case 'event': {
       if (state.conversation?.messages.some((message) => message.id === action.messageId && (message.state === 'replied' || message.state === 'cancelled' || message.state === 'failed'))) return state
       const previous = state.turns[action.messageId]
-      const sameEpoch = previous?.epoch === action.epoch
-      if (sameEpoch && previous.sequence >= action.sequence) return state
-      const rows = replyRows(sameEpoch ? previous.rows : [], action.notification.update)
+      const isSameEpoch = previous?.epoch === action.epoch
+      if (isSameEpoch && previous.sequence >= action.sequence) return state
+      const rows = replyRows(isSameEpoch ? previous.rows : [], action.notification.update)
       return { ...state, error: null, turns: { ...state.turns, [action.messageId]: {
         epoch: action.epoch, sequence: action.sequence, rows,
       } } }

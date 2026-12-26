@@ -3,7 +3,6 @@ import functools
 import logging
 from dataclasses import replace
 from datetime import datetime
-from typing import Any
 from urllib.parse import quote
 
 import httpx
@@ -61,7 +60,7 @@ class GithubApp(Service):
             )
 
         @classmethod
-        async def complete_install(cls, tokens: dict[str, Any]) -> None:
+        async def complete_install(cls, tokens: dict) -> None:
             client = await cls.service.get_app_client()
             accounts = await client.list_installation_accounts(cached=False)
             row = await cls.service.get()
@@ -114,12 +113,12 @@ class GithubApp(Service):
                     limits["repositories"] = [repo_name]
 
                 async def create_person_token() -> tuple[str, datetime | None]:
-                    scoped = await client.exchange_access_token(
+                    scoped_token = await client.exchange_access_token(
                         sign_in, f"{url}/applications/{client.client_id}/token/scoped", **limits
                     )
-                    if expires_at := scoped.get("expires_at"):
-                        return scoped["token"], datetime.fromisoformat(expires_at)
-                    return scoped["token"], None
+                    if expires_at := scoped_token.get("expires_at"):
+                        return scoped_token["token"], datetime.fromisoformat(expires_at)
+                    return scoped_token["token"], None
 
                 try:
                     return await VaultSecret.get_or_mint_token(
@@ -178,7 +177,7 @@ class GithubApp(Service):
                 raise
 
     @classmethod
-    def get_manifest(cls, *, endpoint: str, webhook_base: str) -> dict[str, Any]:
+    def get_manifest(cls, *, endpoint: str, webhook_base: str) -> dict:
         """The App to create, for GitHub's create-from-manifest page. The install returns
         through the sign-in door, so every App names it."""
         return {
@@ -191,7 +190,7 @@ class GithubApp(Service):
         }
 
     @classmethod
-    async def verify(cls, settings: BaseModel) -> dict[str, Any]:
+    async def verify(cls, settings: BaseModel) -> dict:
         client = github.GitHubAppClient(
             app_id=settings.app_id,
             private_key=settings.private_key.get_secret_value(),
@@ -356,7 +355,6 @@ class GithubApp(Service):
 
     @staticmethod
     def _app_client(row: VaultSecret) -> github.GitHubAppClient:
-        # PEM plaintext exists only here, feeding the auth strategy.
         return github.GitHubAppClient(
             app_id=row.identity["app_id"],
             private_key=row.secrets["private_key"],
@@ -394,7 +392,7 @@ class Github(GithubApp):
             return github.GITHUB_AUTHORITY
 
         @classmethod
-        async def get_identity(cls, access_token: str) -> dict[str, Any]:
+        async def get_identity(cls, access_token: str) -> dict:
             """The person behind a user token, keyed the way ``Account.lookup`` finds them."""
             async with GitHub(
                 access_token,
@@ -450,7 +448,7 @@ class Github(GithubApp):
     }
 
     @classmethod
-    def get_manifest(cls, *, endpoint: str, webhook_base: str) -> dict[str, Any]:
+    def get_manifest(cls, *, endpoint: str, webhook_base: str) -> dict:
         manifest = super().get_manifest(endpoint=endpoint, webhook_base=webhook_base)
         # GitHub refuses a webhook that the internet cannot reach. Druks is reachable only
         # behind a TLS edge, so a plain-HTTP address, such as a local install's, gets none.

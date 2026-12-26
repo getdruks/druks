@@ -179,9 +179,9 @@ class Build(Workflow):
             await item.update(title=ticket["title"], ticket_url=ticket["url"])
             status = await item.get_status(workflow=cls)
             if status.is_active:
-                reviewing = status.gate == ReviewWork.name
+                is_reviewing = status.gate == ReviewWork.name
                 await item.set_ticket_status(
-                    TicketStatus.IN_REVIEW if reviewing else TicketStatus.IN_PROGRESS
+                    TicketStatus.IN_REVIEW if is_reviewing else TicketStatus.IN_PROGRESS
                 )
                 return status.run
         else:
@@ -260,9 +260,9 @@ class Build(Workflow):
         returns nothing."""
         # Steps read the policy, the profile, the settings, and the blockers. A replay
         # then reuses what they read.
-        resolved = await self._load_policy_and_profile()
-        self._policy = RepoPolicy.model_validate(resolved["policy"])
-        self._profile = resolved["profile"]
+        policy_and_profile = await self._load_policy_and_profile()
+        self._policy = RepoPolicy.model_validate(policy_and_profile["policy"])
+        self._profile = policy_and_profile["profile"]
         self._settings = await self._load_settings()
         self._blockers = await self._load_blockers()
         self._base = next((blocker for blocker in self._blockers if "branch" in blocker), None)
@@ -285,18 +285,18 @@ class Build(Workflow):
 
     async def _report_step(
         self,
-        step: str,
+        current_step: str,
         *,
         status: str = "in progress",
         message: str = "",
         requested_changes: Sequence[str] = (),
         new_tickets: Sequence[str] = (),
     ) -> None:
-        """Show the status of the build, with ``step`` in progress."""
+        """Show the status of the build, with ``current_step`` in progress."""
         work_item = await self.subject
         # A build that divided its ticket does no step after the plan.
         steps = BUILD_STEPS[:1] if new_tickets else BUILD_STEPS
-        position = steps.index(step)
+        position = steps.index(current_step)
         progress_steps = []
         for index, label in enumerate(steps):
             if index < position:
@@ -403,7 +403,7 @@ class Build(Workflow):
         status = "writing the plan"
         message = ""
         critique = ""
-        reviewed = False
+        is_reviewed = False
         while True:
             await self._report_step(
                 "Plan", status=status, message=message, requested_changes=requested_changes
@@ -426,10 +426,10 @@ class Build(Workflow):
             critique = ""
             # A split writes tickets to the tracker. Only a person approves it.
             if not plan.questions and not plan.tickets:
-                if plan_gate != "human" and not reviewed:
+                if plan_gate != "human" and not is_reviewed:
                     # The machine reviewer gets one pass per run. A critique goes into
                     # one redraft, which continues without a second review.
-                    reviewed = True
+                    is_reviewed = True
                     machine_review = await SoftwareFactory.review_plan()
                     if machine_review.decision == ReviewDecision.REQUEST_CHANGES:
                         critique = machine_review.body
@@ -835,15 +835,15 @@ class Profile(Workflow):
                 project_repo.purpose = profile["purpose"]
             # Someone can disable a skill after the prompt renders. The filter reads the
             # enabled skills again.
-            enabled = {skill.name for skill in await Skill.list_enabled(db_session())}
+            enabled_names = {skill.name for skill in await Skill.list_enabled(db_session())}
             baseline["recommended_skills"] = [
-                name for name in baseline["recommended_skills"] if name in enabled
+                name for name in baseline["recommended_skills"] if name in enabled_names
             ]
 
         policy = await RepoPolicy.resolve(project_repo.full_name)
-        effective = dict(baseline)
+        effective_profile = dict(baseline)
         if policy.verification:
-            effective["verification"] = policy.verification.get_commands(
+            effective_profile["verification"] = policy.verification.get_commands(
                 detected=baseline.get("verification") or {}
             )
         if rig := policy.rig:
@@ -862,8 +862,8 @@ class Profile(Workflow):
                 "machine": rig.machine,
             }
             await Sandbox(**sandbox).build(label=f"{repo}:{rig.setup}")
-            effective["rig"] = sandbox
-        await project_repo.set_profile(baseline=baseline, effective=effective)
+            effective_profile["rig"] = sandbox
+        await project_repo.set_profile(baseline=baseline, effective=effective_profile)
 
     async def get_prompt_context(self, **context) -> dict:
         return {
@@ -877,10 +877,11 @@ class Profile(Workflow):
 
 
 class ReviewWorkspace(RepoWorkspace):
+    """A checkout of the default branch, with room beside it for siblings. The reviewer
+    checks out the PR itself. The add_dirs grant needs the directory to exist."""
+
     github_access = "write"
 
-    # A checkout of the default branch, with room beside it for siblings. The reviewer
-    # checks out the PR itself. The add_dirs grant needs the directory to exist.
     @classmethod
     async def get_secrets(cls, subject) -> list[SandboxSecret]:
         # The review goes out under the review actor's identity.

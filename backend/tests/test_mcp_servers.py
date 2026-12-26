@@ -767,8 +767,8 @@ async def test_routes_set_the_shared_key_of_a_catalog_server(tmp_path, registry_
 
 async def test_catalog_enabled_false_ships_the_entry_dark(tmp_path, registry_state, druks_db):
     # ``enabled`` is the catalog's shipped default, not operator state: false
-    # resolves disabled until an operator row says otherwise; an entry without
-    # the key stays enabled exactly as before the field existed.
+    # resolves disabled until an operator row says otherwise. An entry without
+    # the key is enabled.
     load_mcp_catalog(
         _write_catalog(
             tmp_path,

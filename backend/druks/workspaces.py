@@ -167,7 +167,10 @@ class Workspace:
         if len(workspace_names) != len(workspace_servers):
             # The emitted harness config has one key for each name. A duplicate name breaks
             # the parse of the VM's config in the middle of the run.
-            raise ValueError(f"duplicate workspace MCP server names: {sorted(workspace_names)}")
+            raise ValueError(
+                f"duplicate workspace MCP server names among {sorted(workspace_names)}. "
+                "Give each server its own name."
+            )
         servers = []
         refs = []
         for server in workspace_servers:

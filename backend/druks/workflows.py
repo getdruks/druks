@@ -1623,17 +1623,18 @@ class Workflow:
             request["label"] = f"Allow {label} to use your browser profile for {error.site}?"
             request["controls"] = ["continue"]
         else:
-            window = f"/browsers/profiles/{error.profile_id}/login?run={self.workflow_id}"
+            sign_in_url = f"/browsers/profiles/{error.profile_id}/login?run={self.workflow_id}"
             request["label"] = (
                 f"Sign in to {error.site}, so that {label} can use your browser profile."
             )
-            request["context"] = [ui.Link("Sign in", url=window)]
+            request["context"] = [ui.Link("Sign in", url=sign_in_url)]
             request["controls"] = []
         await AskReply.wait(input_request=request)
 
         async def allow() -> None:
             async with step_session() as session:
-                await (await session.get(BrowserProfile, error.profile_id)).allow(self.kind)
+                profile = await session.get(BrowserProfile, error.profile_id)
+                await profile.allow(self.kind)
 
         await DBOS.run_step_async(StepOptions(name="browser.allow", **_IO_RETRIES), allow)
 
@@ -2036,14 +2037,14 @@ class Workflow:
             if not delivery:
                 raise PermissionDenied(
                     f"No webhook delivered the event, so no service gives the id {actor} of "
-                    "'actor'."
+                    "'actor'. Remove 'actor' from the event."
                 )
             service = service_registry.get(delivery.provider)
             if not service:
                 # An app can publish an event from a webhook of its own.
                 raise PermissionDenied(
                     f"No service has the name {delivery.provider!r} of the webhook of the "
-                    "event, so an event of this webhook takes no 'actor'."
+                    "event, so an event of this webhook takes no 'actor'. Remove 'actor'."
                 )
             try:
                 authority = service.Authentication.get_authority()
@@ -2052,12 +2053,13 @@ class Workflow:
                 # value of the delivery, such as its workspace.
                 raise PermissionDenied(
                     f"Druks cannot find the account of an id of {service.title}, so an "
-                    "event of this service takes no 'actor'."
+                    "event of this service takes no 'actor'. Remove 'actor'."
                 ) from error
             account_id = await VaultSecret.get_owner_id(session, authority=authority, subject=actor)
             if not account_id:
                 raise PermissionDenied(
-                    f"No account has a sign-in to {service.title} with the id {actor}."
+                    f"No account has a sign-in to {service.title} with the id {actor}. Ask "
+                    f"that person to sign in to {service.title} in Druks."
                 )
         elif delivery and delivery.actor_id:
             authority = service_registry.get(delivery.provider).Authentication.get_authority()
@@ -2203,7 +2205,7 @@ class Workflow:
             if cls._runs_wait_in_line and key and not input_:
                 # A run that waits has not read its record yet. It reads it when it begins,
                 # so it takes this start too.
-                # Two persons that an event names with ``actor`` get a run each.
+                # Two people that an event names with ``actor`` get a run each.
                 waiting_account = account if actor else None
                 if DBOS.workflow_id:
 

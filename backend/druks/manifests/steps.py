@@ -1,9 +1,11 @@
 """How a run of a workflow of a manifest file goes through its steps. The first checkpoint
 of a run, ``<kind>.run.values``, reads the values that each step reads as ``workflow``,
 so a replay reads the same values. A run of a workflow with an ``agent`` then finds that
-saved agent in ``<kind>.run.agent``, so a replay and a retry keep the agent. A run with a
-repository then reads the commit that it
-works at in ``<kind>.run.repository``, as ``pin_repository`` says. A step is two
+saved agent in ``<kind>.run.agent``, so a replay and a retry keep the agent. When the
+workflow has outputs, and the run has no conversation and no caller, the body then starts
+a chat with the agent in ``chat.start_workflow_conversation``. A run with a
+repository then reads the commit that it works at in ``<kind>.run.repository``, as
+``pin_repository`` says. A step is two
 checkpoints of the run: ``<kind>.step.<name>``, which fills its values and runs its
 script, and ``<kind>.step.<name>.write``, which saves the answer. So a replay does not
 run a finished step again, a write that runs again saves the answer that the script
@@ -27,7 +29,9 @@ checkpoints. The write also keeps the answer of ``until``. Each wait has its own
 checkpoint. A step with ``announce`` ends with the checkpoint
 ``<kind>.step.<name>.announce``, which fills the sentence. After a request for changes,
 the run does the steps again. A step that it then skips has the checkpoint
-``<kind>.step.<name>.left_out``, which empties what the step gave before.
+``<kind>.step.<name>.left_out``, which empties what the step gave before. In a workflow
+with no repository, a step with a GitHub sign-in gets its token in the checkpoint
+``<kind>.step.<name>.github``.
 
 No checkpoint starts a run. A checkpoint lists what its work starts, as
 ``get_listed_start`` says, and the body starts it, as ``start_listed`` says."""
@@ -384,10 +388,10 @@ def declare_steps(
         the default account."""
         slug = workflow.agent
         source = workflow.agent_source
-        holder = f"the {source}" if source else "'agent'"
+        slug_place = f"the {source}" if source else "'agent'"
         async with step_session() as session:
-            if read := workflow.agent_read:
-                root, name = read
+            if agent_read := workflow.agent_read:
+                root, name = agent_read
                 if root == "workflow":
                     slug = values[name]
                 else:
@@ -399,11 +403,11 @@ def declare_steps(
                         "start the workflow again."
                     )
             agent = await Agent.get_for_slug(session, slug)
-        named = f" in the {source}" if source else ""
-        failure = f"The workflow '{self.kind}' names the agent '{slug}'{named}, and"
+        source_note = f" in the {source}" if source else ""
+        failure = f"The workflow '{self.kind}' names the agent '{slug}'{source_note}, and"
         if not agent:
             raise FatalError(
-                f"{failure} no agent has that slug. Give {holder} the slug of an agent, "
+                f"{failure} no agent has that slug. Give {slug_place} the slug of an agent, "
                 "which its page in Agents shows, then start the workflow again."
             )
         if agent.is_private:
@@ -455,6 +459,8 @@ def declare_steps(
     if workflow.runs.skip_unchanged:
         attributes["run.version"] = step(save_version)
     asked = {}
+    record_holders = {field.name: field.type for field in columns}
+    holders = record_holders or {entry.name: entry.type for entry in workflow.inputs}
     for workflow_step in workflow.steps:
         editable_fields = {}
         if workflow_step.approves:
@@ -493,8 +499,7 @@ def declare_steps(
             step_file=step_file,
             workflow_file=workflow_file,
             holder=holder,
-            holders={field.name: field.type for field in columns}
-            or {entry.name: entry.type for entry in workflow.inputs},
+            holders=holders,
             outputs=outputs,
             givers=step_givers,
         )
@@ -898,7 +903,7 @@ def declare_step(
     is what the body does for the step: it calls the methods, and the instruction between
     them, and answers what ``write`` answers, or None for a skipped step.
     ``get_skip_reason(given)`` says why ``needs``, ``when`` or ``actor`` skip the step, and
-    gives an empty text for a step that runs. ``shape(given)`` is what ``read`` gives of
+    gives None for a step that runs. ``shape(given)`` is what ``read`` gives of
     the row and the values for a step that runs. ``try_answer(given)`` is what
     ``try_step`` gives for it. An ``ask`` step has no ``try_answer``, and the body asks
     the person itself. Its ``run(approval, edits)`` saves the approval of a step with
@@ -1059,7 +1064,7 @@ def declare_step(
                 "Write a template that gives true or false."
             ) from error
 
-    async def get_skip_reason(given: dict) -> str:
+    async def get_skip_reason(given: dict) -> str | None:
         for need in workflow_step.needs:
             # Each run has the facts that Druks gives, so a need that names one is never
             # empty.
@@ -1072,7 +1077,6 @@ def declare_step(
         # A step acts as nobody when its ``actor`` names no user.
         if actor and not read_value(actor, given, link_names):
             return "'actor' names no user"
-        return ""
 
     async def list_rows_to_remove(given: dict) -> list[dict]:
         where = workflow_step.where
@@ -1282,6 +1286,9 @@ def declare_step(
                     names = changed.get((record.name, row.id), set())
                     written = [name for name in fields if f"{record.name}.{name}" in names]
                 for name, rows in listed_rows.items():
+                    original_rows = []
+                    if original:
+                        original_rows = original[name]
                     counts = await save_rows(
                         session,
                         module,
@@ -1291,7 +1298,7 @@ def declare_step(
                         owner=record,
                         owner_id=row.id,
                         rows=rows,
-                        original=original[name] if original else [],
+                        original=original_rows,
                         changed=changed,
                         failure=failure,
                     )
@@ -1585,9 +1592,9 @@ def declare_step(
     def get_agent(self: Workflow) -> druks.workflows.Instruction:
         # The instruction of a Step file has the name of the file. A Workflow file has no
         # app, and its name is its kind.
-        return registry.get_instruction(
-            step_file.name if step_file else f"{self.app or self.kind}.{workflow_step.instruction}"
-        )
+        if step_file:
+            return registry.get_instruction(step_file.name)
+        return registry.get_instruction(f"{self.app or self.kind}.{workflow_step.instruction}")
 
     async def finish_write(self: Workflow, result: dict) -> None:
         if result["written"]:
@@ -1741,23 +1748,23 @@ def declare_step(
 
         # One pass checks and starts each item that has no run. The first pass takes all
         # the items. A retry forks this run after the starts, and the fork repeats them
-        # from their checkpoints: ``Run.retry`` gave a run that did not finish a new run,
-        # and a start that Druks refused is refused again, because it has no run to
-        # replace. The checkpoint of the pass holds the id of the run that made it, so the
-        # fork knows that the pass is not its own, and it makes one more pass for the
-        # refused starts.
+        # from their checkpoints. ``Run.retry`` gave a new run to each run that did not
+        # finish. A start that Druks refused has no run to replace, so Druks refuses it
+        # again. The checkpoint of a pass holds the id of the run that made it. So the fork
+        # knows that the pass is not its own, and it makes one more pass for the refused
+        # starts.
         entries = list(listed)
-        pending = list(range(len(listed)))
-        while pending:
-            caller, checked = await getattr(self, f"{attribute}{FOR_EACH_STEP_SUFFIX}")(
-                [listed[index] for index in pending]
+        pending_indexes = list(range(len(listed)))
+        while pending_indexes:
+            caller, checked_starts = await getattr(self, f"{attribute}{FOR_EACH_STEP_SUFFIX}")(
+                [listed[index] for index in pending_indexes]
             )
-            started = await start_listed(checked, is_called=True)
-            for index, entry in zip(pending, started, strict=True):
+            started_entries = await start_listed(checked_starts, is_called=True)
+            for index, entry in zip(pending_indexes, started_entries, strict=True):
                 entries[index] = entry
             if caller == self.workflow_id:
                 break
-            pending = [index for index in pending if "reason" in entries[index]]
+            pending_indexes = [index for index in pending_indexes if "reason" in entries[index]]
 
         # The waits go in the order of the list, also after a failure, so the step fails
         # only after each called run has ended.
@@ -2107,10 +2114,10 @@ def read_value(name: str, given: dict, link_names: set[str]):
     # An optional input that the start left out is None in the run, and a name can be a
     # field of the record that is no value of the run. A link input holds the key of a
     # row, so a name through a link reads the record.
-    through_link = len(path) > 1 and path[0] in link_names
+    is_through_link = len(path) > 1 and path[0] in link_names
     # ast-grep-ignore: rule-2
-    in_run = values.get(path[0]) is not None and not through_link
-    value = values if in_run else given["record"]
+    is_in_run = values.get(path[0]) is not None and not is_through_link
+    value = values if is_in_run else given["record"]
     for part in path:
         value = value.get(part) if type(value) is dict else None
     return value
@@ -2330,7 +2337,7 @@ async def list_change_starts(
     records: dict[str, spec.Record],
     changed: dict[tuple[str, int], set[str]],
     *,
-    own: str = "",
+    own: str | None = None,
 ) -> list[dict]:
     """What the change of the rows ``changed`` starts, as ``actions.list_listeners``
     says, with no input, as the account of the caller: one start for each workflow, as
@@ -2565,10 +2572,12 @@ async def take_event(session: AsyncSession, name: str, published: dict) -> list[
                 ids = await template.render_async(**given)
                 if jinja2.is_undefined(ids) or is_empty(ids):
                     continue
+                if type(ids) is not list:
+                    ids = [ids]
                 try:
                     ids = pydantic.TypeAdapter(
                         list[int | Annotated[str, pydantic.Field(min_length=1)]]
-                    ).validate_python(ids if type(ids) is list else [ids], strict=True)
+                    ).validate_python(ids, strict=True)
                 except pydantic.ValidationError as error:
                     raise jinja2.TemplateRuntimeError(
                         "'actor' did not give an id or a list of ids."
@@ -2843,7 +2852,7 @@ async def list_tick_starts(
     module = sys.modules[cls.__module__]
     table = cls.subject.__table__
     # The check gives the record of a workflow with ``skipUnchanged`` such a field.
-    versioned = workflow.runs.skip_unchanged and next(
+    versioned_field = workflow.runs.skip_unchanged and next(
         field
         for field in records[workflow.record].fields
         if field.type in python_types.IS_UNCHANGED and not field.many
@@ -2874,8 +2883,8 @@ async def list_tick_starts(
                 starts[row.id] = get_listed_start(cls, row, inputs={}, account_id=row.owner_id) | {
                     "name": name(row)
                 }
-        if versioned:
-            query = select(table.c.id, table.c[versioned.name], cls.subject.versions)
+        if versioned_field:
+            query = select(table.c.id, table.c[versioned_field.name], cls.subject.versions)
             saved = {
                 row_id: (value, versions[cls.kind]["version"])
                 for row_id, value, versions in (await session.execute(query)).all()
@@ -2886,7 +2895,7 @@ async def list_tick_starts(
             }
     up_to_date = []
     for row_id, (value, version) in saved.items():
-        if await python_types.IS_UNCHANGED[versioned.type](value, version):
+        if await python_types.IS_UNCHANGED[versioned_field.type](value, version):
             up_to_date.append({"id": row_id, "key": starts.pop(row_id)["name"], "version": version})
     async with step_session() as session:
         # A row removed since the first read is gone, and gets no run.

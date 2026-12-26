@@ -348,8 +348,8 @@ async def test_borrow_with_no_profile_asks_for_a_login_and_writes_nothing(borrow
 async def test_each_person_borrows_their_own_profile(borrow, notebook, person):
     """Two people have a profile for one site. A borrow of each gets its own."""
     browser = borrow
-    other = await Account.get_or_create(db_session(), "other@example.com")
-    await stored_profile(notebook.journal, "other-state", account_id=other.id)
+    other_account = await Account.get_or_create(db_session(), "other@example.com")
+    await stored_profile(notebook.journal, "other-state", account_id=other_account.id)
     await stored_profile(notebook.journal, "own-state")
 
     async with notebook.journal.cdp():
@@ -360,8 +360,8 @@ async def test_each_person_borrows_their_own_profile(borrow, notebook, person):
 
 async def test_another_person_s_profile_lends_no_login(borrow, notebook):
     browser = borrow
-    other = await Account.get_or_create(db_session(), "other@example.com")
-    await stored_profile(notebook.journal, account_id=other.id)
+    other_account = await Account.get_or_create(db_session(), "other@example.com")
+    await stored_profile(notebook.journal, account_id=other_account.id)
 
     with pytest.raises(BrowserSessionNotReadyError, match="No browser profile for 'journal"):
         async with notebook.journal.cdp():
@@ -481,8 +481,8 @@ async def test_the_agent_of_a_person_s_workflow_needs_an_allow_for_each_workflow
         async with notebook.journal._borrow(workflow="notebook.read"):
             pass
 
-    needed = caught.value
-    assert (needed.profile_id, needed.site, needed.is_ready) == (
+    error = caught.value
+    assert (error.profile_id, error.site, error.is_ready) == (
         profile.id,
         "journal.example",
         True,
@@ -518,9 +518,13 @@ async def test_the_agent_of_a_person_s_workflow_gets_a_profile_to_sign_in_to(
         async with notebook.journal._borrow(workflow="notebook.read"):
             pass
 
-    own = await BrowserProfile.lookup(db_session(), account=person, host="journal.example")
-    assert (own.account_id, own.site, own.is_ready) == (person.id, "journal.example", False)
-    assert (caught.value.profile_id, caught.value.is_ready) == (own.id, False)
+    own_profile = await BrowserProfile.lookup(db_session(), account=person, host="journal.example")
+    assert (own_profile.account_id, own_profile.site, own_profile.is_ready) == (
+        person.id,
+        "journal.example",
+        False,
+    )
+    assert (caught.value.profile_id, caught.value.is_ready) == (own_profile.id, False)
     assert borrow.commands == []
 
 
@@ -620,7 +624,7 @@ async def test_signed_out_marks_only_the_profile_that_the_borrow_used(borrow, no
     """A run of a person with no profile bounces on the shared profile. That profile
     goes stale; another person's private profile for the site does not."""
     bystander = await Account.get_or_create(db_session(), "bystander@example.com")
-    shared = await stored_profile(notebook.journal, is_shared=True)
+    shared_profile = await stored_profile(notebook.journal, is_shared=True)
     private = await stored_profile(notebook.journal, account_id=bystander.id)
 
     with pytest.raises(BrowserSessionSignedOutError) as caught:
@@ -628,7 +632,7 @@ async def test_signed_out_marks_only_the_profile_that_the_borrow_used(borrow, no
             raise BrowserSessionSignedOutError("the site bounced the login")
     await signed_out_session_goes_stale(profile_id=caught.value.profile_id)
 
-    assert shared.status == BrowserSessionStatus.STALE.value
+    assert shared_profile.status == BrowserSessionStatus.STALE.value
     assert private.status == BrowserSessionStatus.READY.value
 
 

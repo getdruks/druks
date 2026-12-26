@@ -5,7 +5,7 @@ from collections.abc import Awaitable, Callable
 from dataclasses import dataclass, field
 from datetime import datetime
 from pathlib import Path
-from typing import TYPE_CHECKING, Any
+from typing import TYPE_CHECKING
 
 from pydantic import BaseModel, Field
 
@@ -56,7 +56,7 @@ class Sandbox:
     env: dict[str, str] = field(default_factory=dict, compare=False)
     module: str = field(init=False, compare=False, default="")
 
-    def __set_name__(self, owner: type, attr: str) -> None:
+    def __set_name__(self, owner: type, attribute: str) -> None:
         object.__setattr__(self, "module", owner.__module__)
 
     def read_setup_script(self) -> bytes:
@@ -123,7 +123,7 @@ class AgentResult:
     """The result of one agent execution: what ``Host.run_agent`` returns. The agent call
     records it as an ``AgentCall`` and parses ``output``."""
 
-    output: Any
+    output: object
     run_id: str
     sandbox_host_id: str
     model: str
@@ -133,7 +133,7 @@ class AgentResult:
     status: "AgentCallStatus"
     started_at: datetime
     cost_usd: float | None = None
-    cost_metadata: dict[str, Any] | None = None
+    cost_metadata: dict | None = None
     error: "HarnessError | None" = None
 
     @property
@@ -204,12 +204,12 @@ class McpServer:
 class SandboxSecret:
     """A secret that a workspace's box holds as a placeholder. ``secret_id`` names the vault
     row that the issuer answers from. ``resources`` names what its one token covers: the
-    repositories of an App key, or the scopes of a sign-in. With an ``access``, the service
-    of a sign-in reads them, as it reads those of its App key. ``access`` is the level of a
-    token that its service gives at more than one level. A ``host`` makes it a custom
-    entry: the proxy swaps the placeholder in the request header at that host. The box
-    reads the placeholder from ``name.upper()``. Drukbox knows ``github.com``, which is its
-    GitHub service."""
+    repositories of an App key, or the scopes of a sign-in. ``access`` is the level of the
+    token, for a service that gives more than one level. With an ``access``, the service
+    reads the resources of a sign-in as it reads those of its App key. A ``host`` makes it
+    a custom entry: the proxy swaps the placeholder in the request header at that host. The
+    box reads the placeholder from ``name.upper()``. Drukbox knows ``github.com``, which is
+    its GitHub service."""
 
     name: str
     secret_id: str
@@ -224,7 +224,8 @@ class SandboxMcpServer:
     the box's entry issues from. ``resources`` names what its one token covers. A server
     with no ``secret_id`` is this installation, whose token Druks mints for the run's
     account, limited to ``allowed_tools``. It owns its name: Druks does not deliver a
-    registry entry of the same name."""
+    registry entry of the same name. ``access`` is the level of the token, as on
+    ``SandboxSecret``."""
 
     name: str
     url: str

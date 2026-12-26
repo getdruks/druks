@@ -2,7 +2,6 @@ import shlex
 import subprocess
 from pathlib import Path
 from types import SimpleNamespace
-from typing import Any
 from unittest.mock import AsyncMock
 
 import pytest
@@ -50,10 +49,10 @@ async def test_build_workspace_makes_the_related_root_before_the_clone(
 ):
     execs: list[list[str]] = []
 
-    async def fake_exec(self: Any, argv: list[str], **_: Any) -> None:
+    async def fake_exec(self, argv: list[str], **_) -> None:
         execs.append(argv)
 
-    async def base_prepare(self: Any) -> None:
+    async def base_prepare(self) -> None:
         execs.append(["prepare"])
 
     workspace = BuildWorkspace(SimpleNamespace(repo="o/main"))
@@ -201,7 +200,7 @@ class _IdentitySandbox:
     def __init__(self, repo_path: Path) -> None:
         self.repo_path = repo_path
 
-    async def exec(self, command: list[str], *, timeout: float = 30.0) -> Any:
+    async def exec(self, command: list[str], *, timeout: float = 30.0):
         script = command[2].replace(
             get_repo_root(self.ssh_username), shlex.quote(str(self.repo_path))
         )

@@ -102,8 +102,8 @@ class BrowserSession:
                 "session has no state to write back. Drop persist=True."
             )
 
-    def __set_name__(self, owner: type, attr: str) -> None:
-        self.name = f"{owner.name}.{attr}"
+    def __set_name__(self, owner: type, attribute: str) -> None:
+        self.name = f"{owner.name}.{attribute}"
         self.app = owner.name
         owner.browser_sessions.register(self)
 
@@ -193,6 +193,9 @@ class BrowserSession:
                 await connection.close()
 
     async def _ready_profile(self, workflow: str | None) -> BrowserProfile:
+        """The Ready profile that a borrow gets. Raises when there is none. With
+        ``workflow``, a profile of the person also needs the Allow of that person for the
+        workflow."""
         profile = await self._get_profile()
         # The shared profile belongs to no person, so it needs no Allow.
         if workflow and not (profile and profile.is_shared and profile.is_ready):
@@ -230,11 +233,12 @@ class BrowserSession:
             except LockHeldError as error:
                 raise BrowserSessionWriterLockedError(self.site) from error
         async with writer_lock:
+            is_read_only = self.read_only or bool(profile and profile.is_read_only)
             env, proxy = get_launch_options(
                 self.site,
                 client=client,
                 token=token,
-                read_only=self.read_only or bool(profile and profile.is_read_only),
+                read_only=is_read_only,
                 is_recorded=is_recorded,
             )
             template = await get_template_id(self.sandbox)
