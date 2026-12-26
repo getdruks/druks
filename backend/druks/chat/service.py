@@ -729,8 +729,8 @@ async def deliver_pending(session: AsyncSession, conversation: Conversation) -> 
                 # A server the operator has not connected must not stop the chat.
                 mcp_servers, secret_refs = await Workspace.get_all_mcp_servers(
                     session,
-                    None,
-                    conversation.account_id,
+                    subject=None,
+                    account_id=conversation.account_id,
                     skip_unauthenticated=True,
                     services=services,
                 )

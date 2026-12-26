@@ -9,7 +9,7 @@ import { useSSE } from '../api/sse'
 import type { App, Block, Link, PageSnapshot, SubjectStatus } from '../api/types'
 import { registerInstalledApps } from '../apps/installed'
 import { getAppUI } from '../apps/registry'
-import { dashboardWaitingQuery } from '../lib/dashboard'
+import { inboxWaitingQuery } from '../lib/inbox'
 import { ActionMessageProvider } from '../components/MessageBar'
 import { AppPage } from './AppPage'
 import { followedSubjects, mergeRegions } from './pages'
@@ -448,15 +448,15 @@ it('rereads only while the page follows the dock, even when the count stays the 
   })
   await screen.findByText('Ready')
   const counts = { total: 0, byPage: {}, byApp: {} }
-  queryClient.setQueryData(dashboardWaitingQuery.queryKey, counts)
+  queryClient.setQueryData(inboxWaitingQuery.queryKey, counts)
   expect(readPage).toHaveBeenCalledTimes(1)
 
   readPage.mockResolvedValue(snapshot([{ block: 'text', text: 'Failed' }]))
-  queryClient.setQueryData(dashboardWaitingQuery.queryKey, counts)
+  queryClient.setQueryData(inboxWaitingQuery.queryKey, counts)
   await screen.findByText('Failed')
-  expect(queryClient.getQueryState(dashboardWaitingQuery.queryKey)?.isInvalidated).toBe(false)
+  expect(queryClient.getQueryState(inboxWaitingQuery.queryKey)?.isInvalidated).toBe(false)
 
-  queryClient.setQueryData(dashboardWaitingQuery.queryKey, { ...counts, total: 1 })
+  queryClient.setQueryData(inboxWaitingQuery.queryKey, { ...counts, total: 1 })
   expect(readPage).toHaveBeenCalledTimes(2)
 })
 
@@ -468,10 +468,10 @@ it('rereads a row that lists questions each time the dock is read', async () => 
   const queryClient = renderPage({ ...snapshot([{ block: 'text', text: 'Asked' }]), questionLinks: [question] })
   await screen.findByText('Asked')
   const counts = { total: 1, byPage: {}, byApp: {} }
-  queryClient.setQueryData(dashboardWaitingQuery.queryKey, counts)
+  queryClient.setQueryData(inboxWaitingQuery.queryKey, counts)
 
   readPage.mockResolvedValue(snapshot([{ block: 'text', text: 'Answered by Bo' }]))
-  queryClient.setQueryData(dashboardWaitingQuery.queryKey, counts)
+  queryClient.setQueryData(inboxWaitingQuery.queryKey, counts)
 
   await screen.findByText('Answered by Bo')
 })
@@ -513,12 +513,12 @@ describe('a followed region', () => {
   it('refreshes the dock count when the followed region shows the answer', async () => {
     const queryClient = renderPage(snapshot([region('decision', 'waiting')]))
     await screen.findByText('waiting')
-    queryClient.setQueryData(dashboardWaitingQuery.queryKey, { total: 1, byPage: {}, byApp: { field_notes: 1 } })
+    queryClient.setQueryData(inboxWaitingQuery.queryKey, { total: 1, byPage: {}, byApp: { field_notes: 1 } })
     readPage.mockResolvedValue(snapshot([region('decision', 'answered')]))
 
     await fireSnapshot()
 
-    expect(queryClient.getQueryState(dashboardWaitingQuery.queryKey)?.isInvalidated).toBe(true)
+    expect(queryClient.getQueryState(inboxWaitingQuery.queryKey)?.isInvalidated).toBe(true)
   })
 
   it('retries a failed read and shows the recovered page', async () => {
@@ -599,7 +599,7 @@ describe('a snapshot from one subject', () => {
 })
 
 describe('a page that changed shape', () => {
-  it('is taken whole when a region is gone', () => {
+  it('is taken whole when a region is deleted', () => {
     const previous = snapshot([region('decision', 'waiting'), region('other', 'also')])
     const fresh = snapshot([region('decision', 'answered')])
 

@@ -78,7 +78,7 @@ async def test_waiting_matches_the_inbox(tmp_path: Path, druks_db, page_agent):
     await druks_db.flush()
     headers = {IDENTITY_HEADER: viewer.username}
     with header_client(tmp_path) as client:
-        inbox = client.get("/api/dashboard/inbox", headers=headers).json()
+        inbox = client.get("/api/inbox/needs-you", headers=headers).json()
         waiting = client.get(f"/api/agents/{agent.id}/waiting", headers=headers).json()
     assert {row["id"] for row in waiting} == expected
     assert all(row["inputRequest"]["label"] == "Approve?" for row in waiting)

@@ -5,24 +5,24 @@ const SCREEN_KEY = 'druks:screen'
 export const ScreenWakeLockContext = createContext<ReturnType<typeof useScreenWakeLock> | null>(null)
 
 export function useScreenWakeLock() {
-  const supported = Boolean(navigator.wakeLock)
-  const [enabled, setEnabled] = useState(() => supported && localStorage.getItem(SCREEN_KEY) !== 'off')
-  const [visible, setVisible] = useState(document.visibilityState === 'visible')
-  const [active, setActive] = useState(false)
+  const isSupported = Boolean(navigator.wakeLock)
+  const [isEnabled, setIsEnabled] = useState(() => isSupported && localStorage.getItem(SCREEN_KEY) !== 'off')
+  const [isVisible, setIsVisible] = useState(document.visibilityState === 'visible')
+  const [isActive, setIsActive] = useState(false)
   const [error, setError] = useState<string | null>(null)
 
   function keepScreenOn(on: boolean) {
     localStorage.setItem(SCREEN_KEY, on ? 'on' : 'off')
-    setEnabled(on)
+    setIsEnabled(on)
   }
 
   useEffect(() => {
-    if (!supported) return
+    if (!isSupported) return
     function onStorage(event: StorageEvent) {
-      if (event.key === SCREEN_KEY || event.key === null) setEnabled(event.newValue !== 'off')
+      if (event.key === SCREEN_KEY || event.key === null) setIsEnabled(event.newValue !== 'off')
     }
     function onVisibilityChange() {
-      setVisible(document.visibilityState === 'visible')
+      setIsVisible(document.visibilityState === 'visible')
     }
     window.addEventListener('storage', onStorage)
     document.addEventListener('visibilitychange', onVisibilityChange)
@@ -30,10 +30,10 @@ export function useScreenWakeLock() {
       window.removeEventListener('storage', onStorage)
       document.removeEventListener('visibilitychange', onVisibilityChange)
     }
-  }, [supported])
+  }, [isSupported])
 
   useEffect(() => {
-    if (!enabled || !visible) return
+    if (!isEnabled || !isVisible) return
 
     let cancelled = false
     let lock: WakeLockSentinel | undefined
@@ -44,9 +44,9 @@ export function useScreenWakeLock() {
           return
         }
         lock = sentinel
-        setActive(true)
+        setIsActive(true)
         sentinel.addEventListener('release', () => {
-          if (!cancelled) setActive(false)
+          if (!cancelled) setIsActive(false)
         })
       },
       (cause: unknown) => {
@@ -56,10 +56,10 @@ export function useScreenWakeLock() {
     return () => {
       cancelled = true
       void lock?.release()
-      setActive(false)
+      setIsActive(false)
       setError(null)
     }
-  }, [enabled, visible])
+  }, [isEnabled, isVisible])
 
-  return { supported, enabled, keepScreenOn, active, error }
+  return { isSupported, isEnabled, keepScreenOn, isActive, error }
 }

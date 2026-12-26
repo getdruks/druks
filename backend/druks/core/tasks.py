@@ -45,7 +45,32 @@ async def reap_usage_readings() -> None:
 async def refresh_tokens() -> None:
     # Fifteen minutes keeps every token inside its refresh margin and does
     # almost nothing on most ticks.
-    await _refresh()
+    subscriptions = await VaultSecret.list_subscriptions(db_session())
+
+    # A rotation ends the token every box holds, so a due one waits for an
+    # idle subscription unless it is urgent. Plain values: each refresh
+    # commits and expires the session's rows.
+    rows = [
+        (
+            subscription.audience_name,
+            subscription.id,
+            get_provider(subscription.audience_name).needs_refresh(subscription),
+            get_provider(subscription.audience_name).refresh_is_urgent(subscription),
+        )
+        for subscription in subscriptions
+    ]
+
+    for provider_id, subscription_id, is_due, is_urgent in rows:
+        provider = get_provider(provider_id)
+        if is_due:
+            async with gate.shut(subscription_id) as is_idle:
+                if is_idle or is_urgent:
+                    result = await provider.rotate_token(db_session(), subscription_id)
+                else:
+                    result = RotationResult(provider_id, "busy", subscription_id=subscription_id)
+        else:
+            result = await provider.rotate_token(db_session(), subscription_id)
+        _log_result(result)
 
 
 @task(every="*/5 * * * *")
@@ -65,10 +90,9 @@ async def warn_before_logins_expire() -> None:
         expires_at = subscription.refresh_token_expires_at
         # No warning once the login has expired: nothing can save it by then.
         if expires_at and now < expires_at <= now + LOGIN_WARNING_MARGIN:
-            # The open warning about this end of the login is its own, so it goes out once.
+            # A new sign-in resolves the warning, so an open one is about this end of the login.
             warning = Notification.select_open_notices(subscription.account).where(
-                Notification.subscription_id == subscription.id,
-                Notification.login_expires_at == expires_at,
+                Notification.subscription_id == subscription.id
             )
             if not await db_session().scalar(warning):
                 provider = get_provider(subscription.audience_name)
@@ -77,8 +101,6 @@ async def warn_before_logins_expire() -> None:
                     subscription.account_id,
                     reason=LoginNoticeReason.LOGIN_EXPIRING,
                     subscription_id=subscription.id,
-                    login_name=provider.label,
-                    login_expires_at=expires_at,
                     body=LOGIN_EXPIRING_MESSAGE.format(
                         provider=provider.label,
                         expires_at=expires_at.astimezone(ZoneInfo(subscription.account.timezone)),
@@ -89,10 +111,6 @@ async def warn_before_logins_expire() -> None:
 
 @task(every="0 * * * *")
 async def release_orphan_boxes() -> None:
-    await _release_orphan_boxes()
-
-
-async def _release_orphan_boxes() -> None:
     # A run that died without its cleanup leaves its box until the lease ends.
     for identity in await SandboxIdentity.list_orphans(db_session()):
         logger.info("releasing the orphan box %s of run %s", identity.host_id, identity.run_id)
@@ -123,49 +141,6 @@ async def refresh_catalogs() -> None:
     for provider in get_providers():
         await provider.refresh_catalog(db_session())
     await refresh_added_catalogs(db_session())
-
-
-async def _refresh() -> dict[str, object]:
-    subscriptions = await VaultSecret.list_subscriptions(db_session())
-
-    # A rotation ends the token every box holds, so a due one waits for an
-    # idle subscription unless it is urgent. Plain values: each refresh
-    # commits and expires the session's rows.
-    rows = [
-        (
-            subscription.audience_name,
-            subscription.id,
-            get_provider(subscription.audience_name).needs_refresh(subscription),
-            get_provider(subscription.audience_name).refresh_is_urgent(subscription),
-        )
-        for subscription in subscriptions
-    ]
-
-    results: list[RotationResult] = []
-    for provider_id, subscription_id, is_due, is_urgent in rows:
-        provider = get_provider(provider_id)
-        if is_due:
-            async with gate.shut(subscription_id) as is_idle:
-                if is_idle or is_urgent:
-                    result = await provider.rotate_token(db_session(), subscription_id)
-                else:
-                    result = RotationResult(provider_id, "busy", subscription_id=subscription_id)
-        else:
-            result = await provider.rotate_token(db_session(), subscription_id)
-        _log_result(result)
-        results.append(result)
-
-    return {
-        "results": [
-            {
-                "provider": r.provider,
-                "subscription_id": r.subscription_id,
-                "action": r.action,
-                "error": r.error,
-            }
-            for r in results
-        ],
-    }
 
 
 def _log_result(result: RotationResult) -> None:

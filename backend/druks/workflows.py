@@ -217,7 +217,7 @@ if TYPE_CHECKING:
 
     from druks.browser.sessions import BrowserSession
     from druks.harnesses.base import Harness
-    from druks.manifests.spec import WorkflowPart
+    from druks.manifests.spec import Watcher, WorkflowPart
     from druks.sandbox.datastructures import AgentResult
     from druks.sandbox.host import Host
     from druks.services.base import ServiceField
@@ -1101,7 +1101,8 @@ async def _log_run_event(
     if gate or state == RunState.PARKED:
         facts["input_requested_at"] = run.input_requested_at.isoformat()
     if state == RunState.PARKED:
-        facts["input_request"] = run.input_request
+        # ``get_ask`` names the document of the review. A later round can replace it.
+        facts["input_request"] = await run.get_ask() if run.input_request else None
     if run.failure:
         facts["failure"] = run.failure
     if run.failure_code:
@@ -1112,14 +1113,6 @@ async def _log_run_event(
     elif isinstance(result, dict):  # ast-grep-ignore: rule-3
         facts["result"] = result
     payload = {"run": run.id, "kind": run.kind, **facts}
-    # A later round can replace the document that the person reviewed.
-    if (
-        (ask := facts.get("input_request"))
-        and ask.get("presentation") == "in_app"
-        and "artifact_id" not in ask
-        and (document := await Artifact.get_latest_for_run(session, run.id))
-    ):
-        facts["input_request"] = {**ask, "artifact_id": document.id}
     if approves:
         # The question is another event, so the answer keeps the approval that it asked
         # for. Only the feed reads it, so the payload of a subscriber does not hold it.
@@ -1336,6 +1329,8 @@ class Workflow:
     # The workflow of the manifest file that declares this class. None for a class of Python
     # and for the workflow of a Watcher file.
     manifest: ClassVar["WorkflowPart | None"] = None
+    # The Watcher file that declares this class. None for every other workflow.
+    watcher: ClassVar["Watcher | None"] = None
     # What this workflow's runs are about, written ``subject = WorkItem`` on the
     # subclass. None for a workflow about nothing, which declares no subject.
     subject = _DeclaredSubject(None)
@@ -2174,7 +2169,7 @@ class Workflow:
         is_called: bool = False,
     ) -> str:
         """What ``start`` does, from the identity and the key of the subject. It reads no
-        row of the subject, so a replay takes the same path when the row is gone.
+        row of the subject, so a replay takes the same path when the row is deleted.
         ``is_called`` marks the start of a ``uses`` step."""
         if _in_step.get():
             raise WorkflowError(
@@ -2235,7 +2230,7 @@ class Workflow:
             started_by = None
             delivery = current_delivery.get()
             if starter := current_workflow.get(None):
-                started_by = "watcher" if "watcher" in vars(type(starter)) else "workflow"
+                started_by = "watcher" if starter.watcher else "workflow"
                 # A start stamps the depth of a run once, and a retry copies it, so a replay
                 # reads the same number.
                 depth = 1 + (

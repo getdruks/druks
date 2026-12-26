@@ -147,7 +147,7 @@ def state_expression(run_id: sa.ColumnElement, input_gate: sa.ColumnElement) -> 
         .scalar_subquery()
     )
     # A run's row commits with or after its workflow's, so a missing workflow row
-    # is gone for good (DBOS system tables wiped): the run will never start.
+    # is deleted for good (DBOS system tables wiped): the run will never start.
     return sa.func.coalesce(mapped, RunState.ORPHANED.value)
 
 

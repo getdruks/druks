@@ -68,7 +68,7 @@ Map, Schedules, and Browsers. Only an admin can see and open Watchers
 Each page in these two columns has an icon.
 The column of an app has no icons. Chat uses its own conversation list.
 
-The dock and the column share one read of `/api/dashboard/waiting`. While the
+The dock and the column share one read of `/api/inbox/waiting`. While the
 window is active, the dock reads the counts every 30 seconds. If the open page
 has `isRefreshedWithDock` or a question card, the shell reads it again with
 each new answer. `total` counts your open questions, including questions in
@@ -87,7 +87,8 @@ An open app without a pin has a temporary tile, even with five pins.
 or use **Move up** and **Move down**. **Other apps** lists the rest in
 alphabetical order. Each change saves your order in
 [personal settings](../docs/configuration.md#personal-and-installation-settings).
-Unavailable apps keep their places only if the visible pins leave room.
+A pin that the dock does not show keeps its place: its app is unavailable, or
+five other pins come before it. After a removal, the dock shows the next pin.
 
 An app with two or more navigation links shows them in the column. Other
 apps show a link to the app home above the page title. Below 650 px, the
@@ -120,8 +121,8 @@ visible until the operator scrolls up. See the [Chat guide](../docs/chat.md) for
 message states and recovery limits.
 
 The tile of the person and `/settings` open Preferences at `/settings/personal`.
-The tile shows `account.username` from `/api/auth/me`, and a ring marks it on each
-Settings page.
+The tile shows the part of `account.username` before `@`, from `/api/auth/me`, and a
+ring marks it on each Settings page.
 The column shows the search and the [settings groups](../docs/configuration.md#personal-and-installation-settings).
 Preferences saves account choices through `/api/settings/personal`. It reads
 `/api/notifications/channels` only when `/api/services` lists Slack as connected.
@@ -262,21 +263,21 @@ supplies one shared React instance. See the app-author guide.
 ## Inbox and owner links
 
 The [Inbox](../docs/concepts.md#inbox) reads open questions and login notices from
-`/api/dashboard/inbox` every 30 seconds and on window focus. The tab counts
-the items in that list. The dock uses the total from `/api/dashboard/waiting`.
+`/api/inbox/needs-you` every 30 seconds and on window focus. The tab counts
+the items in that list. The dock uses the total from `/api/inbox/waiting`.
 A workflow answer, a reply to a chat question, a provider sign-in or a browser
-profile save refreshes both reads. The page uses the reason, login name
+profile save refreshes both reads. The page uses the reason, login label
 and expiry or profile id to show the action for a notice. An unread login
 notice or an unread `gate.parked` notice for the account and the same
 question time gives the item a dot. Opening the item calls
 `POST /api/notifications/{notification_id}/read` for that notice.
 
-**Updates** reads `/api/dashboard/updates` at the same interval. Its count
+**Updates** reads `/api/inbox/updates` at the same interval. Its count
 is independent of the dock. A failure, a usage limit or a failed skill sync
 uses the same read operation for its own notice. A failure card reads
 `/api/runs/{run}/events` and uses the retry control of the row.
 
-**Done** reads `/api/dashboard/done` while the tab is open. The next page
+**Done** reads `/api/inbox/done` while the tab is open. The next page
 uses the last item's `doneAt` and `id` as `before` and `before_id`. Druks
 matches each answer to its question by workflow id and question time.
 The card shows the saved question and links to the row without `parkedAt`.
@@ -284,7 +285,8 @@ The card shows the saved question and links to the row without `parkedAt`.
 Each open workflow question opens `GateControls` for its own workflow and
 `askedAt` time. The card uses the same app pages and operations as the row.
 After an answer, the shell shows the message from Druks and opens the next
-question. Chat questions link to their conversations.
+question. A question that leaves the list without an answer from the person
+stays open with its draft. Chat questions link to their conversations.
 
 An app's `subjectPath(subject, target?)` returns its own destination. For
 an open question, `target` carries `run` and `parkedAt`. Build the query with

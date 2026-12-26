@@ -1,6 +1,7 @@
 import asyncio
 import contextlib
 from datetime import UTC, datetime, timedelta
+from pathlib import Path
 from zoneinfo import ZoneInfo
 
 import pydantic
@@ -14,7 +15,7 @@ from druks.accounts.models import Account
 from druks.agents.models import Agent
 from druks.apps.schemas import Operation
 from druks.durable import Run
-from druks.durable.dbos_state import latest_invocations, workflow_status
+from druks.durable.dbos_state import workflow_status
 from druks.durable.enums import RunState
 from druks.durable.models import AgentCall
 from druks.exceptions import ObjectNotFound
@@ -37,6 +38,43 @@ async def list_files(account: Account) -> list[dict]:
     ]
 
 
+def list_names_with_page(account: Account) -> set[str]:
+    """The name of each workflow that this process runs and whose page ``account`` can
+    open."""
+    return {
+        workflow.kind
+        for workflow in registry.workflow_registry.all()
+        if workflow.manifest and (account.is_admin or workflow.manifest.runs.on_demand)
+    }
+
+
+async def list_files_to_fix(session: AsyncSession, account: Account) -> list[dict]:
+    """Each file of the folder that an admin has to look at: an invalid file with its
+    problems, and the file of a watcher whose event nothing takes."""
+    manifests, problems = await asyncio.to_thread(folder.read_folder)
+    identities = await asyncio.to_thread(folder.get_identities, problems)
+    files = [
+        {
+            "file": file,
+            "kind": kind,
+            "title": spec.make_label(name or file.removesuffix(".yaml")),
+            "problems": problems[file],
+        }
+        for file, (kind, name) in identities.items()
+    ]
+    if any(
+        part.kind == "Watcher" and not Path(file).is_absolute() for file, part in manifests.items()
+    ):
+        parts = await workflow_map.get_workflow_map(session, account)
+        files.extend(
+            {"file": part.file, "kind": "Watcher", "title": part.title, "problems": []}
+            for part in parts.values()
+            # A file with a problem is in the list already.
+            if part.is_idle and not part.problems
+        )
+    return [{**file, "at": folder.get_changed_at(file["file"])} for file in files]
+
+
 # The runs that a workflow's page lists at once.
 RUNS_PAGE = 10
 
@@ -50,7 +88,6 @@ async def list_rows(
     manifests = [file["workflow"] for file in files]
     names = [manifest.name for manifest in manifests]
     runs = await Run.list_latest_for_workflows(session, names, account, limit=RUNS_PAGE)
-    own_runs = await Run.list_latest_started_by(session, names, account)
     reconnects = await list_reconnects(session, account, manifests, runs)
     waiting = await session.execute(
         select(Run.kind, Run.id)
@@ -83,7 +120,6 @@ async def list_rows(
                     "is_paused": is_paused,
                     "agent": agent,
                     "reconnect": reconnects.get(manifest.name),
-                    "your_last_run": own_runs.get(manifest.name),
                     "runs": runs.get(manifest.name, []),
                     "question": questions.get(manifest.name),
                 }
@@ -196,7 +232,7 @@ async def get_workflow(
     start = None
     operations = []
     if is_loaded and manifest.runs.on_demand:
-        [card] = await pages.get_workflow_cards(None, [manifest], {})
+        [card] = await pages.get_workflow_cards(module=None, workflows=[manifest], records={})
         start = ui.Page("Start it", blocks=card.blocks)
         operations = [
             Operation(
@@ -206,9 +242,9 @@ async def get_workflow(
             )
         ]
     titles = {service.slug: service.title for service in registry.service_registry.declared()}
-    last_run = row.your_last_run
+    own_runs = await Run.list_latest_started_by(session, [name], account)
     last_inputs = None
-    if last_run and manifest.inputs:
+    if manifest.inputs and (last_run := own_runs.get(name)):
         started = await Run.list_inputs([last_run.id])
         # The run of a schedule starts with no input.
         if values := started.get(last_run.id):
@@ -254,28 +290,39 @@ def list_next_runs(schedule: str, limit: int = 3) -> list[datetime]:
 async def list_latest_polls(
     session: AsyncSession, names: list[str]
 ) -> dict[str, schemas.WatcherPoll]:
-    """The result of each watcher across the sign-ins that its two newest ticks polled:
-    a failure on one sign-in stays until a poll on that sign-in succeeds. Two ticks,
-    because the polls of the newest one can still run. A sign-in that the watcher polls
-    no more has no part in it. The admin gets no sign-in and no workflow id."""
-    ticks = latest_invocations(names, limit=2).subquery()
-    subject = workflow_status.c.attributes["subject_id"].as_string()
-    latest = (
+    """The result of each watcher across the sign-ins of the two newest ticks that have
+    a result: a failure on one sign-in stays until a poll on that sign-in succeeds. Two
+    ticks, because the other polls of the newest one can still run. A tick that polled
+    nothing counts for none. A sign-in that the watcher polls no more has no part in it.
+    The admin gets no sign-in and no workflow id."""
+    tick = workflow_status.alias()
+    polls = (
         select(
             Run.kind,
             Run.id,
+            Run.created_at,
             (Run.state == RunState.FAILED).label("is_failed"),
             Run.failure,
             Run.failure_code,
             Run.updated_at.label("updated_at"),
+            workflow_status.c.attributes["subject_id"].as_string().label("subject"),
+            func.dense_rank()
+            .over(
+                partition_by=Run.kind,
+                order_by=(tick.c.created_at.desc(), tick.c.workflow_uuid.desc()),
+            )
+            .label("tick"),
         )
         .join(workflow_status, workflow_status.c.workflow_uuid == Run.id)
-        .where(
-            workflow_status.c.parent_workflow_id.in_(select(ticks.c.run)),
-            Run.state.in_((RunState.FINISHED, RunState.FAILED)),
-        )
-        .distinct(Run.kind, subject)
-        .order_by(Run.kind, subject, Run.created_at.desc(), Run.id.desc())
+        .join(tick, tick.c.workflow_uuid == workflow_status.c.parent_workflow_id)
+        .where(Run.kind.in_(names), Run.state.in_((RunState.FINISHED, RunState.FAILED)))
+        .subquery()
+    )
+    latest = (
+        select(polls)
+        .where(polls.c.tick <= 2)
+        .distinct(polls.c.kind, polls.c.subject)
+        .order_by(polls.c.kind, polls.c.subject, polls.c.created_at.desc(), polls.c.id.desc())
         .subquery()
     )
     poll = latest.c
@@ -292,13 +339,20 @@ async def list_latest_polls(
 async def list_watchers(
     session: AsyncSession, manifests: dict[str, spec.Manifest]
 ) -> list[schemas.WatcherRow]:
-    choices = events.list_events(manifests)
+    """Each watcher of ``manifests``, and each watcher that Druks polls until its next
+    start although ``manifests`` has it no more, so that an admin can pause it."""
+    installed = events.list_events(manifests).items()
     targets = workflow_map.list_event_targets(manifests)
     loaded = {
-        workflow.kind: workflow
-        for workflow in registry.workflow_registry.all()
-        if "watcher" in vars(workflow)
+        workflow.kind: workflow for workflow in registry.workflow_registry.all() if workflow.watcher
     }
+    names = {choice.watcher.name for _, choice in installed if choice.watcher}
+    removed = {name: workflow.watcher for name, workflow in loaded.items() if name not in names}
+    polled = [
+        (event, choice)
+        for event, choice in [*installed, *events.list_events(removed).items()]
+        if choice.watcher
+    ]
     polls = await list_latest_polls(session, list(loaded))
     keys = [
         f"workflow:{name}:{field}" for name in loaded for field in ("schedule", "schedule_enabled")
@@ -308,45 +362,36 @@ async def list_watchers(
         .outerjoin(Account, Account.id == SettingsOverride.updated_by_account_id)
         .where(SettingsOverride.key.in_(keys))
     )
-    overrides = {}
-    authors = {}
-    for setting, username in settings:
-        overrides[setting.key] = setting
-        authors[setting.key] = username
+    authors = {setting: username for setting, username in settings}
+    overrides = {setting.key: setting for setting in authors}
 
     rows = []
-    for event, choice in choices.items():
-        if not choice.watcher:
-            continue
+    for event, choice in polled:
         name = choice.watcher.name
-        workflow = loaded.get(name)
-        schedule = choice.schedule
-        pause = None
-        next_poll = None
-        if workflow:
-            schedule = await workflow.get_schedule(session, overrides=overrides)
+        row = {
+            "name": name,
+            "file": choice.watcher.file,
+            "state": "new",
+            "label": choice.label or event,
+            "service": choice.service,
+            "schedule": choice.schedule,
+            "targets": targets.get(event, []),
+            "latest_poll": polls.get(name),
+        }
+        if workflow := loaded.get(name):
+            row["state"] = "loaded"
+            row["schedule"] = await workflow.get_schedule(session, overrides=overrides)
             if await workflow.has_enabled_schedule(session, overrides=overrides):
-                next_poll = next(iter(list_next_runs(schedule, limit=1)), None)
+                row["next_poll_at"] = next(iter(list_next_runs(row["schedule"], limit=1)), None)
             else:
                 pause = overrides[f"workflow:{name}:schedule_enabled"]
-        rows.append(
-            schemas.WatcherRow.model_validate(
-                {
-                    "name": name,
-                    "file": choice.watcher.file,
-                    "label": choice.label or event,
-                    "service": choice.service,
-                    "schedule": schedule,
-                    "targets": targets.get(event, []),
-                    "is_idle": not workflow,
-                    "is_paused": bool(pause),
-                    "paused_by": authors[pause.key] if pause else None,
-                    "paused_at": pause.updated_at if pause else None,
-                    "next_poll_at": next_poll,
-                    "latest_poll": polls.get(name),
-                }
-            )
-        )
+                row["is_paused"] = True
+                row["paused_by"] = authors[pause]
+                row["paused_at"] = pause.updated_at
+        if name in removed:
+            row["state"] = "removed"
+            row["file"] = None
+        rows.append(schemas.WatcherRow.model_validate(row))
     return rows
 
 

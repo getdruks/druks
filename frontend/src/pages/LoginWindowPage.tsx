@@ -5,7 +5,7 @@ import { useSearch } from 'wouter'
 
 import { api } from '../api/client'
 import { Page } from '../components/Page'
-import { refreshDashboard } from '../lib/dashboard'
+import { refreshInbox } from '../lib/inbox'
 
 type ConnectionState = 'opening' | 'connecting' | 'connected' | 'disconnected' | 'error'
 
@@ -95,7 +95,7 @@ export function LoginWindowPage({ id }: Props) {
     setError(null)
     try {
       await api.saveBrowserProfileLoginWindow(id, opener)
-      refreshDashboard(queryClient)
+      refreshInbox(queryClient)
       window.history.back()
     } catch (caught) {
       setError(caught instanceof Error ? caught.message : String(caught))

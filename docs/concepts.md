@@ -144,12 +144,15 @@ count stays hidden.
   the notices for that profile move to **Done** for each admin.
 
 **Updates** has its own count. It does not change the number on the Inbox
-tile. You see the latest failure on each row or workflow without a row, and
-your workflows that wait for a usage limit. Open a failure to see its cause
+tile. You see the failures of your workflows and of the default account, and
+those that wait for a usage limit. Each row shows the latest failure of each
+workflow on it. A workflow without a row shows its latest failure for each
+account and for each item of a schedule. Open a failure to see its cause
 and events. If the card names a sign-in, use its link to sign in again. Select
-**Start it again** to retry the workflow. A new start clears the failure.
+**Start it again** to retry the workflow. A new start of the same work clears
+the failure. The failure also leaves the list when its row is deleted.
 When work continues after a usage limit, the wait leaves the list. A workflow
-that finished for a web chat stays in the list until you open the chat.
+that finished for a web chat stays in the list until you see it in the chat.
 
 Admins also see files that are not valid, local watchers whose events nothing
 takes, and skill collections that did not sync. Open the file to correct it
@@ -173,12 +176,14 @@ Answer a workflow question on its card. You can also open the row in
 the app or open the workflow if it has no row page. The link identifies
 the workflow and the time it asked the question. Druks checks that time
 when you answer. If the question changed, open the new one in the Inbox.
+If someone else answers the open question, its card stays, with your draft,
+until you select another item.
 For an external question, follow the link to answer at the source.
 
 After you answer, Druks shows a message, moves the question to **Done** and opens
 the next one. When nothing needs you, use **Start a workflow** to open
 Workflows or **Open Chat** to talk to an agent. To follow work in progress,
-open Activity.
+open the page of its row, of its workflow or of its chat.
 
 ## Waiting for people and systems
 

@@ -1853,7 +1853,8 @@ Druks sends these notifications:
 - **Shared browser profile signed out.** An agent in a chat, or in a step of a
   workflow, found the shared [browser profile](#browser-profiles) of a site
   signed out. Each admin gets the
-  notification, at most once a day for each profile.
+  notification, at most once a day for each profile until an admin signs in to
+  the profile again.
 
 The notification of a run's question, of its failure, or of its wait for a usage
 limit opens with a card. The card shows the app, then what the run is about, such

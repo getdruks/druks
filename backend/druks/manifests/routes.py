@@ -34,14 +34,12 @@ async def read_workflow_map(
 
 @router.get("/events", dependencies=[Depends(current_admin_account)])
 async def list_workflow_events() -> dict[str, schemas.WorkflowEventChoice]:
-    manifests, _ = await asyncio.to_thread(folder.read_folder)
-    return events.list_events(manifests)
+    return events.list_events(await folder.read_manifests())
 
 
 @router.get("/watchers", dependencies=[Depends(current_admin_account)])
 async def list_watchers(session: SessionDep) -> list[schemas.WatcherRow]:
-    manifests, _ = await asyncio.to_thread(folder.read_folder)
-    return await workflow_pages.list_watchers(session, manifests)
+    return await workflow_pages.list_watchers(session, await folder.read_manifests())
 
 
 @router.post("/files/check", dependencies=[Depends(current_admin_account)])

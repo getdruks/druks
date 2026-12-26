@@ -140,6 +140,8 @@ function Editor({ file, watcher }: { file?: string, watcher?: string }) {
   const kind = saved.data?.kind ?? preview?.kind ?? 'Workflow'
   const isReadOnly = Boolean(watcher) || (Boolean(file) && kind !== 'Workflow' && kind !== 'Step')
   const isStep = kind === 'Step'
+  const isWatcher = Boolean(watcherName) || kind === 'Watcher'
+  const list = isWatcher ? '/watchers' : '/workflows'
   const savedName = saved.data?.name
   const base = isStep ? '/workflows/steps' : '/workflows'
   const hasTabs = !isReadOnly && kind === 'Workflow'
@@ -233,7 +235,7 @@ function Editor({ file, watcher }: { file?: string, watcher?: string }) {
       await queryClient.invalidateQueries({ queryKey: ['page', ''] })
       if (check!.manifest!.kind === 'Watcher') {
         await queryClient.invalidateQueries({ queryKey: workflowEventsQuery.queryKey })
-        navigate('/workflows')
+        navigate('/watchers')
       } else navigate(`${base}/${check!.manifest!.name}`)
     } catch (caught) {
       setFailure(caught instanceof Error ? caught.message : String(caught))
@@ -246,7 +248,7 @@ function Editor({ file, watcher }: { file?: string, watcher?: string }) {
   return (<>
     <Page inset className="wf-edit-page" header={
       <>
-      <Link className="agents-crumb" href="/workflows"><ArrowLeft size={16} aria-hidden="true" />Workflows</Link>
+      <Link className="agents-crumb" href={list}><ArrowLeft size={16} aria-hidden="true" />{isWatcher ? 'Watchers' : 'Workflows'}</Link>
       <PageHeading
         title={isReadOnly ? file ?? workflowLabel(watcher!) : copy ? 'New watcher' : !file ? 'New workflow' : isStep ? `Edit ${savedName ? workflowLabel(savedName) : 'step'}` : savedName ? workflowLabel(savedName) : file}
         description={file ? draft?.description : watcherName
@@ -361,7 +363,7 @@ function Editor({ file, watcher }: { file?: string, watcher?: string }) {
             </>
             : <><CircleCheck size={16} aria-hidden="true" />Ready to save. {file ? STATE_NOTES.changed : STATE_NOTES.new}</>}</p>}
           <div>
-            <Button onClick={() => navigate(file && savedName ? `${base}/${savedName}` : '/workflows')} disabled={isBusy}>Cancel</Button>
+            <Button onClick={() => navigate(file && savedName ? `${base}/${savedName}` : list)} disabled={isBusy}>Cancel</Button>
             <Button variant="primary" onClick={() => void save()} disabled={isBusy || !check?.manifest || Boolean(problems.length) || hasRun}>Save</Button>
           </div>
         </footer>

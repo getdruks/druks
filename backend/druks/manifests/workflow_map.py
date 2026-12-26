@@ -1,5 +1,5 @@
-"""The parts of an installation and the parts that each one uses, for the map of the
-Workflows page. ``<kind>:<name>`` is the key of a part, such as ``Step:send-email``."""
+"""The parts of an installation and the parts that each one uses, for the Map page.
+``<kind>:<name>`` is the key of a part, such as ``Step:send-email``."""
 
 import asyncio
 from collections import defaultdict
@@ -258,7 +258,7 @@ async def get_workflow_map(session: AsyncSession, account: Account) -> dict[str,
             }
     listed = {}
     for key, part in parts.items():
-        part["problems"] = problems.get(part.get("file"), 0)
+        part["problems"] = len(problems.get(part.get("file"), []))
         if part["kind"] != "Service" or key in used or part["problems"]:
             listed[key] = part
     for part in listed.values():

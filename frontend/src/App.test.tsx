@@ -17,8 +17,8 @@ vi.mock('./apps', () => ({}))
 vi.mock('./api/client', () => ({
   ApiError: class extends Error {},
   api: {
-    dashboardWaiting: vi.fn(),
-    inboxItems: vi.fn(),
+    inboxWaiting: vi.fn(),
+    needsYouItems: vi.fn(),
     inboxUpdates: vi.fn(),
     inboxDone: vi.fn(),
     artifact: vi.fn(),
@@ -60,10 +60,8 @@ vi.mock('./pages/StepPage', () => ({ StepPage: ({ name }: { name: string }) => <
 vi.mock('./pages/UsagePage', () => ({ UsagePage: () => <h1>Usage report</h1> }))
 vi.mock('./pages/SchedulesPage', () => ({ SchedulesPage: () => <h1>Schedule list</h1> }))
 vi.mock('./pages/WatchersPage', () => ({ WatchersPage: () => <h1>Watchers</h1> }))
-vi.mock('./pages/WorkflowsPage', () => ({
-  WorkflowsPage: () => <h1>Workflow list</h1>,
-  MapPage: () => <h1>Map</h1>,
-}))
+vi.mock('./pages/WorkflowsPage', () => ({ WorkflowsPage: () => <h1>Workflow list</h1> }))
+vi.mock('./pages/MapPage', () => ({ MapPage: () => <h1>Map</h1> }))
 vi.mock('./pages/WorkflowPage', () => ({ WorkflowPage: ({ name }: { name: string }) => <h1>Workflow {name}</h1> }))
 vi.mock('./pages/WorkflowEditorPage', () => ({
   WorkflowEditorPage: () => <h1>Workflow editor</h1>,
@@ -206,11 +204,11 @@ beforeEach(() => {
     preferences = { ...preferences, ...changes }
     return preferences
   })
-  vi.mocked(api.inboxItems).mockReset().mockResolvedValue([])
+  vi.mocked(api.needsYouItems).mockReset().mockResolvedValue([])
   vi.mocked(api.inboxUpdates).mockReset().mockResolvedValue([])
   vi.mocked(api.inboxDone).mockReset().mockResolvedValue({ items: [], hasMore: false })
   vi.mocked(api.runEvents).mockReset().mockResolvedValue([])
-  vi.mocked(api.dashboardWaiting).mockReset().mockResolvedValue({ total: 0, byPage: {}, byApp: {} })
+  vi.mocked(api.inboxWaiting).mockReset().mockResolvedValue({ total: 0, byPage: {}, byApp: {} })
   vi.mocked(identityApi.me).mockResolvedValue(identity)
   vi.mocked(api.listApps).mockResolvedValue(roster)
   vi.mocked(api.getAppSettings).mockResolvedValue({ allowedEfforts: [], apps: [], channels: [] })
@@ -250,14 +248,14 @@ describe('Inbox', () => {
   }
   const failure = {
     run: 'digest', app: null, workflow: 'summarize-mail', title: 'Summarize mail',
-    subjectType: null, subjectId: null, parents: [], startedBy: 'schedule',
+    subjectType: null, subjectId: null, subjectLabel: null, parents: [], startedBy: 'schedule',
     startedAt: '2026-12-17T08:30:00Z', at: parkedAt, unreadNotification: 'failed',
     failure: 'Gmail refused the sign-in.', reconnect: { slug: 'gmail', title: 'Gmail' },
     provider: null, resumesAt: null, canRetry: true,
   }
   const failedPost = {
     ...failure, run: post.run, app: post.app, title: post.title, subjectType: post.subjectType,
-    subjectId: post.subjectId, parents: post.parents, workflow: null, reconnect: null, unreadNotification: null,
+    subjectId: post.subjectId, subjectLabel: post.subjectLabel, parents: post.parents, workflow: null, reconnect: null, unreadNotification: null,
   }
 
   beforeEach(() => {
@@ -291,7 +289,7 @@ describe('Inbox', () => {
   it('opens the saved approval in Done after the person answers in the Inbox', async () => {
     vi.useFakeTimers({ toFake: ['Date'] })
     vi.setSystemTime(new Date('2026-12-17T17:04:00Z'))
-    vi.mocked(api.inboxItems).mockResolvedValueOnce([post])
+    vi.mocked(api.needsYouItems).mockResolvedValueOnce([post])
     vi.mocked(api.inboxDone).mockResolvedValue({ items: [approval], hasMore: false })
     renderApp('/')
     fireEvent.click(await screen.findByRole('button', { name: 'Approve' }))
@@ -331,9 +329,9 @@ describe('Inbox', () => {
         { ...approval, id: '30', action: 'stop' },
         { ...approval, id: '29', username: null },
         {
-          id: 'login', reason: 'browser.shared_profile_signed_out', loginName: 'example.com',
-          profileId: 'site', loginExpiresAt: null, askedAt: parkedAt, unreadNotification: null,
-          body: 'The shared profile signed out.', username: account.username, doneAt: parkedAt,
+          id: 'login', reason: 'subscription.login_expiring', loginLabel: 'Anthropic',
+          profileId: null, loginExpiresAt: null, askedAt: parkedAt, unreadNotification: null,
+          body: 'Your Anthropic login expires on 03 Jan 2027.', username: account.username, doneAt: parkedAt,
         },
       ], hasMore: false })
     renderApp('/')
@@ -349,23 +347,28 @@ describe('Inbox', () => {
     fireEvent.click(screen.getByText('lee@example.com approved the post'))
     expect(screen.getByText(/lee@example.com approved it/)).toBeTruthy()
     fireEvent.click(screen.getByText('You signed in again'))
-    expect(screen.getByText('The shared profile signed out.')).toBeTruthy()
+    expect(screen.getByRole('heading', { name: 'Claude login was about to expire' })).toBeTruthy()
+    expect(screen.getByText('Your Anthropic login expires on 03 Jan 2027.')).toBeTruthy()
     expect(screen.getByText(/You signed in again on/)).toHaveProperty('dateTime', parkedAt)
+    expect(screen.getByText(/^Sent on/)).toBeTruthy()
   })
 
   it('counts Updates separately and opens only the selected notice', async () => {
+    vi.useFakeTimers({ toFake: ['Date'] })
+    vi.setSystemTime(new Date('2026-12-17T17:00:00Z'))
+    const waiting = { ...failedPost, failure: null, provider: 'Anthropic', resumesAt: '2026-12-17T19:00:00Z', canRetry: false }
     vi.mocked(api.inboxUpdates).mockResolvedValue([
-      { ...failedPost, failure: null, provider: 'Anthropic', resumesAt: '2026-12-17T19:00:00Z', canRetry: false },
-      failure,
+      waiting, failure, { ...waiting, run: 'weekly', resumesAt: '2026-12-20T19:00:00Z' },
     ])
     renderApp('/')
-    const tab = await screen.findByRole('tab', { name: 'Updates 2' })
+    const tab = await screen.findByRole('tab', { name: 'Updates 3' })
     expect(screen.getByRole('tab', { name: 'Needs you' })).toBeTruthy()
     expect(screen.getByRole('link', { name: 'Inbox' }).textContent).toBe('Inbox')
     fireEvent.click(tab)
     const list = within(screen.getByRole('tabpanel'))
     expect(list.getByText('Waits for the usage limit of Claude, until 19:00')).toBeTruthy()
-    await waitFor(() => expect(screen.getByRole('link', { name: 'Open the workflow' }).getAttribute('href'))
+    expect(list.getByText('Waits for the usage limit of Claude, until Sun 20 Dec, 19:00')).toBeTruthy()
+    await waitFor(() => expect(screen.getByRole('link', { name: 'Open the post' }).getAttribute('href'))
       .toBe('/marketing/post/4?run=review'))
     expect(list.getByLabelText('Not read')).toBeTruthy()
     expect(api.markNotificationRead).not.toHaveBeenCalled()
@@ -422,7 +425,7 @@ describe('Inbox', () => {
     vi.mocked(api.inboxUpdates).mockResolvedValue([
       { file: 'rotate.yaml', kind: 'Workflow', at: parkedAt, title: 'Rotate keys', problems: ['Missing name.', 'Missing steps.'] },
       { file: 'incident.yaml', kind: 'Watcher', at: parkedAt, title: 'Incidents', problems: [] },
-      { collection: 'shared', at: parkedAt, title: 'Shared', syncFailure: 'Offline.', unreadNotification: null },
+      { collection: 'shared', at: parkedAt, title: 'Shared', syncFailure: 'Offline.' },
     ])
     renderApp('/')
     fireEvent.click(await screen.findByRole('tab', { name: 'Updates 3' }))
@@ -430,10 +433,10 @@ describe('Inbox', () => {
     const file = screen.getByRole('heading', { name: 'The file is not valid' }).closest('section')!
     expect(within(file).getAllByRole('listitem').map(item => item.textContent)).toEqual(['Missing name.', 'Missing steps.'])
     expect(screen.getByRole('link', { name: 'Open the file' }).getAttribute('href')).toBe('/workflows/edit?file=rotate.yaml')
-    fireEvent.click(screen.getByText('Does not run. No workflow takes its event.'))
+    fireEvent.click(screen.getByText('Does not run. Nothing takes its event.'))
     expect(screen.getByRole('link', { name: 'Open the file' }).getAttribute('href')).toBe('/workflows/edit?file=incident.yaml')
     fireEvent.click(screen.getByText('Did not sync. Offline.'))
-    expect(screen.getByText('A push to Shared did not update its skills, so they stay as they were. Offline.')).toBeTruthy()
+    expect(screen.getByText('Druks could not sync Shared, so its skills stay as they were. Offline.')).toBeTruthy()
     expect(screen.getByRole('link', { name: 'Open Skills' }).getAttribute('href')).toBe('/settings/skills')
     expect(api.markNotificationRead).not.toHaveBeenCalled()
   })
@@ -441,8 +444,8 @@ describe('Inbox', () => {
   it('answers the selected question of six and opens its successor on the same row', async () => {
     const first = { ...post, run: 'cover', question: 'Check the cover' }
     const rest = ['text', 'sound', 'link', 'date'].map((run) => ({ ...post, run, question: `Check the ${run}` }))
-    vi.mocked(api.inboxItems).mockResolvedValueOnce([first, post, ...rest]).mockResolvedValue([first, ...rest])
-    vi.mocked(api.dashboardWaiting)
+    vi.mocked(api.needsYouItems).mockResolvedValueOnce([first, post, ...rest]).mockResolvedValue([first, ...rest])
+    vi.mocked(api.inboxWaiting)
       .mockResolvedValueOnce({ total: 6, byPage: {}, byApp: { marketing: 1 } })
       .mockResolvedValue({ total: 5, byPage: {}, byApp: { marketing: 1 } })
     renderApp('/')
@@ -469,8 +472,25 @@ describe('Inbox', () => {
     expect(window.location.pathname).toBe('/')
   })
 
+  it('keeps the open question and its draft when it leaves the list without an answer from the person', async () => {
+    vi.mocked(api.needsYouItems).mockResolvedValue([post, { ...post, run: 'text', question: 'Check the text' }])
+    const client = renderApp('/')
+    fireEvent.click(await screen.findByRole('button', { name: 'Request changes' }))
+    fireEvent.change(screen.getByLabelText('What must change?'), { target: { value: 'Use the new title.' } })
+
+    vi.mocked(api.needsYouItems).mockResolvedValue([{ ...post, run: 'text', question: 'Check the text' }])
+    await act(async () => { await client.invalidateQueries({ queryKey: ['inbox'] }) })
+
+    expect(await screen.findByText('This question no longer waits for an answer.')).toBeTruthy()
+    expect(screen.getByRole('heading', { name: 'Approve this post?' })).toBeTruthy()
+    expect(screen.getByLabelText('What must change?')).toHaveProperty('value', 'Use the new title.')
+    fireEvent.click(screen.getByText('Check the text'))
+    await screen.findByRole('heading', { name: 'Check text?' })
+    expect(screen.queryByText('This question no longer waits for an answer.')).toBeNull()
+  })
+
   it('marks just the open question as read and leaves questions without a notice unmarked', async () => {
-    vi.mocked(api.inboxItems).mockResolvedValue([
+    vi.mocked(api.needsYouItems).mockResolvedValue([
       { ...post, run: 'cover', question: 'Check the cover', unreadNotification: 'cover-notice' },
       { ...post, unreadNotification: 'post-notice' },
       { ...post, run: 'text', question: 'Check the text' },
@@ -487,13 +507,13 @@ describe('Inbox', () => {
 
   it('keeps the login warning and both counts after a read, until the login connects', async () => {
     const warning = {
-      id: 'login', reason: 'subscription.login_expiring' as const, loginName: 'Anthropic',
+      id: 'login', reason: 'subscription.login_expiring' as const, loginLabel: 'Anthropic',
       loginExpiresAt: '2027-01-03T08:00:00Z', profileId: null, askedAt: '2026-12-31T08:00:00Z',
       unreadNotification: 'login',
       body: 'Your Anthropic login expires on 03 Jan 2027 at 08:00 UTC. Reconnect it in Settings → Providers before then.',
     }
-    vi.mocked(api.inboxItems).mockResolvedValue([post, warning])
-    vi.mocked(api.dashboardWaiting).mockResolvedValue({ total: 2, byPage: {}, byApp: { marketing: 1 } })
+    vi.mocked(api.needsYouItems).mockResolvedValue([post, warning])
+    vi.mocked(api.inboxWaiting).mockResolvedValue({ total: 2, byPage: {}, byApp: { marketing: 1 } })
     const client = renderApp('/')
     const list = within(await screen.findByRole('tabpanel'))
     const item = within(list.getByRole('button', { name: /Claude login expires on 3 Jan/ }))
@@ -514,9 +534,9 @@ describe('Inbox', () => {
     expect(screen.queryByLabelText('Not read')).toBeNull()
 
     fireEvent.click(screen.getByRole('link', { name: 'Open Providers' }))
-    vi.mocked(api.inboxItems).mockResolvedValue([{ ...post, unreadNotification: 'next' }])
-    vi.mocked(api.dashboardWaiting).mockResolvedValue({ total: 1, byPage: {}, byApp: { marketing: 1 } })
-    await act(async () => { await client.invalidateQueries({ queryKey: ['dashboard'] }) })
+    vi.mocked(api.needsYouItems).mockResolvedValue([{ ...post, unreadNotification: 'next' }])
+    vi.mocked(api.inboxWaiting).mockResolvedValue({ total: 1, byPage: {}, byApp: { marketing: 1 } })
+    await act(async () => { await client.invalidateQueries({ queryKey: ['inbox'] }) })
     const inbox = await screen.findByRole('link', { name: 'Inbox, 1 waiting on you' })
     expect(vi.mocked(api.markNotificationRead).mock.calls.map(([id]) => id)).toEqual(['login'])
     fireEvent.click(inbox)
@@ -525,13 +545,13 @@ describe('Inbox', () => {
   })
 
   it('links a disconnected subscription and a signed-out profile to their own pages', async () => {
-    vi.mocked(api.inboxItems).mockResolvedValue([
+    vi.mocked(api.needsYouItems).mockResolvedValue([
       {
-        id: 'plan', reason: 'subscription.disconnected', loginName: 'OpenAI', loginExpiresAt: null,
+        id: 'plan', reason: 'subscription.disconnected', loginLabel: 'OpenAI', loginExpiresAt: null,
         profileId: null, askedAt: parkedAt, unreadNotification: null, body: 'Your subscription is disconnected.',
       },
       {
-        id: 'profile', reason: 'browser.shared_profile_signed_out', loginName: 'atlas.example',
+        id: 'profile', reason: 'browser.shared_profile_signed_out', loginLabel: 'atlas.example',
         profileId: 'atlas', loginExpiresAt: null, askedAt: parkedAt, unreadNotification: null,
         body: 'An agent found the shared browser profile for atlas.example signed out. Log in to it again.',
       },
@@ -548,7 +568,7 @@ describe('Inbox', () => {
     ['Request changes', 'request_changes', 'Use the new title.', 'Changes requested for Launch video.'],
     ['Reject', 'stop', '', 'Launch video rejected.'],
   ])('sends %s from the question card', async (action, control, note, message) => {
-    vi.mocked(api.inboxItems).mockResolvedValueOnce([post])
+    vi.mocked(api.needsYouItems).mockResolvedValueOnce([post])
     renderApp('/')
     fireEvent.click(await screen.findByRole('button', { name: action }))
     if (note) {
@@ -562,7 +582,7 @@ describe('Inbox', () => {
   })
 
   it('opens the chat of the question and reads the list again on return', async () => {
-    vi.mocked(api.inboxItems).mockResolvedValueOnce([{
+    vi.mocked(api.needsYouItems).mockResolvedValueOnce([{
       id: 'message', conversation: 'chat-one', title: 'Which repository?', askedAt: parkedAt,
     }])
     renderApp('/')
@@ -577,7 +597,7 @@ describe('Inbox', () => {
   it('shows the time today, Yesterday and the day for older questions', async () => {
     vi.useFakeTimers({ toFake: ['Date'] })
     vi.setSystemTime(new Date('2026-12-19T18:00:00Z'))
-    vi.mocked(api.inboxItems).mockResolvedValue([
+    vi.mocked(api.needsYouItems).mockResolvedValue([
       { ...post, run: 'today', askedAt: '2026-12-19T17:31:00Z', app: null,
         subjectType: null, subjectId: null, subjectLabel: null, parents: [] },
       { ...post, run: 'yesterday', askedAt: '2026-12-18T07:15:00Z' },
@@ -593,7 +613,7 @@ describe('Inbox', () => {
 
   it('shows only the list or the selected card on a narrow screen', async () => {
     setViewport(390)
-    vi.mocked(api.inboxItems).mockResolvedValue([post])
+    vi.mocked(api.needsYouItems).mockResolvedValue([post])
     renderApp('/')
     fireEvent.click(await screen.findByText('Launch video'))
     await screen.findByRole('heading', { name: 'Approve this post?' })
@@ -656,7 +676,7 @@ describe('personal dock', () => {
     expect(dockLinks()).not.toContain('Notes')
   })
 
-  it('shows the first five available pins and leaves the other apps out after a removal', async () => {
+  it('shows the first five available pins and gives the place of a removed one to the next pin', async () => {
     vi.mocked(api.listApps).mockResolvedValue(sevenApps)
     preferences.dockApps = ['sales', 'notes', 'orders', 'tasks', 'headless', 'reports', 'external']
     const save = vi.mocked(api.updatePersonalSettings).mockClear()
@@ -675,10 +695,12 @@ describe('personal dock', () => {
     fireEvent.click(list.getByRole('button', { name: 'Keep Notes in the dock', pressed: true }))
     await list.findByRole('button', { name: 'Keep Notes in the dock', pressed: false })
     expect(save).toHaveBeenCalledTimes(1)
-    await waitFor(() => expect(pin.hasAttribute('aria-disabled')).toBe(false))
+    expect(preferences.dockApps).toEqual(['sales', 'orders', 'tasks', 'headless', 'reports', 'external'])
 
     await reloadDock()
-    expect(dockLinks()).toEqual(['Inbox', 'Chat', 'Activity', 'Studio', 'Sales', 'Orders', 'Tasks', 'Headless', settingsLink])
+    expect(dockLinks()).toEqual([
+      'Inbox', 'Chat', 'Activity', 'Studio', 'Sales', 'Orders', 'Tasks', 'Headless', 'Reports', settingsLink,
+    ])
   })
 
   it('adds an app at the end from the line above its title', async () => {
@@ -745,14 +767,14 @@ describe('personal dock', () => {
     ])
   })
 
-  it('lets a person with four visible pins replace an unavailable app with a fifth pin', async () => {
+  it('keeps an unavailable app when a person with four visible pins adds a fifth', async () => {
     vi.mocked(api.listApps).mockResolvedValue(sevenApps)
     preferences.dockApps = ['absent', 'headless', 'orders', 'notes', 'tasks']
     renderApp('/sales')
     const list = openAllApps()
     fireEvent.click(await list.findByRole('button', { name: 'Keep Sales in the dock', pressed: false }))
     await list.findByRole('button', { name: 'Keep Sales in the dock', pressed: true })
-    expect(preferences.dockApps).toEqual(['headless', 'orders', 'notes', 'tasks', 'sales'])
+    expect(preferences.dockApps).toEqual(['absent', 'headless', 'orders', 'notes', 'tasks', 'sales'])
   })
 
   it('keeps the other pins, and the app that is not available in its place, when adding a search result', async () => {
@@ -861,7 +883,7 @@ describe('personal dock', () => {
 describe('command center navigation', () => {
   it('labels the pinned and temporary tiles with their own waiting counts', async () => {
     preferences.dockApps = ['external']
-    vi.mocked(api.dashboardWaiting).mockResolvedValue({
+    vi.mocked(api.inboxWaiting).mockResolvedValue({
       total: 7, byApp: { notes: 5, external: 2 }, byPage: { '/notes/history': 5 },
     })
     renderApp('/notes')
@@ -872,7 +894,7 @@ describe('command center navigation', () => {
   })
 
   it('shows each nonzero page count from the dock request in the app column', async () => {
-    vi.mocked(api.dashboardWaiting).mockResolvedValue({
+    vi.mocked(api.inboxWaiting).mockResolvedValue({
       total: 3, byApp: { notes: 2, external: 1 }, byPage: { '/notes/history': 2 },
     })
     renderApp('/notes')
@@ -880,11 +902,11 @@ describe('command center navigation', () => {
 
     expect(await pages.findByRole('link', { name: 'History, 2 waiting on you' })).toBeTruthy()
     expect(pages.getByRole('link', { name: 'Overview' }).textContent).toBe('Overview')
-    expect(api.dashboardWaiting).toHaveBeenCalledTimes(1)
+    expect(api.inboxWaiting).toHaveBeenCalledTimes(1)
   })
 
   it('shows the count for the app home path on Overview', async () => {
-    vi.mocked(api.dashboardWaiting).mockResolvedValue({
+    vi.mocked(api.inboxWaiting).mockResolvedValue({
       total: 3, byApp: { notes: 3 }, byPage: { '/notes': 1, '/notes/history': 2 },
     })
     renderApp('/notes/history')
@@ -896,7 +918,7 @@ describe('command center navigation', () => {
   it('increases the Inbox and app counts on the next 30-second poll', async () => {
     vi.useFakeTimers()
     preferences.dockApps = ['notes']
-    vi.mocked(api.dashboardWaiting)
+    vi.mocked(api.inboxWaiting)
       .mockResolvedValueOnce({ total: 2, byApp: { notes: 1, external: 1 }, byPage: { '/notes': 1 } })
       .mockResolvedValue({ total: 3, byApp: { notes: 2, external: 1 }, byPage: { '/notes': 2 } })
     await act(async () => { renderApp() })
@@ -913,7 +935,7 @@ describe('command center navigation', () => {
 
   it('removes both counts after the person answers the last request in an app', async () => {
     const parkedAt = '2026-09-01T00:00:00Z'
-    vi.mocked(api.dashboardWaiting).mockResolvedValueOnce({ total: 1, byApp: { notes: 1 }, byPage: { '/notes': 1 } })
+    vi.mocked(api.inboxWaiting).mockResolvedValueOnce({ total: 1, byApp: { notes: 1 }, byPage: { '/notes': 1 } })
     vi.mocked(api.getGate).mockResolvedValue({
       run: 'review', gate: 'review', parkedAt, artifact: null,
       ask: { presentation: 'in_app', controls: [{ id: 'approve', label: 'Approve', note_required: false }] },
@@ -948,7 +970,7 @@ describe('command center navigation', () => {
   })
 
   it('opens the Inbox from the dock with the count, the mark alone and no column', async () => {
-    vi.mocked(api.dashboardWaiting).mockResolvedValue({ total: 7, byApp: { notes: 5 }, byPage: { '/notes/history': 5 } })
+    vi.mocked(api.inboxWaiting).mockResolvedValue({ total: 7, byApp: { notes: 5 }, byPage: { '/notes/history': 5 } })
     renderApp('/events')
     const sidebar = within(screen.getByRole('complementary', { name: 'Druks navigation' }))
     const dock = sidebar.getByRole('navigation', { name: 'Dock' })

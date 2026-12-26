@@ -25,12 +25,7 @@ from .exceptions import ManifestError
 FOLDER_LOCK = "manifests"
 
 
-def read_folder() -> tuple[dict[str, spec.Manifest], dict[str, int]]:
-    manifests, problems = read_manifest_files()
-    return manifests, {name: len(messages) for name, messages in problems.items()}
-
-
-def read_manifest_files() -> tuple[dict[str, spec.Manifest], dict[str, list[str]]]:
+def read_folder() -> tuple[dict[str, spec.Manifest], dict[str, list[str]]]:
     """Local manifests by file name and the watchers of services by absolute path. Then the
     problems of each invalid file, by file name. A file with the right shape is
     invalid too when a name in it is taken or points to nothing. A file that is no UTF-8
@@ -63,6 +58,13 @@ def read_manifest_files() -> tuple[dict[str, spec.Manifest], dict[str, list[str]
     return {str(path): part for path, part in manifests.items()}, problems
 
 
+async def read_manifests() -> dict[str, spec.Manifest]:
+    """The manifests of ``read_folder``. The check of each file takes long enough to block
+    the other requests, so it runs in a thread."""
+    manifests, _ = await asyncio.to_thread(read_folder)
+    return manifests
+
+
 def get_identity(text: str) -> tuple[str | None, str | None]:
     """The ``kind`` and the ``name`` that ``text`` gives, with no check of the text. Each is
     ``None`` when the text does not give it."""
@@ -86,7 +88,7 @@ def get_identities(files: Iterable[str]) -> dict[str, tuple[str | None, str | No
 
 
 def list_files() -> list[dict]:
-    """Each Workflow file by file name, then each workflow whose file is gone.
+    """Each Workflow file by file name, then each workflow whose file is deleted.
     An invalid file appears only if it names a workflow that this process runs.
     Each entry has three keys.
 
@@ -100,7 +102,7 @@ def list_files() -> list[dict]:
 
     ``workflow`` is the workflow that this process runs, or else the workflow of the
     file."""
-    manifests, invalid = read_folder()
+    manifests, problems = read_folder()
     step_files = {
         manifest.name: manifest for manifest in manifests.values() if manifest.kind == "Step"
     }
@@ -112,18 +114,18 @@ def list_files() -> list[dict]:
     }
     files = []
     for file_name, manifest in manifests.items():
-        if file_name in invalid:
+        if file_name in problems:
             continue
         if manifest.kind == "Workflow" and manifest.name in loaded:
             running = loaded[manifest.name]
-            same = manifest.get_fingerprint(step_files) == running._fingerprint
-            state = "loaded" if same else "changed"
+            is_changed = manifest.get_fingerprint(step_files) != running._fingerprint
+            state = "changed" if is_changed else "loaded"
             files.append({"file": file_name, "workflow": running.manifest, "state": state})
         elif manifest.kind == "Workflow":
             files.append({"file": file_name, "workflow": manifest, "state": "new"})
-    for file_name, (kind, name) in get_identities(invalid).items():
-        # A file that gives no kind can be a Workflow file.
-        if kind in (None, "Workflow") and name in loaded:
+    for file_name, (kind, name) in get_identities(problems).items():
+        # A broken file can hide its kind. The name of a loaded workflow then tells it.
+        if name in loaded and (not kind or kind == "Workflow"):
             files.append({"file": file_name, "workflow": loaded[name].manifest, "state": "invalid"})
     files.sort(key=lambda file: file["file"])
     names = {file["workflow"].name for file in files}
@@ -338,8 +340,8 @@ async def remove_file(file_name: str) -> None:
         kind, _ = get_identity(path.read_text())
         if kind and kind != "Workflow":
             raise ManifestError("kind: Delete only a Workflow file here.")
-        _, invalid = await asyncio.to_thread(read_folder)
-        if file_name not in invalid:
+        _, problems = await asyncio.to_thread(read_folder)
+        if file_name not in problems:
             others = [
                 other
                 for other in sorted(folder.glob("*.yaml"))

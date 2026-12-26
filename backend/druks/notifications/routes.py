@@ -1,4 +1,4 @@
-from fastapi import APIRouter, Depends, HTTPException, Query
+from fastapi import APIRouter, Depends, HTTPException
 
 from druks.accounts.dependencies import current_account
 from druks.accounts.models import Account
@@ -30,17 +30,6 @@ external_router = APIRouter(prefix="/_external/notifications", tags=["notificati
 @router.get("/channels", response_model=list[ChannelResponse])
 async def list_channels(account: Account = Depends(current_account)) -> list[dict]:
     return await SlackChannel.list_rooms(account=account)
-
-
-@router.get("", response_model=list[NotificationResponse])
-async def list_notifications(
-    session: SessionDep,
-    account: Account = Depends(current_account),
-    limit: int = Query(50, ge=1, le=500),
-) -> list[Notification]:
-    return await Notification.list_for_account(
-        session, account.id, workflows=await account.list_workflow_names(), limit=limit
-    )
 
 
 # Declared after the /channels route: declaration order is match order, so the id match

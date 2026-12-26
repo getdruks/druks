@@ -214,16 +214,25 @@ async def test_invalid_grant_queues_a_notification_to_the_subscription_s_account
 ):
     connection = await _seed_claude(expires_at=_NOW - timedelta(minutes=1))
     account_id = connection.account_id
+    # The notice of the disconnected login replaces the warning that it expires.
+    await Notification.create(
+        druks_db,
+        account_id=account_id,
+        reason="subscription.login_expiring",
+        body="Your login expires.",
+        subscription_id=connection.id,
+    )
     _mock_post(monkeypatch, _resp(400, {"error": "invalid_grant"}))
 
     await AnthropicProvider.rotate_token(druks_db, connection.id, now=_NOW)
 
     [notification] = await druks_db.scalars(
-        select(Notification).where(Notification.account_id == account_id)
+        select(Notification).where(
+            Notification.account_id == account_id, Notification.resolved_at.is_(None)
+        )
     )
     assert notification.reason == "subscription.disconnected"
     assert notification.subscription_id == connection.id
-    assert notification.login_name == "Anthropic"
     assert "Anthropic" in notification.body
     queued = await druks_db.scalar(
         select(workflow_status.c.queue_name).where(
@@ -270,7 +279,10 @@ async def test_a_reconnect_is_warned_again_when_its_own_end_nears(druks_db):
     account_id = connection.account_id
     await tasks.warn_before_logins_expire._function()
 
-    await _seed_claude(refresh_token_expires_at=Base.utc_now() + timedelta(days=1))
+    reconnected = await _seed_claude(refresh_token_expires_at=Base.utc_now() + timedelta(days=1))
+    # A sign-in resolves the open warning.
+    account = await druks_db.get(Account, account_id)
+    await Notification.resolve_notices(druks_db, account=account, subscription_id=reconnected.id)
     await tasks.warn_before_logins_expire._function()
 
     assert len(await _login_warnings(account_id)) == 2
@@ -957,7 +969,7 @@ async def test_the_cron_requests_refreshes_after_a_rotation(monkeypatch, druks_d
     calls = _mock_post(monkeypatch, _resp(200, _REFRESHED))
     refreshes = _mock_refreshes(monkeypatch)
 
-    await tasks._refresh()
+    await tasks.refresh_tokens._function()
 
     assert [call["url"] for call in calls] == [
         AnthropicProvider._TOKEN_URL,
@@ -1123,8 +1135,7 @@ async def test_the_rotation_tick_passes_a_setup_token_without_a_word(monkeypatch
     calls = _mock_post(monkeypatch, _resp(200, _REFRESHED))
 
     with caplog.at_level(logging.INFO, logger="druks.core.tasks"):
-        report = await tasks._refresh()
+        await tasks.refresh_tokens._function()
 
-    assert [result["action"] for result in report["results"]] == ["no_refresh_token"]
     assert calls == []
     assert [record.message for record in caplog.records] == []

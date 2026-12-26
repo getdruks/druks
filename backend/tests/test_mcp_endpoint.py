@@ -820,8 +820,8 @@ async def test_cancel_run_is_destructive_but_repeatable(app, pat_token, druks_db
     active = await seed_note_run(druks_db, note=item, state="running")
     done_item = await make_test_note()
     done = await seed_note_run(druks_db, note=done_item, state="finished")
-    gone_item = await make_test_note()
-    gone = await seed_note_run(druks_db, note=gone_item, state="cancelled")
+    cancelled_item = await make_test_note()
+    already_cancelled = await seed_note_run(druks_db, note=cancelled_item, state="cancelled")
 
     async with live(app), _client(app, pat_token) as client:
         cancelled = (
@@ -831,7 +831,7 @@ async def test_cancel_run_is_destructive_but_repeatable(app, pat_token, druks_db
         assert cancels == [{"id": active.id, "failure": "wrong branch"}]
 
         repeat = (
-            await client.call_tool("cancel_run", {"run": gone.id, "reason": "again"})
+            await client.call_tool("cancel_run", {"run": already_cancelled.id, "reason": "again"})
         ).structured_content
         assert repeat["result"] == "already_cancelled"
 
@@ -1035,7 +1035,9 @@ async def test_a_start_outside_an_operators_agent_turn_needs_no_confirmation(
     await druks_db.commit()
     token = current_conversation_id.set(conversation.id if source != "page" else None)
     if source == "workflow":
-        parent = current_workflow.set(SimpleNamespace(workflow_id="parent"))
+        workflow = Workflow()
+        workflow._workflow_id = "parent"
+        parent = current_workflow.set(workflow)
     try:
         run_id = await RunTask.start(subject=None, account_id=account.id, task="Check", item=None)
     finally:

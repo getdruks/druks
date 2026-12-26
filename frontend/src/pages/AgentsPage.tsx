@@ -1,6 +1,6 @@
 import { useState } from 'react'
 import { useQuery } from '@tanstack/react-query'
-import { Bot, Ellipsis, Lock, Plus, Search, Users } from 'lucide-react'
+import { Bot, Ellipsis, Lock, Plus, Users } from 'lucide-react'
 import { Link } from 'wouter'
 
 import { api } from '../api/client'
@@ -11,6 +11,7 @@ import { Menu } from '../components/Menu'
 import { Page } from '../components/Page'
 import { PageHeading } from '../components/PageHeading'
 import { RelTime } from '../components/RelTime'
+import { SearchField } from '../components/SearchField'
 import { agentExamples, canEditAgent } from '../lib/agents'
 import { initials, money } from '../lib/format'
 import { harnessLabel, payerLabel } from '../lib/harnessDisplay'
@@ -42,10 +43,7 @@ export function AgentsPage({ account }: { account: Account }) {
         icon={<Bot size={20} />}
         actions={agents.length > 0 && (
           <>
-            <label className="druks-field druks-field--compact agents-search">
-              <Search size={16} aria-hidden="true" />
-              <input type="search" aria-label="Search agents" placeholder="Search agents" value={search} onChange={(event) => setSearch(event.target.value)} />
-            </label>
+            <SearchField label="Search agents" value={search} onChange={setSearch} />
             <Link className="druks-button druks-button--primary druks-button--compact" href="/agents/new"><Plus size={16} aria-hidden="true" />New agent</Link>
           </>
         )}

@@ -354,7 +354,7 @@ async def test_a_conversation_of_another_account_is_refused(druks_db, tmp_path):
     with header_client(tmp_path) as client:
         refusals = [
             client.get(path, headers=headers).json()
-            for path in ("/api/notifications", "/api/field_notes/notes")
+            for path in ("/api/inbox/needs-you", "/api/field_notes/notes")
         ]
 
     refusal = {"error": "HTTP_404", "detail": "Conversation not found."}

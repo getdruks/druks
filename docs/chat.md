@@ -182,8 +182,8 @@ The run reports in the conversation: see
 [Read replies and tool calls](#read-replies-and-tool-calls). Its status shows there and
 follows the run. A run that reports no status, such as a task of your own, shows a line
 while it runs. When the run waits for an approval, the agent asks you in the
-conversation: see [Agent access](#agent-access). You can also follow the workflow
-in Activity and answer its questions in the [Inbox](concepts.md#inbox).
+conversation: see [Agent access](#agent-access). You can also answer its questions
+in the [Inbox](concepts.md#inbox).
 
 When the run starts, every step is done. In its next reply, the agent asks
 **What next?** with three choices:
@@ -346,7 +346,7 @@ for `start_conversation`. Other tools run as in Chat.
 The preview stays out of Chat's list, agent activity and weekly cost, and the
 agent page's chats and waiting work. It also stays out of access warnings, delete
 counts, channel routing, and reminders. Its turns still have cost records. Its runs
-can report into the preview and remain in Activity. The Inbox lists their open questions.
+can report into the preview. The Inbox lists their open questions.
 
 ### Save or delete an agent
 
@@ -356,7 +356,7 @@ dialog counts everyone's conversations, schedules, and live runs.
 A delete stops running, waiting, and queued runs, live chat turns, and schedules.
 The agent, its conversations, and its schedules keep their rows and links with a
 `deleted_at` timestamp. They leave all lists and lookups. Reminders send nothing
-into a deleted conversation. Runs stay in Activity. Their reports start no chat turn.
+into a deleted conversation. Runs keep their pages. Their reports start no chat turn.
 Druks refuses new messages and run retries for a deleted conversation. An open Chat
 page shows that the agent was deleted. Its messages and files are no longer available.
 The Slack channel, the WhatsApp number, the agent name, and its slug become free. There is
@@ -1240,8 +1240,9 @@ When the agent finds that the site signed the profile out, it calls
 `browser_sign_in` with the address of the page that it needs. The browser stays
 open. On the person's own profile, the profile becomes Stale. The reply then
 shows the card with **Sign in**. A shared profile does not change. The admins
-get a notification, at most one a day for each profile. Its link opens the
-login window of the profile. The agent tells the person so. The person can also
+get a notification, at most one a day for each profile until an admin signs in
+to the profile again. Its link opens the login window of the profile. The agent
+tells the person so. The person can also
 make a profile of their own with **New profile**.
 
 Only a signed-in person gets a browser: in the web chat, and in a channel where

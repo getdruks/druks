@@ -16,7 +16,7 @@ from druks.accounts.dependencies import current_account, current_session_account
 from druks.accounts.enums import Role
 from druks.accounts.models import Account
 from druks.apps import App, loader
-from druks.durable import engine
+from druks.durable import Run, engine
 from druks.durable.dbos_state import workflow_status
 from druks.manifests.datastructures import WatchedCard
 from druks.manifests.exceptions import WatcherNotConnectedError
@@ -216,7 +216,7 @@ async def test_updates_show_each_problem_until_the_file_is_valid(manifests, tmp_
     step = manifests / "half-a-step.yaml"
     step.write_text("kind: Step\nname: half-a-step\n")
     async with asgi_client(header_app(tmp_path)) as client:
-        items = (await client.get("/api/dashboard/updates", headers=ADMIN)).json()
+        items = (await client.get("/api/inbox/updates", headers=ADMIN)).json()
         by_file = {item["file"]: item for item in items}
         assert by_file[step.name]["kind"] == "Step"
         item = by_file[file.name]
@@ -224,7 +224,7 @@ async def test_updates_show_each_problem_until_the_file_is_valid(manifests, tmp_
         assert any("stops" in problem for problem in item["problems"])
         file.write_text(SCAN)
         step.unlink()
-        assert (await client.get("/api/dashboard/updates", headers=ADMIN)).json() == []
+        assert (await client.get("/api/inbox/updates", headers=ADMIN)).json() == []
 
 
 async def test_only_admins_see_an_idle_watcher_until_a_workflow_takes_its_event(
@@ -233,14 +233,18 @@ async def test_only_admins_see_an_idle_watcher_until_a_workflow_takes_its_event(
     (manifests / "watch.yaml").write_text(BOUNCES)
     member = {IDENTITY_HEADER: "member@example.com"}
     async with asgi_client(header_app(tmp_path)) as client:
-        [item] = (await client.get("/api/dashboard/updates", headers=ADMIN)).json()
+        [item] = (await client.get("/api/inbox/updates", headers=ADMIN)).json()
         assert (item["file"], item["kind"], item["problems"]) == ("watch.yaml", "Watcher", [])
-        assert (await client.get("/api/dashboard/updates", headers=member)).json() == []
+        (manifests / "watch.yaml").write_text(BOUNCES + "stops: 1\n")
+        [item] = (await client.get("/api/inbox/updates", headers=ADMIN)).json()
+        assert item["problems"]
+        (manifests / "watch.yaml").write_text(BOUNCES)
+        assert (await client.get("/api/inbox/updates", headers=member)).json() == []
 
         (manifests / "scan.yaml").write_text(
             SCAN.replace("onDemand: true", "onEvent: {mailgun.bounced: {}}")
         )
-        assert (await client.get("/api/dashboard/updates", headers=ADMIN)).json() == []
+        assert (await client.get("/api/inbox/updates", headers=ADMIN)).json() == []
 
 
 async def test_updates_offer_the_revoked_sign_in_that_the_workflow_used(
@@ -272,7 +276,7 @@ async def test_updates_offer_the_revoked_sign_in_that_the_workflow_used(
     )
 
     async with asgi_client(header_app(tmp_path)) as client:
-        [item] = (await client.get("/api/dashboard/updates", headers=ADMIN)).json()
+        [item] = (await client.get("/api/inbox/updates", headers=ADMIN)).json()
     assert item["reconnect"] == {"slug": "gmail", "title": "Gmail"}
 
 
@@ -409,10 +413,10 @@ async def test_a_failed_poll_stays_until_the_same_sign_in_succeeds(
     first = Connection(gmail, VaultSecret(id="first", identity={}))
     second = Connection(gmail, VaultSecret(id="second", identity={}))
     # The watcher polls this sign-in no more, so its failure leaves with its tick.
-    gone = Connection(gmail, VaultSecret(id="gone", identity={}))
+    deleted = Connection(gmail, VaultSecret(id="deleted", identity={}))
     kind = "gmail-new-emails"
     await seed_tick(
-        druks_db, kind, 1, await seed_run(druks_db, kind=kind, subject=gone, state="failed")
+        druks_db, kind, 1, await seed_run(druks_db, kind=kind, subject=deleted, state="failed")
     )
     failed = await seed_run(druks_db, kind=kind, subject=first, state="failed")
     failed.failure_code = WatcherNotConnectedError.code
@@ -424,6 +428,9 @@ async def test_a_failed_poll_stays_until_the_same_sign_in_succeeds(
         await seed_run(druks_db, kind=kind, subject=second, state="finished"),
     )
     await druks_db.refresh(failed, ["updated_at"])
+    # A tick that polls nothing takes no result away.
+    for position in (3, 4):
+        await seed_tick(druks_db, kind, position)
 
     async with asgi_client(api) as client:
         rows = (await client.get("/api/workflows/watchers", headers=ADMIN)).json()
@@ -435,7 +442,7 @@ async def test_a_failed_poll_stays_until_the_same_sign_in_succeeds(
         assert datetime.fromisoformat(poll["updatedAt"]) == failed.updated_at
 
         await seed_tick(
-            druks_db, kind, 3, await seed_run(druks_db, kind=kind, subject=first, state="finished")
+            druks_db, kind, 5, await seed_run(druks_db, kind=kind, subject=first, state="finished")
         )
         rows = (await client.get("/api/workflows/watchers", headers=ADMIN)).json()
         latest = next(row["latestPoll"] for row in rows if row["name"] == kind)
@@ -503,19 +510,27 @@ async def test_only_admins_pause_and_resume_a_watcher_and_see_who_paused_it(
         assert paused["isPaused"] and not paused["nextPollAt"]
         assert paused["pausedBy"] == admin.username and paused["pausedAt"]
         idle = next(row for row in rows if row["file"] == "idle.yaml")
-        assert idle["isIdle"] and not idle["targets"] and not idle["nextPollAt"]
+        assert idle["state"] == "new" and not idle["targets"] and not idle["nextPollAt"]
 
         assert (await client.patch(settings, json=resume, headers=ADMIN)).status_code == 200
         DBOS.resume_schedule.assert_called_once_with(kind)
         rows = (await client.get("/api/workflows/watchers", headers=ADMIN)).json()
         active = next(row for row in rows if row["name"] == kind)
         assert active["file"] == "watch.yaml" and active["service"] == "Mailgun"
+        assert active["state"] == "loaded"
         assert active["schedule"] == schedule["schedule"] and active["nextPollAt"]
         assert not active["isPaused"] and not active["pausedBy"] and not active["pausedAt"]
         assert not active["latestPoll"]["isFailed"]
         assert active["targets"] == [
             {"kind": "Workflow", "name": "notify-the-sender", "label": None}
         ]
+
+        # Druks polls until its next start, so an admin can still pause the watcher.
+        (manifests / "watch.yaml").unlink()
+        rows = (await client.get("/api/workflows/watchers", headers=ADMIN)).json()
+        removed = next(row for row in rows if row["name"] == kind)
+        assert (removed["state"], removed["file"]) == ("removed", None)
+        assert removed["nextPollAt"]
 
 
 async def test_an_admin_reads_the_watcher_of_a_service_by_its_name_while_druks_lists_it(
@@ -848,7 +863,6 @@ async def test_the_page_of_a_workflow_gives_the_first_input_of_each_run_that_has
         page = (await client.get("/api/workflows/osv-scan-deps")).json()
 
     assert page["inputs"] == {started.id: 3, other.id: 6}
-    assert page["yourLastRun"]["id"] == started.id
     assert page["lastInputs"] == {"depth": 3}
 
 
@@ -877,7 +891,8 @@ async def test_the_page_says_what_started_each_run_that_no_person_started(manife
 
     started_by = {run["id"]: run["startedBy"] for run in page["runs"]}
     assert list(map(started_by.get, facts)) == [None, "schedule", None, "webhook"]
-    assert page["yourLastRun"]["id"] == "retry"
+    own_runs = await Run.list_latest_started_by(druks_db, [name], admin)
+    assert own_runs[name].id == "retry"
 
 
 async def test_the_page_of_a_workflow_pages_back_to_its_oldest_run(manifests, druks_db):

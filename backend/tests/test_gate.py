@@ -126,12 +126,12 @@ async def test_refresh_shuts_only_the_due_logins(monkeypatch):
     _FakeProvider.due_credential_ids = {"subscription-2"}
     _FakeProvider.urgent_credential_ids = set()
 
-    result = await tasks._refresh()
+    await tasks.refresh_tokens._function()
 
     # Only the due subscription's gate shut; every row still rotated (the fresh one
     # no-ops inside rotate_token itself).
     assert shut == ["subscription-2"]
-    assert [r["action"] for r in result["results"]] == ["refreshed", "refreshed"]
+    assert _FakeProvider.rotated_credential_ids == ["subscription-1", "subscription-2"]
 
 
 async def test_refresh_defers_a_busy_login(monkeypatch):
@@ -142,9 +142,9 @@ async def test_refresh_defers_a_busy_login(monkeypatch):
     _FakeProvider.due_credential_ids = {"subscription-2"}
     _FakeProvider.urgent_credential_ids = set()
 
-    result = await tasks._refresh()
+    await tasks.refresh_tokens._function()
 
-    assert [r["action"] for r in result["results"]] == ["refreshed", "busy"]
+    assert _FakeProvider.rotated_credential_ids == ["subscription-1"]
 
 
 async def test_refresh_rotates_a_busy_credential_once_urgent(monkeypatch):
@@ -157,9 +157,9 @@ async def test_refresh_rotates_a_busy_credential_once_urgent(monkeypatch):
     _FakeProvider.due_credential_ids = {"subscription-2"}
     _FakeProvider.urgent_credential_ids = {"subscription-2"}
 
-    result = await tasks._refresh()
+    await tasks.refresh_tokens._function()
 
-    assert [r["action"] for r in result["results"]] == ["refreshed", "refreshed"]
+    assert _FakeProvider.rotated_credential_ids == ["subscription-1", "subscription-2"]
 
 
 async def test_refresh_touches_no_gate_on_a_no_op_tick(monkeypatch):
@@ -170,6 +170,6 @@ async def test_refresh_touches_no_gate_on_a_no_op_tick(monkeypatch):
     _FakeProvider.due_credential_ids = set()
     _FakeProvider.urgent_credential_ids = set()
 
-    await tasks._refresh()
+    await tasks.refresh_tokens._function()
 
     assert shut == []

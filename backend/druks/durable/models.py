@@ -401,6 +401,7 @@ class Run(Base):
         cls,
         account: Account,
         workflows: Sequence[str],
+        *,
         before: tuple[datetime, str] | None,
         limit: int,
     ) -> Select:
@@ -823,7 +824,7 @@ class Run(Base):
         )
 
     @classmethod
-    def get_dashboard_runs(cls, account: Account, workflows: Sequence[str]) -> sqlalchemy.Subquery:
+    def get_inbox_runs(cls, account: Account, workflows: Sequence[str]) -> sqlalchemy.Subquery:
         """The runs of ``workflows`` that the Inbox of ``account`` counts and lists:
         each question for them, and the work and the failures that ``is_owned_by``
         gives them."""
@@ -841,6 +842,31 @@ class Run(Base):
                 else_=run.run_id.in_(owned_run_ids),
             )
         ).subquery()
+
+    @classmethod
+    def has_newer_start(cls) -> sqlalchemy.ColumnElement:
+        """Whether a later run of the same work replaces the run. The work is the workflow
+        for one account and for one item of a schedule. A task in words is the work of its
+        chat, because each such task is a run of one workflow."""
+        # The chat workflows import the durable package. This import cannot be at the top.
+        from druks.chat.workflows import RunTask  # noqa: PLC0415
+
+        newer = aliased(cls)
+        return (
+            select(newer.id)
+            .where(
+                newer.kind == cls.kind,
+                newer.account_id == cls.account_id,
+                newer.schedule_id.is_not_distinct_from(cls.schedule_id),
+                newer.schedule_item.is_not_distinct_from(cls.schedule_item),
+                sqlalchemy.or_(
+                    cls.kind != RunTask.kind, newer.conversation_id == cls.conversation_id
+                ),
+                tuple_(newer.created_at, newer.id) > tuple_(cls.created_at, cls.id),
+            )
+            .correlate(cls)
+            .exists()
+        )
 
     @classmethod
     async def get_duration(cls, run_id: str, kind: str) -> timedelta:
@@ -913,7 +939,7 @@ class Run(Base):
     def _list_owned_kinds() -> list[str]:
         """The workflows whose runs work on a row of a class with an ``owner_id``. Only the
         owner starts a run on such a row, so the account of the run is the owner, also
-        once the row is gone."""
+        once the row is deleted."""
         return [
             workflow.kind
             for workflow in iter_workflows()
@@ -1281,7 +1307,7 @@ class AgentCall(Base, Uuid7Pk):
     cost_usd: Mapped[float | None]
     cost_metadata: Mapped[dict | None] = mapped_column(JSONB, default=None)
     # The VM this run executed on. Resolve via the sandbox service when needed
-    # and treat 404 as the host being gone.
+    # and treat 404 as a deleted host.
     sandbox_host_id: Mapped[str]
 
     @property
@@ -1361,7 +1387,7 @@ class AgentCall(Base, Uuid7Pk):
         # until it ends. Provisioning is not part of the call. The row only exists once
         # there is a host to run on.
         async with get_session(engine) as session:
-            # A recovered step whose box is gone re-runs with a fresh call id.
+            # A recovered step whose box is deleted re-runs with a fresh call id.
             # Abandon the prior attempt's RUNNING row so it does not linger as a
             # phantom live step. Only this agent's row: an after-agent hook
             # starts its agent while the hooked agent still runs.
@@ -1578,7 +1604,7 @@ class Artifact(Base, Uuid7Pk):
 
     async def read_content(self) -> str:
         """The content in the directory of the artifact's call. Raises
-        ArtifactContentMissing when the file is gone or its name leads out of it."""
+        ArtifactContentMissing when the file is deleted or its name leads out of it."""
         call = await AgentCall.get(self.session, self.agent_call_id)
         path = call.get_file_path(self.path)
         if not path:

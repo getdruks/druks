@@ -9,7 +9,7 @@ import { api, identityApi } from '../api/client'
 import type { Account, Action, AgentListEntry, App, Block, Field, Identity } from '../api/types'
 import type { Conversation, ConversationAction, Message, Question, RunStatus } from '../chat/state'
 import { ActionMessageProvider } from '../components/MessageBar'
-import { dashboardWaitingQuery } from '../lib/dashboard'
+import { inboxWaitingQuery } from '../lib/inbox'
 import { UserPreferencesProvider } from '../lib/preferences'
 import { ChatPage } from './ChatPage'
 
@@ -118,10 +118,23 @@ describe('Chat page', () => {
     expect(screen.queryByRole('link', { name: 'Chat Settings' })).toBeNull()
   })
 
-  it('tells Druks that the person opened the chat', async () => {
+  it('tells Druks that the person sees each new message, but not while the page is hidden', async () => {
+    const visibility = vi.spyOn(document, 'visibilityState', 'get').mockReturnValue('visible')
     mount()
-
+    const socket = await connected()
     await waitFor(() => expect(chatApi.markRead).toHaveBeenCalledWith(conversation.id))
+
+    vi.mocked(chatApi.markRead).mockClear()
+    visibility.mockReturnValue('hidden')
+    const report: Message = { ...message, id: '11', isInternal: true, body: 'The workflow finished.' }
+    socket.receive({ type: 'snapshot', ...conversation, messages: [message, report] })
+    expect(chatApi.markRead).not.toHaveBeenCalled()
+
+    visibility.mockReturnValue('visible')
+    fireEvent(document, new Event('visibilitychange'))
+    expect(chatApi.markRead).toHaveBeenCalledTimes(1)
+    socket.receive({ type: 'snapshot', ...conversation, messages: [message, report, { ...report, id: '12' }] })
+    expect(chatApi.markRead).toHaveBeenCalledTimes(2)
   })
 
   it('shows the reply to an internal message without the message', async () => {
@@ -746,12 +759,12 @@ describe('Chat questions', () => {
     vi.mocked(chatApi.get).mockResolvedValue(asked({ question: runs }))
     vi.mocked(chatApi.send).mockResolvedValue(answer('Build 7'))
     const client = mount()
-    client.setQueryData(dashboardWaitingQuery.queryKey, { total: 1, byPage: {}, byApp: {} })
+    client.setQueryData(inboxWaitingQuery.queryKey, { total: 1, byPage: {}, byApp: {} })
     await connected()
 
     fireEvent.click(screen.getByRole('button', { name: 'Build 7' }))
 
-    await waitFor(() => expect(client.getQueryState(dashboardWaitingQuery.queryKey)?.isInvalidated).toBe(true))
+    await waitFor(() => expect(client.getQueryState(inboxWaitingQuery.queryKey)?.isInvalidated).toBe(true))
   })
 
   it('takes the keys when it shows, moves with the arrow keys, and sends a choice by its number', async () => {

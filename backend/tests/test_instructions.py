@@ -48,6 +48,7 @@ from druks.harnesses.exceptions import (
 )
 from druks.harnesses.models import ProviderCatalog
 from druks.harnesses.providers import AnthropicProvider
+from druks.notifications.models import Notification
 from druks.registry import service_registry
 from druks.sandbox import Sandbox
 from druks.sandbox.client import sandbox_client
@@ -2175,8 +2176,10 @@ async def test_a_wait_of_more_than_six_hours_notifies_the_account_of_the_run(
 
     await DUMMY_INSTRUCTION()
 
-    [notification] = await workflows.Notification.list_for_account(
-        druks_db, account.id, reason="run.quota_wait"
+    [notification] = await druks_db.scalars(
+        select(Notification).where(
+            Notification.account_id == account.id, Notification.reason == "run.quota_wait"
+        )
     )
     assert notification.run_id == "wf-9"
     assert "It continues on 03 Aug at 12:01 CEST." in notification.body
