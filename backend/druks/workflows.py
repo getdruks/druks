@@ -271,6 +271,7 @@ _hooked_workspace: ContextVar[Workspace | None] = ContextVar("_hooked_workspace"
 _ACCOUNT_INPUT_KEY = "__account_id__"
 _CONVERSATION_INPUT_KEY = "__conversation_id__"
 _CALLED_INPUT_KEY = "__called__"
+_UNATTENDED_INPUT_KEY = "__unattended__"
 
 # The DBOS event that names what a run waits on: a topic, or the reset of its quota.
 _WAITING_ON_EVENT = "waiting_on"
@@ -1501,6 +1502,8 @@ class Workflow:
         self.conversation_id: str | None = None
         # True for a run that a ``uses`` step started. Its caller takes its outputs.
         self._is_called = False
+        # True for a run that no person stands behind. Its browser gets no login of a person.
+        self._is_unattended = False
         self.journal = self.journal_class()
         self._host: Host | None = None
         # The run's rig, once a call of this process used it. A replay holds none and never
@@ -2030,12 +2033,13 @@ class Workflow:
     @classmethod
     async def _get_run_account(
         cls, session: AsyncSession, account_id: str | None, *, actor: str | None = None
-    ) -> Account:
-        """The account that a new run starts as. It must be able to use the workflow.
-        During a webhook delivery that names a person, the run starts as that person's account,
-        also when the caller passes another ``account_id``. With ``actor``, the id that
-        the service of the delivery gives for a person, the run starts as the account of
-        that person, and it takes nothing from the sender."""
+    ) -> tuple[Account, bool]:
+        """The account that a new run starts as, and whether nothing named an account and
+        the run falls back to the default account. The account must be able to use the
+        workflow. During a webhook delivery that names a person, the run starts as that
+        person's account, also when the caller passes another ``account_id``. With
+        ``actor``, the id that the service of the delivery gives for a person, the run
+        starts as the account of that person, and it takes nothing from the sender."""
         delivery = current_delivery.get()
         if actor:
             if not delivery:
@@ -2088,7 +2092,7 @@ class Workflow:
         else:
             can_use_workflow = await account.can_use_workflow(cls)
         if can_use_workflow:
-            return account
+            return account, not account_id
         raise AppAccessDenied(account.username, cls.app)
 
     @classmethod
@@ -2177,7 +2181,7 @@ class Workflow:
                 "workflow body. Call it there."
             )
         async with bound_session() as session:
-            account = await cls._get_run_account(
+            account, is_fallback = await cls._get_run_account(
                 session, account_id or current_account_id.get(), actor=actor
             )
             account_id = account.id
@@ -2201,7 +2205,11 @@ class Workflow:
                 arguments[_CONVERSATION_INPUT_KEY] = conversation_id
             if is_called:
                 arguments[_CALLED_INPUT_KEY] = True
-            if not current_workflow.get(None):
+            starter = current_workflow.get(None)
+            is_unattended = starter._is_unattended if starter else is_fallback
+            if is_unattended:
+                arguments[_UNATTENDED_INPUT_KEY] = True
+            if not starter:
                 await check_start_confirmation(
                     session, conversation, question=cls._get_start_question()
                 )
@@ -2229,7 +2237,7 @@ class Workflow:
             depth = 0
             started_by = None
             delivery = current_delivery.get()
-            if starter := current_workflow.get(None):
+            if starter:
                 started_by = "watcher" if starter.watcher else "workflow"
                 # A start stamps the depth of a run once, and a retry copies it, so a replay
                 # reads the same number.
@@ -2448,6 +2456,7 @@ def _bind_instance(
     instance.account = account
     instance.account_id = account.id
     instance._is_called = input_.pop(_CALLED_INPUT_KEY, False)
+    instance._is_unattended = input_.pop(_UNATTENDED_INPUT_KEY, False)
     instance.conversation_id = input_.pop(_CONVERSATION_INPUT_KEY, None)
     # The body's input validates again from its wire dict. A cron fires with no input. A
     # scheduled workflow must then give every parameter a default. Druks also sets the
@@ -2508,8 +2517,12 @@ async def _run_scheduled_instance(cls: type[Workflow], _context: dict):
     # The cron tick of a workflow with no dispatch() is the run itself, as the default
     # account.
     async with step_session() as session:
-        account = await cls._get_run_account(session, account_id=None)
-    return await _run_instance(cls, subject=None, input_={_ACCOUNT_INPUT_KEY: account.id})
+        account, _ = await cls._get_run_account(session, account_id=None)
+    return await _run_instance(
+        cls,
+        subject=None,
+        input_={_ACCOUNT_INPUT_KEY: account.id, _UNATTENDED_INPUT_KEY: True},
+    )
 
 
 def _register_entry(cls: type[Workflow]) -> None:
@@ -2920,16 +2933,14 @@ class Instruction:
             running_call = await AgentCall.lookup_running(
                 session, run_id=workflow_id, agent=self.id
             )
-            # The workflow that asks its person for a browser profile. Only a run that a
-            # person started has one: Run.started_by names what else starts a run, and
-            # only an operator is a person.
+            # The workflow that asks its person for a browser profile.
             borrower = None
-            if self.browser and workflow.account.kind == AccountKind.OPERATOR:
-                started_by = await session.scalar(
-                    select(Run.started_by).where(Run.id == workflow_id)
-                )
-                if not started_by:
-                    borrower = workflow.kind
+            if (
+                self.browser
+                and workflow.account.kind == AccountKind.OPERATOR
+                and not workflow._is_unattended
+            ):
+                borrower = workflow.kind
             # A later call of the instruction in a run is the next round of the same task.
             # It continues the session of the last call that succeeded, when the harness can
             # continue that session with the credential of this call. A call that borrows

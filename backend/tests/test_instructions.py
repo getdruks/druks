@@ -265,7 +265,7 @@ async def test_an_agent_browser_gets_its_own_box_and_the_browser_server(
 
     [(session, client, account_id, workflow, call_id)] = lent_browser
     assert (session, client, account_id) == (ATLAS, BrowserClient.PINCHTAB, current_run.account_id)
-    # A person started the run, so its agent borrows as the workflow.
+    # A person stands behind the run, so its agent borrows as the workflow.
     assert workflow == current_run.kind
     [(key, secrets)] = boxes
     assert key.startswith(f"wf-9:{call_id}:")
@@ -276,7 +276,7 @@ async def test_an_agent_browser_gets_its_own_box_and_the_browser_server(
 
 @pytest.fixture
 async def person_asks(druks_db, summarize, monkeypatch):
-    """A workflow that a person started. Its agent call needs a browser profile one
+    """A workflow with a person behind it. Its agent call needs a browser profile one
     time. The fixture returns the questions that the workflow asks, each as the
     parked run keeps it."""
     summarize.account = await Account.get_or_create(druks_db, "op@example.com")

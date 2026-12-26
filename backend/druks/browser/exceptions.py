@@ -83,7 +83,7 @@ class BrowserSessionSignedOutError(FatalError):
 
 
 class BrowserProfileNeededError(FatalError):
-    """The agent of a workflow that a person started needs a profile of that person. The
+    """The agent of a workflow with a person behind it needs a profile of that person. The
     person has not allowed the workflow to use it, or it is not Ready. The workflow waits
     for the person, and then the step runs again."""
 

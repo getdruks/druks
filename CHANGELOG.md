@@ -48,7 +48,8 @@ while Druks is pre-1.0, a minor bump may break compatibility.
   shared logins. Each holds only the logins that the person allowed in the
   chat. The agent of an instruction of a manifest file gets the same browsers
   and the tool `browser_sign_in`, and the workflow waits while its person
-  selects Allow or signs in.
+  selects Allow or signs in. A workflow that a schedule of a chat or a watcher on
+  a sign-in started has a person too, and so has each workflow that it starts.
 
 ### Changed
 

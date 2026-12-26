@@ -2907,6 +2907,7 @@ async def list_tick_starts(
     # The value and the saved version of each row that may not have changed.
     saved = {}
     async with step_session() as session:
+        default_account = await Account.get_for_run(session, account_id=None)
         rows = (await session.scalars(select(cls.subject).order_by(cls.subject.id))).all()
         for row in rows:
             needs = await actions.list_empty_needs(
@@ -2915,7 +2916,8 @@ async def list_tick_starts(
             if needs:
                 not_started.append({"id": row.id, "key": name(row), "needs": needs})
             else:
-                starts[row.id] = get_listed_start(cls, row, inputs={}, account_id=row.owner_id) | {
+                account_id = row.owner_id or default_account.id
+                starts[row.id] = get_listed_start(cls, row, inputs={}, account_id=account_id) | {
                     "name": name(row)
                 }
         if versioned_field:
@@ -3017,7 +3019,8 @@ async def list_timer_starts(
         # A removed row holds no time. Python compares two times by their instant.
         if held == time:
             row = await session.get(cls.subject, row_id)
-            start = get_listed_start(cls, row, inputs={}, account_id=account_id or row.owner_id)
+            account = await Account.get_for_run(session, account_id or row.owner_id)
+            start = get_listed_start(cls, row, inputs={}, account_id=account.id)
             return [await check_listed(session, start, row)]
     return []
 

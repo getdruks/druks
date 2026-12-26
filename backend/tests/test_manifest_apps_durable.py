@@ -113,7 +113,7 @@ from druks.teams.models import Team
 from druks.testing import asgi_client, init_db, worker_name
 from druks.webhooks import Webhook, WebhookEvent
 from druks.webhooks.router import router as webhooks_router
-from druks.workflows import Workflow
+from druks.workflows import _UNATTENDED_INPUT_KEY, Workflow
 from druks.workspaces import Workspace
 from fastapi import FastAPI
 from fastapi.responses import JSONResponse
@@ -4595,6 +4595,7 @@ async def test_a_start_of_druks_sets_one_timer_for_a_row_that_holds_a_time_ahead
     async with get_session(runtime.engine) as session:
         default = await Account.get_default(session)
     assert (run.state, run.account_id) == (RunState.FINISHED, default.id)
+    assert not await is_unattended(run.id)
     logged = [record.getMessage() for record in caplog.records if record.name == steps.__name__]
     assert any(line.startswith(f"{REMIND}: ") for line in logged)
 
@@ -4623,8 +4624,10 @@ async def test_a_finished_workflow_file_starts_listeners_with_no_row_and_a_retry
     box.script = AsyncMock(side_effect=script)
     reports = await list_run_ids(runtime, "follow_teams.report_scans")
     filings = await list_run_ids(runtime, "file-scan-report")
+    async with session_scope(runtime.engine) as session:
+        scanner = await Account.get_or_create(session, "scanner@example.com")
 
-    scan_id = await get_workflow("scan-all-teams").start(subject=None)
+    scan_id = await get_workflow("scan-all-teams").start(subject=None, account_id=scanner.id)
 
     await wait_for_the_end(runtime.engine, scan_id)
     [report] = await list_new_runs(runtime, "follow_teams.report_scans", reports)
@@ -4649,6 +4652,8 @@ async def test_a_finished_workflow_file_starts_listeners_with_no_row_and_a_retry
         )
     assert dict(depths.all()) == {scan_id: None, filing.id: 1, retry.id: 1}
     assert (filing.started_by, retry.started_by) == ("workflow", None)
+    run_ids = (scan_id, report.id, filing.id, retry.id)
+    assert [await is_unattended(run_id) for run_id in run_ids] == [False] * 4
 
 
 async def test_a_called_workflow_that_fails_fails_its_caller_and_a_retry_calls_it_again(
@@ -4684,6 +4689,9 @@ async def test_a_called_workflow_that_fails_fails_its_caller_and_a_retry_calls_i
     retry = await wait_for_the_end(runtime.engine, retry_id)
     [again] = await list_new_runs(runtime, "rate-a-team", rated | {called.id})
     assert (retry.state, again.state) == (RunState.FINISHED, RunState.FINISHED)
+    # The start names no account. Its called runs and its retry copy its mark.
+    run_ids = (run_id, called.id, retry_id, again.id)
+    assert [await is_unattended(each) for each in run_ids] == [True] * 4
 
 
 async def start_reviews(runtime, name, reviewers, **inputs):
@@ -4898,6 +4906,13 @@ def push(repo):
 async def list_run_ids(runtime, kind):
     async with get_session(runtime.engine) as session:
         return set((await session.scalars(select(Run.id).where(Run.kind == kind))).all())
+
+
+async def is_unattended(run_id):
+    """Whether the input of the run holds the mark of a run that no person stands behind."""
+    [status] = await get_dbos_client().list_workflows_async(workflow_ids=[run_id])
+    _, input_ = status.input["args"]
+    return _UNATTENDED_INPUT_KEY in input_
 
 
 async def list_new_runs(runtime, kind, before):
@@ -5301,6 +5316,21 @@ async def test_a_push_starts_the_workflow_on_the_row_of_its_key_and_one_with_no_
     async with get_session(runtime.engine) as session:
         sites = type(site).__table__
         assert await session.scalar(select(sites.c.branch).where(sites.c.id == site.id)) == "dev"
+
+
+async def test_a_push_that_names_no_person_marks_its_run_and_one_that_names_a_person_does_not(
+    runtime, box
+):
+    answering_scripts(box)
+    await link_github_user(runtime, "eve@example.com", "eve-gh")
+    notes = await list_run_ids(runtime, NOTE)
+
+    await deliver("site.pushed", **push("acme/marks"))
+    [unnamed] = await list_new_runs(runtime, NOTE, notes)
+    await deliver("site.pushed", person="eve-gh", **push("acme/marks"))
+    [named] = await list_new_runs(runtime, NOTE, notes | {unnamed.id})
+
+    assert [await is_unattended(run.id) for run in (unnamed, named)] == [True, False]
 
 
 async def test_a_false_when_skips_only_the_workflow_that_names_it(runtime, box):
@@ -5711,6 +5741,7 @@ async def test_a_tick_starts_a_row_only_when_its_repository_has_a_new_commit(
     third = await tick_and_finish()
 
     assert [entry["id"] for entry in first["started"]] == [site.id]
+    assert not await is_unattended(first["started"][0]["run"])
     assert (second["started"], second["up_to_date"]) == (
         [],
         [{"id": site.id, "key": "acme/site", "version": "a1b2c3"}],
@@ -6012,6 +6043,7 @@ async def test_a_workflow_file_runs_on_the_sign_in_of_each_person_who_lets_it(
     assert polled.account_id == ana.id
     [run] = await list_new_runs(runtime, "sort-new-mail", before)
     assert (run.state, run.failure, run.account_id) == (RunState.FINISHED, None, ana.id)
+    assert [await is_unattended(each.id) for each in (polled, run)] == [False, False]
     async with get_session(runtime.engine) as session:
         assert not await session.scalar(select(Run.is_visible_to(ben)).where(Run.id == run.id))
     [read] = list_stdins(box, "sort")
@@ -6361,6 +6393,7 @@ async def test_a_watcher_of_a_service_file_polls_with_its_key_and_starts_the_wor
     assert (await get_position(runtime, orders_api.card.id, ORDERS)).position == "c2"
     [confirmed] = await list_new_runs(runtime, CONFIRM_ORDER, before)
     assert (confirmed.state, confirmed.started_by) == (RunState.FINISHED, "watcher")
+    assert [await is_unattended(run.id) for run in (second, confirmed)] == [True, True]
     assert [each["workflow"]["order_id"] for each in list_stdins(box, "confirm")] == ["o-7"]
 
 

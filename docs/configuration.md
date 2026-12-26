@@ -1701,28 +1701,22 @@ The agent of a chat, and the agent of a step of a manifest file, gets more than
 one login. Its first browser holds the logins of its person, and a second
 browser holds the shared logins. See [Browser](chat.md#browser).
 
-The agent of a workflow that a person started uses a profile of that person only
-after the person allows that workflow. The first time, the workflow waits with a
-question that names the workflow and the site. When the profile is Ready, the
-person selects **Allow**. When it is not, the question links to the sign-in
-window, and the sign-in is also the Allow. When the person has no profile for the
-site and no shared profile is Ready, Druks first makes a profile for the person.
-After the answer, the step runs again from its start. When the person deletes
-the profile instead, the step also runs again, and it asks for the profile that
-it then needs. Druks keeps the Allow on the profile for that workflow, so a
-later start by the same person does not ask. Each other workflow asks for its
-own Allow. A shared profile that is Ready needs no Allow. A workflow that a
-schedule of a chat, a watcher, or another workflow started asks nothing, and it
-uses only the shared profiles. A workflow that a person starts again with
-**Retry** is a workflow that a person started. A workflow of a manifest file
-that starts on a row by a cron of `onSchedule`, or by the time of a `time`
-field, is also no workflow of a schedule. It starts as an account. It asks the
-person of that account, and it then uses the profiles of that person.
-[A start by a schedule](manifest-files.md#a-start-by-a-schedule) says which
-account that is. A workflow
-that an event of a webhook started asks only when the event names an `actor`
-in a manifest file: it then asks the person of `actor`. Code of an app that
-borrows a browser also asks nothing.
+The agent of a workflow that a person stands behind uses a profile of that
+person only after the person allows that workflow. The first time, the workflow
+waits with a question that names the workflow and the site. When the profile is
+Ready, the person selects **Allow**. When it is not, the question links to the
+sign-in window, and the sign-in is also the Allow. When the person has no
+profile for the site and no shared profile is Ready, Druks first makes a profile
+for the person. After the answer, the step runs again from its start. When the
+person deletes the profile instead, the step also runs again, and it asks for
+the profile that it then needs. Druks keeps the Allow on the profile for that
+workflow, so a later start by the same person does not ask. Each other workflow
+asks for its own Allow. A shared profile that is Ready needs no Allow. A
+workflow that no person stands behind asks nothing, and it uses only the shared
+profiles.
+[An instruction that drives a browser](manifest-files.md#an-instruction-that-drives-a-browser)
+says which workflows these are. Code of an app that borrows a browser also asks
+nothing.
 
 A profile has one of three states:
 

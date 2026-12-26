@@ -194,7 +194,10 @@ def started_by_expression(
 ) -> sa.ColumnElement:
     """What started this run: a schedule, a watcher, a webhook or a workflow. NULL when a
     person did, and for a run that a cron's dispatch() or a row's timer started, which only
-    an app has."""
+    an app has. It does not decide the logins of the browser of a run. The mark of a run
+    that no person stands behind decides them. A start sets the mark when nothing names an
+    account, so the run falls back to the default account. A run copies the mark of the
+    run that started it, and a retry keeps it."""
     run = workflow_status.c
     # DBOS gives the run of Run now an id that starts this way.
     is_run_now = sa.func.starts_with(run_id, "sched-" + run.schedule_name + "-trigger-")

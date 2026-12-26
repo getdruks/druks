@@ -13,7 +13,7 @@ from conftest import connect_provider, make_agent_result
 from dbos import DBOS
 from drukbox_sdk.exceptions import SandboxNotFoundError
 from druks.accounts.context import current_schedule_id
-from druks.accounts.enums import Role
+from druks.accounts.enums import AccountKind, Role
 from druks.accounts.models import Account, PersonalAccessToken
 from druks.agents.models import Agent
 from druks.apps import loader
@@ -63,9 +63,11 @@ from druks.mcp.exceptions import MissingEndpointError
 from druks.notifications.models import Notification
 from druks.redis import get_client
 from druks.registry import get_instruction, get_workflow
+from druks.secrets.datastructures import Audience
 from druks.secrets.models import VaultSecret
 from druks.settings import get_settings
 from druks.testing import configure_app_for_test, make_settings, seed_call, seed_run
+from druks.user_settings.models import SettingsOverride
 from druks.workflows import current_workflow
 from sqlalchemy import delete, select, update
 
@@ -523,11 +525,12 @@ steps:
     loader.load_installed_apps()
     await connect_provider(AnthropicProvider, {"claudeAiOauth": {"accessToken": "test-token"}})
 
-    async def run_step(run, read):
+    async def run_step(run, read, *, is_unattended=False):
         workflow = get_workflow(run.kind)()
         workflow._workflow_id = run.id
         workflow.account = run.account
         workflow.account_id = run.account_id
+        workflow._is_unattended = is_unattended
 
         @asynccontextmanager
         async def workspace(*, refs, **kwargs):
@@ -714,17 +717,22 @@ async def test_a_login_that_druks_cannot_save_does_not_fail_the_step(
     assert await read_login(druks_db, profile) == ["login"]
 
 
-async def test_a_watcher_gets_only_shared_logins_even_when_the_person_allowed_the_workflow(
-    druks_db, browser_step, news, account, boxes, chat
+@pytest.mark.parametrize(
+    ("kind", "is_unattended"), [(AccountKind.OPERATOR, True), (AccountKind.BOT, False)]
+)
+async def test_a_run_that_no_person_stands_behind_gets_only_shared_logins_even_when_allowed(
+    druks_db, browser_step, news, account, boxes, chat, kind, is_unattended
 ):
     profile = await make_profile(druks_db, account, value="own")
     shared_profile = await make_profile(druks_db, None, is_read_only=False, value="shared")
     await profile.allow(news.kind)
-    await druks_db.execute(
-        workflow_status.update()
-        .where(workflow_status.c.workflow_uuid == news.id)
-        .values(attributes={"started_by": "watcher"})
+    # A bot account runs only on API key billing.
+    await VaultSecret.paste(
+        druks_db, Audience.provider("anthropic"), "sk-anthropic", pasted_by=account
     )
+    await SettingsOverride.set_agent_billing(druks_db, f"{news.kind}.read", "api_key")
+    account.kind = kind
+    await druks_db.commit()
 
     async def read(headers, **kwargs):
         page = await chat.post(
@@ -741,7 +749,7 @@ async def test_a_watcher_gets_only_shared_logins_even_when_the_person_allowed_th
         assert again.status_code == 200
         return make_agent_result({"summary": "News"})
 
-    await browser_step(news, read)
+    await browser_step(news, read, is_unattended=is_unattended)
 
     [box] = boxes.boxes
     assert box.cookies == [("atlas.example", "shared")]
@@ -749,6 +757,31 @@ async def test_a_watcher_gets_only_shared_logins_even_when_the_person_allowed_th
     # also not after it opens a page of the site again.
     assert not box.added_logins
     assert await read_login(druks_db, shared_profile) == ["shared"]
+
+
+async def test_a_run_that_a_watcher_started_for_a_person_gets_the_login_that_the_person_allowed(
+    druks_db, browser_step, news, account, boxes, chat
+):
+    profile = await make_profile(druks_db, account, value="own")
+    await make_profile(druks_db, None, value="shared")
+    await profile.allow(news.kind)
+    await druks_db.execute(
+        workflow_status.update()
+        .where(workflow_status.c.workflow_uuid == news.id)
+        .values(attributes={"started_by": "watcher"})
+    )
+
+    async def read(headers, **kwargs):
+        page = await chat.post(
+            "/api/browser/navigate", headers=headers, json={"url": "https://atlas.example/"}
+        )
+        assert page.status_code == 200
+        return make_agent_result({"summary": "News"})
+
+    await browser_step(news, read)
+
+    [box] = boxes.boxes
+    assert box.cookies == [("atlas.example", "own")]
 
 
 @pytest.mark.parametrize("is_signed_out", [False, True])

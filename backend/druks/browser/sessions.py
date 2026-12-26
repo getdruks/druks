@@ -208,7 +208,7 @@ class BrowserSession:
     ):
         """The launched browser container and its profile, which a session with no site
         has not. ``client`` starts beside Chrome and answers only ``token``. ``workflow`` is
-        the kind of a workflow that a person started, when its agent borrows: a profile of
+        the kind of a workflow with a person behind it, when its agent borrows: a profile of
         that person then needs the Allow of the person for the workflow."""
         profile = await self._ready_profile(workflow) if self.site else None
         writer_lock = AsyncExitStack()

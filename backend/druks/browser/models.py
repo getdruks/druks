@@ -190,7 +190,7 @@ class BrowserProfile(Base, Uuid7Pk, SoftDelete):
     @classmethod
     def is_visible_to(cls, account: Account | None) -> sqlalchemy.ColumnElement[bool]:
         """The account's own profiles and the shared ones. With no account, only the
-        shared ones: a run that no person started has no person."""
+        shared ones, as for a run that no person stands behind."""
         if not account:
             return cls.is_shared
         return sqlalchemy.or_(cls.account_id == account.id, cls.is_shared)
@@ -239,7 +239,7 @@ class BrowserProfile(Base, Uuid7Pk, SoftDelete):
         """The profiles that an agent of ``account`` can use now. In a chat, they are the
         profiles that have a permission in ``conversation``. In a step, they are each
         shared profile, which needs no Allow, and each profile of the person that
-        allows the workflow ``workflow``. A workflow that no person started has no
+        allows the workflow ``workflow``. A workflow that no person stands behind has no
         account and no ``workflow``. A shared profile is not one of them when the person
         now has a profile of their own for its site."""
         statement = (
@@ -606,7 +606,7 @@ class BrowserRecording(Base, Uuid7Pk):
     def has_shared_logins(self) -> bool:
         """Whether the browser is the second one of a chat or of a step of a person,
         which holds the shared logins beside the browser with the logins of that
-        person. The one browser of a workflow that no person started is not marked."""
+        person. The one browser of a workflow that no person stands behind is not marked."""
         return self.browser_key.endswith(constants.SHARED_BROWSER_SUFFIX)
 
     @classmethod
