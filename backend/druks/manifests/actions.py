@@ -1193,7 +1193,10 @@ async def check_agents(session: AsyncSession, record: spec.Record, row: dict) ->
         # Null empties the field, and an empty text is the slug of no agent.
         # ast-grep-ignore: rule-2
         if field.type == "agent" and (value := row.get(field.name)) is not None:
-            named |= dict.fromkeys(value if field.many else [value], field.name)
+            slugs = value if field.many else [value]
+            # A ``forEach`` step gives null for a call that left the output out.
+            # ast-grep-ignore: rule-2
+            named |= {slug: field.name for slug in slugs if slug is not None}
     if named:
         public = {agent.slug for agent in await Agent.list_public(session)}
         for slug, name in named.items():

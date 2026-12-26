@@ -2137,7 +2137,8 @@ def get_asked(
             continue
         form = spec.get_asked_form(declaration, records)
         if form == "questions":
-            questions += value
+            # A ``forEach`` step gives null for a call that left the output out.
+            questions += [question for question in value if question]
         elif form == "markdown":
             blocks.append(ui.Markdown(value))
         elif form == "text":

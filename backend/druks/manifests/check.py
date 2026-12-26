@@ -1243,7 +1243,7 @@ class Installation:
             dependencies.add(f"{target.name}.{last_field.name}")
         fields = target.fields_by_name
         # A filter compares a text, a number, true or false, or a link to a row.
-        kinds = dict.fromkeys(("text", "markdown", "slug", "repository"), "text")
+        kinds = dict.fromkeys(("text", "markdown", "slug", "repository", "agent"), "text")
         kinds |= {"number": "number", "boolean": "boolean"} | {name: name for name in records}
         for name in field.where:
             filter_key = f"{key}.where.{name}"
@@ -2206,7 +2206,7 @@ class Installation:
                 )
             return
         # The same event can start the workflow twice. Only the direct start takes
-        # the templates of ``runs.onEvent``.
+        # the templates of ``runs.onEvent``: None says that a start takes no ``inputs``.
         on_event = [
             (f"runs 'onEvent' on '{event}'", f"remove '{event}' from 'onEvent'", event, run.inputs)
             for event, run in runs.on_event.items()
@@ -2219,7 +2219,7 @@ class Installation:
                     f"runs 'onRecordAdd' on '{record.name}', which the event '{event}' saves,",
                     f"remove '{event}' from the 'saves' of '{record.name}'",
                     event,
-                    {},
+                    None,
                 )
                 for event in record.saves.on_event
                 if event in self.events
@@ -2251,12 +2251,14 @@ class Installation:
             for how, removal, event, inputs in (
                 on_event if entry.name in rows else [*on_event, *saved]
             ):
-                if entry.name not in given[event] and entry.name not in inputs:
+                if entry.name not in given[event] and entry.name not in (inputs or {}):
                     reason = f"The event has no field '{entry.name}'"
                     fix = "Make the input optional"
                     if entry.name in agent_inputs:
                         reason = "An event gives an agent only through a line of 'inputs'"
-                        fix = f"Give '{entry.name}' a line in the 'inputs' of the event"
+                        # ast-grep-ignore: rule-2
+                        if inputs is not None:
+                            fix = f"Give '{entry.name}' a line in the 'inputs' of the event"
                     yield (
                         key,
                         f"{the_workflow} {how} and requires the input '{entry.name}'"
@@ -2265,7 +2267,7 @@ class Installation:
                     )
         for how, _, event, inputs in [*on_event, *saved]:
             for need, first in needed:
-                if first not in given[event] and first not in inputs:
+                if first not in given[event] and first not in (inputs or {}):
                     reason = f"The event has no field '{first}'"
                     if first in agent_inputs:
                         reason = "An event gives an agent only through a line of 'inputs'"
@@ -2687,12 +2689,16 @@ class Installation:
                     and (answer.type or "text", answer.many or bool(step.for_each))
                     != (field.type or "text", field.many)
                 ):
+                    fix = "Remove the 'type' of the output"
+                    if step.for_each:
+                        # The called file types the output, and the step makes it a list.
+                        fix = "Give the field 'many: true' and the type of the output"
                     yield (
                         key,
                         f"The output '{answer.name}' has the name of a field of the record, "
                         "and its 'type' or its 'many' is not that of the field. A run "
-                        "writes the output to the field. Remove the 'type' of the output, "
-                        "or give the output another name.",
+                        f"writes the output to the field. {fix}, or give the output another "
+                        "name.",
                     )
             for index, output in enumerate(step.outputs):
                 if step.instruction and not output.value:

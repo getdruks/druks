@@ -686,6 +686,8 @@ async def get_form_field(
         return await get_sign_in_field(services[declaration.type], shared, default or "")
     if declaration.type == "agent":
         agents = await Agent.list_public(db_session())
+        if declaration.choices:
+            agents = [agent for agent in agents if agent.slug in declaration.choices]
         options = [ui.Option(agent.name, value=agent.slug) for agent in agents]
         if declaration.many:
             return ui.MultiSelectField(**shared, options=options, value=default or [])
