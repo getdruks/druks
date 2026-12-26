@@ -5,7 +5,7 @@ import { afterEach, describe, expect, it, vi } from 'vitest'
 import { Route, Router, Switch } from 'wouter'
 import { memoryLocation } from 'wouter/memory-location'
 
-import { api } from '../api/client'
+import { api, ApiError } from '../api/client'
 import type { App, PageSnapshot } from '../api/types'
 import { ActionMessageProvider } from '../components/MessageBar'
 import { AppPage } from './AppPage'
@@ -13,11 +13,12 @@ import { ActionMessageContext, AppPathContext } from '../lib/shell'
 
 vi.mock('../api/client', async () => {
   const real = await vi.importActual<typeof import('../api/client')>('../api/client')
-  return { ApiError: real.ApiError, api: { listApps: vi.fn(), readPage: vi.fn() } }
+  return { ApiError: real.ApiError, api: { listApps: vi.fn(), readPage: vi.fn(), callOperation: vi.fn() } }
 })
 
 const listApps = vi.mocked(api.listApps)
 const readPage = vi.mocked(api.readPage)
+const callOperation = vi.mocked(api.callOperation)
 
 afterEach(cleanup)
 
@@ -95,7 +96,7 @@ function renderAt(
   readPage.mockResolvedValue(snapshot)
   const memory = memoryLocation({ path: location, record: true })
   const queryClient = new QueryClient({ defaultOptions: { queries: { retry: false } } })
-  return render(
+  const view = render(
     <QueryClientProvider client={queryClient}>
       <Router hook={memory.hook} searchHook={memory.searchHook}>
         <AppPathContext.Provider value={appPath}>
@@ -104,6 +105,7 @@ function renderAt(
       </Router>
     </QueryClientProvider>,
   )
+  return { ...view, queryClient }
 }
 
 const NOTES: PageSnapshot = {
@@ -373,6 +375,74 @@ describe('a declared page', () => {
       expect(screen.getByText('Field Notes could not render this page')).toBeTruthy(),
     )
     expect(screen.getByText('try again')).toBeTruthy()
+  })
+})
+
+describe('a page whose read fails', () => {
+  it('keeps the page on screen when a later read fails', async () => {
+    const { queryClient } = renderAt('/field_notes', 'notes', NOTES)
+    await screen.findByText('a jotted observation')
+    readPage.mockRejectedValue(new ApiError('Bad Gateway', 502, 'Bad Gateway'))
+    await act(async () => {
+      await queryClient.invalidateQueries({ queryKey: ['page', 'field_notes'] })
+      // The page hears of the failed read on the next tick.
+      await new Promise((resume) => setTimeout(resume))
+    })
+
+    expect(screen.getByText('a jotted observation')).toBeTruthy()
+    expect(screen.queryByText(/could not render/)).toBeNull()
+  })
+
+  it('keeps the page and says that the save worked when the read after it fails', async () => {
+    callOperation.mockClear().mockResolvedValue(undefined)
+    renderAt('/field_notes', 'notes', {
+      ...NOTES,
+      controls: [{
+        block: 'action', label: 'Clear', operation: 'write_note', arguments: {}, fields: [],
+        tone: 'default', link: null, confirm: '', refresh: 'page',
+      }],
+    })
+    const clear = await screen.findByRole('button', { name: 'Clear' })
+    readPage.mockRejectedValue(new TypeError('Failed to fetch'))
+    fireEvent.click(clear)
+
+    expect(await screen.findByText(/saved, but the page did not refresh: Failed to fetch/)).toBeTruthy()
+    expect(callOperation).toHaveBeenCalledTimes(1)
+    expect(screen.getByText('a jotted observation')).toBeTruthy()
+  })
+
+  it('says that the page does not exist when a later read answers 404', async () => {
+    const { queryClient } = renderAt('/field_notes/notes/7', 'note', NOTES)
+    await screen.findByText('a jotted observation')
+    readPage.mockRejectedValue(new ApiError('Druks has no note with the id 7.', 404, 'Druks has no note with the id 7.'))
+    act(() => {
+      void queryClient.invalidateQueries({ queryKey: ['page', 'field_notes'] })
+    })
+
+    expect(await screen.findByText('This page does not exist')).toBeTruthy()
+    expect(screen.getByText('Druks has no note with the id 7.')).toBeTruthy()
+    expect(screen.queryByText('a jotted observation')).toBeNull()
+    expect(screen.queryByText(/could not render/)).toBeNull()
+  })
+
+  it('says that the page does not exist when the id in its address is not a number', async () => {
+    const detail = [{ loc: ['path', 'note_id'], msg: 'Input should be a valid integer', type: 'int_parsing' }]
+    const body = JSON.stringify({ error: 'VALIDATION_ERROR', detail })
+    listApps.mockResolvedValue(ROSTER)
+    readPage.mockRejectedValue(new ApiError(`422 Unprocessable Content: ${body}`, 422, detail))
+    const { hook } = memoryLocation({ path: '/field_notes/notes/abc' })
+    render(
+      <QueryClientProvider client={new QueryClient({ defaultOptions: { queries: { retry: false } } })}>
+        <Router hook={hook}>
+          <AppPage app="field_notes" page="note" />
+        </Router>
+      </QueryClientProvider>,
+    )
+
+    expect(await screen.findByText('This page does not exist')).toBeTruthy()
+    expect(screen.getByText('Someone deleted it, or the address has a wrong id.')).toBeTruthy()
+    expect(screen.queryByText(/could not render/)).toBeNull()
+    expect(screen.queryByText(/VALIDATION_ERROR/)).toBeNull()
   })
 })
 

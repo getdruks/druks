@@ -28,6 +28,7 @@ vi.mock('./api/client', () => ({
     getGate: vi.fn(),
     answerGate: vi.fn(),
     listApps: vi.fn(),
+    readPage: vi.fn(),
     markNotificationRead: vi.fn().mockResolvedValue(undefined),
     getAppSettings: vi.fn(),
     getPersonalSettings: vi.fn(),
@@ -1219,6 +1220,27 @@ describe('command center navigation', () => {
       })
     })
     await waitFor(() => expect(column.getByRole('link', { current: 'page' }).textContent).toBe('History'))
+  })
+
+  it('reads an app page again by itself after one lost read', async () => {
+    const { AppPage } = await vi.importActual<typeof import('./druksui/AppPage')>('./druksui/AppPage')
+    registerAppUI({ name: 'records', routes: [{ path: '/records', render: () => <AppPage app="records" page="" /> }] })
+    vi.mocked(api.listApps).mockResolvedValue([...roster, { ...roster[2]!, name: 'records', navigation: [] }])
+    vi.mocked(api.readPage).mockRejectedValueOnce(new TypeError('Failed to fetch')).mockResolvedValue({
+      title: 'Records', description: '', controls: [], follows: null, blocks: [{ block: 'text', text: 'one record' }],
+    })
+    window.history.replaceState(null, '', '/records')
+    const client = new QueryClient({ defaultOptions: { queries: { retry: 1, retryDelay: 0 } } })
+    client.setQueryData(['identity'], identity)
+    render(
+      <QueryClientProvider client={client}>
+        <App account={account} />
+      </QueryClientProvider>,
+    )
+
+    expect(await screen.findByText('one record')).toBeTruthy()
+    expect(screen.queryByText(/could not render/)).toBeNull()
+    expect(api.readPage).toHaveBeenLastCalledWith('records', '')
   })
 
   it('opens the app column when the settings enable a second page', async () => {

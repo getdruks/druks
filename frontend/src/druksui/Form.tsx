@@ -549,7 +549,9 @@ export function useAction(fields: Field[] = [], {
   const location = rawPath.slice(base.length)
 
   async function call(next: Action, values: Payload) {
-    if (pending || saved) return
+    // `blocked` keeps a button down after a save. A drop zone and a form that saves by
+    // itself have no button, and each call of theirs is a new change.
+    if (pending) return
     if (next.confirm) {
       setAsked({ action: next, values })
       return
@@ -690,7 +692,7 @@ export function useAction(fields: Field[] = [], {
         // A reset removes the page from the screen. The page that is open reads in place, and
         // keeps what the person typed in a question or in another form.
         if (queryClient.getQueryCache().find({ queryKey })?.isActive()) {
-          await queryClient.invalidateQueries({ queryKey })
+          await queryClient.invalidateQueries({ queryKey }, { throwOnError: true })
         } else {
           await queryClient.resetQueries({ queryKey })
         }
@@ -701,8 +703,9 @@ export function useAction(fields: Field[] = [], {
       return
     }
     if (next.refresh === 'page') {
-      await queryClient.invalidateQueries({ queryKey: ['page', app], type: 'active' })
       await queryClient.invalidateQueries({ queryKey: ['gate'] })
+      // A failed read rejects, so the person reads that the save worked and the page did not refresh.
+      await queryClient.invalidateQueries({ queryKey: ['page', app], type: 'active' }, { throwOnError: true })
     }
     if (next.refresh === 'region') await reregion()
     showMessage(success)

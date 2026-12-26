@@ -645,6 +645,41 @@ describe('Cards', () => {
     )
   })
 
+  it('takes the next card after the page did not refresh', async () => {
+    vi.mocked(api.readPage).mockRejectedValue(new TypeError('Failed to fetch'))
+    const { container } = renderBlocks([
+      {
+        block: 'cards',
+        title: 'Todo',
+        layout: 'stack',
+        drop: moveAction('todo'),
+        cards: [ticketCard('Ship', 'BOX-1')],
+        empty: null,
+      },
+      {
+        block: 'cards',
+        title: 'Done',
+        layout: 'stack',
+        drop: { ...moveAction('done'), refresh: 'region' },
+        cards: [],
+        empty: nothingYet,
+      },
+    ])
+    const dropCard = () => {
+      const dt = transfer()
+      const dest = container.querySelectorAll('.dui-cards-drop')[1]!
+      fireEvent.dragStart(container.querySelector('ul.dui-cards li')!, { dataTransfer: dt })
+      fireEvent.dragOver(dest, { dataTransfer: dt })
+      fireEvent.drop(dest, { dataTransfer: dt })
+    }
+    dropCard()
+    await waitFor(() => expect(api.readPage).toHaveBeenCalled())
+    await act(async () => {})
+    dropCard()
+
+    await waitFor(() => expect(callOperation).toHaveBeenCalledTimes(2))
+  })
+
   it('does not post when the card lands on its own list', () => {
     const { container } = renderBlocks([
       {
