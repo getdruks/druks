@@ -305,7 +305,8 @@ async def read_thread(session: SessionDep) -> list[dict]:
     messages, oldest first. Each one has ts, user_id, user_name, text, and files, with
     each file's id, name, and content_type. It also has is_from_you (you wrote it) and
     is_from_user (the person you answer wrote it). chat_read_file reads one of the
-    files. In a direct message, call this tool only from a thread."""
+    files. In a direct message, only the thread that Druks started for a workflow is
+    a thread that this tool reads."""
     conversation_id = current_conversation_id.get()
     if not conversation_id:
         raise HTTPException(

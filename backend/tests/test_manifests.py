@@ -771,7 +771,7 @@ def fields(manifest):
             ),
             "workflows.0.inputs",
             "The workflow 'compare_peer' has the field 'repo' and the input 'home', each of the "
-            "type 'repository'. A run works in one repository.",
+            "type 'repository'. A workflow works in one repository.",
         ),
         (
             "gmail-watch-inbox.yaml",
@@ -1536,6 +1536,21 @@ def call(manifest, name, **arguments):
         ),
         (
             "peer-tracker.yaml",
+            lambda manifest: (
+                manifest["workflows"][2]
+                .setdefault("inputs", [])
+                .append({"name": "writer", "type": "agent", "optional": True}),
+                manifest["workflows"][2].update(needs=["writer"]),
+            ),
+            "workflows.2.needs",
+            "The workflow 'publish_site' runs 'onEvent' on 'github.repo_pushed' and needs 'writer' "
+            "from the input 'writer', which is no field of 'Peer'. An event gives an agent only "
+            "through a line of 'inputs', so the need is always empty, and no "
+            "'github.repo_pushed' starts the workflow. Give 'writer' a line in the 'inputs' of "
+            "the event, or remove the need.",
+        ),
+        (
+            "peer-tracker.yaml",
             lambda manifest: listen_to(manifest, {"slack.bot_joined": {}}),
             "workflows.2.runs.onEvent.slack.bot_joined",
             "The event 'slack.bot_joined' has no field with the name of the key of the "
@@ -1549,6 +1564,17 @@ def call(manifest, name, **arguments):
             ),
             "steps.0.access",
             "Nothing gives the box a sign-in to 'gmail'.",
+        ),
+        (
+            "osv-scan-dependencies.yaml",
+            lambda manifest: manifest["steps"][0].update(access=["github.read"]),
+            "steps.0.access",
+            "Nothing gives the box a sign-in to 'github'. A box gets the sign-in that the key "
+            "of the record holds when the key is typed with the service, the input typed with "
+            "the service of a workflow that takes the event of a watcher on a sign-in, or such "
+            "an input of a Step file. Each other workflow with no record gets no sign-in, "
+            "because each person who can use it sees its runs. For GitHub, a field or an input "
+            "of the type 'repository' also gives the box a token, for that repository.",
         ),
         (
             "acme-new-orders.yaml",
@@ -2884,6 +2910,117 @@ def test_the_check_refuses_a_for_each_that_names_no_input_of_the_workflow_file(t
     ) in str(refused.value)
 
 
+FOR_EACH_READERS = {
+    "review-a-change.yaml": """
+apiVersion: druks/v1
+kind: Workflow
+name: review-a-change
+inputs:
+  - {name: reviewer, type: text}
+outputs:
+  - {name: verdict, optional: true}
+  - {name: notes}
+  - {name: rows, optional: true}
+  - {name: sources}
+  - {name: tags, optional: true}
+steps:
+  - name: assess
+    run: assess
+    outputs:
+      - {name: verdict, type: text, optional: true}
+      - {name: notes, type: text}
+      - {name: rows, optional: true, fields: [{name: title, type: text}]}
+      - {name: sources, type: text, many: true}
+      - {name: tags, type: text, many: true, optional: true}
+""",
+    "take-the-verdicts.yaml": """
+apiVersion: druks/v1
+kind: Step
+name: take-the-verdicts
+inputs:
+  - {name: verdict, type: text, many: true}
+  - {name: tags, type: text, many: true, optional: true}
+run: "true"
+""",
+    "take-the-tags.yaml": """
+apiVersion: druks/v1
+kind: Step
+name: take-the-tags
+inputs:
+  - {name: tags, type: text, many: true, optional: true}
+run: "true"
+""",
+    "review-all-changes.yaml": """
+apiVersion: druks/v1
+kind: Workflow
+name: review-all-changes
+inputs:
+  - {name: reviewers, type: text, many: true}
+outputs:
+  - {name: verdict}
+  - {name: notes}
+  - {name: tags, type: text, many: true}
+  - {name: sources}
+steps:
+  - {name: early, uses: take-the-tags}
+  - name: review
+    uses: review-a-change
+    forEach:
+      reviewer: "{{ workflow.reviewers }}"
+  - {name: take, uses: take-the-verdicts}
+  - {name: show, ask: [rows]}
+  - {name: question, ask: [verdict]}
+  - {name: list, ask: [sources]}
+  - {name: label, ask: [tags]}
+""",
+    "reviews.yaml": """
+apiVersion: druks/v1
+kind: App
+name: reviews
+records:
+  - name: Change
+    fields:
+      - {name: title, type: text, key: true}
+      - {name: reviewers, type: text, many: true}
+      - {name: verdict, type: text, many: true, editable: true}
+      - {name: notes, type: text, many: true, editable: true}
+workflows:
+  - name: review_change
+    record: Change
+    steps:
+      - name: review
+        uses: review-a-change
+        forEach:
+          reviewer: "{{ record.reviewers }}"
+""",
+}
+
+
+def test_the_check_refuses_each_reader_of_a_for_each_list_that_takes_no_empty_item(tmp_path):
+    """A called workflow that gave no value for an optional output has a null at its
+    place in the list. The questions of an 'ask' step leave it out, and each other
+    reader of a list is refused. The step joins the lists of a 'many' output into one
+    list with no null, so each reader takes 'tags' and 'sources'. The step 'early' reads
+    before the forEach step, so it is no reader."""
+    paths = []
+    for name, text in FOR_EACH_READERS.items():
+        paths.append(tmp_path / name)
+        paths[-1].write_text(text)
+
+    with pytest.raises(ManifestError) as refused:
+        check_manifests(paths)
+
+    cause = "can hold an empty item, because 'review' has forEach and review-a-change"
+    refusals = [line.removeprefix(f"{tmp_path}/") for line in str(refused.value).splitlines()]
+    assert [refusal.partition(" does not always give it. ")[0] for refusal in refusals] == [
+        f"review-all-changes.yaml: steps.2.uses: 'verdict' {cause}",
+        f"review-all-changes.yaml: steps.3.ask: 'rows' {cause}",
+        f"review-all-changes.yaml: outputs.0: 'verdict' {cause}",
+        f"reviews.yaml: workflows.0.steps.0: 'verdict' {cause}",
+    ]
+    assert "The edit form of the field 'verdict' takes no empty item." in refusals[-1]
+
+
 def test_the_check_refuses_a_call_of_a_workflow_file_when_nothing_gives_a_required_input(
     tmp_path,
 ):
@@ -3959,7 +4096,7 @@ def inputs(manifest):
             ),
             "workflows.0.steps.1",
             "The output 'notes' has the name of a field of the record, and its 'type' or its "
-            "'many' is not that of the field. A run writes the output to the field. Remove "
+            "'many' is not that of the field. The workflow writes the output to the field. Remove "
             "the 'type' of the output, or give the output another name.",
         ),
         (

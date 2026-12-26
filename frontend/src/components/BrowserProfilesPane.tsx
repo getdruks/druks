@@ -32,7 +32,8 @@ export function BrowserProfilesPane({ isAdmin, recordings }: { isAdmin: boolean;
   const create = useCreateProfile()
   const entries = profiles.data ?? []
   const attention = entries.filter(row => row.status === 'stale' || row.status === 'needs_login')
-  const ready = entries.filter(row => row.status === 'ready' || row.status === 'anonymous')
+  // Only a profile is Ready, so each of these rows has an id.
+  const ready = entries.filter(row => row.status === 'ready')
   const profile = selected && entries.find(row => row.id === selected)
   function latest(row: BrowserProfile) {
     return recordings.find(item => item.profileId === row.id && row.id && (!row.lastUsedAt || new Date(item.startedAt) >= new Date(row.lastUsedAt)))
@@ -95,15 +96,13 @@ export function BrowserProfilesPane({ isAdmin, recordings }: { isAdmin: boolean;
                 <span className="br-letter" aria-hidden="true">{row.site.split('.').at(-2)?.[0]}</span>
                 <span className="br-words">
                   <strong>{row.site}</strong>
-                  <span className="wf-sub">{[used, row.id ? access : 'Needs no login', row.apps.map(appLabel).join(', ')].filter(Boolean).join(' · ')}</span>
+                  <span className="wf-sub">{[used, access, row.apps.map(appLabel).join(', ')].filter(Boolean).join(' · ')}</span>
                 </span>
                 <ChevronRight size={16} aria-hidden="true" />
               </>
               return (
-                <li key={row.id ?? row.site}>
-                  {row.id
-                    ? <Link className="br-site" href={profilePath(row.id)}>{content}</Link>
-                    : <Link className="br-site" href={sitePath(row.site)}>{content}</Link>}
+                <li key={row.id}>
+                  <Link className="br-site" href={profilePath(row.id!)}>{content}</Link>
                 </li>
               )
             })}

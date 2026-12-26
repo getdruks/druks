@@ -632,6 +632,33 @@ class Installation:
                 "signed in names a sign-in. Give the output another name and another type.",
             )
 
+    def check_empty_items(self, name, key, steps, reader):
+        """Refuse ``reader``, which takes a list with no empty item, when it reads the
+        list ``name`` that a ``forEach`` step of ``steps`` gives from an optional output
+        of its Workflow file. ``steps`` are the steps that can end before the reader
+        reads. A called workflow that gave no value for the output has a null at its
+        place in the list. The step joins the lists of an output with ``many``, so that
+        list has no null."""
+        for step in steps:
+            called = self.workflows.get(step.uses)
+            if not (step.for_each and called):
+                continue
+            joined = {
+                output.name
+                for output in called.list_typed_outputs(self.steps, self.workflows)
+                if output.many
+            }
+            if name not in joined and any(
+                output.name == name and output.optional for output in called.outputs
+            ):
+                yield (
+                    key,
+                    f"'{name}' can hold an empty item, because '{step.name}' has forEach and "
+                    f"{step.uses} does not always give it. {reader} takes no empty item. "
+                    f"Remove 'optional' from the output '{name}' of the Workflow file "
+                    f"'{step.uses}'.",
+                )
+
     def check_access(self, access, key, sign_ins, *, has_repository):
         """Each entry of ``access`` is a service, or a service and one of its names with
         a dot between them. ``sign_ins`` gives the service of each value that can give a
@@ -653,6 +680,12 @@ class Installation:
                     f"people sign in to. Name a secret field of '{slug}' in 'secrets'.",
                 )
             elif slug not in sign_ins.values() and not (has_repository and slug == Github.slug):
+                repository = ""
+                if slug == Github.slug:
+                    repository = (
+                        " For GitHub, a field or an input of the type 'repository' also "
+                        "gives the box a token, for that repository."
+                    )
                 yield (
                     key,
                     f"Nothing gives the box a sign-in to '{slug}'. A box gets the sign-in "
@@ -660,8 +693,8 @@ class Installation:
                     "service, the input typed with the service of a workflow that takes "
                     "the event of a watcher on a sign-in, or such an input of a Step file. "
                     "Each other workflow with no record gets no sign-in, because each "
-                    "person who can use it sees its runs. Add such a key or such an input, "
-                    f"or remove '{entry}'.",
+                    f"person who can use it sees its runs.{repository} Add such a key or "
+                    f"such an input, or remove '{entry}'.",
                 )
             elif not self.sign_in_services[slug]:
                 yield (
@@ -2271,14 +2304,18 @@ class Installation:
             for need, first in input_needs:
                 if first not in event_values[event] and first not in (inputs or {}):
                     reason = f"The event has no field '{first}'"
+                    fix = "Need a field of the record or of the event"
                     if first in agent_inputs:
                         reason = "An event gives an agent only through a line of 'inputs'"
+                        fix = "Need a field of the record"
+                        # ast-grep-ignore: rule-2
+                        if inputs is not None:
+                            fix = f"Give '{first}' a line in the 'inputs' of the event"
                     yield (
                         f"{place}needs",
                         f"{the_workflow} {how} and needs '{need}' from the input '{first}'"
                         f"{no_field}. {reason}, so the need is always empty, and no "
-                        f"'{event}' starts the workflow. Need a field "
-                        "of the record or of the event, or remove the need.",
+                        f"'{event}' starts the workflow. {fix}, or remove the need.",
                     )
 
     def check_repositories(self, workflow, place, fields):
@@ -2298,7 +2335,7 @@ class Installation:
             yield (
                 f"{place}inputs",
                 f"The workflow '{workflow.name}' has {' and '.join(repositories)}, each of the "
-                "type 'repository'. A run works in one repository. Keep one, and give each "
+                "type 'repository'. A workflow works in one repository. Keep one, and give each "
                 "other one the type 'text'.",
             )
         return bool(repositories)
@@ -2489,6 +2526,10 @@ class Installation:
         for number, step in enumerate(workflow.steps):
             key = f"{place}steps.{number}"
             values = reads[number]
+            # After 'requestChanges', a step runs again with the values of each later step.
+            earlier_steps = workflow.steps[:number]
+            if workflow.can_request_changes:
+                earlier_steps = workflow.steps
             if step.request_changes:
                 above = [earlier.name for earlier in workflow.steps[:number]]
                 if step.request_changes in above:
@@ -2586,12 +2627,18 @@ class Installation:
                 if refused or (approval_field and name in approval_field.covers):
                     continue
                 declaration = spec.find_asked(name, workflow, records, givers)
-                if not (declaration and spec.get_asked_form(declaration, records)):
+                form = declaration and spec.get_asked_form(declaration, records)
+                if not form:
                     yield (
                         f"{key}.ask",
                         f"'{name}' holds a value that an 'ask' step cannot show. An 'ask' "
                         "step shows a text, a markdown, a file, rows, and each item of a "
                         "'many' text as a question. Name a value of one of these types.",
+                    )
+                elif form == "rows":
+                    # The step leaves an empty item out of its questions.
+                    yield from self.check_empty_items(
+                        name, f"{key}.ask", earlier_steps, "The table of an 'ask' step"
                     )
             for secret in step.secrets:
                 yield from self.check_secret(secret, f"{key}.secrets")
@@ -2679,12 +2726,15 @@ class Installation:
                             f"The output '{answer.name}' is a file, but {step.call} gives no "
                             "file. Remove the output or call a method that gives a file.",
                         )
-                if field and step.for_each and (answer.many or answer.fields):
-                    items = "lists" if answer.many else "objects"
+                if field and field.editable and step.for_each:
+                    yield from self.check_empty_items(
+                        answer.name, key, [step], f"The edit form of the field '{answer.name}'"
+                    )
+                if field and step.for_each and answer.fields:
                     yield (
                         key,
-                        f"The output '{answer.name}' gives a list of {items}. No field holds "
-                        f"a list of {items}. Give the output another name.",
+                        f"The output '{answer.name}' gives a list of objects. No field holds "
+                        "a list of objects. Give the output another name.",
                     )
                 elif (
                     field
@@ -2699,7 +2749,7 @@ class Installation:
                     yield (
                         key,
                         f"The output '{answer.name}' has the name of a field of the record, "
-                        "and its 'type' or its 'many' is not that of the field. A run "
+                        "and its 'type' or its 'many' is not that of the field. The workflow "
                         f"writes the output to the field. {fix}, or give the output another "
                         "name.",
                     )
@@ -2762,6 +2812,15 @@ class Installation:
             yield from self.check_uses(
                 step, key, record, records, values, sign_ins, has_repository=has_repository
             )
+            used = self.steps.get(step.uses) or self.workflows.get(step.uses)
+            for entry in used.inputs if used else []:
+                if entry.many and entry.name not in step.for_each:
+                    yield from self.check_empty_items(
+                        entry.name,
+                        f"{key}.uses",
+                        earlier_steps,
+                        f"The input '{entry.name}' of the {used.kind} file '{step.uses}'",
+                    )
 
     def check_actor(self, step, key, workflow, record, records):
         """The ``actor`` of ``step`` names a field of the record or an input of the type
@@ -3034,6 +3093,13 @@ class Installation:
                     f"{place}outputs.{index}.name",
                     f"The workflow has an input and an output with the name '{output.name}'. "
                     "Give the output another name.",
+                )
+            if not place:
+                yield from self.check_empty_items(
+                    output.name,
+                    f"outputs.{index}",
+                    workflow.steps,
+                    "An output of a Workflow file",
                 )
             if output.value:
                 yield (

@@ -1223,8 +1223,13 @@ that is not a GET to a domain of a login with **Read only** on, so a form on
 that site does nothing. The domains of a login are the site of its profile and
 each parent domain of that site that the login has a cookie for. The browser
 does not drop a request to another site. The answer of `browser_navigate` tells the
-agent that the profile for the site of the page is read only, and asks it to
-tell the person before it tries to act.
+agent that the profile for the site of the page is read only. The agent then
+does not try an action that sends a request other than a GET. It tells the
+person that the profile is read only. A page of a site whose own profile is not
+read only can have a domain in common with a read-only login of the same
+browser, as `docs.hub.example` has with a login for `mail.hub.example`. The
+answer then names that login, and it tells the agent to say so when an action
+does nothing.
 
 A change of **Read only**, or the end of a permission, reaches the open browser
 at the agent's next tool call. Druks closes the browser then. The next page that
@@ -1515,9 +1520,10 @@ room.
 
 ### Direct messages
 
-Outside a thread, you have one conversation with the Bot and one with each
-agent that you tag by name. In a thread, a reply goes to the agent of that
-thread. You need no tag. Druks drops a
+You have one conversation with the Bot and one with each agent that you tag by
+name. A reply in a thread is part of that conversation too. Only a thread that
+Druks started for a workflow is a conversation of its own: a reply there goes
+to the agent of that thread, and you need no tag. Druks drops a
 repeated event by its event ID. The agent writes Markdown. Druks
 posts each reply in the direct message, in pieces of at most 12,000 characters. A reply
 that shows [blocks](#blocks) or asks a [question](#questions) goes as one message.
@@ -1636,7 +1642,8 @@ answers wrote it. A file stays in Slack. The agent reads one with
 `chat_read_file`. Druks checks with Slack that the file is shared in the thread's
 channel. Then it fetches the file into the agent's workspace. Every agent in a
 thread posts as the one bot. Druks tells an agent's own replies by the Slack
-ids it recorded. In a direct message outside a thread, the tool answers that
+ids it recorded. In a direct message, the tool reads only the thread that Druks
+started for a workflow. In each other place of a direct message, it answers that
 there is no thread.
 
 ## Microsoft Teams

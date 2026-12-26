@@ -609,7 +609,7 @@ async function main() {
       // The box has no GPU. Without this, Chrome gives a page no WebGL context.
       "--enable-unsafe-swiftshader",
       // Without these, Chrome downloads about 150 MB into the profile in a few
-      // minutes, and each saved session carries it. A page cannot read them.
+      // minutes. A page cannot read them.
       "--disable-background-networking",
       "--disable-component-update",
       "--disable-features=OptimizationHints",

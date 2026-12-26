@@ -79,15 +79,8 @@ class BuildWorkspace(RepoWorkspace):
 
     @classmethod
     async def get_secrets(cls, subject) -> list[SandboxSecret]:
-        return [
-            SandboxSecret(
-                name=cls.github.slug,
-                secret_id=(await cls.github.get()).id,
-                resources=await get_project_repos(subject.repo),
-                host=cls.github.host,
-                access=cls.github_access,
-            )
-        ]
+        repos = await get_project_repos(subject.repo)
+        return [await cls.github.get_sandbox_secret(repos, access=cls.github_access)]
 
     @classmethod
     async def get_mcp_servers(cls, subject) -> tuple[SandboxMcpServer, ...]:
@@ -886,15 +879,8 @@ class ReviewWorkspace(RepoWorkspace):
     async def get_secrets(cls, subject) -> list[SandboxSecret]:
         # The review goes out under the review actor's identity.
         actor = await get_review_actor()
-        return [
-            SandboxSecret(
-                name=actor.service.slug,
-                secret_id=(await actor.service.get()).id,
-                resources=await get_project_repos(subject.repo),
-                host=actor.service.host,
-                access=cls.github_access,
-            )
-        ]
+        repos = await get_project_repos(subject.repo)
+        return [await actor.service.get_sandbox_secret(repos, access=cls.github_access)]
 
     @classmethod
     async def get_mcp_servers(cls, subject) -> tuple[SandboxMcpServer, ...]:

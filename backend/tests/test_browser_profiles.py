@@ -13,6 +13,7 @@ from druks.browser.models import BrowserPermission, BrowserProfile, BrowserState
 from druks.browser.sessions import BrowserSession
 from druks.chat.models import Conversation
 from druks.db import db_session
+from druks.models import Base
 from druks.testing import configure_app_for_test, make_settings
 from fastapi import WebSocketDisconnect
 from fastapi.testclient import TestClient
@@ -27,8 +28,7 @@ def notebook(declared_apps):
         name = "notebook"
         archive = BrowserSession(site="archive.example")
         journal = BrowserSession(site="journal.example")
-        weather = BrowserSession(site="weather.example", anonymous=True)
-        forms = BrowserSession(anonymous=True)
+        forms = BrowserSession()
 
     return Notebook
 
@@ -103,7 +103,6 @@ async def test_sites_that_apps_state_list_without_a_row_and_the_read_writes_noth
     assert entry["status"] == BrowserSessionStatus.NEEDS_LOGIN
     assert entry["apps"] == ["notebook"]
     assert entry["createdAt"] is None
-    assert listed["weather.example"]["status"] == BrowserSessionStatus.ANONYMOUS
     # A session with no site has no line.
     assert None not in listed
     assert not await db_session().scalar(select(BrowserProfile.id))
@@ -134,10 +133,7 @@ async def test_list_holds_own_and_shared_profiles_and_no_profile_of_another(
     # The shared profile is for a subdomain, so it does not serve journal.example.
     assert [
         entry["site"] for entry in listed if not entry["id"] and entry["apps"] == ["notebook"]
-    ] == [
-        "journal.example",
-        "weather.example",
-    ]
+    ] == ["journal.example"]
 
 
 async def test_create_writes_a_profile_that_needs_a_login(client, admin):
@@ -193,12 +189,11 @@ async def test_another_persons_profile_is_hidden_and_a_shared_one_is_refused_to_
         answers = [
             people.patch(base, json={"isReadOnly": False}, headers=as_person(member)),
             people.delete(base, headers=as_person(member)),
-            people.put(f"{base}/state", content=b"x", headers=as_person(member)),
             people.post(f"{base}/login-window", headers=as_person(member)),
             people.post(f"{base}/login-window/save", headers=as_person(member)),
             people.post(f"{base}/login-window/cancel", headers=as_person(member)),
         ]
-        assert [answer.status_code for answer in answers] == [status] * 6
+        assert [answer.status_code for answer in answers] == [status] * 5
         with (
             people.websocket_connect(f"{base}/login-window/ws", headers=as_person(member)) as ws,
             pytest.raises(WebSocketDisconnect) as refused,
@@ -268,8 +263,6 @@ async def test_a_member_makes_a_profile_signs_in_and_turns_read_only_off(
     assert created.status_code == 201
     base = f"/api/browsers/profiles/{created.json()['id']}"
 
-    imported = people.put(f"{base}/state", content=b"{}", headers=as_person(member))
-    assert imported.status_code == 204
     assert people.post(f"{base}/login-window", headers=as_person(member)).status_code == 204
     assert login_window.opened == [created.json()["id"]]
 
@@ -295,7 +288,7 @@ async def test_delete_drops_the_login_keeps_the_row_and_closes_the_window(
 ):
     profile = await make_profile(admin, "archive.example")
     cookie = {"name": "session", "value": "login", "domain": "archive.example"}
-    await profile.store_payload(json.dumps({"cookies": [cookie], "origins": []}).encode())
+    await profile.save_login(json.dumps({"cookies": [cookie], "origins": []}).encode())
     conversation = await Conversation.create(db_session(), account_id=admin.id, body="Read it")
     await BrowserPermission.allow(
         db_session(), conversation_id=conversation.id, profile_id=profile.id
@@ -320,7 +313,10 @@ async def test_delete_drops_the_login_keeps_the_row_and_closes_the_window(
 def make_state(cookies) -> bytes:
     """The storage state of a browser that holds ``cookies``, each as its domain and its
     value."""
-    cookies = [{"name": "session", "value": value, "domain": domain} for domain, value in cookies]
+    cookies = [
+        {"name": "session", "value": value, "domain": domain, "path": "/"}
+        for domain, value in cookies
+    ]
     return json.dumps({"cookies": cookies, "origins": []}).encode()
 
 
@@ -334,9 +330,9 @@ async def test_a_profile_keeps_the_state_of_its_site_and_only_a_sign_in_keeps_th
     journal = await make_profile(admin, "journal.example")
     shared_profile = await make_profile(None, "atlas.example")
     # Each sign-in went through one sign-in service.
-    await atlas.store_payload(make_state([(".atlas.example", "a"), ("id.example", "id-a")]))
-    await journal.store_payload(make_state([("journal.example", "j"), ("id.example", "id-j")]))
-    await shared_profile.store_payload(make_state([("atlas.example", "s"), ("id.example", "id-s")]))
+    await atlas.save_login(make_state([(".atlas.example", "a"), ("id.example", "id-a")]))
+    await journal.save_login(make_state([("journal.example", "j"), ("id.example", "id-j")]))
+    await shared_profile.save_login(make_state([("atlas.example", "s"), ("id.example", "id-s")]))
 
     # The browser of an agent gets the state of the sites of its profiles only.
     assert await read_values(atlas) == ["a"]
@@ -346,42 +342,54 @@ async def test_a_profile_keeps_the_state_of_its_site_and_only_a_sign_in_keeps_th
 
     # The save of a step keeps the state of the site of its profile only.
     state = [("www.atlas.example", "a2"), ("id.example", "other"), ("journal.example", "x")]
-    await atlas.store_payload(make_state(state), is_sign_in=False)
+    await atlas.update_login(make_state(state), loaded_at=Base.utc_now())
 
     assert await read_values(atlas, is_sign_in=True) == ["a2", "id-j", "j"]
     assert await read_values(shared_profile, is_sign_in=True) == ["id-s", "s"]
 
-    # A page of a site also gets the cookies of a parent domain of the site.
+    # A page of a site also gets the cookies of a parent domain of the site, but not
+    # the cookies that only the host of that domain gets.
     hub = await make_profile(admin, "app.hub.example")
-    await hub.store_payload(make_state([(".hub.example", "h"), ("login.hub.example", "l")]))
+    state = [(".hub.example", "h"), ("hub.example", "host"), ("login.hub.example", "l")]
+    await hub.save_login(make_state(state))
 
     assert await read_values(hub) == ["h"]
 
 
-async def test_import_stores_the_login_encrypted_and_it_survives_restart(
+async def test_the_save_of_a_step_keeps_the_cookie_of_a_newer_sign_in(admin):
+    docs = await make_profile(admin, "docs.hub.example")
+    mail = await make_profile(admin, "mail.hub.example")
+    await docs.save_login(make_state([(".hub.example", "old"), ("docs.hub.example", "d")]))
+    # The browser of a step loads the login. Then the person signs in to the other
+    # profile, which uses the same cookie of the parent domain.
+    loaded_at = Base.utc_now()
+    await mail.save_login(make_state([(".hub.example", "new"), ("mail.hub.example", "m")]))
+
+    state = [(".hub.example", "old"), ("docs.hub.example", "d2")]
+    await docs.update_login(make_state(state), loaded_at=loaded_at)
+
+    assert await read_values(docs) == ["d2", "new"]
+    assert await read_values(mail) == ["m", "new"]
+
+
+async def test_a_login_is_stored_encrypted_and_it_survives_restart(
     client, admin, tmp_path, monkeypatch
 ):
     profile = await make_profile(admin, "archive.example")
-    payload = (
-        b'{"cookies":[{"name":"auth_token","value":"secret","domain":"archive.example"}],'
-        b'"origins":[]}'
+    storage_state = (
+        b'{"cookies":[{"name":"auth_token","value":"secret","domain":"archive.example",'
+        b'"path":"/"}],"origins":[]}'
     )
-    refused = client.put(f"/api/browsers/profiles/{profile.id}/state", content=b"no state")
-    assert refused.status_code == 422
-    uploaded = client.put(
-        f"/api/browsers/profiles/{profile.id}/state",
-        content=payload,
-        headers={"Content-Type": "application/octet-stream"},
-    )
-    assert uploaded.status_code == 204
+    await profile.save_login(storage_state)
     [listed] = [entry for entry in client.get("/api/browsers/profiles").json() if entry["id"]]
     assert listed["status"] == BrowserSessionStatus.READY
     assert listed["lastRefreshedAt"]
 
-    stored = (await db_session().execute(text("SELECT payload FROM browser_states"))).scalar_one()
-    assert payload not in bytes(stored)
+    query = text("SELECT storage_state FROM browser_states")
+    stored = (await db_session().execute(query)).scalar_one()
+    assert storage_state not in bytes(stored)
     with pytest.raises(SecretDecryptError):
-        secret_utils.decrypt(bytes(stored), "another_table.payload")
+        secret_utils.decrypt(bytes(stored), "another_table.storage_state")
 
     wrong_key = base64.b64encode(b"1" * 32).decode()
     wrong_settings = make_settings(tmp_path / "wrong", secrets_key=wrong_key)
@@ -391,34 +399,8 @@ async def test_import_stores_the_login_encrypted_and_it_survives_restart(
         # The plane reads its keys through druks.database at each use.
         patch.setattr(database, "get_settings", lambda: wrong_settings)
         with pytest.raises(SecretDecryptError):
-            stored_state.payload.decrypt()
-    assert json.loads(stored_state.payload.decrypt())["cookies"][0]["value"] == "secret"
-
-
-async def test_upload_rejects_payloads_above_the_cap(client, admin, monkeypatch):
-    profile = await make_profile(admin, "archive.example")
-    monkeypatch.setattr(routes, "MAX_PAYLOAD_BYTES", 3)
-
-    response = client.put(f"/api/browsers/profiles/{profile.id}/state", content=b"four")
-
-    assert response.status_code == 413
-    assert "256 MB" in response.json()["detail"]
-    await db_session().refresh(profile)
-    assert profile.status == BrowserSessionStatus.NEEDS_LOGIN.value
-
-
-async def test_upload_warns_at_the_product_threshold(client, admin, monkeypatch, caplog):
-    profile = await make_profile(admin, "archive.example")
-    monkeypatch.setattr(routes, "PAYLOAD_WARNING_BYTES", 3)
-
-    with caplog.at_level("WARNING"):
-        response = client.put(
-            f"/api/browsers/profiles/{profile.id}/state",
-            content=b"{   }",
-        )
-
-    assert response.status_code == 204
-    assert "received a 5-byte payload" in caplog.text
+            stored_state.storage_state.decrypt()
+    assert json.loads(stored_state.storage_state.decrypt())["cookies"][0]["value"] == "secret"
 
 
 async def test_bearer_pat_reads_profiles_but_cannot_change_them(tmp_path, admin):
@@ -439,9 +421,8 @@ async def test_bearer_pat_reads_profiles_but_cannot_change_them(tmp_path, admin)
                 "/api/browsers/profiles", json={"site": "pad.example"}, headers=headers
             ),
             pat_client.patch(base, json={"isReadOnly": False}, headers=headers),
-            pat_client.put(f"{base}/state", content=b"blocked", headers=headers),
             pat_client.post(f"{base}/login-window", headers=headers),
             pat_client.delete(base, headers=headers),
         )
 
-    assert [response.status_code for response in changes] == [401] * 5
+    assert [response.status_code for response in changes] == [401] * 4

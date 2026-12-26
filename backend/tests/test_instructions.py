@@ -299,7 +299,7 @@ async def test_a_workflow_waits_for_the_allow_of_its_person_and_then_runs_the_st
     profile = await BrowserProfile.create(
         druks_db, account=summarize.account, site="atlas.example", is_read_only=True
     )
-    await profile.store_payload(b"{}")
+    await profile.save_login(b'{"cookies": [], "origins": []}')
     needed = BrowserProfileNeededError(profile.id, profile.site, is_ready=profile.is_ready)
     run = AsyncMock(side_effect=[needed, DummyOutput(ok=True)])
     monkeypatch.setattr(workflows.Instruction, "_run", run)

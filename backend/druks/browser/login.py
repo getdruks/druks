@@ -42,7 +42,6 @@ class LoginWindow:
             env={
                 "TZ": settings.browser.timezone,
                 "DRUKS_BROWSER_URL": f"https://{profile.site}",
-                "DRUKS_BROWSER_LOGIN": "1",
             },
             proxy=settings.browser.proxy.get_secret_value(),
             is_sign_in=True,
@@ -75,8 +74,8 @@ class LoginWindow:
         finds that service signed in at the next sign-in."""
         try:
             async with sandbox_client.attach(host_id=self.host_id) as browser:
-                payload = await export_state(browser, profile.site)
-            await profile.store_payload(payload)
+                storage_state = await export_state(browser, profile.site)
+            await profile.save_login(storage_state)
         finally:
             await self._close()
 

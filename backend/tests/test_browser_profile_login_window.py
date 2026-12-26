@@ -17,6 +17,7 @@ from druks.browser.exceptions import BrowserExportError, BrowserLoginWindowGoneE
 from druks.browser.login import LoginWindow, is_same_origin
 from druks.browser.models import BrowserProfile, BrowserState
 from druks.db import db_session
+from druks.models import Base
 from druks.settings import Machine, configure_settings
 from druks.testing import make_settings
 from fastapi import HTTPException, WebSocket
@@ -230,7 +231,7 @@ async def test_add_login_keeps_the_open_page_and_the_export_has_each_login(chrom
             "origin": f"https://{profile.site}",
             "localStorage": [{"name": "user", "value": profile.site}],
         }
-        await profile.store_payload(json.dumps({"cookies": [cookie], "origins": [origin]}).encode())
+        await profile.save_login(json.dumps({"cookies": [cookie], "origins": [origin]}).encode())
 
     await sessions.open_browser(first_profile.site, [first_profile], env={}, proxy="")
     [browser] = window_runtime.browsers
@@ -277,7 +278,7 @@ async def test_read_only_drops_only_the_form_of_its_login(chrome):
         )
         cookie = make_login_cookie(site)
         cookie["secure"] = False
-        await profile.store_payload(json.dumps({"cookies": [cookie], "origins": []}).encode())
+        await profile.save_login(json.dumps({"cookies": [cookie], "origins": []}).encode())
         profiles.append(profile)
 
     atlas, journal = profiles
@@ -334,8 +335,9 @@ async def test_profile_directory_opens_signed_in_and_becomes_the_state_of_its_ow
     cookies = [{"domain": profile.site, "name": "login", "value": "person", "path": "/"}]
     (directory / "druks-session-cookies.json").write_text(json.dumps(cookies))
     archive = shutil.make_archive(str(tmp_path / "login"), "gztar", directory)
-    profile.payload = Path(archive).read_bytes()
+    profile.profile_directory = Path(archive).read_bytes()
     profile.status = BrowserSessionStatus.READY
+    profile.last_refreshed_at = Base.utc_now()
     await db_session().flush()
     await db_session().refresh(profile)
 
@@ -347,7 +349,7 @@ async def test_profile_directory_opens_signed_in_and_becomes_the_state_of_its_ow
     """)
     assert login_cookie == "login=person"
     await db_session().refresh(profile)
-    assert not profile.payload
+    assert not profile.profile_directory
     state = json.loads(await BrowserState.read(db_session(), [profile]))
     assert state["cookies"][0]["value"] == "person"
 
@@ -355,7 +357,8 @@ async def test_profile_directory_opens_signed_in_and_becomes_the_state_of_its_ow
 async def test_open_converts_a_profile_directory_and_keeps_the_status(window_runtime):
     client = window_runtime
     profile = await create_session()
-    profile.payload = b"profile-archive"
+    profile.profile_directory = b"profile-archive"
+    profile.last_refreshed_at = Base.utc_now()
     await profile.mark_stale()
 
     await LoginWindow.open(profile)
@@ -366,7 +369,7 @@ async def test_open_converts_a_profile_directory_and_keeps_the_status(window_run
     assert "/work/session/state.json" in browser.files
     db_session().expunge_all()
     stored = await db_session().get(BrowserProfile, profile.id)
-    assert not stored.payload
+    assert not stored.profile_directory
     assert stored.status == BrowserSessionStatus.STALE
 
 
@@ -462,7 +465,7 @@ async def test_storage_state_reconnect_saves_a_profile(window_runtime):
     client = window_runtime
     session = await create_session()
     payload = b'{"cookies": [{"name": "login", "domain": "acme.example"}], "origins": []}'
-    await session.store_payload(payload)
+    await session.save_login(payload)
     await session.mark_stale()
 
     await LoginWindow.open(session)
@@ -500,6 +503,12 @@ async def test_save_after_a_delete_stores_nothing(window_runtime):
     bring the login back."""
     session = await create_session()
     await LoginWindow.open(session)
+    window_runtime.browsers[0].export_payload = json.dumps(
+        {
+            "cookies": [{"name": "sid", "value": "1", "domain": session.site, "path": "/"}],
+            "origins": [],
+        }
+    ).encode()
     window = await LoginWindow.get_for_profile(session.id)
     await session.delete()
 
@@ -508,8 +517,9 @@ async def test_save_after_a_delete_stores_nothing(window_runtime):
     db_session().expunge_all()
     stored = await db_session().get(BrowserProfile, session.id)
     assert stored.deleted_at
-    assert not stored.payload
     assert stored.status == BrowserSessionStatus.NEEDS_LOGIN.value
+    state = await BrowserState.read(db_session(), [stored], is_sign_in=True)
+    assert not json.loads(state)["cookies"]
 
 
 async def test_cancel_then_cancel_again_reports_the_window_gone(window_runtime):

@@ -39,6 +39,7 @@ def _describe_recording(row: Row, browser: AgentBrowser | None) -> dict:
         "started_at": recording.started_at,
         "expires_at": recording.expires_at,
         "is_open": bool(browser),
+        "has_shared_logins": recording.has_shared_logins,
         "has_screen": bool(browser and not browser.is_headless),
         "can_delete": row.can_delete,
     }

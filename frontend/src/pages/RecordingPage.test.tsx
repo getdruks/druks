@@ -22,7 +22,7 @@ const startedAt = '2026-12-16T11:00:00Z'
 const screenshot = (id: string): FileSummary => ({ id, name: 'browser.jpg', contentType: 'image/jpeg', size: 1, url: `/api/files/${id}` })
 const recording: BrowserRecordingDetail = {
   id: 'one', title: 'Find the invoice', agent: 'Scout', site: 'atlas.example',
-  startedAt, expiresAt: '2026-12-23T11:03:00Z', duration: 3, isOpen: false, hasScreen: false,
+  startedAt, expiresAt: '2026-12-23T11:03:00Z', duration: 3, isOpen: false, hasSharedLogins: false, hasScreen: false,
   profileId: 'profile', conversationId: 'chat', agentCallId: null, runId: null,
   canDelete: true, screenshot: screenshot('first'),
   entries: [

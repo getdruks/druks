@@ -1295,14 +1295,13 @@ says so.
 expire an unused login. ``headless=True`` is an optional optimization for sites
 that do not fingerprint headless browsers.
 
-``anonymous=True`` declares a session that needs no login. A borrow opens a
-browser with an empty profile. Nobody signs in. Only an anonymous session can
-have no ``site``: ``BrowserSession(anonymous=True)``. A browser with no site
-does not use the browser proxy.
+A session with no ``site``, ``BrowserSession()``, has no profile. A borrow in
+app code opens a browser with an empty profile, and the browser opens each
+public address. Nobody signs in. This browser does not use the browser proxy.
 
-Use this option
+Use such a borrow
 for a public target or app-owned credentials. These credentials can be an
-identity header or a token in the URL. An anonymous session stores no state.
+identity header or a token in the URL. The session stores no state.
 Thus, ``persist=True`` with it fails during class definition.
 
 If a borrowed browser returns to the login page, raise
@@ -1371,8 +1370,9 @@ when a person cancels the call. It then releases the browser.
 The five tools also work for an agent in a chat. There a page opens with the
 profile of the person who asks, when the person has one for its site. A sixth
 tool, `browser_sign_in`, asks the person to sign in to the site of a page. See
-[Browser](chat.md#browser). An instruction of a manifest file gets the six tools
-with no session: see
+[Browser](chat.md#browser). An instruction whose session has no site gets the
+six tools, and its browser takes the logins that its person allowed. An
+instruction of a manifest file is one: see
 [An instruction that drives a browser](manifest-files.md#an-instruction-that-drives-a-browser).
 
 The `browser` server comes beside the plugins and MCP servers that the
