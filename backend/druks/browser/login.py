@@ -1,5 +1,6 @@
 import asyncio
 import json
+from datetime import UTC, datetime, timedelta
 from urllib.parse import urlsplit
 
 import asyncssh
@@ -8,6 +9,7 @@ from fastapi import WebSocket
 from druks.browser import exceptions
 from druks.browser.constants import (
     LOGIN_WINDOW_KEY_PREFIX,
+    LOGIN_WINDOW_LEASE_SECONDS,
     LOGIN_WINDOW_TTL_SECONDS,
     SCREEN_CHUNK_BYTES,
     VNC_PORT,
@@ -25,11 +27,14 @@ class LoginWindow:
     shared one for an admin. The person opens it, watches it over a WebSocket, then
     saves or cancels. Each is a separate request, so Redis keeps a record of the
     window between them, and its container runs on the Druks box. When the person
-    walks away, the record lapses."""
+    walks away, the record lapses: ``seconds_left`` is the time until then."""
 
-    def __init__(self, profile_id: str, host_id: str) -> None:
+    def __init__(
+        self, profile_id: str, host_id: str, seconds_left: int = LOGIN_WINDOW_TTL_SECONDS
+    ) -> None:
         self.profile_id = profile_id
         self.host_id = host_id
+        self.seconds_left = seconds_left
 
     @classmethod
     async def open(cls, profile: BrowserProfile) -> "LoginWindow":
@@ -44,8 +49,12 @@ class LoginWindow:
                 "DRUKS_BROWSER_URL": f"https://{profile.site}",
             },
             proxy=settings.browser.proxy.get_secret_value(),
+            lease_seconds=LOGIN_WINDOW_LEASE_SECONDS,
             is_sign_in=True,
         )
+        # The first lease started before the browser did, and a slow start uses up its last minute.
+        expires_at = datetime.now(UTC) + timedelta(seconds=LOGIN_WINDOW_LEASE_SECONDS)
+        await sandbox_client.set_expiry(host_id=host_id, expires_at=expires_at)
         await get_client().set(
             _key(profile.id), json.dumps({"host_id": host_id}), ex=LOGIN_WINDOW_TTL_SECONDS
         )
@@ -57,7 +66,8 @@ class LoginWindow:
         saved, cancelled, or aged out, which is every caller's cue to stop."""
         record = await get_client().get(_key(profile_id))
         if record:
-            return cls(profile_id, json.loads(record)["host_id"])
+            seconds_left = max(await get_client().ttl(_key(profile_id)), 0)
+            return cls(profile_id, json.loads(record)["host_id"], seconds_left)
         raise exceptions.BrowserLoginWindowGoneError
 
     @classmethod

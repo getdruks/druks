@@ -573,17 +573,26 @@ with `browser`.
 
 ### The sign-in window closes and says why
 
-The sign-in window shows why Druks closed it, and a **Reload** button. Druks also
-logs the reason with "Refused the sign-in window socket of browser profile":
+The sign-in window shows why Druks closed it, and a **Reload** button. **Save** and
+**Cancel** are then not available. Druks also logs the reason. The log line starts
+with "Closed the sign-in window socket of browser profile" for a window that waited
+too long, and with "Refused the sign-in window socket of browser profile" for each
+other reason:
 
-- "No sign-in window is open for this profile." The window was saved, cancelled,
-  or closed after it waited too long. **Reload** opens a new one.
+- "This sign-in window waited too long, and Druks closed it." Druks closes a
+  window 30 minutes after it opens. **Reload** opens a new one.
+- "No sign-in window is open for this profile." The page connected to a window
+  that was saved, cancelled, or closed after it waited too long. **Reload** opens a
+  new one.
 - "You opened Druks at an address that it does not expect." The host of the page
   is not the host of `urls.endpoint`. Open Druks at that address. When
   `urls.endpoint` is empty, an edge that rewrites the `Host` header causes it. See
   [Configuration](configuration.md).
 - "Your account cannot open this browser profile." Sign in to Druks as the owner
   of the profile, or as an admin for a shared one.
+
+When **Save** or **Cancel** finds no open window, and the page shows no reason yet,
+the page shows "This sign-in window is no longer open." and **Reload**.
 
 ### The profile is signed out again after some days of use in a chat
 

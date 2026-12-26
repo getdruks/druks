@@ -1,6 +1,6 @@
 import { StrictMode } from 'react'
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query'
-import { cleanup, fireEvent, render, screen, waitFor } from '@testing-library/react'
+import { act, cleanup, fireEvent, render, screen, waitFor } from '@testing-library/react'
 import { afterEach, describe, expect, it, vi } from 'vitest'
 
 import { LoginWindowPage } from './LoginWindowPage'
@@ -128,7 +128,7 @@ describe('LoginWindowPage', () => {
     window.history.pushState({}, '', '/')
   })
 
-  it('shows why Druks closed the window, and offers a reload', async () => {
+  it('shows why Druks closed the window, and offers a reload in place of Save and Cancel', async () => {
     vi.stubGlobal('fetch', vi.fn(async () => new Response(null, { status: 204 })))
     const reload = vi.fn()
     vi.spyOn(window, 'location', 'get').mockReturnValue({ ...window.location, reload })
@@ -141,8 +141,70 @@ describe('LoginWindowPage', () => {
     client!.dispatchEvent(new Event('disconnect'))
 
     expect(await screen.findByText(reason)).toBeTruthy()
+    expect(screen.queryByRole('button', { name: 'Save' })).toBeNull()
+    expect(screen.queryByRole('button', { name: 'Cancel' })).toBeNull()
     fireEvent.click(screen.getByRole('button', { name: 'Reload' }))
     expect(reload).toHaveBeenCalledOnce()
+  })
+
+  it.each(['save', 'cancel'])('closes the window when Druks no longer keeps it, at %s', async (action) => {
+    const gone = 'This sign-in window is no longer open. Reload the page to open a new one.'
+    vi.stubGlobal(
+      'fetch',
+      vi.fn(async (url: string) => {
+        if (url.endsWith(`/login-window/${action}`)) {
+          return new Response(JSON.stringify({ detail: gone }), { status: 410 })
+        }
+        return new Response(null, { status: 204 })
+      }),
+    )
+    renderPage()
+    await waitFor(() => expect(rfbState.instances).toHaveLength(1))
+    const [client] = rfbState.instances
+    client!.dispatchEvent(new Event('connect'))
+
+    fireEvent.click(screen.getByRole('button', { name: action === 'save' ? 'Save' : 'Cancel' }))
+
+    expect(await screen.findByText(gone)).toBeTruthy()
+    expect(screen.getByRole('button', { name: 'Reload' })).toBeTruthy()
+    expect(screen.queryByRole('alert')).toBeNull()
+    expect(screen.queryByRole('button', { name: 'Save' })).toBeNull()
+    expect(screen.queryByRole('button', { name: 'Cancel' })).toBeNull()
+    expect(client!.disconnect).toHaveBeenCalledOnce()
+    // The disconnect closes the socket with no reason.
+    act(() => {
+      client!.socket.dispatchEvent(Object.assign(new Event('close'), { reason: '' }))
+    })
+    expect(screen.getByText(gone)).toBeTruthy()
+  })
+
+  it('keeps the reason of the socket when Druks closes the window during a Save', async () => {
+    const gone = 'This sign-in window is no longer open. Reload the page to open a new one.'
+    const reason =
+      'This sign-in window waited too long, and Druks closed it. Reload the page to open a new one.'
+    vi.stubGlobal(
+      'fetch',
+      vi.fn(async (url: string) => {
+        if (url.endsWith('/login-window/save')) {
+          const [client] = rfbState.instances
+          client!.socket.dispatchEvent(Object.assign(new Event('close'), { reason }))
+          client!.dispatchEvent(new Event('disconnect'))
+          return new Response(JSON.stringify({ detail: gone }), { status: 410 })
+        }
+        return new Response(null, { status: 204 })
+      }),
+    )
+    renderPage()
+    await waitFor(() => expect(rfbState.instances).toHaveLength(1))
+    const [client] = rfbState.instances
+    client!.dispatchEvent(new Event('connect'))
+
+    fireEvent.click(screen.getByRole('button', { name: 'Save' }))
+
+    expect(await screen.findByText(reason)).toBeTruthy()
+    await waitFor(() => expect(client!.disconnect).toHaveBeenCalledOnce())
+    expect(screen.getByText(reason)).toBeTruthy()
+    expect(screen.queryByText(gone)).toBeNull()
   })
 
   it('cancels without writing browser state', async () => {

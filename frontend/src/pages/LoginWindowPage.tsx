@@ -3,7 +3,8 @@ import RFB from '@novnc/novnc'
 import { useQuery, useQueryClient } from '@tanstack/react-query'
 import { useSearch } from 'wouter'
 
-import { api } from '../api/client'
+import { api, ApiError } from '../api/client'
+import { EmptyState } from '../components/EmptyState'
 import { Page } from '../components/Page'
 import { refreshInbox } from '../lib/inbox'
 
@@ -64,8 +65,12 @@ export function LoginWindowPage({ id }: Props) {
         const socketUrl = `${scheme}://${window.location.host}${path}`
         const socket = new WebSocket(socketUrl)
         // noVNC does not pass on the reason with which Druks closes the socket.
+        // Druks gives a reason when it closes the window or refuses to show it. Save and
+        // Cancel then have no browser to act on.
         socket.addEventListener('close', (event) => {
-          if (isCurrent) setCloseReason(event.reason)
+          if (!isCurrent || !event.reason) return
+          setCloseReason(event.reason)
+          setIsWindowOpen(false)
         })
         const client = new RFB(canvas.current, socket)
         client.scaleViewport = true
@@ -90,6 +95,19 @@ export function LoginWindowPage({ id }: Props) {
     }
   }, [id])
 
+  function showFailure(caught: unknown) {
+    if (caught instanceof ApiError && caught.status === 410) {
+      setCloseReason((reason) => reason || caught.message)
+      setIsWindowOpen(false)
+      rfb.current?.disconnect()
+      rfb.current = null
+      setConnection('disconnected')
+    } else {
+      setError(caught instanceof Error ? caught.message : String(caught))
+    }
+    setAction(null)
+  }
+
   async function save() {
     setAction('save')
     setError(null)
@@ -98,8 +116,7 @@ export function LoginWindowPage({ id }: Props) {
       refreshInbox(queryClient)
       window.history.back()
     } catch (caught) {
-      setError(caught instanceof Error ? caught.message : String(caught))
-      setAction(null)
+      showFailure(caught)
     }
   }
 
@@ -110,12 +127,12 @@ export function LoginWindowPage({ id }: Props) {
       await api.cancelBrowserProfileLoginWindow(id)
       window.history.back()
     } catch (caught) {
-      setError(caught instanceof Error ? caught.message : String(caught))
-      setAction(null)
+      showFailure(caught)
     }
   }
 
   const isBusy = action !== null
+  const isClosed = connection === 'disconnected' && !isWindowOpen
 
   return (
     <Page className="page-login-window" scroll="internal">
@@ -123,40 +140,52 @@ export function LoginWindowPage({ id }: Props) {
         <div>
           <span className="login-window-kicker mono">browser profile</span>
           <h1>{site}</h1>
-          <p className={`login-window-connection is-${connection}`}>
-            {connection === 'disconnected' && closeReason ? closeReason : connectionCopy(connection, site)}
-          </p>
-          {connection === 'disconnected' && (
-            <button type="button" className="druks-button" onClick={() => window.location.reload()}>
-              Reload
-            </button>
+          {connection !== 'disconnected' && (
+            <p className={`login-window-connection is-${connection}`}>{connectionCopy(connection, site)}</p>
           )}
         </div>
-        <div className="login-window-actions">
-          <button
-            type="button"
-            className="druks-button"
-            onClick={() => void cancel()}
-            disabled={!isWindowOpen || isBusy}
-          >
-            {action === 'cancel' ? 'Cancelling…' : 'Cancel'}
-          </button>
-          <button
-            type="button"
-            className="druks-button druks-button--primary"
-            onClick={() => void save()}
-            disabled={!isWindowOpen || isBusy}
-          >
-            {action === 'save' ? 'Saving…' : 'Save'}
-          </button>
-        </div>
+        {!isClosed && (
+          <div className="login-window-actions">
+            <button
+              type="button"
+              className="druks-button"
+              onClick={() => void cancel()}
+              disabled={!isWindowOpen || isBusy}
+            >
+              {action === 'cancel' ? 'Cancelling…' : 'Cancel'}
+            </button>
+            <button
+              type="button"
+              className="druks-button druks-button--primary"
+              onClick={() => void save()}
+              disabled={!isWindowOpen || isBusy}
+            >
+              {action === 'save' ? 'Saving…' : 'Save'}
+            </button>
+          </div>
+        )}
       </header>
       {error && (
         <div className="login-window-error" role="alert">
           {error}
         </div>
       )}
-      <div className="login-window-canvas" ref={canvas} aria-label="Remote browser" />
+      {connection === 'disconnected' && (
+        <EmptyState
+          msg={closeReason || connectionCopy(connection)}
+          action={
+            <button type="button" className="druks-button" onClick={() => window.location.reload()}>
+              Reload
+            </button>
+          }
+        />
+      )}
+      <div
+        className="login-window-canvas"
+        ref={canvas}
+        aria-label="Remote browser"
+        hidden={connection === 'disconnected'}
+      />
     </Page>
   )
 }
