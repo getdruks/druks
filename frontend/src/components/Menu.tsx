@@ -55,17 +55,27 @@ export function Menu({
       }
     }
     const onScroll = (event: Event) => {
-      if (!menu.current?.contains(event.target as Node)) onClose()
+      if ((event.target as Node).contains(anchor)) onClose()
+    }
+    const menuElement = menu.current!
+    // A wheel over a menu with no room left scrolls the page behind it, and React's onWheel cannot stop that.
+    const onWheel = (event: WheelEvent) => {
+      const { scrollTop, scrollHeight, clientHeight } = menuElement
+      const room = event.deltaY < 0 ? scrollTop : scrollHeight - clientHeight - scrollTop
+      // With Ctrl, the wheel zooms the page.
+      if (room < 1 && !event.ctrlKey) event.preventDefault()
     }
     document.addEventListener('scroll', onScroll, true)
     window.addEventListener('resize', onClose)
     document.addEventListener('mousedown', onDown)
     document.addEventListener('keydown', onKey)
+    menuElement.addEventListener('wheel', onWheel, { passive: false })
     return () => {
       document.removeEventListener('scroll', onScroll, true)
       window.removeEventListener('resize', onClose)
       document.removeEventListener('mousedown', onDown)
       document.removeEventListener('keydown', onKey)
+      menuElement.removeEventListener('wheel', onWheel)
     }
   }, [anchor, onClose])
   return (
