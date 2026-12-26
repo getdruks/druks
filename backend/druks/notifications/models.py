@@ -298,6 +298,27 @@ class Notification(Base, Uuid7Pk):
             self.read_at = self.updated_at = self.utc_now()
 
     @classmethod
+    async def mark_results_read(
+        cls, session: AsyncSession, account: Account, conversation_id: str
+    ) -> None:
+        """Mark as read each notice that tells ``account`` of a result in the chat. The
+        person opened that chat."""
+        # druks.durable loads the chat models, which import this module.
+        from druks.durable.models import Run  # noqa: PLC0415
+
+        now = cls.utc_now()
+        await session.execute(
+            update(cls)
+            .where(
+                cls.account_id == account.id,
+                cls.reason == constants.RUN_FINISHED_REASON,
+                cls.read_at.is_(None),
+                cls.run_id.in_(select(Run.id).where(Run.conversation_id == conversation_id)),
+            )
+            .values(read_at=now, updated_at=now)
+        )
+
+    @classmethod
     async def get_status(cls, session: AsyncSession, run_id: str) -> "Notification | None":
         """The status that the run reported, or that a run which it retries reported. None
         when neither reported one."""

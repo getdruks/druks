@@ -11,6 +11,7 @@ export const chatApi = {
     postJSON<Conversation>(`/api/agents/previews${agentId ? `/${encodeURIComponent(agentId)}` : ''}`, { draft, body, startOver }),
   list: () => getJSON<ConversationSummary[]>(conversations),
   get: (id: string) => getJSON<Conversation>(`${conversations}/${id}`),
+  markRead: (id: string) => postNoContent(`${conversations}/${id}/read`, undefined),
   listActiveRuns: (id: string) => getJSON<ActiveRun[]>(`${conversations}/${id}/active-runs`),
   listStatuses: (id: string) => getJSON<RunStatus[]>(`${conversations}/${id}/statuses`),
   setPinned: (id: string, isPinned: boolean) => patchJSON<ConversationSummary>(`${conversations}/${id}`, { is_pinned: isPinned }),

@@ -222,7 +222,17 @@ class SkillUpdate(Schema):
     sync_failure: str
 
 
-InboxUpdate = WorkflowUpdate | FileUpdate | SkillUpdate
+class FinishedUpdate(Schema):
+    """A workflow that finished for a web chat. ``id`` is the notice of its person. The
+    item leaves when the person opens the chat."""
+
+    id: str
+    conversation: str
+    title: str
+    at: datetime
+
+
+InboxUpdate = WorkflowUpdate | FileUpdate | SkillUpdate | FinishedUpdate
 
 
 class DashboardWaitingCounts(Schema):

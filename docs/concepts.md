@@ -148,7 +148,8 @@ tile. You see the latest failure on each row or workflow without a row, and
 your workflows that wait for a usage limit. Open a failure to see its cause
 and events. If the card names a sign-in, use its link to sign in again. Select
 **Start it again** to retry the workflow. A new start clears the failure.
-When work continues after a usage limit, the wait leaves the list.
+When work continues after a usage limit, the wait leaves the list. A workflow
+that finished for a web chat stays in the list until you open the chat.
 
 Admins also see files that are not valid, local watchers whose events nothing
 takes, and skill collections that did not sync. Open the file to correct it

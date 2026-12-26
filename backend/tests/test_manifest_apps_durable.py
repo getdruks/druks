@@ -40,7 +40,9 @@ from druks.accounts.enums import Role
 from druks.accounts.models import Account, PersonalAccessToken
 from druks.agents import routes as agent_routes
 from druks.agents.models import Agent
+from druks.api import dashboard
 from druks.api import runs as runs_api
+from druks.api.schemas import FinishedUpdate
 from druks.apps import loader
 from druks.chat import routes as chat_routes
 from druks.chat import service as chat
@@ -113,7 +115,7 @@ from druks.webhooks import Webhook, WebhookEvent
 from druks.webhooks.router import router as webhooks_router
 from druks.workflows import Workflow
 from druks.workspaces import Workspace
-from fastapi import FastAPI
+from fastapi import FastAPI, Response
 from fastapi.responses import JSONResponse
 from githubkit_schemas.latest.models import AppPermissions
 from sqlalchemy import NullPool, create_engine, delete, func, insert, select, update
@@ -5024,7 +5026,7 @@ async def test_an_event_reports_in_a_slack_thread_and_its_agent_takes_the_reply(
         assert read.await_args.kwargs["channel"] == channel
 
 
-async def test_without_a_slack_sign_in_the_agent_reports_on_the_web_and_the_bell_tells_the_person(
+async def test_without_a_slack_sign_in_the_agent_reports_on_the_web_and_updates_tell_the_person(
     runtime, scout, turns, slack_posts
 ):
     async with session_scope(runtime.engine) as session:
@@ -5048,6 +5050,16 @@ async def test_without_a_slack_sign_in_the_agent_reports_on_the_web_and_the_bell
             )
         )
         assert (notice.reason, notice.account_id) == ("run.finished", scout.owner_id)
+        finished = FinishedUpdate(
+            id=notice.id,
+            conversation=conversation.id,
+            title="Review a push",
+            at=notice.created_at,
+        )
+        assert finished in await dashboard.list_updates(session, Response(), conversation.account)
+        await chat_routes.mark_read(conversation.id, session, conversation.account)
+        updates = await dashboard.list_updates(session, Response(), conversation.account)
+        assert finished not in updates
         conversation.account.notification_channel_id = None
         await chat_routes.create_message(conversation.id, session, "Why?", conversation.account)
         assert turns == [(scout.id, report.body), (scout.id, "Why?")]

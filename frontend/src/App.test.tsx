@@ -385,6 +385,20 @@ describe('Inbox', () => {
     expect(api.retryRun).toHaveBeenCalledWith(failure.run)
   })
 
+  it('lists a workflow that finished for a chat in Updates, with a link to the chat', async () => {
+    vi.mocked(api.inboxUpdates).mockResolvedValue([
+      { id: 'finished', conversation: 'c7', title: 'Review a push', at: '2026-12-17T16:40:00Z' },
+    ])
+    renderApp('/')
+    fireEvent.click(await screen.findByRole('tab', { name: 'Updates 1' }))
+    const list = within(screen.getByRole('tabpanel'))
+    expect(list.getByText('Finished. Its result is in the chat.')).toBeTruthy()
+    expect(list.getByLabelText('Not read')).toBeTruthy()
+    const open = await screen.findByRole('link', { name: 'Open the chat' })
+    expect(open.getAttribute('href')).toBe('/chat/c7')
+    expect(api.markNotificationRead).not.toHaveBeenCalled()
+  })
+
   it('shows the events of a failed row and refreshes Updates after Start it again', async () => {
     vi.mocked(api.inboxUpdates).mockResolvedValueOnce([failedPost])
     vi.mocked(api.runEvents).mockResolvedValue([
