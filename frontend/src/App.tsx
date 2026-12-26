@@ -30,6 +30,7 @@ import { hrefForLink, pageFilterSearch, pageQueryKey } from './druksui/pages'
 import { dashboardPoll, dashboardWaitingQuery } from './lib/dashboard'
 import { type ActionMessage, ActionMessageContext, AppPathContext } from './lib/shell'
 import { useRawLocation } from './lib/useRawLocation'
+import { ScreenWakeLockContext, useScreenWakeLock } from './lib/useScreenWakeLock'
 import { EventsPage } from './pages/EventsPage'
 import { RunPage } from './pages/RunPage'
 import { DashboardPage } from './pages/DashboardPage'
@@ -175,6 +176,7 @@ function AppShell({
   const [location, navigate] = useLocation()
   const { aroundNav } = useRouter()
   const { path: rawPath, search, base } = useRawLocation()
+  const screenWakeLock = useScreenWakeLock()
   const isSettings = location === '/settings' || location.startsWith('/settings/')
   const [settingsColumn, setSettingsColumn] = useState<HTMLElement | null>(null)
   const wasSettings = useRef(isSettings)
@@ -567,7 +569,9 @@ function AppShell({
         )}
       </Sidebar>
       {isSettings && (
-        <SettingsPages account={account} column={settingsColumn} unsavedFormRef={unsavedFormRef} />
+        <ScreenWakeLockContext.Provider value={screenWakeLock}>
+          <SettingsPages account={account} column={settingsColumn} unsavedFormRef={unsavedFormRef} />
+        </ScreenWakeLockContext.Provider>
       )}
       {workPage}
     </div>

@@ -38,13 +38,6 @@ html, body, #root {
 
 button { background: none; border: none; color: inherit; cursor: pointer; font: inherit; padding: 0; }
 
-.wake-lock {
-  display: inline-flex; flex: none; align-items: center;
-  color: var(--druks-color-text-tertiary);
-}
-.wake-lock > svg { inline-size: var(--druks-size-icon-small); block-size: var(--druks-size-icon-small); }
-.wake-lock-active { color: var(--druks-color-accent); }
-
 .installed-app {
   flex: 1;
   min-height: 0;
@@ -514,8 +507,6 @@ a.row-repo:hover { color: var(--druks-color-accent); text-decoration: underline;
 .set-field-help { font-size: 11.5px; color: var(--druks-color-text-tertiary); line-height: 1.4; margin-top: -3px; }
 .set-field-error { font-family: var(--font-mono); font-size: 11px; color: var(--druks-color-status-danger); line-height: 1.4; }
 .set-field-row { display: grid; grid-template-columns: repeat(auto-fit, minmax(180px, 1fr)); gap: 16px; }
-.set-clock { font-family: var(--font-mono); font-size: 12px; color: var(--druks-color-text-secondary); }
-.set-clock b { color: var(--druks-color-text-secondary); font-weight: 500; }
 .set-select {
   appearance: auto; width: 100%; height: 34px; padding: 0 12px;
   background: var(--druks-color-field-background);

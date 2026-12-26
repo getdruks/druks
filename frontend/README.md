@@ -118,9 +118,11 @@ The tile of the person and `/settings` open Preferences at `/settings/personal`.
 The tile shows `account.username` from `/api/auth/me`, and a ring marks it on each
 Settings page.
 The column shows the search and the [settings groups](../docs/configuration.md#personal-and-installation-settings).
-Preferences uses `/api/settings/personal`. `/settings/instructions` edits
-shared execution defaults through `/api/settings`. The
-preferences provider uses the personal endpoint for timestamp display and theme
+Preferences saves account choices through `/api/settings/personal`. It reads
+`/api/notifications/channels` only when `/api/services` lists Slack as connected.
+The shell applies **Screen** at once and keeps the choice in browser storage.
+`/settings/instructions` edits shared execution defaults through `/api/settings`.
+The preferences provider uses the personal endpoint for timestamp display and theme
 selection. Preferences does not depend on execution catalogs. All accounts
 use the shared execution defaults in Instructions and the app instruction overrides. Search
 matches section names and app field labels. Preferences and Instructions

@@ -69,9 +69,6 @@ vi.mock('./druksui/AppPage', () => ({
 vi.mock('./apps/InstalledAppHost', () => ({
   InstalledAppHost: ({ name }: { name: string }) => <AppHome title={`${name} mounted`} />,
 }))
-vi.mock('./lib/useScreenWakeLock', () => ({
-  useScreenWakeLock: () => ({ active: true, supported: true, error: null }),
-}))
 
 function AppHome({ title }: { title: string }) {
   const { showMessage } = useContext(ActionMessageContext)
@@ -789,12 +786,18 @@ describe('command center navigation', () => {
     expect(line.compareDocumentPosition(title) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy()
   })
 
-  it('keeps the wake lock and bell together in the dock', () => {
-    renderApp('/')
+  it('keeps the screen on across dock layouts without a screen icon', async () => {
+    const release = vi.fn().mockResolvedValue(undefined)
+    const request = vi.fn().mockResolvedValue({ addEventListener: vi.fn(), release })
+    vi.stubGlobal('navigator', { ...navigator, wakeLock: { request } })
+    const resize = setViewport(1280)
+    renderApp()
+    await screen.findByRole('heading', { name: 'Notes home' })
     const dock = screen.getByRole('navigation', { name: 'Dock' })
-    const bell = within(dock).getByRole('button', { name: 'Notifications' })
-    const tools = within(bell.parentElement!)
-    expect(tools.getByRole('img', { name: 'Screen wake lock status' })).toBeTruthy()
+    expect(within(dock).queryByRole('img', { name: 'Screen wake lock status' })).toBeNull()
+    resize(375)
+    expect(request).toHaveBeenCalledTimes(1)
+    expect(release).not.toHaveBeenCalled()
   })
 
   it('opens the dock and column at 375px and closes them after a choice', async () => {

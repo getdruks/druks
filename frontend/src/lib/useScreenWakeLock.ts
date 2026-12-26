@@ -1,77 +1,65 @@
-import { useEffect, useState } from 'react'
+import { createContext, useEffect, useState } from 'react'
 
-/**
- * Keep the laptop awake while the Druks tab is foregrounded.
- *
- * Uses the standard Screen Wake Lock API. The OS-level sleep timer is
- * suspended while a lock is held; the lock auto-releases the moment
- * the tab loses focus or the page navigates away. We re-acquire on
- * ``visibilitychange`` so flipping tabs and coming back resumes the
- * lock without a reload.
- *
- * Returns the current state for surfaces that want to show an
- * indicator ("awake" pill in the system strip). Errors (API
- * unsupported, request refused) are stored on ``error`` instead of
- * thrown — the rest of the app keeps working, just without sleep
- * suppression.
- */
-export function useScreenWakeLock(enabled: boolean = true): {
-  active: boolean
-  supported: boolean
-  error: string | null
-} {
+const SCREEN_KEY = 'druks:screen'
+
+export const ScreenWakeLockContext = createContext<ReturnType<typeof useScreenWakeLock> | null>(null)
+
+export function useScreenWakeLock() {
+  const supported = Boolean(navigator.wakeLock)
+  const [enabled, setEnabled] = useState(() => supported && localStorage.getItem(SCREEN_KEY) !== 'off')
+  const [visible, setVisible] = useState(document.visibilityState === 'visible')
   const [active, setActive] = useState(false)
   const [error, setError] = useState<string | null>(null)
-  const supported = typeof navigator !== 'undefined' && 'wakeLock' in navigator
+
+  function keepScreenOn(on: boolean) {
+    localStorage.setItem(SCREEN_KEY, on ? 'on' : 'off')
+    setEnabled(on)
+  }
 
   useEffect(() => {
-    if (!enabled || !supported) return
-
-    let sentinel: WakeLockSentinel | null = null
-    let cancelled = false
-
-    async function acquire() {
-      if (cancelled) return
-      if (document.visibilityState !== 'visible') return
-      if (sentinel) return  // already held
-      try {
-        sentinel = await navigator.wakeLock.request('screen')
-        sentinel.addEventListener('release', () => {
-          // The browser auto-releases when the tab is hidden / the
-          // OS reclaims it. Reflect that in state so the indicator
-          // dims; we'll reacquire on the next visibilitychange.
-          if (cancelled) return
-          sentinel = null
-          setActive(false)
-        })
-        if (!cancelled) {
-          setActive(true)
-          setError(null)
-        }
-      } catch (exc) {
-        // ``NotAllowedError`` is the common one — happens on first
-        // load in some browsers without a user gesture. Subsequent
-        // interactions usually succeed.
-        setError(exc instanceof Error ? exc.message : 'wake lock failed')
-      }
+    if (!supported) return
+    function onStorage(event: StorageEvent) {
+      if (event.key === SCREEN_KEY || event.key === null) setEnabled(event.newValue !== 'off')
     }
-
     function onVisibilityChange() {
-      if (document.visibilityState === 'visible') void acquire()
+      setVisible(document.visibilityState === 'visible')
     }
-
-    void acquire()
+    window.addEventListener('storage', onStorage)
     document.addEventListener('visibilitychange', onVisibilityChange)
+    return () => {
+      window.removeEventListener('storage', onStorage)
+      document.removeEventListener('visibilitychange', onVisibilityChange)
+    }
+  }, [supported])
 
+  useEffect(() => {
+    if (!enabled || !visible) return
+
+    let cancelled = false
+    let lock: WakeLockSentinel | undefined
+    void navigator.wakeLock.request('screen').then(
+      (sentinel) => {
+        if (cancelled) {
+          void sentinel.release()
+          return
+        }
+        lock = sentinel
+        setActive(true)
+        sentinel.addEventListener('release', () => {
+          if (!cancelled) setActive(false)
+        })
+      },
+      (cause: unknown) => {
+        if (!cancelled) setError(cause instanceof Error ? cause.message || cause.name : String(cause))
+      },
+    )
     return () => {
       cancelled = true
-      document.removeEventListener('visibilitychange', onVisibilityChange)
-      sentinel?.release().catch(() => {
-        /* nothing to do — the browser may have already released it. */
-      })
-      sentinel = null
+      void lock?.release()
+      setActive(false)
+      setError(null)
     }
-  }, [enabled, supported])
+  }, [enabled, visible])
 
-  return { active, supported, error }
+  return { supported, enabled, keepScreenOn, active, error }
 }
