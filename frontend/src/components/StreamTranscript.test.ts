@@ -35,6 +35,48 @@ describe('parseStream noise suppression', () => {
     expect(rows[1]).toMatchObject({ kind: 'tool_use', name: 'Bash' })
   })
 
+  it('drops the claude StructuredOutput call and its result but keeps the text and other tools', () => {
+    const text = [
+      line({ type: 'assistant', message: { content: [{ type: 'text', text: 'The plan is ready.' }] } }),
+      line({
+        type: 'assistant',
+        message: { content: [{ type: 'tool_use', id: 'answer', name: 'StructuredOutput', input: { plan_markdown: '# plan' } }] },
+      }),
+      line({
+        type: 'user',
+        message: { content: [{ type: 'tool_result', tool_use_id: 'answer', content: 'Structured output provided successfully' }] },
+      }),
+      line({
+        type: 'assistant',
+        message: { content: [{ type: 'tool_use', id: 'bash', name: 'Bash', input: { command: 'make test' } }] },
+      }),
+      line({ type: 'user', message: { content: [{ type: 'tool_result', tool_use_id: 'bash', content: 'ok' }] } }),
+    ].join('\n')
+
+    expect(parseStream(text, true)).toEqual([
+      { kind: 'text', text: 'The plan is ready.' },
+      { kind: 'tool_use', name: 'Bash', arg: 'make test' },
+      { kind: 'tool_result', text: 'ok', isError: false },
+    ])
+  })
+
+  it('shows why a claude StructuredOutput call was refused', () => {
+    const text = [
+      line({
+        type: 'assistant',
+        message: { content: [{ type: 'tool_use', id: 'answer', name: 'StructuredOutput', input: {} }] },
+      }),
+      line({
+        type: 'user',
+        message: { content: [{ type: 'tool_result', tool_use_id: 'answer', content: 'Run the tests first.', is_error: true }] },
+      }),
+    ].join('\n')
+
+    expect(parseStream(text, true)).toEqual([
+      { kind: 'tool_result', text: 'Run the tests first.', isError: true },
+    ])
+  })
+
   it('drops codex agent_message (the structured result) but keeps reasoning and tools', () => {
     const text = [
       line({

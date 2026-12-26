@@ -333,6 +333,23 @@ button { background: none; border: none; color: inherit; cursor: pointer; font: 
 .stream-row-result .stream-glyph { color: var(--druks-color-text-tertiary); }
 .stream-row-result-error { color: var(--druks-color-status-danger); }
 .stream-row-result-error .stream-glyph { color: var(--druks-color-status-danger); }
+.stream-row-result .druks-disclosure,
+.stream-row-result .druks-disclosure > summary { color: inherit; }
+/* The indicator sits in the indent, so the glyph of a long result lines up with a short one. */
+.stream-row-result .druks-disclosure > summary {
+  min-block-size: 0;
+  margin-inline-start: -22px;
+  padding-inline: 0;
+  gap: 6px;
+}
+.stream-row-result .druks-disclosure__content {
+  max-block-size: 320px;
+  margin: 4px 0 0;
+  overflow: auto;
+  font: inherit;
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+}
 .stream-row-done {
   padding-top: 8px;
   color: var(--druks-color-status-success);
@@ -1407,7 +1424,6 @@ a.dui-status:hover { text-decoration: underline; }
 .dui-file { display: flex; align-items: center; gap: 12px; padding: 10px 0; border-bottom: 1px solid var(--druks-color-border-subtle); font-size: 13px; line-height: 18px; }
 .dui-file:last-child { border-bottom: none; }
 .dui-file-preview { width: 40px; height: 40px; object-fit: cover; border-radius: 4px; border: 1px solid var(--druks-color-border-default); }
-.run-truncated { font-size: 11.5px; padding: 6px 10px; border-top: 1px solid var(--druks-color-border-default); }
 
 .dui-stack { display: flex; flex-direction: column; }
 .dui-stack-small { gap: 8px; }

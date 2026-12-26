@@ -68,6 +68,29 @@ describe('StreamTranscript incremental parsing', () => {
   })
 })
 
+it('opens the full text of a long tool result and draws a short one as a plain row', () => {
+  const output = ['Traceback (most recent call last):', ...Array.from({ length: 8 }, (_, i) => `  File "step_${i}.py", line ${i}`), 'ValueError: no plan'].join('\n')
+  const text = [
+    JSON.stringify({ type: 'assistant', message: { content: [
+      { type: 'tool_use', id: 'run', name: 'Bash', input: { command: 'python plan.py' } },
+      { type: 'tool_use', id: 'list', name: 'Bash', input: { command: 'ls' } },
+    ] } }),
+    JSON.stringify({ type: 'user', message: { content: [
+      { type: 'tool_result', tool_use_id: 'run', is_error: true, content: [{ type: 'text', text: output }] },
+      { type: 'tool_result', tool_use_id: 'list', content: [{ type: 'text', text: 'plan.py' }] },
+    ] } }),
+    '',
+  ].join('\n')
+  const { container } = render(<StreamTranscript text={text} />)
+
+  const disclosures = container.querySelectorAll('details')
+  expect(disclosures).toHaveLength(1)
+  expect(disclosures[0]!.querySelector('summary')?.textContent).toContain('Traceback (most recent call last):')
+  expect(disclosures[0]!.querySelector('pre')?.textContent).toBe(output)
+  expect(disclosures[0]!.closest('.stream-row-result')?.classList.contains('stream-row-result-error')).toBe(true)
+  expect(screen.getByText('plan.py').closest('details')).toBeNull()
+})
+
 const screenshot = '/api/files/019b2011-c378-7211-afcc-9401b3ca3220'
 
 it('links the screenshot from a later result to the browser tool and replaces a deleted screenshot', () => {
