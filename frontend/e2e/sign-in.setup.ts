@@ -7,6 +7,9 @@ import { API_KEY as OPENAI_KEY } from './openai'
 setup('the test account signs in to Anthropic', async ({ request }) => {
   const response = await request.post('/api/providers/anthropic/sign-in/token', { data: { token: TOKEN } })
   expect(response.status(), await response.text()).toBe(200)
+  // A connect in Settings starts no turn. Continue on the card of Set up Druks does.
+  const started = await request.post('/api/chat/onboarding/model/message', { data: {} })
+  expect(started.status(), await started.text()).toBe(204)
 })
 
 // Codex runs on the OpenAI key, and OpenCode on the Anthropic key. Druks stores a key without
