@@ -17,7 +17,7 @@ from druks.contrib.software_factory.contracts import (
 from druks.contrib.software_factory.enums import HumanFeedbackAction, Resolution, ReviewDecision
 from druks.contrib.software_factory.models import ProjectRepo, WorkItem
 from druks.contrib.software_factory.ticketing.enums import TicketStatus
-from druks.db import db_session
+from druks.db import atomic, db_session
 from druks.mcp.inbound import get_druks_mcp_server
 from druks.sandbox import Sandbox, SandboxMcpServer, SandboxSecret
 from druks.sandbox.layout import get_related_root, get_work_root
@@ -189,7 +189,9 @@ class Build(Workflow):
         try:
             await Github.get()
         except ServiceNotConnectedError as error:
-            await item.announce("build.rejected", reason=str(error))
+            async with atomic():
+                await item.refuse_attempt(str(error))
+                await item.announce("build.rejected", reason=str(error))
             raise
         account_id = None
         blockers = {}
@@ -200,8 +202,11 @@ class Build(Workflow):
                 if open_blockers := [key for key, is_open in blockers.items() if is_open]:
                     base_blocker = await cls._get_blocker_to_build_on(item, blockers)
                     if not base_blocker:
-                        await item.announce("build.waiting", blockers=open_blockers)
-                        raise TicketBlocked(ticket["identifier"], open_blockers)
+                        error = TicketBlocked(ticket["identifier"], open_blockers)
+                        async with atomic():
+                            await item.refuse_attempt(str(error))
+                            await item.announce("build.waiting", blockers=open_blockers)
+                        raise error
                 account_id = await tracker.get_account_id(ticket["assignee_id"])
         assignee_github_login = None
         # The assignee's own GitHub sign-in names their login, so the plan does not search

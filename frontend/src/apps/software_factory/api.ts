@@ -44,6 +44,7 @@ export interface WorkItemSummary extends SubjectSummary {
   prNumber?: number | null
   branch?: string | null
   resolution: Resolution | null
+  refusal?: string | null
   createdAt: string
   updatedAt: string
   links: Links

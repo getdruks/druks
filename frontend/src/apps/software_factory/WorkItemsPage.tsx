@@ -19,7 +19,7 @@ function matchesQuery(row: WorkItemRow, q: string): boolean {
   if (!q.trim()) return true
   const needle = q.toLowerCase()
   const { summary, status } = row
-  return `${summary.title} ${summary.ticketKey} ${summary.repo} ${statusLine(status, summary.resolution)}`
+  return `${summary.title} ${summary.ticketKey} ${summary.repo} ${statusLine(status, summary.resolution, summary.refusal)}`
     .toLowerCase()
     .includes(needle)
 }
@@ -35,7 +35,7 @@ function WorkItemRowView({
   const failed = status.state === 'failed'
   const parked = status.state === 'parked'
   const live = isInFlight(row)
-  const next = statusLine(status, wi.resolution) || status.state || 'Not started'
+  const next = statusLine(status, wi.resolution, wi.refusal) || status.state || 'Not started'
   const when = relTime(secondsSince(wi.updatedAt))
   return (
     <div className={`row row-work-item${failed ? ' row-failed' : ''}`} onClick={(event) => { if (!(event.target as Element).closest('a')) onOpen(row) }}>

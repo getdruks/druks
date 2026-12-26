@@ -31,12 +31,27 @@ async def test_new_build_claims_the_item(druks_db):
     )
     await item.update(pr_number=7, branch="agent/old")
     await item.resolve(Resolution.CLOSED, at=datetime.now(UTC))
+    await item.update(refusal="github is not connected.")
 
     await publish(WorkflowEvent.SCHEDULED, subject=item.identity, kind=Build.kind)
 
     refreshed = await WorkItem.get_or_none(id=item.id)
     assert (refreshed.branch, refreshed.pr_number) == (None, None)
     assert (refreshed.resolution, refreshed.resolved_at) == (None, None)
+    assert not refreshed.refusal
+
+
+async def test_retried_build_clears_the_refusal_and_keeps_the_attempt(druks_db):
+    item = await make_test_work_item(
+        repo="acme/widget", title="t", source="linear", ticket_key="ACME-5"
+    )
+    await item.update(pr_number=7, branch="agent/ACME-5", refusal="github is not connected.")
+
+    await publish(WorkflowEvent.RETRIED, subject=item.identity, kind=Build.kind, run="run-2")
+
+    refreshed = await WorkItem.get_or_none(id=item.id)
+    assert not refreshed.refusal
+    assert (refreshed.pr_number, refreshed.branch) == (7, "agent/ACME-5")
 
 
 async def test_cancelled_build_settles_the_item(druks_db):

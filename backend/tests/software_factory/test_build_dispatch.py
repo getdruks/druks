@@ -64,7 +64,7 @@ async def _dispatch(item) -> str:
 
 
 async def test_dispatch_leaves_the_item_alone(druks_db, monkeypatch) -> None:
-    """Dispatch starts the build and changes nothing else. The scheduled reaction
+    """A dispatch that starts the build changes nothing else. The scheduled reaction
     clears the previous attempt (test_lane_reactions)."""
     await _connect_github()
     await seed_run(druks_db, kind=Build.kind, run_id="run-old")
@@ -85,8 +85,10 @@ async def test_dispatch_leaves_the_item_alone(druks_db, monkeypatch) -> None:
 
 
 async def test_dispatch_announces_and_refuses_without_github(druks_db, monkeypatch) -> None:
-    """Without the GitHub identity, dispatch announces the refusal and starts nothing."""
+    """Without the GitHub identity, dispatch keeps and announces the reason, and starts
+    nothing. An open item keeps its PR."""
     item = await make_test_work_item(repo="o/r", title="t", ticket_key="ACME-8")
+    await item.update(pr_number=7, branch="agent/ACME-8")
     started = []
 
     async def fake_start(cls, **kwargs):
@@ -106,6 +108,32 @@ async def test_dispatch_announces_and_refuses_without_github(druks_db, monkeypat
     assert events[0].subject_id == str(item.id)
     assert "not connected" in events[0].payload["reason"]
     assert "run" not in events[0].payload
+    assert item.refusal == events[0].payload["reason"]
+    assert (item.pr_number, item.branch) == (7, "agent/ACME-8")
+
+
+@pytest.mark.parametrize(
+    ("resolution", "attempt"),
+    [
+        # Nobody closed the PR of a cancelled item, so its merge still settles the item.
+        (Resolution.CANCELLED, (7, "agent/ACME-11", 6, "abc")),
+        (Resolution.CLOSED, (None, None, None, None)),
+    ],
+)
+async def test_a_refused_dispatch_opens_a_resolved_item_again(
+    druks_db, resolution, attempt
+) -> None:
+    item = await make_test_work_item(repo="o/r", title="t", ticket_key="ACME-11")
+    await item.update(pr_number=7, branch="agent/ACME-11", base_pr_number=6, base_sha="abc")
+    await item.resolve(resolution, at=datetime.now(UTC))
+
+    with pytest.raises(ServiceNotConnectedError):
+        await _dispatch(item)
+
+    assert (item.resolution, item.resolved_at) == (None, None)
+    assert (item.pr_number, item.branch, item.base_pr_number, item.base_sha) == attempt
+    druks_db.expunge_all()
+    assert str(item.id) in {summary.id for summary in await WorkItem.list_summaries(None)}
 
 
 async def test_the_tracker_funnel_swallows_the_missing_identity(druks_db, monkeypatch) -> None:
@@ -276,6 +304,7 @@ async def test_dispatch_waits_on_an_open_blocker(druks_db, monkeypatch, started)
     [event] = await druks_db.scalars(select(Event))
     assert event.type == "build.waiting"
     assert event.payload["blockers"] == ["ACME-18"]
+    assert item.refusal == "ACME-20 is blocked by ACME-18, so no build starts until they are done."
 
 
 async def test_a_done_ticket_starts_each_ticket_it_blocks_at_the_trigger_status(
@@ -401,6 +430,28 @@ async def test_a_waiting_board_ticket_that_leaves_ready_for_agent_cancels_its_wo
 
     item = await WorkItem.get_for_ticket_key(source="druks", ticket_key=ticket.identifier)
     assert item.resolution == Resolution.CANCELLED
+
+
+@pytest.mark.parametrize(("pr_number", "resolution"), [(None, Resolution.CANCELLED), (7, None)])
+async def test_a_refused_ticket_that_leaves_the_trigger_after_a_build_cancels_an_item_with_no_pr(
+    druks_db, pr_number, resolution
+) -> None:
+    await SoftwareFactory.override_setting("tracker", "druks")
+    project = await Project.create(name="Acme")
+    project_repo = await ProjectRepo.create(project_id=project.id, full_name="acme/api")
+    ticket = await Ticket.create(project_repo=project_repo, title="Use the contract")
+    item = await make_test_work_item(
+        repo="acme/api", title="t", ticket_key=ticket.identifier, source="druks"
+    )
+    await seed_build_run(druks_db, work_item_id=item.id, state="failed")
+    await item.update(pr_number=pr_number)
+    # GitHub is not connected, so Druks refuses the build.
+    await ticket.transition(Status.READY_FOR_AGENT)
+    assert item.refusal
+
+    await ticket.transition(Status.BACKLOG)
+
+    assert item.resolution == resolution
 
 
 async def test_a_started_build_keeps_its_work_item_when_the_ticket_moves(druks_db) -> None:

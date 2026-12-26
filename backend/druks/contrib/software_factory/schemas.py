@@ -77,6 +77,7 @@ class WorkItemSummary(SubjectSummary):
     branch: str | None = None
     # Unset while the item is druks's to work on; set, it belongs to History.
     resolution: Resolution | None = None
+    refusal: str | None = None
     created_at: datetime
     updated_at: datetime
     # Carried for the links below, which is where the UI reads it.

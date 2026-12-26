@@ -3,7 +3,7 @@ import type { RunSummary, SubjectStatus } from '../../api/types'
 import { phaseLine } from '../../lib/phase'
 
 // Build's status-line copy, composed from the platform's status facts — the backend
-// ships data; the app owns its own vocabulary.
+// ships data; the app owns its own vocabulary. Only a refusal shows the backend's text.
 
 // Build's copy for mapped parked gates.
 const PARKED_LINES: Record<string, string> = {
@@ -21,12 +21,19 @@ function kindLabel(kind: string): string {
   return spaced.charAt(0).toUpperCase() + spaced.slice(1)
 }
 
-export function statusLine(status: SubjectStatus, resolution: Resolution | null): string {
+export function statusLine(
+  status: SubjectStatus,
+  resolution: Resolution | null,
+  refusal?: string | null,
+): string {
   if (status.state === 'parked') {
     return parkedLine(status.gate) ?? 'Waiting on you'
   }
   if (status.state === 'running' || status.state === 'scheduled') {
     return kindLabel(status.agent ?? status.kind ?? '')
+  }
+  if (refusal) {
+    return refusal
   }
   if (status.state === 'failed' && status.reason === 'gate_timeout' && status.kind) {
     // An unanswered gate, not a crash — the run is terminal, so a fresh

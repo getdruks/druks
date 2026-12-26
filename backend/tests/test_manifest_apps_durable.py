@@ -4564,7 +4564,9 @@ async def test_an_edit_to_a_new_time_starts_one_run_at_the_new_time_and_none_at_
 
     async with asgi_client(admin_api()) as client:
         path = f"/api/watch_contenders/actions/records/contender/{contender.id}/edit"
-        # The load of the apps is no write of the test, so the times start after it.
+        # The load of the apps and the first request, which builds the routes, are no write
+        # of the test, so the times start after them.
+        await client.get(path)
         old, new = soon(6), soon(7)
         for due in (old, new):
             await client.patch(path, json={"due": due.isoformat()})
