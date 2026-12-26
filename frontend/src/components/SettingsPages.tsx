@@ -81,6 +81,9 @@ import {
 } from './settings'
 
 const SECTIONS: { id: string; label: string; group: string; icon: LucideIcon }[] = [
+  { id: 'personal', label: 'Preferences', group: 'Personal', icon: SlidersHorizontal },
+  { id: 'api-tokens', label: 'API tokens', group: 'Personal', icon: KeyRound },
+  { id: 'phones', label: 'Phones', group: 'Personal', icon: Smartphone },
   { id: 'providers', label: 'Providers', group: 'AI execution', icon: Cpu },
   { id: 'instructions', label: 'Instructions', group: 'AI execution', icon: ScrollText },
   { id: 'connections', label: 'Connections', group: 'Tools & access', icon: LinkIcon },
@@ -88,9 +91,6 @@ const SECTIONS: { id: string; label: string; group: string; icon: LucideIcon }[]
   { id: 'skills', label: 'Skills', group: 'Tools & access', icon: BookOpen },
   { id: 'people', label: 'People', group: 'Organization', icon: Users },
   { id: 'teams', label: 'Teams', group: 'Organization', icon: UsersRound },
-  { id: 'personal', label: 'Preferences', group: 'Personal', icon: SlidersHorizontal },
-  { id: 'api-tokens', label: 'API tokens', group: 'Personal', icon: KeyRound },
-  { id: 'phones', label: 'Phones', group: 'Personal', icon: Smartphone },
 ]
 
 const CONNECTION_TABS = [
@@ -147,7 +147,7 @@ export function SettingsPages({
     CONNECTION_TABS.find((tab) => tab.id === searchParams.get('tab'))?.id ?? 'services'
   const content = useRef<HTMLElement>(null)
   const [addingProvider, setAddingProvider] = useState(false)
-  const section = appName ? `apps/${appName}` : location.slice('/settings/'.length) || 'providers'
+  const section = appName ? `apps/${appName}` : location.slice('/settings/'.length) || 'personal'
   const formPath = `${import.meta.env.BASE_URL.replace(/\/$/, '')}${appName ? `/apps/${appName}/settings` : '/settings'}`
   const queryClient = useQueryClient()
   const settingsQuery = useQuery({ queryKey: ['settings'], queryFn: api.getSettings })
@@ -327,8 +327,8 @@ export function SettingsPages({
   )
 
   useEffect(() => {
-    if (location === '/settings') navigate('/settings/providers', { replace: true })
-    if (location === '/settings/general') navigate('/settings/personal', { replace: true })
+    if (location === '/settings' || location === '/settings/general')
+      navigate('/settings/personal', { replace: true })
     const movedApp = /^\/settings\/apps\/([^/]+)/.exec(location)?.[1]
     if (movedApp) navigate(`/apps/${movedApp}/settings`, { replace: true })
   }, [location, navigate])
@@ -625,8 +625,12 @@ export function SettingsPages({
             />
           </label>
           {[...new Set(sections.map((entry) => entry.group))].map((group) => (
-            <div key={group} className="settings-navigation" role="group" aria-label={group}>
-              <div className="sidebar-group-title">{group}</div>
+            <div key={group} className="settings-navigation" role="group" aria-label={group === 'Personal' ? account.username : group}>
+              {group === 'Personal' ? (
+                <div className="nv-who" title={account.username}>{account.username}</div>
+              ) : (
+                <div className="sidebar-group-title">{group}</div>
+              )}
               {sections.filter((entry) => entry.group === group).map((entry) => (
                 <Link
                   key={entry.id}

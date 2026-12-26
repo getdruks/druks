@@ -59,7 +59,8 @@ that ships its own JavaScript sets `navigation` on the registration, or
 Import the module one time from `src/apps/index.ts`. The shell finds the
 registration and does not hardcode the app name.
 
-The dock links to Home, Chat, Activity, Studio, your apps, All apps, and Settings.
+The dock links to Home, Chat, Activity, Studio, your apps, All apps, and the tile
+of the person.
 Home opens the Dashboard at `/` without a column. Activity opens `/events`.
 Its column lists Activity and Usage (`/usage`). Both pages mark the Activity tile.
 At `/runs/:id`, Druks marks the Activity tile and the Activity row.
@@ -113,9 +114,11 @@ status gets no line of its own. `use-stick-to-bottom` keeps streamed replies
 visible until the operator scrolls up. See the [Chat guide](../docs/chat.md) for
 message states and recovery limits.
 
-Settings opens in the shell at `/settings/<section>`. The dock stays, with Settings
-marked, and the column holds the search and the sections. `/settings/personal` edits the current
-account's preferences through `/api/settings/personal`. `/settings/instructions` edits
+The tile of the person and `/settings` open Preferences at `/settings/personal`.
+The tile shows `account.username` from `/api/auth/me`, and a ring marks it on each
+Settings page.
+The column shows the search and the [settings groups](../docs/configuration.md#personal-and-installation-settings).
+Preferences uses `/api/settings/personal`. `/settings/instructions` edits
 shared execution defaults through `/api/settings`. The
 preferences provider uses the personal endpoint for timestamp display and theme
 selection. Preferences does not depend on execution catalogs. All accounts

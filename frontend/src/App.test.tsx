@@ -85,10 +85,11 @@ function AppHome({ title }: { title: string }) {
 
 const account = {
   id: 'operator',
-  username: 'operator@example.invalid',
+  username: 'sam@example.invalid',
   isDefault: true,
   role: 'admin' as const,
 }
+const settingsLink = `Settings for ${account.username}`
 const roster: InstalledApp[] = [
   {
     name: 'notes',
@@ -213,7 +214,7 @@ function openAllApps() {
 
 function dockLinks() {
   const dock = within(screen.getByRole('navigation', { name: 'Dock' }))
-  return dock.getAllByRole('link').map((link) => link.textContent)
+  return dock.getAllByRole('link').map((link) => link.getAttribute('aria-label') ?? link.textContent)
 }
 
 async function reloadDock() {
@@ -230,9 +231,9 @@ describe('personal dock', () => {
     vi.mocked(api.getPersonalSettings).mockReturnValueOnce(new Promise((resolve) => { finish = resolve }))
     renderApp()
     await screen.findByRole('heading', { name: 'Notes home' })
-    expect(dockLinks()).toEqual(['Home', 'Chat', 'Activity', 'Studio', 'Settings'])
+    expect(dockLinks()).toEqual(['Home', 'Chat', 'Activity', 'Studio', settingsLink])
     await act(async () => finish({ ...preferences, dockApps: ['external', 'notes'] }))
-    await waitFor(() => expect(dockLinks()).toEqual(['Home', 'Chat', 'Activity', 'Studio', 'External', 'Notes', 'Settings']))
+    await waitFor(() => expect(dockLinks()).toEqual(['Home', 'Chat', 'Activity', 'Studio', 'External', 'Notes', settingsLink]))
   })
 
   it('marks every app as pinned in All apps before the first change', async () => {
@@ -253,7 +254,7 @@ describe('personal dock', () => {
     preferences.dockApps = ['external', 'headless']
     renderApp('/notes')
     const next = await screen.findByRole('link', { name: 'Headless' })
-    expect(dockLinks()).toEqual(['Home', 'Chat', 'Activity', 'Studio', 'External', 'Headless', 'Notes', 'Settings'])
+    expect(dockLinks()).toEqual(['Home', 'Chat', 'Activity', 'Studio', 'External', 'Headless', 'Notes', settingsLink])
     fireEvent.click(next)
     expect(dockLinks()).not.toContain('Notes')
   })
@@ -265,7 +266,7 @@ describe('personal dock', () => {
     await list.findByRole('button', { name: 'Keep Notes in the dock', pressed: false })
 
     const reloaded = await reloadDock()
-    expect(dockLinks()).toEqual(['Home', 'Chat', 'Activity', 'Studio', 'External', 'Headless', 'Settings'])
+    expect(dockLinks()).toEqual(['Home', 'Chat', 'Activity', 'Studio', 'External', 'Headless', settingsLink])
     const others = within(reloaded.getByRole('region', { name: 'Other apps' }))
     expect(others.getByRole('link').getAttribute('href')).toBe('/notes')
   })
@@ -286,7 +287,7 @@ describe('personal dock', () => {
     await path.findByRole('button', { pressed: true })
 
     await reloadDock()
-    expect(dockLinks()).toEqual(['Home', 'Chat', 'Activity', 'Studio', 'Headless', 'Notes', 'External', 'Settings'])
+    expect(dockLinks()).toEqual(['Home', 'Chat', 'Activity', 'Studio', 'Headless', 'Notes', 'External', settingsLink])
   })
 
   it('saves the full order when the first change is a drag', async () => {
@@ -303,7 +304,7 @@ describe('personal dock', () => {
     await waitFor(() => expect(group.getAllByRole('link')[0]?.getAttribute('href')).toBe('/headless'))
 
     await reloadDock()
-    expect(dockLinks()).toEqual(['Home', 'Chat', 'Activity', 'Studio', 'Headless', 'Notes', 'External', 'Settings'])
+    expect(dockLinks()).toEqual(['Home', 'Chat', 'Activity', 'Studio', 'Headless', 'Notes', 'External', settingsLink])
   })
 
   it.each([
@@ -313,10 +314,10 @@ describe('personal dock', () => {
     renderApp('/')
     const list = openAllApps()
     fireEvent.click(await list.findByRole('button', { name }))
-    await waitFor(() => expect(dockLinks()).toEqual(['Home', 'Chat', 'Activity', 'Studio', ...order, 'Settings']))
+    await waitFor(() => expect(dockLinks()).toEqual(['Home', 'Chat', 'Activity', 'Studio', ...order, settingsLink]))
 
     await reloadDock()
-    expect(dockLinks()).toEqual(['Home', 'Chat', 'Activity', 'Studio', ...order, 'Settings'])
+    expect(dockLinks()).toEqual(['Home', 'Chat', 'Activity', 'Studio', ...order, settingsLink])
   })
 
   it('keeps the dock empty after removal of the last pin in All apps', async () => {
@@ -327,7 +328,7 @@ describe('personal dock', () => {
     await list.findByRole('button', { name: 'Keep External in the dock', pressed: false })
 
     const reloaded = await reloadDock()
-    expect(dockLinks()).toEqual(['Home', 'Chat', 'Activity', 'Studio', 'Settings'])
+    expect(dockLinks()).toEqual(['Home', 'Chat', 'Activity', 'Studio', settingsLink])
     const others = within(reloaded.getByRole('region', { name: 'Other apps' }))
     expect(others.getAllByRole('link').map((link) => link.getAttribute('href'))).toEqual([
       '/external', '/headless', '/notes',
@@ -339,7 +340,7 @@ describe('personal dock', () => {
     renderApp('/')
     const list = openAllApps()
     await list.findByRole('region', { name: 'Other apps' })
-    expect(dockLinks()).toEqual(['Home', 'Chat', 'Activity', 'Studio', 'Headless', 'Settings'])
+    expect(dockLinks()).toEqual(['Home', 'Chat', 'Activity', 'Studio', 'Headless', settingsLink])
   })
 
   it('keeps the other pins, and the app that is not available in its place, when adding a search result', async () => {
@@ -356,7 +357,7 @@ describe('personal dock', () => {
   it('shows every app in the dock when the read of the personal settings fails', async () => {
     vi.mocked(api.getPersonalSettings).mockRejectedValueOnce(new Error('Offline'))
     renderApp('/')
-    await waitFor(() => expect(dockLinks()).toEqual(['Home', 'Chat', 'Activity', 'Studio', 'Notes', 'External', 'Headless', 'Settings']))
+    await waitFor(() => expect(dockLinks()).toEqual(['Home', 'Chat', 'Activity', 'Studio', 'Notes', 'External', 'Headless', settingsLink]))
   })
 
   it('keeps the focus on a move button at an end of the dock and moves nothing', async () => {
@@ -405,11 +406,11 @@ describe('personal dock', () => {
     expect(bar.textContent).toBe('Could not save your dock. Try again.')
     expect(screen.getAllByRole('alert', { hidden: true })).toEqual([bar])
     expect(within(bar).getByRole('button', { name: 'Close the message' })).toBeTruthy()
-    expect(dockLinks()).toEqual(['Home', 'Chat', 'Activity', 'Studio', 'Notes', 'External', 'Headless', 'Settings'])
+    expect(dockLinks()).toEqual(['Home', 'Chat', 'Activity', 'Studio', 'Notes', 'External', 'Headless', settingsLink])
 
     await waitFor(() => expect(move.hasAttribute('aria-disabled')).toBe(false))
     fireEvent.click(move)
-    await waitFor(() => expect(dockLinks()).toEqual(['Home', 'Chat', 'Activity', 'Studio', 'External', 'Notes', 'Headless', 'Settings']))
+    await waitFor(() => expect(dockLinks()).toEqual(['Home', 'Chat', 'Activity', 'Studio', 'External', 'Notes', 'Headless', settingsLink]))
     expect(list.queryByRole('alert')).toBeNull()
   })
 
@@ -420,7 +421,7 @@ describe('personal dock', () => {
     const list = openAllApps()
     fireEvent.click(await list.findByRole('button', { name: 'Move Notes down' }))
 
-    await waitFor(() => expect(dockLinks()).toEqual(['Home', 'Chat', 'Activity', 'Studio', 'External', 'Notes', 'Headless', 'Settings']))
+    await waitFor(() => expect(dockLinks()).toEqual(['Home', 'Chat', 'Activity', 'Studio', 'External', 'Notes', 'Headless', settingsLink]))
     expect(screen.getByText('Saved.')).toBeTruthy()
   })
 
@@ -529,8 +530,10 @@ describe('command center navigation', () => {
     const dock = screen.getByRole('navigation', { name: 'Dock' })
     await within(dock).findByRole('link', { name: 'External' })
     const destinations = dock.querySelectorAll('a, hr, button[aria-haspopup="dialog"]')
-    expect(Array.from(destinations, (tile) => tile.tagName === 'HR' ? '|' : tile.textContent)).toEqual([
-      'Home', 'Chat', 'Activity', 'Studio', '|', 'Notes', 'External', 'Headless', '|', 'All apps', 'Settings',
+    expect(Array.from(destinations, (tile) =>
+      tile.tagName === 'HR' ? '|' : tile.getAttribute('aria-label') ?? tile.textContent,
+    )).toEqual([
+      'Home', 'Chat', 'Activity', 'Studio', '|', 'Notes', 'External', 'Headless', '|', 'All apps', settingsLink,
     ])
   })
 
@@ -614,15 +617,22 @@ describe('command center navigation', () => {
     expect(await screen.findByText(/No page matches this address/)).toBeTruthy()
   })
 
-  it('keeps the dock and replaces the app column when Settings opens', async () => {
+  it('opens Preferences from the last dock tile and marks it in Settings', async () => {
     renderApp()
     const sidebar = screen.getByRole('complementary', { name: 'Druks navigation' })
     await within(sidebar).findByRole('navigation', { name: 'Notes pages' })
     const dock = screen.getByRole('navigation', { name: 'Dock' })
-    const tile = within(dock).getByRole('link', { name: 'Settings' })
+    const tile = within(dock).getByRole('link', { name: settingsLink })
+    expect(tile.title).toBe(account.username)
+    expect(within(tile).getByText('S')).toBeTruthy()
+    expect(within(tile).getByText('sam')).toBeTruthy()
+    expect(within(tile).queryByText(/admin/i)).toBeNull()
+    expect(tile.querySelector('svg')).toBeNull()
+    expect(within(dock).queryByRole('img', { name: account.username })).toBeNull()
+    expect(tile.hasAttribute('aria-current')).toBe(false)
     fireEvent.click(tile)
 
-    expect(window.location.pathname).toBe('/settings/providers')
+    expect(window.location.pathname).toBe('/settings/personal')
     expect(screen.getByRole('navigation', { name: 'Dock' })).toBe(dock)
     expect(within(dock).getByRole('link', { current: 'page' })).toBe(tile)
     const column = within(sidebar).getByRole('navigation', { name: 'Settings' })
@@ -779,22 +789,12 @@ describe('command center navigation', () => {
     expect(line.compareDocumentPosition(title) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy()
   })
 
-  it('keeps the wake lock, bell and account together in the dock', () => {
+  it('keeps the wake lock and bell together in the dock', () => {
     renderApp('/')
     const dock = screen.getByRole('navigation', { name: 'Dock' })
     const bell = within(dock).getByRole('button', { name: 'Notifications' })
     const tools = within(bell.parentElement!)
     expect(tools.getByRole('img', { name: 'Screen wake lock status' })).toBeTruthy()
-    expect(tools.getByRole('img', { name: account.username }).textContent).toBe('O')
-  })
-
-  it('shows the username and timezone when the account initial gets focus', () => {
-    renderApp('/')
-    const avatar = screen.getByRole('img', { name: account.username })
-    act(() => avatar.focus())
-    const tooltip = document.getElementById(avatar.getAttribute('aria-describedby')!)
-    expect(tooltip?.dataset.open).toBe('true')
-    expect(tooltip?.textContent).toBe(`${account.username}. Times are shown in UTC.`)
   })
 
   it('opens the dock and column at 375px and closes them after a choice', async () => {
@@ -939,10 +939,10 @@ describe('command center navigation', () => {
     const opener = screen.getByRole('button', { name: 'Open navigation' })
     fireEvent.click(opener)
     const drawer = screen.getByRole('dialog', { name: 'Druks navigation' })
-    fireEvent.click(within(drawer).getByRole('link', { name: 'Settings' }))
+    fireEvent.click(within(drawer).getByRole('link', { name: settingsLink }))
     await waitFor(() => expect(drawer.hasAttribute('open')).toBe(false))
     expect(screen.getByText('Settings form')).toBeTruthy()
-    expect(window.location.pathname).toBe('/settings/providers')
+    expect(window.location.pathname).toBe('/settings/personal')
   })
 
   it('opens the Dashboard at the root', async () => {
@@ -966,8 +966,8 @@ describe('command center navigation', () => {
     await screen.findByRole('heading', { name: 'Notes home' })
     fireEvent.click(within(work).getByRole('link', { name: 'Home' }))
     expect(await screen.findByRole('heading', { name: `Conversation ${onboardingId}` })).toBeTruthy()
-    fireEvent.click(screen.getByRole('link', { name: 'Settings' }))
-    expect(window.location.pathname).toBe('/settings/providers')
+    fireEvent.click(screen.getByRole('link', { name: settingsLink }))
+    expect(window.location.pathname).toBe('/settings/personal')
   })
 
   it('opens the Dashboard at the root for an onboarded person while Chat leads to Set up Druks', async () => {
@@ -1096,6 +1096,6 @@ describe('command center navigation', () => {
     expect(
       within(screen.getByRole('dialog', { name: 'All apps' })).getAllByRole('link'),
     ).toHaveLength(1)
-    expect(screen.getByRole('link', { name: 'Settings' })).toBeTruthy()
+    expect(screen.getByRole('link', { name: settingsLink })).toBeTruthy()
   })
 })

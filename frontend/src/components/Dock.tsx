@@ -2,7 +2,7 @@ import { useEffect, useRef, useState, type RefObject } from 'react'
 import type { UseQueryResult } from '@tanstack/react-query'
 import {
   Activity, ChevronDown, ChevronUp, GripVertical, House, LayoutGrid, MessageSquare,
-  Monitor, MonitorCheck, MonitorOff, PencilRuler, Pin, Search, Settings,
+  Monitor, MonitorCheck, MonitorOff, PencilRuler, Pin, Search,
 } from 'lucide-react'
 import { Link, useLocation } from 'wouter'
 
@@ -10,7 +10,6 @@ import type { App, DashboardWaitingCounts, PersonalSettings } from '../api/types
 import { appHome, appLabel } from '../apps/registry'
 import { MessageBar } from './MessageBar'
 import type { ActionMessage } from '../lib/shell'
-import { useTimezone } from '../lib/preferences'
 import { useScreenWakeLock } from '../lib/useScreenWakeLock'
 import { AppGlyph } from './AppGlyph'
 import { Button } from './Control'
@@ -95,7 +94,6 @@ export function Dock({
   username: string
 }) {
   const [location] = useLocation()
-  const timezone = useTimezone()
   const opener = useRef<HTMLButtonElement>(null)
   const searchInput = useRef<HTMLInputElement>(null)
   const [search, setSearch] = useState('')
@@ -235,18 +233,19 @@ export function Dock({
           <i aria-hidden="true"><LayoutGrid size={18} /></i>
           All apps
         </button>
-        <Link href="/settings/providers" className="nv-tile" aria-current={isSettings ? 'page' : undefined}>
-          <i aria-hidden="true"><Settings size={17} /></i>
-          Settings
+        <Link
+          href="/settings/personal"
+          className="nv-tile"
+          aria-current={isSettings ? 'page' : undefined}
+          aria-label={`Settings for ${username}`}
+          title={username}
+        >
+          <i aria-hidden="true"><span className="nv-me">{username.charAt(0).toUpperCase()}</span></i>
+          <span>{username.split('@', 1)[0]}</span>
         </Link>
         <div className="nv-account">
           <WakeLockIndicator />
           <NotificationBell />
-          <Tooltip label={`${username}. Times are shown in ${timezone}.`}>
-            <span className="nv-avatar" tabIndex={0} role="img" aria-label={username}>
-              {username.charAt(0).toUpperCase()}
-            </span>
-          </Tooltip>
         </div>
       </nav>
       <dialog

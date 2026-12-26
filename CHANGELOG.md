@@ -56,6 +56,10 @@ while Druks is pre-1.0, a minor bump may break compatibility.
   dock, Activity.
 - The Studio tile opens Agents. The map is a page of its own in the Studio
   column, at `/map`, and the Workflows page has no tabs.
+- The last tile of the dock is the person, with the first letter and the short
+  form of the username. It opens Settings on Preferences, in place of the
+  Settings tile. In the Settings column, the username heads the pages of the
+  person, which are now the first group.
 
 ## [0.16.0] — 2026-12-24
 
