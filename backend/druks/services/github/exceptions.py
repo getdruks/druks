@@ -39,6 +39,18 @@ class RepositoryNotFoundError(DruksError):
         self.repo = repo
 
 
+class GitHubOwnerUnknownError(DruksError):
+    """GitHub makes a read-only token of a person for one owner, and nothing names that
+    owner: no repository, and the App is installed on no account or on more than one."""
+
+    def __init__(self, accounts: tuple[str, ...]) -> None:
+        super().__init__(
+            "GitHub makes a read-only token of a person for one owner. The GitHub App is "
+            f"installed on: {', '.join(accounts) or 'no account'}. Give the workflow a "
+            "repository, or install the App on one account."
+        )
+
+
 class GitHubRebaseError(DruksError):
     """A branch cannot move onto another: its change does not apply there, or the branch
     does not sit on the commit that the caller named."""

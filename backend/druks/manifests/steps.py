@@ -87,7 +87,11 @@ from druks.services.exceptions import (
     ServiceNotConnectedError,
 )
 from druks.services.github import Github
-from druks.services.github.exceptions import GitHubUnavailableError, RepositoryNotFoundError
+from druks.services.github.exceptions import (
+    GitHubOwnerUnknownError,
+    GitHubUnavailableError,
+    RepositoryNotFoundError,
+)
 from druks.webhooks import WebhookEvent
 from druks.workflows import AskReply, Workflow, step
 from druks.workspaces import RepoWorkspace
@@ -141,12 +145,8 @@ class PinnedWorkspace(RepoWorkspace):
                 )
             return []
         return [
-            SandboxSecret(
-                name=cls.github.slug,
-                secret_id=workflow.github_sign_in or (await cls.github.get()).id,
-                resources=(pin["repo"],),
-                host=cls.github.host,
-                access=workflow.github_access,
+            await cls.github.get_sandbox_secret(
+                (pin["repo"],), access=workflow.github_access, sign_in_id=workflow.github_sign_in
             )
         ]
 
@@ -964,7 +964,7 @@ def declare_step(
         holders = {entry.name: entry.type for entry in step_file.inputs}
     asked = {entry.partition(".")[0] for entry in holder.access}
     sign_ins = {name: slug for name, slug in holders.items() if slug in asked}
-    github_access = "write" if "github.write" in holder.access else "read"
+    github_access = "write" if f"{Github.slug}.write" in holder.access else "read"
     lists = {
         field.name: field
         for field in (record.fields if record else [])
@@ -1004,27 +1004,16 @@ def declare_step(
             self.github_access = github_access
             self.github_sign_in = sign_in
         elif sign_in:
-            accounts = ()
-            if github_access == "read":
-                async with step_session():
-                    app = await Github.get_app_client()
-                    accounts = tuple(await app.list_installation_accounts(cached=False))
-                if len(accounts) != 1:
-                    raise FatalError(
-                        "GitHub makes a read-only token of a person for one owner. The "
-                        f"GitHub App is installed on: {', '.join(accounts) or 'no account'}. "
-                        "Give the workflow a repository, or install the App on one account."
-                    )
-            secrets += (
-                SandboxSecret(
-                    name=Github.slug,
-                    secret_id=sign_in,
-                    resources=accounts,
-                    host=Github.host,
-                    access=github_access,
-                ),
-            )
+            # GitHub can name the owner of the token. A checkpoint keeps the answer, so
+            # that a replay of a step that finished asks GitHub nothing.
+            secrets += (await getattr(self, f"{attribute}.github")(sign_in),)
         return secrets
+
+    async def get_github_secret(self: Workflow, sign_in_id: str) -> SandboxSecret:
+        try:
+            return await Github.get_sandbox_secret(access=github_access, sign_in_id=sign_in_id)
+        except GitHubOwnerUnknownError as error:
+            raise FatalError(str(error)) from error
 
     async def read_given(self: Workflow, values: dict) -> dict:
         given = {"record": None, "workflow": values, "now": TemplateTime.now(UTC)}
@@ -1839,6 +1828,7 @@ def declare_step(
         methods[f"{attribute}.actor"] = read_actor
         run = run_as_user(run)
     methods[f"{attribute}.left_out"] = write_left_out
+    methods[f"{attribute}.github"] = get_github_secret
     return methods, empty_when_skipped(run), get_skip_reason, shape, try_answer
 
 
