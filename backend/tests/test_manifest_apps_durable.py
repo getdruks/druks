@@ -4543,15 +4543,20 @@ async def test_a_tick_starts_a_row_with_a_sign_in_as_its_owner_and_a_refused_own
 REMIND = "watch_contenders.remind_contender"
 
 
-def soon(seconds=6):
-    """A time ``seconds`` from now, in whole seconds. Each write of a test ends before
-    it."""
-    return (datetime.now(UTC) + timedelta(seconds=seconds)).replace(microsecond=0)
+def get_time_ahead(hours=1):
+    """A time ``hours`` from now, in whole seconds. It is far ahead, because a time that
+    passes before Druks writes it sets no timer, and a write can take seconds in CI."""
+    return (datetime.now(UTC) + timedelta(hours=hours)).replace(microsecond=0)
 
 
-async def wait_for_the_timer(kind, row_id, time):
-    timer_id = f"{constants.TIMER_WORKFLOW}:{kind}:{row_id}:{time.astimezone(UTC).isoformat()}"
-    await (await DBOS.retrieve_workflow_async(timer_id)).get_result()
+async def run_the_timer(kind, row_id, time):
+    """Run the timer that waits for ``time`` now."""
+    timer_id = f"{constants.TIMER_WORKFLOW}:{kind}:{row_id}:{time.isoformat()}"
+    timer = await DBOS.retrieve_workflow_async(timer_id)
+    delay_until = (await timer.get_status()).delay_until_epoch_ms / 1000
+    assert 0 <= delay_until - time.timestamp() < 60
+    await DBOS.set_workflow_delay_async(timer_id, delay_seconds=0)
+    await timer.get_result()
 
 
 async def test_an_edit_to_a_new_time_starts_one_run_at_the_new_time_and_none_at_the_old_time(
@@ -4561,19 +4566,17 @@ async def test_an_edit_to_a_new_time_starts_one_run_at_the_new_time_and_none_at_
     contender = await add_row(
         runtime.engine, get_workflow(REMIND).subject, repo="getdruks/timed-move"
     )
+    old, new = get_time_ahead(1), get_time_ahead(2)
 
     async with asgi_client(admin_api()) as client:
         path = f"/api/watch_contenders/actions/records/contender/{contender.id}/edit"
-        # The load of the apps is no write of the test, so the times start after it.
-        old, new = soon(6), soon(7)
         for due in (old, new):
             await client.patch(path, json={"due": due.isoformat()})
 
-    await wait_for_the_timer(REMIND, contender.id, old)
-    await wait_for_the_timer(REMIND, contender.id, new)
-    # A run at the old time would start before the new time.
-    [run] = await list_ended_runs(runtime, REMIND, contender)
-    assert run.created_at >= new
+    await run_the_timer(REMIND, contender.id, old)
+    assert not await list_ended_runs(runtime, REMIND, contender)
+    await run_the_timer(REMIND, contender.id, new)
+    assert len(await list_ended_runs(runtime, REMIND, contender)) == 1
 
 
 async def test_a_start_of_druks_sets_one_timer_for_a_row_that_holds_a_time_ahead(
@@ -4581,7 +4584,7 @@ async def test_a_start_of_druks_sets_one_timer_for_a_row_that_holds_a_time_ahead
 ):
     box.script = AsyncMock(return_value=printing({}))
     caplog.set_level(logging.INFO, logger=steps.__name__)
-    due = soon()
+    due = get_time_ahead()
     held = await add_row(
         runtime.engine, get_workflow(REMIND).subject, repo="getdruks/timed-start", due=due
     )
@@ -4590,7 +4593,7 @@ async def test_a_start_of_druks_sets_one_timer_for_a_row_that_holds_a_time_ahead
     await app.on_startup()
     await app.on_startup()
 
-    await wait_for_the_timer(REMIND, held.id, due)
+    await run_the_timer(REMIND, held.id, due)
     [run] = await list_ended_runs(runtime, REMIND, held)
     async with get_session(runtime.engine) as session:
         default = await Account.get_default(session)
