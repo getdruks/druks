@@ -9,17 +9,18 @@ import { PRCell } from '../../components/PRCell'
 import { RepoCell } from '../../components/RepoCell'
 import { TicketCell } from '../../components/TicketCell'
 import { relTime, secondsSince, updatedAtSortKey } from '../../lib/format'
+import { useTimezone } from '../../lib/preferences'
 import { isInFlight, splitLanes } from './lanes'
 import { statusLine } from './statusLine'
 import { workItemPathFromSummary } from './slug'
 import '../../operations.css'
 
 
-function matchesQuery(row: WorkItemRow, q: string): boolean {
+function matchesQuery(row: WorkItemRow, q: string, timezone: string): boolean {
   if (!q.trim()) return true
   const needle = q.toLowerCase()
   const { summary, status } = row
-  return `${summary.title} ${summary.ticketKey} ${summary.repo} ${statusLine(status, summary.resolution, summary.refusal)}`
+  return `${summary.title} ${summary.ticketKey} ${summary.repo} ${statusLine(status, summary.resolution, summary.refusal, timezone)}`
     .toLowerCase()
     .includes(needle)
 }
@@ -31,11 +32,13 @@ function WorkItemRowView({
   row: WorkItemRow
   onOpen: (row: WorkItemRow) => void
 }) {
+  const timezone = useTimezone()
   const { summary: wi, status } = row
   const failed = status.state === 'failed'
   const parked = status.state === 'parked'
-  const live = isInFlight(row)
-  const next = statusLine(status, wi.resolution, wi.refusal) || status.state || 'Not started'
+  // The dots mark a step that works. The line of a wait for usage already says that it waits.
+  const isWorking = isInFlight(status) && status.phase !== 'waiting_for_quota'
+  const next = statusLine(status, wi.resolution, wi.refusal, timezone) || status.state || 'Not started'
   const when = relTime(secondsSince(wi.updatedAt))
   return (
     <div className={`row row-work-item${failed ? ' row-failed' : ''}`} onClick={(event) => { if (!(event.target as Element).closest('a')) onOpen(row) }}>
@@ -51,7 +54,7 @@ function WorkItemRowView({
       </div>
       <div className="work-item-state">
         <StatusGlyph state={status.state} />
-        <span className="work-item-next" title={next}>{live ? `${next}…` : next}</span>
+        <span className="work-item-next" title={next}>{isWorking ? `${next}…` : next}</span>
       </div>
       <span className="work-item-updated">
         {failed ? `Failed ${when}` : parked ? `Waiting ${when}` : `Updated ${when}`}
@@ -91,6 +94,7 @@ export function WorkItemsPage() {
   const [errored, setErrored] = useState(false)
   const [query, setQuery] = useState('')
   const [, navigate] = useLocation()
+  const timezone = useTimezone()
   const onOpen = (row: WorkItemRow) => navigate(workItemPathFromSummary(row.summary))
 
   useSSE(buildApi.boardStreamUrl(), {
@@ -123,7 +127,7 @@ export function WorkItemsPage() {
   const active = [...rows].sort(
     (a, b) => updatedAtSortKey(b.summary) - updatedAtSortKey(a.summary),
   )
-  const matched = active.filter((row) => matchesQuery(row, query))
+  const matched = active.filter((row) => matchesQuery(row, query, timezone))
   const { needsYou, inFlight, notStarted } = splitLanes(matched)
   const total = matched.length
 

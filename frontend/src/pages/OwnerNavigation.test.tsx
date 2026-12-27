@@ -5,7 +5,8 @@ import { Router } from 'wouter'
 import { memoryLocation } from 'wouter/memory-location'
 
 import { subjectApi } from '../api/client'
-import type { RunSummary, SubjectResponse } from '../api/types'
+import type { AgentCallSummary, RunSummary, SubjectResponse } from '../api/types'
+import { AgentCallPage } from '../apps/software_factory/AgentCallPage'
 import { buildApi, type WorkItemDetail } from '../apps/software_factory/api'
 import { WorkItemPage } from '../apps/software_factory/WorkItemPage'
 import { SubjectPage } from './SubjectPage'
@@ -18,6 +19,7 @@ vi.mock('../api/client', () => ({
     read: vi.fn(),
     stream: vi.fn(() => '/stream'),
     transcriptBase: vi.fn(() => '/transcript'),
+    transcriptFiles: vi.fn(async () => ({})),
   },
 }))
 vi.mock('../apps/software_factory/api', () => ({
@@ -85,17 +87,42 @@ const item: WorkItemDetail = {
   },
 }
 
-function mount(page: 'subject' | 'work', path: string) {
-  const location = memoryLocation({ path })
+const call = (id: string): AgentCallSummary => ({
+  id,
+  agent: 'plan',
+  label: 'Plan',
+  accountUsername: 'operator',
+  status: 'succeeded',
+  startedAt: '2026-09-01T00:00:00Z',
+})
+// A finished run with two calls, so the timeline shows a row for each call.
+const planned: RunSummary = {
+  ...run('older'),
+  state: 'finished',
+  gate: null,
+  inputRequest: null,
+  agentCalls: [call('plan-1'), call('plan-2')],
+}
+
+const PAGES = {
+  subject: <SubjectPage app="notes" />,
+  work: <WorkItemPage workItemId={7} />,
+  call: <AgentCallPage workItemId={7} runId="plan-1" />,
+}
+
+function mount(page: keyof typeof PAGES, path: string) {
+  const location = memoryLocation({ path, record: true })
   const client = new QueryClient({ defaultOptions: { queries: { retry: false } } })
   render(
     <QueryClientProvider client={client}>
-      <Router hook={location.hook}>
-        {page === 'subject' ? <SubjectPage app="notes" /> : <WorkItemPage workItemId={7} />}
-      </Router>
+      <Router hook={location.hook}>{PAGES[page]}</Router>
     </QueryClientProvider>,
   )
   return location
+}
+
+async function statusField() {
+  return (await screen.findByText('status', { exact: true })).nextElementSibling?.textContent
 }
 beforeEach(() => {
   vi.mocked(subjectApi.read).mockResolvedValue(subject)
@@ -250,6 +277,67 @@ describe('owner navigation', () => {
     await act(() => location.navigate(first))
     expect(JSON.parse(screen.getByTestId('gate').textContent!).run).toBe('older')
   })
+
+  it('writes the selected call into the address without a new history entry', async () => {
+    vi.mocked(buildApi.workItem).mockResolvedValue({ ...item, timeline: [planned, run('newer')] })
+    const location = mount('work', '/software_factory/work-items/7?run=newer&parkedAt=round')
+    fireEvent.click(await screen.findByRole('button', { name: 'Select Plan call plan-1' }))
+    expect(location.history).toEqual(['/software_factory/work-items/7?run=plan-1'])
+    expect(screen.getByRole('button', { name: 'Select Plan call plan-1' }).className).toContain(
+      'wic-call-selected',
+    )
+    expect(screen.queryByTestId('gate')).toBeNull()
+  })
+
+  it('selects the agent call that the address names', async () => {
+    vi.mocked(buildApi.workItem).mockResolvedValue({ ...item, timeline: [planned, run('newer')] })
+    mount('work', '/software_factory/work-items/7?run=plan-1')
+    const row = await screen.findByRole('button', { name: 'Select Plan call plan-1' })
+    expect(row.className).toContain('wic-call-selected')
+    expect(screen.queryByRole('alert')).toBeNull()
+    expect(screen.queryByTestId('gate')).toBeNull()
+  })
+
+  it('links an agent call page back to that call on its work item', async () => {
+    vi.mocked(buildApi.workItem).mockResolvedValue({ ...item, timeline: [planned] })
+    mount('call', '/software_factory/work-items/7/agent-calls/plan-1')
+    expect((await screen.findByRole('link', { name: 'DRU-7' })).getAttribute('href')).toBe(
+      '/software_factory/work-items/7-dru-7-a-task?run=plan-1',
+    )
+  })
+
+  it.each([
+    ['merged', 'finished'],
+    ['closed', 'finished'],
+    ['cancelled', 'finished'],
+    ['merged', 'failed'],
+  ] as const)(
+    'names the resolution of a %s work item with a %s build in STATUS',
+    async (resolution, state) => {
+      vi.mocked(buildApi.workItem).mockResolvedValue({
+        ...item,
+        summary: { ...item.summary, resolution },
+        status: { ...status, state, reason: 'gate_timeout', gate: null },
+        timeline: [planned],
+      })
+      mount('work', '/software_factory/work-items/7')
+      expect(await statusField()).toMatch(new RegExp(`^${resolution}$`, 'i'))
+    },
+  )
+
+  it.each(['failed', 'orphaned'] as const)(
+    'names the %s build and why it stopped in STATUS',
+    async (state) => {
+      const failure = 'The agent exited — a long stack trace'
+      vi.mocked(buildApi.workItem).mockResolvedValue({
+        ...item,
+        status: { ...status, state, gate: null, failure },
+        timeline: [{ ...planned, state, failure }],
+      })
+      mount('work', '/software_factory/work-items/7')
+      expect(await statusField()).toMatch(new RegExp(`^${state}: The agent exited$`, 'i'))
+    },
+  )
 
   it('decodes a subject identity exactly once', async () => {
     mount('subject', '/notes/note/a%2520b%2Fc%3F%23%C3%A9')
