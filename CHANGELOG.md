@@ -91,6 +91,12 @@ while Druks is pre-1.0, a minor bump may break compatibility.
   shows what they showed. `GET /api/notifications` and
   `POST /api/notifications/read` are removed.
 
+### Fixed
+
+- **A form keeps the text that you typed when a block above it comes or goes.**
+  Before, the text was lost when a coworker started or cancelled a workflow on the
+  row, or commented on the Software Factory ticket.
+
 ## [0.16.0] — 2026-12-24
 
 ### Breaking changes
