@@ -34,7 +34,7 @@
 ARG BASE=docker-base
 
 FROM ghcr.io/getdruks/drukbox/sandbox:latest@sha256:287afb5e049c1c900f3aed70984180c7811ed7b883ce391777e7d194effcff5a AS docker-base
-FROM ghcr.io/getdruks/drukbox/sbx-sandbox:latest@sha256:4b090213f6b1a1b52dcf85fd1ac5f2bd761f9a7a9fe2f1789008a68ba3376997 AS sbx-base
+FROM ghcr.io/getdruks/drukbox/sbx-sandbox:latest@sha256:29881151c499f7767d7e33fe9bc5f871c7351ad6a673ff83aa84e4811c574c56 AS sbx-base
 FROM ghcr.io/boldsoftware/exeuntu:latest@sha256:a9d2f45d0a8af5aa8ef50cf3f62f85504f01bbfd825b9b978983b8624f07d8a3 AS exeuntu
 # toolchain.sh keeps a tool that the base carries. Without exeuntu's own agent CLIs, it
 # installs the versions of its lock.
