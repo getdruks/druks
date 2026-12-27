@@ -20,7 +20,7 @@ const server: McpServer = {
   connection: null, keyHeader: null,
 }
 const sam: Connection = {
-  id: '1', provider: 'acme', scopes: null, apps: [], identity: { email: 'sam@acme.dev' }, identityStatus: 'resolved',
+  id: '1', provider: 'acme', audience: 'mcp:acme', scopes: null, apps: [], identity: { email: 'sam@acme.dev' }, identityStatus: 'resolved',
   identityError: null, connectedAt: '2025-12-03T12:00:00Z', revokedAt: null, revokedReason: '',
 }
 const fresh = { ...server, isEnabled: false, hasToken: false, identityMode: null }
@@ -168,7 +168,7 @@ it.each([true, false])('offers a different account for a service login only when
   show([{ ...service, credential: 'service_login', hasToken: true, usesServiceSignIn: !manages }])
   await screen.findByText("Druks's own account")
   expect(screen.getByText(/^Workflows that no person starts use it\./)).toBeTruthy()
-  expect(screen.getByRole('link', { name: 'Change it in Connections' })).toHaveProperty('search', '?tab=services')
+  expect(screen.getByRole('link', { name: 'Change it in Connections' })).toHaveProperty('search', '?service=docs')
   expect(Boolean(screen.queryByRole('button', { name: 'Use another account' }))).toBe(manages)
   expect(Boolean(screen.queryByRole('button', { name: 'Change permissions' }))).toBe(manages)
   expect(screen.queryByRole('button', { name: 'Disconnect' })).toBeNull()
@@ -223,7 +223,7 @@ it.each([true, false])('sets a named header on the right route for personal=%s',
 it('keeps the original header on replacement and retains the key after a failed save', async () => {
   const set = vi.spyOn(api, 'setPersonalMcpServerHeaders').mockRejectedValue(new Error('Invalid header name'))
   show([{ ...key, hasToken: true, keyHeader: 'X-Api-Key', identityMode: 'per_user' }])
-  fireEvent.click(await screen.findByText('Replace the key'))
+  fireEvent.click(await screen.findByText('Change the key'))
   type('Your key', 'k-2')
   submit('Save')
   expect(await screen.findByText('Invalid header name')).toBeTruthy()
@@ -234,7 +234,7 @@ it('keeps the original header on replacement and retains the key after a failed 
 it('asks again how to send an Authorization key, which can be another scheme', async () => {
   const set = vi.spyOn(api, 'setMcpServerHeaders').mockResolvedValue(key)
   show([{ ...key, hasToken: true, keyHeader: 'Authorization' }])
-  fireEvent.click(await screen.findByText('Replace the key'))
+  fireEvent.click(await screen.findByText('Change the key'))
   type('Sign-in', 'header')
   type('Key', 'Basic c2Ft')
   submit('Save')
@@ -478,4 +478,10 @@ it('uses the directory sign-in rule before adding a service and omits the shared
   expect(add).not.toHaveBeenCalled()
   submit('Continue to Acme')
   await waitFor(() => expect(connect).toHaveBeenCalledWith('acme', 'per_user'))
+})
+
+it('lets a member disconnect from a server that is off', async () => {
+  show([{ ...server, isEnabled: false, identityMode: 'per_user', hasToken: true, connection: sam }], detail, false)
+  expect(await screen.findByRole('button', { name: 'Disconnect' })).toBeTruthy()
+  expect(screen.queryByLabelText('On or off')).toBeNull()
 })

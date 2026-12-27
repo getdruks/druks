@@ -33,11 +33,11 @@ A staff member of the store makes the app. See
    `read_orders`. Click **Release**.
 4. In the **Settings** of the app, copy the **Client ID** and the **Client
    secret**.
-5. On the Shopify card in **Settings → Connections → Services**, paste the
+5. On the Shopify card in **Settings → Connections**, paste the
    first part of the address of the store, such as `acme` for
    `acme.myshopify.com`, and the client ID and the client secret. The
    **Domains** page in the settings of the Shopify admin shows the address.
-6. Click **Install** on the card. In the browser, sign in to the Shopify admin
+6. Select **Continue to Shopify**. In the browser, sign in to the Shopify admin
    as a staff member of the store, and install the app.
 
 The card takes only the first part of the address: lowercase letters, digits,
@@ -51,7 +51,7 @@ Druks refreshes the access token when a call needs it, and each refresh gives a
 new refresh token. When no call needs a token for 90 days, the refresh token
 expires. Shopify refuses a refresh with HTTP 401 `invalid_request` when the
 refresh token expired, or when the store uninstalled the app. Druks then ends
-the grant: click **Install** on the card again. See
+the grant. Then select **Reconnect**. See
 [Authenticate a standalone app](https://shopify.dev/docs/apps/build/authentication-authorization/authenticate-standalone-apps).
 **Disconnect** on the card ends the grant in Druks, not in Shopify.
 

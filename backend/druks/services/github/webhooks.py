@@ -175,7 +175,7 @@ class GitHubEvents(Webhook):
         except ServiceNotConnectedError as error:
             raise HTTPException(
                 status.HTTP_401_UNAUTHORIZED,
-                "GitHub is not connected — connect it in Settings → Connections → Services.",
+                "GitHub is not connected — connect it in Settings → Connections.",
             ) from error
         if secret := identity.secrets.get("webhook_secret"):
             verify_hmac_sha256(
@@ -185,7 +185,7 @@ class GitHubEvents(Webhook):
         raise HTTPException(
             status.HTTP_401_UNAUTHORIZED,
             "The GitHub connection has no webhook secret. Paste the App's webhook secret "
-            "in Settings → Connections → Services.",
+            "in Settings → Connections.",
         )
 
     def get_delivery_key(self) -> str:
@@ -200,6 +200,13 @@ class GitHubEvents(Webhook):
         # Most deliveries carry the sender, not all of them.
         if sender := self.data.get("sender"):
             return str(sender["id"])
+
+    async def on_installation_created(self) -> Response:
+        await Github.save_installations()
+        return _accepted()
+
+    # An account can remove the App at GitHub after the install.
+    on_installation_deleted = on_installation_created
 
     async def on_pull_request_review_submitted(self) -> Response:
         sender = self.data["sender"]

@@ -22,7 +22,7 @@ acts as the user whose token you paste.
    See
    [How to get the company domain](https://pipedrive.readme.io/docs/how-to-get-the-company-domain).
 4. Paste the company domain, and the API token as the API key, on the Pipedrive
-   card in **Settings → Connections → Services**.
+   card in **Settings → Connections**.
 
 The card takes only the name, with no dot and no slash. Each call of Druks goes
 to `https://<company domain>.pipedrive.com`, as Pipedrive

@@ -28,7 +28,7 @@ and [Submitting apps](https://www.canva.dev/docs/apps/submitting-apps/).
    the app does not have.
 4. Copy the client ID from **Credentials** under **Outside Canva →
    Configuration**, and generate a client secret.
-5. On the Canva card in **Settings → Connections → Services**, paste the client
+5. On the Canva card in **Settings → Connections**, paste the client
    ID and the client secret.
 6. Each person signs in to Canva in **Settings → Connections**.
 

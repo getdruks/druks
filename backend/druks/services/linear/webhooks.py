@@ -20,7 +20,7 @@ class LinearEvents(Webhook):
         except ServiceNotConnectedError as error:
             raise HTTPException(
                 status.HTTP_401_UNAUTHORIZED,
-                "Linear is not connected. Connect it in Settings → Connections → Services.",
+                "Linear is not connected. Connect it in Settings → Connections.",
             ) from error
         verify_hmac_sha256(
             self.raw_body,

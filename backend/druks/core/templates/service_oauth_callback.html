@@ -1,9 +1,15 @@
 {% extends "page.html" %}
 {% block content %}
-<p>Connected <b>{{ slug }}</b>.
-  You can close this tab and return to druks.</p>
+{% if reason %}
+<p><b>{{ slug }}</b> did not connect: {{ reason }}.</p>
+<p><a href="/">Return to druks</a></p>
+{% else %}
+<p>Connected <b>{{ slug }}</b>.</p>
+<p>You can close this tab and return to druks.</p>
+{% endif %}
 <script>
-  new BroadcastChannel('druks-service-connect').postMessage({{ slug | tojson }});
-  window.close();
+  new BroadcastChannel('druks-service-connect').postMessage({ slug: {{ slug | tojson }}, reason: {{ reason | tojson }} });
+  // A page that does not wait for this sign-in shows no reason, so the reason stays here.
+  {% if not reason %}window.close();{% endif %}
 </script>
 {% endblock %}

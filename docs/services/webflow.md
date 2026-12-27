@@ -25,7 +25,7 @@ five tokens.
      `get_item`
    - `cms:write` for `create_items`, `update_items`, and `publish_items`
 5. Click **Generate token**, and copy the token. Paste it as the API key on
-   the Webflow card in **Settings → Connections → Services**.
+   the Webflow card in **Settings → Connections**.
 
 Druks checks the token with
 [`GET /v2/sites`](https://developers.webflow.com/data/reference/sites/list),

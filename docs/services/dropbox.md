@@ -21,7 +21,7 @@ Create the app of the card in the
    `files.content.write`, and submit them. A sign-in asks for `account_info.read` and for each scope that
    an enabled app declares.
 4. Paste the **App key** as the client ID and the **App secret** as the client
-   secret on the card in **Settings → Connections → Services**.
+   secret on the card in **Settings → Connections**.
 
 A sign-in asks Dropbox for offline access, so Dropbox gives a refresh token.
 Druks reads the signed-in account from

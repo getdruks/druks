@@ -1,12 +1,12 @@
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query'
-import { act, cleanup, fireEvent, render, screen, waitFor, within } from '@testing-library/react'
+import { act, cleanup, fireEvent, render, screen, waitFor } from '@testing-library/react'
 import { afterEach, describe, expect, it, vi } from 'vitest'
 
 import { api } from '../api/client'
-import type { Connection, Provider, UsageProviderSummary } from '../api/types'
+import type { Provider, UsageProviderSummary } from '../api/types'
 import { McpServersPane } from './McpServersPane'
 import { ActionMessageProvider } from './MessageBar'
-import { ConnectionsPane, ProvidersPane } from './SettingsPanes'
+import { ProvidersPane } from './SettingsPanes'
 
 const provider: Provider = {
   id: 'anthropic',
@@ -198,196 +198,25 @@ describe('Provider rows of a member', () => {
   })
 })
 
-describe('Account grant groups', () => {
-  const account: Connection = {
-    id: 'account-1',
-    provider: 'gmail',
-    scopes: ['read'],
-    apps: [],
-    identity: { email: 'mailbox@example.invalid' },
-    identityStatus: null,
-    identityError: null,
-    connectedAt: '2026-09-05T08:00:00Z',
-    revokedAt: null,
-    revokedReason: '',
+it('refreshes cached account facts after consent finishes on the MCP page', async () => {
+  const queryClient = new QueryClient({ defaultOptions: { queries: { retry: false } } })
+  queryClient.setQueryData(['connections'], [])
+  const servers = vi.spyOn(api, 'mcpServers').mockResolvedValue([])
+  vi.spyOn(api, 'mcpServerDirectory').mockResolvedValue([])
+  vi.spyOn(api, 'agents').mockResolvedValue([])
+  vi.spyOn(api, 'services').mockResolvedValue([])
+  render(
+    <QueryClientProvider client={queryClient}>
+      <ActionMessageProvider><McpServersPane isAdmin /></ActionMessageProvider>
+    </QueryClientProvider>,
+  )
+  await screen.findByText('No servers yet')
+  const callback = new BroadcastChannel('druks-mcp-connect')
+  try {
+    act(() => callback.postMessage({ name: 'acme', reason: null }))
+    await waitFor(() => expect(servers).toHaveBeenCalledTimes(2))
+    expect(queryClient.getQueryState(['connections'])?.isInvalidated).toBe(true)
+  } finally {
+    callback.close()
   }
-
-  function renderAccounts() {
-    vi.spyOn(api, 'services').mockResolvedValue([
-      {
-        slug: 'gmail',
-        managed: false,
-        managedBy: '',
-        title: 'Gmail',
-        description: 'Connect mailboxes.',
-        docs: '',
-        required: true,
-        connected: true,
-        connectedAt: account.connectedAt,
-        facts: {},
-        fields: [],
-        createUrl: '',
-        installUrl: '',
-        isOauth: true,
-        scopes: [],
-        identityScopes: [],
-        multipleAccounts: true,
-        usedBy: ['inbox_manager'],
-        signInApps: [],
-        sharedApps: [],
-        webhookRefusedAt: null,
-        connections: [account],
-      },
-    ])
-    const queryClient = new QueryClient({ defaultOptions: { queries: { retry: false } } })
-    render(
-      <QueryClientProvider client={queryClient}>
-        <section aria-label="Current accounts">
-          <ConnectionsPane />
-        </section>
-        <section aria-label="Grant history">
-          <ConnectionsPane revokedOnly />
-        </section>
-      </QueryClientProvider>,
-    )
-  }
-
-  it.each([
-    ['unavailable', null, 'Provider offered no account identity', 'Permissions not reported'],
-    [null, null, 'Account identity not recorded', 'Permissions not reported'],
-    ['failed', [], 'Account identity lookup failed', 'No permissions granted'],
-    ['resolved', ['read'], 'provider-user-1', 'read'],
-  ] as const)('shows the %s identity and scope outcome', async (status, scopes, label, permissions) => {
-    vi.spyOn(api, 'listConnections').mockResolvedValue([
-      {
-        ...account,
-        provider: 'jira',
-        identity: status === 'resolved' ? { subject: 'provider-user-1' } : {},
-        identityStatus: status,
-        identityError: status === 'failed' ? 'UserInfo request failed (HTTP 503).' : null,
-        scopes: scopes === null ? null : [...scopes],
-      },
-    ])
-    renderAccounts()
-    const current = within(screen.getByRole('region', { name: 'Current accounts' }))
-    expect(await current.findByText(label)).toBeTruthy()
-    expect(current.getByText(permissions)).toBeTruthy()
-    if (status === 'unavailable') {
-      expect(current.getByText('Check the server URL and the provider’s identity support.')).toBeTruthy()
-      expect(current.queryByText(/Reconnect/)).toBeNull()
-    } else if (status !== 'resolved') {
-      expect(current.getByText(/Reconnect to try to record account identity/)).toBeTruthy()
-      if (status === 'failed') expect(current.getByText(/HTTP 503/)).toBeTruthy()
-    }
-    expect(current.getByRole('button', { name: 'Disconnect' })).toBeTruthy()
-  })
-
-  it('replaces the displayed identity when MCP consent finishes on the Accounts page', async () => {
-    const connections = vi.spyOn(api, 'listConnections').mockResolvedValue([account])
-    renderAccounts()
-    await screen.findByText('mailbox@example.invalid')
-    connections.mockResolvedValue([
-      { ...account, identity: {}, identityStatus: 'failed', scopes: null },
-    ])
-    const callback = new BroadcastChannel('druks-mcp-connect')
-    try {
-      act(() => callback.postMessage({ name: 'jira', reason: null }))
-      await screen.findByText('Account identity lookup failed')
-      expect(screen.queryByText('mailbox@example.invalid')).toBeNull()
-      expect(screen.getByText('Permissions not reported')).toBeTruthy()
-    } finally {
-      callback.close()
-    }
-  })
-
-  it('refreshes cached account facts after consent finishes on the MCP page', async () => {
-    const queryClient = new QueryClient({ defaultOptions: { queries: { retry: false } } })
-    queryClient.setQueryData(['connections'], [account])
-    const servers = vi.spyOn(api, 'mcpServers').mockResolvedValue([])
-    vi.spyOn(api, 'mcpServerDirectory').mockResolvedValue([])
-    vi.spyOn(api, 'agents').mockResolvedValue([])
-    vi.spyOn(api, 'services').mockResolvedValue([])
-    vi.spyOn(api, 'listConnections').mockResolvedValue([
-      { ...account, identity: { subject: 'new-user' }, identityStatus: 'resolved' },
-    ])
-    const view = render(
-      <QueryClientProvider client={queryClient}>
-        <ActionMessageProvider><McpServersPane isAdmin /></ActionMessageProvider>
-      </QueryClientProvider>,
-    )
-    await screen.findByText('No servers yet')
-    const callback = new BroadcastChannel('druks-mcp-connect')
-    try {
-      act(() => callback.postMessage({ name: 'jira', reason: null }))
-      await waitFor(() => expect(servers).toHaveBeenCalledTimes(2))
-      view.rerender(
-        <QueryClientProvider client={queryClient}>
-          <ConnectionsPane />
-        </QueryClientProvider>,
-      )
-      expect(await screen.findByText('new-user')).toBeTruthy()
-      expect(screen.queryByText('mailbox@example.invalid')).toBeNull()
-    } finally {
-      callback.close()
-    }
-  })
-
-  it('keeps live grants and revoked history separate and names the confirmed account', async () => {
-    let accounts = [
-      account,
-      {
-        ...account,
-        id: 'account-2',
-        identity: { email: 'old@example.invalid' },
-        revokedAt: '2026-09-05T09:00:00Z',
-        revokedReason: 'user',
-      },
-    ]
-    vi.spyOn(api, 'listConnections').mockImplementation(async () => accounts)
-    const disconnect = vi.spyOn(api, 'disconnectConnection').mockImplementation(async (id) => {
-      accounts = accounts.map((entry) =>
-        entry.id === id
-          ? { ...entry, revokedAt: '2026-09-05T10:00:00Z', revokedReason: 'user' }
-          : entry,
-      )
-    })
-    const confirm = vi.fn(() => false)
-    vi.stubGlobal('confirm', confirm)
-    renderAccounts()
-    const current = within(screen.getByRole('region', { name: 'Current accounts' }))
-    const history = within(screen.getByRole('region', { name: 'Grant history' }))
-    await current.findByText(/mailbox@example.invalid/)
-    expect(await current.findByText('Gmail')).toBeTruthy()
-    expect(current.queryByText(/old@example.invalid/)).toBeNull()
-    expect(history.getByText(/old@example.invalid/)).toBeTruthy()
-    expect(history.queryByRole('button', { name: 'Disconnect' })).toBeNull()
-    fireEvent.click(current.getByRole('button', { name: 'Disconnect' }))
-    expect(confirm).toHaveBeenCalledWith(
-      'Disconnect mailbox@example.invalid from Gmail? Its access will be revoked.',
-    )
-    expect(disconnect).not.toHaveBeenCalled()
-    confirm.mockReturnValue(true)
-    fireEvent.click(current.getByRole('button', { name: 'Disconnect' }))
-    await waitFor(() => expect(disconnect).toHaveBeenCalledWith('account-1'))
-    expect(await current.findByRole('heading', { name: 'No connected accounts' })).toBeTruthy()
-    expect(current.queryByRole('table')).toBeNull()
-    expect(history.getByText(/mailbox@example.invalid/)).toBeTruthy()
-    expect(current.getByRole('status').textContent).toContain('disconnected')
-  })
-
-  it('retains the grant when disconnect fails and permits retry', async () => {
-    vi.spyOn(api, 'listConnections').mockResolvedValue([account])
-    vi.spyOn(api, 'disconnectConnection').mockRejectedValue(new Error('Access service unavailable'))
-    vi.stubGlobal('confirm', () => true)
-    renderAccounts()
-    fireEvent.click(await screen.findByRole('button', { name: 'Disconnect' }))
-    expect(await screen.findByRole('alert')).toHaveProperty(
-      'textContent',
-      'Access service unavailable',
-    )
-    expect((screen.getByRole('button', { name: 'Disconnect' }) as HTMLButtonElement).disabled).toBe(
-      false,
-    )
-    expect(screen.getByText(/mailbox@example.invalid/)).toBeTruthy()
-  })
 })

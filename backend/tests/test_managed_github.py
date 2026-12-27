@@ -12,6 +12,7 @@ import pytest
 from conftest import MANAGER_KEY, bind_ambient_session
 from cryptography.hazmat.primitives import serialization
 from cryptography.hazmat.primitives.asymmetric import rsa
+from druks.core import tasks
 from druks.db import db_session
 from druks.redis import get_client
 from druks.secrets.datastructures import Audience
@@ -258,6 +259,13 @@ async def test_app_calls_go_to_the_manager_with_the_instance_key_and_repo_calls_
         "DELETE repos/paulo/site/git/heads/feature",
         "GET repos/other/repo/installation",
     ]
+
+
+async def test_the_daily_check_keeps_the_installations_of_a_managed_app(managed_github, githubkit):
+    await tasks.check_service_access._function()
+    assert (await Github.get()).identity["installations"] == list(INSTALLATIONS)
+    # The manager holds the App's key, so Druks does not ask GitHub about the key of the card.
+    assert githubkit.clients == [(INSTANCE_KEY, CARD_URL)]
 
 
 async def test_a_token_is_kept_in_the_vault_until_shortly_before_it_expires(

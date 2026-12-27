@@ -124,6 +124,8 @@ async def test_the_install_exchanges_the_code_and_a_refresh_renews_the_grant(
         "user.info.basic,comment.list,comment.list.manage,message.list.read,message.list.send",
         "https://druks.example/api/oauth/callback/",
     )
+    # The setup step shows the address that the sign-in sends.
+    assert tiktok.Tiktok.get_callback_url() == query["redirect_uri"]
     assert page.status_code == 200
     # The install keeps the ID that TikTok gives the app for the account.
     assert (await tiktok.Tiktok.get()).identity == CARD

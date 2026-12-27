@@ -23,7 +23,7 @@ workspace. It is in an installation when an enabled app uses it or
    - `api/v1/organizations/enrich` for `enrich_organization`
 3. Choose **Private** as the integration type, and click **Create API key**.
 4. Copy the key. Paste it as the API key on the Apollo card in
-   **Settings → Connections → Services**.
+   **Settings → Connections**.
 
 Druks checks the key with
 [`GET /api/v1/users/api_profile`](https://docs.apollo.io/reference/get-current-user-profile),

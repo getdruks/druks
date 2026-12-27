@@ -1,15 +1,10 @@
-import logging
 import re
 
-import httpx
 from pydantic import BaseModel, Field, field_validator
 
 from druks.services import Service, ServiceConnectError, auth
 
 from .client import PipedriveClient
-from .exceptions import PipedriveError
-
-logger = logging.getLogger(__name__)
 
 
 class Pipedrive(Service):
@@ -51,16 +46,10 @@ class Pipedrive(Service):
         ``GET /api/v1/users/me``, which has no v2. Pipedrive names the company domain of the
         token there, and the card refuses another one."""
         client = PipedriveClient(settings.company_domain, settings.api_key.get_secret_value())
-        try:
+        with client.connecting(
+            unreachable="Druks could not reach Pipedrive. Check the company domain, and try again."
+        ):
             user = (await client.request("GET", "/api/v1/users/me"))["data"]
-        except PipedriveError as error:
-            raise ServiceConnectError(str(error)) from error
-        except httpx.HTTPError as error:
-            # The message of a transport error can quote a header, and so the API token.
-            logger.warning("Druks could not reach Pipedrive: %s", type(error).__name__)
-            raise ServiceConnectError(
-                "Druks could not reach Pipedrive. Check the company domain, and try again."
-            ) from error
         if user["company_domain"] != settings.company_domain:
             raise ServiceConnectError(
                 f"This API token belongs to the company domain {user['company_domain']}. "

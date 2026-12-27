@@ -74,13 +74,13 @@ class StripeEvents(Webhook):
         except ServiceNotConnectedError as error:
             raise HTTPException(
                 status.HTTP_401_UNAUTHORIZED,
-                "Stripe is not connected. Connect it in Settings → Connections → Services.",
+                "Stripe is not connected. Connect it in Settings → Connections.",
             ) from error
         if not secret:
             raise HTTPException(
                 status.HTTP_401_UNAUTHORIZED,
                 "The Stripe connection has no webhook signing secret. Paste the signing "
-                "secret of the endpoint in Settings → Connections → Services.",
+                "secret of the endpoint in Settings → Connections.",
             )
         # The header is ``t=<time>,v1=<signature>``, with one v1 for each secret of the
         # endpoint while Stripe rolls it.

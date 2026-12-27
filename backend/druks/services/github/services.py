@@ -20,7 +20,7 @@ from druks.secrets.exceptions import MissingSecretError
 from druks.secrets.models import VaultSecret
 from druks.services import Service, ServiceConnectError, auth
 from druks.services.base import Connection
-from druks.services.exceptions import ServiceNotConnectedError
+from druks.services.exceptions import ServiceNotConnectedError, ServiceStoppedError
 
 from . import client as github
 from . import exceptions
@@ -61,10 +61,7 @@ class GithubApp(Service):
 
         @classmethod
         async def complete_install(cls, tokens: dict) -> None:
-            client = await cls.service.get_app_client()
-            accounts = await client.list_installation_accounts(cached=False)
-            row = await cls.service.get()
-            row.identity = {**row.identity, "installations": list(accounts)}
+            await cls.service.save_installations()
 
         @classmethod
         def is_grant_revoked(cls, response: httpx.Response) -> bool:
@@ -221,19 +218,30 @@ class GithubApp(Service):
         }
 
     @classmethod
+    async def save_installations(cls) -> None:
+        """Put the accounts that have the App on the card, as GitHub lists them now."""
+        row = await cls.get()
+        accounts = await cls._app_client(row).list_installation_accounts(cached=False)
+        row.identity = {**row.identity, "installations": list(accounts)}
+
+    @classmethod
     async def verify(cls, settings: BaseModel) -> dict:
         client = github.GitHubAppClient(
             app_id=settings.app_id,
             private_key=settings.private_key.get_secret_value(),
         )
+        refusal = "GitHub did not accept these credentials — check the App ID and PEM key."
         try:
             slug = await client.get_authenticated_app_slug()
+            accounts = await client.list_installation_accounts(cached=False)
+        except RequestFailed as error:
+            if error.response.status_code == 401:
+                raise ServiceStoppedError(refusal) from error
+            raise ServiceConnectError(refusal) from error
         except Exception as error:  # noqa: BLE001 — any auth/parse failure is a rejected paste
             logger.warning("GitHub service-identity connect rejected: %s", type(error).__name__)
-            raise ServiceConnectError(
-                "GitHub did not accept these credentials — check the App ID and PEM key."
-            ) from error
-        return {"slug": slug}
+            raise ServiceConnectError(refusal) from error
+        return {"slug": slug, "installations": list(accounts)}
 
     @classmethod
     async def get_app_client(cls) -> github.GitHubAppClient:
@@ -399,7 +407,7 @@ class Github(GithubApp):
     person's sign-in through it links their GitHub account to their Druks account."""
 
     title = "GitHub"
-    description = "The GitHub App druks acts as."
+    description = "Reads your repositories, and opens pull requests."
     docs = "https://docs.druks.ai/configuration#github"
     mcp_host = "api.githubcopilot.com"
 

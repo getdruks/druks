@@ -6,7 +6,7 @@ from collections.abc import Awaitable, Callable
 from datetime import datetime, timedelta
 from typing import TYPE_CHECKING
 
-from sqlalchemy import ColumnElement, ForeignKey, Index, or_, select, text, update
+from sqlalchemy import ColumnElement, ForeignKey, Index, func, or_, select, text, update
 from sqlalchemy.dialects.postgresql import JSONB
 from sqlalchemy.ext.asyncio import AsyncSession
 from sqlalchemy.orm import Mapped, mapped_column, relationship
@@ -490,6 +490,20 @@ class VaultSecret(Base, Uuid7Pk):
         )
 
     @classmethod
+    async def list_service_people_counts(cls, session: AsyncSession) -> dict[str, int]:
+        """By audience, the number of accounts with a live sign-in at each service."""
+        statement = (
+            select(cls.audience, func.count(cls.account_id.distinct()))
+            .where(
+                cls.kind == SecretKind.OAUTH,
+                cls.revoked_at.is_(None),
+                cls.audience.startswith(Audience.service("")),
+            )
+            .group_by(cls.audience)
+        )
+        return dict((await session.execute(statement)).all())
+
+    @classmethod
     async def get_for_identity(
         cls, session: AsyncSession, audience: str, account_id: str | None, key: str, value
     ) -> "VaultSecret | None":
@@ -601,8 +615,9 @@ class VaultSecret(Base, Uuid7Pk):
         )
         await self.session.refresh(self)
 
-    async def revoke(self, reason: str = "") -> None:
-        """A repeat revoke keeps the first stamp. The sandboxes that hold the row lose it.
+    async def revoke(self, reason: str = "") -> bool:
+        """Whether this call ended the row. A repeat revoke keeps the first stamp. The
+        sandboxes that hold the row lose it.
 
         An OAuth grant also loses the access tokens minted from it, and publishes
         ``oauth.disconnected``. When the provider can revoke the grant, the row keeps
@@ -649,6 +664,7 @@ class VaultSecret(Base, Uuid7Pk):
                     connection_id=self.id,
                     account_id=self.account_id,
                 )
+        return bool(revoked_count)
 
     async def revoke_others(self, reason: str) -> None:
         """Revoke the other live connections of this row's account at its audience."""

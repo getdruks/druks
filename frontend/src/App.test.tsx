@@ -544,11 +544,15 @@ describe('Inbox', () => {
     expect(screen.queryByText('Claude login expires on 3 Jan')).toBeNull()
   })
 
-  it('links a disconnected subscription and a signed-out profile to their own pages', async () => {
+  it('links each signed-out login to its own page', async () => {
     vi.mocked(api.needsYouItems).mockResolvedValue([
       {
         id: 'plan', reason: 'subscription.disconnected', loginLabel: 'OpenAI', loginExpiresAt: null,
         profileId: null, askedAt: parkedAt, unreadNotification: null, body: 'Your subscription is disconnected.',
+      },
+      {
+        id: 'service', reason: 'service.signed_out', loginLabel: 'Acme',
+        profileId: null, askedAt: parkedAt, unreadNotification: null, loginExpiresAt: null, body: 'Acme signed out.',
       },
       {
         id: 'profile', reason: 'browser.shared_profile_signed_out', loginLabel: 'atlas.example',
@@ -562,6 +566,9 @@ describe('Inbox', () => {
     fireEvent.click(screen.getByText('Sign in again'))
     expect(screen.getByRole('link', { name: 'Open sign-in window' }).getAttribute('href'))
       .toBe('/browsers/profiles/atlas/login')
+    fireEvent.click(screen.getByText('Reconnect the account'))
+    expect(screen.getByRole('link', { name: 'Open Connections' }).getAttribute('href'))
+      .toBe('/settings/connections')
   })
 
   it.each([

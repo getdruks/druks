@@ -1125,7 +1125,10 @@ def declare_step(
                         "artifact_id": None,
                         "context": [
                             ui.Markdown(acting["notice"]),
-                            ui.Link("Open your sign-ins in Settings", url=constants.SIGN_INS_URL),
+                            ui.Link(
+                                "Open your sign-ins in Settings",
+                                url=constants.SIGN_INS_URL.format(slug=acting["service"]),
+                            ),
                         ],
                         "approver": acting["username"],
                         # ``continue_waiting_runs`` finds the run by the service.

@@ -14,8 +14,7 @@ account. It is in an installation when an enabled app uses it or
    [Tavily dashboard](https://app.tavily.com/home), add a key for Druks. Set a
    monthly limit on the key, so that Druks spends at most that many credits in
    a month.
-2. Paste the key as the API key on the Tavily card in **Settings → Connections →
-   Services**.
+2. Paste the key as the API key on the Tavily card in **Settings → Connections**.
 
 Druks checks the key with
 [`GET /usage`](https://docs.tavily.com/documentation/api-reference/endpoint/usage),

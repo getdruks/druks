@@ -19,8 +19,7 @@ the role Admin or Contributor can copy the key. See
 1. In Browserbase, open the [Settings](https://www.browserbase.com/settings)
    of the project that your apps use.
 2. Copy the API key.
-3. Paste it as the API key on the Browserbase card in **Settings → Connections
-   → Services**.
+3. Paste it as the API key on the Browserbase card in **Settings → Connections**.
 
 Druks checks the key with
 [`GET /v1/projects`](https://docs.browserbase.com/reference/api/list-projects),

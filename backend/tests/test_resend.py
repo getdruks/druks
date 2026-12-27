@@ -6,7 +6,7 @@ from unittest.mock import AsyncMock
 
 import httpx
 import pytest
-from druks.services import ServiceConnectError
+from druks.services import ServiceConnectError, ServiceStoppedError
 
 API = "https://api.resend.com"
 KEY = "re_secret_resend_key"
@@ -100,7 +100,7 @@ async def test_the_card_refuses_a_key_that_resend_does_not_accept(
 ):
     resend_api.answers = [answer]
 
-    with pytest.raises(ServiceConnectError) as raised:
+    with pytest.raises(ServiceStoppedError) as raised:
         await resend.Resend.verify(resend.Resend.settings_model(api_key=KEY))
 
     assert str(raised.value) == f"Resend answered GET {API}/domains with {reason}"

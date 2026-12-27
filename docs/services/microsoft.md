@@ -54,8 +54,8 @@ serves two cards into each token of both, so a token of Excel could send mail.
    permission of the app registration to each person of the tenant, also a
    permission that no app asks for. Each token then holds each of them.
 5. Paste the **Directory (tenant) ID**, the **Application (client) ID**, and the
-   secret on the card in **Settings → Connections → Services**.
-   The card asks Entra for an app token with the three values. When Entra
+   secret in **Settings → Connections**. Select **Save**.
+   Druks asks Entra for an app token with the three values. When Entra
    refuses them, the card says so and stores nothing. An expired secret is
    refused too.
 
@@ -85,8 +85,8 @@ person's sign-in still asks only the delegated permissions of the card.
 3. Under **Settings → Configuration**, set the **Messaging endpoint** to
    `https://<webhook-host>/_external/msteams/messages/`.
 4. Under **Channels**, open **Microsoft Teams**, and click **Apply**.
-5. On the connected card in **Settings → Connections → Services**, click
-   **Download Teams app**. Only an admin sees the button. The zip holds the
+5. After you connect it, open **Microsoft Teams** in **Settings → Connections**.
+   As an admin, select **Download Teams app**. The zip holds the
    manifest of the bot and its two icons.
 6. Upload the zip in the Teams admin center, under **Teams apps → Manage
    apps**. Or upload it in Teams, under **Apps → Manage your apps → Upload an
@@ -133,8 +133,8 @@ the Outlook Mail card.
 4. Add a step. For example, ask an agent to sort a request from the subject and
    snippet.
 5. Save the workflow and restart Druks.
-6. As the mailbox owner, sign in to Outlook Mail under **Settings → Connections
-   → Services**. If your sign-in lacks `Mail.Read`, reconnect it.
+6. As the mailbox owner, sign in to Outlook Mail under **Settings →
+   Connections**. If your sign-in lacks `Mail.Read`, reconnect it.
 7. Allow the workflow on that sign-in.
 
 The editor adds the `account` input of type `outlook_mail` for the sign-in. For
@@ -422,7 +422,7 @@ the Outlook Calendar card.
    outside guests.
 5. Save the workflow and restart Druks.
 6. As the owner of the calendar, sign in to Outlook Calendar under **Settings →
-   Connections → Services**.
+   Connections**.
 7. Allow the workflow on that sign-in.
 
 The editor adds the `account` input of type `outlook_calendar` for the sign-in.

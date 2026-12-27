@@ -35,7 +35,7 @@ class TelegramUpdates(Webhook):
         except ServiceNotConnectedError as error:
             raise HTTPException(
                 status.HTTP_401_UNAUTHORIZED,
-                "Telegram is not connected. Connect it in Settings → Connections → Services.",
+                "Telegram is not connected. Connect it in Settings → Connections.",
             ) from error
         sent = self.request.headers.get("x-telegram-bot-api-secret-token", "")
         return hmac.compare_digest(sent.encode(), secret.encode())

@@ -439,7 +439,7 @@ class Settings(BaseSettings):
     )
 
     timezone: Annotated[str, AfterValidator(validate_timezone)] = "UTC"
-    # The Services page names the manager on each managed card.
+    # The Connections page names the manager on each managed card.
     manager: Manager = Manager()
     identity: Identity = Identity()
     urls: Urls = Urls()

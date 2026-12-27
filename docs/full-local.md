@@ -77,7 +77,7 @@ the secrets proxy. See
 [the secrets exchange and the secrets proxy](deployment.md#the-secrets-exchange-and-the-secrets-proxy).
 
 For the bundled `software_factory` app, connect its GitHub App after startup.
-Use **Settings → Connections → Services** in the dashboard. Create the app there, or paste the
+Use **Settings → Connections** in the dashboard. Create the app there, or paste the
 credentials of an existing GitHub App. See
 [the GitHub connection](configuration.md#github).
 
@@ -228,7 +228,7 @@ tunnel.
 
 Provider-driven Linear and Jira flows need an HTTPS
 tunnel forwarding to `127.0.0.1:8001`. Connect Linear or Jira under
-**Settings → Connections → Services** when you use those trackers, and
+**Settings → Connections** when you use those trackers, and
 keep the exact public paths:
 
 ```text

@@ -13,10 +13,7 @@ logger = logging.getLogger(__name__)
 
 class Linkedin(Service):
     title = "LinkedIn"
-    description = (
-        "Receives the comments on the posts of your LinkedIn Page. Click Install, and approve as "
-        "an administrator of the Page."
-    )
+    description = "Receives the comments on the posts of your LinkedIn Page."
     docs = "https://docs.druks.ai/services/linkedin#connect-the-page"
     required = False
 
@@ -31,7 +28,7 @@ class Linkedin(Service):
         organization_id: str = Field(
             title="Organization ID",
             description=(
-                "The number in the address of the admin view of your Page, such as 2414183 in "
+                "The number in the address of your Page as an admin, such as 2414183 in "
                 "https://www.linkedin.com/company/2414183/admin/."
             ),
         )

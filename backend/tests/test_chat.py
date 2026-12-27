@@ -3525,7 +3525,7 @@ async def test_the_tools_card_lists_the_required_services_first_with_their_doors
         (
             "Jira",
             JIRA_SERVICE["purpose"],
-            dump(ui.ControlsValue([ui.Link("Connect", url="/settings/connections?tab=services")])),
+            dump(ui.ControlsValue([ui.Link("Connect", url="/settings/connections?service=jira")])),
         ),
         ("Linear", LINEAR_SERVICE["purpose"], connected),
     ]

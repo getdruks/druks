@@ -15,7 +15,7 @@ user. It is in an installation when an enabled app uses it or
 2. Make up a webhook signing secret, such as 32 random characters. Druks gives
    it to each webhook that an app adds, and checks it on each submission that
    Tally sends.
-3. On the Tally card in **Settings → Connections → Services**, paste the key as
+3. On the Tally card in **Settings → Connections**, paste the key as
    the API key and the secret as the webhook signing secret.
 
 Druks checks the key with

@@ -1222,7 +1222,7 @@ async def test_a_card_that_lacks_a_secret_of_a_header_gives_no_client_and_says_w
 
     assert str(refused.value) == (
         "The card of acme_orders has no 'partner_token', which its Service file names. "
-        "Paste it on the card in Settings → Connections → Services."
+        "Paste it in Settings → Connections."
     )
 
 

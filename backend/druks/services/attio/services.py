@@ -1,6 +1,6 @@
 from pydantic import BaseModel
 
-from druks.services import Service, ServiceConnectError, auth
+from druks.services import Service, ServiceStoppedError, auth
 
 from .client import AttioClient
 
@@ -25,7 +25,7 @@ class Attio(Service):
             token = await client.request("GET", "/v2/self")
         # Attio answers an unknown, a revoked or a deleted token with HTTP 200.
         if not token["active"]:
-            raise ServiceConnectError(
+            raise ServiceStoppedError(
                 "Attio does not know this access token. Paste an access token of your workspace."
             )
         return {"workspace_name": token["workspace_name"]}

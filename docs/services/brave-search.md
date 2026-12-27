@@ -17,12 +17,12 @@ on. See [Services of Druks](/configuration#services-of-druks).
 3. Under
    [Usage limits](https://api-dashboard.search.brave.com/app/subscriptions/usage-limits),
    set a monthly limit on the Search plan.
-4. Paste the key as the API key on the Brave Search card in **Settings →
-   Connections → Services**.
+4. Paste the key as the API key on the Brave Search card in **Settings → Connections**.
 
 Druks checks the key with a
 [web search](https://api-dashboard.search.brave.com/api-reference/web/search/get)
-for one result, and Brave bills the check as one request. Brave names no
+for one result, and Brave bills the check as one request. Druks does the check
+when you save the key, and then once a day. Brave names no
 account in its answer, so the card keeps no fact about the account.
 
 ## What the API key permits

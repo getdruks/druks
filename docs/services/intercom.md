@@ -24,7 +24,7 @@ A teammate of the workspace creates the app in Intercom.
    - **Write conversations** for `reply`. Add it only when an app replies to
      conversations or adds notes.
 3. Copy the access token from the **Authentication** page. Paste it as the API
-   key on the Intercom card in **Settings → Connections → Services**.
+   key on the Intercom card in **Settings → Connections**.
 
 Druks checks the token with
 [`GET /me`](https://developers.intercom.com/docs/references/rest-api/api.intercom.io/admins/identifyadmin),

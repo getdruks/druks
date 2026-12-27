@@ -17,8 +17,7 @@ Deepgram project. It is in an installation when an enabled app uses it or
 2. Set **Permissions** to **Member**, and choose the **Expiration** of the key.
    See [What the API key permits](#what-the-api-key-permits).
 3. Click **Create Key**, and copy the key. Deepgram shows it once.
-4. Paste the key as the API key on the Deepgram card in **Settings →
-   Connections → Services**.
+4. Paste the key as the API key on the Deepgram card in **Settings → Connections**.
 
 Druks checks the key with
 [`GET /v1/projects`](https://developers.deepgram.com/reference/manage/projects/list),

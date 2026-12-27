@@ -1,7 +1,6 @@
 import {
   Fragment,
   useContext,
-  useEffect,
   useId,
   useMemo,
   useRef,
@@ -10,13 +9,11 @@ import {
   type FormEvent,
 } from 'react'
 import { useQuery, useQueryClient } from '@tanstack/react-query'
-import { Cable, ChevronDown, Search } from 'lucide-react'
-import { Link } from 'wouter'
+import { ChevronDown, Search } from 'lucide-react'
 
 import { api } from '../api/client'
 import { Select, TextInput } from './Control'
 import { Menu } from './Menu'
-import { Markdown } from './Markdown'
 import { SettingField } from './SettingField'
 import { ConnectSteps, useProviderConnect } from './ProviderConnectFlow'
 import {
@@ -34,8 +31,6 @@ import {
   type ProviderDirectoryEntry,
   type ProviderKey,
   type ProviderSubscription,
-  type Connection,
-  type Service,
   type SkillCollection,
   type UpdateAppsSettingsRequest,
   type UsageMetric,
@@ -43,8 +38,6 @@ import {
   type UsageResponse,
 } from '../api/types'
 import { appLabel } from '../apps/registry'
-import { workflowLabel } from '../lib/workflows'
-import { connectionIdentity, toggleApp } from '../lib/connections'
 import { refreshInbox } from '../lib/inbox'
 import { clockTime, money, relTimeFromIso, secondsUntil } from '../lib/format'
 import { useUsageToday } from '../lib/useUsage'
@@ -61,9 +54,6 @@ import {
   type CatalogChoice,
   type Defaults,
 } from './settings'
-
-/** The label of an app or of a Workflow file. Only the name of a Workflow file has a hyphen. */
-const declarerLabel = (name: string) => (name.includes('-') ? workflowLabel(name) : appLabel(name))
 
 const keyOnly = (harness: Harness | undefined) =>
   Boolean(harness) && !harness!.billingOptions.includes('subscription')
@@ -780,385 +770,7 @@ function ResolvedInstructionRow({
   )
 }
 
-export function ServicesPane({ isAdmin }: { isAdmin: boolean }) {
-  const queryClient = useQueryClient()
-  const query = useQuery({
-    queryKey: ['services'],
-    queryFn: () => api.services(),
-    staleTime: 60_000,
-  })
-  const [selectedSlug, setSelectedSlug] = useState<string | null>(null)
-
-  // A service's create flow (its createUrl tab) lands on a callback page,
-  // which broadcasts the service name once the credentials are stored.
-  useEffect(() => {
-    const channel = new BroadcastChannel('druks-service-connect')
-    channel.onmessage = () =>
-      void queryClient.invalidateQueries({
-        predicate: (query) => ['services', 'connections', 'appSettingChoices', 'appSettings'].includes(String(query.queryKey[0])),
-      })
-    return () => channel.close()
-  }, [queryClient])
-
-  const services = query.data ?? []
-  const selected = services.find((service) => service.slug === selectedSlug)
-
-  return (
-    <div className="set-pane mcp-pane svc-pane">
-      {query.isPending && <p role="status">Loading services…</p>}
-      {query.isError && (
-        <p className="mcp-error" role="alert">
-          Could not load services.{' '}
-          <button className="druks-button" onClick={() => void query.refetch()}>
-            Try again
-          </button>
-        </p>
-      )}
-      {selected ? (
-        <ServiceDetail
-          service={selected}
-          isAdmin={isAdmin}
-          onBack={() => setSelectedSlug(null)}
-        />
-      ) : (
-        <>
-          <header className="mcp-pane-head">
-            <h2 className="mcp-pane-title">Services</h2>
-            <p className="mcp-pane-sub">
-              {isAdmin
-                ? 'Configure the services your apps use. Manage account access in Accounts.'
-                : 'View the services your apps use. Manage your account access in Accounts.'}
-            </p>
-          </header>
-          {services.length === 0 && query.isSuccess ? (
-            <div className="druks-empty-state">
-              <h3>No services available</h3>
-              <p>Services for this installation will appear here when available.</p>
-            </div>
-          ) : (
-            <ul className="service-cards" aria-label="Services">
-              {services.map((service) => {
-                const accounts = service.connections.filter((connection) => !connection.revokedAt)
-                return (
-                  <li className="service-card druks-panel" key={service.slug}>
-                    <div className="service-card-heading">
-                      <Cable className="service-card-icon" aria-hidden="true" />
-                      <div className="service-card-title">
-                        <h3>{service.title}</h3>
-                        <span className={`druks-badge druks-badge--tinted${service.connected ? ' druks-badge--success' : ''} service-card-status`}>
-                          {statusLabel(service) ?? (service.connected ? 'Configured' : 'Not configured')}
-                        </span>
-                      </div>
-                    </div>
-                    <Markdown className="service-card-description" source={service.description} />
-                    {service.usedBy.length > 0 && (
-                      <p className="service-card-context">
-                        Used by {service.usedBy.map(declarerLabel).join(', ')}
-                      </p>
-                    )}
-                    <p className="service-card-access">
-                      {service.isOauth
-                        ? accounts.length === 1
-                          ? (connectionIdentity(accounts[0]!) ?? '1 connected account')
-                          : accounts.length > 1
-                            ? `${accounts.length} connected accounts`
-                            : 'No connected accounts'
-                        : 'Service credentials'}
-                    </p>
-                    <div className="service-card-actions">
-                      {isAdmin && service.managed && !service.connected ? (
-                        <InstallLink service={service} />
-                      ) : (
-                        <button
-                          type="button"
-                          className="druks-button"
-                          aria-label={`${isAdmin ? 'Configure' : 'View'} ${service.title}`}
-                          onClick={() => setSelectedSlug(service.slug)}
-                        >
-                          {isAdmin ? 'Configure' : 'View'}
-                        </button>
-                      )}
-                    </div>
-                  </li>
-                )
-              })}
-            </ul>
-          )}
-        </>
-      )}
-    </div>
-  )
-}
-
-const statusLabel = (service: Service) => {
-  if (service.managed) return `Managed by ${service.managedBy || 'configuration'}`
-  return !service.connected && service.installUrl ? 'Not installed' : undefined
-}
-
-function InstallLink({ service }: { service: Service }) {
-  return (
-    <a
-      className="druks-button druks-button--primary"
-      aria-label={`Install ${service.title}`}
-      href={service.installUrl}
-      target="_blank"
-      rel="noreferrer"
-    >
-      Install
-    </a>
-  )
-}
-
-function ServiceStatus({ connected, label }: { connected: boolean; label?: string }) {
-  return (
-    <span className={'mcp-conn' + (connected ? ' is-live' : '')}>
-      <span className="mcp-conn-dot" />
-      {label ?? (connected ? 'Connected' : 'Not connected')}
-    </span>
-  )
-}
-
-// Credential fields stay hidden until the user explicitly chooses to connect
-// or replace. Pasted secrets are write-only: a success drops them from state,
-// and the connected rendering shows identity facts only.
-function ServiceDetail({
-  service,
-  isAdmin,
-  onBack,
-}: {
-  service: Service
-  isAdmin: boolean
-  onBack: () => void
-}) {
-  const queryClient = useQueryClient()
-  const [formOpen, setFormOpen] = useState(false)
-  const [values, setValues] = useState<Record<string, string>>({})
-  const [busy, setBusy] = useState(false)
-  const [error, setError] = useState<string | null>(null)
-
-  // A connected card keeps a secret its box leaves blank, so only the required plain fields
-  // must be typed.
-  const complete = service.fields.every(
-    (field) =>
-      !field.isRequired ||
-      (service.connected && field.type === 'secret') ||
-      (values[field.name] ?? '').trim() !== '',
-  )
-
-  const closeForm = () => {
-    setFormOpen(false)
-    setValues({})
-    setError(null)
-  }
-
-  const submit = () => {
-    setBusy(true)
-    setError(null)
-    void api
-      .connectService(service.slug, values)
-      .then(async () => {
-        setValues({})
-        setFormOpen(false)
-        await queryClient.invalidateQueries({
-          predicate: (query) => ['services', 'connections', 'appSettingChoices', 'appSettings'].includes(String(query.queryKey[0])),
-        })
-      })
-      .catch((e) => setError(e instanceof Error ? e.message : String(e)))
-      .finally(() => setBusy(false))
-  }
-
-  const disconnect = () => {
-    if (!window.confirm(`Disconnect ${service.title}? Druks removes its credentials and everything connected through it. Agents lose access.`)) return
-    setBusy(true)
-    setError(null)
-    void api
-      .disconnectService(service.slug)
-      .then(() =>
-        queryClient.invalidateQueries({
-          predicate: (query) => ['services', 'connections', 'appSettingChoices', 'appSettings', 'mcpServers'].includes(String(query.queryKey[0])),
-        }),
-      )
-      .catch((e) => setError(e instanceof Error ? e.message : String(e)))
-      .finally(() => setBusy(false))
-  }
-
-  const createApp = (
-    <button className="druks-button druks-button--primary" onClick={() => window.open(service.createUrl)} disabled={busy}>
-      Create App
-    </button>
-  )
-  const createSlackApp = (
-    <button className="druks-button" onClick={() => window.open('/api/core/services/slack/manifest')}>
-      Create Slack App
-    </button>
-  )
-
-  return (
-    <>
-      <div>
-        <button type="button" className="druks-button druks-button--quiet druks-button--compact" onClick={onBack}>
-          ← Services
-        </button>
-      </div>
-      <header className="mcp-pane-head">
-        <div className="svc-detail-head">
-          <h2 className="mcp-pane-title">{service.title}</h2>
-          <ServiceStatus connected={service.connected} label={statusLabel(service)} />
-        </div>
-        <Markdown className="mcp-pane-sub" source={service.description} />
-        {isAdmin && !service.managed && service.docs && (
-          <a className="druks-action-link" href={service.docs} target="_blank" rel="noreferrer">
-            How to connect {service.title}
-          </a>
-        )}
-      </header>
-      {error && (
-        <div className="mcp-error" role="alert">
-          {error}
-        </div>
-      )}
-      {service.connected && (
-        <section className="mcp-section">
-          <details className="druks-panel svc-facts">
-            <summary>Connection details</summary>
-            {Object.entries(service.facts).filter(([, value]) => value.length).map(([key, value]) => (
-              <div className="svc-fact" key={key}>
-                <span className="svc-fact-key">
-                  {key.replaceAll('_', ' ').replace(/\bid\b/gi, 'ID').replace(/^./, (letter) => letter.toUpperCase())}
-                </span>
-                <span className="svc-fact-val">{Array.isArray(value) ? value.join(', ') : value}</span>
-              </div>
-            ))}
-          </details>
-          {service.connectedAt && (
-            <p className="svc-meta">Connected {new Date(service.connectedAt).toLocaleString()}</p>
-          )}
-          {service.webhookRefusedAt && (
-            <div className="mcp-error" role="alert">
-              Druks refused a request to the {service.title} webhook on{' '}
-              {new Date(service.webhookRefusedAt).toLocaleString()}, because it could not verify the
-              sender. Make sure that the webhook secret is the same on both sides. This message goes
-              away 24 hours after the last refusal.
-            </div>
-          )}
-          {service.isOauth && <ServiceAccess service={service} />}
-          {isAdmin && !formOpen && (
-            <div className="svc-actions">
-              {service.installUrl && (
-                <a className="druks-button" href={service.installUrl} target="_blank" rel="noreferrer">
-                  Install
-                </a>
-              )}
-              {service.slug === 'slack' && !service.managed && createSlackApp}
-              {service.slug === 'microsoft_teams' && (
-                <a className="druks-button" href="/api/core/services/microsoft_teams/package">
-                  Download Teams app
-                </a>
-              )}
-              <button className="druks-button" onClick={() => setFormOpen(true)} disabled={busy || service.managed}>
-                Replace connection
-              </button>
-              <button className="druks-button druks-button--danger" onClick={disconnect} disabled={busy || service.managed}>
-                Disconnect service
-              </button>
-            </div>
-          )}
-        </section>
-      )}
-      {isAdmin && !service.connected && !formOpen && (
-        <section className="mcp-section">
-          {service.managed ? (
-            <div className="svc-actions">
-              <InstallLink service={service} />
-            </div>
-          ) : service.installUrl ? (
-            <div className="svc-actions">
-              <InstallLink service={service} />
-              {service.slug === 'slack' && createSlackApp}
-              <button className="druks-button" onClick={() => setFormOpen(true)}>
-                Replace connection
-              </button>
-            </div>
-          ) : service.createUrl ? (
-            <>
-              <div>{createApp}</div>
-              <button type="button" className="svc-alt druks-button druks-button--quiet druks-button--compact" onClick={() => setFormOpen(true)}>
-                Connect an existing App
-              </button>
-            </>
-          ) : (
-            <div className="svc-actions">
-              {service.slug === 'slack' && createSlackApp}
-              <button className="druks-button druks-button--primary" onClick={() => setFormOpen(true)}>
-                Connect {service.title}
-              </button>
-            </div>
-          )}
-        </section>
-      )}
-      {isAdmin && formOpen && (
-        <section className="mcp-section">
-          {service.createUrl && service.connected && (
-            <>
-              <div>{createApp}</div>
-              <p className="mcp-help">…or paste an existing App&apos;s credentials:</p>
-            </>
-          )}
-          {service.fields.map((field) => (
-            <SettingField
-              key={field.name}
-              label={field.label}
-              help={field.help}
-              type={field.type}
-              multiline={field.multiline}
-              // The box itself is always blank — a connect form is write-only —
-              // but "Replace connection" opens on an already-connected service,
-              // whose fields the server does hold. secretSet drives only the
-              // placeholder, so it must say what the server has, not what this
-              // box holds.
-              secretSet={service.connected}
-              value={values[field.name] ?? ''}
-              onChange={(next) => setValues({ ...values, [field.name]: next })}
-              disabled={busy}
-            />
-          ))}
-          {service.connected && (
-            <p className="mcp-help">Leave a secret blank to keep the one the card holds.</p>
-          )}
-          <div className="svc-actions">
-            <button className="druks-button" onClick={closeForm} disabled={busy}>
-              Cancel
-            </button>
-            <button className="druks-button druks-button--primary" onClick={submit} disabled={busy || !complete}>
-              {service.connected ? 'Replace connection' : `Connect ${service.title}`}
-            </button>
-          </div>
-        </section>
-      )}
-    </>
-  )
-}
-
-const reconnectHint = 'Reconnect to try to record account identity.'
-
-function missingIdentityCopy(connection: Connection): { label: string; hint: string } {
-  switch (connection.identityStatus) {
-    case 'unavailable':
-      return {
-        label: 'Provider offered no account identity',
-        hint: 'Check the server URL and the provider’s identity support.',
-      }
-    case 'failed':
-      return {
-        label: 'Account identity lookup failed',
-        hint: connection.identityError ? `${connection.identityError} ${reconnectHint}` : reconnectHint,
-      }
-    default:
-      return { label: 'Account identity not recorded', hint: reconnectHint }
-  }
-}
-
-const revokeReasonCopy: Record<string, string> = {
+const subscriptionReasons: Record<string, string> = {
   user: 'by you',
   client_replaced: 'client credentials replaced',
   card_changed: 'service settings changed',
@@ -1168,276 +780,12 @@ const revokeReasonCopy: Record<string, string> = {
   replaced: 'replaced by a new sign-in',
 }
 
-function revokedCopy(connection: Connection): string {
-  const reason = revokeReasonCopy[connection.revokedReason]
-  const when = new Date(connection.revokedAt ?? '').toLocaleDateString()
-  return `revoked ${when}` + (reason ? ` · ${reason}` : '')
-}
-
-// The signed-in accounts behind this service, on top of the pasted client
-// credentials. Connect opens the consent redirect in a new tab; the callback
-// page broadcasts on druks-service-connect and the pane refetches.
-function ServiceAccess({ service }: { service: Service }) {
-  const queryClient = useQueryClient()
-  const [busy, setBusy] = useState(false)
-  const [error, setError] = useState<string | null>(null)
-
-  const connect = (connectionId?: string) =>
-    window.open(
-      `/api/oauth/${encodeURIComponent(service.slug)}/connect` +
-        (connectionId ? `?connection=${encodeURIComponent(connectionId)}` : ''),
-    )
-  const disconnect = (connection: Connection) => {
-    if (
-      !window.confirm(
-        `Disconnect ${connectionIdentity(connection) ?? connection.provider} from ${service.title}?`,
-      )
-    )
-      return
-    setBusy(true)
-    setError(null)
-    void api
-      .disconnectConnection(connection.id)
-      .then(() =>
-        queryClient.invalidateQueries({
-          predicate: (query) => ['services', 'connections', 'appSettingChoices'].includes(String(query.queryKey[0])),
-        }),
-      )
-      .catch((e) => setError(e instanceof Error ? e.message : String(e)))
-      .finally(() => setBusy(false))
-  }
-  const toggle = (connection: Connection, app: string) => {
-    setBusy(true)
-    setError(null)
-    void toggleApp(service, connection, app)
-      .then(() => queryClient.invalidateQueries({ queryKey: ['services'] }))
-      .catch((e) => setError(e instanceof Error ? e.message : String(e)))
-      .finally(() => setBusy(false))
-  }
-  // A provider can grant an identity scope under another name, or leave it out of its answer.
-  const missingScopes = (connection: Connection) =>
-    service.scopes.filter(
-      (scope) => !service.identityScopes.includes(scope) && !connection.scopes?.includes(scope),
-    )
-  const live = service.connections.filter((connection) => !connection.revokedAt)
-  const revoked = service.connections.filter((connection) => connection.revokedAt)
-  const connectAgain = service.multipleAccounts ? 'Connect another' : 'Replace account'
-
+function SubscriptionStatus({ connected, label }: { connected: boolean; label?: string }) {
   return (
-    <div className="druks-panel svc-facts">
-      <h3 className="mcp-h">Your {service.title} account</h3>
-      {error && (
-        <div className="mcp-error" role="alert">
-          {error}
-        </div>
-      )}
-      {service.scopes.length > 0 && (
-        <div className="svc-fact">
-          <span className="svc-fact-key">scopes</span>
-          <span className="svc-fact-val">{service.scopes.join(', ')}</span>
-        </div>
-      )}
-      {service.usedBy.length > 0 && (
-        <div className="svc-fact">
-          <span className="svc-fact-key">used by</span>
-          <span className="svc-fact-val">{service.usedBy.map(declarerLabel).join(', ')}</span>
-        </div>
-      )}
-      {live.map((connection) => (
-        <div className="svc-fact" key={connection.id}>
-          <span className="svc-fact-key">
-            {connectionIdentity(connection) ??
-              new Date(connection.connectedAt).toLocaleDateString()}
-          </span>
-          <span className="svc-fact-val">
-            {connection.scopes?.join(', ') ?? 'Permissions not reported'}
-            {service.signInApps.map((app) => (
-              <label key={app} style={{ display: 'block' }}>
-                <input
-                  type="checkbox"
-                  checked={connection.apps.includes(app)}
-                  disabled={busy}
-                  onChange={() => toggle(connection, app)}
-                />{' '}
-                {declarerLabel(app)} runs on this sign-in
-                {service.sharedApps.includes(app) &&
-                  ` and shares its items with the people who use ${appLabel(app)}`}
-              </label>
-            ))}
-          </span>
-          <span className="svc-actions">
-            {missingScopes(connection).length > 0 && (
-              <button
-                className="druks-button druks-button--primary"
-                onClick={() => connect(connection.id)}
-                disabled={busy}
-              >
-                Reconnect
-              </button>
-            )}
-            <button
-              className="druks-button druks-button--danger"
-              onClick={() => disconnect(connection)}
-              disabled={busy}
-            >
-              Disconnect
-            </button>
-          </span>
-        </div>
-      ))}
-      {revoked.map((connection) => (
-        <div className="svc-fact svc-revoked" key={connection.id}>
-          <span className="svc-fact-key">
-            {connectionIdentity(connection) ??
-              new Date(connection.connectedAt).toLocaleDateString()}
-          </span>
-          <span className="svc-fact-val">{revokedCopy(connection)}</span>
-          <span className="svc-actions">
-            <button
-              className="druks-button"
-              onClick={() => connect(connection.id)}
-              disabled={busy}
-            >
-              Reconnect
-            </button>
-          </span>
-        </div>
-      ))}
-      <div className="svc-actions">
-        <button className="druks-button druks-button--primary" onClick={() => connect()} disabled={busy}>
-          {live.length ? connectAgain : `Connect your ${service.title} account`}
-        </button>
-      </div>
-    </div>
-  )
-}
-
-export function ConnectionsPane({ revokedOnly = false }: { revokedOnly?: boolean }) {
-  const queryClient = useQueryClient()
-  useEffect(() => {
-    const channel = new BroadcastChannel('druks-mcp-connect')
-    channel.onmessage = () => void queryClient.invalidateQueries({ queryKey: ['connections'] })
-    return () => channel.close()
-  }, [queryClient])
-  const query = useQuery({
-    queryKey: ['connections'],
-    queryFn: () => api.listConnections(),
-    staleTime: 60_000,
-  })
-  const servicesQuery = useQuery({
-    queryKey: ['services'],
-    queryFn: api.services,
-    staleTime: 60_000,
-  })
-  const serviceTitles = Object.fromEntries(
-    (servicesQuery.data ?? []).map((service) => [service.slug, service.title]),
-  )
-  const [error, setError] = useState<string | null>(null)
-  const [busy, setBusy] = useState(false)
-  const [notice, setNotice] = useState('')
-
-  const revoke = (connection: Connection) => {
-    const identity = connectionIdentity(connection) ?? connection.provider
-    const service = serviceTitles[connection.provider] ?? connection.provider
-    if (
-      !window.confirm(
-        `Disconnect ${identity} from ${service}? Its access will be revoked.`,
-      )
-    )
-      return
-    setBusy(true)
-    setError(null)
-    setNotice('')
-    void api
-      .disconnectConnection(connection.id)
-      .then(async () => {
-        await queryClient.invalidateQueries({
-          predicate: (query) => ['services', 'connections', 'appSettingChoices'].includes(String(query.queryKey[0])),
-        })
-        setNotice(`${identity} disconnected. Its record is in Revoked.`)
-      })
-      .catch((e) => setError(e instanceof Error ? e.message : String(e)))
-      .finally(() => setBusy(false))
-  }
-
-  const connections = query.data ?? []
-  const visible = connections.filter((connection) => Boolean(connection.revokedAt) === revokedOnly)
-
-  return (
-    <div className="set-pane mcp-pane svc-pane">
-      {query.isPending && <p role="status">Loading connections…</p>}
-      {query.isError && (
-        <p className="mcp-error" role="alert">
-          Could not load connections.{' '}
-          <button className="druks-button" onClick={() => void query.refetch()}>
-            Try again
-          </button>
-        </p>
-      )}
-      <header className="mcp-pane-head">
-        <h2 className="mcp-pane-title">{revokedOnly ? 'Revoked accounts' : 'Accounts'}</h2>
-        <p className="mcp-pane-sub">
-          {revokedOnly
-            ? 'Account grants that no longer provide access.'
-            : 'Signed-in accounts and the access they grant. Configure new access through Services.'}
-        </p>
-      </header>
-      {error && (
-        <div className="mcp-error" role="alert">
-          {error}
-        </div>
-      )}
-      {busy && <p role="status">Disconnecting account…</p>}
-      {notice && <p role="status">{notice}</p>}
-      {query.isSuccess && visible.length === 0 && (
-        <div className="druks-empty-state">
-          <h3>{revokedOnly ? 'No revoked accounts' : 'No connected accounts'}</h3>
-          <p>{revokedOnly
-            ? 'Accounts removed from Druks will appear here.'
-            : 'Connect a service to give Druks access to an account.'}</p>
-          {!revokedOnly && <Link className="druks-button druks-button--primary" href="/settings/connections?tab=services">Browse services</Link>}
-        </div>
-      )}
-      {visible.length > 0 && (
-        <ul className="service-cards" aria-label={revokedOnly ? 'Revoked accounts' : 'Accounts'}>
-          {visible.map((connection) => (
-            <li className="service-card druks-panel" key={connection.id}>
-              <div className="service-card-heading">
-                <Cable className="service-card-icon" aria-hidden="true" />
-                <div className="service-card-title">
-                  <h3>{connectionIdentity(connection) ?? missingIdentityCopy(connection).label}</h3>
-                  <span className={`druks-badge druks-badge--tinted${revokedOnly ? '' : ' druks-badge--success'} service-card-status`}>
-                    {revokedOnly ? 'Revoked' : 'Connected'}
-                  </span>
-                </div>
-              </div>
-              <p className="service-card-context">{serviceTitles[connection.provider] ?? connection.provider}</p>
-              {!connectionIdentity(connection) && !revokedOnly && (
-                <p className="service-card-context">{missingIdentityCopy(connection).hint}</p>
-              )}
-              {revokedOnly && <p className="service-card-context">{revokedCopy(connection)}</p>}
-              <dl className="druks-description-list connection-details">
-                <div className="druks-description-list__item">
-                  <dt>Connected</dt>
-                  <dd><time dateTime={connection.connectedAt}>{new Date(connection.connectedAt).toLocaleString()}</time></dd>
-                </div>
-                <div className="druks-description-list__item">
-                  <dt>Permissions</dt>
-                  <dd>{connection.scopes === null
-                    ? 'Permissions not reported'
-                    : connection.scopes.join(', ') || 'No permissions granted'}</dd>
-                </div>
-              </dl>
-              {!revokedOnly && <div className="service-card-actions">
-                <button className="druks-button druks-button--danger" onClick={() => revoke(connection)} disabled={busy}>
-                  Disconnect
-                </button>
-              </div>}
-            </li>
-          ))}
-        </ul>
-      )}
-    </div>
+    <span className={'mcp-conn' + (connected ? ' is-live' : '')}>
+      <span className="mcp-conn-dot" />
+      {label ?? (connected ? 'Connected' : 'Not connected')}
+    </span>
   )
 }
 
@@ -1676,7 +1024,7 @@ export function ProvidersPane({
                 </header>
                 <div className="provider-access">
                   {subscription && (
-                    <ServiceStatus
+                    <SubscriptionStatus
                       connected={subscription.connected}
                       label={
                         subscription.connected
@@ -1920,7 +1268,7 @@ export function ProviderConnect({
           <div className="provider-method-head">
             <h4 className="hr-block-title">Subscription</h4>
             {subscription && (
-              <ServiceStatus connected={connected} label={disconnected ? unavailableLabel : undefined} />
+              <SubscriptionStatus connected={connected} label={disconnected ? unavailableLabel : undefined} />
             )}
             <div className="hr-conn-actions">
               {(needsSignIn || loginExpiresAt) && !pastesToken && !flow.challenge && (
@@ -1973,7 +1321,7 @@ export function ProviderConnect({
                     {absTime(subscription.revokedAt)}
                   </time>
                   {' · '}Reason:{' '}
-                  {revokeReasonCopy[subscription.revokedReason] ?? <code>{subscription.revokedReason}</code>}
+                  {subscriptionReasons[subscription.revokedReason] ?? <code>{subscription.revokedReason}</code>}
                 </p>
               )}
               {connected && loginExpiresAt && (

@@ -51,6 +51,7 @@ import { PhonesPane } from './PhonesPane'
 import { TeamsPane } from './TeamsPane'
 import { PageHeading } from './PageHeading'
 import { CallsPane } from './CallsPane'
+import { ConnectionsPane } from './ConnectionsPane'
 import { McpServersPane } from './McpServersPane'
 import { McpPane } from './McpPane'
 import { GitHubPane } from './GitHubPane'
@@ -61,10 +62,8 @@ import {
   AgentAccessPane,
   InstructionsPane,
   AppPane,
-  ConnectionsPane,
   PreferencesPane,
   ProvidersPane,
-  ServicesPane,
   SkillsPane,
 } from './SettingsPanes'
 import {
@@ -94,12 +93,6 @@ const SECTIONS: { id: string; label: string; group: string; icon: LucideIcon; de
   { id: 'skills', label: 'Skills', group: 'Tools & access', icon: BookOpen },
   { id: 'people', label: 'People', group: 'Organization', icon: Users },
   { id: 'teams', label: 'Teams', group: 'Organization', icon: UsersRound },
-]
-
-const CONNECTION_TABS = [
-  { id: 'services', label: 'Services' },
-  { id: 'accounts', label: 'Accounts' },
-  { id: 'revoked', label: 'Revoked' },
 ]
 
 // One pane for each chat channel, by the channel's name.
@@ -146,8 +139,6 @@ export function SettingsPages({
   )
   const searchParams = new URLSearchParams(useSearch())
   const fieldTarget = searchParams.get('field')
-  const connectionsTab =
-    CONNECTION_TABS.find((tab) => tab.id === searchParams.get('tab'))?.id ?? 'services'
   const content = useRef<HTMLElement>(null)
   const [addingProvider, setAddingProvider] = useState(false)
   const [isSearchOpen, setIsSearchOpen] = useState(false)
@@ -679,7 +670,7 @@ export function SettingsPages({
                 )}
               </header>
             </>
-          ) : section !== 'teams' && section !== 'mcp' && <PageHeading
+          ) : section !== 'teams' && section !== 'mcp' && section !== 'connections' && <PageHeading
             className="settings-page-heading"
             title={title}
             description={app?.description ?? currentSection?.description}
@@ -879,31 +870,7 @@ export function SettingsPages({
                   isAdmin={isAdmin}
                 />
               )}
-              {page === 'connections' && (
-                <>
-                  <nav className="settings-tabs druks-tabs" aria-label="Connections">
-                    {CONNECTION_TABS.map((tab) => (
-                      <Link
-                        key={tab.id}
-                        href={`/settings/connections?tab=${tab.id}`}
-                        className="druks-tab"
-                        aria-current={connectionsTab === tab.id ? 'page' : undefined}
-                      >
-                        {tab.label}
-                      </Link>
-                    ))}
-                  </nav>
-                  <div hidden={connectionsTab !== 'services'}>
-                    <ServicesPane isAdmin={isAdmin} />
-                  </div>
-                  <div hidden={connectionsTab !== 'accounts'}>
-                    <ConnectionsPane />
-                  </div>
-                  <div hidden={connectionsTab !== 'revoked'}>
-                    <ConnectionsPane revokedOnly />
-                  </div>
-                </>
-              )}
+              {page === 'connections' && section === page && <ConnectionsPane isAdmin={isAdmin} headingRef={heading} />}
               {page === 'mcp' && section === page && <McpServersPane isAdmin={isAdmin} headingRef={heading} />}
               {isAdmin && page === 'skills' && <SkillsPane />}
               {page === 'people' && <PeoplePane account={account} />}

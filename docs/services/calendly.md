@@ -26,7 +26,7 @@ See [Services of Druks](/configuration#services-of-druks).
 3. Enter the code that Calendly sends to your email, and copy the token.
    Calendly shows it only once.
 4. Make up a webhook signing key, such as the output of `openssl rand -hex 32`.
-5. On the Calendly card in **Settings → Connections → Services**, paste the
+5. On the Calendly card in **Settings → Connections**, paste the
    token as the API key, and the key as the webhook signing key.
 
 Druks checks the token with

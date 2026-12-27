@@ -1,7 +1,7 @@
 """How a service authenticates. A service declares one nested class named ``Authentication``,
-found by name like ``Settings``. It lists the ways Druks acts as the service, held one at a
-time, and the client people sign in through, as instances configured by keyword, and it
-carries the provider's authentication behavior as classmethods."""
+found by name like ``Settings``. It lists the methods that connect the service once for
+everyone, held one at a time, and the client people sign in through, as instances configured
+by keyword, and it carries the provider's authentication behavior as classmethods."""
 
 from dataclasses import dataclass, field
 from datetime import datetime
@@ -25,8 +25,8 @@ if TYPE_CHECKING:
 
 
 @dataclass(frozen=True, kw_only=True)
-class Way:
-    """A way a service authenticates. ``fields`` are what the operator pastes for it."""
+class Method:
+    """A method that a service authenticates with. ``fields`` are what the operator pastes."""
 
     @property
     def fields(self) -> dict[str, tuple[type, FieldInfo]]:
@@ -34,7 +34,7 @@ class Way:
 
 
 @dataclass(frozen=True, kw_only=True)
-class ApiKey(Way):
+class ApiKey(Method):
     """A pasted key, sent the way the provider takes it. A box's secrets proxy sends the
     ``Authorization`` value that ``Authentication.get_authorization`` makes of it, unless the
     card names ``header``, another request header that the provider reads the key from alone:
@@ -48,7 +48,7 @@ class ApiKey(Way):
 
 
 @dataclass(frozen=True, kw_only=True)
-class Jwt(Way):
+class Jwt(Method):
     """An app's private key. The service signs a JWT with it and mints its own tokens."""
 
     @property
@@ -62,7 +62,7 @@ class Jwt(Way):
 
 
 @dataclass(frozen=True, kw_only=True)
-class Client(Way):
+class Client(Method):
     """An OAuth client at the provider, with the endpoints people sign in through."""
 
     # An endpoint can name a field of the card in braces, filled from the stored card.
@@ -125,13 +125,18 @@ class SignIn(Client):
     """An OAuth client people only sign in through. Druks never acts with it."""
 
 
-# The names a service gives its ways, and the kind each holds.
-WAYS: dict[str, type[Way]] = {"api_key": ApiKey, "jwt": Jwt, "oauth": Oauth, "sign_in": SignIn}
+# The names a service gives its methods, and the kind each holds.
+METHODS: dict[str, type[Method]] = {
+    "api_key": ApiKey,
+    "jwt": Jwt,
+    "oauth": Oauth,
+    "sign_in": SignIn,
+}
 
 
 class Authentication:
     """The defaults of a service's authentication. A service's own ``Authentication`` names
-    its ways and overrides what its provider does differently."""
+    its methods and overrides what its provider does differently."""
 
     service: ClassVar["type[Service]"]
     api_key: ClassVar[ApiKey | None] = None
@@ -140,15 +145,51 @@ class Authentication:
     sign_in: ClassVar[SignIn | None] = None
 
     @classmethod
-    def get_acting_ways(cls) -> list[tuple[str, Way]]:
-        """The ways Druks acts as the service, in the card's order."""
-        ways = (("api_key", cls.api_key), ("jwt", cls.jwt), ("oauth", cls.oauth))
-        return [(name, way) for name, way in ways if way]
+    def get_shared_methods(cls) -> list[tuple[str, Method]]:
+        """The methods that connect the service once for everyone, in the card's order."""
+        methods = (("api_key", cls.api_key), ("jwt", cls.jwt), ("oauth", cls.oauth))
+        return [(name, method) for name, method in methods if method]
 
     @classmethod
-    def get_ways(cls) -> list[tuple[str, Way]]:
-        """Every way, the acting ones first, then the sign-in client."""
-        return cls.get_acting_ways() + ([("sign_in", cls.sign_in)] if cls.sign_in else [])
+    def get_connected_method(cls, row: VaultSecret, grant: VaultSecret | None) -> str | None:
+        """The name of the method that the card ``row`` is connected with now: a pasted method
+        whose secrets are on the card, or ``oauth`` with a live ``grant``."""
+        for name, method in cls.get_shared_methods():
+            if name == "oauth":
+                if grant and grant.is_live:
+                    return name
+            elif all(field_name in row.secrets for field_name in method.fields):
+                return name
+
+    @classmethod
+    def is_connected(cls, row: VaultSecret | None, grant: VaultSecret | None) -> bool:
+        """Whether the card ``row`` holds what the service acts with. A service that only
+        signs people in is connected by its card."""
+        return bool(row) and (
+            not cls.get_shared_methods() or bool(cls.get_connected_method(row, grant))
+        )
+
+    @classmethod
+    def has_install(cls) -> bool:
+        """Whether an admin approves the service's app at the provider: the install of an
+        OAuth app, or an install page of the provider's own."""
+        return bool(
+            cls.oauth
+            or cls.get_install_endpoint.__func__ is not Authentication.get_install_endpoint.__func__
+        )
+
+    @classmethod
+    def get_install_url(cls, row: VaultSecret | None) -> str:
+        """The route that starts the install. Empty until the card ``row`` holds the client
+        that the install signs in through, or when the service has no install."""
+        if row and row.identity.get("client_id") and cls.has_install():
+            return f"/api/oauth/{cls.service.slug}/install"
+        return ""
+
+    @classmethod
+    def get_methods(cls) -> list[tuple[str, Method]]:
+        """Every method, the shared ones first, then the sign-in client."""
+        return cls.get_shared_methods() + ([("sign_in", cls.sign_in)] if cls.sign_in else [])
 
     @classmethod
     def get_client(cls) -> Client | None:
@@ -285,8 +326,8 @@ class Authentication:
             return await client.get_access_token(grant.session, connection=grant)
         if field_name in vars(cls.service.fields):
             raise MissingSecretError(
-                f"The card of {cls.service.slug} holds no '{field_name}'. Paste it on the card "
-                "in Settings → Connections → Services."
+                f"The card of {cls.service.slug} holds no '{field_name}'. Paste it "
+                "in Settings → Connections."
             )
         if len(row.secrets) != 1:
             raise MissingSecretError(

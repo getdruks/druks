@@ -41,7 +41,7 @@ class TypeformEvents(Webhook):
         except ServiceNotConnectedError as error:
             raise HTTPException(
                 status.HTTP_401_UNAUTHORIZED,
-                "Typeform is not connected. Connect it in Settings → Connections → Services.",
+                "Typeform is not connected. Connect it in Settings → Connections.",
             ) from error
         # Typeform signs the body with HMAC-SHA256, and sends sha256= and the digest in base64.
         digest = hmac.new(secret.encode(), self.raw_body, hashlib.sha256).digest()

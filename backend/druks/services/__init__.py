@@ -6,6 +6,7 @@ from .exceptions import (
     ResourceError,
     ServiceConnectError,
     ServiceNotConnectedError,
+    ServiceStoppedError,
 )
 from .oauth import OauthClient
 from .resources import Resource
@@ -21,4 +22,5 @@ __all__ = [
     "Service",
     "ServiceConnectError",
     "ServiceNotConnectedError",
+    "ServiceStoppedError",
 ]

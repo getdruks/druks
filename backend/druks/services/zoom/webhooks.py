@@ -84,14 +84,14 @@ class ZoomEvents(Webhook):
         except ServiceNotConnectedError as error:
             raise HTTPException(
                 status.HTTP_401_UNAUTHORIZED,
-                "Zoom is not connected. Connect it in Settings → Connections → Services.",
+                "Zoom is not connected. Connect it in Settings → Connections.",
             ) from error
         if secret:
             return secret
         raise HTTPException(
             status.HTTP_401_UNAUTHORIZED,
             "The Zoom connection has no webhook secret token. Paste the secret token of "
-            "the event subscription in Settings → Connections → Services.",
+            "the event subscription in Settings → Connections.",
         )
 
     @staticmethod

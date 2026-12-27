@@ -25,7 +25,7 @@ in Sentry. Sentry installs it on the organization.
      `get_issue`, `get_event`, and the watcher
    - **Read & Write** on **Issue & Event** for `update_issue` too
 3. Save the integration. Copy its token, and paste it as the API key on the
-   Sentry card in **Settings → Connections → Services**. The token does not
+   Sentry card in **Settings → Connections**. The token does not
    expire.
 
 A DSN is not an API key. An SDK sends events to a project with it, and it

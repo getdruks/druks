@@ -23,7 +23,7 @@ it or `[services.typeform]` in `druks.toml` turns it on. See
    - `webhooks:write` for `create_webhook` and `delete_webhook`
 3. Make up a webhook signing secret, such as the output of
    `openssl rand -hex 32`.
-4. On the Typeform card in **Settings → Connections → Services**, paste the
+4. On the Typeform card in **Settings → Connections**, paste the
    token as the API key, and the secret as the webhook signing secret. Leave
    the API host empty, unless your account keeps its responses in Typeform's EU
    Responses Data Center. See [The API host](#the-api-host).

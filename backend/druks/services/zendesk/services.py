@@ -16,10 +16,7 @@ class Zendesk(Service):
     """The installation's Zendesk account. Its grant acts as the Zendesk user who approved the
     install, with Zendesk's scopes read and tickets:write."""
 
-    description = (
-        "Reads, creates and updates tickets in Zendesk. Click Install, and approve as the "
-        "Zendesk user that Druks acts as."
-    )
+    description = "Reads, creates and updates tickets in Zendesk."
     docs = "https://docs.druks.ai/services/zendesk#connect-an-oauth-client"
     host = "{subdomain}.zendesk.com"
     required = False

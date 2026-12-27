@@ -1,6 +1,5 @@
 import type { Agent, McpServer, McpServerDirectoryEntry } from '../api/types'
-import { connectionIdentity } from './connections'
-import { absDay, calendarDaysSince, zonedParts } from './format'
+import { connectionIdentity, signedOutOn } from './connections'
 
 export type IdentityMode = NonNullable<McpServer['identityMode']>
 
@@ -34,7 +33,7 @@ export function serverState(server: McpServer, isAdmin: boolean) {
   const key = credential === 'headers'
   const serviceLogin = credential === 'service_login'
   // A person who disconnects is not signed out. They have no sign-in.
-  const signedOutAt = connection?.revokedReason === 'user' ? null : connection?.revokedAt
+  const signedOutAt = signedOutOn(connection)
 
   let state: State = { status: "Druks's own account" }
   if (key) state = keyState(hasToken, own, isAdmin)
@@ -62,6 +61,11 @@ export function serverState(server: McpServer, isAdmin: boolean) {
     asksWhoseAccount: isOauth && !identityMode && (!usesServiceSignIn || !isEnabled),
     managesOauth: isOauth && !usesServiceSignIn,
   }
+}
+
+/** A member sees a server that is off only while it holds their own sign-in, so that they can disconnect. */
+export function isListed(server: McpServer, isAdmin: boolean) {
+  return isAdmin || server.isEnabled || (server.identityMode === 'per_user' && server.hasToken)
 }
 
 export function productFor(server: McpServer, directory: McpServerDirectoryEntry[]) {
@@ -92,15 +96,6 @@ export function accountUse(server: ListedServer, isAdmin: boolean, defaultUserna
   if (!isAdmin) return `${usage}. Your agents use yours.`
   if (!defaultUsername) return `${usage}.`
   return `${usage}. A workflow that no person starts uses the ${key ? 'key' : 'account'} of ${defaultUsername}.`
-}
-
-export function signInDay(iso: string, timeZone: string) {
-  const date = new Date(iso)
-  const days = calendarDaysSince(date, timeZone)
-  if (days === 0) return 'today'
-  if (days === 1) return 'yesterday'
-  if (days < 7) return `on ${date.toLocaleDateString('en-GB', { weekday: 'long', timeZone })}`
-  return `on ${absDay(iso, timeZone).replace(` ${zonedParts(new Date(), timeZone).year}`, '')}`
 }
 
 export function disconnectEffect(server: ListedServer, people: number) {

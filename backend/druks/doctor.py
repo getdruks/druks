@@ -105,7 +105,7 @@ async def check_service_identities(settings: Settings) -> list[CheckResult]:
                             ok=not service.required,
                             pending=service.required,
                             detail=f"not connected — connect {service.title} in "
-                            "Settings → Connections → Services.",
+                            "Settings → Connections.",
                         )
                     )
             return results
@@ -130,7 +130,7 @@ async def check_installations(settings: Settings) -> CheckResult:
             name="installations",
             ok=False,
             pending=True,
-            detail="github is not connected — connect it in Settings → Connections → Services.",
+            detail="GitHub is not connected. Connect it in Settings → Connections.",
         )
     except Exception as error:  # noqa: BLE001 — doctor reports, never raises
         return CheckResult(
@@ -167,7 +167,7 @@ async def check_app_permissions(settings: Settings) -> CheckResult:
             name="app_permissions",
             ok=False,
             pending=True,
-            detail="github is not connected — connect it in Settings → Connections → Services.",
+            detail="GitHub is not connected. Connect it in Settings → Connections.",
         )
     except Exception as error:  # noqa: BLE001 — doctor reports, never raises
         return CheckResult(

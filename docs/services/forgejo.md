@@ -19,7 +19,7 @@ Forgejo user for Druks, and add it only to the repositories that Druks reads.
 2. Give the token a name, such as `Druks`.
 3. Select the scopes `read:repository` and `read:user`.
 4. Select **Generate token**, and copy the token. Forgejo shows it only once.
-5. On the Forgejo card in **Settings → Connections → Services**, enter the host
+5. On the Forgejo card in **Settings → Connections**, enter the host
    name of your Forgejo, such as `git.example.com`, and paste the token as the
    API key.
 

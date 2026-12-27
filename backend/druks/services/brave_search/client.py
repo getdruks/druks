@@ -11,6 +11,8 @@ class BraveSearchClient(ServiceClient):
 
     name = "Brave Search"
     error = BraveSearchError
+    # Brave answers a key that it does not know with 422 SUBSCRIPTION_TOKEN_INVALID.
+    stopped_statuses = (401, 422)
 
     def __init__(self, host: str, api_key: str) -> None:
         self.url = f"https://{host}/res/v1"

@@ -45,7 +45,7 @@ number through WAHA, with the service `waha`, and does not use
    `whatsapp_business_messaging`. If you choose an expiration, paste a new
    token on the card before the token expires.
 5. Paste the token as the API key, and the phone number ID, on the card in
-   **Settings → Connections → Services**.
+   **Settings → Connections**.
 
 Druks checks the token with
 [`GET /<phone-number-id>`](https://developers.facebook.com/documentation/business-messaging/whatsapp/reference/whatsapp-business-phone-number/whatsapp-business-account-phone-number-api),
@@ -161,12 +161,12 @@ belongs to the installation, not to a person, so nobody signs in for a run.
    An account with no Page cannot connect.
 2. In your Meta app, add the redirect URL of Facebook Login: the address of the
    dashboard, then `/api/oauth/callback`.
-3. On the Instagram card in **Settings → Connections → Services**, paste the
+3. On the Instagram card in **Settings → Connections**, paste the
    **App ID** of the app as the client ID, its **App secret** from **App
    settings → Basic** as the client secret, and a **Verify token**: a string of
    your choice.
-4. Click **Install**. Sign in to Facebook as a person who manages each Page. In
-   the window of Meta, pick the Pages and the Instagram accounts, and allow the
+4. Select **Continue to Instagram**. Sign in to Facebook as a person who manages
+   each Page. In the window of Meta, pick the Pages and the Instagram accounts, and allow the
    access.
 
 The install asks for these permissions:
@@ -327,12 +327,12 @@ a person, so nobody signs in for a run.
 
 1. In your Meta app, add the redirect URL of Facebook Login: the address of the
    dashboard, then `/api/oauth/callback`.
-2. On the Facebook Pages card in **Settings → Connections → Services**, paste
+2. On the Facebook Pages card in **Settings → Connections**, paste
    the **App ID** of the app as the client ID, its **App secret** from **App
    settings → Basic** as the client secret, and a **Verify token**: a string of
    your choice.
-3. Click **Install**. Sign in to Facebook as a person who manages each Page. In
-   the window of Meta, pick the Pages, and allow the access.
+3. Select **Continue to Facebook Pages**. Sign in to Facebook as a person who
+   manages each Page. In the window of Meta, pick the Pages, and allow the access.
 
 The install asks for these permissions:
 

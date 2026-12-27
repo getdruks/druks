@@ -33,7 +33,7 @@ and
 3. On the **Settings** tab of the app, under **OAuth Settings**, click
    **Consumer Key and Secret**, and copy the consumer key and the consumer
    secret.
-4. On the Salesforce card in **Settings → Connections → Services**, paste the
+4. On the Salesforce card in **Settings → Connections**, paste the
    My Domain name of the org, such as `acme` for
    `https://acme.my.salesforce.com`, the consumer key as the client ID, and the
    consumer secret as the client secret.

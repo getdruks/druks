@@ -139,9 +139,12 @@ count stays hidden.
   next message there closes the question. Draft previews stay out of the list.
 - A notice from **Druks** tells you when a login will expire or a subscription
   has disconnected. Select **Open Providers** and sign in again to clear
-  the notices for that login. If a shared browser profile signs out, each
-  admin gets a notice. When one admin signs in again and saves the profile,
-  the notices for that profile move to **Done** for each admin.
+  the notices for that login. A notice also tells you when a service ended
+  your sign-in to it. Select **Open Connections**, and connect the account
+  again or disconnect it to clear the notice. If a shared browser profile
+  signs out, each admin gets a notice. When one admin signs in again and
+  saves the profile, the notices for that profile move to **Done** for each
+  admin.
 
 **Updates** has its own count. It does not change the number on the Inbox
 tile. You see the failures of your workflows and of the default account, and

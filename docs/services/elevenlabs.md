@@ -31,7 +31,7 @@ or `[services.elevenlabs]` in `druks.toml` turns it on. See
 3. Set a credit limit on the key. After the key spends its limit in a month,
    ElevenLabs refuses each request of the key that costs credits.
 4. Copy the key. ElevenLabs shows the whole key only once. Paste it as the API
-   key on the ElevenLabs card in **Settings → Connections → Services**.
+   key on the ElevenLabs card in **Settings → Connections**.
 
 Druks checks the key with
 [`GET /v1/user`](https://elevenlabs.io/docs/api-reference/user/get), and the

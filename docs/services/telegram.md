@@ -16,7 +16,7 @@ Telegram bot. It is in an installation when an enabled app uses it or
    [Creating a new bot](https://core.telegram.org/bots/features#creating-a-new-bot).
 2. Make up a webhook secret token: 1 to 256 letters, digits, `_`, and `-`, such
    as the output of `openssl rand -hex 32`.
-3. On the Telegram card in **Settings → Connections → Services**, paste the
+3. On the Telegram card in **Settings → Connections**, paste the
    token as the API key, and the secret as the webhook secret token.
 
 Druks checks the token with

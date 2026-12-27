@@ -40,11 +40,11 @@ enabled = true
    the TikTok account holder redirect URL
    `https://<dashboard-host>/api/oauth/callback/`. TikTok takes only an address
    that ends with a slash.
-2. On the TikTok card in **Settings → Connections → Services**, paste the
+2. On the TikTok card in **Settings → Connections**, paste the
    **App ID** of the app as the Client ID, and its **Secret** as the Client
    secret.
 3. Save the card.
-4. Click **Install** on the card. Sign in to TikTok as the account, and allow
+4. Select **Continue to TikTok**. Sign in to TikTok as the account, and allow
    the access.
 
 The install keeps the business ID of the account on the card: the ID that
@@ -52,8 +52,8 @@ TikTok gives your app for the account, the `open_id` of its grant. A new
 install as another account replaces it.
 
 An access token of TikTok is valid for one day, and Druks renews it with the
-refresh token of the grant. The refresh token is valid for one year. Click
-**Install** again before it ends. See
+refresh token of the grant. The refresh token is valid for one year. Select
+**Change access at TikTok** before it ends. See
 [Authentication](https://business-api.tiktok.com/portal/docs/accounts-api-authentication/v1.3).
 **Disconnect** on the card ends the grant in Druks, not in TikTok.
 

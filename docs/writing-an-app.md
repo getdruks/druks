@@ -724,7 +724,7 @@ class NightWatch(App):
 ```
 
 `Acme.fields` holds every field of the service's card by name. The card holds
-the fields of `Settings` and the credential fields of each way, such as
+the fields of `Settings` and the credential fields of each method, such as
 `api_key`. The sandbox of each `write_report` call holds a placeholder in
 `ACME_API_KEY`: the service slug and the field name, in upper case. The secrets
 proxy puts in the key only on requests to `host`. It sends the `Authorization`
@@ -1074,7 +1074,7 @@ class ReviewWorkspace(RepoWorkspace):
     github = GithubReviewer
 ```
 
-The operator connects the service in **Settings → Connections → Services**. The
+The operator connects the service in **Settings → Connections**. The
 sandbox's identity stores the service and the repos. The issuer reads only
 those. A request then cannot select another repo or identity.
 
@@ -2464,10 +2464,17 @@ app. When the service needs a library, require the extra of Druks that names it,
 such as `druks[cloudflare]`. See
 [Services of Druks](configuration.md#services-of-druks).
 
-Declare one class in `services.py`. The platform creates the connection card in
-Settings. It validates and stores the submitted values. It encrypts
-`SecretStr` fields and stores plain fields as identity facts. A field with a
-default can stay empty on the card.
+Declare one class in `services.py`. Put an optional `logo.svg` beside that
+module and include it in the package. All services in that module share the
+logo. Without a logo, Druks shows the first letter of the title.
+
+When the provider signs its events with a secret that a method of the service
+owns, such as the secret of an OAuth app, name that field in
+`webhook_secret_stored_in`. **Change the webhook secret** then asks for it too.
+
+Druks lists the service in **Settings → Connections**. It validates and stores
+the submitted values. It encrypts `SecretStr` fields and stores plain fields as
+identity facts. A field with a default can stay empty on the card.
 
 The platform also reports the state through `druks doctor`. The class name is
 the identity. Druks derives the slug from it (`Gmail` → `gmail`,
@@ -2496,7 +2503,7 @@ class Gmail(Service):
 
 A service declares how it authenticates in a nested class named
 `Authentication`. Druks finds that class by name, as it finds `Settings`. The
-class names its ways as instances of the kinds in `druks.services.auth`, under
+class names its methods as instances of the kinds in `druks.services.auth`, under
 fixed names.
 
 `api_key = auth.ApiKey()` is a pasted key. `jwt = auth.Jwt()` is an app's
@@ -2542,6 +2549,11 @@ async def verify(cls, settings: Settings) -> dict:
         "The provider did not accept these credentials. Check them and paste them again."
     )
 ```
+
+Druks also calls `verify` once a day with the stored values. Raise
+`ServiceStoppedError`, which is a `ServiceConnectError`, when the provider says
+that the credential cannot act. The service then shows under **Needs attention**
+in **Settings → Connections** until an admin changes the credential.
 
 If the appliance is healthy without the service, set `required = False` on the
 class. Doctor then reports a note, not an error that asks for setup.
@@ -2742,7 +2754,7 @@ An endpoint can name a field of the card in braces, such as
 `https://login.acme.example/{tenant_id}/token`. Druks fills it from the stored
 card for each sign-in and each refresh.
 
-An `oauth` way is the service's own app. The operator installs it from the
+An `oauth` method is the service's own app. The operator installs it from the
 card. Druks acts with the grant that the install returns. `get_grant()` and
 `get_access_token()` on the service read that grant.
 
@@ -2925,7 +2937,8 @@ consent instead of the generic "connected" page. `next` must be a bare path
 that starts with `/`. Druks rejects a URL with a scheme or host. Thus, the
 connection flow cannot redirect to another host. Register
 `https://<host>/api/oauth/callback` as the provider redirect URI. It serves
-each service.
+each service. When a provider takes only another form of the address, override
+`get_callback_url` on the service. The setup step and the sign-in read it.
 
 React to sign-ins with signals. The platform publishes
 `oauth.connected` when a consent completes. `reconsent` is true when the
@@ -2965,11 +2978,10 @@ async def drop_sign_in(provider: str, connection_id: str, account_id: str) -> No
     WatchedAccount.drop(connection_id)
 ```
 
-The user sees and revokes everything in Settings: every connection that they
-hold, across services. Settings shows revoked connections as history. A
-change to a plain field of a service's card revokes its connections, on the
-Services page and in `druks.toml`. A new client can never refresh the old
-client's tokens, and a sign-in reaches only the organisation, account, or
+In **Settings → Connections**, open a service to see your accounts there.
+Select **Disconnect** to end a sign-in or dismiss one that has ended.
+A change to a plain field in Settings or `druks.toml` ends the sign-ins. A new
+client can never refresh the old client's tokens, and a sign-in reaches only the organisation, account, or
 company that the card named when the person signed in. A new secret keeps the
 connections. The consents stay on record.
 
@@ -3481,7 +3493,7 @@ Import from concern namespaces, not from `druks.durable` or internal modules:
 | --- | --- |
 | `druks.accounts` | `Account`, `AccountKind`, `current_account`, `current_account_id` |
 | `druks.apps` | `App`, `AppSettings`, `Choices`, `Secret` |
-| `druks.services` | `Service`, `Connection`, `auth`, `Resource`, `ResourceError`, `ServiceConnectError`, `ServiceNotConnectedError`, `OauthClient`, `OauthExchangeError`, `OauthRefreshError` |
+| `druks.services` | `Service`, `Connection`, `auth`, `Resource`, `ResourceError`, `ServiceConnectError`, `ServiceNotConnectedError`, `ServiceStoppedError`, `OauthClient`, `OauthExchangeError`, `OauthRefreshError` |
 | `druks.browser` | `BrowserClient`, `BrowserCommandError`, `BrowserSession`, `BrowserSessionSignedOutError`, `BrowserSessionStatus` |
 | `druks.chat` | `Bot`, `BotUser` |
 | `druks.workflows` | `Workflow`, `Instruction`, `Gate`, `YesNo`, `GateTimeout`, `WaitTimeout`, `WaitFailed`, `step`, `task`, `Journal`, `Subject`, `SubjectSummary`, `SubjectStatus`, `OperatorReply`, `RunResponse`, `AgentCall`, `AgentCallResponse`, `AgentCallStatus`, `WorkflowEvent`, `WorkflowError`, `FatalError` |

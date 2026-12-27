@@ -681,7 +681,7 @@ secrets:
     help: Create a key in the Mailgun dashboard.
 ```
 
-The service has a card on the Services page, with one secret field for each
+The service has a card on the Connections page, with one secret field for each
 entry of `secrets`. The `label` is the title of the field, and the `help` is
 its help text. A file can also list `facts`, with the same three words. A fact
 is a text field of the card that is not a secret, such as the id of an
@@ -2678,9 +2678,10 @@ service that `access` names.
 #### The user allows the app
 
 Druks never uses the sign-in of a user for an app that the user did not allow
-on that sign-in. In Settings, under Services, each sign-in to a service shows
-one checkbox for each app with a step that acts as a user with that service,
-such as "Lead desk runs on this sign-in". A new sign-in lists no app. The
+on that sign-in. In **Settings → Connections**, the page of a service shows each
+of the user's sign-ins to it. A sign-in has one checkbox for each app with a step
+that acts as a user with that service, such as "Let Lead desk use it". A new
+sign-in lists no app. The
 step takes the one sign-in of the user to the service that lists the app, and
 no other sign-in.
 
@@ -4141,12 +4142,12 @@ names the service of the input, as
 [The sign-in in a box](#the-sign-in-in-a-box) says.
 
 A sign-in is one thing, and each app uses it: no app keeps a record of it. The
-person who signed in chooses what runs on it. In Settings, under Services, each
-sign-in to a service shows one checkbox for each such Workflow file, and for each
-app with such a workflow or with a record that saves the event. The checkbox says
-"Mail Digest runs on this sign-in".
-For an app whose record saves the event, the checkbox also says "and shares its
-items with the people who use Mail Digest". The event of a sign-in starts only
+person who signed in chooses what runs on it. In **Settings → Connections**, on the
+page of the service, each sign-in shows one checkbox for each such Workflow file,
+and for each app with such a workflow or with a record that saves the event. The
+checkbox says "Let Mail Digest use it".
+For an app whose record saves the event, the checkbox also says "The people who
+use Mail Digest see its items." The event of a sign-in starts only
 the Workflow files that the sign-in lists and the workflows of the apps that it
 lists, and saves only the rows of those apps. The watcher polls a sign-in only
 while it lists one that takes the event. A new sign-in lists nothing. Nothing but

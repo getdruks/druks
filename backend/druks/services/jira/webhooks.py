@@ -21,7 +21,7 @@ class JiraEvents(Webhook):
         except ServiceNotConnectedError as error:
             raise HTTPException(
                 status.HTTP_401_UNAUTHORIZED,
-                "Jira is not connected. Connect it in Settings → Connections → Services.",
+                "Jira is not connected. Connect it in Settings → Connections.",
             ) from error
         provided = self.request.headers.get("x-druks-webhook-token") or ""
         if hmac.compare_digest(provided, webhook_secret):

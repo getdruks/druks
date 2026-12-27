@@ -26,8 +26,7 @@ Discord bot. It is in an installation when an enabled app uses it or
    - **Attach Files** for `create_message` with `files`
 5. Open the **Install Link** of the same page, and add the bot to your server.
    A person with the **Manage Server** permission in the server adds it.
-6. Paste the token as the API key on the Discord card in **Settings →
-   Connections → Services**.
+6. Paste the token as the API key on the Discord card in **Settings → Connections**.
 
 Druks checks the token with
 [`GET /users/@me`](https://docs.discord.com/developers/resources/user#get-current-user),

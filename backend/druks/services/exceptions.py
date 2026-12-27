@@ -9,8 +9,7 @@ class ServiceNotConnectedError(DruksError):
     def __init__(self, service: str, message: str = "") -> None:
         self.service = service
         super().__init__(
-            message
-            or f"{service} is not connected. Connect it in Settings → Connections → Services."
+            message or f"{service} is not connected. Connect it in Settings → Connections."
         )
 
 
@@ -25,6 +24,10 @@ class ServiceDisabledError(ServiceNotConnectedError):
 class ServiceConnectError(DruksError):
     """A refused connect. The service's ``verify`` writes the message. It is safe to
     show. It never quotes anything that the operator pasted."""
+
+
+class ServiceStoppedError(ServiceConnectError):
+    """The provider confirmed that the service cannot act with its credential."""
 
 
 class ServiceManagedError(DruksError):

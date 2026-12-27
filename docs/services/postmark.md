@@ -19,8 +19,7 @@ it or `[services.postmark]` in `druks.toml` turns it on. See
    confirmed address or an address of a verified domain. See
    [Adding sender signatures](https://postmarkapp.com/support/article/adding-sender-signatures).
 3. On the **API Tokens** tab of the server, copy a Server API token. Paste it
-   as the API key on the Postmark card in **Settings → Connections →
-   Services**. Do not paste the Account API token, which acts on each server
+   as the API key on the Postmark card in **Settings → Connections**. Do not paste the Account API token, which acts on each server
    and each sender signature of the account. See
    [Account and server API tokens](https://postmarkapp.com/support/article/1008-what-are-the-account-and-server-api-tokens).
 

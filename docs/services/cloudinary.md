@@ -15,7 +15,7 @@ installation when an enabled app uses it or `[services.cloudinary]` in
    **Generate New API Key**. See
    [Where do I find my Cloudinary API key and API secret credentials?](https://cloudinary.com/documentation/developer_onboarding_faq_find_credentials)
 2. Copy the cloud name, and the API key and the API secret of the new key.
-3. On the Cloudinary card in **Settings → Connections → Services**, paste the
+3. On the Cloudinary card in **Settings → Connections**, paste the
    cloud name. Paste Cloudinary's API key as the **Cloudinary API key**, and
    its API secret as the **API key**.
 4. Change the **API host** only when Cloudinary keeps the product environment

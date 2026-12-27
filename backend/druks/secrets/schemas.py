@@ -10,6 +10,8 @@ class ConnectionResponse(Schema):
 
     id: str
     provider: str = Field(validation_alias="audience_name")
+    # What the sign-in is to, with its namespace: ``service:<slug>`` or ``mcp:<name>``.
+    audience: str
     scopes: list[str] | None
     # The apps and the Workflow files that the person lets run on the sign-in.
     apps: list[str]

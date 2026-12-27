@@ -4,7 +4,7 @@ import type { Connection, McpServer } from '../api/types'
 import { serverState } from './mcpServers'
 
 const live: Connection = {
-  id: '1', provider: 'acme', scopes: null, apps: [], identity: { email: 'sam@acme.dev' }, identityStatus: 'resolved',
+  id: '1', provider: 'acme', audience: 'mcp:acme', scopes: null, apps: [], identity: { email: 'sam@acme.dev' }, identityStatus: 'resolved',
   identityError: null, connectedAt: '2026-12-01T10:00:00Z', revokedAt: null, revokedReason: '',
 }
 const ended = { ...live, revokedAt: '2026-12-02T10:00:00Z', revokedReason: 'invalid_grant' }

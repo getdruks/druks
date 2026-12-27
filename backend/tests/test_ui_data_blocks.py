@@ -481,7 +481,7 @@ def test_a_callout_carries_its_next_step():
         "Paste the client.",
         title="Connect first",
         controls=[
-            Link("Settings → Connections → Services", url="/settings/connections"),
+            Link("Settings → Connections", url="/settings/connections"),
             Action(label="Retry", operation="retry_connect"),
         ],
     )

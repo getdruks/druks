@@ -1309,7 +1309,7 @@ async def _get_secret_refs(
             raise ServiceNotConnectedError(
                 service.slug,
                 f"The card of {service.slug} has no '{secret.name}'. Enter it in Settings → "
-                "Connections → Services.",
+                "Connections.",
             )
         refs.append(
             SecretRef(name=secret.secret_name, secret_id=card.id, host=await service.get_host())

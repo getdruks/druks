@@ -17,7 +17,7 @@ Supabase project. It is in an installation when an enabled app uses it or
 2. Copy the **Project URL** from the **Connect** dialog of the project, such as
    `https://abcdefghijklmnopqrst.supabase.co`.
 3. Paste the URL as the project URL and the secret key as the API key on the
-   Supabase card in **Settings → Connections → Services**.
+   Supabase card in **Settings → Connections**.
 
 The card takes only `https://` and the host of the project, with no path. Each
 call of Druks goes to that address. Druks checks the key with `GET /rest/v1/`,

@@ -12,8 +12,7 @@ It is in an installation when an enabled app uses it or `[services.exa]` in
 
 1. In the Exa dashboard, on the
    [API Keys](https://dashboard.exa.ai/api-keys) page, create a key for Druks.
-2. Paste the key as the API key on the Exa card in **Settings → Connections →
-   Services**.
+2. Paste the key as the API key on the Exa card in **Settings → Connections**.
 
 Druks checks the key with
 [`GET /websets/v0/teams/me`](https://exa.ai/docs/websets/api/teams/get-team-info),

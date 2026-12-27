@@ -20,7 +20,7 @@ class Twilio(Service):
     """The Twilio account that provides the phone numbers. Each linked number has its own
     connection."""
 
-    description = "Your Twilio account. Druks answers calls on its phone numbers."
+    description = "Answers calls on your Twilio phone numbers."
     docs = "https://docs.druks.ai/configuration#calls"
     required = False
 

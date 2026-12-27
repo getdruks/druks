@@ -26,6 +26,7 @@ AUTHOR_SURFACE = {
         "Service",
         "ServiceConnectError",
         "ServiceNotConnectedError",
+        "ServiceStoppedError",
         "auth",
     },
     "druks.sandbox": {"Sandbox", "SandboxMcpServer", "SandboxSecret"},

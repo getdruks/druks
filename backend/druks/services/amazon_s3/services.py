@@ -30,9 +30,8 @@ class AmazonS3(Service):
             description=(
                 "The session token of temporary credentials, such as those of aws sts "
                 "get-session-token. Amazon S3 refuses the credentials once they expire. Leave it "
-                "empty for the access key of an IAM user. To replace temporary credentials with "
-                "such a key, disconnect the card first: on a connected card, an empty field keeps "
-                "the stored token."
+                "empty for the access key of an IAM user. To change from temporary credentials "
+                "to this key, disconnect first. An empty field keeps the saved token."
             ),
         )
 

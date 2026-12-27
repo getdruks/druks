@@ -63,7 +63,7 @@ TYPED = {"number", "boolean", "time"}
 MAX_HOPS = 10
 TIMER_WORKFLOW = "druks.manifest_timer"
 # Where a person connects a sign-in and allows an app on it.
-SIGN_INS_URL = "/settings/connections?tab=services"
+SIGN_INS_URL = "/settings/connections?service={slug}"
 # How long a poll of a watcher waits before Druks stops it, in seconds.
 TIME_LIMIT = 60
 # What a cell and the page of a row show for a file that someone deleted.

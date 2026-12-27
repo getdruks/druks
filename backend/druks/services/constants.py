@@ -13,3 +13,9 @@ SENT_MESSAGE_PREFIX = "druks:sent:"
 # The ID must stay for each delivery of its event. TikTok sends a failed delivery again
 # for up to 72 hours, and Meta for up to 36 hours.
 SENT_MESSAGE_TTL_SECONDS = 7 * 24 * 60 * 60
+
+STOPPED_PREFIX = "druks:service:stopped:"
+SIGNED_OUT_MESSAGE = (
+    "Your {title} account{login} signed out. {title} stopped it. "
+    "Connect it again in Settings → Connections."
+)

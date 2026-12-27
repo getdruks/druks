@@ -6,7 +6,7 @@ import httpx
 from pydantic import BaseModel, Field, SecretStr, field_validator
 
 from druks.services import Resource, ResourceError, Service
-from druks.services.exceptions import ServiceConnectError
+from druks.services.exceptions import ServiceConnectError, ServiceStoppedError
 
 from .client import UmamiClient
 from .exceptions import UmamiError
@@ -20,7 +20,7 @@ class Umami(Service):
     """The installation's Umami. Connecting checks that the key can list its user's websites."""
 
     slug = "umami"
-    description = "The Umami instance for this installation's sites."
+    description = "Tracks visits to the sites that you build."
     docs = "https://docs.druks.ai/services/umami#connect-an-umami-instance"
     required = False
 
@@ -56,6 +56,8 @@ class Umami(Service):
         try:
             await client.request("GET", "/api/websites", params={"pageSize": 1})
         except UmamiError as error:
+            if error.status_code == 401:
+                raise ServiceStoppedError("Umami did not accept this API key.") from error
             raise ServiceConnectError("Umami did not accept this API key.") from error
         except httpx.HTTPError as error:
             raise ServiceConnectError("Druks could not reach this Umami instance.") from error

@@ -98,6 +98,7 @@ SESSION_ONLY_API_ROUTES = {
     ("GET", "/api/providers/keys"),
     ("POST", "/api/providers/{provider_id}/sign-in/token"),
     ("DELETE", "/api/providers/{provider_id}/connection"),
+    ("GET", "/api/services/{slug}/logo"),
     ("GET", "/api/oauth/{slug}/connect"),
     ("GET", "/api/oauth/callback"),
     ("GET", "/api/oauth/callback/"),
@@ -226,6 +227,7 @@ READS_WITH_THEIR_OWN_CHECK = {
     "/api/mcp-servers/{name}/connections",  # the same list for everyone
     "/api/mcp-servers/{name}/scopes",  # the same list for everyone
     "/api/notifications/{notification_id}",  # its account, or Conversation.get_for_account
+    "/api/services/{slug}/logo",  # One logo for the installation.
     "/api/oauth/{slug}/connect",  # the caller's own sign-in
     # can_read_calls, list_usable_tools and Agent.get_for_account
     "/api/schedules/{schedule_id}/runs",
@@ -263,6 +265,7 @@ DUAL_GATED_API_PATHS = {
     "/api/chat/connections/{connection_id}/pairing",
     "/api/chat/services/slack/link/{token}",
     "/api/chat/services/msteams/link/{token}",
+    "/api/services/{slug}/logo",
     "/api/oauth/{slug}/connect",
     "/api/oauth/callback",
     "/api/oauth/callback/",

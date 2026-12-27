@@ -21,8 +21,7 @@ account. It is in an installation when an enabled app uses it or
    permissions that `fal` uses: `models:requests:submit`,
    `models:requests:read`, and `models:requests:cancel`.
 4. Copy the key. fal shows it once.
-5. Paste the key as the API key on the fal card in **Settings → Connections →
-   Services**.
+5. Paste the key as the API key on the fal card in **Settings → Connections**.
 
 Druks checks the key with
 [`GET /v1/models/pricing`](https://fal.ai/docs/platform-apis/v1/models/pricing)

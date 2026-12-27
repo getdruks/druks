@@ -1,17 +1,13 @@
 import { useQuery, type UseQueryResult } from '@tanstack/react-query'
-import { User, Users, X } from 'lucide-react'
-import { useId, useLayoutEffect, useRef, useState, type ReactNode } from 'react'
+import { User, Users } from 'lucide-react'
+import { useState, type ReactNode } from 'react'
 
 import { api } from '../api/client'
 import type { McpServerConnection, McpServerScopes } from '../api/types'
 import { disconnectEffect, mcpPath, removalEffects, type IdentityMode, type ListedServer, type Product } from '../lib/mcpServers'
 import { Button, Field, Select, TextInput } from './Control'
 
-interface DialogProps {
-  busy: boolean
-  error?: string
-  onClose: () => void
-}
+import { Dialog, type DialogProps } from './ConnectionControls'
 
 interface EditProps extends DialogProps {
   save: (write: () => Promise<unknown>, saved: string, destination?: string) => void
@@ -19,37 +15,6 @@ interface EditProps extends DialogProps {
 
 interface ServerProps extends EditProps {
   server: ListedServer
-}
-
-function Dialog({ title, description, children, submit, onSubmit, disabled, danger, extra, busy, error, onClose }: DialogProps & {
-  title: string; description?: string; children: ReactNode; submit?: string; onSubmit: () => void
-  disabled?: boolean; danger?: boolean; extra?: ReactNode
-}) {
-  const ref = useRef<HTMLDialogElement>(null)
-  const id = useId()
-  useLayoutEffect(() => {
-    const dialog = ref.current!
-    dialog.showModal()
-    // Only a dialog that closes gives the focus back.
-    return () => dialog.close()
-  }, [])
-  return (
-    <dialog ref={ref} className="druks-dialog agents-dialog agents-dialog--small wf-alarm mcp-dialog"
-      aria-labelledby={id} onCancel={event => { event.preventDefault(); if (!busy) onClose() }}>
-      <header className="agents-dialog-head">
-        <div><h2 id={id}>{title}</h2>{description && <p>{description}</p>}</div>
-        <Button size="compact" variant="quiet" iconOnly aria-label="Close" disabled={busy} onClick={onClose}><X size={16} aria-hidden="true" /></Button>
-      </header>
-      <form className="agents-dialog-body" id={`${id}-form`} onSubmit={event => { event.preventDefault(); onSubmit() }}>
-        {children}
-        {error && <p className="mcp-error" role="alert">{error}</p>}
-      </form>
-      <footer className="agents-dialog-foot">
-        <div><Button size="compact" variant="quiet" disabled={busy} onClick={onClose}>Cancel</Button>{extra}</div>
-        {submit && <Button size="compact" type="submit" form={`${id}-form`} variant={danger ? 'danger' : 'primary'} disabled={busy || disabled}>{submit}</Button>}
-      </footer>
-    </dialog>
-  )
 }
 
 export function WhoseAccountDialog({ product, server, connect, status, ...form }: DialogProps & {
@@ -63,7 +28,7 @@ export function WhoseAccountDialog({ product, server, connect, status, ...form }
       error={form.error && isOff ? `${title} is off. It did not connect. ${form.error}` : form.error}
       title={`${server ? 'Connect' : 'Add'} ${title}`} description={product.description ?? server?.address}
       submit={`Continue to ${title}`} onSubmit={() => connect(mode)}>
-      <div className="mcp-choice" role="radiogroup" aria-labelledby="whose-account">
+      <div className="connection-choice" role="radiogroup" aria-labelledby="whose-account">
         <strong id="whose-account">Whose account do agents use?</strong>
         {!usesServiceSignIn && <label className="druks-choice-card">
           <input type="radio" name="account" checked={mode === 'shared'} onChange={() => setMode('shared')} disabled={form.busy} />
@@ -131,7 +96,7 @@ export function KeyDialog({ server, save, ...form }: ServerProps) {
   const [credential, setCredential] = useState<Key>({ method: isHeaderKnown ? 'header' : 'key', header: keyHeader ?? '', value: '' })
   const setHeaders = own ? api.setPersonalMcpServerHeaders : api.setMcpServerHeaders
   return (
-    <Dialog {...form} title={`Key for ${title}`} description={`${usage}.`} submit="Save" disabled={!isComplete(credential)}
+    <Dialog {...form} title={server.hasToken ? `Change the key of ${title}` : `Key for ${title}`} description={`${usage}.`} submit="Save" disabled={!isComplete(credential)}
       onSubmit={() => save(() => setHeaders(name, keyHeaders(credential)), `${title} has its key.`)}>
       {!isHeaderKnown && <MethodFields credential={credential} onChange={setCredential} />}
       <KeyField own={own} credential={credential} onChange={setCredential}

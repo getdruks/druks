@@ -29,7 +29,7 @@ an internal connection an internal integration.
    Notion, open it, click **•••** at the top right, then **Add connections**,
    and select the connection. A shared page shares its child pages too.
 5. Copy the API token from the **Configuration** tab. Paste it as the API key
-   on the Notion card in **Settings → Connections → Services**.
+   on the Notion card in **Settings → Connections**.
 
 Druks checks the token with
 [`GET /v1/users/me`](https://developers.notion.com/reference/get-self), and the

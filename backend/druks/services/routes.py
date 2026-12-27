@@ -1,76 +1,161 @@
+import logging
 from typing import Annotated
 
 from fastapi import APIRouter, Body, Depends, HTTPException
-from fastapi.responses import HTMLResponse, RedirectResponse, Response
+from fastapi.responses import FileResponse, HTMLResponse, RedirectResponse, Response
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from druks.accounts.context import current_account_id
-from druks.accounts.dependencies import current_admin_account, current_session_account
+from druks.accounts.dependencies import (
+    current_account,
+    current_admin_account,
+    current_session_account,
+)
+from druks.accounts.models import Account
 from druks.api.dependencies import SessionDep
 from druks.core.templates import render_page
+from druks.manifests.workflow_map import list_files_by_service
+from druks.mcp.enums import Credential
+from druks.mcp.models import McpServer
+from druks.notifications.models import Notification
 from druks.registry import service_registry
 from druks.secrets.datastructures import Audience
 from druks.secrets.enums import SecretKind
 from druks.secrets.models import VaultSecret
 from druks.secrets.schemas import ConnectionResponse
+from druks.services.base import Service
 from druks.services.exceptions import (
+    OauthExchangeError,
     OauthPageError,
     ServiceConnectError,
     ServiceManagedError,
     ServiceNotConnectedError,
 )
-from druks.services.oauth import OauthClient, complete_connect
+from druks.services.health import list_warnings
+from druks.services.oauth import OauthClient, complete_connect, consume_connect
 from druks.services.schemas import ServiceResponse
 from druks.settings import get_settings
 from druks.signals import publish
-from druks.webhooks.deliveries import get_refused_at
+
+logger = logging.getLogger(__name__)
 
 router = APIRouter(prefix="/api/services", tags=["services"])
 oauth_router = APIRouter(prefix="/api/oauth", tags=["oauth"])
 
 
-@router.get("", response_model=list[ServiceResponse], response_model_by_alias=True)
-async def list_services(session: SessionDep) -> list[ServiceResponse]:
-    entries = []
-    managed_by = get_settings().manager.name
-    account_connections = await VaultSecret.list_owned_by(session, current_account_id.get())
-    for service in service_registry.all():
-        audience = Audience.service(service.slug)
-        row = await VaultSecret.lookup(session, service.secret_kind, audience)
-        connections = [
-            connection for connection in account_connections if connection.audience == audience
-        ]
-        entries.append(
-            ServiceResponse.from_row(
-                service,
-                row,
-                connections,
-                connected=await service.is_connected(),
-                managed=service.is_configured(),
-                managed_by=managed_by,
-                install_url=await service.get_install_url(),
-                webhook_refused_at=await get_refused_at(service.slug),
-            )
+async def list_service_responses(
+    session: AsyncSession, account: Account, services: list[type[Service]]
+) -> list[ServiceResponse]:
+    """Each of ``services`` as ``account`` sees it on Settings → Connections."""
+    people_counts = await VaultSecret.list_service_people_counts(session)
+    connections = await VaultSecret.list_owned_by(session, account.id)
+    files = await list_files_by_service()
+    rows = {
+        service.slug: await VaultSecret.lookup(
+            session, service.secret_kind, Audience.service(service.slug)
         )
-    return entries
+        for service in services
+    }
+    warnings = await list_warnings(rows)
+    # The services whose login an MCP server of theirs uses for this account.
+    login_services = {
+        access.service
+        for access in await McpServer.list_access(session, account.id)
+        if access.is_enabled and access.credential == Credential.SERVICE_LOGIN
+    }
+    manager = get_settings().manager.name or None
+    responses = []
+    for service in services:
+        slug = service.slug
+        audience = Audience.service(slug)
+        row = rows[slug]
+        grant = await VaultSecret.get_last_connection(session, audience, None)
+        auth = service.Authentication
+        client = auth.get_client()
+        managed = service.is_configured()
+        declarations = service.declarations()
+        response = {
+            "slug": slug,
+            "title": service.title,
+            "description": service.description,
+            "docs": service.docs,
+            "logo": f"/api/services/{slug}/logo" if service.get_logo() else None,
+            "is_set_up": bool(row),
+            "connected": auth.is_connected(row, grant),
+            "managed": managed,
+            "managed_by": manager if managed else None,
+            "facts": row.identity if row else {},
+            "saved_secrets": list(row.secrets) if row else [],
+            "webhook_secret_stored_in": service.webhook_secret_stored_in,
+            "connected_at": row.updated_at if row else None,
+            "fields": service.connect_fields(),
+            "shared_methods": [name for name, _ in auth.get_shared_methods()],
+            "connected_method": auth.get_connected_method(row, grant) if row else None,
+            "methods": {name: list(method.fields) for name, method in auth.get_methods()},
+            "create_url": service.get_create_url() or None,
+            "returns_credentials": bool(service.manifest),
+            "has_install": auth.has_install(),
+            "install_url": auth.get_install_url(row) or None,
+            "callback_url": service.get_callback_url(),
+            "is_oauth": auth.has_sign_in(),
+            "scopes": service.scopes(),
+            "scope_apps": {
+                scope: sorted({one.owner.name for one in declarations if scope in one.scopes})
+                for scope in service.scopes()
+            },
+            "identity_scopes": client.identity_scopes if client else [],
+            "multiple_accounts": client.multiple_accounts if client else True,
+            "used_by": sorted(files[slug] | service.list_used_by()),
+            "sign_in_apps": service.list_sign_in_apps(),
+            "shared_apps": service.list_shared_apps(),
+            "connections": [one for one in connections if one.audience == audience],
+            "people_count": people_counts.get(audience, 0),
+            "grant": grant,
+            "uses_company_login": slug in login_services,
+        }
+        responses.append(ServiceResponse.model_validate(response | warnings[slug]))
+    return responses
+
+
+@router.get("", response_model=list[ServiceResponse], response_model_by_alias=True)
+async def list_services(
+    session: SessionDep, account: Account = Depends(current_account)
+) -> list[ServiceResponse]:
+    return await list_service_responses(session, account, list(service_registry.all()))
+
+
+@router.get("/{slug}/logo", dependencies=[Depends(current_session_account)])
+async def get_service_logo(slug: str) -> FileResponse:
+    service = service_registry.get(slug)
+    if service and (logo := service.get_logo()):
+        return FileResponse(
+            logo,
+            media_type="image/svg+xml",
+            headers={
+                "Cache-Control": "private, max-age=86400",
+                "Content-Security-Policy": "default-src 'none'; sandbox",
+            },
+        )
+    raise HTTPException(status_code=404, detail="No logo for this service.")
 
 
 # Session identity only: an agent PAT never writes the appliance's own credentials.
-@router.post(
-    "/{slug}",
-    response_model=ServiceResponse,
-    response_model_by_alias=True,
-    dependencies=[Depends(current_admin_account)],
-)
-async def connect_service(slug: str, payload: dict[str, str]) -> ServiceResponse:
+@router.post("/{slug}", response_model=ServiceResponse, response_model_by_alias=True)
+async def connect_service(
+    session: SessionDep,
+    slug: str,
+    payload: dict[str, str],
+    account: Account = Depends(current_admin_account),
+) -> ServiceResponse:
     service = service_registry.get(slug)
     if not service:
         raise HTTPException(status_code=404, detail=f"No service {slug!r}.")
     try:
-        row = await service.connect(payload)
+        await service.connect(payload)
     except ServiceConnectError as error:
         raise HTTPException(status_code=422, detail=str(error)) from error
-    return ServiceResponse.from_row(service, row, connected=await service.is_connected())
+    [response] = await list_service_responses(session, account, [service])
+    return response
 
 
 @router.delete("/{slug}", status_code=204, dependencies=[Depends(current_admin_account)])
@@ -106,8 +191,9 @@ async def _start_oauth_service(
     service = service_registry.get(slug)
     if not service or not service.Authentication.get_client():
         raise OauthPageError(f"No OAuth service {slug!r}.", status_code=404)
-    authorization_endpoint = await service.Authentication.get_install_endpoint() if install else ""
-    if not (authorization_endpoint or service.Authentication.has_sign_in()):
+    authentication = service.Authentication
+    has_flow = authentication.has_install() if install else authentication.has_sign_in()
+    if not has_flow:
         raise OauthPageError(f"No OAuth service {slug!r}.", status_code=404)
     account_id = current_account_id.get()
     if connection:
@@ -117,8 +203,8 @@ async def _start_oauth_service(
     if next and (not next.startswith("/") or next.startswith(("//", "/\\"))):
         # A bare same-origin path only — anything host-shaped is an open redirect.
         raise OauthPageError("next must be a path starting with '/'.", status_code=422)
-    endpoint = get_settings().urls.endpoint
-    if not endpoint:
+    callback = service.get_callback_url()
+    if not callback:
         raise OauthPageError(
             "The provider redirects the operator's browser back to druks. "
             "Set urls.endpoint to the address druks has in that browser.",
@@ -126,6 +212,9 @@ async def _start_oauth_service(
         )
     try:
         client = await service.get_oauth_client()
+        authorization_endpoint = (
+            await service.Authentication.get_install_endpoint() if install else ""
+        )
     except ServiceNotConnectedError as error:
         raise OauthPageError(str(error), status_code=409) from error
     install_params: dict[str, str] = {}
@@ -133,7 +222,7 @@ async def _start_oauth_service(
         install_params = oauth.install_params
     scopes = () if install else service.scopes()
     url = await client.begin_connect(
-        redirect_uri=client.redirect_uri or f"{endpoint.rstrip('/')}/api/oauth/callback",
+        redirect_uri=client.redirect_uri or callback,
         scopes=scopes,
         consent_query=service.Authentication.get_consent_query(scopes),
         context={
@@ -149,30 +238,52 @@ async def _start_oauth_service(
     return RedirectResponse(url)
 
 
-@oauth_router.get(
-    "/callback",
-    response_class=HTMLResponse,
-    dependencies=[Depends(current_session_account)],
-)
+@oauth_router.get("/callback", response_class=HTMLResponse)
 # TikTok takes only a redirect URL that ends with a slash.
-@oauth_router.get(
-    "/callback/",
-    response_class=HTMLResponse,
-    dependencies=[Depends(current_session_account)],
-)
+@oauth_router.get("/callback/", response_class=HTMLResponse)
 async def oauth_callback(
     session: SessionDep,
     state: str = "",
     code: str = "",
     error: str = "",
+    error_description: str = "",
     installation_id: str = "",
+    account: Account = Depends(current_session_account),
 ) -> Response:
     if error:
-        raise OauthPageError(
-            f"The authorization server denied the request: {error}", status_code=400
+        pending = await consume_connect(state)
+        reason = f"it refused the sign-in ({error_description or error})"
+        logger.warning("%s did not connect: %s", pending["provider"], reason)
+        return render_page(
+            "service_oauth_callback.html",
+            status_code=400,
+            slug=pending["provider"],
+            reason=reason,
         )
     if not state or not code:
         raise OauthPageError("Missing state or code in the callback.", status_code=400)
+    try:
+        return await _complete_consent(
+            session, account, state=state, code=code, installation_id=installation_id
+        )
+    except OauthExchangeError as failure:
+        if failure.provider not in service_registry:
+            # No flow of a service began with this state, so no page waits for the answer.
+            raise
+        # An install can fail after it wrote to the card.
+        await session.rollback()
+        logger.warning("%s did not connect: %s", failure.provider, failure.reason)
+        return render_page(
+            "service_oauth_callback.html",
+            status_code=400,
+            slug=failure.provider,
+            reason=failure.reason,
+        )
+
+
+async def _complete_consent(
+    session: AsyncSession, account: Account, *, state: str, code: str, installation_id: str
+) -> Response:
     tokens, pending = await complete_connect(
         state=state, code=code, installation_id=installation_id
     )
@@ -185,7 +296,7 @@ async def oauth_callback(
         await service.install(session, tokens)
         if service.Authentication.oauth:
             # The app's own grant is the install; nobody signs in.
-            return await _finish_consent(session, pending)
+            return _finish_consent(pending)
     grant = service.Authentication.read_grant(tokens)
     identity = await service.Authentication.get_identity(grant["access_token"])
     granted = grant["scopes"] or pending["scopes"]
@@ -226,6 +337,7 @@ async def oauth_callback(
         )
     if not service.Authentication.get_client().multiple_accounts:
         await row.revoke_others("replaced")
+    await Notification.resolve_notices(session, account=account, subscription_id=row.id)
     await publish(
         "oauth.connected",
         provider=provider,
@@ -233,16 +345,13 @@ async def oauth_callback(
         account_id=row.account_id,
         reconsent=reconsent,
     )
-    return await _finish_consent(session, pending)
+    return _finish_consent(pending)
 
 
-async def _finish_consent(session: AsyncSession, pending: dict) -> Response:
+def _finish_consent(pending: dict) -> Response:
     if pending["next"]:
-        # The request's session commits after the response leaves, and the browser
-        # follows a redirect at once: the next page must find the grant.
-        await session.commit()
         return RedirectResponse(pending["next"])
-    return render_page("service_oauth_callback.html", slug=pending["provider"])
+    return render_page("service_oauth_callback.html", slug=pending["provider"], reason=None)
 
 
 @oauth_router.get(
@@ -299,5 +408,8 @@ async def disconnect_connection(session: SessionDep, connection_id: str) -> None
     row = await session.get(VaultSecret, connection_id)
     if not row or row.kind != SecretKind.OAUTH or row.account_id != current_account_id.get():
         raise HTTPException(status_code=404, detail=f"No connection {connection_id!r}.")
-    # Revoking is idempotent: a second delete finds the connection revoked.
-    await row.revoke("user")
+    if row.is_live:
+        await row.revoke("user")
+    else:
+        row.revoked_reason = "user"
+    await Notification.resolve_notices(session, account=None, subscription_id=row.id)

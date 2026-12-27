@@ -19,7 +19,7 @@ A Xero user makes the app in the Xero developer portal. See
 2. Give the app the redirect URI `https://<dashboard-host>/api/oauth/callback`.
 3. Copy the **Client id** of the app, and generate a client secret. Xero shows
    the secret one time.
-4. On the Xero card in **Settings → Connections → Services**, paste the name
+4. On the Xero card in **Settings → Connections**, paste the name
    of the organisation as Xero shows it, such as `Demo Company (Global)`, and
    the client ID and the client secret.
 5. Each person signs in to Xero in **Settings → Connections**, and allows

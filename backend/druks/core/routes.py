@@ -38,6 +38,8 @@ async def download_teams_app() -> Response:
             detail="Set urls.endpoint to the base URL the operator's browser reaches druks "
             "at, to download the Teams app.",
         )
+    if not await service.is_set_up():
+        raise HTTPException(status_code=409, detail=f"Connect {service.title} first.")
     return Response(
         await service.read_package(endpoint),
         media_type="application/zip",
@@ -87,7 +89,7 @@ async def github_manifest_callback(slug: str, code: str = "") -> HTMLResponse:
         # fresh pass through the create page.
         raise HTTPException(
             status_code=400,
-            detail="GitHub rejected the creation code — restart from Create App.",
+            detail="GitHub rejected the creation code — select Create it at GitHub again.",
         )
     app = converted.json()
     row = await service.connect(

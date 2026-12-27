@@ -8,7 +8,7 @@ import httpx
 import pytest
 from druks.manifests.check import check_manifests
 from druks.registry import service_registry
-from druks.services import ServiceConnectError
+from druks.services import ServiceConnectError, ServiceStoppedError
 
 API = "https://api.vercel.com"
 TOKEN = "secret-vercel-token"
@@ -115,7 +115,7 @@ async def test_the_card_refuses_a_token_whose_scope_does_not_reach_the_team(
     refused = {"error": {"code": "forbidden", "message": "Not authorized"}}
     vercel_api.answers = [httpx.Response(403, json=refused)]
 
-    with pytest.raises(ServiceConnectError) as raised:
+    with pytest.raises(ServiceStoppedError) as raised:
         await vercel.Vercel.verify(settings)
 
     assert str(raised.value) == (

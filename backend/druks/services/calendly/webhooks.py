@@ -51,7 +51,7 @@ class CalendlyEvents(Webhook):
         except ServiceNotConnectedError as error:
             raise HTTPException(
                 status.HTTP_401_UNAUTHORIZED,
-                "Calendly is not connected. Connect it in Settings → Connections → Services.",
+                "Calendly is not connected. Connect it in Settings → Connections.",
             ) from error
         # The header is t=<unix time>,v1=<hex digest>, and Calendly signs "<t>." and the body.
         header = self.request.headers.get("calendly-webhook-signature", "")

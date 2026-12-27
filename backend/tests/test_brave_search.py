@@ -7,7 +7,7 @@ import httpx
 import pytest
 from druks.manifests.check import check_manifests
 from druks.registry import service_registry
-from druks.services import ServiceConnectError
+from druks.services import ServiceConnectError, ServiceStoppedError
 
 SEARCH = "https://api.search.brave.com/res/v1/web/search"
 KEY = "secret-brave-search-key"
@@ -96,7 +96,7 @@ async def test_the_card_refuses_a_key_that_brave_search_does_not_accept(
         refused(422, "SUBSCRIPTION_TOKEN_INVALID", "The provided API key is invalid.")
     ]
 
-    with pytest.raises(ServiceConnectError) as raised:
+    with pytest.raises(ServiceStoppedError) as raised:
         await brave_search.BraveSearch.verify(brave_search.BraveSearch.settings_model(api_key=KEY))
 
     assert str(raised.value) == (

@@ -2,8 +2,6 @@ import httpx
 
 from druks.services import Service, auth
 from druks.services.exceptions import OauthExchangeError, OauthRefreshError
-from druks.services.oauth import OauthClient
-from druks.settings import get_settings
 
 from .client import TiktokClient
 
@@ -19,10 +17,7 @@ REFRESH_ENDPOINT = "https://business-api.tiktok.com/open_api/v1.3/tt_user/oauth2
 
 class Tiktok(Service):
     title = "TikTok"
-    description = (
-        "Receives and answers the comments on your TikTok posts. Click Install, and approve as "
-        "the TikTok account."
-    )
+    description = "Receives and answers the comments on your TikTok posts."
     docs = "https://docs.druks.ai/services/tiktok#connect-the-account"
     required = False
 
@@ -88,14 +83,10 @@ class Tiktok(Service):
             row.identity = {**row.identity, "business_id": tokens["open_id"]}
 
     @classmethod
-    async def get_oauth_client(cls) -> OauthClient:
-        """The OAuth client of the card. TikTok takes only a redirect URL that ends with a
-        slash, so TikTok returns to the callback of Druks with the slash."""
-        client = await super().get_oauth_client()
-        client.redirect_uri = (
-            client.redirect_uri or f"{get_settings().urls.endpoint.rstrip('/')}/api/oauth/callback/"
-        )
-        return client
+    def get_callback_url(cls) -> str | None:
+        """TikTok takes only a redirect URL that ends with a slash."""
+        if url := super().get_callback_url():
+            return f"{url}/"
 
     @classmethod
     async def get_client(cls) -> TiktokClient:

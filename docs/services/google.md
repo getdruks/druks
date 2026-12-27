@@ -22,8 +22,7 @@ serve each card:
    Search Console API.
 2. Create an OAuth 2.0 Client ID of type Web application, with the authorized
    redirect URI `https://<dashboard-host>/api/oauth/callback`.
-3. Paste the client ID and the client secret on the card in **Settings →
-   Connections → Services**.
+3. Paste the client ID and the client secret on the card in **Settings → Connections**.
 
 Google restricts the Gmail scopes, the `drive` scope of `google_sheets.write`
 and `google_docs.write`, and the `drive.readonly` scope of `google_drive.read`.
@@ -68,8 +67,7 @@ Gmail card.
 4. Add a step. For example, ask an agent to classify an invoice from the
    subject and snippet.
 5. Save the workflow and restart Druks.
-6. As the mailbox owner, sign in to Gmail under **Settings → Connections →
-   Services**. If your sign-in lacks `gmail.read`, the scope `gmail.readonly`,
+6. As the mailbox owner, sign in to Gmail under **Settings → Connections**. If your sign-in lacks `gmail.read`, the scope `gmail.readonly`,
    reconnect it.
 7. Allow the workflow on that sign-in.
 
@@ -296,8 +294,7 @@ Google Drive card.
 3. Select **Google Drive**, then **A new file is added**.
 4. Add a step. For example, ask an agent to sort a receipt by its name.
 5. Save the workflow and restart Druks.
-6. As the owner of the Drive, sign in to Google Drive under **Settings →
-   Connections → Services**. If your sign-in lacks `google_drive.read`, the
+6. As the owner of the Drive, sign in to Google Drive under **Settings → Connections**. If your sign-in lacks `google_drive.read`, the
    scope `drive.readonly`, reconnect it.
 7. Allow the workflow on that sign-in.
 
@@ -465,8 +462,7 @@ Google Calendar card.
 4. Add a step. For example, ask an agent to prepare a brief for a meeting
    with a customer.
 5. Save the workflow and restart Druks.
-6. As the owner of the calendar, sign in to Google Calendar under **Settings →
-   Connections → Services**. If your sign-in lacks `google_calendar.read`, the
+6. As the owner of the calendar, sign in to Google Calendar under **Settings → Connections**. If your sign-in lacks `google_calendar.read`, the
    scope `calendar.events.owned.readonly`, reconnect it.
 7. Allow the workflow on that sign-in.
 

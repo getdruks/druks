@@ -49,13 +49,13 @@ class ResendEvents(Webhook):
         except ServiceNotConnectedError as error:
             raise HTTPException(
                 status.HTTP_401_UNAUTHORIZED,
-                "Resend is not connected. Connect it in Settings → Connections → Services.",
+                "Resend is not connected. Connect it in Settings → Connections.",
             ) from error
         if not secret:
             raise HTTPException(
                 status.HTTP_401_UNAUTHORIZED,
                 "The Resend connection has no webhook signing secret. Paste the signing "
-                "secret of the webhook in Settings → Connections → Services.",
+                "secret of the webhook in Settings → Connections.",
             )
         headers = self.request.headers
         delivery_id = headers.get("svix-id", "")

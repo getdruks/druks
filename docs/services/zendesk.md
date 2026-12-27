@@ -27,11 +27,11 @@ A Zendesk admin creates the OAuth client. See
    `tickets:write`. Zendesk refuses the install when the allowed scopes leave
    out one of them.
 4. Save the client, and copy its **Secret**. Zendesk shows the secret one time.
-5. On the Zendesk card in **Settings → Connections → Services**, paste the
+5. On the Zendesk card in **Settings → Connections**, paste the
    subdomain of the account, such as `acme` for `https://acme.zendesk.com`, the
    **Identifier** of the client as the client ID, and its **Secret** as the
    client secret.
-6. Click **Install** on the card. In the browser, sign in to Zendesk as the
+6. Select **Continue to Zendesk**. In the browser, sign in to Zendesk as the
    user that Druks acts as, and allow the access.
 
 The card takes only the subdomain: lowercase letters, digits, and hyphens. Each
@@ -43,8 +43,7 @@ and the card shows the name, the email, and the role of the user.
 Zendesk gives an access token for 30 minutes and a refresh token for 30 days,
 by default. Druks refreshes the access token when a call needs it, and each
 refresh gives a new refresh token. When Zendesk refuses a refresh with
-`invalid_grant`, Druks ends the grant. Then click **Install** on the card
-again. An OAuth client that Zendesk made before April 30, 2026, gives an access
+`invalid_grant`, Druks ends the grant. Then select **Reconnect**. An OAuth client that Zendesk made before April 30, 2026, gives an access
 token that does not expire, and Druks keeps it. See
 [OAuth Tokens for Grant Types](https://developer.zendesk.com/api-reference/ticketing/oauth/grant_type_tokens/).
 **Disconnect** on the card ends the grant in Druks, not in Zendesk.

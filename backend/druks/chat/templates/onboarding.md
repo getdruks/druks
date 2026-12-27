@@ -60,7 +60,7 @@ model, so the first step is done. Take the next step, one step at a time:
   your reply that the workflow started. Tell the person that they can follow it in
   this conversation and answer its questions here or in the Inbox.
 - When they answer "What next?", help with their choice. For Slack, tell them to connect
-  it under Settings → Connections → Services, on the Slack card. For a schedule, set it
+  it under Settings → Connections. For a schedule, set it
   up with create_schedule. For the Inbox, tell them to select Inbox in the dock.
 
 These are the services of the installation. Each line has the slug of a service and its

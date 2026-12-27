@@ -5,10 +5,21 @@ icon: "plug"
 ---
 
 A service is a system outside Druks that Druks or an app acts on, such as
-GitHub or Gmail. Each service has a card in **Settings → Connections →
-Services**. A service is in an installation when an enabled app or a manifest
-file uses it, or when `druks.toml` turns it on. See
-[Services of Druks](/configuration#services-of-druks).
+GitHub or Gmail. Each service has a page in **Settings → Connections**. The
+list shows the services that need attention first, then the connected ones,
+then the ones that are not connected. A service is in an installation when an
+enabled app or a manifest file uses it, or when `druks.toml` turns it on. See
+[Services of Druks](/configuration#services-of-druks). When a service leaves
+the installation, a person who is still signed in to it, or whose sign-in the
+provider ended, sees the sign-in under **Services that are off** and can
+disconnect it there.
+
+Once a day, Druks asks the provider of each service with a pasted key whether
+the key still works. When the provider refuses the key, the service shows
+under **Needs attention** until an admin changes the key. A provider that
+does not answer changes nothing. The check does not mark Amazon S3, Cloudflare,
+Telegram, Twilio or a Microsoft service. When a provider ends the sign-in of a
+person, Druks tells that person in the Inbox.
 
 | Service | Slug | How it connects | Host |
 | --- | --- | --- | --- |

@@ -23,7 +23,7 @@ in an installation when an enabled app uses it or `[services.confluence]` in
    `https://<site>.atlassian.net/_edge/tenant_info` in a browser, such as
    `https://acme.atlassian.net/_edge/tenant_info` for
    `https://acme.atlassian.net`, and copy the value of `cloudId`.
-4. On the Confluence card in **Settings → Connections → Services**, enter the
+4. On the Confluence card in **Settings → Connections**, enter the
    cloud ID and the email of the account. Paste the token as the API key.
 
 Druks checks the cloud ID, the email and the token with

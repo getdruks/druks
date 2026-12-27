@@ -33,8 +33,9 @@ SERVICE_URL_KEY = "msteams:service_url"
 
 class MicrosoftTeams(MicrosoftOauth):
     description = (
-        "Reads and sends messages in Microsoft Teams. Each person signs in to their own "
-        "Microsoft account, and the Druks bot answers in Teams."
+        "Reads and sends messages in Microsoft Teams. After you connect it, "
+        "[Download Teams app](/api/core/services/microsoft_teams/package) "
+        "and upload the zip in the Teams admin center."
     )
     docs = "https://docs.druks.ai/services/microsoft#connect-a-microsoft-entra-app-registration"
     host = "graph.microsoft.com"

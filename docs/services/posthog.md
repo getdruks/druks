@@ -28,15 +28,15 @@ your apps act as.
    `us.posthog.com` and the project ID is `12345`. See
    [Finding your IDs](https://posthog.com/docs/api/state-dependent-requests#finding-your-ids).
 5. Paste the API host, the project ID, and the key as the API key on the
-   PostHog card in **Settings → Connections → Services**.
+   PostHog card in **Settings → Connections**.
 
 The API host is `us.posthog.com` for US Cloud, `eu.posthog.com` for EU Cloud,
 or the host of a PostHog that you run yourself. The card takes only the name of
 the host, with no `https://`, path or port. Each call of Druks goes to
 `https://<API host>/api/projects/<project ID>/`. Druks checks the key with
-`GET /api/projects/<project ID>/`, which needs `project:read`, and the card
-shows the project ID and name. PostHog refuses a key that does not reach the
-project, or that does not have the scope, with HTTP 403.
+`GET /api/projects/<project ID>/`, which needs `project:read`, and the page of
+the service shows the name of the project. PostHog refuses a key that does not
+reach the project, or that does not have the scope, with HTTP 403.
 
 The card takes a personal API key. The project token, which PostHog's snippet
 sends with events, does not work: PostHog refuses it with HTTP 401. When the

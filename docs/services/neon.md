@@ -21,7 +21,7 @@ the Neon organization can create one.
 4. Open the project, then **Settings → General**, and copy the project ID,
    such as `dry-heart-13671059`.
 5. Paste the project ID, and the key as the API key, on the Neon card in
-   **Settings → Connections → Services**.
+   **Settings → Connections**.
 
 Druks checks the key with
 [`GET /projects/{project_id}`](https://neon.com/docs/reference/api/projects/get-project),

@@ -155,7 +155,7 @@ class GitHubAppClient:
                     break
                 page += 1
         except Exception:
-            if cached_entry:
+            if cached and cached_entry:
                 logger.warning(
                     "Could not refresh App installations; serving the last-known set.",
                     exc_info=True,

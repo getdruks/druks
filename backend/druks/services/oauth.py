@@ -18,6 +18,8 @@ from druks.database import get_session
 from druks.durable.engine import step_session
 from druks.exceptions import LockHeldError
 from druks.locks import lock
+from druks.notifications import outbox
+from druks.notifications.datastructures import LoginNoticeReason
 from druks.redis import get_client
 from druks.registry import service_registry
 from druks.secrets.constants import REVOKE_GRANT_WORKFLOW, TOKEN_MIN_TTL_SECONDS
@@ -28,6 +30,7 @@ from .constants import (
     OAUTH_CONNECT_STATE_TTL_SECONDS,
     OAUTH_MINT_WAIT_ATTEMPTS,
     OAUTH_MINT_WAIT_INTERVAL_SECONDS,
+    SIGNED_OUT_MESSAGE,
 )
 from .exceptions import OauthExchangeError, OauthRefreshError, OauthRevokeError
 
@@ -350,7 +353,23 @@ class OauthClient:
             # its own: the caller's step session rolls back when this error propagates.
             async with get_session(session.bind) as own:
                 revoked_row = await own.get(VaultSecret, connection.id)
-                await revoked_row.revoke("invalid_grant")
+                # A refresh for other scopes can end the row first, and it tells the person.
+                is_first = await revoked_row.revoke("invalid_grant")
+                is_sign_in = revoked_row.audience == Audience.service(self.provider)
+                service = service_registry.get(self.provider)
+                if is_first and is_sign_in and revoked_row.account_id and service:
+                    profile = service.get_profile(revoked_row.identity)
+                    login = profile.get("login") or profile.get("email")
+                    await outbox.notify_account(
+                        own,
+                        revoked_row.account_id,
+                        reason=LoginNoticeReason.SERVICE_SIGNED_OUT,
+                        subscription_id=revoked_row.id,
+                        body=SIGNED_OUT_MESSAGE.format(
+                            title=service.title, login=f" {login}" if login else ""
+                        ),
+                        path=f"/settings/connections?service={service.slug}",
+                    )
                 await own.commit()
             raise OauthRefreshError(
                 self.provider,

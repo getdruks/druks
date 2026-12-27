@@ -7,8 +7,10 @@ from pydantic import BaseModel, Field, SecretStr
 from druks.services import ServiceConnectError
 from druks.services.atlassian import Atlassian
 from druks.services.atlassian.constants import SERVICE_ACCOUNT_DOMAIN
+from druks.services.exceptions import ServiceStoppedError
 
 from .client import JIRA_AUTHORITY, JiraClient
+from .exceptions import JiraAPIError
 
 logger = logging.getLogger(__name__)
 
@@ -16,10 +18,7 @@ _VERIFY_TIMEOUT = 10.0
 
 
 class Jira(Atlassian):
-    description = (
-        "The Jira Cloud identity druks reads and updates tickets as; its webhook "
-        "secret authenticates Automation deliveries. The API key is an Atlassian API token."
-    )
+    description = "Reads and updates your Jira Cloud tickets."
     docs = "https://docs.druks.ai/configuration#ticketing-integrations"
     required = False
     mcp_host = "mcp.atlassian.com"
@@ -45,15 +44,20 @@ class Jira(Atlassian):
     async def verify(cls, settings: BaseModel) -> dict[str, Any]:
         token = settings.api_key.get_secret_value()
         basic_auth = httpx.BasicAuth(settings.email, token)
+        refusal = (
+            "Jira did not accept these credentials — check the base URL, email, and API token."
+        )
         try:
             async with httpx.AsyncClient(timeout=_VERIFY_TIMEOUT, auth=basic_auth) as wire:
                 client = JiraClient(
                     base_url=settings.base_url, email=settings.email, api_key=token, client=wire
                 )
                 facts = {"display_name": (await client.get_myself())["displayName"]}
+        except JiraAPIError as error:
+            if error.status_code == 401:
+                raise ServiceStoppedError(refusal) from error
+            raise ServiceConnectError(refusal) from error
         except Exception as error:  # noqa: BLE001 — any auth/transport failure is a rejected paste
             logger.warning("Jira service-identity connect rejected: %s", type(error).__name__)
-            raise ServiceConnectError(
-                "Jira did not accept these credentials — check the base URL, email, and API token."
-            ) from error
+            raise ServiceConnectError(refusal) from error
         return facts
