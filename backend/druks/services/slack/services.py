@@ -28,6 +28,8 @@ class Slack(Service):
             identity_scopes=("users:read",),
             # A fresh sign-in by the same Slack user updates their row.
             identity_key="subject",
+            # Druks knows a person by one Slack user of the workspace.
+            multiple_accounts=False,
             install_params={"scope": ",".join(SLACK_BOT_SCOPES)},
         )
 

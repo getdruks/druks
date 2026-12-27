@@ -38,6 +38,8 @@ class ServiceResponse(Schema):
     is_oauth: bool
     scopes: list[str]
     identity_scopes: list[str]
+    # False when a new sign-in of a person ends their other sign-ins at the service.
+    multiple_accounts: bool
     used_by: list[str]
     # The apps and the Workflow files that a person lets run on a sign-in of the service.
     sign_in_apps: list[str]
@@ -77,6 +79,7 @@ class ServiceResponse(Schema):
             is_oauth=service.Authentication.has_sign_in(),
             scopes=list(service.scopes()),
             identity_scopes=list(client.identity_scopes) if client else [],
+            multiple_accounts=client.multiple_accounts if client else True,
             used_by=[declaration.label for declaration in service.declarations()],
             sign_in_apps=service.list_sign_in_apps(),
             shared_apps=service.list_shared_apps(),

@@ -84,6 +84,9 @@ class Client(Way):
     # "subject" for GitHub. When set, people sign in through the client, and a fresh
     # sign-in that matches an existing connection for the same owner updates that row.
     identity_key: str = ""
+    # False when the service knows a person by one account: a new sign-in ends the
+    # other sign-ins of the person at the service.
+    multiple_accounts: bool = True
     # The names that a manifest file writes in ``access`` for a sign-in to this service,
     # each with the scopes of the provider that it asks for.
     access: dict[str, tuple[str, ...]] = field(default_factory=dict)

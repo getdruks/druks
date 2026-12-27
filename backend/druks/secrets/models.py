@@ -650,6 +650,20 @@ class VaultSecret(Base, Uuid7Pk):
                     account_id=self.account_id,
                 )
 
+    async def revoke_others(self, reason: str) -> None:
+        """Revoke the other live connections of this row's account at its audience."""
+        others = await self.session.scalars(
+            select(VaultSecret).where(
+                VaultSecret.kind == SecretKind.OAUTH,
+                VaultSecret.audience == self.audience,
+                VaultSecret.account_id == self.account_id,
+                VaultSecret.revoked_at.is_(None),
+                VaultSecret.id != self.id,
+            )
+        )
+        for other in others.all():
+            await other.revoke(reason)
+
     async def get_revocation(self) -> dict:
         """What the provider needs to revoke this grant (RFC 7009): the refresh token,
         and the client with its revocation endpoint. Empty when the grant ends only in

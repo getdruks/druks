@@ -2,17 +2,19 @@ import { useState } from 'react'
 import { useQuery, useQueryClient } from '@tanstack/react-query'
 
 import { api } from '../api/client'
+import { connectionIdentity } from '../lib/connections'
 
-/** The signed-in person's Microsoft account, which the Druks bot in Microsoft Teams knows
+/** The signed-in person's Microsoft accounts, which the Druks bot in Microsoft Teams knows
  * them by. */
 export function MsteamsPane() {
   const queryClient = useQueryClient()
   const connections = useQuery({ queryKey: ['connections'], queryFn: api.listConnections })
   const [isBusy, setIsBusy] = useState(false)
   const [error, setError] = useState<string | null>(null)
-  const account = connections.data?.find(
-    (connection) => connection.provider === 'microsoft_teams' && !connection.revokedAt,
-  )
+  const accounts =
+    connections.data?.filter(
+      (connection) => connection.provider === 'microsoft_teams' && !connection.revokedAt,
+    ) ?? []
 
   function disconnect(connectionId: string) {
     setIsBusy(true)
@@ -40,30 +42,40 @@ export function MsteamsPane() {
       )}
       {connections.isSuccess && (
         <div className="druks-panel svc-facts">
-          <div className="svc-fact">
-            <span className="svc-fact-key">Your account</span>
-            <span className="svc-fact-val">
-              {account ? (account.identity.name ?? account.identity.email) : 'Not connected'}
-            </span>
-            <span className="svc-actions">
-              {account ? (
-                <button
-                  className="druks-button druks-button--danger"
-                  onClick={() => disconnect(account.id)}
-                  disabled={isBusy}
-                >
-                  Disconnect
-                </button>
-              ) : (
+          {accounts.length > 0 ? (
+            accounts.map((account) => {
+              const name = connectionIdentity(account)
+              return (
+                <div className="svc-fact" key={account.id}>
+                  <span className="svc-fact-key">Your account</span>
+                  <span className="svc-fact-val">{name}</span>
+                  <span className="svc-actions">
+                    <button
+                      className="druks-button druks-button--danger"
+                      aria-label={`Disconnect ${name}`}
+                      onClick={() => disconnect(account.id)}
+                      disabled={isBusy}
+                    >
+                      Disconnect
+                    </button>
+                  </span>
+                </div>
+              )
+            })
+          ) : (
+            <div className="svc-fact">
+              <span className="svc-fact-key">Your account</span>
+              <span className="svc-fact-val">Not connected</span>
+              <span className="svc-actions">
                 <a
                   className="druks-button druks-button--primary"
                   href={`/api/oauth/microsoft_teams/connect?next=${encodeURIComponent(window.location.pathname)}`}
                 >
                   Connect Microsoft Teams
                 </a>
-              )}
-            </span>
-          </div>
+              </span>
+            </div>
+          )}
         </div>
       )}
     </div>

@@ -1165,6 +1165,7 @@ const revokeReasonCopy: Record<string, string> = {
   service_disconnected: 'service disconnected',
   server_removed: 'server removed',
   invalid_grant: 'the provider ended this sign-in',
+  replaced: 'replaced by a new sign-in',
 }
 
 function revokedCopy(connection: Connection): string {
@@ -1220,6 +1221,7 @@ function ServiceAccess({ service }: { service: Service }) {
     )
   const live = service.connections.filter((connection) => !connection.revokedAt)
   const revoked = service.connections.filter((connection) => connection.revokedAt)
+  const connectAgain = service.multipleAccounts ? 'Connect another' : 'Replace account'
 
   return (
     <div className="druks-panel svc-facts">
@@ -1303,7 +1305,7 @@ function ServiceAccess({ service }: { service: Service }) {
       ))}
       <div className="svc-actions">
         <button className="druks-button druks-button--primary" onClick={() => connect()} disabled={busy}>
-          {live.length ? 'Connect another' : `Connect your ${service.title} account`}
+          {live.length ? connectAgain : `Connect your ${service.title} account`}
         </button>
       </div>
     </div>

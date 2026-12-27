@@ -1297,6 +1297,8 @@ export interface Service {
   isOauth: boolean
   scopes: string[]
   identityScopes: string[]
+  /** False when a new sign-in of a person ends their other sign-ins at the service. */
+  multipleAccounts: boolean
   usedBy: string[]
   /** The apps and the Workflow files that a person lets run on a sign-in of the service. */
   signInApps: string[]

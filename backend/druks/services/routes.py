@@ -224,6 +224,8 @@ async def oauth_callback(
             identity=identity,
             secrets=kept,
         )
+    if not service.Authentication.get_client().multiple_accounts:
+        await row.revoke_others("replaced")
     await publish(
         "oauth.connected",
         provider=provider,

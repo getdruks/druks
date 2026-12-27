@@ -231,6 +231,7 @@ describe('Account grant groups', () => {
         isOauth: true,
         scopes: [],
         identityScopes: [],
+        multipleAccounts: true,
         usedBy: ['inbox_manager'],
         signInApps: [],
         sharedApps: [],

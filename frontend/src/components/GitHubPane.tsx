@@ -3,7 +3,7 @@ import { useQuery, useQueryClient } from '@tanstack/react-query'
 
 import { api } from '../api/client'
 
-/** The GitHub App the bot answers as, and the signed-in person's GitHub account. */
+/** The GitHub App the bot answers as, and the signed-in person's GitHub accounts. */
 export function GitHubPane() {
   const queryClient = useQueryClient()
   const services = useQuery({ queryKey: ['services'], queryFn: api.services, staleTime: 60_000 })
@@ -11,9 +11,10 @@ export function GitHubPane() {
   const [isBusy, setIsBusy] = useState(false)
   const [error, setError] = useState<string | null>(null)
   const github = services.data?.find((service) => service.slug === 'github')
-  const account = connections.data?.find(
-    (connection) => connection.provider === 'github' && !connection.revokedAt,
-  )
+  const accounts =
+    connections.data?.filter(
+      (connection) => connection.provider === 'github' && !connection.revokedAt,
+    ) ?? []
 
   function disconnect(connectionId: string) {
     setIsBusy(true)
@@ -46,30 +47,40 @@ export function GitHubPane() {
             <span className="svc-fact-key">Tag</span>
             <span className="svc-fact-val">@{github.facts.slug}</span>
           </div>
-          <div className="svc-fact">
-            <span className="svc-fact-key">Your account</span>
-            <span className="svc-fact-val">
-              {account ? (account.identity.login ?? account.identity.subject) : 'Not connected'}
-            </span>
-            <span className="svc-actions">
-              {account ? (
-                <button
-                  className="druks-button druks-button--danger"
-                  onClick={() => disconnect(account.id)}
-                  disabled={isBusy}
-                >
-                  Disconnect
-                </button>
-              ) : (
+          {accounts.length > 0 ? (
+            accounts.map((account) => {
+              const name = account.identity.login ?? account.identity.subject
+              return (
+                <div className="svc-fact" key={account.id}>
+                  <span className="svc-fact-key">Your account</span>
+                  <span className="svc-fact-val">{name}</span>
+                  <span className="svc-actions">
+                    <button
+                      className="druks-button druks-button--danger"
+                      aria-label={`Disconnect ${name}`}
+                      onClick={() => disconnect(account.id)}
+                      disabled={isBusy}
+                    >
+                      Disconnect
+                    </button>
+                  </span>
+                </div>
+              )
+            })
+          ) : (
+            <div className="svc-fact">
+              <span className="svc-fact-key">Your account</span>
+              <span className="svc-fact-val">Not connected</span>
+              <span className="svc-actions">
                 <a
                   className="druks-button druks-button--primary"
                   href={`/api/oauth/github/connect?next=${encodeURIComponent(window.location.pathname)}`}
                 >
                   Connect GitHub
                 </a>
-              )}
-            </span>
-          </div>
+              </span>
+            </div>
+          )}
         </div>
       )}
     </div>
