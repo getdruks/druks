@@ -1187,10 +1187,11 @@ The shell resolves the page and its path against the page table. It shows a
 `Link` that it cannot resolve as broken, and names the page that it wanted. The
 rest of the page still renders.
 
-An absolute `url` opens in a new tab. A relative `url` stays in this tab. A
-path under `/api/`, such as `/api/oauth/acme/connect`, loads from the server. In a
-page that a chat message shows, it loads in a new tab, so the chat stays open.
-Every other path opens in the shell.
+An absolute `url` opens in a new tab. So does a file, at `/api/files/{id}`, and
+the page keeps the text that a person typed in it. Each other relative `url`
+stays in this tab. A path under `/api/`, such as `/api/oauth/acme/connect`,
+loads from the server. In a page that a chat message shows, it loads in a new
+tab, so the chat stays open. Every other path opens in the shell.
 
 `Link` and `Action` are different public types. Both are blocks. A page can
 hold one directly. Every container's `controls` holds either one.

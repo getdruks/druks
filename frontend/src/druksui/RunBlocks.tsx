@@ -171,9 +171,7 @@ export function Files({ title, files }: { title: string; files: FileSummary[] })
             {file.contentType.startsWith('image/') && (
               <img className="dui-file-preview" src={file.url} alt={file.name} loading="lazy" />
             )}
-            <a className="dui-link" href={file.url}>
-              {file.name}
-            </a>
+            <FileLink file={file} />
             <span className="mono dim">{file.contentType}</span>
             <span className="mono dim">{fileSize(file.size)}</span>
           </li>
@@ -181,6 +179,10 @@ export function Files({ title, files }: { title: string; files: FileSummary[] })
       </ul>
     </div>
   )
+}
+
+export function FileLink({ file }: { file: FileSummary }) {
+  return <LinkControl link={{ block: 'link', url: file.url, label: file.name, arguments: {}, page: '', subject: null }} />
 }
 
 function fileSize(bytes: number): string {

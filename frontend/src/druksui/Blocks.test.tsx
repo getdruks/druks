@@ -211,6 +211,17 @@ describe('links', () => {
     expect(link.getAttribute('target')).toBe('_blank')
   })
 
+  it('opens a file in a new tab', () => {
+    const sweep = { id: 'a', name: 'sweep.csv', contentType: 'text/csv', size: 12, url: '/api/files/a' }
+    renderBlocks([{ block: 'files', title: '', files: [sweep] }])
+
+    const link = screen.getByRole('link', { name: 'sweep.csv (opens in a new tab)' })
+    expect(link.getAttribute('href')).toBe('/api/files/a')
+    expect(link.getAttribute('target')).toBe('_blank')
+    expect(link.getAttribute('rel')).toBe('noreferrer')
+    expect(link.querySelector('.dui-link-external')).not.toBeNull()
+  })
+
   it('shows a link to an undeclared page as broken', () => {
     const { container } = renderBlocks([
       { block: 'link', label: 'Ghost', page: 'nowhere', arguments: {}, url: '', subject: null },

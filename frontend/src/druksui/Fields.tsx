@@ -11,7 +11,7 @@ import { FoldedText } from './FoldedText'
 import { LinkControl } from './LinkControl'
 import { MarkdownEditor } from './MarkdownEditor'
 import { isOutbound } from './pages'
-import { Files, Image, Video } from './RunBlocks'
+import { FileLink, Files, Image, Video } from './RunBlocks'
 
 /** The fields of a form. An in-place form gives each long text and each upload a card
  * of its own, and the other entries one card that they share, with `title` on it. An
@@ -221,7 +221,7 @@ function HeldFile({ file }: { file: FileSummary }) {
     return <Image url={file.url} alternativeText={file.name} caption="" />
   }
   if (file.contentType === 'video/mp4') return <Video url={file.url} title={file.name} />
-  return <a className="dui-link" href={file.url}>{file.name}</a>
+  return <FileLink file={file} />
 }
 
 function Input({
@@ -467,7 +467,7 @@ function Input({
         <>
           {held && (
             <div className="dui-upload-held">
-              <a className="dui-link" href={held.url}>{held.name}</a>
+              <FileLink file={held} />
               <button
                 type="button"
                 className="druks-action-link"
