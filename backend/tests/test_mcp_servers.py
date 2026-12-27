@@ -551,6 +551,7 @@ async def test_routes_create_a_custom_server_with_a_secret_header(tmp_path, druk
         # A secret header carries the auth itself: no bearer, enabled at once.
         assert body["isOauth"] is False
         assert body["isEnabled"] is True
+        assert body["keyHeader"] == "x-api-key"
         assert "acme-key" not in created.text
 
     merged = (await McpServer._merged(druks_db))["acme"]

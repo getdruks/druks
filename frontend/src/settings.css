@@ -35,7 +35,6 @@
   .settings-pane .instructions-app { min-width: 760px; }
 }
 .settings-pane :is(.hr-conn-error, .hr-conn-step) { font-size: 13px; }
-.settings-pane .mcp-custom-summary { font-family: var(--font-sans); font-size: 15px; }
 .settings-tabs { margin-bottom: 28px; }
 .wf-detail-head + .settings-tabs { margin-bottom: 20px; }
 .settings-error { color: var(--druks-color-status-danger); padding: 12px 0; }

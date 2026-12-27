@@ -8,7 +8,7 @@
 {% elif sign_in.credential == "service_connection" %}
 - {{ sign_in.title }} is not connected for the person. They connect it under Settings → Connections → Services, on the {{ sign_in.title }} card.
 {% else %}
-- {{ sign_in.title }} is not connected for the person. They connect it under Settings → MCP servers.
+- {{ sign_in.title }} is not connected for the person. They connect it under Settings → MCP.
 {% endif %}
 {% if sign_in.connected and sign_in.host %}
   The command-line tools in your sandbox that reach {{ sign_in.host }} are signed in as

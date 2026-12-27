@@ -22,7 +22,7 @@ from druks.mcp.exceptions import (
     OauthConnectError,
     ReservedServerNameError,
 )
-from druks.mcp.helpers import get_grant_account
+from druks.mcp.helpers import get_grant_account, get_host_service
 from druks.mcp.models import McpServer
 from druks.mcp.schemas import (
     ConnectMcpServerResponse,
@@ -34,6 +34,7 @@ from druks.mcp.schemas import (
     NonBlank,
 )
 from druks.secrets.models import VaultSecret
+from druks.services.oauth import consume_connect
 from druks.settings import get_settings
 
 router = APIRouter(prefix="/api/mcp-servers", tags=["mcp-servers"])
@@ -68,7 +69,12 @@ async def list_mcp_servers(session: SessionDep) -> list[McpServerResponse]:
 @router.get("/directory", response_model=list[McpServerDirectoryResponse])
 async def list_mcp_server_directory() -> list[dict]:
     directory = json.loads(get_settings().mcp_directory_path.read_text())
-    return [{"name": name, **entry} for name, entry in directory.items()]
+    entries = []
+    for name, entry in directory.items():
+        service = get_host_service(entry["url"])
+        uses_service_sign_in = bool(service and service.Authentication.has_sign_in())
+        entries.append({"name": name, **entry, "uses_service_sign_in": uses_service_sign_in})
+    return entries
 
 
 @router.post("", response_model=McpServerResponse, dependencies=[Depends(current_admin_account)])
@@ -335,7 +341,7 @@ async def connect_mcp_server(
             detail=f"MCP server {name!r} already uses {access.identity_mode!r} identity.",
         )
     response = await _begin_mcp_connect(session, name, access, identity_mode)
-    if access.credential == Credential.SERVICE_CONNECTION:
+    if access.uses_service_sign_in:
         # The account's sign-in at the service is its credential here, and a
         # sign-in belongs to one account. The service's callback knows nothing of
         # this server, so Connect is where it becomes enabled.
@@ -348,9 +354,7 @@ async def connect_personal_mcp_server(session: SessionDep, name: str) -> Connect
     access = await McpServer.get_access(session, name, current_account_id.get())
     if not access or not access.is_oauth:
         raise HTTPException(status_code=404, detail=f"MCP server {name!r} is not an OAuth server.")
-    if access.credential == Credential.SERVICE_CONNECTION or (
-        access.credential == Credential.GRANT and access.identity_mode == IdentityMode.PER_USER
-    ):
+    if access.uses_service_sign_in or access.identity_mode == IdentityMode.PER_USER:
         return await _begin_mcp_connect(session, name, access, IdentityMode.PER_USER)
     raise HTTPException(status_code=409, detail=f"MCP server {name!r} takes no personal grant.")
 
@@ -367,7 +371,7 @@ async def _begin_mcp_connect(
             detail="Set urls.endpoint to the base URL the operator's browser reaches druks "
             "at, to connect OAuth MCP servers.",
         )
-    if access.credential == Credential.SERVICE_CONNECTION:
+    if access.uses_service_sign_in:
         if identity_mode == IdentityMode.PER_USER:
             return ConnectMcpServerResponse(
                 authorization_url=f"{endpoint.rstrip('/')}/api/oauth/{access.service}"
@@ -400,26 +404,26 @@ async def oauth_callback(
     error: str = "",
     account: Account = Depends(current_session_account),
 ) -> HTMLResponse:
-    # The operator's browser lands here from the consent screen — a human-facing
-    # page, not a JSON API. Failures surface as loud HTTP errors (the app's
-    # handler renders them); success tells them to close the tab.
     if error:
-        raise HTTPException(
-            status_code=400, detail=f"The authorization server denied the request: {error}"
+        pending = await consume_connect(state)
+        return render_page(
+            "mcp_oauth_callback.html",
+            status_code=400,
+            name=pending["name"],
+            reason=f"it refused the sign-in ({error})",
         )
-    if not state or not code:
-        raise HTTPException(status_code=400, detail="Missing state or code in the callback.")
     try:
         name = await oauth.complete_connect(session, state=state, code=code)
-    except OauthConnectError as exchange_error:
-        raise HTTPException(status_code=400, detail=str(exchange_error)) from exchange_error
+    except OauthConnectError as failure:
+        return render_page(
+            "mcp_oauth_callback.html", status_code=400, name=failure.name, reason=failure.reason
+        )
     # A member's connect must leave the server as an admin set it.
     if account.is_admin:
         await McpServer.set_enabled(session, name, is_enabled=True)
-    # druks opened this tab via window.open, so the page may close itself; the
-    # broadcast tells the settings page to refetch before the tab goes. The
-    # text stays for browsers that refuse the close.
-    return render_page("mcp_oauth_callback.html", name=name)
+    # druks opened this tab via window.open, so the page may close itself. The text stays
+    # for browsers that refuse the close.
+    return render_page("mcp_oauth_callback.html", name=name, reason=None)
 
 
 @router.delete("/{name}/grant", status_code=204, dependencies=[Depends(current_admin_account)])

@@ -448,6 +448,7 @@ function stubFetch(
           '/api/oauth/connections',
           '/api/skills',
           '/api/mcp-servers',
+          '/api/agents',
           '/api/chat/services/waha/sessions',
         ].includes(path)
       ) {
@@ -534,7 +535,7 @@ describe('SettingsPages app fields', () => {
     ])).toEqual([
       [signedInUsername, 'Preferences', 'API tokens', 'Phones'],
       ['AI execution', 'Providers', 'Instructions'],
-      ['Tools & access', 'Connections', 'MCP servers', 'Skills'],
+      ['Tools & access', 'Connections', 'MCP', 'Skills'],
       ['Organization', 'People', 'Teams'],
     ])
     for (const link of column.getAllByRole('link')) {
@@ -549,7 +550,7 @@ describe('SettingsPages app fields', () => {
     expect(await screen.findByRole('heading', { name: 'Services' })).toBeTruthy()
     const column = within(screen.getByRole('navigation', { name: 'Settings' }))
     expect(column.getAllByRole('link').map((link) => link.textContent)).toEqual([
-      'Preferences', 'API tokens', 'Phones', 'Providers', 'Connections', 'MCP servers', 'People',
+      'Preferences', 'API tokens', 'Phones', 'Providers', 'Connections', 'MCP', 'People',
     ])
     fireEvent.change(screen.getByLabelText('Search settings'), {
       target: { value: 'Field Notes' },
@@ -1538,7 +1539,7 @@ describe('canonical app settings', () => {
     )
     expect(within(results).getByText('Field Notes · Field')).toBeTruthy()
     fireEvent.change(screen.getByLabelText('Search settings'), { target: { value: 'mcp' } })
-    expect(within(results).getByRole('link', { name: /MCP servers/ }).getAttribute('href')).toBe(
+    expect(within(results).getByRole('link', { name: /MCP/ }).getAttribute('href')).toBe(
       '/settings/mcp',
     )
   })
@@ -1854,7 +1855,7 @@ describe('settings resource read failures', () => {
     ['connections', 'services', 'services'],
     ['connections', 'listConnections', 'connections'],
     ['skills', 'skillCollections', 'skill collections'],
-    ['mcp', 'mcpServers', 'MCP servers'],
+    ['mcp', 'mcpServers', 'MCP'],
     ['api-tokens', 'pats', 'API tokens'],
   ] as const)(
     'retries a failed %s read from %s without claiming an empty result',

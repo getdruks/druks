@@ -12,15 +12,15 @@ from druks.registry import service_registry
 from druks.secrets.datastructures import Audience
 from druks.secrets.enums import SecretKind
 from druks.secrets.models import VaultSecret
+from druks.secrets.schemas import ConnectionResponse
 from druks.services.exceptions import (
-    OauthExchangeError,
     OauthPageError,
     ServiceConnectError,
     ServiceManagedError,
     ServiceNotConnectedError,
 )
 from druks.services.oauth import OauthClient, complete_connect
-from druks.services.schemas import ConnectionResponse, ServiceResponse
+from druks.services.schemas import ServiceResponse
 from druks.settings import get_settings
 from druks.signals import publish
 from druks.webhooks.deliveries import get_refused_at
@@ -173,27 +173,21 @@ async def oauth_callback(
         )
     if not state or not code:
         raise OauthPageError("Missing state or code in the callback.", status_code=400)
-    try:
-        tokens, pending = await complete_connect(
-            state=state, code=code, installation_id=installation_id
-        )
-    except OauthExchangeError as exchange_error:
-        raise OauthPageError(str(exchange_error), status_code=400) from exchange_error
+    tokens, pending = await complete_connect(
+        state=state, code=code, installation_id=installation_id
+    )
     provider = pending["provider"]
     service = service_registry.get(provider)
     if not service:
         # A state begun by another door (an MCP connect) finishes at its own callback.
         raise OauthPageError(f"No OAuth service {provider!r}.", status_code=400)
-    try:
-        if pending["install"]:
-            await service.install(session, tokens)
-            if service.Authentication.oauth:
-                # The app's own grant is the install; nobody signs in.
-                return await _finish_consent(session, pending)
-        grant = service.Authentication.read_grant(tokens)
-        identity = await service.Authentication.get_identity(grant["access_token"])
-    except OauthExchangeError as exchange_error:
-        raise OauthPageError(str(exchange_error), status_code=400) from exchange_error
+    if pending["install"]:
+        await service.install(session, tokens)
+        if service.Authentication.oauth:
+            # The app's own grant is the install; nobody signs in.
+            return await _finish_consent(session, pending)
+    grant = service.Authentication.read_grant(tokens)
+    identity = await service.Authentication.get_identity(grant["access_token"])
     granted = grant["scopes"] or pending["scopes"]
     # A grant refreshes through its refresh token. Without one, the access token
     # never expires and is the grant itself.

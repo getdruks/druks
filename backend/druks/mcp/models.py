@@ -23,7 +23,7 @@ from druks.mcp.exceptions import (
     McpServerNotFoundError,
     ReservedServerNameError,
 )
-from druks.mcp.helpers import get_grant_account
+from druks.mcp.helpers import get_grant_account, get_host_service
 from druks.models import Base
 from druks.registry import service_registry
 from druks.secrets.datastructures import Audience
@@ -103,13 +103,13 @@ class McpServer(Base, Uuid7Pk):
     ) -> list[McpServerAccess]:
         default_account = await Account.get_default(session)
         is_default = bool(default_account) and default_account.id == account_id
-        owners = {
-            service.mcp_host: service for service in service_registry.all() if service.mcp_host
-        }
         accesses = []
         for server in (await cls._merged(session)).values():
-            service = owners.get(urlsplit(server["url"]).hostname)
-            secret = None
+            service = get_host_service(server["url"])
+            uses_service_sign_in = bool(
+                server["is_oauth"] and service and service.Authentication.has_sign_in()
+            )
+            connection = None
             secret_headers = server["secret_headers"]
             if not server["is_oauth"]:
                 credential = Credential.HEADERS
@@ -118,33 +118,29 @@ class McpServer(Base, Uuid7Pk):
                         session, Audience.mcp(server["name"]), account_id
                     )
                     secret_headers = {row.header: row for row in rows}
-            elif service and service.Authentication.has_sign_in():
+            elif uses_service_sign_in:
                 credential = Credential.SERVICE_CONNECTION
-                connections = await VaultSecret.list_account_connections(
+                connection = await VaultSecret.get_last_connection(
                     session, Audience.service(service.slug), account_id
                 )
-                secret = next(iter(connections), None)
             else:
                 credential = Credential.GRANT
                 if server["identity_mode"]:
                     grant_account = get_grant_account(server["identity_mode"], account_id)
-                    connections = await VaultSecret.list_account_connections(
+                    connection = await VaultSecret.get_last_connection(
                         session, Audience.mcp(server["name"]), grant_account
                     )
-                    secret = next(iter(connections), None)
-            if (
-                server["is_oauth"]
-                and not secret
-                and is_default
-                and service
-                and await service.has_login()
-            ):
+            secret = None
+            if connection and connection.is_live:
+                secret = connection
+            elif server["is_oauth"] and is_default and service and await service.has_login():
                 # Only the default account, which runs with no person to act as, falls back
                 # to the service's login. Everyone else connects their own grant.
+                credential = Credential.SERVICE_LOGIN
+                connection = None
                 secret = await VaultSecret.lookup(
                     session, service.secret_kind, Audience.service(service.slug)
                 )
-                credential = Credential.SERVICE_LOGIN
             service_slug = service.slug if service else None
             client = await VaultSecret.lookup(
                 session, SecretKind.APP_KEY, Audience.mcp(server["name"])
@@ -153,8 +149,10 @@ class McpServer(Base, Uuid7Pk):
                 McpServerAccess(
                     **server | {"secret_headers": secret_headers},
                     service=service_slug,
+                    uses_service_sign_in=uses_service_sign_in,
                     credential=credential,
                     secret=secret,
+                    connection=connection,
                     client_id=client.identity["client_id"] if client else None,
                 )
             )

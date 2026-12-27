@@ -82,7 +82,7 @@ describe('AgentPage', () => {
     expect(screen.getByText('in Claude Code · paid with the shared Anthropic API key')).toBeTruthy()
     expect(screen.getByText('code-quality')).toBeTruthy()
     expect((await screen.findByText('Your sign-in: samlee')).closest('li')).toHaveProperty('textContent', 'GitHubYour sign-in: samlee')
-    expect(screen.getByText('Connect yours in Settings → MCP servers').closest('li')).toHaveProperty('textContent', 'LinearConnect yours in Settings → MCP servers')
+    expect(screen.getByText('Connect yours in Settings → MCP').closest('li')).toHaveProperty('textContent', 'LinearConnect yours in Settings → MCP')
     expect(screen.getByText('Sam Lee (you)')).toBeTruthy()
     expect(screen.getByText('$6.10')).toBeTruthy()
     fireEvent.click(screen.getByRole('button', { name: 'More' }))

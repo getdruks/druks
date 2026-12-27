@@ -1076,7 +1076,7 @@ A label that the operator App adds counts as a person with no Druks account. A
 Linear person has the account of their Linear sign-in. A Jira person has an
 account when their Jira ID matches the [provider account](#oauth-grant-identity)
 of an MCP connection that they made. A person makes such a connection with
-**Connect your account**.
+**Connect** on a server where each person uses their own account.
 
 A connection for everyone has no account. It does not match. A GitHub person
 has the account that their [GitHub sign-in](#github) links. When two accounts
@@ -1893,32 +1893,32 @@ Every listed server signs in with OAuth. Druks registers its client with
 dynamic client registration, or signs in through the Druks service that owns
 the host, such as GitHub. When the authorization server has no dynamic client
 registration, an admin registers a confidential client at the provider and
-sets it with **OAuth client** on the server's row. The form shows the redirect
-URI to register. To add a server that is not listed, add a custom server. A
+sets it at **OAuth client** on the server's page. The form shows the redirect
+address to register. A new client ID ends the sign-ins of the server. A new
+secret for the same client ID keeps them.
+
+An admin manages the servers in **Settings → MCP**. **Add server** shows the
+directory. **Custom server** adds a server that is not listed. A
 custom server can sign in with OAuth when it publishes OAuth discovery
-metadata. It stays disabled until **Connect**.
+metadata. It stays off until **Connect**. Authentication is one of:
 
-The dashboard can enable catalog entries and add custom servers. Authentication
-is one of:
-
-- Secret headers, which Druks keeps in the vault. A bearer token is the
-  `Authorization` header in full. The form's Bearer field composes it.
-  **Set key** on the server's row replaces them. A catalog entry with
-  `"auth": {"type": "static"}` gets its key the same way. While an enabled
-  server has no key, every run fails.
-- Secret headers that each person sets. Add the server with **Each person uses
-  their own key**. Each account then pastes its own key on the server's row.
-  Its runs send that key. A run with no person uses the default account's
-  key. Druks does not put the server in the sandbox of an account that set no key.
-- An OAuth connection, which requires `urls.endpoint`. The provider redirects
-  to `<endpoint>/api/mcp-servers/oauth/callback`. A provider that allow-lists
-  redirect hosts, such as Atlassian, must list that URL. **Connect for
-  everyone** makes one connection that every run uses. While such an enabled
-  server has no connection, every run fails.
-- An OAuth connection for each account. **Connect your account** makes each
-  account connect its own. Druks does not put the server in the sandbox of an
-  account that did not connect it. The run's agent call manifest records the server as
-  declared but not delivered.
+- A key for everyone, which Druks keeps in the vault. Druks sends the key as a
+  bearer token, or in the header that the admin names. **Replace the key** on
+  the server's page replaces it. A catalog entry with
+  `"auth": {"type": "static"}` gets its key with **Set the key**. While a server
+  that is on has no key, every workflow that gets it fails.
+- A key for each person. Add the server with **Each person's own key**. Each
+  person then sets their key on the server's page. Their workflows send that
+  key. A workflow that no person starts uses the default account's key. Druks
+  does not put the server in the sandbox of a person who set no key.
+- One OAuth account for everyone, which requires `urls.endpoint`. The provider
+  redirects to `<endpoint>/api/mcp-servers/oauth/callback`. A provider that
+  allow-lists redirect hosts, such as Atlassian, must list that URL. While a
+  server that is on has no connection, every workflow that gets it fails.
+- An OAuth account for each person. Each person selects **Connect** on the
+  server's page. Druks does not put the server in the sandbox of a person who
+  did not connect. The agent call manifest records the server as declared but
+  not delivered.
 
 A connect requests every scope that the server advertises. A provider can
 refuse consent for a scope that the organization did not enable. Atlassian
@@ -1931,10 +1931,10 @@ tries again for about four minutes while the provider does not confirm. After
 that, the connection has ended only in Druks. A connection made before Druks
 kept that endpoint also ends only in Druks. Connect it again to change that.
 
-**Scopes** on the server's row reads the
-advertised list from the server. Untick the scopes that no agent needs and
-save. Druks then requests the ticked scopes at each connect. The row shows
-their count. **Use advertised** returns to the full list. If the ticked
+**Permissions** on the server's page reads the
+advertised scopes from the server. Untick the scopes that no agent needs and
+save. Druks then requests the ticked scopes at each connect. The page shows
+their count. **Use all** returns to the full list. If the ticked
 scopes miss one that a tool needs, the tool fails with `insufficient_scope`.
 Tick the scope and reconnect.
 
