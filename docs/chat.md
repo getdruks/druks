@@ -561,8 +561,10 @@ runs a step, such as an agent call or a wait for CI. The page reads the runs aga
 every two seconds. The line changes with the run. It goes away when the run
 ends. Only the Chat page shows it.
 
-The page stays at the bottom while text arrives. Scroll up to read earlier
-messages. **Latest message** returns to the bottom.
+A chat opens at its end. When the newest message and its reply do not fit the
+page, the chat opens at their start. The page stays at the bottom while text
+arrives. Scroll up to read earlier messages. **Latest message** returns to the
+newest message.
 
 ## Start a workflow from a chat
 
