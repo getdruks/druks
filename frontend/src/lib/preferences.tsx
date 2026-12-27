@@ -46,7 +46,13 @@ export function UserPreferencesProvider({
     staleTime: 60_000,
   })
   const [preview, setPreview] = useState<PersonalSettings['theme'] | null>(null)
-  const [stored] = useState(() => localStorage.getItem(`druks:theme:${accountId}`))
+  const [stored] = useState(() => {
+    try {
+      return localStorage.getItem(`druks:theme:${accountId}`)
+    } catch {
+      return null
+    }
+  })
   const saved = query.data?.theme ?? (stored === 'light' || stored === 'dark' ? stored : 'system')
   const theme = preview ?? saved
   const previewTheme = setPreview
@@ -56,7 +62,13 @@ export function UserPreferencesProvider({
   }, [theme])
 
   useEffect(() => {
-    if (query.data) localStorage.setItem(`druks:theme:${accountId}`, query.data.theme)
+    if (query.data) {
+      try {
+        localStorage.setItem(`druks:theme:${accountId}`, query.data.theme)
+      } catch {
+        // The browser can refuse storage. The account keeps the theme.
+      }
+    }
   }, [accountId, query.data])
 
   const value = useMemo<PreferencesContextValue>(() => {

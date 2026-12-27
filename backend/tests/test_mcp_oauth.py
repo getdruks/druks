@@ -26,6 +26,7 @@ from druks.secrets.datastructures import Audience
 from druks.secrets.enums import SecretKind
 from druks.secrets.exceptions import SecretRevokedError
 from druks.secrets.models import VaultSecret
+from druks.services import OauthExchangeError
 from druks.services.oauth import post_revocation
 from druks.testing import asgi_client, configure_app_for_test, make_settings
 from druks.workspaces import Workspace
@@ -690,7 +691,7 @@ async def test_connection_api_exposes_identity_facts_without_tokens(
         assert secret not in response.text
 
     # The state is single-use.
-    with pytest.raises(OauthConnectError, match="expired state"):
+    with pytest.raises(OauthExchangeError, match="expired state"):
         await oauth.complete_connect(druks_db, state=state, code="code-1")
 
 
@@ -880,7 +881,9 @@ async def test_a_later_connect_stores_under_the_claimed_mode(auth_server, druks_
 
 
 async def test_get_refreshes_without_a_kept_token_and_persists_rotation(auth_server, druks_db):
-    await _store_grant(refresh_token="rt-old")
+    grant = await _store_grant(refresh_token="rt-old")
+    grant.updated_at = connected_at = grant.updated_at - timedelta(days=20)
+    await db_session().flush()
     auth_server.token_response = {
         "access_token": "at-2",
         "refresh_token": "rt-new",
@@ -900,6 +903,8 @@ async def test_get_refreshes_without_a_kept_token_and_persists_rotation(auth_ser
     # Rotation: the provider's new refresh token replaced the stored one.
     stored = await oauth.get_connection(druks_db, _NAME, None)
     assert stored.secrets["refresh_token"] == "rt-new"
+    await druks_db.refresh(stored)
+    assert stored.updated_at == connected_at
 
     # A second call reuses the kept token — no second refresh.
     assert (await oauth.get_access_token(druks_db, _NAME, None))[0] == "at-2"
@@ -1152,6 +1157,13 @@ async def test_a_service_owned_server_sends_the_accounts_service_sign_in(druks_d
     with pytest.raises(MissingGrantError):
         await Workspace.get_all_mcp_servers(druks_db, None, stranger.id)
 
+    await sign_in.revoke("invalid_grant")
+    [ended] = await McpServer.list_access(druks_db, person.id)
+    [missing] = await McpServer.list_access(druks_db, stranger.id)
+    assert ended.connection.id == sign_in.id
+    assert not ended.has_token
+    assert not missing.connection
+
 
 async def test_a_disconnected_grant_issues_nothing(auth_server, druks_db):
     await _store_grant()
@@ -1239,23 +1251,38 @@ async def test_callback_route_completes_the_connect(
         assert "BroadcastChannel('druks-mcp-connect')" in page.text
         assert "window.close()" in page.text
         assert await oauth.get_connection(druks_db, _NAME, None)
+        assert f'name: "{_NAME}", reason: null' in page.text
         # Connecting is the explicit "use this server" — it enables too.
         assert (await McpServer.get_for_name(druks_db, _NAME)).is_enabled is True
 
-        # Consent denied / unknown state both land loudly, storing nothing.
-        assert (
-            client.get(
-                "/api/mcp-servers/oauth/callback",
-                params={"state": "x", "code": "c", "error": "access_denied"},
-            ).status_code
-            == 400
-        )
-        assert (
-            client.get(
-                "/api/mcp-servers/oauth/callback", params={"state": "gone", "code": "c"}
-            ).status_code
-            == 400
-        )
+
+@pytest.mark.parametrize(
+    ("answer", "reason"),
+    [
+        ({"error": "access_denied"}, "it refused the sign-in (access_denied)"),
+        ({"code": "bad"}, "code exchange failed: HTTP 400"),
+    ],
+)
+def test_failed_consent_notifies_settings_once(
+    answer, reason, tmp_path, registry_state, auth_server, druks_db
+):
+    _register_oauth_server(enabled=False)
+    auth_server.token_status = 400
+    settings = make_settings(tmp_path, urls={"endpoint": _ENDPOINT})
+    with TestClient(configure_app_for_test(settings=settings)) as client:
+        url = client.post(
+            f"/api/mcp-servers/{_NAME}/connect", json={"identity_mode": IdentityMode.SHARED}
+        ).json()["authorizationUrl"]
+        state = dict(parse_qsl(urlparse(url).query))["state"]
+        page = client.get("/api/mcp-servers/oauth/callback", params={"state": state, **answer})
+        assert page.status_code == 400
+        assert page.headers["content-type"].startswith("text/html")
+        assert "BroadcastChannel('druks-mcp-connect')" in page.text
+        assert f'name: "{_NAME}", reason: "{reason}"' in page.text
+        expired = client.get("/api/mcp-servers/oauth/callback", params={"state": state, **answer})
+        assert expired.status_code == 400
+        assert "unknown or expired state" in expired.text
+        assert "BroadcastChannel" not in expired.text
 
 
 async def test_disconnect_route_drops_grant_and_kept_token(
@@ -1336,6 +1363,23 @@ async def test_api_has_token_reflects_the_grant_and_leaks_no_secret(
         server = next(s for s in listed.json() if s["name"] == _NAME)
         assert server["hasToken"] is True
         assert "rt-secret-value" not in listed.text
+
+
+async def test_a_server_shows_the_sign_in_that_ended_last(tmp_path, druks_db):
+    grant = await _store_grant()
+    grant.identity = {"email": "sam@acme.test"}
+    await druks_db.flush()
+    await grant.revoke("invalid_grant")
+    with TestClient(configure_app_for_test(settings=make_settings(tmp_path))) as client:
+        [server] = client.get("/api/mcp-servers").json()
+        assert not server["hasToken"]
+        assert server["connection"]["identity"] == {"email": "sam@acme.test"}
+        assert server["connection"]["revokedReason"] == "invalid_grant"
+
+        replacement = await _store_grant()
+        [server] = client.get("/api/mcp-servers").json()
+        assert server["connection"]["id"] == replacement.id
+        assert server["connection"]["revokedAt"] is None
 
 
 async def test_connect_route_rejects_a_conflicting_identity_mode(tmp_path, druks_db):

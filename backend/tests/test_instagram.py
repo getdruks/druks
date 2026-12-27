@@ -323,8 +323,12 @@ async def test_a_new_install_replaces_the_accounts_of_the_card(
 ):
     meta.answers = [pages(page(OTHER_PAGE, OTHER_ACCOUNT)), SUBSCRIBED]
 
+    card = await instagram.get()
+    card.updated_at = previous_install = datetime(2026, 1, 1, tzinfo=UTC)
+
     await instagram.install(druks_db, {"access_token": "EAAnew"})
 
+    assert card.updated_at > previous_install
     assert (await instagram.get()).identity == {**FACTS, "accounts": [OTHER_ACCOUNT]}
     assert (await instagram.get_client()).access_tokens == {OTHER_ACCOUNT: f"token-{OTHER_PAGE}"}
 

@@ -1,6 +1,6 @@
 import json
 
-from conftest import IDENTITY_HEADER
+from conftest import IDENTITY_HEADER, connect_service
 from druks.accounts.models import Account
 from druks.mcp.constants import NAME_PATTERN
 from druks.mcp.enums import IdentityMode
@@ -91,6 +91,36 @@ async def test_github_connects_through_the_service(tmp_path, druks_db):
             "/api/mcp-servers/github/connect", json={"identity_mode": IdentityMode.SHARED}
         )
         assert shared.status_code == 409
+
+
+async def test_a_service_login_keeps_the_sign_in_at_the_service(tmp_path, druks_db):
+    operator = await Account.get_or_create(druks_db, "op@example.com")
+    ended = await VaultSecret.connect(
+        druks_db,
+        Audience.service("linear"),
+        account_id=operator.id,
+        refresh_token="rt",
+        scopes=[],
+    )
+    await ended.revoke("invalid_grant")
+    await connect_service("linear", identity={}, secrets={"api_key": "test-key"})
+    with _client(tmp_path) as client:
+        [product] = [
+            entry
+            for entry in client.get("/api/mcp-servers/directory").json()
+            if entry["name"] == "linear"
+        ]
+        assert product["usesServiceSignIn"]
+        server = client.post("/api/mcp-servers/directory", json={"name": "linear"}).json()
+        assert server["credential"] == "service_login"
+        assert server["usesServiceSignIn"]
+        assert not server["connection"]
+        # Druks runs no OAuth flow of its own for it.
+        assert client.get("/api/mcp-servers/linear/scopes").status_code == 404
+        connect = client.post(
+            "/api/mcp-servers/linear/connect", json={"identity_mode": IdentityMode.PER_USER}
+        )
+        assert "/api/oauth/linear/connect" in connect.json()["authorizationUrl"]
 
 
 async def test_member_connect_keeps_a_disabled_server_disabled(tmp_path, druks_db):

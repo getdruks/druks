@@ -46,14 +46,17 @@ class OauthPageError(DruksError):
         self.status_code = status_code
 
 
-class OauthExchangeError(DruksError):
+class OauthExchangeError(OauthPageError):
     """An OAuth connect flow did not complete: an unknown or expired state, or a
     refused code exchange. Druks stores nothing on a failure. A new connect flow is
     thus always safe. ``context`` is the stash of the begun flow when the state
     resolved. It is empty when the state did not resolve."""
 
     def __init__(self, provider: str, reason: str, *, context: dict) -> None:
-        super().__init__(f"OAuth exchange for {provider!r} failed: {reason}. Connect it again.")
+        super().__init__(
+            f"OAuth exchange for {provider!r} failed: {reason}. Connect it again.",
+            status_code=400,
+        )
         self.provider = provider
         self.reason = reason
         self.context = context

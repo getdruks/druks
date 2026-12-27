@@ -4,6 +4,7 @@ from pydantic import AliasPath, BaseModel, ConfigDict, Field, StringConstraints
 
 from druks.mcp.enums import Credential
 from druks.schemas import Schema
+from druks.secrets.schemas import ConnectionResponse
 
 NonBlank = Annotated[str, StringConstraints(strip_whitespace=True, min_length=1)]
 
@@ -23,10 +24,15 @@ class McpServerResponse(Schema):
     builtin: bool
     # Whether the server can authenticate at delivery — never the token itself.
     has_token: bool
+    # The live sign-in, or else the one that ended last.
+    connection: ConnectionResponse | None
+    key_header: str | None
     # Where the account's credential for the server comes from.
     credential: Credential
     # The service that owns the server's host.
     service: str | None
+    # People sign in at that service, not at the server.
+    uses_service_sign_in: bool
     # The OAuth client that an admin set. Null when Connect registers one.
     client_id: str | None
     # The redirect URI to register with a client at the provider.
@@ -60,6 +66,7 @@ class McpServerDirectoryResponse(Schema):
     title: str
     description: str
     url: str
+    uses_service_sign_in: bool
 
 
 class Person(BaseModel):

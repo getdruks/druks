@@ -86,11 +86,14 @@ function isDragged(card: CardBlock, drag: CardsDrag) {
 }
 
 export function Blocks({ blocks }: { blocks: Block[] }) {
+  // A block of another kind that comes or goes above a form must not change the form's key. A new key loses the typed text.
+  const countsByKind: Record<string, number> = {}
   return (
     <>
-      {blocks.map((block, index) => (
-        <BlockContent key={index} block={block} />
-      ))}
+      {blocks.map((block) => {
+        countsByKind[block.block] = (countsByKind[block.block] ?? 0) + 1
+        return <BlockContent key={`${block.block}-${countsByKind[block.block]}`} block={block} />
+      })}
     </>
   )
 }

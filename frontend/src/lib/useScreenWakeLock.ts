@@ -6,14 +6,24 @@ export const ScreenWakeLockContext = createContext<ReturnType<typeof useScreenWa
 
 export function useScreenWakeLock() {
   const isSupported = Boolean(navigator.wakeLock)
-  const [isEnabled, setIsEnabled] = useState(() => isSupported && localStorage.getItem(SCREEN_KEY) !== 'off')
+  const [isEnabled, setIsEnabled] = useState(() => {
+    try {
+      return isSupported && localStorage.getItem(SCREEN_KEY) !== 'off'
+    } catch {
+      return isSupported
+    }
+  })
   const [isVisible, setIsVisible] = useState(document.visibilityState === 'visible')
   const [isActive, setIsActive] = useState(false)
   const [error, setError] = useState<string | null>(null)
 
   function keepScreenOn(on: boolean) {
-    localStorage.setItem(SCREEN_KEY, on ? 'on' : 'off')
     setIsEnabled(on)
+    try {
+      localStorage.setItem(SCREEN_KEY, on ? 'on' : 'off')
+    } catch {
+      // The browser can refuse storage. The choice then holds until the page closes.
+    }
   }
 
   useEffect(() => {

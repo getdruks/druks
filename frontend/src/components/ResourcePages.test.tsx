@@ -4,7 +4,9 @@ import { afterEach, describe, expect, it, vi } from 'vitest'
 
 import { api } from '../api/client'
 import type { Connection, Provider, UsageProviderSummary } from '../api/types'
-import { ConnectionsPane, McpServersPane, ProvidersPane } from './SettingsPanes'
+import { McpServersPane } from './McpServersPane'
+import { ActionMessageProvider } from './MessageBar'
+import { ConnectionsPane, ProvidersPane } from './SettingsPanes'
 
 const provider: Provider = {
   id: 'anthropic',
@@ -288,7 +290,7 @@ describe('Account grant groups', () => {
     ])
     const callback = new BroadcastChannel('druks-mcp-connect')
     try {
-      act(() => callback.postMessage('jira'))
+      act(() => callback.postMessage({ name: 'jira', reason: null }))
       await screen.findByText('Account identity lookup failed')
       expect(screen.queryByText('mailbox@example.invalid')).toBeNull()
       expect(screen.getByText('Permissions not reported')).toBeTruthy()
@@ -301,19 +303,21 @@ describe('Account grant groups', () => {
     const queryClient = new QueryClient({ defaultOptions: { queries: { retry: false } } })
     queryClient.setQueryData(['connections'], [account])
     const servers = vi.spyOn(api, 'mcpServers').mockResolvedValue([])
+    vi.spyOn(api, 'mcpServerDirectory').mockResolvedValue([])
+    vi.spyOn(api, 'agents').mockResolvedValue([])
     vi.spyOn(api, 'services').mockResolvedValue([])
     vi.spyOn(api, 'listConnections').mockResolvedValue([
       { ...account, identity: { subject: 'new-user' }, identityStatus: 'resolved' },
     ])
     const view = render(
       <QueryClientProvider client={queryClient}>
-        <McpServersPane isAdmin />
+        <ActionMessageProvider><McpServersPane isAdmin /></ActionMessageProvider>
       </QueryClientProvider>,
     )
-    await screen.findByText('No MCP servers installed.')
+    await screen.findByText('No servers yet')
     const callback = new BroadcastChannel('druks-mcp-connect')
     try {
-      act(() => callback.postMessage('jira'))
+      act(() => callback.postMessage({ name: 'jira', reason: null }))
       await waitFor(() => expect(servers).toHaveBeenCalledTimes(2))
       view.rerender(
         <QueryClientProvider client={queryClient}>

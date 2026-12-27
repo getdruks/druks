@@ -51,6 +51,7 @@ import { PhonesPane } from './PhonesPane'
 import { TeamsPane } from './TeamsPane'
 import { PageHeading } from './PageHeading'
 import { CallsPane } from './CallsPane'
+import { McpServersPane } from './McpServersPane'
 import { McpPane } from './McpPane'
 import { GitHubPane } from './GitHubPane'
 import { SlackPane } from './SlackPane'
@@ -62,7 +63,6 @@ import {
   AppPane,
   ConnectionsPane,
   PreferencesPane,
-  McpServersPane,
   ProvidersPane,
   ServicesPane,
   SkillsPane,
@@ -90,7 +90,7 @@ const SECTIONS: { id: string; label: string; group: string; icon: LucideIcon; de
   },
   { id: 'instructions', label: 'Instructions', group: 'AI execution', icon: ScrollText },
   { id: 'connections', label: 'Connections', group: 'Tools & access', icon: LinkIcon },
-  { id: 'mcp', label: 'MCP servers', group: 'Tools & access', icon: Server },
+  { id: 'mcp', label: 'MCP', group: 'Tools & access', icon: Server },
   { id: 'skills', label: 'Skills', group: 'Tools & access', icon: BookOpen },
   { id: 'people', label: 'People', group: 'Organization', icon: Users },
   { id: 'teams', label: 'Teams', group: 'Organization', icon: UsersRound },
@@ -679,7 +679,7 @@ export function SettingsPages({
                 )}
               </header>
             </>
-          ) : section !== 'teams' && <PageHeading
+          ) : section !== 'teams' && section !== 'mcp' && <PageHeading
             className="settings-page-heading"
             title={title}
             description={app?.description ?? currentSection?.description}
@@ -904,7 +904,7 @@ export function SettingsPages({
                   </div>
                 </>
               )}
-              {page === 'mcp' && <McpServersPane isAdmin={isAdmin} />}
+              {page === 'mcp' && section === page && <McpServersPane isAdmin={isAdmin} headingRef={heading} />}
               {isAdmin && page === 'skills' && <SkillsPane />}
               {page === 'people' && <PeoplePane account={account} />}
               {isAdmin && page === 'teams' && <TeamsPane headingRef={heading} />}

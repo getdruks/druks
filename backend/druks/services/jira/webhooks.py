@@ -64,7 +64,9 @@ class JiraEvents(Webhook):
         assignee = fields["assignee"] or {}
         await TicketTransitioned(
             source="jira",
-            ticket_id=issue["id"],
+            # The "Jira format" body of Automation writes the id as a number. The REST API
+            # writes it as text, and a ticket id is text everywhere else in Druks.
+            ticket_id=str(issue["id"]),
             identifier=key,
             status=issue_status["name"],
             title=fields["summary"],

@@ -17,6 +17,7 @@ from druks.db import db_session
 from druks.durable.datastructures import Subject
 from druks.durable.schemas import SubjectSummary
 from druks.mcp.models import McpServer
+from druks.models import Base
 from druks.registry import iter_apps, service_registry, workflow_registry
 from druks.secrets.constants import TOKEN_MIN_TTL_SECONDS
 from druks.secrets.datastructures import Audience
@@ -649,6 +650,8 @@ class Service:
         one way at a time. The grant keeps the secrets that ``complete_install`` returns, or
         else the refresh token or the access token of ``tokens``."""
         secrets = await cls.Authentication.complete_install(tokens)
+        row = await cls.get()
+        row.updated_at = Base.utc_now()
         if cls.Authentication.oauth:
             audience = Audience.service(cls.slug)
             if previous_grant := await VaultSecret.get_service_grant(session, audience):
@@ -664,7 +667,6 @@ class Service:
                 scopes=tokens.get("scope", "").replace(",", " ").split(),
                 secrets=secrets,
             )
-            row = await cls.get()
             keys = {
                 field_name
                 for name, way in cls.Authentication.get_acting_ways()

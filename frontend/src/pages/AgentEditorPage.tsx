@@ -536,7 +536,7 @@ function AgentEditor({ agent, duplicate, account, accounts, collections, service
               })}
             </ul>
           ) : <p className="agents-skill-empty">{agent ? 'No services yet. The agent reaches none.' : 'No services yet. Add some, or let Druks pick them from your description.'}</p>}
-          <span className="druks-field-help">Each person connects a service of their own in Settings → Connections → Services, or in Settings → MCP servers.</span>
+          <span className="druks-field-help">Each person connects a service of their own in Settings → Connections → Services, or in Settings → MCP.</span>
         </section>
         {agent && <section className="druks-panel agents-danger" aria-labelledby="s-delete"><div><h2 id="s-delete">Delete this agent</h2><p>Its runs and schedules stop, and its conversations are deleted.</p></div><Button variant="danger" disabled={busy} onClick={() => setDeleting(true)}>Delete agent</Button></section>}
       </form>
