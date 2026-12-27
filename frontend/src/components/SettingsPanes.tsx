@@ -2568,7 +2568,9 @@ export function McpServersPane({ isAdmin }: { isAdmin: boolean }) {
   const [auth, setAuth] = useState<McpAuth>(EMPTY_AUTH)
   const [perUser, setPerUser] = useState(false)
   const [busy, setBusy] = useState(false)
-  const [error, setError] = useState<string | null>(null)
+  const [error, setError] = useState<
+    { about: 'server'; server: string; message: string } | { about: 'customForm'; message: string } | null
+  >(null)
   const [filter, setFilter] = useState('')
   const [directoryError, setDirectoryError] = useState<string | null>(null)
   const [connectingName, setConnectingName] = useState<string | null>(null)
@@ -2644,7 +2646,7 @@ export function McpServersPane({ isAdmin }: { isAdmin: boolean }) {
         setPerUser(false)
         await refresh()
       } catch (e) {
-        setError(e instanceof Error ? e.message : String(e))
+        setError({ about: 'customForm', message: e instanceof Error ? e.message : String(e) })
       } finally {
         setBusy(false)
       }
@@ -2658,7 +2660,7 @@ export function McpServersPane({ isAdmin }: { isAdmin: boolean }) {
       await api.setMcpServerEnabled(name, isEnabled)
       await refresh()
     } catch (e) {
-      setError(e instanceof Error ? e.message : String(e))
+      setError({ about: 'server', server: name, message: e instanceof Error ? e.message : String(e) })
     } finally {
       setBusy(false)
     }
@@ -2690,7 +2692,7 @@ export function McpServersPane({ isAdmin }: { isAdmin: boolean }) {
         await refresh()
       }
     } catch (e) {
-      setError(e instanceof Error ? e.message : String(e))
+      setError({ about: 'server', server: name, message: e instanceof Error ? e.message : String(e) })
     } finally {
       setBusy(false)
     }
@@ -2722,7 +2724,7 @@ export function McpServersPane({ isAdmin }: { isAdmin: boolean }) {
       else window.location.assign(authorizationUrl)
     } catch (e) {
       consentTab?.close()
-      setError(e instanceof Error ? e.message : String(e))
+      setError({ about: 'server', server: name, message: e instanceof Error ? e.message : String(e) })
     } finally {
       setConnectingName(null)
       setBusy(false)
@@ -2739,7 +2741,7 @@ export function McpServersPane({ isAdmin }: { isAdmin: boolean }) {
         else await api.disconnectMcpServer(name)
         await refresh()
       } catch (e) {
-        setError(e instanceof Error ? e.message : String(e))
+        setError({ about: 'server', server: name, message: e instanceof Error ? e.message : String(e) })
       } finally {
         setBusy(false)
       }
@@ -2756,7 +2758,7 @@ export function McpServersPane({ isAdmin }: { isAdmin: boolean }) {
       else await api.setMcpServerHeaders(name, secretHeaders)
       await refresh()
     } catch (e) {
-      setError(e instanceof Error ? e.message : String(e))
+      setError({ about: 'server', server: name, message: e instanceof Error ? e.message : String(e) })
       throw e
     } finally {
       setBusy(false)
@@ -2770,7 +2772,7 @@ export function McpServersPane({ isAdmin }: { isAdmin: boolean }) {
       await api.setMcpServerScopes(name, scopes)
       await refresh()
     } catch (e) {
-      setError(e instanceof Error ? e.message : String(e))
+      setError({ about: 'server', server: name, message: e instanceof Error ? e.message : String(e) })
       throw e
     } finally {
       setBusy(false)
@@ -2784,7 +2786,7 @@ export function McpServersPane({ isAdmin }: { isAdmin: boolean }) {
       await api.removeMcpServerScopes(name)
       await refresh()
     } catch (e) {
-      setError(e instanceof Error ? e.message : String(e))
+      setError({ about: 'server', server: name, message: e instanceof Error ? e.message : String(e) })
     } finally {
       setBusy(false)
     }
@@ -2797,7 +2799,7 @@ export function McpServersPane({ isAdmin }: { isAdmin: boolean }) {
       await api.setMcpServerClient(name, clientId, clientSecret)
       await refresh()
     } catch (e) {
-      setError(e instanceof Error ? e.message : String(e))
+      setError({ about: 'server', server: name, message: e instanceof Error ? e.message : String(e) })
       throw e
     } finally {
       setBusy(false)
@@ -2811,7 +2813,7 @@ export function McpServersPane({ isAdmin }: { isAdmin: boolean }) {
       await api.removeMcpServerClient(name)
       await refresh()
     } catch (e) {
-      setError(e instanceof Error ? e.message : String(e))
+      setError({ about: 'server', server: name, message: e instanceof Error ? e.message : String(e) })
       throw e
     } finally {
       setBusy(false)
@@ -2832,7 +2834,7 @@ export function McpServersPane({ isAdmin }: { isAdmin: boolean }) {
         else await api.removeMcpServerHeaders(name)
         await refresh()
       } catch (e) {
-        setError(e instanceof Error ? e.message : String(e))
+        setError({ about: 'server', server: name, message: e instanceof Error ? e.message : String(e) })
       } finally {
         setBusy(false)
       }
@@ -2858,12 +2860,6 @@ export function McpServersPane({ isAdmin }: { isAdmin: boolean }) {
         </p>
       </header>
 
-      {error && (
-        <div className="mcp-error" role="alert">
-          {error}
-        </div>
-      )}
-
       {servers.length > 0 && (
         <section className="mcp-section">
           <h3 className="mcp-h">
@@ -2877,6 +2873,7 @@ export function McpServersPane({ isAdmin }: { isAdmin: boolean }) {
                 isAdmin={isAdmin}
                 busy={busy}
                 isConnecting={connectingName === server.name}
+                error={error?.about === 'server' && error.server === server.name ? error.message : null}
                 onToggle={toggle}
                 onRemove={remove}
                 onConnect={connect}
@@ -3017,6 +3014,11 @@ export function McpServersPane({ isAdmin }: { isAdmin: boolean }) {
                       server&apos;s row.
                     </p>
                   )}
+                </div>
+              )}
+              {error?.about === 'customForm' && (
+                <div className="mcp-error" role="alert">
+                  {error.message}
                 </div>
               )}
               <div>
@@ -3200,6 +3202,7 @@ function McpServerRow({
   isAdmin,
   busy,
   isConnecting,
+  error,
   onToggle,
   onRemove,
   onConnect,
@@ -3215,6 +3218,7 @@ function McpServerRow({
   isAdmin: boolean
   busy: boolean
   isConnecting: boolean
+  error: string | null
   onToggle: (name: string, isEnabled: boolean) => Promise<void>
   onRemove: (name: string) => Promise<void>
   onConnect: (name: string, identityMode: string) => Promise<void>
@@ -3269,7 +3273,7 @@ function McpServerRow({
       await onSetScopes(server.name, requested)
       closeScopes()
     } catch {
-      // The pane shows the error; the ticks stay for a retry.
+      // The row shows the error; the ticks stay for a retry.
     }
   }
 
@@ -3305,7 +3309,7 @@ function McpServerRow({
         await onSetClient(server.name, id, clientSecret)
         closeClient()
       } catch {
-        // The pane shows the error; the typed client stays for a retry.
+        // The row shows the error; the typed client stays for a retry.
       }
     }
   }
@@ -3319,7 +3323,7 @@ function McpServerRow({
         await onRemoveClient(server.name)
         closeClient()
       } catch {
-        // The pane shows the error.
+        // The row shows the error.
       }
     }
   }
@@ -3331,7 +3335,7 @@ function McpServerRow({
         setAuth(EMPTY_AUTH)
         setEditingKey(false)
       } catch {
-        // The pane shows the error; the typed key stays for a retry.
+        // The row shows the error; the typed key stays for a retry.
       }
     }
   }
@@ -3614,6 +3618,11 @@ function McpServerRow({
               </div>
             </>
           )}
+        </div>
+      )}
+      {error && (
+        <div className="mcp-error" role="alert">
+          {error}
         </div>
       )}
     </div>
