@@ -546,7 +546,8 @@ A run that the conversation started can report its status: see
 [Report status](writing-an-app.md#report-status). The page shows the status as a
 message of its own and draws its blocks as an app page draws them. Druks does not
 record which message started the run. The page places the status by time: after
-each turn that started at or before the run. Each report replaces the status. The
+each turn that started at or before the run. In a chat that Druks made for a
+workflow, the status is below the first message. Each report replaces the status. The
 page adds no message. While the run waits, and after it ends, the status also shows
 where the run stands, for example "Failed.". The status stays after the run ends. A
 retry of the run keeps the status and its place. The page reads the statuses again
@@ -602,9 +603,16 @@ A workflow that no chat started gets a chat too, when it has a saved agent and
 outputs: an event, a schedule, a change of a row or a page started it. Druks makes
 a conversation with that agent for the account of the workflow. Its first message
 gives the title of the workflow, what the workflow is about, and a link to its
-page. The workflow then reports there as a workflow that a chat started, and the
-agent tells you the result. Answer there to ask the agent about it. A workflow
-that a `uses` step started gets no chat, because the step takes its outputs.
+page. A workflow on a row is about the key of that row. Each other workflow is
+about its inputs: the message gives the label and the value of each input whose
+value fits on one line of 80 characters. It gives no list, no value with fields,
+no file and no sign-in. Below that message, one [status](writing-an-app.md#report-status)
+lists the steps of the workflow: which ones are finished or skipped, which one runs,
+and which ones are not reached. Druks edits the status before each step, after
+the last one, and when the workflow waits or ends. The workflow then reports there as a workflow
+that a chat started, and the agent tells you the result. Answer there to ask the
+agent about it. A workflow that a `uses` step started gets no chat, because the
+step takes its outputs.
 
 When Slack is connected and you signed in to Slack, the first message goes where
 your [notifications](configuration.md#notifications) go: your notification

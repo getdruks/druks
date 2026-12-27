@@ -1083,6 +1083,33 @@ the first, so `enrich` knows what `scout` found. A step that must start fresh
 names another instruction. The call waits for quota as each instruction call
 does.
 
+The page of a run with no record also shows the steps of the workflow, in the
+order of the file. Each step has one state:
+
+| State | When |
+| --- | --- |
+| Finished | The step saved its answer, or a person answered its `ask`. |
+| Skipped | Its `needs`, its `when` or its `actor` skipped the step. The step where a workflow finished early is also skipped: an `ask` with nothing to ask, or a wait for a sign-in that a person stopped. |
+| Running | The workflow runs and is at this step. |
+| Waiting | The workflow waits at this step for a person. |
+| Failed | The workflow failed in this step. The step shows why. |
+| Cancelled | The workflow was cancelled at this step. |
+| Not reached | The workflow did not get to this step. |
+
+A step shows each value that it gave, and each try of a step with `repeat`. A
+text of more than one line opens under its label, and so does a list of such
+texts. A `text` answer that the page shows in full is not shown again in its
+step. A `uses` step on a Workflow file shows each workflow that it started, with
+a link to its page and, with `forEach`, its item. It also shows each start of
+`forEach` that Druks refused, with the reason. A step that an agent answers shows the transcript of each of its calls.
+After a request for changes, the steps that the workflow does again show only
+what they do now. A workflow that failed outside a step shows why above the
+steps.
+
+Druks reads the steps from the file as it is now, and matches each step by its
+name. So, after a change of the file, a workflow that ended before the change
+shows a step with a new name as not reached.
+
 A `uses` step runs a Step file inside the run, as one step. A Step file holds
 a step that two or more workflows use: a script in `run`, or a `prompt` with
 its `skills`. It brings its own `secrets` and outputs:

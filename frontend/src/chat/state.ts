@@ -191,14 +191,15 @@ export function savedReplyRows(message: Message): ReplyRow[] {
   return rows
 }
 
-/** The turns and the run statuses in page order. A status follows each turn that started at or before its run. */
+/** The turns and the run statuses in page order. A status follows each turn that started at or before its run. The chat that Druks makes for a workflow opens with a message of the agent, which Druks writes after the workflow started. No status comes before that message. */
 export function threadRows(messages: Message[], statuses: RunStatus[]): ThreadRow[] {
   const waiting = statuses.toSorted((left, right) =>
     Date.parse(left.startedAt) - Date.parse(right.startedAt) || left.id.localeCompare(right.id))
   const rows: ThreadRow[] = []
   for (const message of messages) {
     if (message.role === 'assistant' && message.replyTo) continue
-    while (waiting.length > 0 && Date.parse(waiting[0]!.startedAt) < Date.parse(message.createdAt)) {
+    const opensChat = rows.length === 0 && message.role === 'assistant'
+    while (!opensChat && waiting.length > 0 && Date.parse(waiting[0]!.startedAt) < Date.parse(message.createdAt)) {
       rows.push({ type: 'status', status: waiting.shift()! })
     }
     rows.push({ type: 'turn', message })

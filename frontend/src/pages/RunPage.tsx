@@ -1,16 +1,20 @@
 import { useQuery } from '@tanstack/react-query'
-import { useEffect } from 'react'
-import { useLocation } from 'wouter'
+import { Fragment, useEffect, useState } from 'react'
+import { Link, useLocation } from 'wouter'
 
-import { api, ApiError } from '../api/client'
-import type { ArtifactDescriptor } from '../api/types'
+import { api, ApiError, subjectApi } from '../api/client'
+import type { AgentCallSummary, ArtifactDescriptor, RunDetail, RunStep } from '../api/types'
 import { getAppUI } from '../apps/registry'
 import { Markdown } from '../components/Markdown'
 import { Page } from '../components/Page'
 import { queryGate } from '../components/QueryGate'
+import { RunTranscript } from '../components/RunTranscript'
+import { StatusGlyph } from '../components/StatusGlyph'
+import { relTimeFromIso } from '../lib/format'
 import { isActiveRun } from '../lib/states'
-import { workflowLabel } from '../lib/workflows'
+import { LOOKS, STEP_LOOKS, workflowLabel } from '../lib/workflows'
 import { RunBlock } from '../components/RunBlock'
+import '../workflows.css'
 
 // A run opens on its work item's page when its app has one; any other run renders here.
 export function RunPage({ id }: { id: string }) {
@@ -44,8 +48,18 @@ export function RunPage({ id }: { id: string }) {
         run={data!.run}
         newest
         selected={false}
+        failureBelow={data!.steps.some((step) => step.error)}
+        callBelow={data!.steps.some((step) => step.agentCalls.includes(data!.run.agentCalls.at(-1)?.id ?? ''))}
         onRetried={(runId) => navigate(`/runs/${runId}`)}
       />
+      {data!.steps.length > 0 && (
+        <section className="review-artifact" aria-label="Steps">
+          <div className="review-artifact-title">Steps</div>
+          <ol className="run-steps">
+            {data!.steps.map((step) => <Step key={step.name} step={step} detail={data!} />)}
+          </ol>
+        </section>
+      )}
       {Object.entries(data!.texts).map(([name, text]) => (
         <section className="review-artifact" aria-label={workflowLabel(name)} key={name}>
           <div className="review-artifact-title">{workflowLabel(name)}</div>
@@ -54,6 +68,85 @@ export function RunPage({ id }: { id: string }) {
       ))}
       {data!.documents.map((document) => <Document key={document.id} document={document} />)}
     </Page>
+  )
+}
+
+/** The words of a value. A list of long texts, such as the answers of the runs that a step
+ * started, keeps each text apart. */
+function wordsOf(value: unknown): string {
+  if (typeof value === 'string') return value
+  if (!Array.isArray(value)) return JSON.stringify(value)
+  const items = value.map(wordsOf)
+  return items.join(items.some((item) => item.includes('\n')) ? '\n\n---\n\n' : ', ')
+}
+
+/** A step of the run: its state, why it failed, what it gave, the runs that it started, and
+ * the transcript of each of its agent calls. A text of the run shows in full below the
+ * steps, so it does not show here. A try that gave another text shows it. Each other text
+ * of more than one line opens under its label. */
+function Step({ step, detail }: { step: RunStep; detail: RunDetail }) {
+  const [look, Icon, word] = STEP_LOOKS[step.state]
+  // A step that repeats gave its values once for each try.
+  const answers = step.tries.length > 1 ? step.tries : [step.gave]
+  const values = answers.flatMap((answer, index) =>
+    Object.entries(answer)
+      .filter(([name, value]) => value != null && value !== detail.texts[name])
+      .map(([name, value]): [string, string] =>
+        [`${answers.length > 1 ? `Try ${index + 1}: ` : ''}${workflowLabel(name)}`, wordsOf(value)]))
+  const lines = values.filter(([, line]) => !line.includes('\n'))
+  const texts = values.filter(([, text]) => text.includes('\n'))
+  const calls = detail.run.agentCalls.filter((call) => step.agentCalls.includes(call.id))
+  return (
+    <li>
+      <span className={`wf-state wf-state--${look}`}><Icon size={16} aria-hidden /></span>
+      <div>
+        <strong>{workflowLabel(step.name)}</strong> <span className="dim">{word}</span>
+        {step.error && <div className="ins-fail"><div className="ins-fail-body">{step.error}</div></div>}
+        {lines.length > 0 && (
+          <dl>
+            {lines.map(([label, line]) => <Fragment key={label}><dt>{label}</dt><dd>{line}</dd></Fragment>)}
+          </dl>
+        )}
+        {texts.map(([label, text]) => (
+          <details key={label}><summary>{label}</summary><Markdown source={text} /></details>
+        ))}
+        {step.runs.length > 0 && (
+          <ul>
+            {step.runs.map((started, index) => {
+              const name = started.item == null ? 'Run' : wordsOf(started.item)
+              return (
+                <li key={started.run ?? index}>
+                  {started.state && <StatusGlyph state={started.state} />}
+                  {started.run ? <Link className="ins-link" href={`/runs/${started.run}`}>{name}</Link> : <span>{name}</span>}
+                  {started.reason && <span className="wf-bad">Did not start: {started.reason}</span>}
+                  {started.state && <span className="dim">{LOOKS[started.state][2]}</span>}
+                </li>
+              )
+            })}
+          </ul>
+        )}
+        {calls.map((call) => <StepCall key={call.id} call={call} />)}
+      </div>
+    </li>
+  )
+}
+
+function StepCall({ call }: { call: AgentCallSummary }) {
+  const [open, setOpen] = useState(false)
+  return (
+    <>
+      <button
+        type="button"
+        className="ins-run-link subject-run-more druks-button druks-button--quiet druks-button--compact"
+        aria-expanded={open}
+        onClick={() => setOpen(!open)}
+      >
+        {open ? '▾' : '▸'} transcript <span className="dim">{relTimeFromIso(call.startedAt)}</span>
+      </button>
+      {open && (
+        <RunTranscript basePath={subjectApi.transcriptBase(call.id)} isLive={call.status === 'running'} />
+      )}
+    </>
   )
 }
 

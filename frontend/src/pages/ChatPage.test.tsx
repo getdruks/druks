@@ -1026,6 +1026,15 @@ describe('Run statuses', () => {
     expect(within(screen.getAllByRole('article')[0]!).getByText('I started the summary.')).toBeTruthy()
   })
 
+  it('keeps the status of a workflow below the first message of the chat that Druks made for it', async () => {
+    const first: Message = { ...message, id: '9', role: 'assistant', body: 'Review a push', state: null, replyTo: null }
+    vi.mocked(chatApi.get).mockResolvedValue({ ...thread, messages: [first] })
+    vi.mocked(chatApi.listStatuses).mockResolvedValue([runStatus([markdown('Steps')], { startedAt: '2026-09-18T10:23:59Z' })])
+    await open()
+
+    expect(shown()).toEqual(['Agent message', 'Steps'])
+  })
+
   it('changes one status in place as the run reports and fails', async () => {
     const failed: Block = { block: 'callout', tone: 'danger', title: '', text: 'Failed.', controls: [] }
     vi.mocked(chatApi.listActiveRuns).mockResolvedValue([reportedRun, unreportedRun])

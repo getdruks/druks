@@ -160,6 +160,34 @@ class WorkflowRunPage(Schema):
     next_cursor: str | None
 
 
+class StartedRun(Schema):
+    """A run that a ``uses`` step started, or a start that Druks refused. ``item`` is the
+    item of ``forEach`` that the run is for. A refused start has a ``reason`` and no run.
+    A run that the caller cannot see has no ``run`` and no ``state``."""
+
+    item: pydantic.JsonValue = None
+    run: str | None = None
+    state: RunState | None = None
+    reason: str | None = None
+
+
+class RunStep(Schema):
+    """A step of a run of a manifest file. ``gave`` holds each value that the step wrote,
+    by name, and ``tries`` what each try of a ``repeat`` step gave. ``error`` is the
+    failure of the run, on the step that failed. ``agent_calls`` holds the id of each call
+    of an agent in the step, oldest first."""
+
+    name: str
+    state: Literal[
+        "finished", "skipped", "running", "waiting", "failed", "cancelled", "not_reached"
+    ]
+    error: str | None
+    agent_calls: list[str]
+    gave: dict[str, pydantic.JsonValue] = {}
+    tries: list[dict[str, pydantic.JsonValue]] = []
+    runs: list[StartedRun] = []
+
+
 class WorkflowProblem(Schema):
     """``path`` names the key that is wrong, such as ``steps.0.run``. It is ``None`` when
     the problem is in another file or the text is no YAML."""

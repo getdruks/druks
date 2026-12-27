@@ -1,3 +1,5 @@
+import re
+
 from jinja2 import TemplateError
 
 # A length or a count that Postgres and Python both hold.
@@ -68,3 +70,14 @@ SIGN_INS_URL = "/settings/connections?tab=services"
 TIME_LIMIT = 60
 # What a cell and the page of a row show for a file that someone deleted.
 FILE_GONE = "The file is gone."
+# The state of the step that a run is at, by the state of the run, when the step has no
+# checkpoint. A step with a script has none before its end.
+STEP_STATES = {"running": "running", "parked": "waiting", "cancelled": "cancelled"}
+# The same for a step with a checkpoint. Only such a step failed. A finished run did not
+# end the step when the step had nothing to ask, or when a person stopped the run there.
+BEGUN_STEP_STATES = STEP_STATES | {"failed": "failed", "finished": "skipped"}
+# The longest value of an input that the first message of the chat of a run names.
+LINE_LENGTH = 80
+# A value that is one web address, which can be the address of a Markdown link as it is.
+# Markdown takes an escape in a bare address as part of the address.
+WEB_ADDRESS = re.compile(r"https?://[^\s<>()\\]+")

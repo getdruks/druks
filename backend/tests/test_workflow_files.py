@@ -18,9 +18,11 @@ from druks.accounts.models import Account
 from druks.apps import App, loader
 from druks.durable import Run, engine
 from druks.durable.dbos_state import workflow_status
+from druks.manifests import spec
 from druks.manifests.datastructures import WatchedCard
 from druks.manifests.exceptions import WatcherNotConnectedError
 from druks.manifests.routes import router
+from druks.manifests.steps import get_input_lines
 from druks.manifests.workflow_map import get_workflow_map
 from druks.manifests.workflow_pages import list_texts
 from druks.registry import app_registry, event_registry, get_workflow, service_registry
@@ -1027,27 +1029,48 @@ async def test_the_page_says_at_which_step_a_run_is(manifests, druks_db, monkeyp
     admin = await Account.get_or_create(druks_db, "admin@example.com")
     (manifests / "say-hello-once.yaml").write_text(HELLO)
     (manifests / "sweep.yaml").write_text(
-        SWEEP.replace("steps:", "steps:\n  - {name: first, uses: say-hello-once}")
+        SWEEP.replace(
+            "steps:",
+            "inputs:\n  - {name: topic, type: text, optional: true}\n"
+            "steps:\n  - {name: first, uses: say-hello-once}",
+        )
+        + "  - {name: approve, ask: [topic], requestChanges: first}\n"
     )
     loader.load_installed_apps()
+    # The page reads the inputs of the last run, and no DBOS runs here.
+    monkeypatch.setattr(DBOS, "list_workflows_async", AsyncMock(return_value=[]))
     at_hello = await seed_run(druks_db, kind="nightly-sweep-repos", account_id=admin.id)
-    between = await seed_run(druks_db, kind="nightly-sweep-repos", account_id=admin.id)
     at_first_again = await seed_run(druks_db, kind="nightly-sweep-repos", account_id=admin.id)
-    first = [("first.read", {"workflow": {}}), ("first", {}), ("first.write", None)]
-    hello = [("hello.read", {"workflow": {}}), ("hello", {}), ("hello.write", None)]
+    at_approve = await seed_run(druks_db, kind="nightly-sweep-repos", account_id=admin.id)
+    step = "nightly-sweep-repos.step."
+    first = [(f"{step}first", {}), (f"{step}first.write", {"answer": {}})]
+    hello = [(f"{step}hello", {}), (f"{step}hello.write", {"answer": {}})]
     done = {
-        # The call of an agent has checkpoints of its own after the read.
-        at_hello.id: [*first, hello[0], ("sandbox", "box")],
-        between.id: first,
-        # After a request for changes, the run does the steps again.
-        at_first_again.id: [*first, *hello, first[0]],
+        # A step that runs a script has no checkpoint before the script ends.
+        at_hello.id: first,
+        # After a request for changes, the run does the steps from the named step again.
+        at_first_again.id: [
+            *first,
+            *hello,
+            (f"{step}approve.read", {"workflow": {}}),
+            ("run.running", None),
+            ("changes.requested", None),
+        ],
+        # The file got the step ``first`` after the run went past its place.
+        at_approve.id: [*hello, (f"{step}approve.read", {"workflow": {}})],
     }
     monkeypatch.setattr(
         DBOS,
         "list_workflow_steps_async",
         AsyncMock(
             side_effect=lambda run_id: [
-                {"function_name": f"nightly-sweep-repos.step.{name}", "output": output}
+                {
+                    "function_name": name,
+                    "output": output,
+                    "error": None,
+                    "child_workflow_id": None,
+                    "started_at_epoch_ms": 0,
+                }
                 for name, output in done[run_id]
             ]
         ),
@@ -1056,7 +1079,27 @@ async def test_the_page_says_at_which_step_a_run_is(manifests, druks_db, monkeyp
     async with read_page_as(admin) as client:
         page = (await client.get("/api/workflows/nightly-sweep-repos")).json()
 
-    assert page["currentSteps"] == {at_hello.id: "hello", at_first_again.id: "first"}
+    assert page["currentSteps"] == {
+        at_hello.id: "hello",
+        at_first_again.id: "first",
+        at_approve.id: "approve",
+    }
+
+
+def test_the_first_message_of_a_chat_shows_the_inputs_that_fit_on_one_line_word_for_word():
+    types = {"title": "text", "number": "number", "body": "markdown", "scan": "file"}
+    types |= {"url": "text", "draft": "boolean"}
+    inputs = [spec.Field(name=name, type=type_) for name, type_ in types.items()]
+    values = {"title": "Fix [it](http://x)", "number": 7, "body": "One\nTwo", "scan": "file-1"}
+    values |= {"url": "https://github.com/acme/my_repo/pull/7", "draft": False}
+
+    assert get_input_lines(inputs, values) == {
+        "Title": r"Fix \[it\](http://x)",
+        "Number": "7",
+        # An escape in a bare web address is a part of the address to Markdown.
+        "Url": r"[https://github.com/acme/my\_repo/pull/7](https://github.com/acme/my_repo/pull/7)",
+        "Draft": "No",
+    }
 
 
 async def test_the_page_and_the_check_name_the_step_files_of_a_workflow(manifests, druks_db):

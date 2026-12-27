@@ -1416,10 +1416,13 @@ async def finish_turn(
     await reset_live_stream(conversation.id)
 
 
-async def start_workflow_conversation(workflow_id: str, agent_id: str) -> str:
+async def start_workflow_conversation(
+    workflow_id: str, agent_id: str, inputs: dict[str, str]
+) -> str:
     """Make the conversation of a run that no chat started, with the agent of its
     workflow, and return its id. Its first message gives the title of the workflow, what
-    the run is about, and the page of the run. Where the channel of the account's
+    the run is about, and the page of the run. A run with no key is about ``inputs``, the
+    inputs of the run that fit on one line, by label. Where the channel of the account's
     notifications can reach the person, the conversation is a thread under that message
     there. Otherwise it is a web conversation.
 
@@ -1435,7 +1438,13 @@ async def start_workflow_conversation(workflow_id: str, agent_id: str) -> str:
         )
         conversation.kind = ConversationKind.WORKFLOW
         conversation.title = run.label
-        body = ui.Card(title=run.label, description=run.subject_key or "").to_markdown()
+        # A run with a key is about that key.
+        named = {} if run.subject_key else inputs
+        body = ui.Card(
+            title=run.label,
+            description=run.subject_key or "",
+            blocks=[ui.Facts([ui.Fact(label, value) for label, value in named.items()])],
+        ).to_markdown()
         if link := run.get_link():
             body += f"\n\n[Open the run]({link})"
         # The message is the assistant's. ``Conversation.create`` saves a body as the person's.

@@ -5,7 +5,7 @@ import { Router } from 'wouter'
 import { memoryLocation } from 'wouter/memory-location'
 
 import { api, ApiError } from '../api/client'
-import type { RunDetail } from '../api/types'
+import type { RunDetail, RunStep } from '../api/types'
 import { registerAppUI } from '../apps/registry'
 import { RunPage } from './RunPage'
 
@@ -30,7 +30,9 @@ const failed: RunDetail = {
   },
   documents: [],
   texts: {},
+  steps: [],
 }
+const step: Omit<RunStep, 'name'> = { state: 'finished', error: null, agentCalls: [], gave: {}, tries: [], runs: [] }
 
 function mount() {
   const location = memoryLocation({ path: '/runs/run-1', record: true })
@@ -73,6 +75,63 @@ it('shows the text answers of the steps of the run', async () => {
   mount()
   const answer = await screen.findByRole('region', { name: 'Daily tip' })
   expect(answer.querySelector('code')?.textContent).toBe('collections.Counter')
+})
+
+it('shows each step of the run with its state and what it gave', async () => {
+  getRun.mockResolvedValue({
+    ...failed,
+    texts: { daily_tip: 'Count the words.', build: 'DONE' },
+    steps: [
+      { ...step, name: 'count_words', gave: { words: 12, daily_tip: 'Count the words.' } },
+      { ...step, name: 'check_build', gave: { build: 'DONE' }, tries: [{ build: 'QUEUE' }, { build: 'DONE' }] },
+      { ...step, name: 'send_digest', state: 'skipped' },
+      { ...step, name: 'close_issue', state: 'not_reached' },
+    ],
+  })
+  mount()
+  const steps = Array.from((await screen.findByRole('region', { name: 'Steps' })).querySelectorAll('ol > li'))
+  expect(steps.map((one) => one.textContent)).toEqual([
+    'Count words FinishedWords12', 'Check build FinishedTry 1: BuildQUEUE', 'Send digest Skipped', 'Close issue Not reached',
+  ])
+})
+
+it('keeps the long texts of a list apart under the name of the value', async () => {
+  getRun.mockResolvedValue({
+    ...failed,
+    steps: [{ ...step, name: 'review', gave: { teams: ['design', 'security'], findings: ['# One\n\nAll good.', '# Two\n\nA bug.'] } }],
+  })
+  mount()
+  const steps = await screen.findByRole('region', { name: 'Steps' })
+  expect(steps.querySelector('dd')?.textContent).toBe('design, security')
+  const findings = steps.querySelector('details')!
+  expect(findings.querySelector('summary')?.textContent).toBe('Findings')
+  expect(Array.from(findings.querySelectorAll('h1')).map((title) => title.textContent)).toEqual(['One', 'Two'])
+})
+
+it('shows why the run failed one time, at the step that failed', async () => {
+  getRun.mockResolvedValue({
+    ...failed, steps: [{ ...step, name: 'send_digest', state: 'failed', error: 'the disk is full' }],
+  })
+  mount()
+  const steps = await screen.findByRole('region', { name: 'Steps' })
+  expect(steps.textContent).toContain('the disk is full')
+  expect(screen.getAllByText('the disk is full')).toHaveLength(1)
+})
+
+it('links each run that a step started and says why a start did not happen', async () => {
+  getRun.mockResolvedValue({
+    ...failed,
+    steps: [{
+      ...step, name: 'review_teams', state: 'running',
+      runs: [
+        { item: 'design', run: 'run-7', state: 'running', reason: null },
+        { item: 'security', run: null, state: null, reason: 'The account cannot use the workflow.' },
+      ],
+    }],
+  })
+  mount()
+  expect((await screen.findByRole('link', { name: 'design' })).getAttribute('href')).toBe('/runs/run-7')
+  expect(screen.getByText('security').parentElement!.textContent).toContain('The account cannot use the workflow.')
 })
 
 it('opens the new run after a retry', async () => {

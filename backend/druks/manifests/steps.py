@@ -3,7 +3,9 @@ of a run, ``<kind>.run.values``, reads the values that each step reads as ``work
 so a replay reads the same values. A run of a workflow with an ``agent`` then finds that
 saved agent in ``<kind>.run.agent``, so a replay and a retry keep the agent. When the
 workflow has outputs, and the run has no conversation and no caller, the body then starts
-a chat with the agent in ``chat.start_workflow_conversation``. A run with a
+a chat with the agent in ``chat.start_workflow_conversation``. Before each step and after
+the last one, such a run shows its steps as its status in that chat, in a checkpoint
+``report``. A run with a
 repository then reads the commit that it works at in ``<kind>.run.repository``, as
 ``pin_repository`` says. A step is two
 checkpoints of the run: ``<kind>.step.<name>``, which fills its values and runs its
@@ -524,6 +526,9 @@ def declare_steps(
         await start_from_run(self, read["starts"])
         # Each agent step of the run reads the agent, on each replay too.
         self.agent_id = None
+        # Only the start of a run gives it a conversation, so a replay and a retry make
+        # the same choice here.
+        has_status = False
         if workflow.agent:
             self.agent_id = await getattr(self, "run.agent")(values)
             # The page of an agent reads which workflows worked as the agent.
@@ -533,11 +538,13 @@ def declare_steps(
             # The agent tells the outputs to the person of the run. A run that a chat
             # started has its conversation. The caller of a called run takes its outputs.
             if workflow.outputs and not self.conversation_id and not self._is_called:
+                has_status = True
                 self.conversation_id = await DBOS.run_step_async(
                     StepOptions(name="chat.start_workflow_conversation"),
                     start_workflow_conversation,
                     self.workflow_id,
                     self.agent_id,
+                    get_input_lines(workflow.inputs, values),
                 )
         pin = None
         if repository_field or repository_input:
@@ -555,11 +562,19 @@ def declare_steps(
         held = {entry.name: values[entry.name] for entry in workflow.inputs}
         # The step that gave each value last, by the name of the value.
         given_by = {}
+        # What the status in the chat says of each step that ended, by the name of the step.
+        ended = {}
         is_stopped = False
         position = 0
         while position < len(workflow.steps):
             workflow_step = workflow.steps[position]
             position += 1
+            if has_status:
+                # After a request for changes, the steps from the named step are not finished.
+                ended = {name: ended[name] for name in step_names[: position - 1]}
+                running = {workflow_step.name: ui.StatusValue("running", tone="active")}
+                await report_steps(self, workflow.steps, ended | running)
+            ended[workflow_step.name] = ui.StatusValue("finished", tone="success")
             # What each value that the step gave before a request for changes falls back to
             # when the new answer leaves it out: the input of that name, or nothing.
             fallbacks = {
@@ -588,6 +603,7 @@ def declare_steps(
                         if not is_empty(shown[name])
                     ]
                     if not (questions or blocks or editable_texts):
+                        ended[workflow_step.name] = ui.StatusValue("skipped")
                         break
                     request = {
                         "presentation": "in_app",
@@ -647,6 +663,7 @@ def declare_steps(
                     result = await runs[workflow_step.name](self, values, fallbacks)
                 except StepStoppedError as stopped:
                     await announce_stop(self, workflow_step.name, stopped.answered_by)
+                    ended[workflow_step.name] = ui.StatusValue("skipped")
                     is_stopped = True
                     break
             answer = result["answer"] if result else {}
@@ -655,12 +672,15 @@ def declare_steps(
                 name: giver for name, giver in given_by.items() if name not in fallbacks
             } | dict.fromkeys(answer, workflow_step.name)
             if not result:
+                ended[workflow_step.name] = ui.StatusValue("skipped")
                 await self._announce(
                     "step.skipped", {"summary": workflow_step.name}, is_feed_only=True
                 )
             elif workflow_step.announce:
                 summary = await getattr(self, f"step.{workflow_step.name}.announce")(values)
                 await self.announce("step.announced", step=workflow_step.name, summary=summary)
+        if has_status:
+            await report_steps(self, workflow.steps, ended)
         if workflow.runs.skip_unchanged and pin:
             await getattr(self, "run.version")(pin["repo"], pin["commit"])
         outputs = {
@@ -2030,6 +2050,40 @@ async def continue_waiting_runs(name: str, /, **published) -> None:
             if run.workflow and run.app in published["apps"]:
                 # A round that the person answered at the same moment goes on already.
                 await run.resume(action="continue", answered_by=account.username)
+
+
+def get_input_lines(inputs: list[spec.Field], values: dict) -> dict[str, str]:
+    """The value of each of ``inputs`` that fits on one line, as Markdown that shows it word
+    for word, by the label of the input. A web address is a link to itself. A yes or no
+    reads "Yes" or "No", as in a question. The value of a file or of a sign-in is an id,
+    which names nothing to a person, so it is none of them."""
+    ids = {"file"} | {service.slug for service in registry.service_registry.declared()}
+    lines = {}
+    for entry in inputs:
+        value = values[entry.name]
+        if entry.type not in ids and type(value) in (str, int, float, bool):
+            line = str(value)
+            if entry.type == "boolean":
+                line = "Yes" if value else "No"
+            if line and "\n" not in line and len(line) <= constants.LINE_LENGTH:
+                shown = pages.escape_markdown(line)
+                if constants.WEB_ADDRESS.fullmatch(line):
+                    shown = f"[{shown}]({line})"
+                lines[entry.get_label()] = shown
+    return lines
+
+
+async def report_steps(
+    run: Workflow, steps: list[spec.WorkflowStep], statuses: dict[str, ui.StatusValue]
+) -> None:
+    """Show ``steps`` as the status of ``run``. ``statuses`` gives the status of each step
+    that ``run`` began, by its name."""
+    not_reached = ui.StatusValue("not reached")
+    shown = [
+        ui.ProgressStep(label=step.get_label(), status=statuses.get(step.name, not_reached))
+        for step in steps
+    ]
+    await run.report([ui.Progress("Steps", steps=shown)])
 
 
 async def announce_stop(run: Workflow, step_name: str, answered_by: str) -> None:

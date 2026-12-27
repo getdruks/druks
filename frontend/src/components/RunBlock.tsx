@@ -16,12 +16,18 @@ export function RunBlock({
   newest,
   selected,
   expected,
+  failureBelow,
+  callBelow,
   onRetried,
 }: {
   run: RunSummary
   newest: boolean
   selected: boolean
   expected?: string
+  /** The page shows why the run failed below the block, at the step that failed. */
+  failureBelow?: boolean
+  /** The page shows the last agent call below the block, at the step that made it. */
+  callBelow?: boolean
   onRetried?: (runId: string) => void
 }) {
   const ask = run.state === 'parked' ? run.inputRequest : null
@@ -75,7 +81,7 @@ export function RunBlock({
           </div>
         </div>
       )}
-      {run.state === 'failed' && run.failure && (
+      {run.state === 'failed' && run.failure && !failureBelow && (
         <div className="ins-fail">
           <div className="ins-fail-k">
             <span>✕</span> failed
@@ -83,7 +89,7 @@ export function RunBlock({
           <div className="ins-fail-body">{run.failure}</div>
         </div>
       )}
-      {call && (
+      {call && !callBelow && (
         <button
           type="button"
           className="ins-run-link subject-run-more druks-button druks-button--quiet druks-button--compact"

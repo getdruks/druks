@@ -356,6 +356,31 @@ export interface RunDetail {
   documents: ArtifactDescriptor[]
   // The text answers of the run's steps, by name. Only a run of a manifest file has them.
   texts: Record<string, string>
+  // The steps of the run, in the order of the file. Only a run of a manifest file has them.
+  steps: RunStep[]
+}
+
+// A run that a step started, or a start that Druks refused, which has a reason and no
+// run. ``item`` is the item of ``forEach``. A run that the caller cannot see has no id
+// and no state.
+export interface StartedRun {
+  item: unknown
+  run: string | null
+  state: RunState | null
+  reason: string | null
+}
+
+// A step of a run of a manifest file. ``gave`` holds each value that the step wrote, and
+// ``tries`` what each try of a step that repeats gave. ``error`` is why the run failed, on
+// the step that failed.
+export interface RunStep {
+  name: string
+  state: 'finished' | 'skipped' | 'running' | 'waiting' | 'failed' | 'cancelled' | 'not_reached'
+  error: string | null
+  agentCalls: string[]
+  gave: Record<string, unknown>
+  tries: Record<string, unknown>[]
+  runs: StartedRun[]
 }
 
 // One row of the active board. It holds the subject summary and the lifecycle status.

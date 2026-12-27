@@ -1,9 +1,9 @@
-import { CircleCheck, CircleDot, CircleHelp, CircleSlash, CircleX, Clock, Play, Zap } from 'lucide-react'
+import { Circle, CircleCheck, CircleDot, CircleHelp, CircleMinus, CircleSlash, CircleX, Clock, Play, Zap } from 'lucide-react'
 
 import { appHome } from '../apps/registry'
 import { api } from '../api/client'
 import { cronWords } from './cron'
-import type { AgentListEntry, MappedWorkflow, RunState, WorkflowEvents, WorkflowMap, WorkflowMapPart, WorkflowRow, WorkflowRun } from '../api/types'
+import type { AgentListEntry, MappedWorkflow, RunState, RunStep, WorkflowEvents, WorkflowMap, WorkflowMapPart, WorkflowRow, WorkflowRun } from '../api/types'
 
 const capitalize = (words: string) => words.charAt(0).toUpperCase() + words.slice(1)
 export const uncapitalize = (words: string) => words.charAt(0).toLowerCase() + words.slice(1)
@@ -103,6 +103,16 @@ export const LOOKS: Record<RunState, [string, typeof CircleCheck, string]> = {
   failed: ['failed', CircleX, 'Failed'],
   orphaned: ['failed', CircleX, 'Failed'],
   cancelled: ['none', CircleSlash, 'Cancelled'],
+}
+
+export const STEP_LOOKS: Record<RunStep['state'], [string, typeof CircleCheck, string]> = {
+  finished: LOOKS.finished,
+  skipped: ['none', CircleMinus, 'Skipped'],
+  running: LOOKS.running,
+  waiting: LOOKS.parked,
+  failed: LOOKS.failed,
+  cancelled: LOOKS.cancelled,
+  not_reached: ['none', Circle, 'Not reached'],
 }
 
 /** The examples of New workflow. Each names an agent; the editor puts in one that the person has. */
