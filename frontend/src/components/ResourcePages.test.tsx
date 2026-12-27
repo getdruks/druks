@@ -82,6 +82,38 @@ function renderProviders(snapshot: UsageProviderSummary = usage) {
   )
 }
 
+function renderMemberProviders() {
+  const providers: Provider[] = [
+    { ...provider, signIn: 'token' },
+    { id: 'groq', label: 'Groq', billingOptions: ['api_key'], signIn: '' },
+    { id: 'openai', label: 'OpenAI', billingOptions: ['api_key', 'subscription'], signIn: 'login' },
+  ]
+  const queryClient = new QueryClient({ defaultOptions: { queries: { retry: false } } })
+  vi.spyOn(api, 'usage').mockResolvedValue({ providers: [] })
+  vi.spyOn(api, 'usageToday').mockResolvedValue({
+    day: '2026-09-05',
+    timezone: 'UTC',
+    providers: [],
+  })
+  render(
+    <QueryClientProvider client={queryClient}>
+      <ProvidersPane
+        isAdmin={false}
+        adding={false}
+        onAddingChange={() => {}}
+        providers={providers}
+        registeredProviders={providers}
+        subscriptions={[]}
+        keys={[]}
+        catalogs={[]}
+        loading={false}
+        requestError={null}
+        onRetry={() => {}}
+      />
+    </QueryClientProvider>,
+  )
+}
+
 afterEach(() => {
   cleanup()
   vi.restoreAllMocks()
@@ -141,6 +173,28 @@ describe('Provider resource rows', () => {
     expect(await screen.findByText('Usage refresh failed.')).toBeTruthy()
     expect(screen.getByText('Weekly quota unavailable')).toBeTruthy()
     expect(screen.queryByText('No provider is configured.')).toBeNull()
+  })
+})
+
+describe('Provider rows of a member', () => {
+  it('lists each plan a member can connect, with no key or plan in place', () => {
+    renderMemberProviders()
+    for (const name of ['Anthropic', 'OpenAI']) {
+      const card = screen.getByRole('article', { name }).querySelector('.provider-summary')
+      expect(card?.textContent).toBe(`${name}Not connectedManage`)
+    }
+    expect(screen.queryByRole('article', { name: 'Groq' })).toBeNull()
+    expect(screen.queryByText('No AI provider connected')).toBeNull()
+  })
+
+  it('offers sign-in from Manage and never the key form', () => {
+    renderMemberProviders()
+    fireEvent.click(screen.getByRole('button', { name: 'Manage OpenAI' }))
+    expect(screen.getByRole('button', { name: 'Sign in with OpenAI' })).toBeTruthy()
+    fireEvent.click(screen.getByRole('button', { name: 'Manage Anthropic' }))
+    expect(screen.getByRole('button', { name: 'Paste token' })).toBeTruthy()
+    expect(screen.queryByRole('button', { name: 'Add API key' })).toBeNull()
+    expect(screen.queryByLabelText('API key')).toBeNull()
   })
 })
 

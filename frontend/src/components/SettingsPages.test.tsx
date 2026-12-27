@@ -931,6 +931,7 @@ describe('SettingsPages instructions', () => {
     fireEvent.click(buttons[0]!)
     const card = screen.getByText(label).closest('article')!
     expect(within(card).getByRole('button', { name: 'Add API key' })).toBeTruthy()
+    expect(card.querySelector('.provider-summary')?.textContent).toBe(`${label}Setup incompleteClose`)
   })
 
   it('shows the source, endpoint, and documentation before a directory key is entered', async () => {
