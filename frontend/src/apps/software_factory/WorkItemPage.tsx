@@ -132,10 +132,14 @@ const STATE_CLS: Record<RunState, string> = {
   orphaned: 'failed',
 }
 
-function statusView(status: SubjectStatus, resolution: Resolution | null): Status {
+function statusView(
+  status: SubjectStatus,
+  resolution: Resolution | null,
+  refusal?: string | null,
+): Status {
   const live = status.state === 'running' || status.state === 'parked'
   const className = status.state ? STATE_CLS[status.state] : 'cancelled'
-  return { className, label: statusLine(status, resolution), live }
+  return { className, label: statusLine(status, resolution, refusal), live }
 }
 
 const displayTokens = (n: number) => (n > 0 ? formatTokenCount(n) : '0')
@@ -168,7 +172,7 @@ function WorkItemView({ data }: { data: WorkItemDetail }) {
   const allCalls = runs.flatMap((run) => run.agentCalls)
   const totalCost = allCalls.reduce((s, c) => s + (c.costUsd ?? 0), 0)
   const totalTokens = allCalls.reduce((s, c) => s + (c.tokens?.totalTokens ?? 0), 0)
-  const status = statusView(data.status, data.summary.resolution)
+  const status = statusView(data.status, data.summary.resolution, data.summary.refusal)
 
   useTicker(status.live || runs.some(isRunning))
 

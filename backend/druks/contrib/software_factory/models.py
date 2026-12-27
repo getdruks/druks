@@ -301,6 +301,9 @@ class WorkItem(StoredSubject):
     resolution: Mapped[str | None] = mapped_column(default=None)
     # The time of the GitHub verdict, or of the cancel reaction.
     resolved_at: Mapped[datetime | None] = mapped_column(default=None)
+    # Why the last dispatch started no build. Without it, the page and the row of a build
+    # that never started show no reason.
+    refusal: Mapped[str | None] = mapped_column(default=None)
 
     @property
     def ref(self) -> str | None:
@@ -383,7 +386,17 @@ class WorkItem(StoredSubject):
         self.pr_number = None
         self.resolution = None
         self.resolved_at = None
+        self.refusal = None
         await db_session().flush()
+
+    async def refuse_attempt(self, reason: str) -> None:
+        """Keep why a dispatch started no build, and open a resolved item again. A cancelled
+        item keeps its PR: it can still be open, and its merge then settles the item."""
+        if self.resolution == Resolution.CLOSED:
+            await self.start_attempt()
+        self.resolution = None
+        self.resolved_at = None
+        await self.update(refusal=reason)
 
     async def resolve(self, resolution: Resolution, *, at: datetime) -> None:
         """End the attempt and do what its resolution requires. Only GitHub's verdict is
@@ -393,6 +406,7 @@ class WorkItem(StoredSubject):
         async with atomic():
             self.resolution = resolution
             self.resolved_at = at
+            self.refusal = None
             await db_session().flush()
             if resolution in (Resolution.MERGED, Resolution.CLOSED):
                 await self.announce(resolution, repo=self.repo, pr_number=self.pr_number)
@@ -484,6 +498,7 @@ class WorkItem(StoredSubject):
         base_pr_number: int | None = _KEEP,
         base_sha: str | None = _KEEP,
         project_id: int = _KEEP,
+        refusal: str | None = _KEEP,
     ) -> None:
         if title is not _KEEP:
             self.title = title
@@ -499,6 +514,8 @@ class WorkItem(StoredSubject):
             self.base_sha = base_sha
         if project_id is not _KEEP:
             self.project_id = project_id
+        if refusal is not _KEEP:
+            self.refusal = refusal
         await db_session().flush()
 
 

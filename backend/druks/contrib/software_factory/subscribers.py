@@ -26,6 +26,11 @@ async def new_build_claims_the_item(*, subject: WorkItem, **_: object) -> None:
     await subject.start_attempt()
 
 
+@subscribe(WorkflowEvent.RETRIED, workflow=Build)
+async def retried_build_clears_the_refusal(*, subject: WorkItem, **_: object) -> None:
+    await subject.update(refusal=None)
+
+
 @subscribe(WorkflowEvent.CANCELLED, workflow=Build)
 async def cancelled_build_settles_the_item(*, subject: WorkItem, **_: object) -> None:
     """An operator cancellation explicitly abandons the work item."""
@@ -272,8 +277,9 @@ async def done_ticket_starts_the_tickets_it_blocks(
 async def ticket_leaving_the_trigger_cancels_its_waiting_item(
     *, source: str, identifier: str, status: str, **_: object
 ) -> None:
-    """A waiting ticket that leaves the trigger status never builds. The tracker reads the
-    status again, because every GitHub label publishes a transition."""
+    """A waiting ticket that leaves the trigger status never builds. After an earlier build,
+    a ticket waits when Druks refused its last dispatch and it has no PR. The tracker reads
+    the status again, because every GitHub label publishes a transition."""
     settings = await SoftwareFactory.settings()
     trigger = settings.trigger_status
     # The board has a fixed trigger. The hidden setting can keep a value of another tracker.
@@ -283,7 +289,9 @@ async def ticket_leaving_the_trigger_cancels_its_waiting_item(
         status != trigger
         and (item := await WorkItem.get_for_ticket_key(source=source, ticket_key=identifier))
         and not item.resolution
-        and not (await item.get_status(workflow=Build)).run
+        and (
+            (item.refusal and not item.pr_number) or not (await item.get_status(workflow=Build)).run
+        )
         and (tracker := await SoftwareFactory.get_tracker(source))
     ):
         async with tracker:

@@ -69,6 +69,18 @@ describe('statusLine', () => {
   it('a resolved item renders no line — it is History’s, not the board’s', () => {
     expect(statusLine(status({ state: 'finished' }), 'merged')).toBe('')
   })
+
+  it('a build that never started says why dispatch refused it', () => {
+    expect(statusLine(status({ state: null }), null, 'github is not connected.')).toBe(
+      'github is not connected.',
+    )
+  })
+
+  it('a running build shows its agent over the refusal', () => {
+    expect(statusLine(status({ agent: 'implement' }), null, 'github is not connected.')).toBe(
+      'Implement',
+    )
+  })
 })
 
 function run(overrides: Partial<RunSummary> = {}): RunSummary {
