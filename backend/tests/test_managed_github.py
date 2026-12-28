@@ -261,11 +261,10 @@ async def test_app_calls_go_to_the_manager_with_the_instance_key_and_repo_calls_
     ]
 
 
-async def test_the_daily_check_keeps_the_installations_of_a_managed_app(managed_github, githubkit):
+async def test_the_daily_check_asks_github_nothing_about_a_managed_app(managed_github, githubkit):
     await tasks.check_service_access._function()
-    assert (await Github.get()).identity["installations"] == list(INSTALLATIONS)
     # The manager holds the App's key, so Druks does not ask GitHub about the key of the card.
-    assert githubkit.clients == [(INSTANCE_KEY, CARD_URL)]
+    assert githubkit.clients == []
 
 
 async def test_a_token_is_kept_in_the_vault_until_shortly_before_it_expires(

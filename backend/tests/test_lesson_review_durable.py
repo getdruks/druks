@@ -6,7 +6,7 @@ import pytest
 from dbos import DBOS
 from druks.accounts.models import Account
 from druks.agents.models import Agent
-from druks.chat import service
+from druks.chat import constants, service
 from druks.chat.enums import ConversationKind, MessageRole, MessageState
 from druks.chat.models import Conversation
 from druks.chat.workflows import ProposeLesson
@@ -82,7 +82,7 @@ def reviews(monkeypatch):
         return "run"
 
     monkeypatch.setattr(ProposeLesson, "start", classmethod(start))
-    monkeypatch.setattr(service, "LESSON_REVIEW_QUIET_SECONDS", QUIET_SECONDS)
+    monkeypatch.setattr(constants, "LESSON_REVIEW_QUIET_SECONDS", QUIET_SECONDS)
     return started
 
 
@@ -211,7 +211,7 @@ async def test_a_run_report_does_not_put_the_review_off(engine, reviews, monkeyp
 async def test_a_conversation_that_never_goes_quiet_gets_its_review_at_the_limit(
     engine, reviews, monkeypatch
 ):
-    monkeypatch.setattr(service, "LESSON_REVIEW_WAIT_LIMIT_SECONDS", QUIET_SECONDS * 1.5)
+    monkeypatch.setattr(constants, "LESSON_REVIEW_WAIT_LIMIT_SECONDS", QUIET_SECONDS * 1.5)
     conversation = await _conversation(engine)
     await _write(engine, conversation, "No, write them in English.")
 

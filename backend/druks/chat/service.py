@@ -93,73 +93,10 @@ from druks.user_settings.datastructures import list_efforts_down_from
 from druks.user_settings.models import InstallationSettings
 from druks.workspaces import Workspace
 
+from . import constants
 from .bots.base import Bot
 from .bots.constants import ADMIN_PROMPT, ADMIN_TOOLS, THREAD_PROMPT, THREAD_TOOLS
 from .bridge import Bridge
-from .constants import (
-    AUTH_INTERRUPTED_MESSAGE,
-    BRIDGE_SETTLED_STATUSES,
-    BROWSER_ALLOWED_MESSAGE,
-    BROWSER_CARD_PAGE,
-    CANCEL_TURNS_WORKFLOW,
-    CANCELLED_MESSAGE,
-    CHAT_KEY_NAME,
-    CONFIRMATIONS,
-    CONVERSATION_HEADER,
-    DELIVER_REPLY_WORKFLOW,
-    DELIVERY_FAILED_MESSAGE,
-    FAILURE_MESSAGE,
-    INTERNAL_MESSAGES_PROMPT,
-    INTERRUPTED_MESSAGE,
-    LESSON_ACCEPT_QUESTION,
-    LESSON_ACCEPTED_MESSAGE,
-    LESSON_DECIDED_MESSAGE,
-    LESSON_DECLINED_MESSAGE,
-    LESSON_NOTICE_CLAIM_KEY,
-    LESSON_NOTICE_CLAIM_SECONDS,
-    LESSON_NOTICE_MESSAGE,
-    LESSON_ON_PAGE_MESSAGE,
-    LESSON_OUTSIDE_MESSAGE,
-    LESSON_OUTSIDE_ON_PAGE_MESSAGE,
-    LESSON_OUTSIDE_SERVER,
-    LESSON_OUTSIDE_TOOL,
-    LESSON_OWNER_DECIDES_MESSAGE,
-    LESSON_OWNER_HAS_IT_MESSAGE,
-    LESSON_PAGE_LINK,
-    LESSON_PROPOSAL_MESSAGE,
-    LESSON_REPLACES_MESSAGE,
-    LESSON_REVIEW_QUIET_SECONDS,
-    LESSON_REVIEW_WAIT_LIMIT_SECONDS,
-    LESSON_REVIEW_WORKFLOW,
-    LESSON_SEND_FLAGGED_QUESTION,
-    LESSON_SEND_QUESTION,
-    LESSON_SENT_MESSAGE,
-    LESSON_WITHDRAWN_MESSAGE,
-    MAX_UNCONFIRMED_STARTS,
-    MODEL_MESSAGE,
-    NAMING_PROMPT,
-    NO_ANSWER_MESSAGE,
-    NO_RESULT_MESSAGE,
-    NO_RESULT_ON_SUBJECT_MESSAGE,
-    ONBOARDING_PROMPT,
-    PERSON_BEGIN,
-    PERSON_END,
-    POST_CANCEL_WORKFLOW,
-    QUOTA_RESUMED_MESSAGE,
-    QUOTA_WAIT_MESSAGE,
-    REFUSED_RUN_MESSAGE,
-    RESULT_MESSAGE,
-    START_CLAIM_KEY,
-    START_CLAIM_SECONDS,
-    START_QUESTION_LIMIT,
-    START_RESULTS_MESSAGE,
-    TIME_MESSAGE,
-    TOOLS_CARD_PAGE,
-    TRANSCRIPTION_FAILED_MESSAGE,
-    UNKNOWN_START_MESSAGE,
-    USAGE_LIMIT_INTERRUPTED_MESSAGE,
-    VOICE_NOTE_MARKER,
-)
 from .enums import ConversationKind, MessageRole, MessageState
 from .exceptions import (
     ChatAgentRefusedError,
@@ -228,10 +165,10 @@ async def keep_start(session: AsyncSession, conversation: Conversation, question
         entries = [json.loads(entry) for entry in await redis.lrange(key, 0, -1)]
         if start in [entry["start"] for entry in entries]:
             return
-        if len(entries) == MAX_UNCONFIRMED_STARTS:
+        if len(entries) == constants.MAX_UNCONFIRMED_STARTS:
             raise StartConfirmationRequired(
-                f"Nothing started. One question holds {MAX_UNCONFIRMED_STARTS} starts. End your "
-                "turn, and use this tool again after the person answers."
+                f"Nothing started. One question holds {constants.MAX_UNCONFIRMED_STARTS} starts. "
+                "End your turn, and use this tool again after the person answers."
             )
         await redis.rpush(key, json.dumps({"start": start, "question": question}))
         await redis.expire(key, SANDBOX_HOST_LEASE_SECONDS)
@@ -315,10 +252,16 @@ async def get_agent(
         prompt = f"{prompt}\n\n{await conversation.agent.get_prompt(lessons)}"
     if conversation.kind == ConversationKind.ONBOARDING:
         instruction = await render_prompt(
-            ONBOARDING_PROMPT, account=conversation.account, services=service_registry.all()
+            constants.ONBOARDING_PROMPT,
+            account=conversation.account,
+            services=service_registry.all(),
         )
         prompt = f"{prompt}\n\n{instruction}"
-    return bot.id, f"{prompt}\n\n{INTERNAL_MESSAGES_PROMPT}", get_agent_tools(conversation)
+    return (
+        bot.id,
+        f"{prompt}\n\n{constants.INTERNAL_MESSAGES_PROMPT}",
+        get_agent_tools(conversation),
+    )
 
 
 def get_agent_tools(conversation: Conversation) -> AllowedTools:
@@ -368,7 +311,7 @@ async def get_sandbox(
     the agent's current secrets, or a new one."""
     server = get_druks_mcp_server(allowed_tools=())
     token = await get_druks_account_token(
-        session, account_id, allowed_tools, name=CHAT_KEY_NAME, scoped_to=scoped_to
+        session, account_id, allowed_tools, name=constants.CHAT_KEY_NAME, scoped_to=scoped_to
     )
     refs = [
         *config.secret_refs,
@@ -488,7 +431,7 @@ async def deliver(conversation_id: str) -> None:
             await record_failed(conversation_id, f"{error} Send the message again to retry.")
         except Exception:
             logger.exception("Chat delivery failed for conversation %s", conversation_id)
-            await record_failed(conversation_id, DELIVERY_FAILED_MESSAGE)
+            await record_failed(conversation_id, constants.DELIVERY_FAILED_MESSAGE)
     if has_new_message:
         await DBOS.run_step_async(
             StepOptions(
@@ -508,14 +451,19 @@ async def queue_review(conversation_id: str) -> None:
             until_message_id := await conversation.get_review_until(session)
         ):
             options: EnqueueOptions = {
-                "workflow_name": LESSON_REVIEW_WORKFLOW,
+                "workflow_name": constants.LESSON_REVIEW_WORKFLOW,
                 "queue_name": TASK_QUEUE,
             }
             reviews = DebouncerClient(
-                get_dbos_client(), options, debounce_timeout_sec=LESSON_REVIEW_WAIT_LIMIT_SECONDS
+                get_dbos_client(),
+                options,
+                debounce_timeout_sec=constants.LESSON_REVIEW_WAIT_LIMIT_SECONDS,
             )
             await reviews.debounce_async(
-                conversation_id, LESSON_REVIEW_QUIET_SECONDS, conversation_id, until_message_id
+                conversation_id,
+                constants.LESSON_REVIEW_QUIET_SECONDS,
+                conversation_id,
+                until_message_id,
             )
 
 
@@ -548,7 +496,7 @@ async def end_turns(conversation_id: str, error_message: str) -> None:
             if conversation.account.kind == AccountKind.OPERATOR:
                 message = error_message
             else:
-                message = DELIVERY_FAILED_MESSAGE
+                message = constants.DELIVERY_FAILED_MESSAGE
             reply = await conversation.create_message(
                 session,
                 body=message,
@@ -578,7 +526,7 @@ async def send_reply(conversation_id: str, reply_id: str) -> None:
         await conversation.channel.send_reply(session, conversation, reply)
 
 
-@DBOS.workflow(name=DELIVER_REPLY_WORKFLOW)
+@DBOS.workflow(name=constants.DELIVER_REPLY_WORKFLOW)
 async def deliver_reply(conversation_id: str, reply_id: str) -> None:
     await DBOS.run_step_async(
         StepOptions(name="chat.deliver.reply", retries_allowed=True, max_attempts=5),
@@ -593,9 +541,9 @@ async def queue_reply(session: AsyncSession, reply: Message) -> None:
     turn commits the reply and its send together, so a refused send runs again on its own
     and the turn does not run again."""
     options: EnqueueOptions = {
-        "workflow_name": DELIVER_REPLY_WORKFLOW,
+        "workflow_name": constants.DELIVER_REPLY_WORKFLOW,
         "queue_name": NOTIFICATIONS_QUEUE,
-        "workflow_id": f"{DELIVER_REPLY_WORKFLOW}:{reply.id}",
+        "workflow_id": f"{constants.DELIVER_REPLY_WORKFLOW}:{reply.id}",
     }
     await enqueue_in_transaction(session, options, reply.conversation_id, reply.id)
 
@@ -644,7 +592,7 @@ async def deliver_start(
     text = message.body.strip()
     if text.startswith("!"):
         await deliver_command(session, conversation, message)
-    elif text.casefold().removesuffix(".") in CONFIRMATIONS:
+    elif text.casefold().removesuffix(".") in constants.CONFIRMATIONS:
         await deliver_confirmation(session, conversation, message)
 
 
@@ -661,7 +609,7 @@ async def deliver_command(
         return
     await close_questions(session, conversation.id)
     tool, parameters = command
-    answer = UNKNOWN_START_MESSAGE
+    answer = constants.UNKNOWN_START_MESSAGE
     if await claim_start(message):
         try:
             result = await run_tool(
@@ -670,7 +618,7 @@ async def deliver_command(
                 tool,
                 get_command_arguments(text, parameters),
                 allowed_tools=allowed_tools,
-                key_name=CHAT_KEY_NAME,
+                key_name=constants.CHAT_KEY_NAME,
             )
         except ToolCallRefused as error:
             usage = " ".join([word, *(f"<{name}>" for name in parameters["required"])])
@@ -726,7 +674,7 @@ async def deliver_confirmation(
                     start["tool"],
                     start["arguments"],
                     allowed_tools=get_agent_tools(conversation),
-                    key_name=CHAT_KEY_NAME,
+                    key_name=constants.CHAT_KEY_NAME,
                 )
             except ToolCallRefused as error:
                 results.append(f"{start['tool']} refused: {error}")
@@ -736,7 +684,7 @@ async def deliver_confirmation(
         pending.reply_to == message.id
         for pending in await conversation.list_pending_messages(session)
     ):
-        results = [f"{start['tool']}: {UNKNOWN_START_MESSAGE}" for start in starts]
+        results = [f"{start['tool']}: {constants.UNKNOWN_START_MESSAGE}" for start in starts]
     if results:
         await save_start_results(session, conversation, message, results)
     await session.commit()
@@ -763,24 +711,24 @@ async def deliver_lesson_answer(
     await close_questions(session, conversation.id)
     try:
         if not ask:
-            body = LESSON_DECIDED_MESSAGE.format(state=lesson.state)
+            body = constants.LESSON_DECIDED_MESSAGE.format(state=lesson.state)
         elif lesson.state == LessonState.UNSENT and is_first:
             await lesson.send(session)
-            body = LESSON_SENT_MESSAGE
+            body = constants.LESSON_SENT_MESSAGE
             if lesson.state == LessonState.WITHDRAWN:
-                body = LESSON_OWNER_HAS_IT_MESSAGE
+                body = constants.LESSON_OWNER_HAS_IT_MESSAGE
         elif lesson.state == LessonState.UNSENT:
             await lesson.withdraw(session)
-            body = LESSON_WITHDRAWN_MESSAGE
+            body = constants.LESSON_WITHDRAWN_MESSAGE
         elif conversation.agent.owner_id != conversation.account_id:
             # The person owned the agent when Druks asked. Only the owner decides now.
-            body = LESSON_OWNER_DECIDES_MESSAGE
+            body = constants.LESSON_OWNER_DECIDES_MESSAGE
         elif is_first:
             await lesson.accept(session, decided_by=conversation.account)
-            body = LESSON_ACCEPTED_MESSAGE
+            body = constants.LESSON_ACCEPTED_MESSAGE
         else:
             await lesson.decline(session, decided_by=conversation.account)
-            body = LESSON_DECLINED_MESSAGE
+            body = constants.LESSON_DECLINED_MESSAGE
     except ValidationError as error:
         # The lesson waits, so the person's next message can still answer the question.
         body, lesson_id = str(error), lesson.id
@@ -801,8 +749,8 @@ async def show_lesson_notices(session: AsyncSession, conversation: Conversation)
     if agent and agent.owner_id == conversation.account_id and not conversation.thread_id:
         for lesson in await Lesson.list_unnoticed_proposals(session, agent):
             if await claim_lesson_notice(lesson):
-                body = await get_lesson_text(session, LESSON_NOTICE_MESSAGE, lesson)
-                body += LESSON_ON_PAGE_MESSAGE + get_lesson_link(lesson)
+                body = await get_lesson_text(session, constants.LESSON_NOTICE_MESSAGE, lesson)
+                body += constants.LESSON_ON_PAGE_MESSAGE + get_lesson_link(lesson)
                 notice = await conversation.create_message(
                     session, body, role=MessageRole.ASSISTANT, lesson_id=lesson.id
                 )
@@ -814,10 +762,10 @@ async def claim_lesson_notice(lesson: Lesson) -> bool:
     """Whether this delivery is the first one to show the notice of the lesson."""
     return bool(
         await get_client().set(
-            LESSON_NOTICE_CLAIM_KEY.format(lesson=lesson.id),
+            constants.LESSON_NOTICE_CLAIM_KEY.format(lesson=lesson.id),
             "1",
             nx=True,
-            ex=LESSON_NOTICE_CLAIM_SECONDS,
+            ex=constants.LESSON_NOTICE_CLAIM_SECONDS,
         )
     )
 
@@ -827,7 +775,10 @@ async def claim_start(message: Message) -> bool:
     can stop after a start and before it saves the result. It then runs again."""
     return bool(
         await get_client().set(
-            START_CLAIM_KEY.format(message=message.id), "1", nx=True, ex=START_CLAIM_SECONDS
+            constants.START_CLAIM_KEY.format(message=message.id),
+            "1",
+            nx=True,
+            ex=constants.START_CLAIM_SECONDS,
         )
     )
 
@@ -838,7 +789,7 @@ async def save_start_results(
     """Keep the results of what the message started, for the agent's next turn."""
     await conversation.create_message(
         session,
-        START_RESULTS_MESSAGE.format(results="\n".join(results)),
+        constants.START_RESULTS_MESSAGE.format(results="\n".join(results)),
         reply_to=message,
         is_internal=True,
         state=MessageState.DEFERRED,
@@ -959,7 +910,7 @@ async def deliver_pending(session: AsyncSession, conversation: Conversation) -> 
                 )
                 if turn:
                     if not conversation.connection and not conversation.title:
-                        naming_prompt = NAMING_PROMPT.format(message=message.body[:2000])
+                        naming_prompt = constants.NAMING_PROMPT.format(message=message.body[:2000])
                         naming = asyncio.create_task(
                             host.exec(
                                 [*config.harness_class.reply_command, naming_prompt], timeout=30
@@ -1052,7 +1003,7 @@ async def send_turn(
                 # The box holds the placeholder of Druks' token as the whole header.
                 "Authorization": f"${{{get_bearer_token_env_var(server.name)}}}",
                 # Each tool call names its conversation, so a run that it starts reports back.
-                CONVERSATION_HEADER: conversation.id,
+                constants.CONVERSATION_HEADER: conversation.id,
             },
         },
         *session_servers,
@@ -1117,7 +1068,7 @@ async def send_turn(
                 logger.warning("Chat message %s has no transcript: %s", pending.id, error)
                 notes.append(
                     await conversation.create_message(
-                        session, TRANSCRIPTION_FAILED_MESSAGE, is_internal=True
+                        session, constants.TRANSCRIPTION_FAILED_MESSAGE, is_internal=True
                     )
                 )
     # The notes are the newest messages, so they close the turn.
@@ -1201,13 +1152,16 @@ async def get_turn_content(
     the sandbox, and the agent gets a link to it."""
     now = Base.utc_now().astimezone(ZoneInfo(conversation.account.local_timezone))
     content = [
-        {"type": "text", "text": TIME_MESSAGE.format(now=now.isoformat(), timezone=now.tzinfo)}
+        {
+            "type": "text",
+            "text": constants.TIME_MESSAGE.format(now=now.isoformat(), timezone=now.tzinfo),
+        }
     ]
     nonce = secrets.token_hex(8)
     for message in messages:
         parts = [message.body]
         if message.transcript:
-            parts += [VOICE_NOTE_MARKER, message.transcript]
+            parts += [constants.VOICE_NOTE_MARKER, message.transcript]
         blocks = []
         if file := message.file:
             if file.content_type.startswith("image/") and file.size <= MAX_UPLOAD_BYTES:
@@ -1233,8 +1187,8 @@ async def get_turn_content(
                     }
                 )
         if not message.is_internal and (any(parts) or blocks):
-            parts.insert(0, PERSON_BEGIN.format(nonce=nonce))
-            end = PERSON_END.format(nonce=nonce)
+            parts.insert(0, constants.PERSON_BEGIN.format(nonce=nonce))
+            end = constants.PERSON_END.format(nonce=nonce)
             if blocks:
                 blocks.append({"type": "text", "text": end})
             else:
@@ -1265,15 +1219,15 @@ async def _interrupt_turn(
         cause = None
         # A usage limit and a rate limit are the two QUOTA failures.
         if is_operator and failure and failure.retry == Retry.QUOTA:
-            cause = USAGE_LIMIT_INTERRUPTED_MESSAGE
+            cause = constants.USAGE_LIMIT_INTERRUPTED_MESSAGE
         elif is_operator and failure is HarnessAuthError:
-            cause = AUTH_INTERRUPTED_MESSAGE
+            cause = constants.AUTH_INTERRUPTED_MESSAGE
         if cause and (endpoint := get_settings().urls.endpoint.rstrip("/")):
             cause += f" Open {endpoint}/settings/providers"
         if cause or conversation.connection:
             reply = await conversation.create_message(
                 session,
-                body=cause or INTERRUPTED_MESSAGE,
+                body=cause or constants.INTERRUPTED_MESSAGE,
                 role=MessageRole.ASSISTANT,
                 reply_to=newest_message,
             )
@@ -1320,7 +1274,10 @@ async def follow_turn(
     try:
         while True:
             status = await bridge.request("status", conversationId=conversation.id)
-            if status["messageId"] != message.id and status["status"] in BRIDGE_SETTLED_STATUSES:
+            if (
+                status["messageId"] != message.id
+                and status["status"] in constants.BRIDGE_SETTLED_STATUSES
+            ):
                 # The bridge never got the prompt: the turn's messages go back to pending, and the
                 # delivery loop sends them again. The results of a start begin no turn of their
                 # own, so they wait for the person's message.
@@ -1446,7 +1403,7 @@ async def finish_turn(
     if state == MessageState.REPLIED:
         unconfirmed_entries = [json.loads(entry) for entry in await redis.lrange(starts_key, 0, -1)]
         if unconfirmed_entries:
-            limit = START_QUESTION_LIMIT // len(unconfirmed_entries)
+            limit = constants.START_QUESTION_LIMIT // len(unconfirmed_entries)
             questions = []
             if len(unconfirmed_entries) > 1:
                 questions.append(f"One answer is for all {len(unconfirmed_entries)} of these.")
@@ -1485,7 +1442,7 @@ async def finish_turn(
         and conversation.kind == ConversationKind.ONBOARDING
         and reply.task_services
     ):
-        reply.shown_page = f"{TOOLS_CARD_PAGE}/{reply.id}"
+        reply.shown_page = f"{constants.TOOLS_CARD_PAGE}/{reply.id}"
     elif state == MessageState.REPLIED and conversation.has_cards and reply.browser_host:
         # The card asks the person for what the agent's last page needs, as the profile
         # stands now: a browser_sign_in after the page can have signed it out.
@@ -1501,7 +1458,7 @@ async def finish_turn(
             # person signs in only when the agent asks for it.
             has_card = bool(reply.get_tool_arguments(SIGN_IN_TOOL))
         if has_card:
-            reply.shown_page = f"{BROWSER_CARD_PAGE}/{reply.id}"
+            reply.shown_page = f"{constants.BROWSER_CARD_PAGE}/{reply.id}"
     if blocks and not is_stored:
         if reply.answer:
             reply.body += "\n\n"
@@ -1533,13 +1490,18 @@ async def finish_turn(
             )
         elif reply.answer or reply.blocks:
             await queue_reply(session, reply)
-        elif message.body == NO_ANSWER_MESSAGE:
+        elif message.body == constants.NO_ANSWER_MESSAGE:
             failure = await conversation.create_message(
-                session, DELIVERY_FAILED_MESSAGE, role=MessageRole.ASSISTANT, reply_to=message
+                session,
+                constants.DELIVERY_FAILED_MESSAGE,
+                role=MessageRole.ASSISTANT,
+                reply_to=message,
             )
             await queue_reply(session, failure)
         else:
-            await conversation.create_message(session, NO_ANSWER_MESSAGE, is_internal=True)
+            await conversation.create_message(
+                session, constants.NO_ANSWER_MESSAGE, is_internal=True
+            )
     await session.commit()
     await redis.delete(
         question_key(conversation.id, message.id),
@@ -1641,7 +1603,7 @@ async def ask_about_lesson(
 ) -> None:
     """Ask the conversation's person about the proposed lesson, in a reply of the agent.
     The owner's own flagged proposal asks nothing: the reply links to the agent's page."""
-    text = await get_lesson_text(session, LESSON_PROPOSAL_MESSAGE, lesson)
+    text = await get_lesson_text(session, constants.LESSON_PROPOSAL_MESSAGE, lesson)
     # An older question's button would otherwise answer this one.
     await close_questions(session, conversation.id)
     ask = get_lesson_question(lesson)
@@ -1649,7 +1611,7 @@ async def ask_about_lesson(
     is_shown = bool(ask and channel and channel.shows_question(ask))
     body = text
     if not ask:
-        body += LESSON_OUTSIDE_ON_PAGE_MESSAGE + get_lesson_link(lesson)
+        body += constants.LESSON_OUTSIDE_ON_PAGE_MESSAGE + get_lesson_link(lesson)
     elif channel and not is_shown:
         body += "\n\n" + get_question_text(ask)
     reply = await conversation.create_message(
@@ -1673,12 +1635,14 @@ async def get_lesson_text(session: AsyncSession, intro: str, lesson: Lesson) -> 
         replaced = await session.scalars(
             select(Lesson.text).where(Lesson.id.in_(lesson.replaces)).order_by(Lesson.created_at)
         )
-        text += LESSON_REPLACES_MESSAGE.format(rules="\n\n".join(map(quote_rule, replaced)))
+        text += constants.LESSON_REPLACES_MESSAGE.format(
+            rules="\n\n".join(map(quote_rule, replaced))
+        )
     if outside_read := lesson.outside_read:
-        tool = LESSON_OUTSIDE_TOOL.format(tool=outside_read["tool"])
+        tool = constants.LESSON_OUTSIDE_TOOL.format(tool=outside_read["tool"])
         if server := outside_read["server"]:
-            tool += LESSON_OUTSIDE_SERVER.format(server=server)
-        text += LESSON_OUTSIDE_MESSAGE.format(tool=tool)
+            tool += constants.LESSON_OUTSIDE_SERVER.format(server=server)
+        text += constants.LESSON_OUTSIDE_MESSAGE.format(tool=tool)
     return text
 
 
@@ -1686,15 +1650,21 @@ def get_lesson_question(lesson: Lesson) -> dict | None:
     """What Druks asks the person whose correction proposed the lesson. No chat answer
     accepts or declines a flagged proposal."""
     if lesson.state == LessonState.UNSENT:
-        return LESSON_SEND_FLAGGED_QUESTION if lesson.is_flagged else LESSON_SEND_QUESTION
+        return (
+            constants.LESSON_SEND_FLAGGED_QUESTION
+            if lesson.is_flagged
+            else constants.LESSON_SEND_QUESTION
+        )
     if lesson.state == LessonState.PROPOSED and not lesson.is_flagged:
-        return LESSON_ACCEPT_QUESTION
+        return constants.LESSON_ACCEPT_QUESTION
 
 
 def get_lesson_link(lesson: Lesson) -> str:
     """The link to the lesson on its agent's page, or nothing without an endpoint."""
     if endpoint := get_settings().urls.endpoint.rstrip("/"):
-        return LESSON_PAGE_LINK.format(endpoint=endpoint, agent=lesson.agent_id, lesson=lesson.id)
+        return constants.LESSON_PAGE_LINK.format(
+            endpoint=endpoint, agent=lesson.agent_id, lesson=lesson.id
+        )
     return ""
 
 
@@ -1737,11 +1707,13 @@ async def get_result_message(run: Run, *, result) -> str:
     if result is None and (key := run.subject_key):
         # The query can flush the run, and a flush expires subject_key's SQL expression.
         subject = await run.get_subject()
-        body = NO_RESULT_ON_SUBJECT_MESSAGE.format(run=run.id, key=key, **subject)
+        body = constants.NO_RESULT_ON_SUBJECT_MESSAGE.format(run=run.id, key=key, **subject)
     elif result is None:  # ast-grep-ignore: rule-2
-        body = NO_RESULT_MESSAGE.format(run=run.id)
+        body = constants.NO_RESULT_MESSAGE.format(run=run.id)
     else:
-        body = RESULT_MESSAGE.format(run=run.id, result=to_json(result, fallback=str).decode())
+        body = constants.RESULT_MESSAGE.format(
+            run=run.id, result=to_json(result, fallback=str).decode()
+        )
     return body
 
 
@@ -1751,12 +1723,12 @@ async def report_failure(session: AsyncSession, run: Run, *, failure: str) -> st
     return await report_run(
         session,
         run,
-        FAILURE_MESSAGE.format(run=run.id, failure=failure),
+        constants.FAILURE_MESSAGE.format(run=run.id, failure=failure),
         outcome=f"failed: {failure}",
     )
 
 
-@DBOS.workflow(name=POST_CANCEL_WORKFLOW)
+@DBOS.workflow(name=constants.POST_CANCEL_WORKFLOW)
 async def post_cancel(run_id: str) -> None:
     """Post a cancelled run's report to its chat. `Run.cancel` queues it by name."""
     conversation_id = await DBOS.run_step_async(
@@ -1777,7 +1749,7 @@ async def report_cancel(run_id: str) -> str | None:
         return await report_run(
             session,
             run,
-            CANCELLED_MESSAGE.format(run=run.id, reason=reason),
+            constants.CANCELLED_MESSAGE.format(run=run.id, reason=reason),
             outcome=f"was cancelled. The reason: {reason}",
         )
 
@@ -1794,7 +1766,7 @@ async def report_quota_wait(session: AsyncSession, run: Run, *, resumes_at: date
     local_time = resumes_at.astimezone(ZoneInfo(get_settings().timezone))
     notice = await conversation.create_message(
         session,
-        QUOTA_WAIT_MESSAGE.format(resumes_at=local_time),
+        constants.QUOTA_WAIT_MESSAGE.format(resumes_at=local_time),
         role=MessageRole.ASSISTANT,
     )
     await session.commit()
@@ -1807,7 +1779,7 @@ async def report_quota_resume(session: AsyncSession, run: Run) -> str | None:
     return await report_run(
         session,
         run,
-        QUOTA_RESUMED_MESSAGE.format(run=run.id),
+        constants.QUOTA_RESUMED_MESSAGE.format(run=run.id),
         outcome="continues after its usage-limit wait",
     )
 
@@ -1826,7 +1798,7 @@ async def report_run(session: AsyncSession, run: Run, body: str, *, outcome: str
     # The agent can change owner or turn private after the conversation began.
     if conversation.agent and not conversation.agent.is_visible_to(conversation.account):
         owner = await session.get(Account, conversation.agent.owner_id)
-        text = REFUSED_RUN_MESSAGE.format(
+        text = constants.REFUSED_RUN_MESSAGE.format(
             run=run.subject_key or run.kind,
             outcome=outcome,
             reason=PRIVATE_AGENT_MESSAGE.format(owner=owner.username),
@@ -1861,7 +1833,7 @@ async def get_browser_card(
     account's own."""
     message = await session.get(Message, message_id)
     conversation = None
-    if message and message.shown_page == f"{BROWSER_CARD_PAGE}/{message.id}":
+    if message and message.shown_page == f"{constants.BROWSER_CARD_PAGE}/{message.id}":
         conversation = await Conversation.get_for_account(session, message.conversation_id, account)
     if not conversation:
         raise ObjectNotFound("browser card", {"id": message_id})
@@ -1890,7 +1862,9 @@ async def accept_browser_card(
                 session, conversation_id=conversation.id, profile_id=profile.id
             )
             await conversation.create_message(
-                session, BROWSER_ALLOWED_MESSAGE.format(site=profile.site), is_internal=True
+                session,
+                constants.BROWSER_ALLOWED_MESSAGE.format(site=profile.site),
+                is_internal=True,
             )
             await session.commit()
             await DBOS.start_workflow_async(deliver, conversation.id)
@@ -1921,7 +1895,7 @@ async def write_model_message(session: AsyncSession, account_id: str) -> str | N
                 and await has_credential(session, model, billing, account_id=account_id)
             ):
                 message = await onboarding.create_message(
-                    session, MODEL_MESSAGE.format(model=model), is_internal=True
+                    session, constants.MODEL_MESSAGE.format(model=model), is_internal=True
                 )
                 await session.commit()
         if message and message.state == MessageState.PENDING:
@@ -1941,7 +1915,7 @@ async def name_conversation(
             await publish(conversation.id, {"type": "messages"})
 
 
-@DBOS.workflow(name=CANCEL_TURNS_WORKFLOW)
+@DBOS.workflow(name=constants.CANCEL_TURNS_WORKFLOW)
 async def cancel_turns(conversation_id: str) -> None:
     async def cancel() -> None:
         await publish(conversation_id, {"type": "messages"})
