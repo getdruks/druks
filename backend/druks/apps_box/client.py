@@ -51,10 +51,39 @@ class BoxClient:
                 f"The apps box does not answer: {error}. Retry the run when the box is up again."
             ) from error
 
-    async def list_timer_starts(self, timer: dict) -> list[dict]:
-        """What ``timer``, a ``TimerRequest``, starts."""
-        answer = await self._post_until_answered("/_druks/starts", timer, timeout=READ_SECONDS)
-        return answer["starts"]
+    async def list_timer_starts(self, kind: str, timer: dict) -> list[dict]:
+        """What ``timer``, a ``Timer`` of the workflow ``kind``, starts."""
+        return (await self._ask_starts(kind, timer))["starts"]
+
+    async def read_tick_rows(self, kind: str) -> dict:
+        """What a tick of the workflow ``kind`` finds in the rows, as
+        ``manifests.steps.read_tick_rows`` gives it."""
+        return await self._ask_starts(kind, None)
+
+    async def _ask_starts(self, kind: str, timer: dict | None) -> dict:
+        request = {"release": self.release, "kind": kind, "timer": timer}
+        return await self._post_until_answered("/_druks/starts", request, timeout=READ_SECONDS)
+
+    async def check_setting(self, kind: str, overrides: dict, field: str, value: object) -> object:
+        """What ``Workflow._check_setting`` of the workflow ``kind`` gives. This calls one time,
+        because a person waits for the answer."""
+        request = {
+            "release": self.release,
+            "kind": kind,
+            "overrides": overrides,
+            "field": field,
+            "value": value,
+        }
+        answer = await self._post("/_druks/settings", request, timeout=READ_SECONDS)
+        if refusal := answer.get("refusal"):
+            raise ValueError(refusal)
+        return answer["value"]
+
+    async def poll(self, watcher: str, position: object, answers: list[dict]) -> dict:
+        """The next call of the client that the ``poll`` of the file ``watcher`` makes after
+        ``answers``, or its end. The poll has a limit of its own."""
+        request = {"release": self.release, "position": position, "answers": answers}
+        return await self._post(f"/_druks/watchers/{watcher}/poll", request)
 
     async def list_held_timers(self, app: str) -> dict[str, list[dict]]:
         """The timers of the rows of ``app`` that hold a time ahead, by workflow. This calls
@@ -95,6 +124,10 @@ class BoxClient:
         """The answer of the box to ``request``, a ``WebhookRequest``. This calls one time,
         because the sender of a delivery sends it again."""
         return await self._post("/_druks/webhooks", request)
+
+    async def send_event(self, request: dict) -> dict:
+        """The answer of the box to ``request``, an ``EventRequest``. This calls one time."""
+        return await self._post("/_druks/events", request)
 
     async def read_page(self, request: dict) -> dict:
         """The answer of the box to ``request``, a ``RouteRequest`` for a page."""

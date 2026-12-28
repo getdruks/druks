@@ -9,9 +9,9 @@ from uuid_utils.compat import uuid7
 
 from druks.durable.exceptions import WorkflowError
 
+from . import schemas
 from .exceptions import StartUnconfirmedError
 from .models import Action
-from .schemas import PageNeeds, RouteRequest, WebhookRequest
 
 
 class BoxCall:
@@ -19,6 +19,8 @@ class BoxCall:
 
     # The webhook delivery that core asks about.
     delivery: dict | None = None
+    # What an action keeps of the event that a subscriber takes.
+    event: dict | None = None
 
     def __init__(self, id: str, *, account_id: str | None) -> None:
         self.id = id
@@ -45,6 +47,7 @@ class BoxCall:
                 app=self.get_app(),
                 account_id=self.account_id,
                 delivery=self.delivery,
+                event=self.event,
                 op=op,
                 name=name,
                 fields=fields,
@@ -56,13 +59,16 @@ class BoxCall:
 class RouteCall(BoxCall):
     """The request of a person or an agent for one route."""
 
-    def __init__(self, request: RouteRequest) -> None:
+    def __init__(self, request: schemas.RouteRequest | schemas.EventRequest) -> None:
         super().__init__(request.id, account_id=request.account_id)
         self.request = request
         # The workflow whose start the person of the chat must confirm first.
         self.unconfirmed_start = ""
         # The subjects of the page whose statuses core puts in the answer, by their mark.
         self.marked_subjects: dict[str, tuple[str, str]] = {}
+
+    def __str__(self) -> str:
+        return f"{self.request.method} {self.request.path}"
 
     def get_app(self) -> str | None:
         return self.request.app
@@ -93,16 +99,28 @@ class RouteCall(BoxCall):
 class WebhookCall(RouteCall):
     """A question of core about a request to a webhook."""
 
-    def __init__(self, request: WebhookRequest) -> None:
+    def __init__(self, request: schemas.WebhookRequest) -> None:
         super().__init__(request)
         self.delivery = request.delivery.model_dump() if request.delivery else None
+
+
+class EventCall(RouteCall):
+    """An event for the subscribers of one app or Workflow file."""
+
+    def __init__(self, request: schemas.EventRequest) -> None:
+        super().__init__(request)
+        self.delivery = request.delivery.model_dump() if request.delivery else None
+        self.event = request.model_dump(mode="json", include={"published_at", "cause", "number"})
+
+    def __str__(self) -> str:
+        return f"event {self.request.topic}"
 
 
 # The request that the running route answers. It is None in web and in a step.
 current_route_call: ContextVar[RouteCall | None] = ContextVar("current_route_call", default=None)
 
 
-def get_page_needs() -> PageNeeds | None:
+def get_page_needs() -> schemas.PageNeeds | None:
     """What core sent for the page that the apps box makes. None in web."""
     route_call = current_route_call.get()
     return route_call.request.needs if route_call else None
