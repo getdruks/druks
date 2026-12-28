@@ -1,5 +1,5 @@
 from datetime import datetime
-from typing import Literal
+from typing import ClassVar, Literal
 from zoneinfo import ZoneInfo
 
 from pydantic import AwareDatetime, Base64Bytes, BaseModel, JsonValue
@@ -71,15 +71,38 @@ class StepCall(BaseModel):
     question: Question | None = None
 
 
-class TimerRequest(BaseModel):
-    """What core sends when the timer of a row goes off."""
+class Timer(BaseModel):
+    """The timer of a row that went off."""
 
-    release: str
-    kind: str
     row_id: int
     time: AwareDatetime
     # The account that wrote the time. None for a timer that core set at its start.
     account_id: str | None
+
+
+class StartsRequest(RunReference):
+    """What core sends when the ``timer`` of a row goes off, or with no timer at each tick
+    of the cron of the workflow."""
+
+    timer: Timer | None
+
+
+class SettingRequest(RunReference):
+    """What core sends when an operator changes the setting ``field`` of a workflow.
+    ``overrides`` holds the values that core has now, by name."""
+
+    overrides: dict
+    field: str
+    value: JsonValue
+
+
+class PollRequest(BaseModel):
+    """What core sends for the next call of the ``poll`` of a Watcher file. ``answers`` holds
+    the ``result`` or the ``error`` of each call before it, with the ``name`` of its method."""
+
+    release: str
+    position: JsonValue
+    answers: list[dict]
 
 
 class Caller(BaseModel, from_attributes=True):
@@ -176,6 +199,37 @@ class WebhookRequest(RouteRequest):
     # Core then checked the signature of the manager, and the box checks nothing.
     is_managed: bool
     delivery: WebhookDelivery | None
+
+
+class EventRequest(BaseModel):
+    """What core sends to one app or one Workflow file when an event that it takes is
+    published. ``id`` is the same for each try."""
+
+    id: str
+    release: str
+    # One of the two.
+    app: str | None
+    workflow: str | None
+    topic: str
+    facts: dict
+    account_id: str | None
+    delivery: WebhookDelivery | None
+    published_at: AwareDatetime
+    # The run that published it, as ``workflows.Cause``.
+    cause: dict | None
+    # Its place in a row of events with no run between them.
+    number: int
+    # For the event of a watcher on a sign-in, as ``manifests.datastructures.EventSignIn``.
+    sign_in: dict | None
+    # What a ``RouteRequest`` says of the caller. An event has no caller and no chat.
+    refuses_starts: ClassVar[bool] = False
+    account: ClassVar[None] = None
+    needs: ClassVar[None] = None
+    caller: ClassVar[dict] = {
+        "conversation_id": None,
+        "schedule_id": None,
+        "schedule_item": None,
+    }
 
 
 class SummariesRequest(RouteRequest):

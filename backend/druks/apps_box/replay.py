@@ -228,12 +228,12 @@ def check_runs_are_here() -> None:
 
 def name_call(record: logging.LogRecord) -> bool:
     """A log filter that drops nothing: a line that the box writes during a call starts with
-    the run and the position that core asked for, or with the route."""
+    the run and the position that core asked for, or with the route or the event."""
     call = ""
     if replay := current_replay.get():
         call = f"run {replay.id}, position {len(replay.history)}"
     elif route_call := current_route_call.get():
-        call = f"{route_call.request.method} {route_call.request.path}"
+        call = str(route_call)
     if call:
         record.msg = f"[{call}] {record.getMessage()}"
         record.args = ()
